@@ -1,5 +1,7 @@
 # omxcore vs DuckDB: where we stand (2026-11-07, paused here)
 
+> **Superseded** by [../STATUS.md](../STATUS.md) (2026-11-12 quiet-night run). Kept for history; do not quote these numbers.
+
 Every answer below equals DuckDB. Ratio = geometric mean of DuckDB time / omxcore time (above 1x = omxcore faster). Engine-only, fresh process per run, median of 3.
 
 ## Linux box (24-core CPU, 2x NVIDIA RTX 3090), DuckDB 1.5.1, CPU device

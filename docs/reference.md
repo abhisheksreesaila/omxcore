@@ -49,6 +49,8 @@ Runnable as [`mojo/tools/readme_example.mojo`](https://github.com/abhisheksreesa
 
 ## Latest release: 0.6.0
 
+> These are the release run's numbers, from an older harness. Today's standing against DuckDB (2026-11-12, both machines): [bench/STATUS.md](bench/STATUS.md). Under the current harness DuckDB is ahead on the TPC-H total and omxcore wins most random queries.
+
 The native Mojo CPU executor ([release notes](https://github.com/abhisheksreesaila/omxcore/blob/main/RELEASE_NOTES_0.6.0.md)). All 22 TPC-H queries, query time only (fresh process, data already loaded, no warm-up), every omxcore result equal to DuckDB's:
 
 | Run | omxcore | DuckDB | Polars |

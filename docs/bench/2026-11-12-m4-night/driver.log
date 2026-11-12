@@ -1,0 +1,10 @@
+install 0
+smoke 0
+2026-11-12 00:58:35 start: load 1.04, main 2fadfb0
+2026-11-12 00:58:35 stage sf1-all (18085 s left): --sf 1 --devices cpu,gpu,auto --repeats 3 --random 100
+2026-11-12 01:22:58 stage sf1-all exit 0
+2026-11-12 01:22:58 stage sf10-tpch (16622 s left): --sf 10 --devices cpu,gpu,auto --repeats 3 --random 0
+2026-11-12 02:31:06 stage sf10-tpch exit 0
+2026-11-12 02:31:06 stage sf10-random-cpu (12534 s left): --sf 10 --devices cpu --repeats 3 --random 100 --queries 
+2026-11-12 03:31:52 stage sf10-random-cpu exit 0
+2026-11-12 03:31:52 done

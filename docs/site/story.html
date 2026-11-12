@@ -144,7 +144,7 @@
     <div class="timeline">
       <div class="step settle"><div class="when">April 2026</div><h3>A GPU-first dataframe in Mojo</h3><p>The first commit: Mojo kernels for filters and group-bys, driven from Python. The question was simple: could a new compiled language make the GPU an everyday tool for data?</p></div>
       <div class="step settle"><div class="when">July 2026 · 0.5.0</div><h3>All 22 TPC-H queries, on CPU and GPU</h3><p>Fused GPU kernels for the hard queries, text predicates on the GPU, and a benchmark that runs every query in its own process. The CPU path beat Polars on 22 of 22 queries at a million rows. We wrote down every query where it didn't win.</p></div>
-      <div class="step settle"><div class="when">October 13 · 0.6.0</div><h3>Faster than DuckDB on the TPC-H total</h3><p>A native Mojo CPU executor ran all 22 TPC-H queries at scale factor 10 in 3.15 s, against DuckDB's 5.08 s and Polars' 14.40 s, with every answer equal to DuckDB's. We published where it still loses, too.</p></div>
+      <div class="step settle"><div class="when">October 13 · 0.6.0</div><h3>A native Mojo CPU executor</h3><p>All 22 TPC-H queries ran natively in Mojo, with every answer equal to DuckDB's, and well ahead of Polars. That release's benchmark harness was later replaced by a stricter one (standard SQL text, typed data), where DuckDB is still ahead on the TPC-H total. We publish where it loses, too.</p></div>
       <div class="step settle"><div class="when">October 14–17</div><h3>The engine leaves Python behind</h3><p>A Mojo API with no Python at all: parallel CSV, Parquet decoded at memory speed, a 1.6 GB file streamed through 72 MB, edits with undo, formulas, and the GPU when it pays. The first app, omxplorer, links it directly.</p></div>
       <div class="step settle"><div class="when">October 18–19</div><h3>SQL and joins, with no Python</h3><p>A parser, binder and cost-based planner in Mojo: GROUP BY, HAVING, CASE, dates, text functions, and inner, left, semi and anti joins across up to nine tables. And <code>mx</code>, a command line that answers in JSON.</p></div>
       <div class="step now settle"><div class="when">October 20 · today</div><h3>omxcore</h3><p>Background queries with cancel and progress, range totals in 2 ms, grid blocks in a hundredth of a millisecond. And a new name for what it has become: not a dataframe library, but the core that apps and agents build on.</p></div>
@@ -232,13 +232,13 @@
     <div class="kick">The numbers</div>
     <h2>Fast, <span class="tone2">and honest about where it isn't yet</span></h2>
     <div class="card nums-card settle"><div class="nums">
-      <div class="num"><div class="n" data-count>3.15 s</div><div class="v">DuckDB 5.08 s · Polars 14.40 s</div><div class="l">All 22 TPC-H queries, SF10, 0.6.0</div></div>
+      <div class="num"><div class="n" data-count>85 / 100</div><div class="v">1.77x DuckDB · M4 Mac: 90 / 100, 2.01x</div><div class="l">Random SQL queries won, SF1, Linux CPU</div></div>
       <div class="num"><div class="n" data-count>9 ms</div><div class="v">DuckDB 35 ms</div><div class="l">NOT EXISTS, 6M × 1.5M rows</div></div>
       <div class="num"><div class="n" data-count>398 ms</div><div class="v">DuckDB 2,208 ms</div><div class="l">Median over 1M groups, 20M rows</div></div>
       <div class="num"><div class="n" data-count>72 MB</div><div class="v">for a 1.6 GB file</div><div class="l">Bigger than memory, streamed</div></div>
     </div>
-    <div class="src note">bench/m2s-engine.csv · bench/engine-informal.json</div></div>
-    <p class="note">The TPC-H totals are the 0.6.0 release run. The rest are informal timings on a shared 12-core Ryzen with an RTX 3090 while other work ran; the quiet-machine scoreboard hasn't been run yet. DuckDB is still faster on several join-heavy queries (TPC-H Q5 and Q7), full sorts, and <code>count(DISTINCT lower(…))</code>. <a href="engine.html">Every number, and where it's behind →</a></p>
+    <div class="src note">bench/STATUS.md · bench/engine-informal.json</div></div>
+    <p class="note">The random-query numbers are the 2026-11-12 quiet-night run (one fresh process per query, the median of 3, every answer equal to DuckDB's). The rest are informal timings on a shared machine while other work ran. DuckDB is still faster on TPC-H in total (Linux SF10: 4 of 22 queries won, 0.56x), mostly on subquery-shaped queries and multi-way joins (Q17, Q21, Q11, Q5, Q7). <a href="engine.html">Every number, and where it's behind →</a></p>
 
     <div class="scrollx settle" style="margin-top:56px"><div class="card"><table class="tbl vs">
       <tr><th></th><th>omxcore</th><th>DuckDB</th><th>Polars</th><th>cuDF</th></tr>

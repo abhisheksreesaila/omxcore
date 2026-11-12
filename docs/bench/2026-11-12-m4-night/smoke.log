@@ -1,0 +1,5 @@
+load average 1.0; mx = /Users/bhoomijaprasad/omxcore-test/final/build/mx
+SF1 Q6    duckdb run 1:       3.92 ms  (load 1.0)
+SF1 Q6    cpu    run 1:       8.09 ms  (load 1.0)
+check SF1 Q6    cpu    equal
+wrote /Users/bhoomijaprasad/omxcore-test/home/.cache/omxcore-gate/gate-smoke.md

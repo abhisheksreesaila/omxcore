@@ -238,14 +238,13 @@ LIMIT 3
 <!-- 8 -->
 <section>
   <div class="eyebrow">The numbers</div>
-  <h2>All 22 TPC-H queries, <span>scale factor 10.</span></h2>
+  <h2>100 random SQL queries, <span>scale factor 10.</span></h2>
   <div class="bars">
-    <div class="bar"><span class="name">omxcore</span><div class="track"><div class="fill mx" style="--w:21.9%"></div></div><span class="val" data-count="3.15">3.15 s</span></div>
-    <div class="bar"><span class="name">DuckDB</span><div class="track"><div class="fill dk" style="--w:35.3%"></div></div><span class="val" data-count="5.08">5.08 s</span></div>
-    <div class="bar"><span class="name">Polars</span><div class="track"><div class="fill pl" style="--w:100%"></div></div><span class="val" data-count="14.40">14.40 s</span></div>
+    <div class="bar"><span class="name">omxcore</span><div class="track"><div class="fill mx" style="--w:95.8%"></div></div><span class="val" data-count="11.52">11.52 s</span></div>
+    <div class="bar"><span class="name">DuckDB</span><div class="track"><div class="fill dk" style="--w:100%"></div></div><span class="val" data-count="12.03">12.03 s</span></div>
   </div>
-  <p class="note" style="margin-top:30px">0.6.0 release run · query time only · every answer equal to DuckDB's</p>
-  <div class="card fragment rise" style="margin-top:20px"><p style="margin:0"><b style="color:var(--oq-ink)">And honestly:</b> one query (Q21) carries the lead. Without it DuckDB's total is lower, and DuckDB is still faster on several join-heavy queries. Every gap is <a href="engine.html">written down</a>.</p></div>
+  <p class="note" style="margin-top:30px">2026-11-12 quiet-night run · Linux, 24-core CPU · omxcore faster on 74 of 100, 1.44x (geometric mean) · M4 Mac 87 of 100, 1.87x · every answer equal to DuckDB's</p>
+  <div class="card fragment rise" style="margin-top:20px"><p style="margin:0"><b style="color:var(--oq-ink)">And honestly:</b> on the 22 TPC-H queries DuckDB is still ahead in total (Linux SF10: 2.89 s to 5.36 s), mostly on subquery-shaped queries and multi-way joins. Every gap is <a href="engine.html">written down</a>.</p></div>
 </section>
 
 <!-- 9 -->

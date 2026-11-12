@@ -5,7 +5,7 @@
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files</title>
-<meta name="description" content="omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files, compiled with Mojo. DataFrame and SQL front ends; faster than DuckDB and Polars on the TPC-H SF10 total.">
+<meta name="description" content="omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files, compiled with Mojo. DataFrame and SQL front ends; every answer equal to DuckDB's, faster than DuckDB on most random SQL queries.">
 <link rel="stylesheet" href="omxqua/src/fonts.css">
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
@@ -22,15 +22,15 @@
   <h1>The data engine for <span class="tone2">the agent era.</span></h1>
   <p class="lede">SQL on your CPU <em>and</em> your GPU, over the files you already have. Written in Mojo, with no Python inside.</p>
   <div class="btns cta"><a data-press class="btn fill" href="story.html">Read the story</a><a data-press class="btn tonal" href="deck.html">Watch it as slides ▶</a><a data-press class="btn tonal" href="benchmarks.html">See the numbers</a></div>
-  <div class="read"><b>What you're looking at</b>The front page of the omxcore docs. The numbers below are computed in your browser from the benchmark file they came from (<a href="bench/m2s-engine.csv">m2s-engine.csv</a>). Each card further down is one page of the docs.</div>
+  <div class="read"><b>What you're looking at</b>The front page of the omxcore docs. The numbers below are computed in your browser from the benchmark files they came from (the <a href="bench/STATUS.md">2026-11-12 quiet-night run</a>). Each card further down is one page of the docs.</div>
 
   <div class="card" style="margin:22px 0">
-    <div class="card-h">TPC-H SF10 · all 22 queries · engine only</div>
+    <div class="card-h">SF10 · Linux, 24-core CPU · engine only · 2026-11-12</div>
     <div class="card-b">
       <div class="grid g3" id="totals"><div class="status">loading benchmark files…</div></div>
       <p style="font-size:13.5px;margin:12px 0 0" id="totals-note"></p>
     </div>
-    <div class="src note">bench/m2s-engine.csv · sf = 10 · first_ms summed over the 22 queries</div>
+    <div class="src note">bench/2026-11-12-night/sf10-tpch.json · sf10-random-cpu.json · median of 3, summed</div>
   </div>
 
   <div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start">
@@ -75,21 +75,22 @@ const CARDS = [
 document.getElementById("pages").innerHTML = CARDS.map(([href, title, what, img]) =>
   `<a data-press class="card" href="${href}"><img class="thumb" src="${img}" alt="${title} page"><div class="card-b"><b>${title}</b><p style="margin:4px 0 0;font-size:13.5px">${what}</p></div><div class="src note">${href}</div></a>`).join("");
 
-const ENGINES = [["mx-cpu", "omxcore", "--mx"], ["duckdb", "DuckDB", "--dk"], ["polars", "Polars", "--pl"]];
-loadCSV("bench/m2s-engine.csv").then((rows) => {
-  const sf10 = rows.filter((r) => r.sf === "10");
-  const total = (e, skip) => sf10.filter((r) => r.engine === e && r.query !== skip).reduce((s, r) => s + +r.first_ms, 0);
-  const t = Object.fromEntries(ENGINES.map(([e]) => [e, total(e)]));
-  const best = Math.min(...Object.values(t));
-  document.getElementById("totals").innerHTML = ENGINES.map(([e, name, c]) =>
-    `<div class="card stat"><span class="label"><i class="dot" style="background:var(${c})"></i>${name}</span>` +
-    `<span class="num">${(t[e] / 1000).toFixed(2)} s</span>${t[e] === best ? '<span class="badge ok"><i></i>fastest total</span>' : ""}</div>`).join("");
-  const mx21 = total("mx-cpu", "21"), dk21 = total("duckdb", "21");
+const NIGHT = "bench/2026-11-12-night/";
+const median = (xs) => { const v = [...xs].sort((a, b) => a - b), h = v.length >> 1; return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2; };
+Promise.all([loadJSON(NIGHT + "sf10-tpch.json"), loadJSON(NIGHT + "sf10-random-cpu.json")]).then(([tpch, rnd]) => {
+  const sum = (res, e) => Object.values(res).reduce((s, q) => s + median(q[e].ms), 0);
+  const won = (res) => Object.values(res).filter((q) => median(q.cpu.ms) < median(q.duckdb.ms)).length;
+  const sets = [["22 TPC-H queries", tpch], ["100 random SQL queries", rnd]];
+  document.getElementById("totals").innerHTML = sets.map(([name, res]) => {
+    const mx = sum(res, "cpu"), dk = sum(res, "duckdb");
+    return `<div class="card stat"><span class="label">${name}</span><span class="num">${(mx / 1000).toFixed(2)} s</span>` +
+      `<span class="label"><i class="dot" style="background:var(--dk)"></i>DuckDB ${(dk / 1000).toFixed(2)} s · omxcore faster on ${won(res)} of ${Object.keys(res).length}</span>` +
+      (mx < dk ? '<span class="badge ok"><i></i>faster total</span>' : "") + `</div>`;
+  }).join("");
   document.getElementById("totals-note").textContent =
-    `Q21 carries the lead: without it, DuckDB's total is ${(dk21 / 1000).toFixed(2)} s against omxcore's ${(mx21 / 1000).toFixed(2)} s, and DuckDB is faster on ` +
-    `${sf10.filter((r) => r.engine === "duckdb" && +r.first_ms < +sf10.find((m) => m.engine === "mx-cpu" && m.query === r.query).first_ms).length} of the 22 queries. ` +
-    `Query time only: a fresh process per query, data already loaded, no warm-up.`;
-}).catch((err) => showError(document.getElementById("totals"), "bench/m2s-engine.csv", err));
+    "DuckDB is still ahead on the TPC-H total, mostly on subquery-shaped queries and multi-way joins; omxcore wins most random queries. " +
+    "Query time only: a fresh process per query, data already loaded, no warm-up, the median of 3, every answer equal to DuckDB's.";
+}).catch((err) => showError(document.getElementById("totals"), NIGHT + "sf10-tpch.json", err));
 </script>
 </body>
 </html>

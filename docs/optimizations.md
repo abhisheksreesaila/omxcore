@@ -1,5 +1,7 @@
 # How omxcore got fast
 
+> **Current numbers:** [bench/STATUS.md](bench/STATUS.md) (2026-11-12 quiet-night run, Linux and M4). Everything on this page is history from earlier harnesses; don't quote it as the current standing against DuckDB. In particular the 0.6.0 headline (TPC-H SF10 3.15 s vs DuckDB 5.08 s) came from hand-written plans through Python; under today's harness DuckDB is ahead on the TPC-H total.
+
 This page tells the story of omxcore's CPU engine, one optimization at a time: what was slow, why,
 what the engine does now, and what it bought. Every number comes from the engine-only TPC-H
 benchmark in [`docs/bench/`](bench/):

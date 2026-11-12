@@ -1,0 +1,10 @@
+2026-11-12 00:58:25 start: load 0.34, main a29c633
+0, 112 MiB, 0 %
+1, 1661 MiB, 0 %
+2026-11-12 00:58:25 stage sf1-all (18095 s left): --sf 1 --devices cpu,gpu,auto --repeats 3 --random 100
+2026-11-12 01:44:00 stage sf1-all exit 0
+2026-11-12 01:44:00 stage sf10-tpch (15360 s left): --sf 10 --devices cpu,gpu,auto --repeats 3 --random 0
+2026-11-12 03:32:21 stage sf10-tpch exit 0
+2026-11-12 03:32:21 stage sf10-random-cpu (8859 s left): --sf 10 --devices cpu --repeats 3 --random 100 --queries 
+2026-11-12 05:11:11 stage sf10-random-cpu exit 0
+2026-11-12 05:11:11 done

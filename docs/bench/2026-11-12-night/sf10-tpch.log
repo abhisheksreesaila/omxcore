@@ -1,0 +1,332 @@
+load average 3.3; mx = /home/abhisheksreesaila/Projects/mxframe/build/mx
+SF10 Q1    duckdb run 1:     151.86 ms  (load 3.3)
+SF10 Q1    duckdb run 2:     131.33 ms  (load 4.9)
+SF10 Q1    duckdb run 3:     130.91 ms  (load 6.2)
+SF10 Q1    cpu    run 1:     123.15 ms  (load 6.2)
+SF10 Q1    cpu    run 2:     120.61 ms  (load 4.4)
+SF10 Q1    cpu    run 3:     126.37 ms  (load 3.6)
+SF10 Q1    gpu    run 1:    1021.77 ms  (load 2.8)
+SF10 Q1    gpu    run 2:    1011.57 ms  (load 2.2)
+SF10 Q1    gpu    run 3:     999.41 ms  (load 2.2)
+SF10 Q1    auto   run 1:     120.46 ms  (load 1.8)
+SF10 Q1    auto   run 2:     122.52 ms  (load 1.5)
+SF10 Q1    auto   run 3:     119.64 ms  (load 1.8)
+SF10 Q2    duckdb run 1:      28.52 ms  (load 1.6)
+SF10 Q2    duckdb run 2:      27.34 ms  (load 1.6)
+SF10 Q2    duckdb run 3:      30.69 ms  (load 1.6)
+SF10 Q2    cpu    run 1:     103.97 ms  (load 1.6)
+SF10 Q2    cpu    run 2:      98.04 ms  (load 1.6)
+SF10 Q2    cpu    run 3:      97.39 ms  (load 1.8)
+SF10 Q2    gpu    run 1:     100.48 ms  (load 1.8)
+SF10 Q2    gpu    run 2:      87.36 ms  (load 1.6)
+SF10 Q2    gpu    run 3:     110.01 ms  (load 1.5)
+SF10 Q2    auto   run 1:      94.28 ms  (load 1.5)
+SF10 Q2    auto   run 2:     107.74 ms  (load 1.5)
+SF10 Q2    auto   run 3:     103.69 ms  (load 1.6)
+SF10 Q3    duckdb run 1:      91.20 ms  (load 1.5)
+SF10 Q3    duckdb run 2:      91.27 ms  (load 3.4)
+SF10 Q3    duckdb run 3:      91.71 ms  (load 3.2)
+SF10 Q3    cpu    run 1:     206.25 ms  (load 3.2)
+SF10 Q3    cpu    run 2:     203.28 ms  (load 2.2)
+SF10 Q3    cpu    run 3:     208.62 ms  (load 1.9)
+SF10 Q3    gpu    run 1:     441.71 ms  (load 2.1)
+SF10 Q3    gpu    run 2:     434.22 ms  (load 2.7)
+SF10 Q3    gpu    run 3:     439.93 ms  (load 2.3)
+SF10 Q3    auto   run 1:     189.88 ms  (load 2.3)
+SF10 Q3    auto   run 2:     196.86 ms  (load 1.9)
+SF10 Q3    auto   run 3:     195.79 ms  (load 1.5)
+SF10 Q4    duckdb run 1:     111.19 ms  (load 1.6)
+SF10 Q4    duckdb run 2:     103.75 ms  (load 1.8)
+SF10 Q4    duckdb run 3:     114.73 ms  (load 1.8)
+SF10 Q4    cpu    run 1:     100.20 ms  (load 3.5)
+SF10 Q4    cpu    run 2:     102.40 ms  (load 2.5)
+SF10 Q4    cpu    run 3:     101.54 ms  (load 2.0)
+SF10 Q4    gpu    run 1:     421.96 ms  (load 1.9)
+SF10 Q4    gpu    run 2:     432.44 ms  (load 1.7)
+SF10 Q4    gpu    run 3:     418.79 ms  (load 1.5)
+SF10 Q4    auto   run 1:     102.86 ms  (load 1.5)
+SF10 Q4    auto   run 2:     106.08 ms  (load 1.4)
+SF10 Q4    auto   run 3:     104.91 ms  (load 1.8)
+SF10 Q5    duckdb run 1:      84.96 ms  (load 1.6)
+SF10 Q5    duckdb run 2:      75.96 ms  (load 1.7)
+SF10 Q5    duckdb run 3:      72.83 ms  (load 1.7)
+SF10 Q5    cpu    run 1:     224.41 ms  (load 3.5)
+SF10 Q5    cpu    run 2:     367.63 ms  (load 2.8)
+SF10 Q5    cpu    run 3:     334.17 ms  (load 2.3)
+SF10 Q5    gpu    run 1:     634.31 ms  (load 1.7)
+SF10 Q5    gpu    run 2:     583.97 ms  (load 2.9)
+SF10 Q5    gpu    run 3:     531.77 ms  (load 2.8)
+SF10 Q5    auto   run 1:     425.79 ms  (load 2.0)
+SF10 Q5    auto   run 2:     329.58 ms  (load 2.0)
+SF10 Q5    auto   run 3:     268.29 ms  (load 1.7)
+SF10 Q6    duckdb run 1:      44.42 ms  (load 2.0)
+SF10 Q6    duckdb run 2:      46.11 ms  (load 3.9)
+SF10 Q6    duckdb run 3:      44.17 ms  (load 3.9)
+SF10 Q6    cpu    run 1:      50.90 ms  (load 5.5)
+SF10 Q6    cpu    run 2:      51.35 ms  (load 4.6)
+SF10 Q6    cpu    run 3:      50.25 ms  (load 3.5)
+SF10 Q6    gpu    run 1:     977.99 ms  (load 3.0)
+SF10 Q6    gpu    run 2:     952.37 ms  (load 2.6)
+SF10 Q6    gpu    run 3:    1113.62 ms  (load 2.3)
+SF10 Q6    auto   run 1:      51.85 ms  (load 2.0)
+SF10 Q6    auto   run 2:      50.67 ms  (load 1.9)
+SF10 Q6    auto   run 3:      50.79 ms  (load 1.8)
+SF10 Q7    duckdb run 1:     102.57 ms  (load 1.8)
+SF10 Q7    duckdb run 2:      88.69 ms  (load 3.5)
+SF10 Q7    duckdb run 3:      91.57 ms  (load 3.5)
+SF10 Q7    cpu    run 1:     227.94 ms  (load 5.2)
+SF10 Q7    cpu    run 2:     238.52 ms  (load 3.1)
+SF10 Q7    cpu    run 3:     225.70 ms  (load 2.3)
+SF10 Q7    gpu    run 1:     440.18 ms  (load 2.6)
+SF10 Q7    gpu    run 2:     452.33 ms  (load 2.9)
+SF10 Q7    gpu    run 3:     431.07 ms  (load 2.2)
+SF10 Q7    auto   run 1:     234.84 ms  (load 1.7)
+SF10 Q7    auto   run 2:     222.61 ms  (load 1.4)
+SF10 Q7    auto   run 3:     232.56 ms  (load 1.4)
+SF10 Q8    duckdb run 1:      72.12 ms  (load 1.5)
+SF10 Q8    duckdb run 2:      74.16 ms  (load 1.5)
+SF10 Q8    duckdb run 3:      75.58 ms  (load 3.5)
+SF10 Q8    cpu    run 1:     141.03 ms  (load 5.3)
+SF10 Q8    cpu    run 2:     175.79 ms  (load 3.2)
+SF10 Q8    cpu    run 3:     167.78 ms  (load 2.2)
+SF10 Q8    gpu    run 1:     351.83 ms  (load 2.4)
+SF10 Q8    gpu    run 2:     401.21 ms  (load 2.0)
+SF10 Q8    gpu    run 3:     404.21 ms  (load 2.0)
+SF10 Q8    auto   run 1:     160.09 ms  (load 2.0)
+SF10 Q8    auto   run 2:     177.09 ms  (load 2.4)
+SF10 Q8    auto   run 3:     179.67 ms  (load 2.0)
+SF10 Q9    duckdb run 1:     533.85 ms  (load 2.1)
+SF10 Q9    duckdb run 2:     457.47 ms  (load 3.8)
+SF10 Q9    duckdb run 3:     462.78 ms  (load 5.5)
+SF10 Q9    cpu    run 1:     561.07 ms  (load 7.0)
+SF10 Q9    cpu    run 2:     582.11 ms  (load 3.9)
+SF10 Q9    cpu    run 3:     585.38 ms  (load 2.8)
+SF10 Q9    gpu    run 1:     772.55 ms  (load 2.0)
+SF10 Q9    gpu    run 2:     793.72 ms  (load 2.1)
+SF10 Q9    gpu    run 3:     753.16 ms  (load 1.7)
+SF10 Q9    auto   run 1:     550.47 ms  (load 1.6)
+SF10 Q9    auto   run 2:     573.61 ms  (load 1.6)
+SF10 Q9    auto   run 3:     542.32 ms  (load 1.4)
+SF10 Q10   duckdb run 1:     211.44 ms  (load 1.6)
+SF10 Q10   duckdb run 2:     223.24 ms  (load 3.7)
+SF10 Q10   duckdb run 3:     250.16 ms  (load 5.4)
+SF10 Q10   cpu    run 1:     127.38 ms  (load 5.1)
+SF10 Q10   cpu    run 2:     129.34 ms  (load 3.9)
+SF10 Q10   cpu    run 3:     136.50 ms  (load 2.6)
+SF10 Q10   gpu    run 1:     350.89 ms  (load 2.5)
+SF10 Q10   gpu    run 2:     339.42 ms  (load 1.9)
+SF10 Q10   gpu    run 3:     338.81 ms  (load 1.9)
+SF10 Q10   auto   run 1:     129.42 ms  (load 1.7)
+SF10 Q10   auto   run 2:     131.88 ms  (load 1.3)
+SF10 Q10   auto   run 3:     133.19 ms  (load 1.4)
+SF10 Q11   duckdb run 1:      20.23 ms  (load 1.6)
+SF10 Q11   duckdb run 2:      17.40 ms  (load 1.6)
+SF10 Q11   duckdb run 3:      17.40 ms  (load 1.6)
+SF10 Q11   cpu    run 1:     116.51 ms  (load 1.6)
+SF10 Q11   cpu    run 2:     120.50 ms  (load 1.6)
+SF10 Q11   cpu    run 3:     109.72 ms  (load 1.7)
+SF10 Q11   gpu    run 1:     115.57 ms  (load 1.7)
+SF10 Q11   gpu    run 2:     110.12 ms  (load 1.7)
+SF10 Q11   gpu    run 3:     118.20 ms  (load 1.6)
+SF10 Q11   auto   run 1:     451.89 ms  (load 1.5)
+SF10 Q11   auto   run 2:     116.47 ms  (load 1.5)
+SF10 Q11   auto   run 3:     115.24 ms  (load 1.5)
+SF10 Q12   duckdb run 1:      81.80 ms  (load 1.5)
+SF10 Q12   duckdb run 2:      82.93 ms  (load 3.1)
+SF10 Q12   duckdb run 3:     104.69 ms  (load 3.6)
+SF10 Q12   cpu    run 1:     108.99 ms  (load 3.5)
+SF10 Q12   cpu    run 2:     110.65 ms  (load 2.6)
+SF10 Q12   cpu    run 3:     106.65 ms  (load 1.9)
+SF10 Q12   gpu    run 1:     108.16 ms  (load 1.7)
+SF10 Q12   gpu    run 2:     102.21 ms  (load 3.0)
+SF10 Q12   gpu    run 3:     108.79 ms  (load 2.7)
+SF10 Q12   auto   run 1:     107.68 ms  (load 2.1)
+SF10 Q12   auto   run 2:     101.30 ms  (load 1.7)
+SF10 Q12   auto   run 3:     111.91 ms  (load 1.7)
+SF10 Q13   duckdb run 1:     251.89 ms  (load 1.5)
+SF10 Q13   duckdb run 2:     262.25 ms  (load 1.5)
+SF10 Q13   duckdb run 3:     264.71 ms  (load 1.5)
+SF10 Q13   cpu    run 1:     281.38 ms  (load 1.5)
+SF10 Q13   cpu    run 2:     261.12 ms  (load 1.4)
+SF10 Q13   cpu    run 3:     270.28 ms  (load 1.4)
+SF10 Q13   gpu    run 1:     479.21 ms  (load 2.1)
+SF10 Q13   gpu    run 2:     452.97 ms  (load 1.8)
+SF10 Q13   gpu    run 3:     468.61 ms  (load 1.8)
+SF10 Q13   auto   run 1:     445.23 ms  (load 2.0)
+SF10 Q13   auto   run 2:     264.63 ms  (load 2.2)
+SF10 Q13   auto   run 3:     340.18 ms  (load 2.7)
+SF10 Q14   duckdb run 1:      63.55 ms  (load 2.9)
+SF10 Q14   duckdb run 2:      62.25 ms  (load 2.9)
+SF10 Q14   duckdb run 3:      64.92 ms  (load 4.5)
+SF10 Q14   cpu    run 1:      61.94 ms  (load 4.5)
+SF10 Q14   cpu    run 2:      51.92 ms  (load 3.4)
+SF10 Q14   cpu    run 3:      52.41 ms  (load 2.7)
+SF10 Q14   gpu    run 1:     267.21 ms  (load 2.1)
+SF10 Q14   gpu    run 2:     267.10 ms  (load 1.8)
+SF10 Q14   gpu    run 3:     265.65 ms  (load 1.7)
+SF10 Q14   auto   run 1:      59.55 ms  (load 1.7)
+SF10 Q14   auto   run 2:      54.55 ms  (load 1.7)
+SF10 Q14   auto   run 3:      59.87 ms  (load 1.5)
+SF10 Q15   duckdb run 1:      52.69 ms  (load 1.7)
+SF10 Q15   duckdb run 2:      51.19 ms  (load 1.7)
+SF10 Q15   duckdb run 3:      54.21 ms  (load 3.6)
+SF10 Q15   cpu    run 1:      57.51 ms  (load 3.6)
+SF10 Q15   cpu    run 2:     200.67 ms  (load 2.8)
+SF10 Q15   cpu    run 3:      54.30 ms  (load 2.2)
+SF10 Q15   gpu    run 1:     968.04 ms  (load 1.8)
+SF10 Q15   gpu    run 2:     995.65 ms  (load 1.8)
+SF10 Q15   gpu    run 3:     995.71 ms  (load 1.5)
+SF10 Q15   auto   run 1:      56.82 ms  (load 1.7)
+SF10 Q15   auto   run 2:      56.23 ms  (load 1.4)
+SF10 Q15   auto   run 3:      56.16 ms  (load 1.4)
+SF10 Q16   duckdb run 1:      85.29 ms  (load 1.4)
+SF10 Q16   duckdb run 2:      87.00 ms  (load 1.4)
+SF10 Q16   duckdb run 3:      82.46 ms  (load 3.3)
+SF10 Q16   cpu    run 1:     163.34 ms  (load 3.3)
+SF10 Q16   cpu    run 2:     168.52 ms  (load 3.0)
+SF10 Q16   cpu    run 3:     169.62 ms  (load 3.2)
+SF10 Q16   gpu    run 1:     164.88 ms  (load 2.9)
+SF10 Q16   gpu    run 2:     159.45 ms  (load 2.6)
+SF10 Q16   gpu    run 3:     161.11 ms  (load 2.5)
+SF10 Q16   auto   run 1:     164.64 ms  (load 2.3)
+SF10 Q16   auto   run 2:     166.24 ms  (load 2.2)
+SF10 Q16   auto   run 3:     172.57 ms  (load 2.0)
+SF10 Q17   duckdb run 1:      55.96 ms  (load 2.8)
+SF10 Q17   duckdb run 2:      57.05 ms  (load 2.7)
+SF10 Q17   duckdb run 3:      57.36 ms  (load 2.7)
+SF10 Q17   cpu    run 1:     310.31 ms  (load 4.5)
+SF10 Q17   cpu    run 2:     319.07 ms  (load 3.3)
+SF10 Q17   cpu    run 3:     301.98 ms  (load 2.5)
+SF10 Q17   gpu    run 1:     524.41 ms  (load 2.0)
+SF10 Q17   gpu    run 2:     510.74 ms  (load 1.9)
+SF10 Q17   gpu    run 3:     510.13 ms  (load 1.7)
+SF10 Q17   auto   run 1:     303.88 ms  (load 1.5)
+SF10 Q17   auto   run 2:     307.83 ms  (load 2.2)
+SF10 Q17   auto   run 3:     300.71 ms  (load 2.1)
+SF10 Q18   duckdb run 1:     329.88 ms  (load 1.8)
+SF10 Q18   duckdb run 2:     342.79 ms  (load 1.8)
+SF10 Q18   duckdb run 3:     334.02 ms  (load 3.6)
+SF10 Q18   cpu    run 1:     494.31 ms  (load 5.3)
+SF10 Q18   cpu    run 2:     506.16 ms  (load 3.6)
+SF10 Q18   cpu    run 3:     506.04 ms  (load 3.3)
+SF10 Q18   gpu    run 1:     502.78 ms  (load 2.3)
+SF10 Q18   gpu    run 2:     498.70 ms  (load 2.0)
+SF10 Q18   gpu    run 3:     496.05 ms  (load 1.6)
+SF10 Q18   auto   run 1:     511.07 ms  (load 1.4)
+SF10 Q18   auto   run 2:     537.14 ms  (load 2.3)
+SF10 Q18   auto   run 3:     504.74 ms  (load 2.0)
+SF10 Q19   duckdb run 1:     142.45 ms  (load 1.6)
+SF10 Q19   duckdb run 2:     154.15 ms  (load 3.5)
+SF10 Q19   duckdb run 3:     140.96 ms  (load 3.5)
+SF10 Q19   cpu    run 1:     184.07 ms  (load 5.1)
+SF10 Q19   cpu    run 2:     148.73 ms  (load 4.0)
+SF10 Q19   cpu    run 3:     148.67 ms  (load 3.8)
+SF10 Q19   gpu    run 1:     157.16 ms  (load 3.1)
+SF10 Q19   gpu    run 2:     152.53 ms  (load 2.6)
+SF10 Q19   gpu    run 3:     148.80 ms  (load 2.2)
+SF10 Q19   auto   run 1:     152.00 ms  (load 1.9)
+SF10 Q19   auto   run 2:     149.16 ms  (load 1.9)
+SF10 Q19   auto   run 3:     152.09 ms  (load 1.6)
+SF10 Q20   duckdb run 1:      61.00 ms  (load 1.5)
+SF10 Q20   duckdb run 2:      62.11 ms  (load 3.7)
+SF10 Q20   duckdb run 3:      61.20 ms  (load 3.5)
+SF10 Q20   cpu    run 1:     138.11 ms  (load 3.5)
+SF10 Q20   cpu    run 2:     134.16 ms  (load 2.7)
+SF10 Q20   cpu    run 3:     158.81 ms  (load 2.3)
+SF10 Q20   gpu    run 1:     355.95 ms  (load 2.0)
+SF10 Q20   gpu    run 2:     342.78 ms  (load 1.7)
+SF10 Q20   gpu    run 3:     331.19 ms  (load 1.7)
+SF10 Q20   auto   run 1:     135.11 ms  (load 1.5)
+SF10 Q20   auto   run 2:     136.62 ms  (load 2.4)
+SF10 Q20   auto   run 3:     134.00 ms  (load 2.2)
+SF10 Q21   duckdb run 1:     338.09 ms  (load 3.1)
+SF10 Q21   duckdb run 2:     348.26 ms  (load 3.0)
+SF10 Q21   duckdb run 3:     352.17 ms  (load 3.0)
+SF10 Q21   cpu    run 1:    1222.05 ms  (load 4.7)
+SF10 Q21   cpu    run 2:    1402.82 ms  (load 3.1)
+SF10 Q21   cpu    run 3:    1356.17 ms  (load 3.3)
+SF10 Q21   gpu    run 1:    1396.32 ms  (load 2.3)
+SF10 Q21   gpu    run 2:    1460.54 ms  (load 2.1)
+SF10 Q21   gpu    run 3:    1667.32 ms  (load 3.5)
+SF10 Q21   auto   run 1:    1435.87 ms  (load 2.9)
+SF10 Q21   auto   run 2:    1640.29 ms  (load 2.1)
+SF10 Q21   auto   run 3:    1206.25 ms  (load 2.6)
+SF10 Q22   duckdb run 1:      46.90 ms  (load 2.0)
+SF10 Q22   duckdb run 2:      45.08 ms  (load 2.0)
+SF10 Q22   duckdb run 3:      47.51 ms  (load 2.0)
+SF10 Q22   cpu    run 1:      98.92 ms  (load 2.0)
+SF10 Q22   cpu    run 2:     101.25 ms  (load 1.8)
+SF10 Q22   cpu    run 3:     101.25 ms  (load 2.0)
+SF10 Q22   gpu    run 1:     316.69 ms  (load 1.8)
+SF10 Q22   gpu    run 2:     311.97 ms  (load 1.8)
+SF10 Q22   gpu    run 3:     293.98 ms  (load 1.7)
+SF10 Q22   auto   run 1:     102.60 ms  (load 1.6)
+SF10 Q22   auto   run 2:     101.70 ms  (load 1.6)
+SF10 Q22   auto   run 3:     104.35 ms  (load 1.8)
+check SF10 Q1    cpu    equal
+check SF10 Q1    gpu    equal
+check SF10 Q1    auto   equal
+check SF10 Q2    cpu    equal
+check SF10 Q2    gpu    equal
+check SF10 Q2    auto   equal
+check SF10 Q3    cpu    equal
+check SF10 Q3    gpu    equal
+check SF10 Q3    auto   equal
+check SF10 Q4    cpu    equal
+check SF10 Q4    gpu    equal
+check SF10 Q4    auto   equal
+check SF10 Q5    cpu    equal
+check SF10 Q5    gpu    equal
+check SF10 Q5    auto   equal
+check SF10 Q6    cpu    equal
+check SF10 Q6    gpu    equal
+check SF10 Q6    auto   equal
+check SF10 Q7    cpu    equal
+check SF10 Q7    gpu    equal
+check SF10 Q7    auto   equal
+check SF10 Q8    cpu    equal
+check SF10 Q8    gpu    equal
+check SF10 Q8    auto   equal
+check SF10 Q9    cpu    equal
+check SF10 Q9    gpu    equal
+check SF10 Q9    auto   equal
+check SF10 Q10   cpu    equal
+check SF10 Q10   gpu    equal
+check SF10 Q10   auto   equal
+check SF10 Q11   cpu    equal
+check SF10 Q11   gpu    equal
+check SF10 Q11   auto   equal
+check SF10 Q12   cpu    equal
+check SF10 Q12   gpu    equal
+check SF10 Q12   auto   equal
+check SF10 Q13   cpu    equal
+check SF10 Q13   gpu    equal
+check SF10 Q13   auto   equal
+check SF10 Q14   cpu    equal
+check SF10 Q14   gpu    equal
+check SF10 Q14   auto   equal
+check SF10 Q15   cpu    equal
+check SF10 Q15   gpu    equal
+check SF10 Q15   auto   equal
+check SF10 Q16   cpu    equal
+check SF10 Q16   gpu    equal
+check SF10 Q16   auto   equal
+check SF10 Q17   cpu    equal
+check SF10 Q17   gpu    equal
+check SF10 Q17   auto   equal
+check SF10 Q18   cpu    equal
+check SF10 Q18   gpu    equal
+check SF10 Q18   auto   equal
+check SF10 Q19   cpu    equal
+check SF10 Q19   gpu    equal
+check SF10 Q19   auto   equal
+check SF10 Q20   cpu    equal
+check SF10 Q20   gpu    equal
+check SF10 Q20   auto   equal
+check SF10 Q21   cpu    equal
+check SF10 Q21   gpu    equal
+check SF10 Q21   auto   equal
+check SF10 Q22   cpu    equal
+check SF10 Q22   gpu    equal
+check SF10 Q22   auto   equal
+wrote docs/bench/2026-11-12-night/sf10-tpch.md

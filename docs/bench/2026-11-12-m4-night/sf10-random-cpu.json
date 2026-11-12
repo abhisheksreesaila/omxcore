@@ -1,0 +1,2573 @@
+{
+ "SF10/r0": {
+  "sql": "SELECT c_custkey, c_acctbal FROM customer WHERE (c_mktsegment IN ('BUILDING', 'FURNITURE', 'MACHINERY')) AND (c_acctbal < 3166.7) ORDER BY c_acctbal ASC, c_custkey ASC LIMIT 200",
+  "tables": [
+   "customer"
+  ],
+  "duckdb": {
+   "ms": [
+    3.9199580205604434,
+    3.875582944601774,
+    3.8426669780164957
+   ],
+   "device_note": "",
+   "rows": 200
+  },
+  "cpu": {
+   "ms": [
+    1.699,
+    0.816,
+    0.81
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 200,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r1": {
+  "sql": "SELECT l_linestatus, SUM(l_extendedprice * (1 - l_discount)) AS a0, AVG(l_quantity) AS a1, MAX(l_extendedprice * (1 - l_discount)) AS a2 FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN supplier ON l_suppkey = s_suppkey WHERE (l_extendedprice < 10826.64) AND (o_orderpriority IN ('4-NOT SPECIFIED', '5-LOW')) AND (l_shipinstruct = 'TAKE BACK RETURN') GROUP BY l_linestatus ORDER BY a0 DESC, l_linestatus ASC",
+  "tables": [
+   "lineitem",
+   "orders",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    624.7010830556974,
+    607.6045830268413,
+    595.6427920609713
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    355.705,
+    369.674,
+    364.972
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r2": {
+  "sql": "SELECT l_linestatus, l_shipmode, AVG(l_extendedprice) AS a0, AVG(l_extendedprice) AS a1, COUNT(l_tax) AS a2 FROM lineitem WHERE TRUE GROUP BY l_linestatus, l_shipmode",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    185.65716594457626,
+    188.29000007826835,
+    167.835499974899
+   ],
+   "device_note": "",
+   "rows": 14
+  },
+  "cpu": {
+   "ms": [
+    68.293,
+    61.583,
+    59.463
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 14,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r3": {
+  "sql": "SELECT s_nationkey, p_size, SUM(p_size) AS a0, AVG(l_tax) AS a1 FROM lineitem JOIN supplier ON l_suppkey = s_suppkey JOIN part ON l_partkey = p_partkey WHERE TRUE GROUP BY s_nationkey, p_size",
+  "tables": [
+   "lineitem",
+   "part",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    343.53987500071526,
+    338.099249987863,
+    339.98866588808596
+   ],
+   "device_note": "",
+   "rows": 1250
+  },
+  "cpu": {
+   "ms": [
+    229.706,
+    223.155,
+    224.22
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1250,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r4": {
+  "sql": "SELECT o_orderpriority, o_orderstatus, SUM(o_totalprice) AS a0, COUNT(c_acctbal) AS a1, MIN(o_totalprice) AS a2 FROM orders JOIN customer ON o_custkey = c_custkey WHERE (o_totalprice < 144409.04) AND (o_orderdate >= DATE '1994-07-06' AND o_orderdate <= DATE '1995-04-20') AND (c_acctbal < 6265.79) GROUP BY o_orderpriority, o_orderstatus HAVING COUNT(c_acctbal) > 10",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    44.218750088475645,
+    40.69654201157391,
+    40.69983307272196
+   ],
+   "device_note": "",
+   "rows": 15
+  },
+  "cpu": {
+   "ms": [
+    31.118,
+    29.83,
+    29.285
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 15,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r5": {
+  "sql": "SELECT p_container, SUM(s_acctbal) AS a0, AVG(ps_availqty) AS a1, AVG(ps_supplycost) AS a2, SUM(ps_supplycost) AS a3 FROM partsupp JOIN part ON ps_partkey = p_partkey JOIN supplier ON ps_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey WHERE TRUE GROUP BY p_container ORDER BY a0 DESC, p_container ASC LIMIT 10",
+  "tables": [
+   "nation",
+   "part",
+   "partsupp",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    49.21529197599739,
+    48.58420800883323,
+    49.974124995060265
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    26.262,
+    25.251,
+    25.171
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r6": {
+  "sql": "SELECT p_mfgr, p_size, SUM(p_size) AS a0 FROM part WHERE (p_size < 43) AND (p_mfgr IN ('Manufacturer#1', 'Manufacturer#2', 'Manufacturer#3', 'Manufacturer#5')) GROUP BY p_mfgr, p_size",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    13.55354196857661,
+    12.509584077633917,
+    12.535457964986563
+   ],
+   "device_note": "",
+   "rows": 168
+  },
+  "cpu": {
+   "ms": [
+    2.603,
+    2.597,
+    2.607
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 168,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r7": {
+  "sql": "SELECT MAX(l_extendedprice * (1 - l_discount)) AS a0 FROM lineitem WHERE (l_quantity < 24.0) AND (l_extendedprice >= 5087.01 AND l_extendedprice <= 19458.72) AND (l_returnflag <> 'A')",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    152.6041249744594,
+    155.85166693199426,
+    127.05041700974107
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    52.094,
+    67.545,
+    68.109
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r8": {
+  "sql": "SELECT p_type, MAX(ps_availqty) AS a0, MAX(s_acctbal) AS a1 FROM partsupp JOIN part ON ps_partkey = p_partkey JOIN supplier ON ps_suppkey = s_suppkey WHERE TRUE GROUP BY p_type ORDER BY a0 DESC, p_type ASC",
+  "tables": [
+   "part",
+   "partsupp",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    48.34979202132672,
+    43.95595798268914,
+    44.375750003382564
+   ],
+   "device_note": "",
+   "rows": 150
+  },
+  "cpu": {
+   "ms": [
+    23.378,
+    23.15,
+    22.996
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 150,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r9": {
+  "sql": "SELECT ps_partkey, COUNT(DISTINCT p_container) AS n FROM partsupp JOIN part ON ps_partkey = p_partkey WHERE (p_mfgr = 'Manufacturer#3') GROUP BY ps_partkey ORDER BY n DESC, ps_partkey ASC",
+  "tables": [
+   "part",
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    32.89708402007818,
+    31.070458004251122,
+    31.694959034211934
+   ],
+   "device_note": "",
+   "rows": 400964
+  },
+  "cpu": {
+   "ms": [
+    49.614,
+    47.725,
+    48.427
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 400964,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r10": {
+  "sql": "SELECT c_mktsegment, c_nationkey, SUM(c_acctbal) AS a0, SUM(c_acctbal) AS a1, MAX(c_acctbal) AS a2 FROM customer WHERE (c_acctbal >= 5817.34) AND (c_mktsegment IN ('AUTOMOBILE', 'BUILDING', 'FURNITURE', 'MACHINERY')) GROUP BY c_mktsegment, c_nationkey ORDER BY a0 DESC, c_mktsegment ASC, c_nationkey ASC LIMIT 10",
+  "tables": [
+   "customer"
+  ],
+  "duckdb": {
+   "ms": [
+    5.258374963887036,
+    5.3479589987546206,
+    5.276332958601415
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    2.625,
+    1.843,
+    1.85
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r11": {
+  "sql": "SELECT p_partkey, COUNT(DISTINCT p_size) AS n FROM part WHERE (p_mfgr IN ('Manufacturer#1', 'Manufacturer#2', 'Manufacturer#4', 'Manufacturer#5')) AND (p_brand IN ('Brand#13', 'Brand#43')) AND (p_size >= 3 AND p_size <= 13) GROUP BY p_partkey ORDER BY n DESC, p_partkey ASC LIMIT 100",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    4.705708008259535,
+    4.765250021591783,
+    4.466542042791843
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    6.033,
+    6.117,
+    6.017
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r12": {
+  "sql": "SELECT c_nationkey, COUNT(DISTINCT o_orderpriority) AS n FROM orders JOIN customer ON o_custkey = c_custkey WHERE (o_orderdate >= DATE '1997-05-27') AND (o_orderpriority IN ('1-URGENT', '2-HIGH', '3-MEDIUM', '5-LOW')) AND (o_orderstatus <> 'O') GROUP BY c_nationkey HAVING COUNT(DISTINCT o_orderpriority) > 1 ORDER BY n DESC, c_nationkey ASC",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    6.218292051926255,
+    6.212124950252473,
+    6.127999979071319
+   ],
+   "device_note": "",
+   "rows": 0
+  },
+  "cpu": {
+   "ms": [
+    12.921,
+    13.587,
+    13.015
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 0,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r13": {
+  "sql": "SELECT o_orderstatus, COUNT(c_acctbal) AS a0, SUM(c_acctbal) AS a1 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (n_name <> 'RUSSIA') GROUP BY o_orderstatus HAVING COUNT(c_acctbal) > 20",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    79.26337490789592,
+    80.98812494426966,
+    79.71045898739249
+   ],
+   "device_note": "",
+   "rows": 3
+  },
+  "cpu": {
+   "ms": [
+    32.305,
+    31.72,
+    33.262
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 3,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r14": {
+  "sql": "SELECT o_custkey, o_orderpriority, o_orderstatus, SUM(o_totalprice) AS a0, MIN(o_totalprice) AS a1, MIN(o_totalprice) AS a2 FROM orders WHERE (o_orderpriority = '4-NOT SPECIFIED') AND (o_totalprice >= 166120.85) GROUP BY o_custkey, o_orderpriority, o_orderstatus ORDER BY a0 DESC, o_custkey ASC, o_orderpriority ASC, o_orderstatus ASC LIMIT 10",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    38.57579198665917,
+    38.7062500230968,
+    38.93183299805969
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    34.415,
+    34.14,
+    35.382
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r15": {
+  "sql": "SELECT o_orderstatus, l_shipinstruct, l_linestatus, MAX(o_totalprice) AS a0, MAX(l_discount) AS a1, SUM(p_size) AS a2 FROM lineitem JOIN supplier ON l_suppkey = s_suppkey JOIN orders ON l_orderkey = o_orderkey JOIN part ON l_partkey = p_partkey WHERE (l_quantity < 43.0) GROUP BY o_orderstatus, l_shipinstruct, l_linestatus ORDER BY a0 DESC, o_orderstatus ASC, l_shipinstruct ASC, l_linestatus ASC LIMIT 100",
+  "tables": [
+   "lineitem",
+   "orders",
+   "part",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    1208.029333036393,
+    1106.7817090079188,
+    1101.199374999851
+   ],
+   "device_note": "",
+   "rows": 16
+  },
+  "cpu": {
+   "ms": [
+    653.513,
+    640.111,
+    627.035
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 16,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r16": {
+  "sql": "SELECT MIN(p_size) AS a0, COUNT(p_size) AS a1, SUM(p_size) AS a2 FROM part WHERE (p_container IN ('MED BAG', 'SM CAN')) AND (p_type <> 'MEDIUM BRUSHED COPPER') AND (p_size < 19)",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    7.106875069439411,
+    4.773583030328155,
+    4.752916982397437
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    1.936,
+    1.264,
+    1.275
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r17": {
+  "sql": "SELECT DISTINCT n_name, c_mktsegment FROM customer JOIN nation ON c_nationkey = n_nationkey WHERE (c_acctbal < -784.52) AND (c_mktsegment <> 'HOUSEHOLD')",
+  "tables": [
+   "customer",
+   "nation"
+  ],
+  "duckdb": {
+   "ms": [
+    2.574040903709829,
+    2.5990420253947377,
+    2.4664170341566205
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    2.807,
+    1.425,
+    1.442
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r18": {
+  "sql": "SELECT p_brand, l_shipinstruct, COUNT(l_quantity) AS a0, MIN(p_size) AS a1, SUM(o_totalprice) AS a2 FROM lineitem JOIN part ON l_partkey = p_partkey JOIN supplier ON l_suppkey = s_suppkey JOIN orders ON l_orderkey = o_orderkey WHERE (o_totalprice >= 177206.8 AND o_totalprice <= 212358.47) GROUP BY p_brand, l_shipinstruct ORDER BY a0 DESC, p_brand ASC, l_shipinstruct ASC LIMIT 10",
+  "tables": [
+   "lineitem",
+   "orders",
+   "part",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    496.91566708497703,
+    467.4743750365451,
+    465.94829205423594
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    340.792,
+    332.213,
+    322.19
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r19": {
+  "sql": "SELECT l_shipmode, MIN(l_discount) AS a0, MIN(l_extendedprice * (1 - l_discount)) AS a1, AVG(l_extendedprice) AS a2, SUM(l_quantity) AS a3 FROM lineitem WHERE (l_shipinstruct IN ('COLLECT COD', 'DELIVER IN PERSON', 'NONE', 'TAKE BACK RETURN')) GROUP BY l_shipmode ORDER BY a0 ASC, l_shipmode ASC",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    438.2237909594551,
+    427.7234160108492,
+    389.3433330813423
+   ],
+   "device_note": "",
+   "rows": 7
+  },
+  "cpu": {
+   "ms": [
+    123.19,
+    119.292,
+    107.774
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 7,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r20": {
+  "sql": "SELECT o_orderpriority, MAX(c_acctbal) AS a0, MAX(o_totalprice) AS a1, SUM(c_acctbal) AS a2 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (o_orderdate >= DATE '1995-07-25') GROUP BY o_orderpriority",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    65.35033392719924,
+    61.42449995968491,
+    62.36637500114739
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    29.936,
+    28.022,
+    28.251
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r21": {
+  "sql": "SELECT c_mktsegment, COUNT(c_acctbal) AS a0, MAX(c_acctbal) AS a1 FROM customer JOIN nation ON c_nationkey = n_nationkey WHERE (c_mktsegment IN ('AUTOMOBILE', 'BUILDING', 'FURNITURE', 'MACHINERY')) AND (c_acctbal >= 7136.99) GROUP BY c_mktsegment ORDER BY a0 DESC, c_mktsegment ASC LIMIT 10",
+  "tables": [
+   "customer",
+   "nation"
+  ],
+  "duckdb": {
+   "ms": [
+    4.236625041812658,
+    4.162749974057078,
+    4.510249942541122
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    2.137,
+    2.13,
+    2.143
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r22": {
+  "sql": "SELECT o_orderpriority, SUM(c_acctbal) AS a0, AVG(o_totalprice) AS a1, AVG(c_acctbal) AS a2 FROM orders JOIN customer ON o_custkey = c_custkey WHERE (c_mktsegment = 'FURNITURE') GROUP BY o_orderpriority",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    41.71587503515184,
+    37.02766599599272,
+    36.79462510626763
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    31.46,
+    31.551,
+    31.628
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r23": {
+  "sql": "SELECT l_returnflag, s_nationkey, COUNT(l_tax) AS a0 FROM lineitem JOIN supplier ON l_suppkey = s_suppkey WHERE (l_shipinstruct IN ('DELIVER IN PERSON', 'TAKE BACK RETURN')) AND (s_acctbal >= -787.58) GROUP BY l_returnflag, s_nationkey",
+  "tables": [
+   "lineitem",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    258.3836669800803,
+    257.2317080339417,
+    255.1762079820037
+   ],
+   "device_note": "",
+   "rows": 75
+  },
+  "cpu": {
+   "ms": [
+    133.535,
+    131.227,
+    127.681
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 75,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r24": {
+  "sql": "SELECT l_orderkey, l_linenumber, l_quantity, l_discount FROM lineitem WHERE (l_receiptdate < DATE '1997-11-15') ORDER BY l_quantity ASC, l_orderkey ASC, l_linenumber ASC LIMIT 10",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    174.4904579827562,
+    165.5133330496028,
+    165.87654210161418
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    70.923,
+    76.93,
+    71.781
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r25": {
+  "sql": "SELECT l_orderkey, l_linenumber, l_tax, l_quantity FROM lineitem WHERE (l_extendedprice >= 5087.01) AND (l_quantity >= 37.0) ORDER BY l_tax DESC, l_orderkey ASC, l_linenumber ASC LIMIT 10",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    253.29483300447464,
+    247.5400420371443,
+    241.22941703535616
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    80.604,
+    94.021,
+    88.077
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r26": {
+  "sql": "SELECT o_orderpriority, SUM(c_acctbal) AS a0, MAX(c_acctbal) AS a1 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (o_orderdate >= DATE '1993-06-16' AND o_orderdate <= DATE '1994-10-10') AND (c_mktsegment IN ('BUILDING', 'HOUSEHOLD')) AND (c_acctbal >= -784.52 AND c_acctbal <= 1429.5) GROUP BY o_orderpriority ORDER BY a0 DESC, o_orderpriority ASC",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    27.467167004942894,
+    24.03437497559935,
+    23.88004190288484
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    16.944,
+    17.976,
+    17.456
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r27": {
+  "sql": "SELECT o_shippriority, COUNT(DISTINCT c_mktsegment) AS n FROM orders JOIN customer ON o_custkey = c_custkey WHERE TRUE GROUP BY o_shippriority ORDER BY n DESC, o_shippriority ASC LIMIT 20",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    95.64970794599503,
+    95.0099159963429,
+    94.15866597555578
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    35.359,
+    34.028,
+    34.153
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r28": {
+  "sql": "SELECT l_shipinstruct, l_linestatus, SUM(l_extendedprice * (1 - l_discount)) AS a0, SUM(l_extendedprice * (1 - l_discount)) AS a1 FROM lineitem WHERE (l_receiptdate < DATE '1997-08-11') GROUP BY l_shipinstruct, l_linestatus ORDER BY a0 DESC, l_shipinstruct ASC, l_linestatus ASC LIMIT 10",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    323.5603750217706,
+    312.74125003255904,
+    319.3903750507161
+   ],
+   "device_note": "",
+   "rows": 8
+  },
+  "cpu": {
+   "ms": [
+    107.287,
+    142.946,
+    127.225
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 8,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r29": {
+  "sql": "SELECT DISTINCT l_shipinstruct FROM lineitem JOIN supplier ON l_suppkey = s_suppkey WHERE (l_discount >= 0.05) AND (l_shipmode = 'AIR')",
+  "tables": [
+   "lineitem",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    257.80533300712705,
+    254.98724996577948,
+    252.60300002992153
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    80.074,
+    80.63,
+    91.644
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r30": {
+  "sql": "SELECT DISTINCT o_orderpriority, o_orderstatus FROM orders WHERE (o_orderpriority = '4-NOT SPECIFIED')",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    30.063375015743077,
+    27.636375045403838,
+    27.956082951277494
+   ],
+   "device_note": "",
+   "rows": 3
+  },
+  "cpu": {
+   "ms": [
+    6.405,
+    6.678,
+    6.475
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 3,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r31": {
+  "sql": "SELECT p_mfgr, p_brand, SUM(p_size) AS a0, COUNT(p_size) AS a1 FROM part WHERE TRUE GROUP BY p_mfgr, p_brand HAVING COUNT(p_size) > 2",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    7.667249999940395,
+    6.994582945480943,
+    7.117917062714696
+   ],
+   "device_note": "",
+   "rows": 25
+  },
+  "cpu": {
+   "ms": [
+    1.765,
+    1.773,
+    1.792
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 25,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r32": {
+  "sql": "SELECT o_orderstatus, MIN(o_totalprice) AS a0 FROM orders WHERE (o_orderpriority <> '4-NOT SPECIFIED') GROUP BY o_orderstatus",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    26.519707986153662,
+    26.247916975989938,
+    26.533541968092322
+   ],
+   "device_note": "",
+   "rows": 3
+  },
+  "cpu": {
+   "ms": [
+    10.376,
+    10.428,
+    11.168
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 3,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r33": {
+  "sql": "SELECT n_name, MIN(c_acctbal) AS a0, AVG(o_totalprice) AS a1, SUM(o_totalprice) AS a2, MIN(c_acctbal) AS a3 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (c_mktsegment IN ('AUTOMOBILE', 'BUILDING', 'FURNITURE')) AND (c_acctbal >= 3166.7) GROUP BY n_name",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    62.91125004645437,
+    62.853791983798146,
+    63.154041999951005
+   ],
+   "device_note": "",
+   "rows": 25
+  },
+  "cpu": {
+   "ms": [
+    37.264,
+    38.036,
+    37.164
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 25,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r34": {
+  "sql": "SELECT DISTINCT ps_suppkey FROM partsupp WHERE (ps_availqty >= 4605)",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    17.98700005747378,
+    17.977125011384487,
+    18.800957943312824
+   ],
+   "device_note": "",
+   "rows": 100000
+  },
+  "cpu": {
+   "ms": [
+    7.522,
+    7.493,
+    7.336
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r35": {
+  "sql": "SELECT DISTINCT ps_suppkey FROM partsupp WHERE (ps_availqty >= 3409) AND (ps_supplycost >= 61.36 AND ps_supplycost <= 260.84)",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    7.641791948117316,
+    7.642750046215951,
+    7.644667057320476
+   ],
+   "device_note": "",
+   "rows": 99999
+  },
+  "cpu": {
+   "ms": [
+    8.111,
+    8.021,
+    8.562
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 99999,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r36": {
+  "sql": "SELECT SUM(l_quantity) AS a0, SUM(l_extendedprice) AS a1, COUNT(l_tax) AS a2 FROM lineitem WHERE TRUE",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    101.98195895645767,
+    98.0953749967739,
+    116.92345899064094
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    45.822,
+    44.268,
+    52.579
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r37": {
+  "sql": "SELECT l_linestatus, l_returnflag, MAX(l_quantity) AS a0 FROM lineitem WHERE (l_extendedprice < 65867.5) AND (l_returnflag IN ('A', 'N', 'R')) GROUP BY l_linestatus, l_returnflag",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    240.00266706570983,
+    242.23020893987268,
+    249.6764159295708
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    147.493,
+    141.967,
+    140.478
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r38": {
+  "sql": "SELECT c_custkey, c_acctbal FROM customer WHERE TRUE ORDER BY c_acctbal ASC, c_custkey ASC LIMIT 50",
+  "tables": [
+   "customer"
+  ],
+  "duckdb": {
+   "ms": [
+    3.289208048954606,
+    1.2048339704051614,
+    1.2351250043138862
+   ],
+   "device_note": "",
+   "rows": 50
+  },
+  "cpu": {
+   "ms": [
+    0.659,
+    0.661,
+    0.623
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 50,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r39": {
+  "sql": "SELECT o_shippriority, o_orderpriority, o_orderstatus, COUNT(o_totalprice) AS a0, MIN(o_totalprice) AS a1, SUM(c_acctbal) AS a2 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (o_orderstatus = 'P') GROUP BY o_shippriority, o_orderpriority, o_orderstatus",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    42.46887506451458,
+    35.76841705944389,
+    37.99866605550051
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    36.195,
+    36.031,
+    36.81
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r40": {
+  "sql": "SELECT l_suppkey, COUNT(DISTINCT l_returnflag) AS n FROM lineitem WHERE (l_receiptdate >= DATE '1994-06-16') AND (l_discount >= 0.06 AND l_discount <= 0.07) GROUP BY l_suppkey ORDER BY n DESC, l_suppkey ASC LIMIT 100",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    264.24162497278303,
+    205.42254205793142,
+    241.86425004154444
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    113.394,
+    142.193,
+    120.587
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r41": {
+  "sql": "SELECT ps_partkey, ps_suppkey, ps_supplycost, ps_availqty FROM partsupp WHERE (ps_supplycost >= 380.85 AND ps_supplycost <= 580.1) ORDER BY ps_supplycost ASC, ps_partkey ASC, ps_suppkey ASC LIMIT 200",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    8.216749993152916,
+    5.774750025011599,
+    5.854999995790422
+   ],
+   "device_note": "",
+   "rows": 200
+  },
+  "cpu": {
+   "ms": [
+    4.571,
+    4.705,
+    4.604
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 200,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r42": {
+  "sql": "SELECT l_suppkey, l_returnflag, l_shipmode, SUM(l_extendedprice * (1 - l_discount)) AS a0, SUM(l_quantity) AS a1, COUNT(l_tax) AS a2, SUM(l_tax) AS a3 FROM lineitem WHERE (l_receiptdate < DATE '1998-05-27') AND (l_discount < 0.09) GROUP BY l_suppkey, l_returnflag, l_shipmode ORDER BY a0 ASC, l_suppkey ASC, l_returnflag ASC, l_shipmode ASC LIMIT 100",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    1673.0235000140965,
+    1755.3125420818105,
+    2031.539125018753
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    624.459,
+    590.713,
+    574.769
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r43": {
+  "sql": "SELECT o_custkey, o_shippriority, o_orderstatus, AVG(o_totalprice) AS a0, AVG(o_totalprice) AS a1, MAX(o_totalprice) AS a2, SUM(o_totalprice) AS a3 FROM orders WHERE (o_orderstatus IN ('F', 'O', 'P')) GROUP BY o_custkey, o_shippriority, o_orderstatus",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    262.4633749946952,
+    261.8671669624746,
+    251.02958304341882
+   ],
+   "device_note": "",
+   "rows": 2306136
+  },
+  "cpu": {
+   "ms": [
+    233.948,
+    234.529,
+    236.197
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2306136,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r44": {
+  "sql": "SELECT l_orderkey, l_linenumber, l_discount, l_tax FROM lineitem WHERE (l_receiptdate < DATE '1993-02-19') AND (l_shipdate >= DATE '1992-04-18' AND l_shipdate <= DATE '1993-02-03') AND (l_quantity < 49.0) ORDER BY l_discount ASC, l_orderkey ASC, l_linenumber ASC LIMIT 200",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    309.3081669649109,
+    305.6207080371678,
+    302.09145904518664
+   ],
+   "device_note": "",
+   "rows": 200
+  },
+  "cpu": {
+   "ms": [
+    159.994,
+    214.74,
+    199.895
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 200,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r45": {
+  "sql": "SELECT c_mktsegment, SUM(c_acctbal) AS a0, MIN(c_acctbal) AS a1, MIN(c_acctbal) AS a2, AVG(c_acctbal) AS a3 FROM customer JOIN nation ON c_nationkey = n_nationkey WHERE TRUE GROUP BY c_mktsegment ORDER BY a0 ASC, c_mktsegment ASC LIMIT 100",
+  "tables": [
+   "customer",
+   "nation"
+  ],
+  "duckdb": {
+   "ms": [
+    8.85250000283122,
+    4.798540961928666,
+    4.984125029295683
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    4.489,
+    2.463,
+    2.356
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r46": {
+  "sql": "SELECT c_mktsegment, c_nationkey, SUM(c_acctbal) AS a0 FROM customer WHERE TRUE GROUP BY c_mktsegment, c_nationkey",
+  "tables": [
+   "customer"
+  ],
+  "duckdb": {
+   "ms": [
+    4.824624978937209,
+    4.844457958824933,
+    4.762041964568198
+   ],
+   "device_note": "",
+   "rows": 125
+  },
+  "cpu": {
+   "ms": [
+    2.862,
+    1.855,
+    1.869
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 125,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r47": {
+  "sql": "SELECT MIN(l_tax) AS a0 FROM lineitem WHERE (l_extendedprice >= 48251.5) AND (l_returnflag IN ('A', 'N', 'R')) AND (l_shipdate >= DATE '1992-04-18' AND l_shipdate <= DATE '1993-02-03')",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    190.16541703604162,
+    184.59891702514142,
+    190.58166700415313
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    143.057,
+    119.252,
+    119.393
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r48": {
+  "sql": "SELECT DISTINCT ps_suppkey FROM partsupp WHERE (ps_availqty < 1802) AND (ps_supplycost >= 141.43 AND ps_supplycost <= 300.97) ORDER BY ps_suppkey ASC",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    8.775208028964698,
+    6.535332999192178,
+    6.629584007896483
+   ],
+   "device_note": "",
+   "rows": 90357
+  },
+  "cpu": {
+   "ms": [
+    10.217,
+    9.228,
+    9.28
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 90357,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r49": {
+  "sql": "SELECT ps_suppkey, COUNT(ps_availqty) AS a0, COUNT(ps_availqty) AS a1, AVG(ps_supplycost) AS a2, AVG(ps_supplycost) AS a3 FROM partsupp WHERE (ps_availqty >= 6603 AND ps_availqty <= 7798) AND (ps_supplycost >= 61.36 AND ps_supplycost <= 260.84) GROUP BY ps_suppkey ORDER BY a0 DESC, ps_suppkey ASC LIMIT 10",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    6.636000005528331,
+    5.720083019696176,
+    5.653166910633445
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    7.829,
+    9.243,
+    8.346
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r50": {
+  "sql": "SELECT o_shippriority, COUNT(DISTINCT o_orderpriority) AS n FROM orders JOIN customer ON o_custkey = c_custkey WHERE (o_orderpriority <> '5-LOW') AND (o_orderdate < DATE '1993-03-10') AND (c_mktsegment IN ('FURNITURE', 'MACHINERY')) GROUP BY o_shippriority HAVING COUNT(DISTINCT o_orderpriority) > 2 ORDER BY n DESC, o_shippriority ASC LIMIT 100",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    38.545874995179474,
+    35.714416997507215,
+    35.63704201951623
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    21.042,
+    20.329,
+    22.422
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r51": {
+  "sql": "SELECT l_linestatus, AVG(l_extendedprice * (1 - l_discount)) AS a0 FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE (l_shipinstruct IN ('COLLECT COD', 'DELIVER IN PERSON', 'NONE', 'TAKE BACK RETURN')) AND (o_orderdate >= DATE '1995-04-20') GROUP BY l_linestatus",
+  "tables": [
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    575.6598750595003,
+    584.7246251069009,
+    573.2564169447869
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    329.884,
+    297.396,
+    302.609
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r52": {
+  "sql": "SELECT l_returnflag, l_shipinstruct, SUM(l_extendedprice) AS a0 FROM lineitem JOIN supplier ON l_suppkey = s_suppkey JOIN part ON l_partkey = p_partkey JOIN nation ON s_nationkey = n_nationkey WHERE (l_quantity >= 12.0) AND (l_shipdate >= DATE '1995-12-28') AND (p_mfgr = 'Manufacturer#1') GROUP BY l_returnflag, l_shipinstruct",
+  "tables": [
+   "lineitem",
+   "nation",
+   "part",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    347.46641595847905,
+    377.20612494740635,
+    382.47704098466784
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    233.614,
+    232.437,
+    231.093
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r53": {
+  "sql": "SELECT p_size, SUM(p_size) AS a0, SUM(p_size) AS a1 FROM part WHERE (p_mfgr IN ('Manufacturer#1', 'Manufacturer#2', 'Manufacturer#4', 'Manufacturer#5')) AND (p_container <> 'MED BAG') AND (p_type = 'LARGE PLATED STEEL') GROUP BY p_size",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    8.897208026610315,
+    5.207833019085228,
+    5.227499990724027
+   ],
+   "device_note": "",
+   "rows": 50
+  },
+  "cpu": {
+   "ms": [
+    2.598,
+    1.763,
+    1.767
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 50,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r54": {
+  "sql": "SELECT p_size, p_brand, p_container, AVG(p_size) AS a0, MAX(p_size) AS a1, AVG(p_size) AS a2 FROM part WHERE (p_type IN ('PROMO BRUSHED TIN', 'SMALL BURNISHED TIN')) AND (p_mfgr IN ('Manufacturer#1', 'Manufacturer#2')) GROUP BY p_size, p_brand, p_container ORDER BY a0 DESC, p_size ASC, p_brand ASC, p_container ASC LIMIT 10",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    9.517917060293257,
+    7.757166982628405,
+    7.800084073096514
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    4.467,
+    3.684,
+    3.664
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r55": {
+  "sql": "SELECT o_orderstatus, o_orderpriority, AVG(o_totalprice) AS a0, MAX(o_totalprice) AS a1, MIN(o_totalprice) AS a2, AVG(o_totalprice) AS a3 FROM orders WHERE (o_orderpriority = '2-HIGH') GROUP BY o_orderstatus, o_orderpriority",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    28.422374976798892,
+    27.395999990403652,
+    27.324583032168448
+   ],
+   "device_note": "",
+   "rows": 3
+  },
+  "cpu": {
+   "ms": [
+    7.731,
+    7.776,
+    7.676
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 3,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r56": {
+  "sql": "SELECT DISTINCT s_nationkey FROM lineitem JOIN supplier ON l_suppkey = s_suppkey WHERE (s_acctbal >= 2328.24 AND s_acctbal <= 3623.7) AND (l_shipinstruct IN ('COLLECT COD', 'DELIVER IN PERSON', 'NONE', 'TAKE BACK RETURN')) ORDER BY s_nationkey ASC",
+  "tables": [
+   "lineitem",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    282.43654198013246,
+    292.46775002684444,
+    278.1797080533579
+   ],
+   "device_note": "",
+   "rows": 25
+  },
+  "cpu": {
+   "ms": [
+    93.036,
+    93.341,
+    90.616
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 25,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r57": {
+  "sql": "SELECT ps_suppkey, MIN(ps_supplycost) AS a0, COUNT(ps_supplycost) AS a1, SUM(ps_availqty) AS a2, AVG(ps_supplycost) AS a3 FROM partsupp WHERE TRUE GROUP BY ps_suppkey",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    82.51500001642853,
+    83.24270800221711,
+    82.28524995502084
+   ],
+   "device_note": "",
+   "rows": 100000
+  },
+  "cpu": {
+   "ms": [
+    17.741,
+    17.12,
+    17.333
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r58": {
+  "sql": "SELECT o_shippriority, o_orderstatus, MAX(o_totalprice) AS a0 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (o_orderstatus IN ('F', 'O', 'P')) GROUP BY o_shippriority, o_orderstatus ORDER BY a0 DESC, o_shippriority ASC, o_orderstatus ASC LIMIT 100",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    104.75658299401402,
+    104.15783303324133,
+    104.42275006789714
+   ],
+   "device_note": "",
+   "rows": 3
+  },
+  "cpu": {
+   "ms": [
+    37.853,
+    39.395,
+    38.212
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 3,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r59": {
+  "sql": "SELECT o_shippriority, COUNT(l_extendedprice) AS a0, AVG(l_extendedprice * (1 - l_discount)) AS a1, COUNT(l_quantity) AS a2 FROM lineitem JOIN part ON l_partkey = p_partkey JOIN orders ON l_orderkey = o_orderkey JOIN supplier ON l_suppkey = s_suppkey WHERE (l_quantity >= 26.0) AND (s_acctbal >= 6720.91) GROUP BY o_shippriority ORDER BY a0 DESC, o_shippriority ASC LIMIT 100",
+  "tables": [
+   "lineitem",
+   "orders",
+   "part",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    650.032417033799,
+    626.0017080930993,
+    648.2884580036625
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    487.75,
+    470.564,
+    477.745
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r60": {
+  "sql": "SELECT o_orderpriority, SUM(o_totalprice) AS a0, COUNT(o_totalprice) AS a1, MAX(o_totalprice) AS a2, SUM(c_acctbal) AS a3 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (n_name IN ('ARGENTINA', 'BRAZIL', 'INDONESIA')) GROUP BY o_orderpriority",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    35.0810419768095,
+    30.626917025074363,
+    30.65008402336389
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    34.439,
+    33.946,
+    33.099
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r61": {
+  "sql": "SELECT l_suppkey, COUNT(DISTINCT l_shipinstruct) AS n FROM lineitem WHERE (l_returnflag = 'N') AND (l_shipdate >= DATE '1995-03-16') GROUP BY l_suppkey ORDER BY n DESC, l_suppkey ASC",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    483.1288340501487,
+    493.49887506105006,
+    531.4165420131758
+   ],
+   "device_note": "",
+   "rows": 100000
+  },
+  "cpu": {
+   "ms": [
+    212.604,
+    220.49,
+    222.986
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r62": {
+  "sql": "SELECT l_shipmode, l_linestatus, MAX(l_tax) AS a0 FROM lineitem JOIN part ON l_partkey = p_partkey WHERE (p_container <> 'WRAP BAG') AND (l_shipmode <> 'FOB') GROUP BY l_shipmode, l_linestatus",
+  "tables": [
+   "lineitem",
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    448.59375001396984,
+    444.0615000203252,
+    447.34195806086063
+   ],
+   "device_note": "",
+   "rows": 12
+  },
+  "cpu": {
+   "ms": [
+    167.142,
+    163.849,
+    171.902
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 12,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r63": {
+  "sql": "SELECT p_size, COUNT(DISTINCT p_container) AS n FROM part WHERE (p_container = 'SM BAG') AND (p_type = 'ECONOMY PLATED TIN') GROUP BY p_size HAVING COUNT(DISTINCT p_container) > 3 ORDER BY n DESC, p_size ASC LIMIT 20",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    5.774957942776382,
+    4.492665990255773,
+    4.6439169673249125
+   ],
+   "device_note": "",
+   "rows": 0
+  },
+  "cpu": {
+   "ms": [
+    1.245,
+    1.337,
+    1.305
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 0,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r64": {
+  "sql": "SELECT s_nationkey, COUNT(DISTINCT l_shipmode) AS n FROM lineitem JOIN supplier ON l_suppkey = s_suppkey WHERE TRUE GROUP BY s_nationkey ORDER BY n DESC, s_nationkey ASC LIMIT 100",
+  "tables": [
+   "lineitem",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    164.02470797766,
+    161.2677079392597,
+    162.50775009393692
+   ],
+   "device_note": "",
+   "rows": 25
+  },
+  "cpu": {
+   "ms": [
+    114.131,
+    115.359,
+    124.522
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 25,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r65": {
+  "sql": "SELECT o_orderkey, o_totalprice, c_acctbal FROM orders JOIN customer ON o_custkey = c_custkey WHERE (o_orderstatus IN ('F', 'O', 'P')) AND (c_acctbal >= 5368.49 AND c_acctbal <= 7136.99) AND (c_mktsegment <> 'HOUSEHOLD') ORDER BY o_totalprice DESC, o_orderkey ASC LIMIT 200",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    30.494708102196455,
+    27.487416984513402,
+    27.424875064752996
+   ],
+   "device_note": "",
+   "rows": 200
+  },
+  "cpu": {
+   "ms": [
+    31.783,
+    31.939,
+    32.87
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 200,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r66": {
+  "sql": "SELECT o_orderstatus, o_shippriority, o_orderpriority, MAX(o_totalprice) AS a0, COUNT(o_totalprice) AS a1 FROM orders WHERE (o_totalprice >= 200197.57) AND (o_orderstatus = 'P') AND (o_orderpriority IN ('2-HIGH', '4-NOT SPECIFIED')) GROUP BY o_orderstatus, o_shippriority, o_orderpriority",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    22.01379102189094,
+    22.078665904700756,
+    22.411457961425185
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    13.168,
+    13.497,
+    15.08
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r67": {
+  "sql": "SELECT l_shipmode, SUM(l_extendedprice * (1 - l_discount)) AS a0 FROM lineitem WHERE (l_extendedprice >= 39600.72 AND l_extendedprice <= 51216.75) AND (l_receiptdate >= DATE '1994-06-16' AND l_receiptdate <= DATE '1995-03-31') AND (l_shipdate >= DATE '1992-07-25' AND l_shipdate <= DATE '1993-11-19') GROUP BY l_shipmode",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    89.16600001975894,
+    95.6364170415327,
+    104.96229201089591
+   ],
+   "device_note": "",
+   "rows": 0
+  },
+  "cpu": {
+   "ms": [
+    71.33,
+    69.949,
+    65.815
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 0,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r68": {
+  "sql": "SELECT l_orderkey, COUNT(DISTINCT l_returnflag) AS n FROM lineitem WHERE (l_extendedprice >= 30974.34 AND l_extendedprice <= 42480.4) AND (l_shipdate >= DATE '1995-03-16' AND l_shipdate <= DATE '1995-12-28') AND (l_shipmode = 'AIR') GROUP BY l_orderkey ORDER BY n DESC, l_orderkey ASC",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    246.73745792824775,
+    236.01766698993742,
+    237.00395901687443
+   ],
+   "device_note": "",
+   "rows": 157881
+  },
+  "cpu": {
+   "ms": [
+    147.799,
+    145.128,
+    140.265
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 157881,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r69": {
+  "sql": "SELECT l_shipinstruct, l_suppkey, l_linestatus, AVG(l_discount) AS a0, MAX(l_extendedprice) AS a1, MAX(l_quantity) AS a2, SUM(l_extendedprice * (1 - l_discount)) AS a3 FROM lineitem WHERE (l_discount >= 0.05 AND l_discount <= 0.06) GROUP BY l_shipinstruct, l_suppkey, l_linestatus ORDER BY a0 DESC, l_shipinstruct ASC, l_suppkey ASC, l_linestatus ASC LIMIT 100",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    846.6110830195248,
+    820.7258749753237,
+    825.2446250990033
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    289.684,
+    267.452,
+    269.274
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r70": {
+  "sql": "SELECT o_custkey, AVG(o_totalprice) AS a0 FROM orders WHERE (o_orderstatus = 'F') AND (o_orderdate >= DATE '1993-09-20' AND o_orderdate <= DATE '1995-01-14') AND (o_totalprice >= 155188.18 AND o_totalprice <= 200197.57) GROUP BY o_custkey",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    20.89916600380093,
+    18.38712499011308,
+    18.134874990209937
+   ],
+   "device_note": "",
+   "rows": 374339
+  },
+  "cpu": {
+   "ms": [
+    36.761,
+    35.233,
+    35.698
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 374339,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r71": {
+  "sql": "SELECT AVG(l_extendedprice) AS a0 FROM lineitem WHERE (l_shipdate < DATE '1994-05-31') AND (l_shipinstruct = 'DELIVER IN PERSON')",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    147.64824998565018,
+    156.3531660940498,
+    164.83533405698836
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    63.564,
+    59.553,
+    74.979
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r72": {
+  "sql": "SELECT l_linestatus, l_returnflag, MAX(l_quantity) AS a0, MIN(l_quantity) AS a1 FROM lineitem WHERE (l_shipmode <> 'SHIP') AND (l_shipdate >= DATE '1994-12-10' AND l_shipdate <= DATE '1995-09-23') GROUP BY l_linestatus, l_returnflag",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    225.0224589370191,
+    222.8651250479743,
+    219.1882919287309
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    117.937,
+    120.855,
+    134.276
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r73": {
+  "sql": "SELECT p_mfgr, AVG(l_tax) AS a0, MAX(l_extendedprice) AS a1, MIN(p_size) AS a2 FROM lineitem JOIN part ON l_partkey = p_partkey JOIN orders ON l_orderkey = o_orderkey JOIN customer ON o_custkey = c_custkey WHERE (c_mktsegment IN ('BUILDING', 'HOUSEHOLD', 'MACHINERY')) AND (l_shipdate < DATE '1992-04-18') GROUP BY p_mfgr",
+  "tables": [
+   "customer",
+   "lineitem",
+   "orders",
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    493.38391702622175,
+    606.7326249321923,
+    584.3206669669598
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    561.21,
+    603.847,
+    567.407
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r74": {
+  "sql": "SELECT DISTINCT l_suppkey, o_shippriority, l_linestatus FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE (l_shipdate >= DATE '1993-02-03') AND (l_receiptdate >= DATE '1996-01-12') ORDER BY l_suppkey ASC, o_shippriority ASC, l_linestatus ASC",
+  "tables": [
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    737.256082938984,
+    722.9499169625342,
+    702.6967499405146
+   ],
+   "device_note": "",
+   "rows": 100000
+  },
+  "cpu": {
+   "ms": [
+    381.73,
+    368.292,
+    390.918
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r75": {
+  "sql": "SELECT n_name, COUNT(DISTINCT c_custkey) AS n FROM customer JOIN nation ON c_nationkey = n_nationkey WHERE (n_name IN ('GERMANY', 'VIETNAM')) AND (c_mktsegment IN ('BUILDING', 'FURNITURE', 'HOUSEHOLD')) AND (c_acctbal >= -784.52) GROUP BY n_name ORDER BY n DESC, n_name ASC",
+  "tables": [
+   "customer",
+   "nation"
+  ],
+  "duckdb": {
+   "ms": [
+    11.00262498948723,
+    5.684750038199127,
+    5.720457993447781
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    9.699,
+    9.093,
+    9.079
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r76": {
+  "sql": "SELECT AVG(p_size) AS a0, SUM(p_size) AS a1, AVG(p_size) AS a2 FROM part WHERE (p_brand IN ('Brand#25', 'Brand#55')) AND (p_container IN ('JUMBO JAR', 'LG PACK', 'MED JAR')) AND (p_size >= 15)",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    6.562499911524355,
+    5.954041029326618,
+    5.969166988506913
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    1.619,
+    1.635,
+    1.637
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r77": {
+  "sql": "SELECT p_size, p_brand, p_type, MIN(ps_availqty) AS a0 FROM partsupp JOIN part ON ps_partkey = p_partkey WHERE (p_mfgr = 'Manufacturer#3') GROUP BY p_size, p_brand, p_type",
+  "tables": [
+   "part",
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    28.002707986161113,
+    27.035375009290874,
+    26.999124907888472
+   ],
+   "device_note": "",
+   "rows": 37499
+  },
+  "cpu": {
+   "ms": [
+    20.358,
+    20.702,
+    20.747
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 37499,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r78": {
+  "sql": "SELECT l_returnflag, l_linestatus, l_shipmode, MIN(l_tax) AS a0, COUNT(l_tax) AS a1 FROM lineitem JOIN supplier ON l_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey WHERE (l_shipinstruct <> 'TAKE BACK RETURN') AND (l_quantity >= 14.0 AND l_quantity <= 24.0) GROUP BY l_returnflag, l_linestatus, l_shipmode ORDER BY a0 ASC, l_returnflag ASC, l_linestatus ASC, l_shipmode ASC LIMIT 10",
+  "tables": [
+   "lineitem",
+   "nation",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    377.8405000921339,
+    377.48208304401487,
+    397.70937501452863
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    183.898,
+    177.107,
+    161.876
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r79": {
+  "sql": "SELECT p_size, SUM(p_size) AS a0, MAX(p_size) AS a1, AVG(p_size) AS a2 FROM part WHERE (p_mfgr <> 'Manufacturer#2') AND (p_brand IN ('Brand#13', 'Brand#32')) GROUP BY p_size ORDER BY a0 DESC, p_size ASC LIMIT 10",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    7.004583952948451,
+    4.928709007799625,
+    4.856667015701532
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    1.835,
+    1.797,
+    1.781
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r80": {
+  "sql": "SELECT c_mktsegment, SUM(c_acctbal) AS a0 FROM customer JOIN nation ON c_nationkey = n_nationkey WHERE (c_mktsegment IN ('HOUSEHOLD', 'MACHINERY')) AND (n_name <> 'ROMANIA') GROUP BY c_mktsegment",
+  "tables": [
+   "customer",
+   "nation"
+  ],
+  "duckdb": {
+   "ms": [
+    5.606292048469186,
+    6.22233294416219,
+    5.508708069100976
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    2.38,
+    2.291,
+    2.229
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r81": {
+  "sql": "SELECT DISTINCT p_container FROM part WHERE (p_mfgr IN ('Manufacturer#2', 'Manufacturer#5')) AND (p_type IN ('ECONOMY ANODIZED BRASS', 'MEDIUM POLISHED STEEL', 'PROMO BRUSHED COPPER', 'PROMO PLATED COPPER'))",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    8.30537499859929,
+    7.99962505698204,
+    8.020041976124048
+   ],
+   "device_note": "",
+   "rows": 40
+  },
+  "cpu": {
+   "ms": [
+    1.565,
+    1.518,
+    1.539
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 40,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r82": {
+  "sql": "SELECT p_brand, SUM(p_size) AS a0, MIN(p_size) AS a1, SUM(p_size) AS a2, SUM(p_size) AS a3 FROM part WHERE (p_brand IN ('Brand#12', 'Brand#55')) AND (p_mfgr IN ('Manufacturer#1', 'Manufacturer#4', 'Manufacturer#5')) GROUP BY p_brand ORDER BY a0 ASC, p_brand ASC",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    7.058875053189695,
+    6.000166991725564,
+    6.092957919463515
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    1.619,
+    1.637,
+    1.638
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r83": {
+  "sql": "SELECT p_size, COUNT(DISTINCT p_type) AS n FROM part WHERE TRUE GROUP BY p_size HAVING COUNT(DISTINCT p_type) > 3 ORDER BY n DESC, p_size ASC",
+  "tables": [
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    6.2111669685691595,
+    6.078167003579438,
+    6.061666994355619
+   ],
+   "device_note": "",
+   "rows": 50
+  },
+  "cpu": {
+   "ms": [
+    2.808,
+    2.789,
+    2.78
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 50,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r84": {
+  "sql": "SELECT l_suppkey, c_mktsegment, o_shippriority, COUNT(l_discount) AS a0, AVG(l_extendedprice * (1 - l_discount)) AS a1, MAX(l_quantity) AS a2, SUM(l_extendedprice * (1 - l_discount)) AS a3 FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON o_custkey = c_custkey WHERE (c_mktsegment IN ('FURNITURE', 'HOUSEHOLD', 'MACHINERY')) AND (l_receiptdate < DATE '1996-10-28') GROUP BY l_suppkey, c_mktsegment, o_shippriority ORDER BY a0 DESC, l_suppkey ASC, c_mktsegment ASC, o_shippriority ASC",
+  "tables": [
+   "customer",
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    1236.1742079956457,
+    1225.327791995369,
+    1700.173250050284
+   ],
+   "device_note": "",
+   "rows": 300000
+  },
+  "cpu": {
+   "ms": [
+    700.135,
+    753.344,
+    666.274
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 300000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r85": {
+  "sql": "SELECT p_brand, p_mfgr, MAX(l_extendedprice * (1 - l_discount)) AS a0, SUM(l_extendedprice) AS a1, SUM(l_discount) AS a2, SUM(l_tax) AS a3 FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN part ON l_partkey = p_partkey WHERE (o_orderstatus IN ('F', 'O', 'P')) AND (l_extendedprice >= 39600.72 AND l_extendedprice <= 48251.5) AND (o_orderpriority = '5-LOW') GROUP BY p_brand, p_mfgr",
+  "tables": [
+   "lineitem",
+   "orders",
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    499.98787499498576,
+    473.7088340334594,
+    528.9910000283271
+   ],
+   "device_note": "",
+   "rows": 25
+  },
+  "cpu": {
+   "ms": [
+    387.114,
+    375.157,
+    378.522
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 25,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r86": {
+  "sql": "SELECT ps_suppkey, SUM(ps_availqty) AS a0, MAX(ps_supplycost) AS a1, SUM(ps_availqty) AS a2, SUM(ps_supplycost) AS a3 FROM partsupp WHERE TRUE GROUP BY ps_suppkey ORDER BY a0 ASC, ps_suppkey ASC",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    70.95462502911687,
+    67.68091709818691,
+    68.18979198578745
+   ],
+   "device_note": "",
+   "rows": 100000
+  },
+  "cpu": {
+   "ms": [
+    21.613,
+    20.686,
+    20.397
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r87": {
+  "sql": "SELECT n_name, o_orderstatus, MIN(o_totalprice) AS a0, COUNT(o_totalprice) AS a1 FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey WHERE (c_mktsegment IN ('AUTOMOBILE', 'BUILDING', 'FURNITURE', 'MACHINERY')) AND (c_acctbal >= 9779.74) GROUP BY n_name, o_orderstatus",
+  "tables": [
+   "customer",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    15.304791973903775,
+    13.98583292029798,
+    13.856666046194732
+   ],
+   "device_note": "",
+   "rows": 75
+  },
+  "cpu": {
+   "ms": [
+    21.556,
+    20.074,
+    20.722
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 75,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r88": {
+  "sql": "SELECT o_orderkey, o_totalprice, c_acctbal FROM orders JOIN customer ON o_custkey = c_custkey WHERE TRUE ORDER BY o_totalprice ASC, o_orderkey ASC LIMIT 10",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    57.149833999574184,
+    58.6978750070557,
+    55.715000024065375
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    41.293,
+    39.964,
+    41.502
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r89": {
+  "sql": "SELECT o_shippriority, o_orderstatus, COUNT(o_totalprice) AS a0, SUM(o_totalprice) AS a1, MAX(o_totalprice) AS a2 FROM orders WHERE (o_orderpriority = '2-HIGH') GROUP BY o_shippriority, o_orderstatus HAVING COUNT(o_totalprice) > 19 ORDER BY a0 ASC, o_shippriority ASC, o_orderstatus ASC LIMIT 100",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    25.780916097573936,
+    24.74837494082749,
+    24.792540934868157
+   ],
+   "device_note": "",
+   "rows": 3
+  },
+  "cpu": {
+   "ms": [
+    9.949,
+    10.055,
+    10.139
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 3,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r90": {
+  "sql": "SELECT l_shipinstruct, MAX(l_extendedprice * (1 - l_discount)) AS a0, AVG(l_extendedprice * (1 - l_discount)) AS a1, SUM(l_extendedprice * (1 - l_discount)) AS a2 FROM lineitem JOIN supplier ON l_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey WHERE (l_shipmode IN ('MAIL', 'RAIL', 'SHIP')) AND (l_extendedprice < 51216.75) GROUP BY l_shipinstruct ORDER BY a0 ASC, l_shipinstruct ASC",
+  "tables": [
+   "lineitem",
+   "nation",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    385.580874979496,
+    379.6731249894947,
+    375.86537504103035
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    152.874,
+    148.78,
+    142.594
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r91": {
+  "sql": "SELECT l_linestatus, MAX(l_extendedprice) AS a0, SUM(l_tax) AS a1, SUM(l_tax) AS a2 FROM lineitem WHERE (l_shipinstruct IN ('COLLECT COD', 'DELIVER IN PERSON', 'NONE', 'TAKE BACK RETURN')) GROUP BY l_linestatus",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    344.13724998012185,
+    342.9686250165105,
+    342.05954102799296
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    119.228,
+    115.773,
+    119.531
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r92": {
+  "sql": "SELECT o_orderkey, o_totalprice FROM orders WHERE (o_totalprice < 25803.23) AND (o_orderdate < DATE '1997-05-27') AND (o_orderstatus <> 'P') ORDER BY o_totalprice ASC, o_orderkey ASC LIMIT 10",
+  "tables": [
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    8.238916052505374,
+    5.573333008214831,
+    5.800875020213425
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    2.435,
+    2.806,
+    2.316
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r93": {
+  "sql": "SELECT ps_partkey, COUNT(DISTINCT ps_suppkey) AS n FROM partsupp WHERE TRUE GROUP BY ps_partkey HAVING COUNT(DISTINCT ps_suppkey) > 1 ORDER BY n DESC, ps_partkey ASC",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    137.96045898925513,
+    131.8730830680579,
+    130.98941603675485
+   ],
+   "device_note": "",
+   "rows": 2000000
+  },
+  "cpu": {
+   "ms": [
+    181.742,
+    175.278,
+    175.209
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2000000,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r94": {
+  "sql": "SELECT DISTINCT l_shipinstruct, l_shipmode FROM lineitem WHERE (l_returnflag = 'R') AND (l_receiptdate >= DATE '1995-03-31')",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    226.8081670626998,
+    215.3489589691162,
+    213.20724999532104
+   ],
+   "device_note": "",
+   "rows": 28
+  },
+  "cpu": {
+   "ms": [
+    83.598,
+    98.93,
+    96.663
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 28,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r95": {
+  "sql": "SELECT DISTINCT l_shipinstruct, l_returnflag FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE (l_quantity >= 6.0 AND l_quantity <= 16.0)",
+  "tables": [
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    689.0465420437977,
+    689.105459023267,
+    712.2404580004513
+   ],
+   "device_note": "",
+   "rows": 12
+  },
+  "cpu": {
+   "ms": [
+    477.77,
+    439.115,
+    453.049
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 12,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r96": {
+  "sql": "SELECT SUM(ps_supplycost) AS a0 FROM partsupp WHERE (ps_availqty >= 9799) AND (ps_supplycost < 899.89)",
+  "tables": [
+   "partsupp"
+  ],
+  "duckdb": {
+   "ms": [
+    4.5115000102669,
+    2.29350000154227,
+    2.326125046238303
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    2.566,
+    2.822,
+    2.738
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r97": {
+  "sql": "SELECT c_mktsegment, MIN(c_acctbal) AS a0, SUM(c_acctbal) AS a1, MAX(c_acctbal) AS a2 FROM customer JOIN nation ON c_nationkey = n_nationkey WHERE TRUE GROUP BY c_mktsegment",
+  "tables": [
+   "customer",
+   "nation"
+  ],
+  "duckdb": {
+   "ms": [
+    4.678291967138648,
+    4.597792052663863,
+    4.61408297996968
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    2.554,
+    2.56,
+    2.551
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r98": {
+  "sql": "SELECT SUM(l_quantity) AS a0, MIN(l_extendedprice * (1 - l_discount)) AS a1, COUNT(l_tax) AS a2 FROM lineitem WHERE (l_shipinstruct IN ('COLLECT COD', 'DELIVER IN PERSON', 'TAKE BACK RETURN')) AND (l_quantity >= 4.0)",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    302.7316250372678,
+    307.8217920847237,
+    311.6008749930188
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    100.427,
+    99.548,
+    107.414
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/r99": {
+  "sql": "SELECT c_custkey, c_acctbal FROM customer WHERE (c_acctbal < 990.7) ORDER BY c_acctbal DESC, c_custkey ASC LIMIT 50",
+  "tables": [
+   "customer"
+  ],
+  "duckdb": {
+   "ms": [
+    4.03441593516618,
+    1.3714160304516554,
+    1.3650419423356652
+   ],
+   "device_note": "",
+   "rows": 50
+  },
+  "cpu": {
+   "ms": [
+    1.756,
+    1.135,
+    1.141
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 50,
+   "verdict": "equal"
+  }
+ }
+}

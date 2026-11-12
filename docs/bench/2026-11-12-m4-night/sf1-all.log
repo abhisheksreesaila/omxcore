@@ -1,0 +1,1832 @@
+load average 1.0; mx = /Users/bhoomijaprasad/omxcore-test/final/build/mx
+SF1 Q1    duckdb run 1:      23.07 ms  (load 1.0)
+SF1 Q1    duckdb run 2:      21.99 ms  (load 1.0)
+SF1 Q1    duckdb run 3:      22.26 ms  (load 1.0)
+SF1 Q1    cpu    run 1:      20.35 ms  (load 1.0)
+SF1 Q1    cpu    run 2:      17.85 ms  (load 1.1)
+SF1 Q1    cpu    run 3:      17.89 ms  (load 1.1)
+SF1 Q1    gpu    run 1:     341.31 ms  (load 1.2)
+SF1 Q1    gpu    run 2:     322.50 ms  (load 1.2)
+SF1 Q1    gpu    run 3:     316.51 ms  (load 1.2)
+SF1 Q1    auto   run 1:      17.80 ms  (load 1.3)
+SF1 Q1    auto   run 2:      17.62 ms  (load 1.3)
+SF1 Q1    auto   run 3:      17.55 ms  (load 1.4)
+SF1 Q2    duckdb run 1:       5.31 ms  (load 1.4)
+SF1 Q2    duckdb run 2:       4.84 ms  (load 1.4)
+SF1 Q2    duckdb run 3:       5.72 ms  (load 1.4)
+SF1 Q2    cpu    run 1:      12.97 ms  (load 1.4)
+SF1 Q2    cpu    run 2:       8.90 ms  (load 1.4)
+SF1 Q2    cpu    run 3:       9.04 ms  (load 1.4)
+SF1 Q2    gpu    run 1:       8.99 ms  (load 1.4)
+SF1 Q2    gpu    run 2:       8.97 ms  (load 1.4)
+SF1 Q2    gpu    run 3:       8.87 ms  (load 1.4)
+SF1 Q2    auto   run 1:       8.98 ms  (load 1.4)
+SF1 Q2    auto   run 2:       8.95 ms  (load 1.4)
+SF1 Q2    auto   run 3:       9.04 ms  (load 1.4)
+SF1 Q3    duckdb run 1:       8.93 ms  (load 1.4)
+SF1 Q3    duckdb run 2:       8.51 ms  (load 1.4)
+SF1 Q3    duckdb run 3:       8.58 ms  (load 1.4)
+SF1 Q3    cpu    run 1:      21.28 ms  (load 1.4)
+SF1 Q3    cpu    run 2:      20.47 ms  (load 1.5)
+SF1 Q3    cpu    run 3:      20.11 ms  (load 1.5)
+SF1 Q3    gpu    run 1:      90.13 ms  (load 1.7)
+SF1 Q3    gpu    run 2:      88.25 ms  (load 1.7)
+SF1 Q3    gpu    run 3:      87.86 ms  (load 1.6)
+SF1 Q3    auto   run 1:      20.47 ms  (load 1.6)
+SF1 Q3    auto   run 2:      20.85 ms  (load 1.6)
+SF1 Q3    auto   run 3:      20.34 ms  (load 1.6)
+SF1 Q4    duckdb run 1:       9.38 ms  (load 1.5)
+SF1 Q4    duckdb run 2:      10.04 ms  (load 1.5)
+SF1 Q4    duckdb run 3:       9.23 ms  (load 1.5)
+SF1 Q4    cpu    run 1:      11.54 ms  (load 1.5)
+SF1 Q4    cpu    run 2:      12.02 ms  (load 1.5)
+SF1 Q4    cpu    run 3:      11.28 ms  (load 1.5)
+SF1 Q4    gpu    run 1:      60.54 ms  (load 1.5)
+SF1 Q4    gpu    run 2:      60.07 ms  (load 1.5)
+SF1 Q4    gpu    run 3:      59.26 ms  (load 1.5)
+SF1 Q4    auto   run 1:      11.38 ms  (load 1.6)
+SF1 Q4    auto   run 2:      11.22 ms  (load 1.6)
+SF1 Q4    auto   run 3:      11.27 ms  (load 1.5)
+SF1 Q5    duckdb run 1:       8.20 ms  (load 1.5)
+SF1 Q5    duckdb run 2:       8.38 ms  (load 1.5)
+SF1 Q5    duckdb run 3:       8.15 ms  (load 1.5)
+SF1 Q5    cpu    run 1:      18.68 ms  (load 1.5)
+SF1 Q5    cpu    run 2:      18.84 ms  (load 1.6)
+SF1 Q5    cpu    run 3:      19.13 ms  (load 1.6)
+SF1 Q5    gpu    run 1:      60.41 ms  (load 1.7)
+SF1 Q5    gpu    run 2:      59.78 ms  (load 1.7)
+SF1 Q5    gpu    run 3:      60.64 ms  (load 1.8)
+SF1 Q5    auto   run 1:      19.33 ms  (load 1.8)
+SF1 Q5    auto   run 2:      19.02 ms  (load 2.0)
+SF1 Q5    auto   run 3:      18.93 ms  (load 2.0)
+SF1 Q6    duckdb run 1:       3.30 ms  (load 2.4)
+SF1 Q6    duckdb run 2:       3.33 ms  (load 2.4)
+SF1 Q6    duckdb run 3:       3.36 ms  (load 2.4)
+SF1 Q6    cpu    run 1:       4.43 ms  (load 2.4)
+SF1 Q6    cpu    run 2:       4.39 ms  (load 2.4)
+SF1 Q6    cpu    run 3:       4.63 ms  (load 2.2)
+SF1 Q6    gpu    run 1:     128.10 ms  (load 2.2)
+SF1 Q6    gpu    run 2:     141.18 ms  (load 2.1)
+SF1 Q6    gpu    run 3:     142.46 ms  (load 2.1)
+SF1 Q6    auto   run 1:       4.35 ms  (load 2.1)
+SF1 Q6    auto   run 2:       4.39 ms  (load 2.1)
+SF1 Q6    auto   run 3:       4.30 ms  (load 2.1)
+SF1 Q7    duckdb run 1:       9.18 ms  (load 2.1)
+SF1 Q7    duckdb run 2:       9.40 ms  (load 2.0)
+SF1 Q7    duckdb run 3:       9.18 ms  (load 2.0)
+SF1 Q7    cpu    run 1:      21.14 ms  (load 2.0)
+SF1 Q7    cpu    run 2:      21.47 ms  (load 2.0)
+SF1 Q7    cpu    run 3:      21.06 ms  (load 2.0)
+SF1 Q7    gpu    run 1:      52.78 ms  (load 2.0)
+SF1 Q7    gpu    run 2:      52.48 ms  (load 2.0)
+SF1 Q7    gpu    run 3:      52.78 ms  (load 2.0)
+SF1 Q7    auto   run 1:      21.65 ms  (load 2.1)
+SF1 Q7    auto   run 2:      21.40 ms  (load 2.1)
+SF1 Q7    auto   run 3:      21.76 ms  (load 2.1)
+SF1 Q8    duckdb run 1:       7.85 ms  (load 2.1)
+SF1 Q8    duckdb run 2:       7.74 ms  (load 2.1)
+SF1 Q8    duckdb run 3:      11.06 ms  (load 2.1)
+SF1 Q8    cpu    run 1:      25.42 ms  (load 2.1)
+SF1 Q8    cpu    run 2:      23.99 ms  (load 2.2)
+SF1 Q8    cpu    run 3:      23.76 ms  (load 2.2)
+SF1 Q8    gpu    run 1:      86.31 ms  (load 2.2)
+SF1 Q8    gpu    run 2:      87.73 ms  (load 2.2)
+SF1 Q8    gpu    run 3:      85.38 ms  (load 2.2)
+SF1 Q8    auto   run 1:      23.62 ms  (load 2.2)
+SF1 Q8    auto   run 2:      23.93 ms  (load 2.2)
+SF1 Q8    auto   run 3:      24.30 ms  (load 2.1)
+SF1 Q9    duckdb run 1:      30.15 ms  (load 2.1)
+SF1 Q9    duckdb run 2:      29.39 ms  (load 2.1)
+SF1 Q9    duckdb run 3:      29.81 ms  (load 2.1)
+SF1 Q9    cpu    run 1:      48.19 ms  (load 2.1)
+SF1 Q9    cpu    run 2:      47.48 ms  (load 2.1)
+SF1 Q9    cpu    run 3:      47.73 ms  (load 2.1)
+SF1 Q9    gpu    run 1:      78.76 ms  (load 2.1)
+SF1 Q9    gpu    run 2:      80.73 ms  (load 2.0)
+SF1 Q9    gpu    run 3:      80.51 ms  (load 2.0)
+SF1 Q9    auto   run 1:      47.20 ms  (load 2.0)
+SF1 Q9    auto   run 2:      46.63 ms  (load 2.0)
+SF1 Q9    auto   run 3:      46.90 ms  (load 2.1)
+SF1 Q10   duckdb run 1:      20.87 ms  (load 2.1)
+SF1 Q10   duckdb run 2:      17.50 ms  (load 2.1)
+SF1 Q10   duckdb run 3:      17.98 ms  (load 2.1)
+SF1 Q10   cpu    run 1:      14.38 ms  (load 2.1)
+SF1 Q10   cpu    run 2:      15.04 ms  (load 2.1)
+SF1 Q10   cpu    run 3:      14.39 ms  (load 2.0)
+SF1 Q10   gpu    run 1:      65.51 ms  (load 2.0)
+SF1 Q10   gpu    run 2:      67.48 ms  (load 2.2)
+SF1 Q10   gpu    run 3:      66.80 ms  (load 2.2)
+SF1 Q10   auto   run 1:      14.66 ms  (load 2.2)
+SF1 Q10   auto   run 2:      14.74 ms  (load 2.2)
+SF1 Q10   auto   run 3:      14.49 ms  (load 2.2)
+SF1 Q11   duckdb run 1:       3.07 ms  (load 2.2)
+SF1 Q11   duckdb run 2:       2.91 ms  (load 2.2)
+SF1 Q11   duckdb run 3:       3.02 ms  (load 2.2)
+SF1 Q11   cpu    run 1:       8.28 ms  (load 2.1)
+SF1 Q11   cpu    run 2:       8.25 ms  (load 2.1)
+SF1 Q11   cpu    run 3:       8.33 ms  (load 2.1)
+SF1 Q11   gpu    run 1:       8.24 ms  (load 2.1)
+SF1 Q11   gpu    run 2:       8.48 ms  (load 2.1)
+SF1 Q11   gpu    run 3:       8.33 ms  (load 2.1)
+SF1 Q11   auto   run 1:       8.29 ms  (load 2.1)
+SF1 Q11   auto   run 2:       8.26 ms  (load 2.1)
+SF1 Q11   auto   run 3:       8.20 ms  (load 2.1)
+SF1 Q12   duckdb run 1:      13.09 ms  (load 2.1)
+SF1 Q12   duckdb run 2:      13.25 ms  (load 2.1)
+SF1 Q12   duckdb run 3:      13.08 ms  (load 2.1)
+SF1 Q12   cpu    run 1:      16.42 ms  (load 2.8)
+SF1 Q12   cpu    run 2:      16.48 ms  (load 2.8)
+SF1 Q12   cpu    run 3:      16.58 ms  (load 2.8)
+SF1 Q12   gpu    run 1:      16.46 ms  (load 2.7)
+SF1 Q12   gpu    run 2:      16.39 ms  (load 2.7)
+SF1 Q12   gpu    run 3:      16.58 ms  (load 2.6)
+SF1 Q12   auto   run 1:      16.33 ms  (load 2.6)
+SF1 Q12   auto   run 2:      16.52 ms  (load 2.6)
+SF1 Q12   auto   run 3:      16.41 ms  (load 2.6)
+SF1 Q13   duckdb run 1:      32.93 ms  (load 2.7)
+SF1 Q13   duckdb run 2:      31.96 ms  (load 2.7)
+SF1 Q13   duckdb run 3:      32.33 ms  (load 2.7)
+SF1 Q13   cpu    run 1:      32.85 ms  (load 2.7)
+SF1 Q13   cpu    run 2:      32.65 ms  (load 2.7)
+SF1 Q13   cpu    run 3:      32.68 ms  (load 2.7)
+SF1 Q13   gpu    run 1:      61.58 ms  (load 2.7)
+SF1 Q13   gpu    run 2:      61.71 ms  (load 2.7)
+SF1 Q13   gpu    run 3:      61.29 ms  (load 2.7)
+SF1 Q13   auto   run 1:      32.79 ms  (load 2.7)
+SF1 Q13   auto   run 2:      32.69 ms  (load 2.7)
+SF1 Q13   auto   run 3:      32.67 ms  (load 2.7)
+SF1 Q14   duckdb run 1:       7.24 ms  (load 2.7)
+SF1 Q14   duckdb run 2:       7.39 ms  (load 2.7)
+SF1 Q14   duckdb run 3:       7.06 ms  (load 2.7)
+SF1 Q14   cpu    run 1:       6.55 ms  (load 2.7)
+SF1 Q14   cpu    run 2:       6.56 ms  (load 2.7)
+SF1 Q14   cpu    run 3:       6.59 ms  (load 2.7)
+SF1 Q14   gpu    run 1:      32.25 ms  (load 2.6)
+SF1 Q14   gpu    run 2:      33.02 ms  (load 2.6)
+SF1 Q14   gpu    run 3:      32.69 ms  (load 2.6)
+SF1 Q14   auto   run 1:       6.52 ms  (load 2.7)
+SF1 Q14   auto   run 2:       6.54 ms  (load 2.7)
+SF1 Q14   auto   run 3:       6.55 ms  (load 2.8)
+SF1 Q15   duckdb run 1:       4.83 ms  (load 2.8)
+SF1 Q15   duckdb run 2:       4.62 ms  (load 2.8)
+SF1 Q15   duckdb run 3:       4.67 ms  (load 2.8)
+SF1 Q15   cpu    run 1:       6.17 ms  (load 2.8)
+SF1 Q15   cpu    run 2:       5.12 ms  (load 2.8)
+SF1 Q15   cpu    run 3:       5.21 ms  (load 2.8)
+SF1 Q15   gpu    run 1:     151.19 ms  (load 2.8)
+SF1 Q15   gpu    run 2:     149.00 ms  (load 2.7)
+SF1 Q15   gpu    run 3:     158.21 ms  (load 2.7)
+SF1 Q15   auto   run 1:       5.19 ms  (load 2.7)
+SF1 Q15   auto   run 2:       5.15 ms  (load 2.7)
+SF1 Q15   auto   run 3:       5.19 ms  (load 2.7)
+SF1 Q16   duckdb run 1:      11.41 ms  (load 2.6)
+SF1 Q16   duckdb run 2:      11.10 ms  (load 2.6)
+SF1 Q16   duckdb run 3:      11.00 ms  (load 2.6)
+SF1 Q16   cpu    run 1:      15.72 ms  (load 2.6)
+SF1 Q16   cpu    run 2:      14.97 ms  (load 2.6)
+SF1 Q16   cpu    run 3:      14.96 ms  (load 2.6)
+SF1 Q16   gpu    run 1:      14.82 ms  (load 2.6)
+SF1 Q16   gpu    run 2:      14.65 ms  (load 2.6)
+SF1 Q16   gpu    run 3:      14.84 ms  (load 2.6)
+SF1 Q16   auto   run 1:      14.82 ms  (load 2.6)
+SF1 Q16   auto   run 2:      14.79 ms  (load 2.6)
+SF1 Q16   auto   run 3:      14.77 ms  (load 2.6)
+SF1 Q17   duckdb run 1:       6.78 ms  (load 2.5)
+SF1 Q17   duckdb run 2:       6.65 ms  (load 2.5)
+SF1 Q17   duckdb run 3:       6.65 ms  (load 2.5)
+SF1 Q17   cpu    run 1:      16.74 ms  (load 2.5)
+SF1 Q17   cpu    run 2:      17.09 ms  (load 2.5)
+SF1 Q17   cpu    run 3:      17.04 ms  (load 2.5)
+SF1 Q17   gpu    run 1:      46.10 ms  (load 2.5)
+SF1 Q17   gpu    run 2:      45.62 ms  (load 2.5)
+SF1 Q17   gpu    run 3:      42.29 ms  (load 2.5)
+SF1 Q17   auto   run 1:      17.38 ms  (load 2.5)
+SF1 Q17   auto   run 2:      16.81 ms  (load 2.4)
+SF1 Q17   auto   run 3:      16.85 ms  (load 2.4)
+SF1 Q18   duckdb run 1:      21.34 ms  (load 2.4)
+SF1 Q18   duckdb run 2:      22.07 ms  (load 2.4)
+SF1 Q18   duckdb run 3:      21.24 ms  (load 2.4)
+SF1 Q18   cpu    run 1:      37.41 ms  (load 2.4)
+SF1 Q18   cpu    run 2:      38.60 ms  (load 2.4)
+SF1 Q18   cpu    run 3:      37.28 ms  (load 2.4)
+SF1 Q18   gpu    run 1:      38.82 ms  (load 2.4)
+SF1 Q18   gpu    run 2:      37.50 ms  (load 2.5)
+SF1 Q18   gpu    run 3:      37.49 ms  (load 2.5)
+SF1 Q18   auto   run 1:      37.52 ms  (load 2.5)
+SF1 Q18   auto   run 2:      37.13 ms  (load 2.5)
+SF1 Q18   auto   run 3:      38.51 ms  (load 2.4)
+SF1 Q19   duckdb run 1:      23.81 ms  (load 2.4)
+SF1 Q19   duckdb run 2:      23.94 ms  (load 2.4)
+SF1 Q19   duckdb run 3:      24.41 ms  (load 2.4)
+SF1 Q19   cpu    run 1:      10.52 ms  (load 2.4)
+SF1 Q19   cpu    run 2:      10.34 ms  (load 2.3)
+SF1 Q19   cpu    run 3:      10.35 ms  (load 2.3)
+SF1 Q19   gpu    run 1:      10.53 ms  (load 2.2)
+SF1 Q19   gpu    run 2:      10.27 ms  (load 2.2)
+SF1 Q19   gpu    run 3:      10.16 ms  (load 2.2)
+SF1 Q19   auto   run 1:      12.02 ms  (load 2.2)
+SF1 Q19   auto   run 2:      10.39 ms  (load 2.2)
+SF1 Q19   auto   run 3:      10.50 ms  (load 2.2)
+SF1 Q20   duckdb run 1:       7.29 ms  (load 2.4)
+SF1 Q20   duckdb run 2:       7.34 ms  (load 2.4)
+SF1 Q20   duckdb run 3:       7.32 ms  (load 2.4)
+SF1 Q20   cpu    run 1:      10.60 ms  (load 2.4)
+SF1 Q20   cpu    run 2:      10.72 ms  (load 2.3)
+SF1 Q20   cpu    run 3:      10.60 ms  (load 2.3)
+SF1 Q20   gpu    run 1:      36.84 ms  (load 2.3)
+SF1 Q20   gpu    run 2:      39.30 ms  (load 2.3)
+SF1 Q20   gpu    run 3:      36.57 ms  (load 2.3)
+SF1 Q20   auto   run 1:      10.71 ms  (load 2.2)
+SF1 Q20   auto   run 2:      10.78 ms  (load 2.2)
+SF1 Q20   auto   run 3:      10.82 ms  (load 2.2)
+SF1 Q21   duckdb run 1:      26.27 ms  (load 2.2)
+SF1 Q21   duckdb run 2:      26.03 ms  (load 2.2)
+SF1 Q21   duckdb run 3:      26.07 ms  (load 2.2)
+SF1 Q21   cpu    run 1:      55.76 ms  (load 2.8)
+SF1 Q21   cpu    run 2:      54.83 ms  (load 2.8)
+SF1 Q21   cpu    run 3:      55.19 ms  (load 2.6)
+SF1 Q21   gpu    run 1:     115.27 ms  (load 2.6)
+SF1 Q21   gpu    run 2:     113.37 ms  (load 2.6)
+SF1 Q21   gpu    run 3:     115.44 ms  (load 2.6)
+SF1 Q21   auto   run 1:      54.77 ms  (load 2.5)
+SF1 Q21   auto   run 2:      54.94 ms  (load 2.5)
+SF1 Q21   auto   run 3:      54.07 ms  (load 2.5)
+SF1 Q22   duckdb run 1:       7.41 ms  (load 2.6)
+SF1 Q22   duckdb run 2:       7.37 ms  (load 2.6)
+SF1 Q22   duckdb run 3:       7.60 ms  (load 2.6)
+SF1 Q22   cpu    run 1:      12.47 ms  (load 2.6)
+SF1 Q22   cpu    run 2:      12.30 ms  (load 2.6)
+SF1 Q22   cpu    run 3:      12.29 ms  (load 2.6)
+SF1 Q22   gpu    run 1:      33.41 ms  (load 2.5)
+SF1 Q22   gpu    run 2:      33.62 ms  (load 2.5)
+SF1 Q22   gpu    run 3:      32.74 ms  (load 2.5)
+SF1 Q22   auto   run 1:      12.17 ms  (load 2.5)
+SF1 Q22   auto   run 2:      12.16 ms  (load 2.5)
+SF1 Q22   auto   run 3:      12.16 ms  (load 2.5)
+SF1 r0    duckdb run 1:       2.30 ms  (load 2.5)
+SF1 r0    duckdb run 2:       2.30 ms  (load 2.5)
+SF1 r0    duckdb run 3:       2.33 ms  (load 2.5)
+SF1 r0    cpu    run 1:       1.38 ms  (load 2.5)
+SF1 r0    cpu    run 2:       0.46 ms  (load 2.5)
+SF1 r0    cpu    run 3:       0.47 ms  (load 2.6)
+SF1 r0    gpu    run 1:       0.48 ms  (load 2.6)
+SF1 r0    gpu    run 2:       0.48 ms  (load 2.6)
+SF1 r0    gpu    run 3:       0.47 ms  (load 2.6)
+SF1 r0    auto   run 1:       0.51 ms  (load 2.6)
+SF1 r0    auto   run 2:       0.58 ms  (load 2.6)
+SF1 r0    auto   run 3:       0.56 ms  (load 2.6)
+SF1 r1    duckdb run 1:      22.20 ms  (load 2.6)
+SF1 r1    duckdb run 2:      22.18 ms  (load 2.6)
+SF1 r1    duckdb run 3:      22.40 ms  (load 2.6)
+SF1 r1    cpu    run 1:      18.09 ms  (load 2.6)
+SF1 r1    cpu    run 2:      17.86 ms  (load 2.6)
+SF1 r1    cpu    run 3:      18.13 ms  (load 2.6)
+SF1 r1    gpu    run 1:      43.68 ms  (load 2.6)
+SF1 r1    gpu    run 2:      43.57 ms  (load 2.6)
+SF1 r1    gpu    run 3:      42.25 ms  (load 2.6)
+SF1 r1    auto   run 1:      18.01 ms  (load 2.5)
+SF1 r1    auto   run 2:      18.14 ms  (load 2.5)
+SF1 r1    auto   run 3:      17.80 ms  (load 2.5)
+SF1 r2    duckdb run 1:      16.00 ms  (load 2.5)
+SF1 r2    duckdb run 2:      16.09 ms  (load 2.5)
+SF1 r2    duckdb run 3:      15.99 ms  (load 2.5)
+SF1 r2    cpu    run 1:       5.56 ms  (load 2.5)
+SF1 r2    cpu    run 2:       5.55 ms  (load 2.5)
+SF1 r2    cpu    run 3:       5.52 ms  (load 2.5)
+SF1 r2    gpu    run 1:     195.77 ms  (load 2.5)
+SF1 r2    gpu    run 2:     191.34 ms  (load 2.5)
+SF1 r2    gpu    run 3:     190.00 ms  (load 2.5)
+SF1 r2    auto   run 1:       5.61 ms  (load 2.4)
+SF1 r2    auto   run 2:       5.49 ms  (load 2.4)
+SF1 r2    auto   run 3:       5.46 ms  (load 2.5)
+SF1 r3    duckdb run 1:       7.93 ms  (load 2.5)
+SF1 r3    duckdb run 2:       8.13 ms  (load 2.5)
+SF1 r3    duckdb run 3:       7.95 ms  (load 2.5)
+SF1 r3    cpu    run 1:      18.81 ms  (load 2.5)
+SF1 r3    cpu    run 2:      18.92 ms  (load 2.4)
+SF1 r3    cpu    run 3:      18.57 ms  (load 2.4)
+SF1 r3    gpu    run 1:      18.74 ms  (load 2.4)
+SF1 r3    gpu    run 2:      18.73 ms  (load 2.3)
+SF1 r3    gpu    run 3:      18.65 ms  (load 2.3)
+SF1 r3    auto   run 1:      18.70 ms  (load 2.3)
+SF1 r3    auto   run 2:      18.67 ms  (load 2.3)
+SF1 r3    auto   run 3:      18.87 ms  (load 2.3)
+SF1 r4    duckdb run 1:       5.45 ms  (load 2.3)
+SF1 r4    duckdb run 2:       5.44 ms  (load 2.3)
+SF1 r4    duckdb run 3:       5.55 ms  (load 2.3)
+SF1 r4    cpu    run 1:       4.36 ms  (load 2.3)
+SF1 r4    cpu    run 2:       4.34 ms  (load 2.3)
+SF1 r4    cpu    run 3:       4.34 ms  (load 2.3)
+SF1 r4    gpu    run 1:      52.65 ms  (load 2.3)
+SF1 r4    gpu    run 2:      52.06 ms  (load 2.3)
+SF1 r4    gpu    run 3:      51.27 ms  (load 2.3)
+SF1 r4    auto   run 1:       4.22 ms  (load 2.3)
+SF1 r4    auto   run 2:       4.32 ms  (load 2.3)
+SF1 r4    auto   run 3:       4.34 ms  (load 2.3)
+SF1 r5    duckdb run 1:       8.12 ms  (load 2.3)
+SF1 r5    duckdb run 2:       7.95 ms  (load 2.3)
+SF1 r5    duckdb run 3:       8.13 ms  (load 2.3)
+SF1 r5    cpu    run 1:       3.89 ms  (load 2.3)
+SF1 r5    cpu    run 2:       3.79 ms  (load 2.3)
+SF1 r5    cpu    run 3:       3.80 ms  (load 2.3)
+SF1 r5    gpu    run 1:       3.83 ms  (load 2.2)
+SF1 r5    gpu    run 2:       3.78 ms  (load 2.2)
+SF1 r5    gpu    run 3:       3.85 ms  (load 2.2)
+SF1 r5    auto   run 1:       3.92 ms  (load 2.2)
+SF1 r5    auto   run 2:       3.81 ms  (load 2.2)
+SF1 r5    auto   run 3:       3.85 ms  (load 2.2)
+SF1 r6    duckdb run 1:       4.76 ms  (load 2.2)
+SF1 r6    duckdb run 2:       4.71 ms  (load 2.2)
+SF1 r6    duckdb run 3:       4.67 ms  (load 2.2)
+SF1 r6    cpu    run 1:       0.49 ms  (load 2.2)
+SF1 r6    cpu    run 2:       0.49 ms  (load 2.2)
+SF1 r6    cpu    run 3:       0.49 ms  (load 2.2)
+SF1 r6    gpu    run 1:       0.49 ms  (load 2.2)
+SF1 r6    gpu    run 2:       0.49 ms  (load 2.2)
+SF1 r6    gpu    run 3:       0.49 ms  (load 2.2)
+SF1 r6    auto   run 1:       0.48 ms  (load 2.2)
+SF1 r6    auto   run 2:       0.48 ms  (load 2.2)
+SF1 r6    auto   run 3:       0.48 ms  (load 2.2)
+SF1 r7    duckdb run 1:       5.11 ms  (load 2.2)
+SF1 r7    duckdb run 2:       5.11 ms  (load 2.2)
+SF1 r7    duckdb run 3:       5.00 ms  (load 2.1)
+SF1 r7    cpu    run 1:       4.50 ms  (load 2.1)
+SF1 r7    cpu    run 2:       4.40 ms  (load 2.1)
+SF1 r7    cpu    run 3:       4.53 ms  (load 2.1)
+SF1 r7    gpu    run 1:     134.57 ms  (load 2.1)
+SF1 r7    gpu    run 2:     129.35 ms  (load 2.1)
+SF1 r7    gpu    run 3:     130.28 ms  (load 2.1)
+SF1 r7    auto   run 1:       4.51 ms  (load 2.1)
+SF1 r7    auto   run 2:       4.60 ms  (load 2.1)
+SF1 r7    auto   run 3:       4.61 ms  (load 2.3)
+SF1 r8    duckdb run 1:       7.96 ms  (load 2.3)
+SF1 r8    duckdb run 2:       8.76 ms  (load 2.3)
+SF1 r8    duckdb run 3:       8.08 ms  (load 2.3)
+SF1 r8    cpu    run 1:       3.71 ms  (load 2.3)
+SF1 r8    cpu    run 2:       3.56 ms  (load 2.3)
+SF1 r8    cpu    run 3:       3.56 ms  (load 2.3)
+SF1 r8    gpu    run 1:       3.71 ms  (load 2.3)
+SF1 r8    gpu    run 2:       3.60 ms  (load 2.3)
+SF1 r8    gpu    run 3:       3.56 ms  (load 2.2)
+SF1 r8    auto   run 1:       3.50 ms  (load 2.2)
+SF1 r8    auto   run 2:       3.58 ms  (load 2.2)
+SF1 r8    auto   run 3:       3.55 ms  (load 2.2)
+SF1 r9    duckdb run 1:       6.89 ms  (load 2.2)
+SF1 r9    duckdb run 2:       6.86 ms  (load 2.2)
+SF1 r9    duckdb run 3:       6.84 ms  (load 2.2)
+SF1 r9    cpu    run 1:       7.30 ms  (load 2.2)
+SF1 r9    cpu    run 2:       6.61 ms  (load 2.2)
+SF1 r9    cpu    run 3:       6.97 ms  (load 2.2)
+SF1 r9    gpu    run 1:      33.78 ms  (load 2.2)
+SF1 r9    gpu    run 2:      31.69 ms  (load 2.2)
+SF1 r9    gpu    run 3:      31.65 ms  (load 2.5)
+SF1 r9    auto   run 1:       6.66 ms  (load 2.5)
+SF1 r9    auto   run 2:       6.80 ms  (load 2.5)
+SF1 r9    auto   run 3:       6.71 ms  (load 2.5)
+SF1 r10   duckdb run 1:       3.27 ms  (load 2.5)
+SF1 r10   duckdb run 2:       3.25 ms  (load 2.5)
+SF1 r10   duckdb run 3:       3.13 ms  (load 2.5)
+SF1 r10   cpu    run 1:       0.62 ms  (load 2.5)
+SF1 r10   cpu    run 2:       0.58 ms  (load 2.5)
+SF1 r10   cpu    run 3:       0.58 ms  (load 2.5)
+SF1 r10   gpu    run 1:       0.59 ms  (load 2.5)
+SF1 r10   gpu    run 2:       0.58 ms  (load 2.5)
+SF1 r10   gpu    run 3:       0.59 ms  (load 2.5)
+SF1 r10   auto   run 1:       0.58 ms  (load 2.5)
+SF1 r10   auto   run 2:       0.58 ms  (load 2.5)
+SF1 r10   auto   run 3:       0.59 ms  (load 2.5)
+SF1 r11   duckdb run 1:       2.36 ms  (load 2.5)
+SF1 r11   duckdb run 2:       2.50 ms  (load 2.5)
+SF1 r11   duckdb run 3:       2.39 ms  (load 2.5)
+SF1 r11   cpu    run 1:       0.98 ms  (load 2.5)
+SF1 r11   cpu    run 2:       0.98 ms  (load 2.5)
+SF1 r11   cpu    run 3:       0.98 ms  (load 2.5)
+SF1 r11   gpu    run 1:       0.98 ms  (load 2.5)
+SF1 r11   gpu    run 2:       0.97 ms  (load 2.5)
+SF1 r11   gpu    run 3:       1.17 ms  (load 2.5)
+SF1 r11   auto   run 1:       0.98 ms  (load 2.4)
+SF1 r11   auto   run 2:       0.96 ms  (load 2.4)
+SF1 r11   auto   run 3:       0.99 ms  (load 2.4)
+SF1 r12   duckdb run 1:       1.71 ms  (load 2.4)
+SF1 r12   duckdb run 2:       1.63 ms  (load 2.4)
+SF1 r12   duckdb run 3:       1.61 ms  (load 2.4)
+SF1 r12   cpu    run 1:       1.88 ms  (load 2.4)
+SF1 r12   cpu    run 2:       1.80 ms  (load 2.4)
+SF1 r12   cpu    run 3:       1.84 ms  (load 2.4)
+SF1 r12   gpu    run 1:       1.78 ms  (load 2.4)
+SF1 r12   gpu    run 2:       1.85 ms  (load 2.4)
+SF1 r12   gpu    run 3:       1.88 ms  (load 2.4)
+SF1 r12   auto   run 1:       1.86 ms  (load 2.4)
+SF1 r12   auto   run 2:       1.83 ms  (load 2.4)
+SF1 r12   auto   run 3:       1.86 ms  (load 2.4)
+SF1 r13   duckdb run 1:       5.08 ms  (load 2.4)
+SF1 r13   duckdb run 2:       5.10 ms  (load 2.4)
+SF1 r13   duckdb run 3:       5.12 ms  (load 2.4)
+SF1 r13   cpu    run 1:       4.18 ms  (load 2.4)
+SF1 r13   cpu    run 2:       4.13 ms  (load 2.4)
+SF1 r13   cpu    run 3:       4.18 ms  (load 2.4)
+SF1 r13   gpu    run 1:       4.22 ms  (load 2.4)
+SF1 r13   gpu    run 2:       4.19 ms  (load 2.4)
+SF1 r13   gpu    run 3:       4.24 ms  (load 2.4)
+SF1 r13   auto   run 1:       4.21 ms  (load 2.4)
+SF1 r13   auto   run 2:       4.25 ms  (load 2.4)
+SF1 r13   auto   run 3:       4.19 ms  (load 2.4)
+SF1 r14   duckdb run 1:       5.35 ms  (load 2.4)
+SF1 r14   duckdb run 2:       5.29 ms  (load 2.4)
+SF1 r14   duckdb run 3:       5.37 ms  (load 2.4)
+SF1 r14   cpu    run 1:       8.81 ms  (load 2.4)
+SF1 r14   cpu    run 2:       9.82 ms  (load 2.3)
+SF1 r14   cpu    run 3:       8.96 ms  (load 2.3)
+SF1 r14   gpu    run 1:      41.61 ms  (load 2.3)
+SF1 r14   gpu    run 2:      41.78 ms  (load 2.3)
+SF1 r14   gpu    run 3:      40.59 ms  (load 2.3)
+SF1 r14   auto   run 1:       8.92 ms  (load 2.3)
+SF1 r14   auto   run 2:       8.86 ms  (load 2.3)
+SF1 r14   auto   run 3:       8.89 ms  (load 2.3)
+SF1 r15   duckdb run 1:      48.40 ms  (load 2.3)
+SF1 r15   duckdb run 2:      48.46 ms  (load 2.3)
+SF1 r15   duckdb run 3:      50.04 ms  (load 2.3)
+SF1 r15   cpu    run 1:      32.75 ms  (load 2.3)
+SF1 r15   cpu    run 2:      31.66 ms  (load 2.3)
+SF1 r15   cpu    run 3:      31.57 ms  (load 2.3)
+SF1 r15   gpu    run 1:      57.73 ms  (load 2.3)
+SF1 r15   gpu    run 2:      57.05 ms  (load 2.3)
+SF1 r15   gpu    run 3:      57.74 ms  (load 2.3)
+SF1 r15   auto   run 1:      32.10 ms  (load 2.3)
+SF1 r15   auto   run 2:      32.44 ms  (load 2.3)
+SF1 r15   auto   run 3:      32.31 ms  (load 2.3)
+SF1 r16   duckdb run 1:       2.00 ms  (load 2.3)
+SF1 r16   duckdb run 2:       1.97 ms  (load 2.3)
+SF1 r16   duckdb run 3:       1.98 ms  (load 2.3)
+SF1 r16   cpu    run 1:       0.37 ms  (load 2.3)
+SF1 r16   cpu    run 2:       0.37 ms  (load 2.3)
+SF1 r16   cpu    run 3:       0.38 ms  (load 2.3)
+SF1 r16   gpu    run 1:       0.37 ms  (load 2.3)
+SF1 r16   gpu    run 2:       0.38 ms  (load 2.3)
+SF1 r16   gpu    run 3:       0.37 ms  (load 2.3)
+SF1 r16   auto   run 1:       0.37 ms  (load 2.3)
+SF1 r16   auto   run 2:       0.37 ms  (load 2.3)
+SF1 r16   auto   run 3:       0.37 ms  (load 2.3)
+SF1 r17   duckdb run 1:       1.76 ms  (load 2.3)
+SF1 r17   duckdb run 2:       1.72 ms  (load 2.3)
+SF1 r17   duckdb run 3:       1.66 ms  (load 2.3)
+SF1 r17   cpu    run 1:       0.60 ms  (load 2.3)
+SF1 r17   cpu    run 2:       0.60 ms  (load 2.3)
+SF1 r17   cpu    run 3:       0.62 ms  (load 2.3)
+SF1 r17   gpu    run 1:      24.80 ms  (load 2.3)
+SF1 r17   gpu    run 2:      24.52 ms  (load 2.3)
+SF1 r17   gpu    run 3:      24.31 ms  (load 2.3)
+SF1 r17   auto   run 1:       0.60 ms  (load 2.3)
+SF1 r17   auto   run 2:       0.59 ms  (load 2.3)
+SF1 r17   auto   run 3:       0.60 ms  (load 2.3)
+SF1 r18   duckdb run 1:      20.36 ms  (load 2.3)
+SF1 r18   duckdb run 2:      20.94 ms  (load 2.3)
+SF1 r18   duckdb run 3:      21.14 ms  (load 2.3)
+SF1 r18   cpu    run 1:      19.55 ms  (load 2.3)
+SF1 r18   cpu    run 2:      19.74 ms  (load 2.2)
+SF1 r18   cpu    run 3:      19.88 ms  (load 2.2)
+SF1 r18   gpu    run 1:      61.05 ms  (load 2.2)
+SF1 r18   gpu    run 2:      61.02 ms  (load 2.2)
+SF1 r18   gpu    run 3:      61.69 ms  (load 2.2)
+SF1 r18   auto   run 1:      19.84 ms  (load 2.2)
+SF1 r18   auto   run 2:      20.06 ms  (load 2.3)
+SF1 r18   auto   run 3:      19.66 ms  (load 2.3)
+SF1 r19   duckdb run 1:      36.70 ms  (load 2.2)
+SF1 r19   duckdb run 2:      36.59 ms  (load 2.2)
+SF1 r19   duckdb run 3:      37.01 ms  (load 2.2)
+SF1 r19   cpu    run 1:      10.89 ms  (load 2.2)
+SF1 r19   cpu    run 2:      11.43 ms  (load 2.2)
+SF1 r19   cpu    run 3:      10.98 ms  (load 2.2)
+SF1 r19   gpu    run 1:      10.65 ms  (load 2.2)
+SF1 r19   gpu    run 2:      10.75 ms  (load 2.2)
+SF1 r19   gpu    run 3:      10.81 ms  (load 2.2)
+SF1 r19   auto   run 1:      10.63 ms  (load 2.2)
+SF1 r19   auto   run 2:      10.57 ms  (load 2.2)
+SF1 r19   auto   run 3:      10.70 ms  (load 2.2)
+SF1 r20   duckdb run 1:       6.65 ms  (load 2.2)
+SF1 r20   duckdb run 2:       6.83 ms  (load 2.2)
+SF1 r20   duckdb run 3:       6.87 ms  (load 2.2)
+SF1 r20   cpu    run 1:       4.42 ms  (load 2.2)
+SF1 r20   cpu    run 2:       4.58 ms  (load 2.1)
+SF1 r20   cpu    run 3:       4.49 ms  (load 2.1)
+SF1 r20   gpu    run 1:      59.60 ms  (load 2.1)
+SF1 r20   gpu    run 2:      59.29 ms  (load 2.1)
+SF1 r20   gpu    run 3:      57.31 ms  (load 2.1)
+SF1 r20   auto   run 1:       4.36 ms  (load 2.1)
+SF1 r20   auto   run 2:       4.37 ms  (load 2.1)
+SF1 r20   auto   run 3:       4.50 ms  (load 2.1)
+SF1 r21   duckdb run 1:       2.79 ms  (load 2.1)
+SF1 r21   duckdb run 2:       2.79 ms  (load 2.1)
+SF1 r21   duckdb run 3:       2.69 ms  (load 2.1)
+SF1 r21   cpu    run 1:       0.71 ms  (load 2.1)
+SF1 r21   cpu    run 2:       0.71 ms  (load 2.1)
+SF1 r21   cpu    run 3:       0.71 ms  (load 2.1)
+SF1 r21   gpu    run 1:       0.72 ms  (load 2.1)
+SF1 r21   gpu    run 2:       0.71 ms  (load 2.1)
+SF1 r21   gpu    run 3:       0.71 ms  (load 2.1)
+SF1 r21   auto   run 1:       0.71 ms  (load 2.1)
+SF1 r21   auto   run 2:       0.71 ms  (load 2.1)
+SF1 r21   auto   run 3:       0.71 ms  (load 2.1)
+SF1 r22   duckdb run 1:       5.42 ms  (load 2.1)
+SF1 r22   duckdb run 2:       5.44 ms  (load 2.1)
+SF1 r22   duckdb run 3:       5.30 ms  (load 2.1)
+SF1 r22   cpu    run 1:       3.39 ms  (load 2.1)
+SF1 r22   cpu    run 2:       3.30 ms  (load 2.1)
+SF1 r22   cpu    run 3:       3.34 ms  (load 2.1)
+SF1 r22   gpu    run 1:      27.59 ms  (load 2.1)
+SF1 r22   gpu    run 2:      27.14 ms  (load 2.1)
+SF1 r22   gpu    run 3:      27.34 ms  (load 2.1)
+SF1 r22   auto   run 1:       3.32 ms  (load 2.1)
+SF1 r22   auto   run 2:       3.34 ms  (load 2.1)
+SF1 r22   auto   run 3:       3.34 ms  (load 2.1)
+SF1 r23   duckdb run 1:      19.90 ms  (load 2.1)
+SF1 r23   duckdb run 2:      19.96 ms  (load 2.1)
+SF1 r23   duckdb run 3:      20.08 ms  (load 2.1)
+SF1 r23   cpu    run 1:      11.29 ms  (load 2.1)
+SF1 r23   cpu    run 2:      11.81 ms  (load 2.1)
+SF1 r23   cpu    run 3:      11.21 ms  (load 2.1)
+SF1 r23   gpu    run 1:      11.29 ms  (load 2.1)
+SF1 r23   gpu    run 2:      11.34 ms  (load 2.1)
+SF1 r23   gpu    run 3:      11.21 ms  (load 2.1)
+SF1 r23   auto   run 1:      11.16 ms  (load 2.1)
+SF1 r23   auto   run 2:      11.30 ms  (load 2.1)
+SF1 r23   auto   run 3:      11.19 ms  (load 2.1)
+SF1 r24   duckdb run 1:       5.52 ms  (load 2.1)
+SF1 r24   duckdb run 2:       5.45 ms  (load 2.1)
+SF1 r24   duckdb run 3:       5.47 ms  (load 2.1)
+SF1 r24   cpu    run 1:       2.79 ms  (load 2.1)
+SF1 r24   cpu    run 2:       2.84 ms  (load 2.0)
+SF1 r24   cpu    run 3:       2.93 ms  (load 2.0)
+SF1 r24   gpu    run 1:       2.83 ms  (load 2.0)
+SF1 r24   gpu    run 2:       2.84 ms  (load 2.0)
+SF1 r24   gpu    run 3:       2.85 ms  (load 2.0)
+SF1 r24   auto   run 1:       3.30 ms  (load 2.0)
+SF1 r24   auto   run 2:       3.07 ms  (load 2.0)
+SF1 r24   auto   run 3:       3.67 ms  (load 2.0)
+SF1 r25   duckdb run 1:       5.61 ms  (load 2.0)
+SF1 r25   duckdb run 2:       6.57 ms  (load 2.0)
+SF1 r25   duckdb run 3:       5.76 ms  (load 2.0)
+SF1 r25   cpu    run 1:       4.88 ms  (load 2.0)
+SF1 r25   cpu    run 2:       4.30 ms  (load 2.0)
+SF1 r25   cpu    run 3:       4.32 ms  (load 2.1)
+SF1 r25   gpu    run 1:       4.28 ms  (load 2.1)
+SF1 r25   gpu    run 2:       4.16 ms  (load 2.1)
+SF1 r25   gpu    run 3:       4.24 ms  (load 2.1)
+SF1 r25   auto   run 1:       4.10 ms  (load 2.1)
+SF1 r25   auto   run 2:       4.25 ms  (load 2.1)
+SF1 r25   auto   run 3:       4.22 ms  (load 2.0)
+SF1 r26   duckdb run 1:       4.79 ms  (load 2.0)
+SF1 r26   duckdb run 2:       4.91 ms  (load 2.0)
+SF1 r26   duckdb run 3:       4.89 ms  (load 2.0)
+SF1 r26   cpu    run 1:       3.67 ms  (load 2.0)
+SF1 r26   cpu    run 2:       3.65 ms  (load 2.0)
+SF1 r26   cpu    run 3:       3.69 ms  (load 2.0)
+SF1 r26   gpu    run 1:      62.37 ms  (load 2.0)
+SF1 r26   gpu    run 2:      61.79 ms  (load 2.0)
+SF1 r26   gpu    run 3:      60.67 ms  (load 2.0)
+SF1 r26   auto   run 1:       3.65 ms  (load 2.0)
+SF1 r26   auto   run 2:       3.66 ms  (load 2.0)
+SF1 r26   auto   run 3:       3.62 ms  (load 2.0)
+SF1 r27   duckdb run 1:       6.37 ms  (load 1.9)
+SF1 r27   duckdb run 2:       6.72 ms  (load 1.9)
+SF1 r27   duckdb run 3:       6.58 ms  (load 1.9)
+SF1 r27   cpu    run 1:       3.66 ms  (load 1.9)
+SF1 r27   cpu    run 2:       3.76 ms  (load 1.9)
+SF1 r27   cpu    run 3:       3.63 ms  (load 1.9)
+SF1 r27   gpu    run 1:       3.63 ms  (load 1.9)
+SF1 r27   gpu    run 2:       3.62 ms  (load 1.9)
+SF1 r27   gpu    run 3:       3.59 ms  (load 1.9)
+SF1 r27   auto   run 1:       3.64 ms  (load 1.9)
+SF1 r27   auto   run 2:       3.64 ms  (load 2.1)
+SF1 r27   auto   run 3:       3.61 ms  (load 2.1)
+SF1 r28   duckdb run 1:      23.83 ms  (load 2.1)
+SF1 r28   duckdb run 2:      23.96 ms  (load 2.1)
+SF1 r28   duckdb run 3:      27.79 ms  (load 2.1)
+SF1 r28   cpu    run 1:       7.31 ms  (load 2.1)
+SF1 r28   cpu    run 2:       7.34 ms  (load 2.1)
+SF1 r28   cpu    run 3:       7.31 ms  (load 2.1)
+SF1 r28   gpu    run 1:     136.25 ms  (load 2.1)
+SF1 r28   gpu    run 2:     133.11 ms  (load 2.1)
+SF1 r28   gpu    run 3:     132.10 ms  (load 2.1)
+SF1 r28   auto   run 1:       7.35 ms  (load 2.1)
+SF1 r28   auto   run 2:       7.27 ms  (load 2.1)
+SF1 r28   auto   run 3:       7.30 ms  (load 2.1)
+SF1 r29   duckdb run 1:      14.65 ms  (load 2.1)
+SF1 r29   duckdb run 2:      14.54 ms  (load 2.1)
+SF1 r29   duckdb run 3:      14.61 ms  (load 2.1)
+SF1 r29   cpu    run 1:       4.63 ms  (load 2.1)
+SF1 r29   cpu    run 2:       4.37 ms  (load 2.1)
+SF1 r29   cpu    run 3:       5.15 ms  (load 2.1)
+SF1 r29   gpu    run 1:      30.79 ms  (load 2.2)
+SF1 r29   gpu    run 2:      29.91 ms  (load 2.2)
+SF1 r29   gpu    run 3:      31.39 ms  (load 2.2)
+SF1 r29   auto   run 1:       4.58 ms  (load 2.2)
+SF1 r29   auto   run 2:       4.61 ms  (load 2.2)
+SF1 r29   auto   run 3:       4.60 ms  (load 2.1)
+SF1 r30   duckdb run 1:       3.93 ms  (load 2.1)
+SF1 r30   duckdb run 2:       3.98 ms  (load 2.1)
+SF1 r30   duckdb run 3:       3.82 ms  (load 2.1)
+SF1 r30   cpu    run 1:       0.87 ms  (load 2.1)
+SF1 r30   cpu    run 2:       0.87 ms  (load 2.1)
+SF1 r30   cpu    run 3:       0.87 ms  (load 2.1)
+SF1 r30   gpu    run 1:      43.91 ms  (load 2.1)
+SF1 r30   gpu    run 2:      42.29 ms  (load 2.1)
+SF1 r30   gpu    run 3:      43.12 ms  (load 2.1)
+SF1 r30   auto   run 1:       0.87 ms  (load 2.1)
+SF1 r30   auto   run 2:       0.86 ms  (load 2.1)
+SF1 r30   auto   run 3:       0.89 ms  (load 2.1)
+SF1 r31   duckdb run 1:       2.94 ms  (load 2.1)
+SF1 r31   duckdb run 2:       2.89 ms  (load 2.1)
+SF1 r31   duckdb run 3:       3.04 ms  (load 2.1)
+SF1 r31   cpu    run 1:       0.41 ms  (load 2.1)
+SF1 r31   cpu    run 2:       0.41 ms  (load 2.1)
+SF1 r31   cpu    run 3:       0.41 ms  (load 2.1)
+SF1 r31   gpu    run 1:      30.55 ms  (load 2.1)
+SF1 r31   gpu    run 2:      29.97 ms  (load 2.1)
+SF1 r31   gpu    run 3:      29.26 ms  (load 2.1)
+SF1 r31   auto   run 1:       0.41 ms  (load 2.1)
+SF1 r31   auto   run 2:       0.40 ms  (load 2.1)
+SF1 r31   auto   run 3:       0.41 ms  (load 2.1)
+SF1 r32   duckdb run 1:       3.72 ms  (load 2.1)
+SF1 r32   duckdb run 2:       3.72 ms  (load 2.1)
+SF1 r32   duckdb run 3:       3.71 ms  (load 2.1)
+SF1 r32   cpu    run 1:       1.23 ms  (load 2.1)
+SF1 r32   cpu    run 2:       1.20 ms  (load 2.1)
+SF1 r32   cpu    run 3:       1.20 ms  (load 2.1)
+SF1 r32   gpu    run 1:      40.67 ms  (load 2.1)
+SF1 r32   gpu    run 2:      40.99 ms  (load 2.1)
+SF1 r32   gpu    run 3:      41.35 ms  (load 2.1)
+SF1 r32   auto   run 1:       1.26 ms  (load 2.1)
+SF1 r32   auto   run 2:       1.17 ms  (load 2.1)
+SF1 r32   auto   run 3:       1.23 ms  (load 2.1)
+SF1 r33   duckdb run 1:       7.16 ms  (load 2.1)
+SF1 r33   duckdb run 2:       7.16 ms  (load 2.1)
+SF1 r33   duckdb run 3:       7.24 ms  (load 2.1)
+SF1 r33   cpu    run 1:       5.02 ms  (load 2.1)
+SF1 r33   cpu    run 2:       5.16 ms  (load 2.1)
+SF1 r33   cpu    run 3:       5.11 ms  (load 2.1)
+SF1 r33   gpu    run 1:       5.05 ms  (load 2.1)
+SF1 r33   gpu    run 2:       5.05 ms  (load 2.1)
+SF1 r33   gpu    run 3:       5.04 ms  (load 2.1)
+SF1 r33   auto   run 1:       4.97 ms  (load 2.1)
+SF1 r33   auto   run 2:       5.04 ms  (load 2.1)
+SF1 r33   auto   run 3:       4.96 ms  (load 2.1)
+SF1 r34   duckdb run 1:       2.04 ms  (load 2.1)
+SF1 r34   duckdb run 2:       1.96 ms  (load 2.1)
+SF1 r34   duckdb run 3:       1.94 ms  (load 2.1)
+SF1 r34   cpu    run 1:       1.19 ms  (load 2.1)
+SF1 r34   cpu    run 2:       1.22 ms  (load 2.1)
+SF1 r34   cpu    run 3:       1.21 ms  (load 2.1)
+SF1 r34   gpu    run 1:      39.42 ms  (load 2.1)
+SF1 r34   gpu    run 2:      38.33 ms  (load 2.1)
+SF1 r34   gpu    run 3:      35.98 ms  (load 2.1)
+SF1 r34   auto   run 1:       1.20 ms  (load 2.1)
+SF1 r34   auto   run 2:       1.20 ms  (load 2.1)
+SF1 r34   auto   run 3:       1.20 ms  (load 2.1)
+SF1 r35   duckdb run 1:       1.80 ms  (load 2.1)
+SF1 r35   duckdb run 2:       1.79 ms  (load 2.1)
+SF1 r35   duckdb run 3:       1.80 ms  (load 2.1)
+SF1 r35   cpu    run 1:       1.24 ms  (load 2.1)
+SF1 r35   cpu    run 2:       1.24 ms  (load 2.1)
+SF1 r35   cpu    run 3:       1.25 ms  (load 2.1)
+SF1 r35   gpu    run 1:      40.56 ms  (load 2.1)
+SF1 r35   gpu    run 2:      38.81 ms  (load 2.1)
+SF1 r35   gpu    run 3:      41.56 ms  (load 2.1)
+SF1 r35   auto   run 1:       1.24 ms  (load 2.2)
+SF1 r35   auto   run 2:       1.24 ms  (load 2.2)
+SF1 r35   auto   run 3:       1.25 ms  (load 2.2)
+SF1 r36   duckdb run 1:       2.09 ms  (load 2.2)
+SF1 r36   duckdb run 2:       2.07 ms  (load 2.2)
+SF1 r36   duckdb run 3:       2.08 ms  (load 2.2)
+SF1 r36   cpu    run 1:       2.83 ms  (load 2.2)
+SF1 r36   cpu    run 2:       2.85 ms  (load 2.2)
+SF1 r36   cpu    run 3:       2.84 ms  (load 2.2)
+SF1 r36   gpu    run 1:     115.74 ms  (load 2.2)
+SF1 r36   gpu    run 2:     117.82 ms  (load 2.1)
+SF1 r36   gpu    run 3:     120.54 ms  (load 2.1)
+SF1 r36   auto   run 1:       2.88 ms  (load 2.1)
+SF1 r36   auto   run 2:       2.87 ms  (load 2.1)
+SF1 r36   auto   run 3:       2.83 ms  (load 2.1)
+SF1 r37   duckdb run 1:      25.80 ms  (load 2.1)
+SF1 r37   duckdb run 2:      19.79 ms  (load 2.5)
+SF1 r37   duckdb run 3:      19.60 ms  (load 2.5)
+SF1 r37   cpu    run 1:       7.76 ms  (load 2.5)
+SF1 r37   cpu    run 2:       7.45 ms  (load 2.5)
+SF1 r37   cpu    run 3:       7.59 ms  (load 2.5)
+SF1 r37   gpu    run 1:       7.46 ms  (load 2.5)
+SF1 r37   gpu    run 2:       7.34 ms  (load 2.5)
+SF1 r37   gpu    run 3:       7.43 ms  (load 2.8)
+SF1 r37   auto   run 1:       7.44 ms  (load 2.8)
+SF1 r37   auto   run 2:       7.56 ms  (load 2.8)
+SF1 r37   auto   run 3:       7.50 ms  (load 2.7)
+SF1 r38   duckdb run 1:       0.92 ms  (load 2.7)
+SF1 r38   duckdb run 2:       0.86 ms  (load 2.7)
+SF1 r38   duckdb run 3:       0.86 ms  (load 2.7)
+SF1 r38   cpu    run 1:       0.41 ms  (load 2.7)
+SF1 r38   cpu    run 2:       0.40 ms  (load 2.7)
+SF1 r38   cpu    run 3:       0.41 ms  (load 2.7)
+SF1 r38   gpu    run 1:       0.40 ms  (load 2.7)
+SF1 r38   gpu    run 2:       0.40 ms  (load 2.7)
+SF1 r38   gpu    run 3:       0.41 ms  (load 2.7)
+SF1 r38   auto   run 1:       0.41 ms  (load 2.7)
+SF1 r38   auto   run 2:       0.41 ms  (load 2.7)
+SF1 r38   auto   run 3:       0.41 ms  (load 2.7)
+SF1 r39   duckdb run 1:       6.27 ms  (load 2.7)
+SF1 r39   duckdb run 2:       6.30 ms  (load 2.7)
+SF1 r39   duckdb run 3:       6.34 ms  (load 2.7)
+SF1 r39   cpu    run 1:       4.61 ms  (load 2.7)
+SF1 r39   cpu    run 2:       4.79 ms  (load 3.0)
+SF1 r39   cpu    run 3:       4.64 ms  (load 3.0)
+SF1 r39   gpu    run 1:      41.52 ms  (load 3.0)
+SF1 r39   gpu    run 2:      41.65 ms  (load 3.0)
+SF1 r39   gpu    run 3:      41.62 ms  (load 3.0)
+SF1 r39   auto   run 1:       4.60 ms  (load 3.0)
+SF1 r39   auto   run 2:       4.59 ms  (load 3.0)
+SF1 r39   auto   run 3:       4.66 ms  (load 2.8)
+SF1 r40   duckdb run 1:       7.54 ms  (load 2.8)
+SF1 r40   duckdb run 2:       7.53 ms  (load 2.8)
+SF1 r40   duckdb run 3:       7.52 ms  (load 2.8)
+SF1 r40   cpu    run 1:       7.25 ms  (load 2.8)
+SF1 r40   cpu    run 2:       7.68 ms  (load 2.8)
+SF1 r40   cpu    run 3:       7.29 ms  (load 3.1)
+SF1 r40   gpu    run 1:       7.24 ms  (load 3.1)
+SF1 r40   gpu    run 2:       7.34 ms  (load 3.1)
+SF1 r40   gpu    run 3:       7.35 ms  (load 3.2)
+SF1 r40   auto   run 1:       7.23 ms  (load 3.2)
+SF1 r40   auto   run 2:       7.32 ms  (load 3.1)
+SF1 r40   auto   run 3:       7.28 ms  (load 3.1)
+SF1 r41   duckdb run 1:       1.69 ms  (load 3.1)
+SF1 r41   duckdb run 2:       1.70 ms  (load 3.1)
+SF1 r41   duckdb run 3:       1.67 ms  (load 3.1)
+SF1 r41   cpu    run 1:       1.00 ms  (load 3.1)
+SF1 r41   cpu    run 2:       0.97 ms  (load 3.1)
+SF1 r41   cpu    run 3:       0.99 ms  (load 3.1)
+SF1 r41   gpu    run 1:       0.99 ms  (load 3.1)
+SF1 r41   gpu    run 2:       0.99 ms  (load 3.1)
+SF1 r41   gpu    run 3:       0.98 ms  (load 3.1)
+SF1 r41   auto   run 1:       1.00 ms  (load 3.1)
+SF1 r41   auto   run 2:       1.01 ms  (load 3.1)
+SF1 r41   auto   run 3:       0.99 ms  (load 3.1)
+SF1 r42   duckdb run 1:      65.71 ms  (load 3.1)
+SF1 r42   duckdb run 2:      65.33 ms  (load 3.1)
+SF1 r42   duckdb run 3:      65.62 ms  (load 3.1)
+SF1 r42   cpu    run 1:      41.01 ms  (load 3.1)
+SF1 r42   cpu    run 2:      41.52 ms  (load 2.9)
+SF1 r42   cpu    run 3:      40.66 ms  (load 2.9)
+SF1 r42   gpu    run 1:     241.62 ms  (load 2.9)
+SF1 r42   gpu    run 2:     240.69 ms  (load 2.9)
+SF1 r42   gpu    run 3:     255.41 ms  (load 2.9)
+SF1 r42   auto   run 1:      41.32 ms  (load 2.8)
+SF1 r42   auto   run 2:      40.71 ms  (load 2.8)
+SF1 r42   auto   run 3:      40.90 ms  (load 2.7)
+SF1 r43   duckdb run 1:      25.53 ms  (load 2.7)
+SF1 r43   duckdb run 2:      25.23 ms  (load 2.7)
+SF1 r43   duckdb run 3:      23.53 ms  (load 2.7)
+SF1 r43   cpu    run 1:      19.04 ms  (load 2.7)
+SF1 r43   cpu    run 2:      19.09 ms  (load 2.7)
+SF1 r43   cpu    run 3:      19.22 ms  (load 2.6)
+SF1 r43   gpu    run 1:      19.04 ms  (load 2.6)
+SF1 r43   gpu    run 2:      19.24 ms  (load 2.6)
+SF1 r43   gpu    run 3:      19.14 ms  (load 2.6)
+SF1 r43   auto   run 1:      19.14 ms  (load 2.5)
+SF1 r43   auto   run 2:      19.10 ms  (load 2.5)
+SF1 r43   auto   run 3:      19.19 ms  (load 2.5)
+SF1 r44   duckdb run 1:       5.61 ms  (load 2.5)
+SF1 r44   duckdb run 2:       5.61 ms  (load 3.3)
+SF1 r44   duckdb run 3:       5.62 ms  (load 3.3)
+SF1 r44   cpu    run 1:       4.90 ms  (load 3.3)
+SF1 r44   cpu    run 2:       4.99 ms  (load 3.3)
+SF1 r44   cpu    run 3:       5.12 ms  (load 3.3)
+SF1 r44   gpu    run 1:       5.25 ms  (load 3.2)
+SF1 r44   gpu    run 2:       6.40 ms  (load 3.2)
+SF1 r44   gpu    run 3:       5.01 ms  (load 3.3)
+SF1 r44   auto   run 1:       5.00 ms  (load 3.3)
+SF1 r44   auto   run 2:       5.18 ms  (load 3.3)
+SF1 r44   auto   run 3:       5.00 ms  (load 3.2)
+SF1 r45   duckdb run 1:       2.99 ms  (load 3.2)
+SF1 r45   duckdb run 2:       2.99 ms  (load 3.2)
+SF1 r45   duckdb run 3:       2.98 ms  (load 3.2)
+SF1 r45   cpu    run 1:       0.64 ms  (load 3.2)
+SF1 r45   cpu    run 2:       0.65 ms  (load 3.2)
+SF1 r45   cpu    run 3:       0.67 ms  (load 3.2)
+SF1 r45   gpu    run 1:       0.63 ms  (load 3.2)
+SF1 r45   gpu    run 2:       0.67 ms  (load 3.2)
+SF1 r45   gpu    run 3:       0.64 ms  (load 3.2)
+SF1 r45   auto   run 1:       0.67 ms  (load 3.2)
+SF1 r45   auto   run 2:       0.65 ms  (load 3.2)
+SF1 r45   auto   run 3:       0.67 ms  (load 3.2)
+SF1 r46   duckdb run 1:       2.73 ms  (load 3.2)
+SF1 r46   duckdb run 2:       2.80 ms  (load 3.2)
+SF1 r46   duckdb run 3:       2.76 ms  (load 3.2)
+SF1 r46   cpu    run 1:       0.49 ms  (load 3.2)
+SF1 r46   cpu    run 2:       0.47 ms  (load 3.2)
+SF1 r46   cpu    run 3:       0.49 ms  (load 3.1)
+SF1 r46   gpu    run 1:      28.83 ms  (load 3.1)
+SF1 r46   gpu    run 2:      27.92 ms  (load 3.1)
+SF1 r46   gpu    run 3:      28.17 ms  (load 3.1)
+SF1 r46   auto   run 1:       0.47 ms  (load 3.1)
+SF1 r46   auto   run 2:       0.49 ms  (load 3.1)
+SF1 r46   auto   run 3:       0.48 ms  (load 3.1)
+SF1 r47   duckdb run 1:       5.09 ms  (load 3.1)
+SF1 r47   duckdb run 2:       5.12 ms  (load 3.1)
+SF1 r47   duckdb run 3:       5.20 ms  (load 3.1)
+SF1 r47   cpu    run 1:       5.09 ms  (load 3.1)
+SF1 r47   cpu    run 2:       5.16 ms  (load 3.1)
+SF1 r47   cpu    run 3:       4.96 ms  (load 3.0)
+SF1 r47   gpu    run 1:       5.16 ms  (load 3.0)
+SF1 r47   gpu    run 2:       5.07 ms  (load 3.0)
+SF1 r47   gpu    run 3:       5.19 ms  (load 2.8)
+SF1 r47   auto   run 1:       5.14 ms  (load 2.8)
+SF1 r47   auto   run 2:       5.04 ms  (load 2.8)
+SF1 r47   auto   run 3:       5.20 ms  (load 2.8)
+SF1 r48   duckdb run 1:       1.93 ms  (load 2.8)
+SF1 r48   duckdb run 2:       1.85 ms  (load 2.8)
+SF1 r48   duckdb run 3:       1.79 ms  (load 2.8)
+SF1 r48   cpu    run 1:       1.68 ms  (load 2.8)
+SF1 r48   cpu    run 2:       1.46 ms  (load 2.8)
+SF1 r48   cpu    run 3:       1.46 ms  (load 2.7)
+SF1 r48   gpu    run 1:      39.80 ms  (load 2.7)
+SF1 r48   gpu    run 2:      37.62 ms  (load 2.7)
+SF1 r48   gpu    run 3:      37.35 ms  (load 2.7)
+SF1 r48   auto   run 1:       1.40 ms  (load 2.7)
+SF1 r48   auto   run 2:       1.47 ms  (load 2.7)
+SF1 r48   auto   run 3:       1.45 ms  (load 2.7)
+SF1 r49   duckdb run 1:       2.02 ms  (load 2.7)
+SF1 r49   duckdb run 2:       2.16 ms  (load 2.7)
+SF1 r49   duckdb run 3:       2.04 ms  (load 2.7)
+SF1 r49   cpu    run 1:       1.37 ms  (load 2.7)
+SF1 r49   cpu    run 2:       1.38 ms  (load 2.7)
+SF1 r49   cpu    run 3:       1.42 ms  (load 2.7)
+SF1 r49   gpu    run 1:      43.21 ms  (load 2.6)
+SF1 r49   gpu    run 2:      40.88 ms  (load 2.6)
+SF1 r49   gpu    run 3:      38.84 ms  (load 2.6)
+SF1 r49   auto   run 1:       1.36 ms  (load 2.6)
+SF1 r49   auto   run 2:       1.38 ms  (load 2.6)
+SF1 r49   auto   run 3:       1.40 ms  (load 2.6)
+SF1 r50   duckdb run 1:       6.31 ms  (load 2.6)
+SF1 r50   duckdb run 2:       6.24 ms  (load 2.6)
+SF1 r50   duckdb run 3:       6.25 ms  (load 2.6)
+SF1 r50   cpu    run 1:       3.28 ms  (load 2.6)
+SF1 r50   cpu    run 2:       3.27 ms  (load 2.6)
+SF1 r50   cpu    run 3:       3.30 ms  (load 2.6)
+SF1 r50   gpu    run 1:      51.80 ms  (load 2.6)
+SF1 r50   gpu    run 2:      43.72 ms  (load 2.6)
+SF1 r50   gpu    run 3:      43.49 ms  (load 2.6)
+SF1 r50   auto   run 1:       3.28 ms  (load 2.6)
+SF1 r50   auto   run 2:       3.20 ms  (load 2.6)
+SF1 r50   auto   run 3:       3.23 ms  (load 2.6)
+SF1 r51   duckdb run 1:      41.39 ms  (load 2.6)
+SF1 r51   duckdb run 2:      41.01 ms  (load 3.3)
+SF1 r51   duckdb run 3:      41.11 ms  (load 3.3)
+SF1 r51   cpu    run 1:      15.63 ms  (load 3.3)
+SF1 r51   cpu    run 2:      15.86 ms  (load 3.3)
+SF1 r51   cpu    run 3:      15.55 ms  (load 3.2)
+SF1 r51   gpu    run 1:      56.66 ms  (load 3.2)
+SF1 r51   gpu    run 2:      54.80 ms  (load 3.0)
+SF1 r51   gpu    run 3:      53.65 ms  (load 3.0)
+SF1 r51   auto   run 1:      15.94 ms  (load 2.9)
+SF1 r51   auto   run 2:      15.62 ms  (load 2.9)
+SF1 r51   auto   run 3:      15.73 ms  (load 2.8)
+SF1 r52   duckdb run 1:      14.64 ms  (load 2.8)
+SF1 r52   duckdb run 2:      14.60 ms  (load 2.8)
+SF1 r52   duckdb run 3:      14.62 ms  (load 2.8)
+SF1 r52   cpu    run 1:      15.96 ms  (load 2.8)
+SF1 r52   cpu    run 2:      16.30 ms  (load 2.8)
+SF1 r52   cpu    run 3:      16.09 ms  (load 2.8)
+SF1 r52   gpu    run 1:      56.38 ms  (load 2.8)
+SF1 r52   gpu    run 2:      56.18 ms  (load 2.8)
+SF1 r52   gpu    run 3:      57.46 ms  (load 2.8)
+SF1 r52   auto   run 1:      16.01 ms  (load 2.6)
+SF1 r52   auto   run 2:      16.31 ms  (load 2.6)
+SF1 r52   auto   run 3:      16.13 ms  (load 2.6)
+SF1 r53   duckdb run 1:       2.23 ms  (load 2.6)
+SF1 r53   duckdb run 2:       2.26 ms  (load 2.6)
+SF1 r53   duckdb run 3:       2.23 ms  (load 2.6)
+SF1 r53   cpu    run 1:       0.43 ms  (load 2.6)
+SF1 r53   cpu    run 2:       0.43 ms  (load 2.6)
+SF1 r53   cpu    run 3:       0.42 ms  (load 2.6)
+SF1 r53   gpu    run 1:       0.44 ms  (load 2.6)
+SF1 r53   gpu    run 2:       0.44 ms  (load 2.6)
+SF1 r53   gpu    run 3:       0.43 ms  (load 2.6)
+SF1 r53   auto   run 1:       0.45 ms  (load 2.6)
+SF1 r53   auto   run 2:       0.43 ms  (load 2.6)
+SF1 r53   auto   run 3:       0.43 ms  (load 2.6)
+SF1 r54   duckdb run 1:       3.63 ms  (load 2.6)
+SF1 r54   duckdb run 2:       3.72 ms  (load 2.6)
+SF1 r54   duckdb run 3:       3.53 ms  (load 2.6)
+SF1 r54   cpu    run 1:       1.54 ms  (load 2.6)
+SF1 r54   cpu    run 2:       1.51 ms  (load 2.6)
+SF1 r54   cpu    run 3:       1.64 ms  (load 2.6)
+SF1 r54   gpu    run 1:       1.55 ms  (load 2.6)
+SF1 r54   gpu    run 2:       1.70 ms  (load 2.6)
+SF1 r54   gpu    run 3:       1.67 ms  (load 2.6)
+SF1 r54   auto   run 1:       1.52 ms  (load 2.6)
+SF1 r54   auto   run 2:       1.55 ms  (load 2.6)
+SF1 r54   auto   run 3:       1.66 ms  (load 2.6)
+SF1 r55   duckdb run 1:       4.41 ms  (load 2.6)
+SF1 r55   duckdb run 2:       4.20 ms  (load 2.6)
+SF1 r55   duckdb run 3:       4.07 ms  (load 2.6)
+SF1 r55   cpu    run 1:       1.20 ms  (load 2.5)
+SF1 r55   cpu    run 2:       1.28 ms  (load 2.5)
+SF1 r55   cpu    run 3:       1.29 ms  (load 2.5)
+SF1 r55   gpu    run 1:      47.92 ms  (load 2.5)
+SF1 r55   gpu    run 2:      47.97 ms  (load 2.5)
+SF1 r55   gpu    run 3:      46.03 ms  (load 2.5)
+SF1 r55   auto   run 1:       1.20 ms  (load 2.5)
+SF1 r55   auto   run 2:       1.14 ms  (load 2.5)
+SF1 r55   auto   run 3:       1.18 ms  (load 2.5)
+SF1 r56   duckdb run 1:      25.70 ms  (load 2.5)
+SF1 r56   duckdb run 2:      25.69 ms  (load 2.5)
+SF1 r56   duckdb run 3:      25.59 ms  (load 2.5)
+SF1 r56   cpu    run 1:       7.85 ms  (load 2.5)
+SF1 r56   cpu    run 2:       7.77 ms  (load 2.5)
+SF1 r56   cpu    run 3:       7.76 ms  (load 2.5)
+SF1 r56   gpu    run 1:       7.74 ms  (load 2.5)
+SF1 r56   gpu    run 2:       7.84 ms  (load 2.5)
+SF1 r56   gpu    run 3:       7.85 ms  (load 2.4)
+SF1 r56   auto   run 1:       7.98 ms  (load 2.4)
+SF1 r56   auto   run 2:       7.88 ms  (load 2.4)
+SF1 r56   auto   run 3:       7.64 ms  (load 2.4)
+SF1 r57   duckdb run 1:       4.09 ms  (load 2.4)
+SF1 r57   duckdb run 2:       4.08 ms  (load 2.4)
+SF1 r57   duckdb run 3:       4.07 ms  (load 2.4)
+SF1 r57   cpu    run 1:       2.27 ms  (load 2.4)
+SF1 r57   cpu    run 2:       2.26 ms  (load 2.4)
+SF1 r57   cpu    run 3:       2.23 ms  (load 2.4)
+SF1 r57   gpu    run 1:      43.66 ms  (load 2.4)
+SF1 r57   gpu    run 2:      50.57 ms  (load 2.4)
+SF1 r57   gpu    run 3:      47.01 ms  (load 2.4)
+SF1 r57   auto   run 1:       2.24 ms  (load 2.4)
+SF1 r57   auto   run 2:       2.21 ms  (load 2.4)
+SF1 r57   auto   run 3:       2.22 ms  (load 2.4)
+SF1 r58   duckdb run 1:       9.34 ms  (load 2.4)
+SF1 r58   duckdb run 2:       9.48 ms  (load 2.4)
+SF1 r58   duckdb run 3:       9.36 ms  (load 2.4)
+SF1 r58   cpu    run 1:       6.23 ms  (load 2.4)
+SF1 r58   cpu    run 2:       6.69 ms  (load 2.4)
+SF1 r58   cpu    run 3:       6.47 ms  (load 2.4)
+SF1 r58   gpu    run 1:       6.39 ms  (load 2.4)
+SF1 r58   gpu    run 2:       6.27 ms  (load 2.4)
+SF1 r58   gpu    run 3:       6.27 ms  (load 2.4)
+SF1 r58   auto   run 1:       6.39 ms  (load 2.4)
+SF1 r58   auto   run 2:       6.25 ms  (load 2.4)
+SF1 r58   auto   run 3:       6.22 ms  (load 2.4)
+SF1 r59   duckdb run 1:      26.47 ms  (load 2.4)
+SF1 r59   duckdb run 2:      27.35 ms  (load 2.4)
+SF1 r59   duckdb run 3:      26.58 ms  (load 2.4)
+SF1 r59   cpu    run 1:      22.63 ms  (load 2.4)
+SF1 r59   cpu    run 2:      22.14 ms  (load 2.4)
+SF1 r59   cpu    run 3:      21.90 ms  (load 2.4)
+SF1 r59   gpu    run 1:      52.33 ms  (load 2.4)
+SF1 r59   gpu    run 2:      49.00 ms  (load 2.3)
+SF1 r59   gpu    run 3:      48.83 ms  (load 2.3)
+SF1 r59   auto   run 1:      22.47 ms  (load 2.4)
+SF1 r59   auto   run 2:      22.17 ms  (load 2.4)
+SF1 r59   auto   run 3:      22.17 ms  (load 2.3)
+SF1 r60   duckdb run 1:       4.64 ms  (load 2.3)
+SF1 r60   duckdb run 2:       4.59 ms  (load 2.3)
+SF1 r60   duckdb run 3:       5.81 ms  (load 2.3)
+SF1 r60   cpu    run 1:       4.01 ms  (load 2.3)
+SF1 r60   cpu    run 2:       4.05 ms  (load 2.2)
+SF1 r60   cpu    run 3:       3.88 ms  (load 2.2)
+SF1 r60   gpu    run 1:       3.98 ms  (load 2.2)
+SF1 r60   gpu    run 2:       3.97 ms  (load 2.2)
+SF1 r60   gpu    run 3:       3.90 ms  (load 2.2)
+SF1 r60   auto   run 1:       4.00 ms  (load 2.2)
+SF1 r60   auto   run 2:       3.92 ms  (load 2.2)
+SF1 r60   auto   run 3:       3.91 ms  (load 2.2)
+SF1 r61   duckdb run 1:      34.36 ms  (load 2.3)
+SF1 r61   duckdb run 2:      35.35 ms  (load 2.3)
+SF1 r61   duckdb run 3:      35.73 ms  (load 2.3)
+SF1 r61   cpu    run 1:       8.89 ms  (load 2.3)
+SF1 r61   cpu    run 2:       8.81 ms  (load 2.3)
+SF1 r61   cpu    run 3:       8.95 ms  (load 2.2)
+SF1 r61   gpu    run 1:       8.89 ms  (load 2.2)
+SF1 r61   gpu    run 2:       9.09 ms  (load 2.2)
+SF1 r61   gpu    run 3:       8.95 ms  (load 2.2)
+SF1 r61   auto   run 1:       8.90 ms  (load 2.2)
+SF1 r61   auto   run 2:       8.82 ms  (load 2.2)
+SF1 r61   auto   run 3:       8.93 ms  (load 2.2)
+SF1 r62   duckdb run 1:      21.37 ms  (load 2.2)
+SF1 r62   duckdb run 2:      21.18 ms  (load 2.2)
+SF1 r62   duckdb run 3:      21.58 ms  (load 2.2)
+SF1 r62   cpu    run 1:      13.16 ms  (load 2.2)
+SF1 r62   cpu    run 2:      13.14 ms  (load 2.1)
+SF1 r62   cpu    run 3:      13.39 ms  (load 2.1)
+SF1 r62   gpu    run 1:      51.54 ms  (load 2.1)
+SF1 r62   gpu    run 2:      51.01 ms  (load 2.1)
+SF1 r62   gpu    run 3:      50.39 ms  (load 2.1)
+SF1 r62   auto   run 1:      13.16 ms  (load 2.1)
+SF1 r62   auto   run 2:      13.24 ms  (load 2.1)
+SF1 r62   auto   run 3:      13.16 ms  (load 2.4)
+SF1 r63   duckdb run 1:       2.39 ms  (load 2.4)
+SF1 r63   duckdb run 2:       2.21 ms  (load 2.4)
+SF1 r63   duckdb run 3:       2.17 ms  (load 2.4)
+SF1 r63   cpu    run 1:       0.41 ms  (load 2.4)
+SF1 r63   cpu    run 2:       0.41 ms  (load 2.4)
+SF1 r63   cpu    run 3:       0.40 ms  (load 2.4)
+SF1 r63   gpu    run 1:       0.41 ms  (load 2.4)
+SF1 r63   gpu    run 2:       0.41 ms  (load 2.4)
+SF1 r63   gpu    run 3:       0.40 ms  (load 2.4)
+SF1 r63   auto   run 1:       0.40 ms  (load 2.4)
+SF1 r63   auto   run 2:       0.41 ms  (load 2.4)
+SF1 r63   auto   run 3:       0.40 ms  (load 2.4)
+SF1 r64   duckdb run 1:      14.46 ms  (load 2.4)
+SF1 r64   duckdb run 2:      14.12 ms  (load 2.4)
+SF1 r64   duckdb run 3:      13.85 ms  (load 2.4)
+SF1 r64   cpu    run 1:      10.54 ms  (load 2.4)
+SF1 r64   cpu    run 2:      10.63 ms  (load 2.2)
+SF1 r64   cpu    run 3:      10.55 ms  (load 2.2)
+SF1 r64   gpu    run 1:      10.48 ms  (load 2.1)
+SF1 r64   gpu    run 2:      10.45 ms  (load 2.1)
+SF1 r64   gpu    run 3:      10.46 ms  (load 2.1)
+SF1 r64   auto   run 1:      10.67 ms  (load 2.1)
+SF1 r64   auto   run 2:      10.58 ms  (load 2.1)
+SF1 r64   auto   run 3:      10.53 ms  (load 2.1)
+SF1 r65   duckdb run 1:       7.95 ms  (load 2.1)
+SF1 r65   duckdb run 2:       7.90 ms  (load 2.1)
+SF1 r65   duckdb run 3:      10.43 ms  (load 2.1)
+SF1 r65   cpu    run 1:       4.53 ms  (load 2.1)
+SF1 r65   cpu    run 2:       4.58 ms  (load 2.1)
+SF1 r65   cpu    run 3:       4.56 ms  (load 2.1)
+SF1 r65   gpu    run 1:      29.47 ms  (load 2.1)
+SF1 r65   gpu    run 2:      28.98 ms  (load 2.1)
+SF1 r65   gpu    run 3:      29.00 ms  (load 2.1)
+SF1 r65   auto   run 1:       4.53 ms  (load 2.1)
+SF1 r65   auto   run 2:       4.53 ms  (load 2.1)
+SF1 r65   auto   run 3:       4.53 ms  (load 2.1)
+SF1 r66   duckdb run 1:       3.50 ms  (load 2.1)
+SF1 r66   duckdb run 2:       3.50 ms  (load 2.1)
+SF1 r66   duckdb run 3:       3.41 ms  (load 2.1)
+SF1 r66   cpu    run 1:       1.67 ms  (load 2.1)
+SF1 r66   cpu    run 2:       1.65 ms  (load 2.1)
+SF1 r66   cpu    run 3:       1.69 ms  (load 2.5)
+SF1 r66   gpu    run 1:       1.71 ms  (load 2.5)
+SF1 r66   gpu    run 2:       1.60 ms  (load 2.5)
+SF1 r66   gpu    run 3:       1.65 ms  (load 2.5)
+SF1 r66   auto   run 1:       1.65 ms  (load 2.5)
+SF1 r66   auto   run 2:       1.66 ms  (load 2.5)
+SF1 r66   auto   run 3:       1.64 ms  (load 2.5)
+SF1 r67   duckdb run 1:       2.46 ms  (load 2.5)
+SF1 r67   duckdb run 2:       2.40 ms  (load 2.5)
+SF1 r67   duckdb run 3:       2.46 ms  (load 3.0)
+SF1 r67   cpu    run 1:       4.26 ms  (load 3.0)
+SF1 r67   cpu    run 2:       4.41 ms  (load 3.0)
+SF1 r67   cpu    run 3:       4.44 ms  (load 3.0)
+SF1 r67   gpu    run 1:     151.30 ms  (load 2.9)
+SF1 r67   gpu    run 2:     134.29 ms  (load 2.9)
+SF1 r67   gpu    run 3:     132.76 ms  (load 2.9)
+SF1 r67   auto   run 1:       4.46 ms  (load 2.9)
+SF1 r67   auto   run 2:       4.85 ms  (load 2.9)
+SF1 r67   auto   run 3:       4.66 ms  (load 2.7)
+SF1 r68   duckdb run 1:      11.64 ms  (load 2.7)
+SF1 r68   duckdb run 2:      11.60 ms  (load 2.7)
+SF1 r68   duckdb run 3:      11.56 ms  (load 2.7)
+SF1 r68   cpu    run 1:       8.65 ms  (load 2.7)
+SF1 r68   cpu    run 2:       8.97 ms  (load 2.7)
+SF1 r68   cpu    run 3:       8.56 ms  (load 2.7)
+SF1 r68   gpu    run 1:       9.07 ms  (load 2.7)
+SF1 r68   gpu    run 2:       8.57 ms  (load 2.6)
+SF1 r68   gpu    run 3:       8.43 ms  (load 2.6)
+SF1 r68   auto   run 1:       8.57 ms  (load 2.5)
+SF1 r68   auto   run 2:       8.59 ms  (load 2.5)
+SF1 r68   auto   run 3:       8.77 ms  (load 2.5)
+SF1 r69   duckdb run 1:      29.72 ms  (load 2.4)
+SF1 r69   duckdb run 2:      28.95 ms  (load 2.4)
+SF1 r69   duckdb run 3:      28.95 ms  (load 2.4)
+SF1 r69   cpu    run 1:      16.27 ms  (load 2.4)
+SF1 r69   cpu    run 2:      16.29 ms  (load 2.4)
+SF1 r69   cpu    run 3:      16.33 ms  (load 2.5)
+SF1 r69   gpu    run 1:     212.25 ms  (load 2.5)
+SF1 r69   gpu    run 2:     183.50 ms  (load 2.5)
+SF1 r69   gpu    run 3:     174.51 ms  (load 2.4)
+SF1 r69   auto   run 1:      16.36 ms  (load 2.4)
+SF1 r69   auto   run 2:      16.47 ms  (load 2.3)
+SF1 r69   auto   run 3:      16.38 ms  (load 2.3)
+SF1 r70   duckdb run 1:       4.22 ms  (load 2.3)
+SF1 r70   duckdb run 2:       3.05 ms  (load 2.3)
+SF1 r70   duckdb run 3:       2.95 ms  (load 2.3)
+SF1 r70   cpu    run 1:       4.61 ms  (load 2.5)
+SF1 r70   cpu    run 2:       4.51 ms  (load 2.5)
+SF1 r70   cpu    run 3:       4.61 ms  (load 2.5)
+SF1 r70   gpu    run 1:      66.76 ms  (load 2.5)
+SF1 r70   gpu    run 2:      61.29 ms  (load 2.5)
+SF1 r70   gpu    run 3:      60.82 ms  (load 2.5)
+SF1 r70   auto   run 1:       4.63 ms  (load 2.5)
+SF1 r70   auto   run 2:       4.61 ms  (load 2.5)
+SF1 r70   auto   run 3:       4.66 ms  (load 2.5)
+SF1 r71   duckdb run 1:       7.47 ms  (load 2.4)
+SF1 r71   duckdb run 2:       7.63 ms  (load 2.4)
+SF1 r71   duckdb run 3:       7.42 ms  (load 2.4)
+SF1 r71   cpu    run 1:       2.96 ms  (load 2.4)
+SF1 r71   cpu    run 2:       2.97 ms  (load 2.4)
+SF1 r71   cpu    run 3:       3.00 ms  (load 2.4)
+SF1 r71   gpu    run 1:     130.60 ms  (load 2.4)
+SF1 r71   gpu    run 2:     126.50 ms  (load 2.4)
+SF1 r71   gpu    run 3:     125.41 ms  (load 2.4)
+SF1 r71   auto   run 1:       3.40 ms  (load 2.4)
+SF1 r71   auto   run 2:       3.06 ms  (load 2.3)
+SF1 r71   auto   run 3:       3.00 ms  (load 2.3)
+SF1 r72   duckdb run 1:      13.36 ms  (load 2.3)
+SF1 r72   duckdb run 2:      12.11 ms  (load 2.3)
+SF1 r72   duckdb run 3:      12.14 ms  (load 2.3)
+SF1 r72   cpu    run 1:       5.15 ms  (load 2.3)
+SF1 r72   cpu    run 2:       5.42 ms  (load 2.3)
+SF1 r72   cpu    run 3:       5.30 ms  (load 2.3)
+SF1 r72   gpu    run 1:     144.19 ms  (load 2.4)
+SF1 r72   gpu    run 2:     145.34 ms  (load 2.4)
+SF1 r72   gpu    run 3:     145.16 ms  (load 2.4)
+SF1 r72   auto   run 1:       5.36 ms  (load 2.5)
+SF1 r72   auto   run 2:       5.19 ms  (load 2.5)
+SF1 r72   auto   run 3:       5.35 ms  (load 2.4)
+SF1 r73   duckdb run 1:      20.16 ms  (load 2.4)
+SF1 r73   duckdb run 2:      19.79 ms  (load 2.4)
+SF1 r73   duckdb run 3:      19.86 ms  (load 2.4)
+SF1 r73   cpu    run 1:      26.48 ms  (load 2.4)
+SF1 r73   cpu    run 2:      26.07 ms  (load 2.4)
+SF1 r73   cpu    run 3:      27.11 ms  (load 2.4)
+SF1 r73   gpu    run 1:      53.22 ms  (load 2.4)
+SF1 r73   gpu    run 2:      51.77 ms  (load 2.4)
+SF1 r73   gpu    run 3:      52.40 ms  (load 2.3)
+SF1 r73   auto   run 1:      26.11 ms  (load 2.3)
+SF1 r73   auto   run 2:      26.13 ms  (load 2.2)
+SF1 r73   auto   run 3:      26.27 ms  (load 2.2)
+SF1 r74   duckdb run 1:      22.56 ms  (load 2.3)
+SF1 r74   duckdb run 2:      22.68 ms  (load 2.3)
+SF1 r74   duckdb run 3:      22.47 ms  (load 2.3)
+SF1 r74   cpu    run 1:      17.65 ms  (load 2.3)
+SF1 r74   cpu    run 2:      17.51 ms  (load 2.3)
+SF1 r74   cpu    run 3:      17.67 ms  (load 2.3)
+SF1 r74   gpu    run 1:      43.08 ms  (load 2.3)
+SF1 r74   gpu    run 2:      43.09 ms  (load 2.3)
+SF1 r74   gpu    run 3:      42.43 ms  (load 2.2)
+SF1 r74   auto   run 1:      17.41 ms  (load 2.2)
+SF1 r74   auto   run 2:      17.66 ms  (load 2.2)
+SF1 r74   auto   run 3:      17.49 ms  (load 2.2)
+SF1 r75   duckdb run 1:       3.40 ms  (load 2.2)
+SF1 r75   duckdb run 2:       3.50 ms  (load 2.2)
+SF1 r75   duckdb run 3:       3.38 ms  (load 2.2)
+SF1 r75   cpu    run 1:       1.61 ms  (load 2.2)
+SF1 r75   cpu    run 2:       1.69 ms  (load 2.2)
+SF1 r75   cpu    run 3:       1.66 ms  (load 2.2)
+SF1 r75   gpu    run 1:       1.64 ms  (load 2.2)
+SF1 r75   gpu    run 2:       1.64 ms  (load 2.2)
+SF1 r75   gpu    run 3:       1.66 ms  (load 2.2)
+SF1 r75   auto   run 1:       1.67 ms  (load 2.2)
+SF1 r75   auto   run 2:       1.65 ms  (load 2.2)
+SF1 r75   auto   run 3:       1.63 ms  (load 2.2)
+SF1 r76   duckdb run 1:       2.49 ms  (load 2.2)
+SF1 r76   duckdb run 2:       2.46 ms  (load 2.2)
+SF1 r76   duckdb run 3:       2.45 ms  (load 2.2)
+SF1 r76   cpu    run 1:       0.38 ms  (load 2.2)
+SF1 r76   cpu    run 2:       0.38 ms  (load 2.2)
+SF1 r76   cpu    run 3:       0.48 ms  (load 2.2)
+SF1 r76   gpu    run 1:       0.39 ms  (load 2.2)
+SF1 r76   gpu    run 2:       0.37 ms  (load 2.2)
+SF1 r76   gpu    run 3:       0.38 ms  (load 2.2)
+SF1 r76   auto   run 1:       0.42 ms  (load 2.2)
+SF1 r76   auto   run 2:       0.49 ms  (load 2.2)
+SF1 r76   auto   run 3:       0.41 ms  (load 2.2)
+SF1 r77   duckdb run 1:       7.00 ms  (load 2.2)
+SF1 r77   duckdb run 2:       7.00 ms  (load 2.2)
+SF1 r77   duckdb run 3:       6.87 ms  (load 2.2)
+SF1 r77   cpu    run 1:       5.07 ms  (load 2.2)
+SF1 r77   cpu    run 2:       5.13 ms  (load 2.2)
+SF1 r77   cpu    run 3:       5.11 ms  (load 2.2)
+SF1 r77   gpu    run 1:      30.53 ms  (load 2.2)
+SF1 r77   gpu    run 2:      29.83 ms  (load 2.2)
+SF1 r77   gpu    run 3:      30.39 ms  (load 2.2)
+SF1 r77   auto   run 1:       5.08 ms  (load 2.2)
+SF1 r77   auto   run 2:       5.17 ms  (load 2.2)
+SF1 r77   auto   run 3:       5.09 ms  (load 2.2)
+SF1 r78   duckdb run 1:      21.06 ms  (load 2.2)
+SF1 r78   duckdb run 2:      21.01 ms  (load 2.2)
+SF1 r78   duckdb run 3:      21.12 ms  (load 2.2)
+SF1 r78   cpu    run 1:       9.12 ms  (load 2.2)
+SF1 r78   cpu    run 2:       9.27 ms  (load 2.1)
+SF1 r78   cpu    run 3:       9.55 ms  (load 2.1)
+SF1 r78   gpu    run 1:      48.86 ms  (load 2.1)
+SF1 r78   gpu    run 2:      47.49 ms  (load 2.1)
+SF1 r78   gpu    run 3:      48.33 ms  (load 2.1)
+SF1 r78   auto   run 1:       9.02 ms  (load 2.2)
+SF1 r78   auto   run 2:       9.19 ms  (load 2.2)
+SF1 r78   auto   run 3:       9.04 ms  (load 2.1)
+SF1 r79   duckdb run 1:       2.13 ms  (load 2.1)
+SF1 r79   duckdb run 2:       2.06 ms  (load 2.1)
+SF1 r79   duckdb run 3:       2.07 ms  (load 2.1)
+SF1 r79   cpu    run 1:       0.49 ms  (load 2.1)
+SF1 r79   cpu    run 2:       0.49 ms  (load 2.1)
+SF1 r79   cpu    run 3:       0.49 ms  (load 2.1)
+SF1 r79   gpu    run 1:       0.49 ms  (load 2.1)
+SF1 r79   gpu    run 2:       0.49 ms  (load 2.1)
+SF1 r79   gpu    run 3:       0.48 ms  (load 2.1)
+SF1 r79   auto   run 1:       0.49 ms  (load 2.1)
+SF1 r79   auto   run 2:       0.50 ms  (load 2.1)
+SF1 r79   auto   run 3:       0.48 ms  (load 2.1)
+SF1 r80   duckdb run 1:       3.27 ms  (load 2.1)
+SF1 r80   duckdb run 2:       3.27 ms  (load 2.1)
+SF1 r80   duckdb run 3:       3.37 ms  (load 2.1)
+SF1 r80   cpu    run 1:       0.69 ms  (load 2.1)
+SF1 r80   cpu    run 2:       0.68 ms  (load 2.1)
+SF1 r80   cpu    run 3:       0.69 ms  (load 2.1)
+SF1 r80   gpu    run 1:       0.68 ms  (load 2.1)
+SF1 r80   gpu    run 2:       0.69 ms  (load 2.1)
+SF1 r80   gpu    run 3:       0.68 ms  (load 2.1)
+SF1 r80   auto   run 1:       0.68 ms  (load 2.1)
+SF1 r80   auto   run 2:       0.68 ms  (load 2.1)
+SF1 r80   auto   run 3:       0.68 ms  (load 2.1)
+SF1 r81   duckdb run 1:       3.30 ms  (load 2.1)
+SF1 r81   duckdb run 2:       3.41 ms  (load 2.1)
+SF1 r81   duckdb run 3:       3.27 ms  (load 2.1)
+SF1 r81   cpu    run 1:       0.38 ms  (load 2.1)
+SF1 r81   cpu    run 2:       0.38 ms  (load 2.1)
+SF1 r81   cpu    run 3:       0.39 ms  (load 2.1)
+SF1 r81   gpu    run 1:       0.39 ms  (load 2.1)
+SF1 r81   gpu    run 2:       0.39 ms  (load 2.1)
+SF1 r81   gpu    run 3:       0.40 ms  (load 2.1)
+SF1 r81   auto   run 1:       0.39 ms  (load 2.1)
+SF1 r81   auto   run 2:       0.40 ms  (load 2.1)
+SF1 r81   auto   run 3:       0.39 ms  (load 2.1)
+SF1 r82   duckdb run 1:       2.75 ms  (load 2.1)
+SF1 r82   duckdb run 2:       2.70 ms  (load 2.1)
+SF1 r82   duckdb run 3:       2.53 ms  (load 2.1)
+SF1 r82   cpu    run 1:       0.45 ms  (load 2.1)
+SF1 r82   cpu    run 2:       0.45 ms  (load 2.1)
+SF1 r82   cpu    run 3:       0.45 ms  (load 2.1)
+SF1 r82   gpu    run 1:       0.45 ms  (load 2.1)
+SF1 r82   gpu    run 2:       0.45 ms  (load 2.1)
+SF1 r82   gpu    run 3:       0.45 ms  (load 2.1)
+SF1 r82   auto   run 1:       0.45 ms  (load 2.1)
+SF1 r82   auto   run 2:       0.45 ms  (load 2.1)
+SF1 r82   auto   run 3:       0.45 ms  (load 2.1)
+SF1 r83   duckdb run 1:       3.04 ms  (load 2.1)
+SF1 r83   duckdb run 2:       2.97 ms  (load 2.1)
+SF1 r83   duckdb run 3:       3.08 ms  (load 2.1)
+SF1 r83   cpu    run 1:       0.71 ms  (load 2.1)
+SF1 r83   cpu    run 2:       0.71 ms  (load 2.1)
+SF1 r83   cpu    run 3:       0.71 ms  (load 2.1)
+SF1 r83   gpu    run 1:       0.71 ms  (load 2.1)
+SF1 r83   gpu    run 2:       0.70 ms  (load 2.1)
+SF1 r83   gpu    run 3:       0.71 ms  (load 2.1)
+SF1 r83   auto   run 1:       0.71 ms  (load 2.1)
+SF1 r83   auto   run 2:       0.72 ms  (load 2.1)
+SF1 r83   auto   run 3:       0.72 ms  (load 2.1)
+SF1 r84   duckdb run 1:      57.98 ms  (load 2.1)
+SF1 r84   duckdb run 2:      58.91 ms  (load 2.1)
+SF1 r84   duckdb run 3:      58.00 ms  (load 2.1)
+SF1 r84   cpu    run 1:      38.38 ms  (load 2.8)
+SF1 r84   cpu    run 2:      39.02 ms  (load 2.8)
+SF1 r84   cpu    run 3:      39.14 ms  (load 2.8)
+SF1 r84   gpu    run 1:      73.51 ms  (load 2.8)
+SF1 r84   gpu    run 2:      74.22 ms  (load 2.7)
+SF1 r84   gpu    run 3:      76.40 ms  (load 2.7)
+SF1 r84   auto   run 1:      39.25 ms  (load 2.7)
+SF1 r84   auto   run 2:      39.02 ms  (load 2.7)
+SF1 r84   auto   run 3:      39.46 ms  (load 2.6)
+SF1 r85   duckdb run 1:      17.39 ms  (load 2.6)
+SF1 r85   duckdb run 2:      17.35 ms  (load 2.6)
+SF1 r85   duckdb run 3:      17.44 ms  (load 2.6)
+SF1 r85   cpu    run 1:      17.29 ms  (load 2.6)
+SF1 r85   cpu    run 2:      17.32 ms  (load 2.6)
+SF1 r85   cpu    run 3:      17.36 ms  (load 2.5)
+SF1 r85   gpu    run 1:      43.71 ms  (load 2.5)
+SF1 r85   gpu    run 2:      42.84 ms  (load 2.5)
+SF1 r85   gpu    run 3:      43.54 ms  (load 2.5)
+SF1 r85   auto   run 1:      17.54 ms  (load 2.4)
+SF1 r85   auto   run 2:      18.14 ms  (load 2.4)
+SF1 r85   auto   run 3:      17.56 ms  (load 2.5)
+SF1 r86   duckdb run 1:       4.50 ms  (load 2.5)
+SF1 r86   duckdb run 2:       4.37 ms  (load 2.5)
+SF1 r86   duckdb run 3:       4.38 ms  (load 2.5)
+SF1 r86   cpu    run 1:       2.58 ms  (load 2.5)
+SF1 r86   cpu    run 2:       2.60 ms  (load 2.5)
+SF1 r86   cpu    run 3:       2.60 ms  (load 2.5)
+SF1 r86   gpu    run 1:      46.11 ms  (load 2.5)
+SF1 r86   gpu    run 2:      41.72 ms  (load 2.4)
+SF1 r86   gpu    run 3:      44.96 ms  (load 2.4)
+SF1 r86   auto   run 1:       2.58 ms  (load 2.4)
+SF1 r86   auto   run 2:       2.58 ms  (load 2.4)
+SF1 r86   auto   run 3:       2.62 ms  (load 2.4)
+SF1 r87   duckdb run 1:       3.72 ms  (load 2.4)
+SF1 r87   duckdb run 2:       3.91 ms  (load 2.4)
+SF1 r87   duckdb run 3:       3.74 ms  (load 2.4)
+SF1 r87   cpu    run 1:       3.35 ms  (load 2.4)
+SF1 r87   cpu    run 2:       3.36 ms  (load 2.4)
+SF1 r87   cpu    run 3:       3.32 ms  (load 2.4)
+SF1 r87   gpu    run 1:       3.36 ms  (load 2.4)
+SF1 r87   gpu    run 2:       3.30 ms  (load 2.4)
+SF1 r87   gpu    run 3:       3.42 ms  (load 2.4)
+SF1 r87   auto   run 1:       3.43 ms  (load 2.4)
+SF1 r87   auto   run 2:       3.41 ms  (load 2.4)
+SF1 r87   auto   run 3:       3.39 ms  (load 2.4)
+SF1 r88   duckdb run 1:       3.33 ms  (load 2.4)
+SF1 r88   duckdb run 2:       3.42 ms  (load 2.4)
+SF1 r88   duckdb run 3:       3.60 ms  (load 2.4)
+SF1 r88   cpu    run 1:       4.26 ms  (load 2.3)
+SF1 r88   cpu    run 2:       4.25 ms  (load 2.3)
+SF1 r88   cpu    run 3:       4.26 ms  (load 2.3)
+SF1 r88   gpu    run 1:       4.26 ms  (load 2.3)
+SF1 r88   gpu    run 2:       4.33 ms  (load 2.3)
+SF1 r88   gpu    run 3:       4.28 ms  (load 2.3)
+SF1 r88   auto   run 1:       4.24 ms  (load 2.3)
+SF1 r88   auto   run 2:       4.24 ms  (load 2.3)
+SF1 r88   auto   run 3:       4.29 ms  (load 2.3)
+SF1 r89   duckdb run 1:       3.74 ms  (load 2.3)
+SF1 r89   duckdb run 2:       3.69 ms  (load 2.3)
+SF1 r89   duckdb run 3:       3.79 ms  (load 2.3)
+SF1 r89   cpu    run 1:       1.70 ms  (load 2.3)
+SF1 r89   cpu    run 2:       1.75 ms  (load 2.3)
+SF1 r89   cpu    run 3:       1.73 ms  (load 2.3)
+SF1 r89   gpu    run 1:      48.09 ms  (load 2.3)
+SF1 r89   gpu    run 2:      43.36 ms  (load 2.3)
+SF1 r89   gpu    run 3:      48.54 ms  (load 2.3)
+SF1 r89   auto   run 1:       1.80 ms  (load 2.2)
+SF1 r89   auto   run 2:       1.69 ms  (load 2.2)
+SF1 r89   auto   run 3:       1.76 ms  (load 2.2)
+SF1 r90   duckdb run 1:      25.37 ms  (load 2.2)
+SF1 r90   duckdb run 2:      26.12 ms  (load 2.2)
+SF1 r90   duckdb run 3:      26.15 ms  (load 2.2)
+SF1 r90   cpu    run 1:       9.44 ms  (load 2.2)
+SF1 r90   cpu    run 2:       9.36 ms  (load 2.2)
+SF1 r90   cpu    run 3:       9.35 ms  (load 2.2)
+SF1 r90   gpu    run 1:       9.03 ms  (load 2.2)
+SF1 r90   gpu    run 2:       9.77 ms  (load 2.2)
+SF1 r90   gpu    run 3:       9.16 ms  (load 2.2)
+SF1 r90   auto   run 1:       9.09 ms  (load 2.2)
+SF1 r90   auto   run 2:       9.22 ms  (load 2.2)
+SF1 r90   auto   run 3:       9.29 ms  (load 2.2)
+SF1 r91   duckdb run 1:      27.69 ms  (load 2.2)
+SF1 r91   duckdb run 2:      27.74 ms  (load 2.2)
+SF1 r91   duckdb run 3:      27.65 ms  (load 2.2)
+SF1 r91   cpu    run 1:       7.53 ms  (load 2.2)
+SF1 r91   cpu    run 2:       7.53 ms  (load 2.2)
+SF1 r91   cpu    run 3:       7.51 ms  (load 2.2)
+SF1 r91   gpu    run 1:       7.51 ms  (load 2.2)
+SF1 r91   gpu    run 2:       7.51 ms  (load 2.2)
+SF1 r91   gpu    run 3:       7.59 ms  (load 2.1)
+SF1 r91   auto   run 1:       7.67 ms  (load 2.1)
+SF1 r91   auto   run 2:       7.78 ms  (load 2.1)
+SF1 r91   auto   run 3:       7.58 ms  (load 2.1)
+SF1 r92   duckdb run 1:       2.45 ms  (load 2.1)
+SF1 r92   duckdb run 2:       2.45 ms  (load 2.1)
+SF1 r92   duckdb run 3:       2.35 ms  (load 2.1)
+SF1 r92   cpu    run 1:       0.66 ms  (load 2.1)
+SF1 r92   cpu    run 2:       0.65 ms  (load 2.1)
+SF1 r92   cpu    run 3:       0.63 ms  (load 2.1)
+SF1 r92   gpu    run 1:       0.62 ms  (load 2.1)
+SF1 r92   gpu    run 2:       0.62 ms  (load 2.1)
+SF1 r92   gpu    run 3:       0.64 ms  (load 2.1)
+SF1 r92   auto   run 1:       0.65 ms  (load 2.1)
+SF1 r92   auto   run 2:       0.60 ms  (load 2.1)
+SF1 r92   auto   run 3:       0.64 ms  (load 2.1)
+SF1 r93   duckdb run 1:      16.20 ms  (load 2.1)
+SF1 r93   duckdb run 2:      16.85 ms  (load 2.1)
+SF1 r93   duckdb run 3:      17.17 ms  (load 2.1)
+SF1 r93   cpu    run 1:      15.20 ms  (load 2.1)
+SF1 r93   cpu    run 2:      15.21 ms  (load 2.0)
+SF1 r93   cpu    run 3:      15.13 ms  (load 2.0)
+SF1 r93   gpu    run 1:      15.25 ms  (load 2.0)
+SF1 r93   gpu    run 2:      15.21 ms  (load 2.0)
+SF1 r93   gpu    run 3:      15.24 ms  (load 2.0)
+SF1 r93   auto   run 1:      15.25 ms  (load 2.0)
+SF1 r93   auto   run 2:      15.12 ms  (load 2.0)
+SF1 r93   auto   run 3:      15.08 ms  (load 2.0)
+SF1 r94   duckdb run 1:      14.36 ms  (load 2.0)
+SF1 r94   duckdb run 2:      14.47 ms  (load 2.0)
+SF1 r94   duckdb run 3:      14.52 ms  (load 2.0)
+SF1 r94   cpu    run 1:       3.10 ms  (load 2.0)
+SF1 r94   cpu    run 2:       3.24 ms  (load 1.9)
+SF1 r94   cpu    run 3:       3.19 ms  (load 1.9)
+SF1 r94   gpu    run 1:     149.93 ms  (load 1.8)
+SF1 r94   gpu    run 2:     147.18 ms  (load 1.8)
+SF1 r94   gpu    run 3:     149.57 ms  (load 1.8)
+SF1 r94   auto   run 1:       3.24 ms  (load 1.8)
+SF1 r94   auto   run 2:       3.29 ms  (load 1.8)
+SF1 r94   auto   run 3:       3.23 ms  (load 2.2)
+SF1 r95   duckdb run 1:      24.24 ms  (load 2.2)
+SF1 r95   duckdb run 2:      23.61 ms  (load 2.2)
+SF1 r95   duckdb run 3:      23.80 ms  (load 2.2)
+SF1 r95   cpu    run 1:      21.99 ms  (load 2.2)
+SF1 r95   cpu    run 2:      22.28 ms  (load 2.2)
+SF1 r95   cpu    run 3:      21.85 ms  (load 2.2)
+SF1 r95   gpu    run 1:      48.65 ms  (load 2.1)
+SF1 r95   gpu    run 2:      47.01 ms  (load 2.1)
+SF1 r95   gpu    run 3:      47.59 ms  (load 2.2)
+SF1 r95   auto   run 1:      21.93 ms  (load 2.2)
+SF1 r95   auto   run 2:      21.75 ms  (load 2.2)
+SF1 r95   auto   run 3:      22.24 ms  (load 2.2)
+SF1 r96   duckdb run 1:       0.95 ms  (load 2.4)
+SF1 r96   duckdb run 2:       0.95 ms  (load 2.4)
+SF1 r96   duckdb run 3:       0.97 ms  (load 2.4)
+SF1 r96   cpu    run 1:       0.55 ms  (load 2.4)
+SF1 r96   cpu    run 2:       0.61 ms  (load 2.4)
+SF1 r96   cpu    run 3:       0.55 ms  (load 2.4)
+SF1 r96   gpu    run 1:      37.03 ms  (load 2.4)
+SF1 r96   gpu    run 2:      29.09 ms  (load 2.4)
+SF1 r96   gpu    run 3:      29.09 ms  (load 2.4)
+SF1 r96   auto   run 1:       0.55 ms  (load 2.4)
+SF1 r96   auto   run 2:       0.53 ms  (load 2.4)
+SF1 r96   auto   run 3:       0.59 ms  (load 2.4)
+SF1 r97   duckdb run 1:       3.30 ms  (load 2.4)
+SF1 r97   duckdb run 2:       2.64 ms  (load 2.4)
+SF1 r97   duckdb run 3:       2.63 ms  (load 2.4)
+SF1 r97   cpu    run 1:       0.63 ms  (load 2.4)
+SF1 r97   cpu    run 2:       0.63 ms  (load 2.4)
+SF1 r97   cpu    run 3:       0.59 ms  (load 2.4)
+SF1 r97   gpu    run 1:       0.63 ms  (load 2.4)
+SF1 r97   gpu    run 2:       0.63 ms  (load 2.4)
+SF1 r97   gpu    run 3:       0.60 ms  (load 2.4)
+SF1 r97   auto   run 1:       0.60 ms  (load 2.4)
+SF1 r97   auto   run 2:       0.59 ms  (load 2.4)
+SF1 r97   auto   run 3:       0.63 ms  (load 2.4)
+SF1 r98   duckdb run 1:      22.65 ms  (load 2.4)
+SF1 r98   duckdb run 2:      22.67 ms  (load 2.4)
+SF1 r98   duckdb run 3:      23.34 ms  (load 2.4)
+SF1 r98   cpu    run 1:       6.56 ms  (load 2.4)
+SF1 r98   cpu    run 2:       6.61 ms  (load 2.4)
+SF1 r98   cpu    run 3:       6.70 ms  (load 2.5)
+SF1 r98   gpu    run 1:       6.62 ms  (load 2.5)
+SF1 r98   gpu    run 2:       6.72 ms  (load 2.4)
+SF1 r98   gpu    run 3:       6.80 ms  (load 2.4)
+SF1 r98   auto   run 1:       6.64 ms  (load 2.4)
+SF1 r98   auto   run 2:       6.57 ms  (load 2.4)
+SF1 r98   auto   run 3:       6.65 ms  (load 2.4)
+SF1 r99   duckdb run 1:       0.89 ms  (load 2.4)
+SF1 r99   duckdb run 2:       0.91 ms  (load 2.4)
+SF1 r99   duckdb run 3:       0.97 ms  (load 2.4)
+SF1 r99   cpu    run 1:       0.45 ms  (load 2.3)
+SF1 r99   cpu    run 2:       0.45 ms  (load 2.3)
+SF1 r99   cpu    run 3:       0.45 ms  (load 2.3)
+SF1 r99   gpu    run 1:       0.46 ms  (load 2.3)
+SF1 r99   gpu    run 2:       0.44 ms  (load 2.3)
+SF1 r99   gpu    run 3:       0.45 ms  (load 2.3)
+SF1 r99   auto   run 1:       0.45 ms  (load 2.3)
+SF1 r99   auto   run 2:       0.45 ms  (load 2.3)
+SF1 r99   auto   run 3:       0.45 ms  (load 2.3)
+check SF1 Q1    cpu    equal
+check SF1 Q1    gpu    equal
+check SF1 Q1    auto   equal
+check SF1 Q2    cpu    equal
+check SF1 Q2    gpu    equal
+check SF1 Q2    auto   equal
+check SF1 Q3    cpu    equal
+check SF1 Q3    gpu    equal
+check SF1 Q3    auto   equal
+check SF1 Q4    cpu    equal
+check SF1 Q4    gpu    equal
+check SF1 Q4    auto   equal
+check SF1 Q5    cpu    equal
+check SF1 Q5    gpu    equal
+check SF1 Q5    auto   equal
+check SF1 Q6    cpu    equal
+check SF1 Q6    gpu    equal
+check SF1 Q6    auto   equal
+check SF1 Q7    cpu    equal
+check SF1 Q7    gpu    equal
+check SF1 Q7    auto   equal
+check SF1 Q8    cpu    equal
+check SF1 Q8    gpu    equal
+check SF1 Q8    auto   equal
+check SF1 Q9    cpu    equal
+check SF1 Q9    gpu    equal
+check SF1 Q9    auto   equal
+check SF1 Q10   cpu    equal
+check SF1 Q10   gpu    equal
+check SF1 Q10   auto   equal
+check SF1 Q11   cpu    equal
+check SF1 Q11   gpu    equal
+check SF1 Q11   auto   equal
+check SF1 Q12   cpu    equal
+check SF1 Q12   gpu    equal
+check SF1 Q12   auto   equal
+check SF1 Q13   cpu    equal
+check SF1 Q13   gpu    equal
+check SF1 Q13   auto   equal
+check SF1 Q14   cpu    equal
+check SF1 Q14   gpu    equal
+check SF1 Q14   auto   equal
+check SF1 Q15   cpu    equal
+check SF1 Q15   gpu    equal
+check SF1 Q15   auto   equal
+check SF1 Q16   cpu    equal
+check SF1 Q16   gpu    equal
+check SF1 Q16   auto   equal
+check SF1 Q17   cpu    equal
+check SF1 Q17   gpu    equal
+check SF1 Q17   auto   equal
+check SF1 Q18   cpu    equal
+check SF1 Q18   gpu    equal
+check SF1 Q18   auto   equal
+check SF1 Q19   cpu    equal
+check SF1 Q19   gpu    equal
+check SF1 Q19   auto   equal
+check SF1 Q20   cpu    equal
+check SF1 Q20   gpu    equal
+check SF1 Q20   auto   equal
+check SF1 Q21   cpu    equal
+check SF1 Q21   gpu    equal
+check SF1 Q21   auto   equal
+check SF1 Q22   cpu    equal
+check SF1 Q22   gpu    equal
+check SF1 Q22   auto   equal
+check SF1 r0    cpu    equal
+check SF1 r0    gpu    equal
+check SF1 r0    auto   equal
+check SF1 r1    cpu    equal
+check SF1 r1    gpu    equal
+check SF1 r1    auto   equal
+check SF1 r2    cpu    equal
+check SF1 r2    gpu    equal
+check SF1 r2    auto   equal
+check SF1 r3    cpu    equal
+check SF1 r3    gpu    equal
+check SF1 r3    auto   equal
+check SF1 r4    cpu    equal
+check SF1 r4    gpu    equal
+check SF1 r4    auto   equal
+check SF1 r5    cpu    equal
+check SF1 r5    gpu    equal
+check SF1 r5    auto   equal
+check SF1 r6    cpu    equal
+check SF1 r6    gpu    equal
+check SF1 r6    auto   equal
+check SF1 r7    cpu    equal
+check SF1 r7    gpu    equal
+check SF1 r7    auto   equal
+check SF1 r8    cpu    equal
+check SF1 r8    gpu    equal
+check SF1 r8    auto   equal
+check SF1 r9    cpu    equal
+check SF1 r9    gpu    equal
+check SF1 r9    auto   equal
+check SF1 r10   cpu    equal
+check SF1 r10   gpu    equal
+check SF1 r10   auto   equal
+check SF1 r11   cpu    equal
+check SF1 r11   gpu    equal
+check SF1 r11   auto   equal
+check SF1 r12   cpu    equal
+check SF1 r12   gpu    equal
+check SF1 r12   auto   equal
+check SF1 r13   cpu    equal
+check SF1 r13   gpu    equal
+check SF1 r13   auto   equal
+check SF1 r14   cpu    equal
+check SF1 r14   gpu    equal
+check SF1 r14   auto   equal
+check SF1 r15   cpu    equal
+check SF1 r15   gpu    equal
+check SF1 r15   auto   equal
+check SF1 r16   cpu    equal
+check SF1 r16   gpu    equal
+check SF1 r16   auto   equal
+check SF1 r17   cpu    equal
+check SF1 r17   gpu    equal
+check SF1 r17   auto   equal
+check SF1 r18   cpu    equal
+check SF1 r18   gpu    equal
+check SF1 r18   auto   equal
+check SF1 r19   cpu    equal
+check SF1 r19   gpu    equal
+check SF1 r19   auto   equal
+check SF1 r20   cpu    equal
+check SF1 r20   gpu    equal
+check SF1 r20   auto   equal
+check SF1 r21   cpu    equal
+check SF1 r21   gpu    equal
+check SF1 r21   auto   equal
+check SF1 r22   cpu    equal
+check SF1 r22   gpu    equal
+check SF1 r22   auto   equal
+check SF1 r23   cpu    equal
+check SF1 r23   gpu    equal
+check SF1 r23   auto   equal
+check SF1 r24   cpu    equal
+check SF1 r24   gpu    equal
+check SF1 r24   auto   equal
+check SF1 r25   cpu    equal
+check SF1 r25   gpu    equal
+check SF1 r25   auto   equal
+check SF1 r26   cpu    equal
+check SF1 r26   gpu    equal
+check SF1 r26   auto   equal
+check SF1 r27   cpu    equal
+check SF1 r27   gpu    equal
+check SF1 r27   auto   equal
+check SF1 r28   cpu    equal
+check SF1 r28   gpu    equal
+check SF1 r28   auto   equal
+check SF1 r29   cpu    equal
+check SF1 r29   gpu    equal
+check SF1 r29   auto   equal
+check SF1 r30   cpu    equal
+check SF1 r30   gpu    equal
+check SF1 r30   auto   equal
+check SF1 r31   cpu    equal
+check SF1 r31   gpu    equal
+check SF1 r31   auto   equal
+check SF1 r32   cpu    equal
+check SF1 r32   gpu    equal
+check SF1 r32   auto   equal
+check SF1 r33   cpu    equal
+check SF1 r33   gpu    equal
+check SF1 r33   auto   equal
+check SF1 r34   cpu    equal
+check SF1 r34   gpu    equal
+check SF1 r34   auto   equal
+check SF1 r35   cpu    equal
+check SF1 r35   gpu    equal
+check SF1 r35   auto   equal
+check SF1 r36   cpu    equal
+check SF1 r36   gpu    equal
+check SF1 r36   auto   equal
+check SF1 r37   cpu    equal
+check SF1 r37   gpu    equal
+check SF1 r37   auto   equal
+check SF1 r38   cpu    equal
+check SF1 r38   gpu    equal
+check SF1 r38   auto   equal
+check SF1 r39   cpu    equal
+check SF1 r39   gpu    equal
+check SF1 r39   auto   equal
+check SF1 r40   cpu    equal
+check SF1 r40   gpu    equal
+check SF1 r40   auto   equal
+check SF1 r41   cpu    equal
+check SF1 r41   gpu    equal
+check SF1 r41   auto   equal
+check SF1 r42   cpu    equal
+check SF1 r42   gpu    equal
+check SF1 r42   auto   equal
+check SF1 r43   cpu    equal
+check SF1 r43   gpu    equal
+check SF1 r43   auto   equal
+check SF1 r44   cpu    equal
+check SF1 r44   gpu    equal
+check SF1 r44   auto   equal
+check SF1 r45   cpu    equal
+check SF1 r45   gpu    equal
+check SF1 r45   auto   equal
+check SF1 r46   cpu    equal
+check SF1 r46   gpu    equal
+check SF1 r46   auto   equal
+check SF1 r47   cpu    equal
+check SF1 r47   gpu    equal
+check SF1 r47   auto   equal
+check SF1 r48   cpu    equal
+check SF1 r48   gpu    equal
+check SF1 r48   auto   equal
+check SF1 r49   cpu    equal
+check SF1 r49   gpu    equal
+check SF1 r49   auto   equal
+check SF1 r50   cpu    equal
+check SF1 r50   gpu    equal
+check SF1 r50   auto   equal
+check SF1 r51   cpu    equal
+check SF1 r51   gpu    equal
+check SF1 r51   auto   equal
+check SF1 r52   cpu    equal
+check SF1 r52   gpu    equal
+check SF1 r52   auto   equal
+check SF1 r53   cpu    equal
+check SF1 r53   gpu    equal
+check SF1 r53   auto   equal
+check SF1 r54   cpu    equal
+check SF1 r54   gpu    equal
+check SF1 r54   auto   equal
+check SF1 r55   cpu    equal
+check SF1 r55   gpu    equal
+check SF1 r55   auto   equal
+check SF1 r56   cpu    equal
+check SF1 r56   gpu    equal
+check SF1 r56   auto   equal
+check SF1 r57   cpu    equal
+check SF1 r57   gpu    equal
+check SF1 r57   auto   equal
+check SF1 r58   cpu    equal
+check SF1 r58   gpu    equal
+check SF1 r58   auto   equal
+check SF1 r59   cpu    equal
+check SF1 r59   gpu    equal
+check SF1 r59   auto   equal
+check SF1 r60   cpu    equal
+check SF1 r60   gpu    equal
+check SF1 r60   auto   equal
+check SF1 r61   cpu    equal
+check SF1 r61   gpu    equal
+check SF1 r61   auto   equal
+check SF1 r62   cpu    equal
+check SF1 r62   gpu    equal
+check SF1 r62   auto   equal
+check SF1 r63   cpu    equal
+check SF1 r63   gpu    equal
+check SF1 r63   auto   equal
+check SF1 r64   cpu    equal
+check SF1 r64   gpu    equal
+check SF1 r64   auto   equal
+check SF1 r65   cpu    equal
+check SF1 r65   gpu    equal
+check SF1 r65   auto   equal
+check SF1 r66   cpu    equal
+check SF1 r66   gpu    equal
+check SF1 r66   auto   equal
+check SF1 r67   cpu    equal
+check SF1 r67   gpu    equal
+check SF1 r67   auto   equal
+check SF1 r68   cpu    equal
+check SF1 r68   gpu    equal
+check SF1 r68   auto   equal
+check SF1 r69   cpu    equal
+check SF1 r69   gpu    equal
+check SF1 r69   auto   equal
+check SF1 r70   cpu    equal
+check SF1 r70   gpu    equal
+check SF1 r70   auto   equal
+check SF1 r71   cpu    equal
+check SF1 r71   gpu    equal
+check SF1 r71   auto   equal
+check SF1 r72   cpu    equal
+check SF1 r72   gpu    equal
+check SF1 r72   auto   equal
+check SF1 r73   cpu    equal
+check SF1 r73   gpu    equal
+check SF1 r73   auto   equal
+check SF1 r74   cpu    equal
+check SF1 r74   gpu    equal
+check SF1 r74   auto   equal
+check SF1 r75   cpu    equal
+check SF1 r75   gpu    equal
+check SF1 r75   auto   equal
+check SF1 r76   cpu    equal
+check SF1 r76   gpu    equal
+check SF1 r76   auto   equal
+check SF1 r77   cpu    equal
+check SF1 r77   gpu    equal
+check SF1 r77   auto   equal
+check SF1 r78   cpu    equal
+check SF1 r78   gpu    equal
+check SF1 r78   auto   equal
+check SF1 r79   cpu    equal
+check SF1 r79   gpu    equal
+check SF1 r79   auto   equal
+check SF1 r80   cpu    equal
+check SF1 r80   gpu    equal
+check SF1 r80   auto   equal
+check SF1 r81   cpu    equal
+check SF1 r81   gpu    equal
+check SF1 r81   auto   equal
+check SF1 r82   cpu    equal
+check SF1 r82   gpu    equal
+check SF1 r82   auto   equal
+check SF1 r83   cpu    equal
+check SF1 r83   gpu    equal
+check SF1 r83   auto   equal
+check SF1 r84   cpu    equal
+check SF1 r84   gpu    equal
+check SF1 r84   auto   equal
+check SF1 r85   cpu    equal
+check SF1 r85   gpu    equal
+check SF1 r85   auto   equal
+check SF1 r86   cpu    equal
+check SF1 r86   gpu    equal
+check SF1 r86   auto   equal
+check SF1 r87   cpu    equal
+check SF1 r87   gpu    equal
+check SF1 r87   auto   equal
+check SF1 r88   cpu    equal
+check SF1 r88   gpu    equal
+check SF1 r88   auto   equal
+check SF1 r89   cpu    equal
+check SF1 r89   gpu    equal
+check SF1 r89   auto   equal
+check SF1 r90   cpu    equal
+check SF1 r90   gpu    equal
+check SF1 r90   auto   equal
+check SF1 r91   cpu    equal
+check SF1 r91   gpu    equal
+check SF1 r91   auto   equal
+check SF1 r92   cpu    equal
+check SF1 r92   gpu    equal
+check SF1 r92   auto   equal
+check SF1 r93   cpu    equal
+check SF1 r93   gpu    equal
+check SF1 r93   auto   equal
+check SF1 r94   cpu    equal
+check SF1 r94   gpu    equal
+check SF1 r94   auto   equal
+check SF1 r95   cpu    equal
+check SF1 r95   gpu    equal
+check SF1 r95   auto   equal
+check SF1 r96   cpu    equal
+check SF1 r96   gpu    equal
+check SF1 r96   auto   equal
+check SF1 r97   cpu    equal
+check SF1 r97   gpu    equal
+check SF1 r97   auto   equal
+check SF1 r98   cpu    equal
+check SF1 r98   gpu    equal
+check SF1 r98   auto   equal
+check SF1 r99   cpu    equal
+check SF1 r99   gpu    equal
+check SF1 r99   auto   equal
+wrote docs/bench/2026-11-12-m4-night/sf1-all.md

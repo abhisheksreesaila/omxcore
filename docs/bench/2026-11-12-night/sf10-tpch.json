@@ -1,0 +1,1042 @@
+{
+ "SF10/Q1": {
+  "sql": "SELECT\n    l_returnflag,\n    l_linestatus,\n    sum(l_quantity) AS sum_qty,\n    sum(l_extendedprice) AS sum_base_price,\n    sum(l_extendedprice * (1 - l_discount)) AS sum_disc_price,\n    sum(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge,\n    avg(l_quantity) AS avg_qty,\n    avg(l_extendedprice) AS avg_price,\n    avg(l_discount) AS avg_disc,\n    count(*) AS count_order\nFROM\n    lineitem\nWHERE\n    l_shipdate <= CAST('1998-09-02' AS date)\nGROUP BY\n    l_returnflag,\n    l_linestatus\nORDER BY\n    l_returnflag,\n    l_linestatus",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    151.86249592807144,
+    131.33493007626384,
+    130.91119297314435
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    123.149774,
+    120.609785,
+    126.366811
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    1021.765381,
+    1011.572744,
+    999.409404
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 4,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    120.460036,
+    122.519188,
+    119.6369
+   ],
+   "device_note": "device: CPU (AUTO: no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query))",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q2": {
+  "sql": "SELECT\n    s_acctbal,\n    s_name,\n    n_name,\n    p_partkey,\n    p_mfgr,\n    s_address,\n    s_phone,\n    s_comment\nFROM\n    part,\n    supplier,\n    partsupp,\n    nation,\n    region\nWHERE\n    p_partkey = ps_partkey\n    AND s_suppkey = ps_suppkey\n    AND p_size = 15\n    AND p_type LIKE '%BRASS'\n    AND s_nationkey = n_nationkey\n    AND n_regionkey = r_regionkey\n    AND r_name = 'EUROPE'\n    AND ps_supplycost = (\n        SELECT\n            min(ps_supplycost)\n        FROM\n            partsupp,\n            supplier,\n            nation,\n            region\n        WHERE\n            p_partkey = ps_partkey\n            AND s_suppkey = ps_suppkey\n            AND s_nationkey = n_nationkey\n            AND n_regionkey = r_regionkey\n            AND r_name = 'EUROPE')\nORDER BY\n    s_acctbal DESC,\n    n_name,\n    s_name,\n    p_partkey\nLIMIT 100",
+  "tables": [
+   "nation",
+   "part",
+   "partsupp",
+   "region",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    28.517052996903658,
+    27.337817940860987,
+    30.694044078700244
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    103.973704,
+    98.038509,
+    97.389141
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    100.476289,
+    87.362753,
+    110.00547
+   ],
+   "device_note": "device: CPU (GPU asked for; a query without aggregates runs on the CPU)",
+   "rows": 100,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    94.280944,
+    107.74276,
+    103.691036
+   ],
+   "device_note": "device: CPU (AUTO: the table has 6351 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q3": {
+  "sql": "SELECT\n    l_orderkey,\n    sum(l_extendedprice * (1 - l_discount)) AS revenue,\n    o_orderdate,\n    o_shippriority\nFROM\n    customer,\n    orders,\n    lineitem\nWHERE\n    c_mktsegment = 'BUILDING'\n    AND c_custkey = o_custkey\n    AND l_orderkey = o_orderkey\n    AND o_orderdate < CAST('1995-03-15' AS date)\n    AND l_shipdate > CAST('1995-03-15' AS date)\nGROUP BY\n    l_orderkey,\n    o_orderdate,\n    o_shippriority\nORDER BY\n    revenue DESC,\n    o_orderdate\nLIMIT 10",
+  "tables": [
+   "customer",
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    91.20341704692692,
+    91.27233608160168,
+    91.70875407289714
+   ],
+   "device_note": "",
+   "rows": 10
+  },
+  "cpu": {
+   "ms": [
+    206.251037,
+    203.278209,
+    208.615974
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 10,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    441.710518,
+    434.221214,
+    439.931963
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 10,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    189.878386,
+    196.864801,
+    195.789462
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 10,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q4": {
+  "sql": "SELECT\n    o_orderpriority,\n    count(*) AS order_count\nFROM\n    orders\nWHERE\n    o_orderdate >= CAST('1993-07-01' AS date)\n    AND o_orderdate < CAST('1993-10-01' AS date)\n    AND EXISTS (\n        SELECT\n            *\n        FROM\n            lineitem\n        WHERE\n            l_orderkey = o_orderkey\n            AND l_commitdate < l_receiptdate)\nGROUP BY\n    o_orderpriority\nORDER BY\n    o_orderpriority",
+  "tables": [
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    111.18869704660028,
+    103.752761031501,
+    114.72821503411978
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    100.195067,
+    102.397686,
+    101.544204
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    421.962025,
+    432.439513,
+    418.794147
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 5,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    102.859895,
+    106.07624,
+    104.913272
+   ],
+   "device_note": "device: CPU (AUTO: the table has 573671 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q5": {
+  "sql": "SELECT\n    n_name,\n    sum(l_extendedprice * (1 - l_discount)) AS revenue\nFROM\n    customer,\n    orders,\n    lineitem,\n    supplier,\n    nation,\n    region\nWHERE\n    c_custkey = o_custkey\n    AND l_orderkey = o_orderkey\n    AND l_suppkey = s_suppkey\n    AND c_nationkey = s_nationkey\n    AND s_nationkey = n_nationkey\n    AND n_regionkey = r_regionkey\n    AND r_name = 'ASIA'\n    AND o_orderdate >= CAST('1994-01-01' AS date)\n    AND o_orderdate < CAST('1995-01-01' AS date)\nGROUP BY\n    n_name\nORDER BY\n    revenue DESC",
+  "tables": [
+   "customer",
+   "lineitem",
+   "nation",
+   "orders",
+   "region",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    84.96307407040149,
+    75.96442603971809,
+    72.83261592965573
+   ],
+   "device_note": "",
+   "rows": 5
+  },
+  "cpu": {
+   "ms": [
+    224.407223,
+    367.625273,
+    334.169169
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 5,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    634.30979,
+    583.971006,
+    531.771842
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 5,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    425.788721,
+    329.579097,
+    268.286015
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 5,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q6": {
+  "sql": "SELECT\n    sum(l_extendedprice * l_discount) AS revenue\nFROM\n    lineitem\nWHERE\n    l_shipdate >= CAST('1994-01-01' AS date)\n    AND l_shipdate < CAST('1995-01-01' AS date)\n    AND l_discount BETWEEN 0.05\n    AND 0.07\n    AND l_quantity < 24",
+  "tables": [
+   "lineitem"
+  ],
+  "duckdb": {
+   "ms": [
+    44.41883193794638,
+    46.109055052511394,
+    44.17067300528288
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    50.898496,
+    51.348985,
+    50.248249
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    977.988928,
+    952.365639,
+    1113.618676
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    51.854641,
+    50.670895,
+    50.791444
+   ],
+   "device_note": "device: CPU (AUTO: no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query))",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q7": {
+  "sql": "SELECT\n    supp_nation,\n    cust_nation,\n    l_year,\n    sum(volume) AS revenue\nFROM (\n    SELECT\n        n1.n_name AS supp_nation,\n        n2.n_name AS cust_nation,\n        extract(year FROM l_shipdate) AS l_year,\n        l_extendedprice * (1 - l_discount) AS volume\n    FROM\n        supplier,\n        lineitem,\n        orders,\n        customer,\n        nation n1,\n        nation n2\n    WHERE\n        s_suppkey = l_suppkey\n        AND o_orderkey = l_orderkey\n        AND c_custkey = o_custkey\n        AND s_nationkey = n1.n_nationkey\n        AND c_nationkey = n2.n_nationkey\n        AND ((n1.n_name = 'FRANCE'\n                AND n2.n_name = 'GERMANY')\n            OR (n1.n_name = 'GERMANY'\n                AND n2.n_name = 'FRANCE'))\n        AND l_shipdate BETWEEN CAST('1995-01-01' AS date)\n        AND CAST('1996-12-31' AS date)) AS shipping\nGROUP BY\n    supp_nation,\n    cust_nation,\n    l_year\nORDER BY\n    supp_nation,\n    cust_nation,\n    l_year",
+  "tables": [
+   "customer",
+   "lineitem",
+   "nation",
+   "orders",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    102.57248603738844,
+    88.68884900584817,
+    91.56681806780398
+   ],
+   "device_note": "",
+   "rows": 4
+  },
+  "cpu": {
+   "ms": [
+    227.935472,
+    238.51886,
+    225.701557
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 4,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    440.176626,
+    452.333317,
+    431.069339
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 4,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    234.844548,
+    222.609394,
+    232.557884
+   ],
+   "device_note": "device: CPU (AUTO: the table has 58365 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 4,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q8": {
+  "sql": "SELECT\n    o_year,\n    sum(\n        CASE WHEN nation = 'BRAZIL' THEN\n            volume\n        ELSE\n            0\n        END) / sum(volume) AS mkt_share\nFROM (\n    SELECT\n        extract(year FROM o_orderdate) AS o_year,\n        l_extendedprice * (1 - l_discount) AS volume,\n        n2.n_name AS nation\n    FROM\n        part,\n        supplier,\n        lineitem,\n        orders,\n        customer,\n        nation n1,\n        nation n2,\n        region\n    WHERE\n        p_partkey = l_partkey\n        AND s_suppkey = l_suppkey\n        AND l_orderkey = o_orderkey\n        AND o_custkey = c_custkey\n        AND c_nationkey = n1.n_nationkey\n        AND n1.n_regionkey = r_regionkey\n        AND r_name = 'AMERICA'\n        AND s_nationkey = n2.n_nationkey\n        AND o_orderdate BETWEEN CAST('1995-01-01' AS date)\n        AND CAST('1996-12-31' AS date)\n        AND p_type = 'ECONOMY ANODIZED STEEL') AS all_nations\nGROUP BY\n    o_year\nORDER BY\n    o_year",
+  "tables": [
+   "customer",
+   "lineitem",
+   "nation",
+   "orders",
+   "part",
+   "region",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    72.11855903733522,
+    74.15648107416928,
+    75.57869597803801
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    141.027081,
+    175.788955,
+    167.781055
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    351.833266,
+    401.214052,
+    404.210329
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 2,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    160.088874,
+    177.087327,
+    179.666336
+   ],
+   "device_note": "device: CPU (AUTO: the table has 24254 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q9": {
+  "sql": "SELECT\n    nation,\n    o_year,\n    sum(amount) AS sum_profit\nFROM (\n    SELECT\n        n_name AS nation,\n        extract(year FROM o_orderdate) AS o_year,\n        l_extendedprice * (1 - l_discount) - ps_supplycost * l_quantity AS amount\n    FROM\n        part,\n        supplier,\n        lineitem,\n        partsupp,\n        orders,\n        nation\n    WHERE\n        s_suppkey = l_suppkey\n        AND ps_suppkey = l_suppkey\n        AND ps_partkey = l_partkey\n        AND p_partkey = l_partkey\n        AND o_orderkey = l_orderkey\n        AND s_nationkey = n_nationkey\n        AND p_name LIKE '%green%') AS profit\nGROUP BY\n    nation,\n    o_year\nORDER BY\n    nation,\n    o_year DESC",
+  "tables": [
+   "lineitem",
+   "nation",
+   "orders",
+   "part",
+   "partsupp",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    533.8523701066151,
+    457.4660180369392,
+    462.7814379055053
+   ],
+   "device_note": "",
+   "rows": 175
+  },
+  "cpu": {
+   "ms": [
+    561.068792,
+    582.109529,
+    585.379075
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 175,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    772.54563,
+    793.720007,
+    753.160915
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 175,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    550.468589,
+    573.611409,
+    542.320401
+   ],
+   "device_note": "device: CPU (AUTO: no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query))",
+   "rows": 175,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q10": {
+  "sql": "SELECT\n    c_custkey,\n    c_name,\n    sum(l_extendedprice * (1 - l_discount)) AS revenue,\n    c_acctbal,\n    n_name,\n    c_address,\n    c_phone,\n    c_comment\nFROM\n    customer,\n    orders,\n    lineitem,\n    nation\nWHERE\n    c_custkey = o_custkey\n    AND l_orderkey = o_orderkey\n    AND o_orderdate >= CAST('1993-10-01' AS date)\n    AND o_orderdate < CAST('1994-01-01' AS date)\n    AND l_returnflag = 'R'\n    AND c_nationkey = n_nationkey\nGROUP BY\n    c_custkey,\n    c_name,\n    c_acctbal,\n    c_phone,\n    n_name,\n    c_address,\n    c_comment\nORDER BY\n    revenue DESC\nLIMIT 20",
+  "tables": [
+   "customer",
+   "lineitem",
+   "nation",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    211.44440001808107,
+    223.2369229895994,
+    250.15950796660036
+   ],
+   "device_note": "",
+   "rows": 20
+  },
+  "cpu": {
+   "ms": [
+    127.384359,
+    129.336872,
+    136.496034
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 20,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    350.886072,
+    339.424407,
+    338.806509
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 20,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    129.424801,
+    131.882572,
+    133.191266
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 20,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q11": {
+  "sql": "SELECT\n    ps_partkey,\n    sum(ps_supplycost * ps_availqty) AS value\nFROM\n    partsupp,\n    supplier,\n    nation\nWHERE\n    ps_suppkey = s_suppkey\n    AND s_nationkey = n_nationkey\n    AND n_name = 'GERMANY'\nGROUP BY\n    ps_partkey\nHAVING\n    sum(ps_supplycost * ps_availqty) > (\n        SELECT\n            sum(ps_supplycost * ps_availqty) * 0.0001000000\n        FROM\n            partsupp,\n            supplier,\n            nation\n        WHERE\n            ps_suppkey = s_suppkey\n            AND s_nationkey = n_nationkey\n            AND n_name = 'GERMANY')\nORDER BY\n    value DESC",
+  "tables": [
+   "nation",
+   "partsupp",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    20.234151044860482,
+    17.403211910277605,
+    17.404492013156414
+   ],
+   "device_note": "",
+   "rows": 0
+  },
+  "cpu": {
+   "ms": [
+    116.509512,
+    120.504106,
+    109.715419
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 0,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    115.566005,
+    110.121607,
+    118.199715
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 0,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    451.892434,
+    116.474782,
+    115.241127
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 0,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q12": {
+  "sql": "SELECT\n    l_shipmode,\n    sum(\n        CASE WHEN o_orderpriority = '1-URGENT'\n            OR o_orderpriority = '2-HIGH' THEN\n            1\n        ELSE\n            0\n        END) AS high_line_count,\n    sum(\n        CASE WHEN o_orderpriority <> '1-URGENT'\n            AND o_orderpriority <> '2-HIGH' THEN\n            1\n        ELSE\n            0\n        END) AS low_line_count\nFROM\n    orders,\n    lineitem\nWHERE\n    o_orderkey = l_orderkey\n    AND l_shipmode IN ('MAIL', 'SHIP')\n    AND l_commitdate < l_receiptdate\n    AND l_shipdate < l_commitdate\n    AND l_receiptdate >= CAST('1994-01-01' AS date)\n    AND l_receiptdate < CAST('1995-01-01' AS date)\nGROUP BY\n    l_shipmode\nORDER BY\n    l_shipmode",
+  "tables": [
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    81.79950795602053,
+    82.926383940503,
+    104.69340800773352
+   ],
+   "device_note": "",
+   "rows": 2
+  },
+  "cpu": {
+   "ms": [
+    108.989582,
+    110.651845,
+    106.646751
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 2,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    108.157485,
+    102.206628,
+    108.793012
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 2,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    107.680777,
+    101.302941,
+    111.91025
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 2,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q13": {
+  "sql": "SELECT\n    c_count,\n    count(*) AS custdist\nFROM (\n    SELECT\n        c_custkey,\n        count(o_orderkey)\n    FROM\n        customer\n    LEFT OUTER JOIN orders ON c_custkey = o_custkey\n    AND o_comment NOT LIKE '%special%requests%'\nGROUP BY\n    c_custkey) AS c_orders (c_custkey,\n        c_count)\nGROUP BY\n    c_count\nORDER BY\n    custdist DESC,\n    c_count DESC",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    251.8916989210993,
+    262.25300901569426,
+    264.70515003893524
+   ],
+   "device_note": "",
+   "rows": 45
+  },
+  "cpu": {
+   "ms": [
+    281.381733,
+    261.116173,
+    270.280117
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 45,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    479.207796,
+    452.967209,
+    468.611057
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 45,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    445.233249,
+    264.63027,
+    340.179562
+   ],
+   "device_note": "device: CPU (AUTO: no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query))",
+   "rows": 45,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q14": {
+  "sql": "SELECT\n    100.00 * sum(\n        CASE WHEN p_type LIKE 'PROMO%' THEN\n            l_extendedprice * (1 - l_discount)\n        ELSE\n            0\n        END) / sum(l_extendedprice * (1 - l_discount)) AS promo_revenue\nFROM\n    lineitem,\n    part\nWHERE\n    l_partkey = p_partkey\n    AND l_shipdate >= date '1995-09-01'\n    AND l_shipdate < CAST('1995-10-01' AS date)",
+  "tables": [
+   "lineitem",
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    63.54707002174109,
+    62.24737502634525,
+    64.92056406568736
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    61.937796,
+    51.917456,
+    52.410324
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    267.211849,
+    267.09861,
+    265.645236
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    59.549196,
+    54.547556,
+    59.869514
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q15": {
+  "sql": "WITH revenue AS (\n    SELECT\n        l_suppkey AS supplier_no,\n        sum(l_extendedprice * (1 - l_discount)) AS total_revenue\n    FROM\n        lineitem\n    WHERE\n        l_shipdate >= CAST('1996-01-01' AS date)\n      AND l_shipdate < CAST('1996-04-01' AS date)\n    GROUP BY\n        supplier_no\n)\nSELECT\n    s_suppkey,\n    s_name,\n    s_address,\n    s_phone,\n    total_revenue\nFROM\n    supplier,\n    revenue\nWHERE\n    s_suppkey = supplier_no\n    AND total_revenue = (\n        SELECT\n            max(total_revenue)\n        FROM revenue)\nORDER BY\n    s_suppkey",
+  "tables": [
+   "lineitem",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    52.693892968818545,
+    51.18847801350057,
+    54.205856984481215
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    57.510244,
+    200.668821,
+    54.303306
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    968.039953,
+    995.647314,
+    995.710145
+   ],
+   "device_note": "device: CPU (GPU asked for; a query without aggregates runs on the CPU)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    56.822076,
+    56.22798,
+    56.16161
+   ],
+   "device_note": "device: CPU (AUTO: the table has 100000 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q16": {
+  "sql": "SELECT\n    p_brand,\n    p_type,\n    p_size,\n    count(DISTINCT ps_suppkey) AS supplier_cnt\nFROM\n    partsupp,\n    part\nWHERE\n    p_partkey = ps_partkey\n    AND p_brand <> 'Brand#45'\n    AND p_type NOT LIKE 'MEDIUM POLISHED%'\n    AND p_size IN (49, 14, 23, 45, 19, 3, 36, 9)\n    AND ps_suppkey NOT IN (\n        SELECT\n            s_suppkey\n        FROM\n            supplier\n        WHERE\n            s_comment LIKE '%Customer%Complaints%')\nGROUP BY\n    p_brand,\n    p_type,\n    p_size\nORDER BY\n    supplier_cnt DESC,\n    p_brand,\n    p_type,\n    p_size",
+  "tables": [
+   "part",
+   "partsupp",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    85.285494918935,
+    87.00132800731808,
+    82.46397494804114
+   ],
+   "device_note": "",
+   "rows": 27840
+  },
+  "cpu": {
+   "ms": [
+    163.344637,
+    168.524239,
+    169.61767
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 27840,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    164.877974,
+    159.447363,
+    161.114758
+   ],
+   "device_note": "device: CPU (GPU asked for; count(DISTINCT), median, quantiles and min / max of TEXT run on the CPU)",
+   "rows": 27840,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    164.642491,
+    166.236027,
+    172.56951
+   ],
+   "device_note": "device: CPU (AUTO: count(DISTINCT), median, quantiles and min / max of TEXT run on the CPU)",
+   "rows": 27840,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q17": {
+  "sql": "SELECT\n    sum(l_extendedprice) / 7.0 AS avg_yearly\nFROM\n    lineitem,\n    part\nWHERE\n    p_partkey = l_partkey\n    AND p_brand = 'Brand#23'\n    AND p_container = 'MED BOX'\n    AND l_quantity < (\n        SELECT\n            0.2 * avg(l_quantity)\n        FROM\n            lineitem\n        WHERE\n            l_partkey = p_partkey)",
+  "tables": [
+   "lineitem",
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    55.95665203873068,
+    57.054855045862496,
+    57.35744396224618
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    310.310079,
+    319.072716,
+    301.982811
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    524.405199,
+    510.736741,
+    510.128193
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    303.882593,
+    307.828399,
+    300.714702
+   ],
+   "device_note": "device: CPU (AUTO: the table has 61385 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q18": {
+  "sql": "SELECT\n    c_name,\n    c_custkey,\n    o_orderkey,\n    o_orderdate,\n    o_totalprice,\n    sum(l_quantity)\nFROM\n    customer,\n    orders,\n    lineitem\nWHERE\n    o_orderkey IN (\n        SELECT\n            l_orderkey\n        FROM\n            lineitem\n        GROUP BY\n            l_orderkey\n        HAVING\n            sum(l_quantity) > 300)\n    AND c_custkey = o_custkey\n    AND o_orderkey = l_orderkey\nGROUP BY\n    c_name,\n    c_custkey,\n    o_orderkey,\n    o_orderdate,\n    o_totalprice\nORDER BY\n    o_totalprice DESC,\n    o_orderdate\nLIMIT 100",
+  "tables": [
+   "customer",
+   "lineitem",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    329.8784609651193,
+    342.7895070053637,
+    334.01725406292826
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    494.30545,
+    506.163509,
+    506.044382
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    502.776758,
+    498.702125,
+    496.05066
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 100,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    511.068327,
+    537.142707,
+    504.743317
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q19": {
+  "sql": "SELECT\n    sum(l_extendedprice * (1 - l_discount)) AS revenue\nFROM\n    lineitem,\n    part\nWHERE (p_partkey = l_partkey\n    AND p_brand = 'Brand#12'\n    AND p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG')\n    AND l_quantity >= 1\n    AND l_quantity <= 1 + 10\n    AND p_size BETWEEN 1 AND 5\n    AND l_shipmode IN ('AIR', 'AIR REG')\n    AND l_shipinstruct = 'DELIVER IN PERSON')\n    OR (p_partkey = l_partkey\n        AND p_brand = 'Brand#23'\n        AND p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK')\n        AND l_quantity >= 10\n        AND l_quantity <= 10 + 10\n        AND p_size BETWEEN 1 AND 10\n        AND l_shipmode IN ('AIR', 'AIR REG')\n        AND l_shipinstruct = 'DELIVER IN PERSON')\n    OR (p_partkey = l_partkey\n        AND p_brand = 'Brand#34'\n        AND p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG')\n        AND l_quantity >= 20\n        AND l_quantity <= 20 + 10\n        AND p_size BETWEEN 1 AND 15\n        AND l_shipmode IN ('AIR', 'AIR REG')\n        AND l_shipinstruct = 'DELIVER IN PERSON')",
+  "tables": [
+   "lineitem",
+   "part"
+  ],
+  "duckdb": {
+   "ms": [
+    142.4473689403385,
+    154.1497689904645,
+    140.95588796772063
+   ],
+   "device_note": "",
+   "rows": 1
+  },
+  "cpu": {
+   "ms": [
+    184.069595,
+    148.72698,
+    148.668725
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    157.163248,
+    152.528626,
+    148.803939
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 1,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    151.998878,
+    149.156975,
+    152.086615
+   ],
+   "device_note": "device: CPU (AUTO: a join runs on the CPU)",
+   "rows": 1,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q20": {
+  "sql": "SELECT\n    s_name,\n    s_address\nFROM\n    supplier,\n    nation\nWHERE\n    s_suppkey IN (\n        SELECT\n            ps_suppkey\n        FROM\n            partsupp\n        WHERE\n            ps_partkey IN (\n                SELECT\n                    p_partkey\n                FROM\n                    part\n                WHERE\n                    p_name LIKE 'forest%')\n                AND ps_availqty > (\n                    SELECT\n                        0.5 * sum(l_quantity)\n                    FROM\n                        lineitem\n                    WHERE\n                        l_partkey = ps_partkey\n                        AND l_suppkey = ps_suppkey\n                        AND l_shipdate >= CAST('1994-01-01' AS date)\n                        AND l_shipdate < CAST('1995-01-01' AS date)))\n            AND s_nationkey = n_nationkey\n            AND n_name = 'CANADA'\n        ORDER BY\n            s_name",
+  "tables": [
+   "lineitem",
+   "nation",
+   "part",
+   "partsupp",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    61.00269500166178,
+    62.10821005515754,
+    61.19741499423981
+   ],
+   "device_note": "",
+   "rows": 1804
+  },
+  "cpu": {
+   "ms": [
+    138.107397,
+    134.16153,
+    158.805426
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 1804,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    355.949479,
+    342.778059,
+    331.194889
+   ],
+   "device_note": "device: CPU (GPU asked for; a query without aggregates runs on the CPU)",
+   "rows": 1804,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    135.10552,
+    136.621985,
+    134.00129
+   ],
+   "device_note": "device: CPU (AUTO: the table has 4054 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 1804,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q21": {
+  "sql": "SELECT\n    s_name,\n    count(*) AS numwait\nFROM\n    supplier,\n    lineitem l1,\n    orders,\n    nation\nWHERE\n    s_suppkey = l1.l_suppkey\n    AND o_orderkey = l1.l_orderkey\n    AND o_orderstatus = 'F'\n    AND l1.l_receiptdate > l1.l_commitdate\n    AND EXISTS (\n        SELECT\n            *\n        FROM\n            lineitem l2\n        WHERE\n            l2.l_orderkey = l1.l_orderkey\n            AND l2.l_suppkey <> l1.l_suppkey)\n    AND NOT EXISTS (\n        SELECT\n            *\n        FROM\n            lineitem l3\n        WHERE\n            l3.l_orderkey = l1.l_orderkey\n            AND l3.l_suppkey <> l1.l_suppkey\n            AND l3.l_receiptdate > l3.l_commitdate)\n    AND s_nationkey = n_nationkey\n    AND n_name = 'SAUDI ARABIA'\nGROUP BY\n    s_name\nORDER BY\n    numwait DESC,\n    s_name\nLIMIT 100",
+  "tables": [
+   "lineitem",
+   "nation",
+   "orders",
+   "supplier"
+  ],
+  "duckdb": {
+   "ms": [
+    338.09494599699974,
+    348.26267894823104,
+    352.171060978435
+   ],
+   "device_note": "",
+   "rows": 100
+  },
+  "cpu": {
+   "ms": [
+    1222.053158,
+    1402.817494,
+    1356.169688
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 100,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    1396.322161,
+    1460.540754,
+    1667.32194
+   ],
+   "device_note": "device: CPU (GPU asked for; a join runs on the CPU)",
+   "rows": 100,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    1435.867146,
+    1640.293424,
+    1206.248189
+   ],
+   "device_note": "device: CPU (AUTO: the table has 707593 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 100,
+   "verdict": "equal"
+  }
+ },
+ "SF10/Q22": {
+  "sql": "SELECT\n    cntrycode,\n    count(*) AS numcust,\n    sum(c_acctbal) AS totacctbal\nFROM (\n    SELECT\n        substring(c_phone FROM 1 FOR 2) AS cntrycode,\n        c_acctbal\n    FROM\n        customer\n    WHERE\n        substring(c_phone FROM 1 FOR 2) IN ('13', '31', '23', '29', '30', '18', '17')\n        AND c_acctbal > (\n            SELECT\n                avg(c_acctbal)\n            FROM\n                customer\n            WHERE\n                c_acctbal > 0.00\n                AND substring(c_phone FROM 1 FOR 2) IN ('13', '31', '23', '29', '30', '18', '17'))\n            AND NOT EXISTS (\n                SELECT\n                    *\n                FROM\n                    orders\n                WHERE\n                    o_custkey = c_custkey)) AS custsale\nGROUP BY\n    cntrycode\nORDER BY\n    cntrycode",
+  "tables": [
+   "customer",
+   "orders"
+  ],
+  "duckdb": {
+   "ms": [
+    46.89604789018631,
+    45.08203605655581,
+    47.50539502128959
+   ],
+   "device_note": "",
+   "rows": 7
+  },
+  "cpu": {
+   "ms": [
+    98.919053,
+    101.249163,
+    101.247733
+   ],
+   "device_note": "device: CPU (device CPU was asked for)",
+   "rows": 7,
+   "verdict": "equal"
+  },
+  "gpu": {
+   "ms": [
+    316.688402,
+    311.970365,
+    293.980236
+   ],
+   "device_note": "device: GPU (GPU asked for, the table uploaded for this query)",
+   "rows": 7,
+   "verdict": "equal"
+  },
+  "auto": {
+   "ms": [
+    102.600059,
+    101.697243,
+    104.350481
+   ],
+   "device_note": "device: CPU (AUTO: the table has 63914 rows, under the 1000000 AUTO runs on the GPU)",
+   "rows": 7,
+   "verdict": "equal"
+  }
+ }
+}
