@@ -2670,6 +2670,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
     var dim_gt = List[List[Int]]()
     var dim_name = List[String]()
     for cl in comps:
+        var t_dim = perf_counter_ns()                               # F-223: a dimension's time (its group's joins, its keys, its map)
         var bits = 0
         var label = String()
         for lf in cl:
@@ -2724,7 +2725,8 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
         if keys.verify or kplan.hashed or not m.unique:
             res.notes.append("star: " + label + " has " + ("hashed keys" if (keys.verify or kplan.hashed) else "repeated keys") + ": the joins run one by one")
             return False
-        res.notes.append("star dimension " + label + ": " + commas(stage_leaf.table.rows()) + " rows, " + m.kind() + ", " + (kplan.layout if streamed else keys.layout))
+        res.notes.append("star dimension " + label + ": " + commas(stage_leaf.table.rows()) + " rows, " + m.kind() + ", " + (kplan.layout if streamed else keys.layout) +
+                         ", built in " + _ms(Float64(perf_counter_ns() - t_dim) / 1e6) + " ms")
         if streamed:
             sstages.append(StreamStage(stage_leaf.table, ArcPointer(m^), kplan^, lkey.copy()))
         else:
@@ -2836,7 +2838,8 @@ def _join_step(q: BoundQuery, cur_table: SharedTable, cur_g: List[Int], cur_pos:
     var jt = gather_join(left, right, pairs, left_builds, threads)
     var out_rows = jt.rows()
     res.notes.append(title + ": " + commas(left.table.rows()) + " rows with " + commas(right.table.rows()) + " rows of " + label + " on " + String(len(left.key_cols)) +
-                     (" key (" if len(left.key_cols) == 1 else " keys (") + keys.layout + "), hash table on " + commas(nb) + " rows: " + build_kind + ", " + commas(out_rows) + " rows out (estimated " + commas(est) + ")")
+                     (" key (" if len(left.key_cols) == 1 else " keys (") + keys.layout + "), hash table on " + commas(nb) + " rows: " + build_kind + ", " + commas(out_rows) + " rows out (estimated " + commas(est) + "), " +
+                     _ms(Float64(perf_counter_ns() - t_step) / 1e6) + " ms")       # (F-223: the step's time, as EXPLAIN ANALYZE gives it)
     res.actuals.append(title + " (" + label + "): " + commas(left.table.rows()) + " x " + commas(right.table.rows()) + " -> " + commas(out_rows) + " rows (estimated " +
                        commas(est) + "), build " + commas(nb) + " rows, " + _ms(Float64(perf_counter_ns() - t_step) / 1e6) + " ms")
     var new_g = lkeep_g^
