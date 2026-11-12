@@ -65,6 +65,7 @@ struct PlannerOptions(Copyable, Movable):
     var gpu_min_rows: Int                    # AUTO's row threshold (AUTO_GPU_MIN_ROWS; a test lowers it instead of building a big table)
     var keep_at: Int                         # F-205: the address of the caller's n flag bytes, which a `keep_flags` row query fills (0: none)
     var device_table: Optional[DeviceTable]  # the table's copy already on the device (as `Query.on_device`); None: the table is uploaded for this query
+    var join_est_rows: Int                   # F-217: the multi-way planner's estimate of its last join's rows out, for that join's aggregate (-1: none)
 
     def __init__(out self):
         self.sort_budget = 0
@@ -74,6 +75,7 @@ struct PlannerOptions(Copyable, Movable):
         self.device = AUTO
         self.gpu_min_rows = AUTO_GPU_MIN_ROWS
         self.device_table = None
+        self.join_est_rows = -1
         self.keep_at = 0
         self.job = JobCtl()
         self.written_order = False
@@ -120,11 +122,13 @@ struct Stats(Movable):
     var edits: Int               # a frame: the changed and appended rows that go through the delta
     var version: Int             # a frame: its edit counter when it was registered
     var distrusted: Bool         # a file's footer statistics were found wrong in this query: none is used
+    var est_rows: Int            # F-217: the rows a join source is estimated to give (its probe rows less those without a partner); -1: `rows`
 
     def __init__(out self, source: String, kind: Int, rows: Int):
         self.source = source
         self.kind = kind
         self.rows = rows
+        self.est_rows = -1
         self.cols = List[ColStat]()
         self.row_groups = 0
         self.scan_name = "Parquet scan"
@@ -704,6 +708,7 @@ struct RulePlanner(Planner, Copyable, Movable):
             plan.keys.append(layout^)
         var use_dense = False
         var reason = String()
+        var feed = min(st.est_rows, st.rows) if st.est_rows >= 0 else st.rows       # F-217: the rows that reach the groups (a join's estimate, else the source's)
         var est_slots = 1 + 2 * len(q.aggs)                         # the dense kernel holds a word per slot per group
         if dense_ok and domain > (1 << 27) // est_slots:
             dense_ok = False
@@ -721,7 +726,7 @@ struct RulePlanner(Planner, Copyable, Movable):
             # each row group is a chunk of its own: the dense layout would be allocated and merged once per chunk, which costs more than the rows it counts
             reason = "the domain of " + commas(domain) + " slots would be allocated and merged for each of " + commas(st.row_groups) + " row groups (" +
                      commas(domain * st.row_groups) + " slots for " + commas(st.rows) + " rows)"
-        elif dense_ok and domain <= opts.dense_limit and (domain <= SMALL_DOMAIN or domain <= SPARSE_FACTOR * max(st.rows, 1)):
+        elif dense_ok and domain <= opts.dense_limit and (domain <= SMALL_DOMAIN or domain <= SPARSE_FACTOR * max(feed, 1)):
             use_dense = True
             reason = "the domain of " + commas(domain) + " slots is " + ("small" if domain <= SMALL_DOMAIN else "no more than " + String(SPARSE_FACTOR) + "x the rows")
         elif not dense_ok:
@@ -729,7 +734,7 @@ struct RulePlanner(Planner, Copyable, Movable):
         elif domain > opts.dense_limit:
             reason = "the domain of " + commas(domain) + " slots passes the dense limit of " + commas(opts.dense_limit)
         else:
-            reason = "the domain of " + commas(domain) + " slots is sparse for " + commas(st.rows) + " rows"
+            reason = "the domain of " + commas(domain) + " slots is sparse for " + commas(feed) + " rows" + (" (the join's estimate, of " + commas(st.rows) + " probe rows)" if feed < st.rows else "")
         if use_dense:
             plan.group = G_DENSE
             plan.domain = domain

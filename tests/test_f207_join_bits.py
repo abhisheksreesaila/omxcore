@@ -18,7 +18,8 @@ TWO = [
     ("the fact table's filter beside the dimension", "SELECT f.a % 3 AS g, count(*), avg(f.x) FROM f JOIN da ON f.a = da.id WHERE da.seg < 4 AND f.x > 25 GROUP BY f.a % 3 ORDER BY g",
      ["f", "da"], True),
     ("a dimension column is read", "SELECT da.an, count(*) FROM f JOIN da ON f.a = da.id WHERE da.seg = 2 GROUP BY da.an ORDER BY da.an", ["f", "da"], False),
-    ("the dimension's key is read", "SELECT da.id, count(*) AS c FROM f JOIN da ON f.a = da.id WHERE da.seg = 2 GROUP BY da.id ORDER BY c DESC, da.id LIMIT 6", ["f", "da"], False),
+    # F-219: an inner join reads the dimension's key from the fact table's side (the keys are equal), so the dimension is still read for nothing: a bitmap
+    ("the dimension's key is read", "SELECT da.id, count(*) AS c FROM f JOIN da ON f.a = da.id WHERE da.seg = 2 GROUP BY da.id ORDER BY c DESC, da.id LIMIT 6", ["f", "da"], True),
     ("repeated build keys", "SELECT f.a % 5 AS g, count(*) FROM f JOIN db ON f.a = db.bk GROUP BY f.a % 5 ORDER BY g", ["f", "db"], False),
     ("a left join", "SELECT f.a % 5 AS g, count(*), count(da.id) FROM f LEFT JOIN da ON f.a = da.id AND da.seg = 2 GROUP BY f.a % 5 ORDER BY g", ["f", "da"], False),
     # since F-206 COUNT(DISTINCT) runs in two phases through the fused join, so it reads no build column: a bitmap

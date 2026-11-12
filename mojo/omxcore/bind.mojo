@@ -47,9 +47,11 @@ struct SqlSource(Copyable, Movable):
     var range_hi: List[Int64]
     var range_has: List[Bool]
     var fixed_rows: Int              # F-153: the rows of a joined schema whose table holds none (the probe side's); -1 otherwise
+    var est_rows: Int                # F-217: the rows a fused join is estimated to give its aggregate (fewer than `fixed_rows` when it drops rows); -1 unknown
 
     def __init__(out self, name: String, table: SharedTable):
         self.fixed_rows = -1
+        self.est_rows = -1
         self.name = name
         self.kind = SRC_TABLE
         self.table = table

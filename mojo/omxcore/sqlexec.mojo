@@ -1071,6 +1071,57 @@ def _side_opts(opts: PlannerOptions) -> PlannerOptions:
     return o^
 
 
+def _key_from_probe(catalog: Catalog, q: BoundQuery, build_t: Int) -> BoundQuery:
+    """F-219: an inner join's rows have equal keys on both sides, so a read of the build side's key column reads the probe side's partner instead, and a build
+    side read for nothing else stays a bitmap of its keys (TPC-H Q17's outer join read `p_partkey`: a hash table of part with a gathered column, 147 ms over
+    lineitem at SF10, against 63 ms for the bitmap). Only integer-like keys of one kind and scale: TEXT codes belong to each table's dictionary, a FLOAT has
+    -0.0 and NaN."""
+    var q2 = copy_query(q)
+    ref bk = q.jk_l if build_t == 0 else q.jk_r
+    ref pk = q.jk_r if build_t == 0 else q.jk_l
+    var bt = catalog.sources[q.sources[build_t]].table
+    var pt = catalog.sources[q.sources[1 - build_t]].table
+    for k in range(len(bk)):
+        var bc = bk[k] - q.tab_start[build_t]
+        var pc = pk[k] - q.tab_start[1 - build_t]
+        var kb = bt.kind(bc)
+        if kb != pt.kind(pc) or bt.scale(bc) != pt.scale(pc) or not (kb == INT or kb == DECIMAL or kb == DATE):
+            continue
+        for i in range(len(q2.rexprs)):
+            if q2.rexprs[i].op == B_COL and Int(q2.rexprs[i].value) == bk[k]:
+                q2.rexprs[i].value = Int64(pk[k])
+    return q2^
+
+
+def _map_keys(m: JoinMap) -> Int:
+    """F-217: the distinct keys of a join's build side: counted by a presence bitmap, else the usable rows when no key repeats (a presence-only map of another
+    kind keeps one mark per key but counts its rows: unknown, -1)."""
+    if m.distinct >= 0:
+        return m.distinct
+    if m.unique and not m.presence:
+        return m.nvalid
+    return -1
+
+
+def _join_rows_out(opts: PlannerOptions, defer_probe: Int, lrows: Int, rrows: Int, kind: Int, unique: Bool, np: Int, nkeys: Int, lo: Int64, hi: Int64) -> Int:
+    """F-217: the rows a fused join is estimated to give its aggregate (-1: unknown, the probe's rows stand): the multi-way planner's estimate for its last join,
+    else the counted rows of a probe side whose filter runs in the pipeline, when no probe row can have two partners (unique build keys, or a semi / anti join).
+    An inner join on unique keys or a semi join then keeps a probe row only when its key is one of the build's `nkeys`, which lie in `lo .. hi`: when they are
+    few for that range the rows are cut by that share (TPC-H Q17's average over the 2,044 parts of one brand, spread over 2,000,000 keys). The share assumes the
+    probe's keys spread over the range as evenly as the build's: a foreign key into a sparse primary key (ids 1000, 2000, ...) matches every row and is cut
+    anyway. The estimate only chooses dense or hashed groups (planner.mojo), so a wrong one costs speed, never an answer."""
+    if opts.join_est_rows >= 0:
+        return opts.join_est_rows
+    var est = -1
+    if defer_probe >= 0 and (unique or kind >= 2):
+        est = lrows if defer_probe == 0 else rrows
+    var span = Int(hi) - Int(lo) + 1
+    if (kind == 0 or kind == 2) and unique and nkeys > 0 and span > nkeys:
+        var base = est if est >= 0 else np
+        est = (base * nkeys + span - 1) // span
+    return est
+
+
 def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu) raises:
     """The device copy of the table: the attached one, else the table is uploaded for this query (every column: `DeviceTable` takes a whole table). A table that
     does not fit stays unresident (it runs in pieces). A copy uploaded by an earlier run of this query (the 128-bit retry) is released first."""
@@ -1468,13 +1519,43 @@ def _fuse_inputs(mut inp: _Inputs, fj: FusedJoin):
     inp.chunk_cols = np + len(fj.partner)
 
 
-def _prefill_ranges(mut src: SqlSource, jq: BoundQuery, pt: SharedTable, bt: SharedTable, vprobe: List[Bool], vreal: List[Int]):
+struct _KeyRange(Copyable, Movable):
+    """F-219: on an inner join on one integer-like key every row's probe key is one of the build side's, so the probe key column's range is at most the build
+    map's `lo .. hi` (a GROUP BY on the build key, read from the probe side, keeps the build side's narrow range). `col` -1: no such key."""
+    var col: Int                     # the probe side's key column (its table's column number, as `vreal` holds it), or -1
+    var lo: Int64
+    var hi: Int64
+
+    def __init__(out self, col: Int, lo: Int64, hi: Int64):
+        self.col = col
+        self.lo = lo
+        self.hi = hi
+
+    def narrow(self, r: Tuple[Bool, Int64, Int64], is_key: Bool) -> Tuple[Bool, Int64, Int64]:
+        if not is_key or self.col < 0:
+            return r
+        if not r[0]:
+            return (True, self.lo, self.hi)
+        return (True, max(r[1], self.lo), min(r[2], self.hi))
+
+
+def _key_range(kind: Int, pt: SharedTable, pcols: List[Int], bt: SharedTable, bcols: List[Int], m: JoinMap) -> _KeyRange:
+    """F-219: the probe key's bound on an inner join on one key of one integer-like kind and scale (the map holds the column's own values); none otherwise."""
+    if kind != 0 or len(pcols) != 1 or len(bcols) != 1 or m.nvalid == 0:
+        return _KeyRange(-1, 0, 0)
+    var k = pt.kind(pcols[0])
+    if k != bt.kind(bcols[0]) or pt.scale(pcols[0]) != bt.scale(bcols[0]) or not (k == INT or k == DECIMAL or k == DATE):
+        return _KeyRange(-1, 0, 0)
+    return _KeyRange(pcols[0], m.lo, m.hi)
+
+
+def _prefill_ranges(mut src: SqlSource, jq: BoundQuery, pt: SharedTable, bt: SharedTable, vprobe: List[Bool], vreal: List[Int], kr: _KeyRange):
     """The value range of each integer-like joined column a group key reads, from the real tables (the schema holds no rows to scan)."""
     var cols = List[Int]()
     for k in jq.keys:
         _key_columns(jq, k.expr, cols)
     for c in cols:
-        var r = _column_range(pt if vprobe[c] else bt, vreal[c])
+        var r = kr.narrow(_column_range(pt if vprobe[c] else bt, vreal[c]), vprobe[c] and vreal[c] == kr.col)
         src.range_cols.append(c)
         src.range_lo.append(r[1])
         src.range_hi.append(r[2])
@@ -1924,15 +2005,20 @@ def _probe_null_count(src: SqlSource, c: Int) -> Int:
     return n
 
 
-def _prefill_ranges_stream(mut src: SqlSource, jq: BoundQuery, bt: SharedTable, vstage: List[Int], vreal: List[Int]):
-    """The value range of each group-key column that comes from the build side (a probe column's range is unknown: the keys are hashed)."""
+def _prefill_ranges_stream(mut src: SqlSource, jq: BoundQuery, bt: SharedTable, vstage: List[Int], vreal: List[Int], kr: _KeyRange):
+    """The value range of each group-key column that comes from the build side (a probe column's range is unknown: the keys are hashed), and of the probe's
+    join key on an inner join (F-219: the build's keys bound it)."""
     var cols = List[Int]()
     for k in jq.keys:
         _key_columns(jq, k.expr, cols)
     for c in cols:
+        var r: Tuple[Bool, Int64, Int64]
         if vstage[c] < 0:
-            continue
-        var r = _column_range(bt, vreal[c])
+            if vreal[c] != kr.col:
+                continue
+            r = kr.narrow((False, Int64(0), Int64(0)), True)
+        else:
+            r = _column_range(bt, vreal[c])
         src.range_cols.append(c)
         src.range_lo.append(r[1])
         src.range_hi.append(r[2])
@@ -2162,6 +2248,8 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
                     fmode = PM_ANTI_NA
                     na_note = " (a NULL key is dropped)"
         t_build = perf_counter_ns()
+        if kind == 0:
+            qe = _key_from_probe(catalog, qe, 0 if left_builds else 1)
         var bits = kind == 0 and len(live_columns(qe, 0 if left_builds else 1)) == 0          # F-207: no build-side column is read: unique keys are one bit each
         m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, bits)
         if fmode == PM_ANTI_NA and not streaming:
@@ -2235,8 +2323,10 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         _stream_schema_fix(vt, probe_src, vstage, vreal_s)
         cat2.add_table("join", vt^.share())
         cat2.sources[0].fixed_rows = np
+        cat2.sources[0].est_rows = _join_rows_out(opts, defer_probe, lrows, rrows, kind, m.unique, np, _map_keys(m), m.lo, m.hi)
         _stream_overlay_fix(cat2.sources[0], probe_src, vstage, vreal_s)
-        _prefill_ranges_stream(cat2.sources[0], jq, bside, vstage, vreal_s)
+        _prefill_ranges_stream(cat2.sources[0], jq, bside, vstage, vreal_s,
+                               _key_range(kind, probe_src.table, probe_keys_src, bside, left.key_cols.copy() if left_builds else right.key_cols.copy(), m))
         var maxrep = m.maxrep
         var stages = List[StreamStage]()
         stages.append(StreamStage(bside, ArcPointer(m^), kplan^, probe_keys_src.copy()))
@@ -2259,9 +2349,12 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         var vt = virtual_schema(left, right, kind == 1)
         cat2.add_table("join", vt^.share())
         cat2.sources[0].fixed_rows = np
+        cat2.sources[0].est_rows = _join_rows_out(opts, defer_probe, lrows, rrows, kind, m.unique, np, _map_keys(m), m.lo, m.hi)
         var pt = right.table if left_builds else left.table
         var bt = left.table if left_builds else right.table
-        _prefill_ranges(cat2.sources[0], jq, pt, bt, vprobe, vreal)
+        var pkc = right.key_cols.copy() if left_builds else left.key_cols.copy()
+        var bkc = left.key_cols.copy() if left_builds else right.key_cols.copy()
+        _prefill_ranges(cat2.sources[0], jq, pt, bt, vprobe, vreal, _key_range(kind, pt, pkc, bt, bkc, m))
         var fjv = FusedJoin(pt, bt, vprobe^, vreal^, ArcPointer(m^), keys^, fmode)
         fjv.pred_first = defer_probe >= 0 and (pf0 if defer_probe == 0 else pf1)          # F-161: the selective probe filter runs before the probe
         var fj = ArcPointer(fjv^)
@@ -3000,6 +3093,7 @@ def _run_multiway[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: LogicalPl
         cat3.add_table(_label(q, lf), leaves[lf].table)
     var o2 = opts.copy()
     o2.build_side = BUILD_RIGHT if last.build_new else BUILD_LEFT
+    o2.join_est_rows = last.est_rows
     var lp2 = build_plan(fq, "rows joined so far")
     var inner = _run_join_query(cat3, fq, lp2, planner, o2, trust, lie, perf_counter_ns())
     res.notes.append("last join: the rows joined so far (" + commas(cur_table.rows()) + ") with " + _label(q, lf) + " (" + commas(leaves[lf].table.rows()) + " rows), estimated " + commas(last.est_rows) + " rows out")

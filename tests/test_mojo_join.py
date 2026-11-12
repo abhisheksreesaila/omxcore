@@ -94,11 +94,16 @@ FK_PK = [
 def test_fk_to_pk_joins_equal_duckdb(mx, data, sql, join):
     """Unique build keys run fused (the probe inside the aggregate pipeline); `--join materialize` writes the pairs and the joined table first."""
     res = q(mx, data, sql, ["facts", "dims"], extra=["--join", join])
-    assert re.match(r"join build side: d \([\d,]+ rows, the smaller side\): direct array, unique keys", note(res, "join build side")), res["notes"]
+    # F-219: a fused query that reads only dims' keys reads them from facts' side (equal keys), so dims is a presence bitmap; the materialized join keeps the map
+    built = "presence bitmap:" if (sql in KEYS_ONLY and join == "auto") else "direct array, unique keys"
+    assert re.match(r"join build side: d \([\d,]+ rows, the smaller side\): " + built, note(res, "join build side")), res["notes"]
     if join == "auto":
         assert note(res, "join path").startswith("join path: fused:"), res["notes"]
     else:
         assert note(res, "join path").startswith("join path: materialized:"), res["notes"]
+
+
+KEYS_ONLY = {"SELECT d.dt, count(*) FROM facts f JOIN dims d ON f.k = d.k AND f.dt = d.dt GROUP BY d.dt"}
 
 
 MANY_TO_MANY = [
@@ -191,6 +196,9 @@ def test_a_hot_key(mx, data):
     # (no column of dims is read after the join: its unique keys are a presence bitmap, F-207; reading one keeps the direct array)
     assert re.match(r"join build side: d \(2,000 rows, the smaller side\): presence bitmap:", note(res, "join build side")), res["notes"]
     res = q(mx, data, "SELECT count(*), sum(h.v), max(d.k) FROM hot h JOIN dims d ON h.k = d.k", ["hot", "dims"])
+    # (F-219: dims' key is read from hot's side, equal keys: still a bitmap; a column that is not the key keeps the direct array)
+    assert re.match(r"join build side: d \(2,000 rows, the smaller side\): presence bitmap:", note(res, "join build side")), res["notes"]
+    res = q(mx, data, "SELECT count(*), sum(h.v), max(d.kk) FROM hot h JOIN dims d ON h.k = d.k", ["hot", "dims"])
     assert re.match(r"join build side: d \(2,000 rows, the smaller side\): direct array, unique keys", note(res, "join build side")), res["notes"]
     assert note(res, "join path").startswith("join path: fused:"), res["notes"]
     # the hot key on both sides: repeated build keys, materialized pairs

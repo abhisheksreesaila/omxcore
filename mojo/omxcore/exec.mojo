@@ -243,6 +243,7 @@ def make_stats(src: SqlSource, q: BoundQuery, dicts: DictAccess, trust: Bool = T
     st.edits = len(src.overlay.delta)
     st.version = src.version
     st.distrusted = not trust
+    st.est_rows = src.est_rows
     var scan_cols = collect_columns(q) if src.kind == SRC_SCAN else List[Int]()
     if src.scan:
         st.row_groups = src.scan.value().row_groups()

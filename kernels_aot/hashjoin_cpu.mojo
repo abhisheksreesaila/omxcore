@@ -116,6 +116,7 @@ struct JoinMap(Movable):
     var mode: Int
     var n: Int                       # rows the build was given
     var nvalid: Int                  # rows with a usable key
+    var distinct: Int                # F-217: the distinct usable keys, when the build counted them (a presence bitmap); -1 otherwise
     var lo: Int64                    # the lowest and highest usable key
     var hi: Int64
     var span: Int                    # direct: hi - lo + 1
@@ -135,6 +136,7 @@ struct JoinMap(Movable):
         self.mode = MODE_EMPTY
         self.n = 0
         self.nvalid = 0
+        self.distinct = -1
         self.lo = 0
         self.hi = 0
         self.span = 0
@@ -310,6 +312,7 @@ def hj_build(keys_a: Int, ok_a: Int, n: Int, threads: Int, presence: Bool = Fals
         var distinct = 0
         for w in range(nwords):
             distinct += Int(pop_count(bmw[w]))
+        m.distinct = distinct
         if presence or distinct == nvalid:                       # (a presence-only caller does not care that a key repeats: one bit says it is there)
             m.mode = MODE_BITS
             m.span = Int(span_u) + 1
