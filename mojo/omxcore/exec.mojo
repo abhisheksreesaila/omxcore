@@ -46,16 +46,24 @@ def _table_addresses(t: SharedTable, p: Program, mask_addr: Int, row0: Int = 0, 
 
 def _column_range(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64]:
     """The lowest and highest non-null value of a column (and whether there is one): in parallel over slices of the rows."""
+    var r = _column_range_order(t, c)
+    return (r[0], r[1], r[2])
+
+
+def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Bool]:
+    """`_column_range`, and (F-222, from the same pass) whether the column has no NULL and every value is at least the one before it."""
     var n = t.rows()
     var tasks = max(1, min(core_count(), n // 65536))
     var los = List[Int64](length=tasks, fill=Int64.MAX)
     var his = List[Int64](length=tasks, fill=Int64.MIN)
     var seen = List[Int64](length=tasks, fill=0)
+    var ups = List[Int64](length=tasks, fill=0)                 # F-222: the slice never goes down
     var vp = Int(t.values(c).unsafe_ptr())
     var valid = t._table[].cols[c].validity_address()
     var lp = Int(los.unsafe_ptr())
     var hp = Int(his.unsafe_ptr())
     var sp = Int(seen.unsafe_ptr())
+    var upp = Int(ups.unsafe_ptr())
 
     def work(i: Int) {imm}:
         var vals = LP(unsafe_from_address=vp)
@@ -66,11 +74,16 @@ def _column_range(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64]:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
         if valid == 0:
+            var up = True
+            var prev = vals[a] if b > a else Int64(0)
             for r in range(a, b):
                 var v = vals[r]
                 lo = min(lo, v)
                 hi = max(hi, v)
+                up = up and v >= prev
+                prev = v
             any = Int64(1) if b > a else Int64(0)
+            LP(unsafe_from_address=upp)[i] = Int64(1) if up else Int64(0)
         else:
             for r in range(a, b):
                 if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
@@ -94,7 +107,13 @@ def _column_range(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64]:
             lo = min(lo, los[i])
             hi = max(hi, his[i])
             any = True
-    return (any, lo, hi)
+    var ordered = valid == 0 and n > 0                          # (a column with a validity bitmap may hold NULLs: not called ordered)
+    var vals = LP(unsafe_from_address=vp)
+    for i in range(tasks):
+        var b = n * (i + 1) // tasks
+        if ups[i] == 0 or (i + 1 < tasks and vals[b] < vals[b - 1]):
+            ordered = False
+    return (any, lo, hi, ordered)
 
 
 def _is_range_kind(k: Int) -> Bool:
@@ -128,6 +147,38 @@ def _date_leaves(q: BoundQuery, e: Int, mut out: List[Int]):
         _date_leaves(q, x.b, out)
 
 
+def _column_ordered(t: SharedTable, c: Int) -> Bool:
+    """F-222: the column has no NULL and every value is at least the one before it: in parallel over slices, then each slice's last against the next's first."""
+    var n = t.rows()
+    if n == 0 or t.null_count(c) > 0:
+        return False
+    var tasks = max(1, min(core_count(), n // 65536))
+    var ok = List[Int64](length=tasks, fill=1)
+    var vp = Int(t.values(c).unsafe_ptr())
+    var op = Int(ok.unsafe_ptr())
+
+    def work(i: Int) {imm}:
+        var vals = LP(unsafe_from_address=vp)
+        var a = n * i // tasks
+        var b = n * (i + 1) // tasks
+        var good = True
+        for r in range(a + 1, b):
+            if vals[r] < vals[r - 1]:
+                good = False
+                break
+        LP(unsafe_from_address=op)[i] = Int64(1) if good else Int64(0)
+
+    par_n(work, tasks, tasks)
+    var vals = LP(unsafe_from_address=vp)
+    for i in range(tasks):
+        if ok[i] == 0:
+            return False
+        var b = n * (i + 1) // tasks
+        if i + 1 < tasks and vals[b] < vals[b - 1]:
+            return False
+    return True
+
+
 def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
     """Caches the value range of each integer-like column a group key reads: one pass over a table or frame's column (the frame's
     changed rows included), the row groups' statistics for a scan (none when a row group states none, then it is hashed)."""
@@ -156,6 +207,18 @@ def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
                 seen = seen or k == cc
             if not seen:
                 cols.append(cc)
+    # F-222: a single plain-column group key of a table (or a frame with no changed rows): is the table in its order? (looked at once per source: from
+    # the range pass below when it runs for this column, else a pass of its own)
+    var kc = -1
+    if len(q.keys) == 1 and q.rexprs[q.keys[0].expr].op == B_COL and src.kind != SRC_SCAN and len(src.overlay.delta) == 0 and len(src.overlay.mask) == 0:
+        kc = Int(q.rexprs[q.keys[0].expr].value)
+        var k = src.table.kind(kc)
+        for x in src.ordered_cols:
+            kc = -1 if x == kc else kc
+        for x in src.unordered_cols:
+            kc = -1 if x == kc else kc
+        if not (k == INT or k == DATE or k == DECIMAL):
+            kc = -1
     for c in cols:
         var cached = False
         for x in src.range_cols:
@@ -163,7 +226,18 @@ def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
                 cached = True
         if cached:
             continue
-        var r = _column_range(src.table, c) if src.kind != SRC_SCAN else src.scan.value().column_range(c)
+        var r: Tuple[Bool, Int64, Int64]
+        if src.kind == SRC_SCAN:
+            r = src.scan.value().column_range(c)
+        else:
+            var ro = _column_range_order(src.table, c)
+            r = (ro[0], ro[1], ro[2])
+            if c == kc:
+                if ro[3]:
+                    src.ordered_cols.append(kc)
+                else:
+                    src.unordered_cols.append(kc)
+                kc = -1
         if src.kind == SRC_SCAN and not r[0]:
             continue                                       # no statistics: the planner will say so
         var has = r[0] and r[1] <= r[2] if src.kind == SRC_SCAN else r[0]
@@ -178,6 +252,11 @@ def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
         src.range_lo.append(lo)
         src.range_hi.append(hi)
         src.range_has.append(has)
+    if kc >= 0:                                            # (its range was cached by an earlier query: the order is looked at on its own)
+        if _column_ordered(src.table, kc):
+            src.ordered_cols.append(kc)
+        else:
+            src.unordered_cols.append(kc)
 
 
 def _alias_lists(src: SqlSource) -> List[List[Int]]:
@@ -262,6 +341,9 @@ def make_stats(src: SqlSource, q: BoundQuery, dicts: DictAccess, trust: Bool = T
                 cs.has_range = True
                 cs.lo = src.range_lo[i]
                 cs.hi = src.range_hi[i]
+        for x in src.ordered_cols:                                       # F-222
+            if x == c and len(src.overlay.delta) == 0 and len(src.overlay.mask) == 0:
+                cs.ordered = True
         st.cols.append(cs^)
     if q.where >= 0 and not q.joined and not q.rows:
         _pin_columns(q, dicts, st, q.where)

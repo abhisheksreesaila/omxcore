@@ -90,11 +90,13 @@ struct Partial(Movable):
     var slots: List[List[Int]]       # [slot][group]
     var counts: List[Int]            # rows per group
     var kw: List[List[Int64]]        # hashed: [key word][group]
+    var unordered: Bool              # F-222: runs of equal keys were asked for and the rows were not in key order (hashed groups answered)
 
     def __init__(out self):
         self.slots = List[List[Int]]()
         self.counts = List[Int]()
         self.kw = List[List[Int64]]()
+        self.unordered = False
 
     def groups(self) -> Int:
         return len(self.counts)
@@ -214,6 +216,7 @@ struct PartAcc(Movable):
     var parts: List[_PartData]
     var n_slots: Int
     var nkw: Int
+    var unordered: Bool              # F-222: a batch asked for runs of equal keys and got hashed groups
 
     def __init__(out self):
         self.first = Partial()
@@ -221,6 +224,7 @@ struct PartAcc(Movable):
         self.parts = List[_PartData]()
         self.n_slots = 0
         self.nkw = 0
+        self.unordered = False
 
     def _route(mut self, batch: Partial, ops: List[Int], threads: Int) raises:
         var og = batch.groups()
@@ -269,6 +273,7 @@ struct PartAcc(Movable):
             raise Error(OVERFLOW_MESSAGE)
 
     def add(mut self, var batch: Partial, ops: List[Int], threads: Int) raises:
+        self.unordered = self.unordered or batch.unordered
         if batch.groups() == 0:
             return
         if self.batches == 0:
@@ -385,7 +390,7 @@ def _hashed_result(run: KernelRun, res_r: Int, n_slots: Int, nkw: Int) -> Partia
 
 
 def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, threads: Int, fj: Optional[ArcPointer[FusedJoin]],
-                row0: Int = 0, rows: Int = -1) raises -> Partial:
+                row0: Int = 0, rows: Int = -1, runs: Bool = False) raises -> Partial:
     """The kernel with hashed groups (hashagg_cpu.hash_aggregate): each worker numbers the key tuples of its rows in a local
     table, the partitions are merged in parallel, and the result is the groups with their key words, slots and counts."""
     var n_rows = t.rows() if rows < 0 else rows                   # F-175: rows row0 .. row0 + n_rows (a multiple of 8 from row0) of the chunk
@@ -412,12 +417,18 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
 
         rc = run.hashed_fused(keyw, front, fs.ws_bytes, nkw, n_rows, threads, res_r)
     else:
+        rc = run.hashed(keyw, nkw, n_rows, threads, res_r, runs)
+    var unordered = False
+    if rc == -8:                                                  # F-222: the rows were not in key order: the groups are hashed
+        unordered = True
         rc = run.hashed(keyw, nkw, n_rows, threads, res_r)
     if rc == -7 or rc == E_OVERFLOW:
         raise Error(overflow_message(sp.p.conv_text()))
     if rc != 0:
         raise Error("the hashed group-by kernel failed with code " + String(rc))
-    return _hashed_result(run, res_r, sp.p.n_slots, nkw)
+    var out = _hashed_result(run, res_r, sp.p.n_slots, nkw)
+    out.unordered = unordered
+    return out^
 
 
 # ── text for EXPLAIN ─────────────────────────────────────────────────────────────────────────────────
@@ -1168,28 +1179,29 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
     var step = JOB_RANGE_ROWS // MORSEL_ROWS * MORSEL_ROWS
     exact = exact and n > 2 * step
     if plan.group == G_HASHED:
+        var runs = plan.runs and not fj                              # F-222 (a join's front stage may expand a row into several: not with runs)
         if exact:                                                    # F-175: row ranges whose groups are merged, as a scan's row groups are
             var at = 0
             while at < n:
                 job.check()
                 var end = min(n, at + step)
-                pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, at, end - at), ops, threads)
+                pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, at, end - at, runs), ops, threads)
                 job.advance(end - at)
                 at = end
             return
         if trial and n >= TWO_PHASE_MIN_ROWS:                # F-206: the first 1/32 of the rows say how many groups the whole will make (a clustered key's groups grow with the rows); when
             var cut = max(MORSEL_ROWS, n // 32) // 8 * 8                  # that passes the limit the pair set of the holistic path is cheaper; else the partial is kept and the rest is a second range
-            var first = _run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, cut)
+            var first = _run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, cut, runs)
             var passed = 0
             for c in first.counts:
                 passed += c
             if _too_many_pairs(first.groups() * (n // cut), first.groups(), passed):
                 raise Error(TWO_PHASE_DECLINED)
             pacc.add(first^, ops, threads)
-            pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut), ops, threads)
+            pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs), ops, threads)
             job.advance(n)
             return
-        pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj), ops, threads)
+        pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs), ops, threads)
         job.advance(n)
         return
     var r: QueryResult
@@ -1470,6 +1482,8 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     else:
         notes.append("ran: table " + src.name + ": 1 chunk of " + commas(src.table.rows()) + " rows")
     if plan.group == G_HASHED:
+        if plan.runs and pacc.unordered:
+            notes.append("group: the rows are not in key order after all: hashed groups answered (F-222)")
         acc = pacc.finish()
     else:
         acc.slots = dense_acc.slots.copy()

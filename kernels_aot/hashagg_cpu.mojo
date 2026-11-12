@@ -260,18 +260,132 @@ def _flush(p: Prog, hs: LP, nk: Int, cap: Int, lanes: Int, nparts: Int, pshift: 
         hs[S_OVER] = 1
 
 
+def _fold_rec(p: Prog, dst: Int, src: Int, A: Int):
+    """F-222: record `src` (a run's group) folded into record `dst` (the same key's group, opened in an earlier morsel)."""
+    var d = _lp(dst)
+    d[2] = d[2] + _lp(src)[2]
+    for a in range(A):
+        var kind = _kind(p, a)
+        var qa = dst + (3 + a) * 8
+        var xa = src + (3 + a) * 8
+        if kind == OP_AGG_SUM:
+            _fp(qa)[0] = _fp(qa)[0] + _fp(xa)[0]
+        elif kind == OP_AGG_ISUM:
+            _lp(qa)[0] = _iadd(_lp(qa)[0], _lp(xa)[0], p.ovf)
+        elif _is_iext(kind):
+            _lp(qa)[0] = _iext(kind, _lp(qa)[0], _lp(xa)[0])
+        elif kind == OP_AGG_MIN:
+            _fp(qa)[0] = min(_fp(qa)[0], _fp(xa)[0])
+        else:
+            _fp(qa)[0] = max(_fp(qa)[0], _fp(xa)[0])
+
+
+def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc_in: Int, counter: LP, res: LP) -> Int:
+    """F-222: the morsels' run records in order, side by side, as `hash_aggregate`'s result (res[0] groups, res[1] values, res[2] counts, res[3 + k] key
+    words). A morsel's first run that has the key of the open group (the last one kept) is folded into it; a key below it is not key order (-8)."""
+    var A = p.n_aggs
+    var rc = rc_in
+    var offs = unsafe_alloc[Int64](max(morsels, 1))
+    var skip = unsafe_alloc[Int64](max(morsels, 1))
+    var total = 0
+    if rc == 0:
+        var open_rec = 0
+        for m in range(morsels):
+            var b = mbufs + m * 3
+            var cm = Int(b[1]) // rw
+            offs[m] = Int64(total)
+            skip[m] = 0
+            if cm == 0:
+                continue
+            var first = Int(b[0])
+            if open_rec != 0:
+                var c = 0
+                for k in range(nk):
+                    var x = _lp(first)[3 + A + k]
+                    var y = _lp(open_rec)[3 + A + k]
+                    if x != y:
+                        c = -1 if x < y else 1
+                        break
+                if c < 0:
+                    rc = -8
+                    break
+                if c == 0:
+                    _fold_rec(p, open_rec, first, A)
+                    skip[m] = 1
+            total += cm - Int(skip[m])
+            if cm > Int(skip[m]):
+                open_rec = first + (cm - 1) * rw * 8
+    if rc == 0 and p.ovf[0] != 0:
+        rc = -7                                           # an integer sum passed int64: the caller's checked path answers
+    if rc != 0:
+        res[0] = 0
+        offs.free()
+        skip.free()
+        return rc
+    var G = max(total, 1)
+    var vals = unsafe_alloc[Float64](max(A, 1) * G)
+    var cnt = unsafe_alloc[Int64](G)
+    var kw = unsafe_alloc[Int64](max(nk, 1))
+    cnt[0] = 0
+    for a in range(A):
+        vals[a * G] = 0.0
+    for k in range(nk):
+        kw[k] = Int64(Int(unsafe_alloc[Int64](G)))
+        _lp(Int(kw[k]))[0] = 0
+    if total > 0:
+        counter[0] = 0
+
+        def copy_runs(wid: Int) {imm}:
+            while True:
+                var m = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
+                if m >= morsels:
+                    break
+                var b = mbufs + m * 3
+                var cm = Int(b[1]) // rw
+                var at = Int(offs[m]) - Int(skip[m])
+                for i in range(Int(skip[m]), cm):
+                    var r = _lp(Int(b[0]) + i * rw * 8)
+                    var g = at + i
+                    cnt[g] = r[2]
+                    for a in range(A):
+                        vals[a * G + g] = _fp(Int(b[0]) + (i * rw + 3 + a) * 8)[0]
+                    for k in range(nk):
+                        _lp(Int(kw[k]))[g] = r[3 + A + k]
+
+        var nm = max(1, min(nt, morsels))
+        if nm == 1:
+            copy_runs(0)
+        else:
+            start_pool()
+            par(copy_runs, nm)
+    res[0] = Int64(total)
+    res[1] = Int64(Int(vals))
+    res[2] = Int64(Int(cnt))
+    for k in range(nk):
+        res[3 + k] = kw[k]
+    kw.free()
+    offs.free()
+    skip.free()
+    return rc
+
+
 def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                    FR: def(Int, Int, Int, IP, BP) -> Int, fused: Bool](
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int, tbl_a: Int, n_chunks: Int, dtypes_a: Int,
     nk: Int, n_rows: Int, threads: Int, repro: Bool, keyw: KW, front: FR, ws_arg: Int, res: LP,
-    rec_limit: Int,
+    rec_limit: Int, runs: Bool = False,
 ) -> Int:
+    """`runs` (F-222): the rows come in key order, so a group is a run of equal keys: no hash table. Each morsel's runs are flushed to a buffer of its own,
+    the morsels are then read in order (a run that crosses into the next morsel is folded into the open group) and copied side by side: the groups come
+    out in key order. A key below the one before it (in a morsel, or from one morsel to the next) returns -8, and the caller answers with hashed groups.
+    Return codes: 0; -1 not a program; -3 too many registers; -5 a block failed; -6 the record limit passed; -7 an integer sum passed int64; -8 (`runs`) the
+    rows are not in key order."""
     var code = _ip(code_a)
     if Int(code[0]) != 0x4d585031:
         return -1
     var ws_bytes = ws_arg & WS_BYTES_MASK
     var MR = morsel_rows(ws_arg)             # probe rows per morsel (MORSEL, less when the front stage expands rows: F-161)
-    var cap = (MORSEL + VEC) if repro else DEF_CAP
+    var cap = (MORSEL + VEC) if (repro or runs) else DEF_CAP
     var lanes = 1 if repro else DEF_LANES
     var ovf = unsafe_alloc[Int64](1)                  # set by an integer sum that passes int64 (pipeline_cpu._iadd)
     ovf[0] = 0
@@ -309,6 +423,11 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     failed[0] = 0
     var rbytes = unsafe_alloc[Int64](1)
     rbytes[0] = 0
+    var unsorted = unsafe_alloc[Int64](1)                # F-222: a key below the one before it
+    unsorted[0] = 0
+    var mbufs = unsafe_alloc[Int64](3 * max(morsels, 1) if runs else 3)       # F-222: each morsel's records (address, words used, words capacity)
+    for i in range(3 * max(morsels, 1) if runs else 3):
+        mbufs[i] = 0
 
     def worker(wid: Int) {imm}:
         var st = wst + wid * 4
@@ -347,6 +466,35 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         def enc(c: Int, i0: Int, sl: IP, nsel: Int, use_sel: Bool, dst: IP, rg: FP) {imm} -> Bool:
             if not keyw(c, i0, sl, nsel, use_sel, words, rg, ws):
                 return False
+            if runs:                                          # F-222: the same key as the row before continues its group, another starts one
+                var count = Int(hs[S_COUNT])
+                for j in range(nsel):
+                    var g = count - 1
+                    var same = count > 0
+                    if same:
+                        for k in range(nk):
+                            if keys[g * nk + k] != words[k * VEC + j]:
+                                same = False
+                                break
+                    if not same:
+                        if count > 0:
+                            for k in range(nk):
+                                var x = words[k * VEC + j]
+                                var y = keys[g * nk + k]
+                                if x != y:
+                                    if x < y:                 # (not in key order: equal keys may not be side by side)
+                                        unsorted[0] = 1
+                                        return False
+                                    break
+                        g = count
+                        count += 1
+                        used[g] = 0                           # (no table: `_flush` resets table[0], which stays -1)
+                        lhash[g] = 0
+                        for k in range(nk):
+                            keys[g * nk + k] = words[k * VEC + j]
+                    dst[j] = Int32(g)
+                hs[S_COUNT] = Int64(count)
+                return True
             if Int(hs[S_COUNT]) + nsel > cap:
                 _flush(p, hs, nk, cap, lanes, nparts, pshift)
             for j in range(nsel):
@@ -392,11 +540,15 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                 break
             if repro:
                 hs[S_SEG] = Int64(m) << 20
+            if runs:
+                hs[S_BUF] = Int64(Int(mbufs + m * 3))
             if not _process_range[keyed=True, mode=0, fused=fused](
                 p, regs, sel, gscratch, pv, pc, lo, min(lo + MR, n_rows), enc, front, ws):
                 failed[0] = 1
                 break
-            if repro:
+            if runs:
+                _flush(p, hs, nk, cap, lanes, 1, pshift)
+            elif repro:
                 _flush(p, hs, nk, cap, lanes, nparts, pshift)
         _flush(p, hs, nk, cap, lanes, nparts, pshift)
         table.free()
@@ -420,6 +572,23 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     for w in range(nt):
         over = over or Int(hstate[w * S_N + S_OVER]) != 0
     var rc = -5 if Int(failed[0]) != 0 else (-6 if over else 0)
+    if runs:
+        if Int(unsorted[0]) != 0:
+            rc = -8
+        rc = _runs_result(p, mbufs, morsels, nk, rw, nt, rc, counter, res)
+        for i in range(morsels):
+            if Int(mbufs[3 * i]) != 0:
+                _free(Int(mbufs[3 * i]))
+        mbufs.free()
+        unsorted.free()
+        hstate.free()
+        wbufs.free()
+        wst.free()
+        counter.free()
+        failed.free()
+        rbytes.free()
+        ovf.free()
+        return rc
     var pres = unsafe_alloc[Int64](nparts * PR_N)
     for i in range(nparts * PR_N):
         pres[i] = 0
@@ -639,4 +808,6 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     failed.free()
     rbytes.free()
     ovf.free()
+    mbufs.free()
+    unsorted.free()
     return rc

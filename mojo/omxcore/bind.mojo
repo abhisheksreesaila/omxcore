@@ -48,10 +48,14 @@ struct SqlSource(Copyable, Movable):
     var range_has: List[Bool]
     var fixed_rows: Int              # F-153: the rows of a joined schema whose table holds none (the probe side's); -1 otherwise
     var est_rows: Int                # F-217: the rows a fused join is estimated to give its aggregate (fewer than `fixed_rows` when it drops rows); -1 unknown
+    var ordered_cols: List[Int]      # F-222: columns found with no NULL and every value at least the one before (the rows are in that column's order) ...
+    var unordered_cols: List[Int]    # ... and columns found not to be (each looked at once per source)
 
     def __init__(out self, name: String, table: SharedTable):
         self.fixed_rows = -1
         self.est_rows = -1
+        self.ordered_cols = List[Int]()
+        self.unordered_cols = List[Int]()
         self.name = name
         self.kind = SRC_TABLE
         self.table = table

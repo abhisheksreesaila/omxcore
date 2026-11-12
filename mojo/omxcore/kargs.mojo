@@ -92,12 +92,13 @@ struct KernelRun(Movable):
                                  start, stop, Int(self.out_vals.unsafe_ptr()), Int(self.out_cnt.unsafe_ptr()),
                                  threads if threads > 0 else core_count(), encode, False)
 
-    def hashed[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool](mut self, keyw: KW, nkw: Int, n_rows: Int, threads: Int, res: Int) -> Int:
-        """`hash_aggregate` (hashed groups); `res` is the region that receives the result's addresses."""
+    def hashed[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool](mut self, keyw: KW, nkw: Int, n_rows: Int, threads: Int, res: Int, runs: Bool = False) -> Int:
+        """`hash_aggregate` (hashed groups); `res` is the region that receives the result's addresses. `runs` (F-222): the groups are runs of equal keys
+        (the rows in key order); -8 when they are not."""
         return hash_aggregate[fused=False](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                            Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), nkw, n_rows,
                                            threads if threads > 0 else core_count(), self.repro, keyw, _no_front, 0,
-                                           LP(unsafe_from_address=Int(self.regions[res].unsafe_ptr())), 0)
+                                           LP(unsafe_from_address=Int(self.regions[res].unsafe_ptr())), 0, runs)
 
     def table_address(self) -> Int:
         """The program's column table (valid while the run is)."""

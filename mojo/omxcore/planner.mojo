@@ -29,6 +29,7 @@ comptime BUILD_RIGHT = 2
 comptime GROUP_AUTO = 0
 comptime GROUP_DENSE = 1
 comptime GROUP_HASHED = 2
+comptime GROUP_RUNS = 3          # F-222: hashed groups found as runs of equal keys (the rows in key order, which the kernel checks)
 comptime G_NONE = 0          # a plan's strategy: one group
 comptime G_DENSE = 1
 comptime G_HASHED = 2
@@ -99,6 +100,7 @@ struct ColStat(Copyable, Movable):
     var words: Int               # a TEXT column's dictionary size
     var fixed: Bool              # F-207: the WHERE keeps only rows where the column equals `fixed_val` (a TEXT code, or the stored value): never NULL there
     var fixed_val: Int64
+    var ordered: Bool            # F-222: no NULL and every value at least the one before it (rows in this column's order)
 
     def __init__(out self, kind: Int, scale: Int):
         self.kind = kind
@@ -110,6 +112,7 @@ struct ColStat(Copyable, Movable):
         self.words = 0
         self.fixed = False
         self.fixed_val = 0
+        self.ordered = False
 
 
 struct Stats(Movable):
@@ -162,11 +165,13 @@ struct PhysicalPlan(Movable):
     var sink: Int                    # S_AGG or S_ROWS
     var top_k: Int                   # rows: the rows wanted when per-worker heaps replace the full sort (0: sort them all, or no ORDER BY)
     var early_stop: Bool             # rows: no ORDER BY, so the scan stops once it has limit + offset rows
+    var runs: Bool                   # F-222: hashed groups are runs of equal keys (the rows come in key order; the kernel checks it and hashes when not)
 
     def __init__(out self):
         self.sink = S_AGG
         self.top_k = 0
         self.early_stop = False
+        self.runs = False
         self.group = G_NONE
         self.keys = List[KeyLayout]()
         self.domain = 1
@@ -720,7 +725,7 @@ struct RulePlanner(Planner, Copyable, Movable):
                 raise Error("cannot force dense groups: the domain of " + commas(domain) + " slots passes the limit of " + commas(opts.dense_limit))
             use_dense = True
             reason = "forced by the options"
-        elif opts.group == GROUP_HASHED:
+        elif opts.group == GROUP_HASHED or opts.group == GROUP_RUNS:
             reason = "forced by the options"
         elif dense_ok and st.kind == SRC_SCAN and st.row_groups > 1 and domain > SMALL_DOMAIN and domain * st.row_groups > SPARSE_FACTOR * max(st.rows, 1):
             # each row group is a chunk of its own: the dense layout would be allocated and merged once per chunk, which costs more than the rows it counts
@@ -749,7 +754,11 @@ struct RulePlanner(Planner, Copyable, Movable):
         else:
             plan.group = G_HASHED
             plan.domain = 0
-            plan.notes.append("group: hashed on " + String(plan.key_words()) + " key " + ("word" if plan.key_words() == 1 else "words") + ": " + reason)
+            # F-222: one plain-column key the rows are ordered by: its groups are runs of equal keys, no hash table
+            plan.runs = opts.group == GROUP_RUNS or (opts.group == GROUP_AUTO and len(plan.keys) == 1 and plan.keys[0].src >= 0 and not plan.keys[0].nullable and
+                                                       not plan.holistic and st.cols[plan.keys[0].src].ordered)
+            plan.notes.append("group: hashed on " + String(plan.key_words()) + " key " + ("word" if plan.key_words() == 1 else "words") +
+                              (", rows in key order: runs of equal keys, no hash table" if plan.runs else "") + ": " + reason)
         return plan^
 
 

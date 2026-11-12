@@ -9,7 +9,7 @@
 from std.sys import argv, exit
 from std.time import perf_counter_ns
 from std.os.path import dirname, isdir
-from omxcore import (Catalog, PlannerOptions, CPU, GPU, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, BUILD_LEFT, BUILD_RIGHT, sql, SqlResult, Table, SharedTable, read_csv, CsvOptions,
+from omxcore import (Catalog, PlannerOptions, CPU, GPU, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, GROUP_RUNS, BUILD_LEFT, BUILD_RIGHT, sql, SqlResult, Table, SharedTable, read_csv, CsvOptions,
                      read_parquet, scan_parquet, write_parquet, sql_to_parquet, ZSTD, parse_query, query_files, TEXT, INT, DECIMAL, DATE, BOOL, FLOAT)
 from omxcore.output import (json_string, columns_json, rows_json, rows_json_one, row_jsonl, csv_header, csv_row, cell_json, kind_text)
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
@@ -17,7 +17,7 @@ from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 comptime USAGE = ("usage: mx sql \"<SQL>\" [-t name=path ...] [-f query.sql] [--format json|jsonl|csv|parquet] [--out file] [--max-rows N] [--device cpu|gpu|auto]\n"
                   "       mx explain [--analyze] \"<SQL>\" [-t name=path ...] [--format text|json]\n"
                   "       mx schema <file> [--rows N]\n"
-                  "advanced: --group auto|dense|hashed  --dense-limit N  --threads N  --stream auto|always|never (Parquet: stream row groups; auto streams a file over a quarter of memory)  --memory BYTES (the memory auto compares with)  --join auto|materialize (a join with unique build keys is fused into the pipeline; materialize writes its rows first)  --order written|P,P,P (the order to join three or more tables in: the written one, or the tables' positions in FROM, 0 first; default: the planner's)  --build left|right (the side of each hash join the table is built on; default: the smaller)  --join-budget BYTES (the bytes of joined values a materialized join may take)  --sort-budget BYTES (the bytes of rows a sort holds in memory: past it ORDER BY sorts runs on disk and merges them; with --format parquet --out the merged rows go straight into the file)  --spill-dir DIR (where the runs go; default TMPDIR or /tmp)  --gpu-min-rows N (the rows AUTO needs to use the GPU, with a table resident on the device; mx has none, so --device auto answers on the CPU; default 1000000)  --row-group-rows N (rows of each Parquet row group written)")
+                  "advanced: --group auto|dense|hashed|runs (runs: groups as runs of equal keys, for rows in key order; checked, hashed when not)  --dense-limit N  --threads N  --stream auto|always|never (Parquet: stream row groups; auto streams a file over a quarter of memory)  --memory BYTES (the memory auto compares with)  --join auto|materialize (a join with unique build keys is fused into the pipeline; materialize writes its rows first)  --order written|P,P,P (the order to join three or more tables in: the written one, or the tables' positions in FROM, 0 first; default: the planner's)  --build left|right (the side of each hash join the table is built on; default: the smaller)  --join-budget BYTES (the bytes of joined values a materialized join may take)  --sort-budget BYTES (the bytes of rows a sort holds in memory: past it ORDER BY sorts runs on disk and merges them; with --format parquet --out the merged rows go straight into the file)  --spill-dir DIR (where the runs go; default TMPDIR or /tmp)  --gpu-min-rows N (the rows AUTO needs to use the GPU, with a table resident on the device; mx has none, so --device auto answers on the CPU; default 1000000)  --row-group-rows N (rows of each Parquet row group written)")
 
 
 # ── errors ───────────────────────────────────────────────────────────────────────────────────────────
@@ -156,8 +156,8 @@ def parse_args(first: Int) raises -> Args:
             elif arg == "--device":
                 a.device = v
             elif arg == "--group":
-                if v != "auto" and v != "dense" and v != "hashed":
-                    _ = usage_error("--group is auto, dense or hashed, found `" + v + "`")
+                if v != "auto" and v != "dense" and v != "hashed" and v != "runs":
+                    _ = usage_error("--group is auto, dense, hashed or runs, found `" + v + "`")
                 a.group = v
             elif arg == "--dense-limit":
                 a.dense_limit = parse_int("--dense-limit", v)
@@ -260,8 +260,10 @@ def options_of(args: Args) raises -> PlannerOptions:
         o.group = GROUP_DENSE
     elif args.group == "hashed":
         o.group = GROUP_HASHED
+    elif args.group == "runs":
+        o.group = GROUP_RUNS
     elif args.group != "auto":
-        _ = usage_error("--group is auto, dense or hashed, found `" + args.group + "`")
+        _ = usage_error("--group is auto, dense, hashed or runs, found `" + args.group + "`")
     if args.dense_limit > 0:
         o.dense_limit = args.dense_limit
     o.threads = args.threads
