@@ -185,11 +185,12 @@ def _resolve_slot[P: Planner](mut run: QueryRun, mut catalog: Catalog, name: Str
                               names: List[String], planner: P, opts: PlannerOptions) raises -> Tuple[String, String]:
     """A FROM entry: a derived table runs now; a CTE name runs (or reads the table it already made); anything else is left to the engine."""
     if kid >= 0:
+        var t0 = Int(perf_counter_ns())
         var r = exec_statement(run, catalog, kid, planner, opts)
         _rename_columns(r.table, names, line, col)
         var rows = r.table.rows()
         var nm = register_result(run, catalog, r, "__d")
-        run.steps.append("derived table " + (alias if alias.byte_length() > 0 else nm) + ": evaluated in place (" + _commas(rows) + " rows)")
+        run.steps.append("derived table " + (alias if alias.byte_length() > 0 else nm) + ": evaluated in place (" + _commas(rows) + " rows)" + _took(t0))      # (F-223: its time)
         return (nm, alias)
     if is_file:
         return (name, alias)
