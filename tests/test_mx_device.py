@@ -90,3 +90,50 @@ def test_what_the_gpu_programs_do_not_run_stays_on_the_cpu_with_the_reason(mx, d
     res = check(mx, AGG, con, files={"t": path}, ordered=True, extra=("--device", "gpu", "--group", "hashed"))
     assert res["device"] == "cpu"
     assert any(n.startswith("device: CPU (GPU asked for; hashed groups") for n in res["notes"]), notes_of(res)
+
+
+# ---- F-216: a forced GPU pays only for what runs on the GPU, and says what did ----------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def star(tmp_path_factory):
+    """A fact table of 200,000 rows (past the 65,536 rows that make a filtered join side counted first) and a 25-row dimension, as Parquet."""
+    d = tmp_path_factory.mktemp("f216")
+    con = duckdb.connect()
+    con.execute("CREATE TABLE f AS SELECT i AS id, i % 25 AS k, (i * 7919) % 1000 AS v FROM range(200000) r(i)")
+    con.execute("CREATE TABLE d AS SELECT i AS k, 'n' || i AS name FROM range(25) r(i)")
+    files = {}
+    for t in ("f", "d"):
+        files[t] = d / f"{t}.parquet"
+        con.execute(f"COPY {t} TO '{files[t]}' (FORMAT parquet)")
+    return files, con
+
+
+def best_ms(mx, sql, files, device):
+    return min(float(run_mx(mx, ["sql", "--max-rows", "0", "--stream", "never", "--device", device, sql], files=files)["ms"]) for _ in range(3))
+
+
+def test_a_forced_gpu_join_costs_what_the_cpu_costs(mx, star, has_gpu):
+    """A join runs on the CPU, so `--device gpu` must not upload its sides to the GPU to count or filter them (the 2026-11-12 night run: SF1 r17,
+    customer JOIN nation, 167 ms against 1.1 ms on the CPU device). The sides' sub-queries plan as AUTO: the GPU only for a table already on it."""
+    if not has_gpu:
+        pytest.skip("no GPU")
+    files, con = star
+    q = "SELECT DISTINCT name FROM f JOIN d ON f.k = d.k WHERE v < 600 ORDER BY name"
+    res = check(mx, q, con, files=files, ordered=True, extra=("--device", "gpu"))
+    assert "device: CPU (GPU asked for; a join runs on the CPU)" in res["notes"], notes_of(res)
+    cpu, gpu = best_ms(mx, q, files, "cpu"), best_ms(mx, q, files, "gpu")
+    assert gpu <= 3 * cpu + 30, f"forced GPU {gpu:.1f} ms against the CPU's {cpu:.1f} ms: the join's sides went to the GPU"
+
+
+def test_a_forced_gpu_says_which_earlier_steps_ran_on_the_gpu(mx, star, has_gpu):
+    """A CTE read twice is materialized: its aggregate runs on the GPU when the GPU is forced, and the join that reads it runs on the CPU. The device note
+    used to describe only the last stage ("device: CPU"), hiding the GPU work and its upload (TPC-H Q15 in the night run)."""
+    if not has_gpu:
+        pytest.skip("no GPU")
+    files, con = star
+    q = "WITH r AS (SELECT k, sum(v) AS s FROM f GROUP BY k) SELECT a.k, a.s FROM r a JOIN r b ON a.k = b.k WHERE b.s > 0 ORDER BY a.k"
+    res = check(mx, q, con, files=files, ordered=True, extra=("--device", "gpu"))
+    dev = [n for n in res["notes"] if n.startswith("device: ")]
+    assert len(dev) == 1 and dev[0].startswith("device: CPU (GPU asked for; ") and dev[0].endswith("); 1 earlier step ran on the GPU"), notes_of(res)
+    cpu = check(mx, q, con, files=files, ordered=True, extra=("--device", "cpu"))
+    assert [n for n in cpu["notes"] if n.startswith("device: ")] == ["device: CPU (device CPU was asked for)"]

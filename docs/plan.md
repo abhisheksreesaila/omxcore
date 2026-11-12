@@ -38,12 +38,14 @@ Quiet-night scoreboard at 2fadfb0: every answer equal DuckDB on Linux and M4. Ra
 5. **F-213 / F-215** the Apple GPU (copy and kernel); the forced NVIDIA GPU per fresh process (start-up + upload) is the cost AUTO already avoids.
 A final full rescore runs on the next quiet night (`scripts/night_bench.sh` on both machines), not in the daytime: daytime numbers are relative.
 
-## F-216 a forced GPU that runs the query on the CPU costs what the CPU device costs [todo] (2026-11-12 night run)
+## F-216 a forced GPU that runs the query on the CPU costs what the CPU device costs [done on Linux 2026-11-12; M4 check with the next Mac run] (2026-11-12 night run)
 Needs: none · Both machines
 - Evidence: `mx sql --device gpu` on queries it then runs on the CPU ("GPU asked for; a join runs on the CPU" / "a query without aggregates runs on the CPU"): Linux SF1 r17 167 ms vs 1.1 on `--device cpu`, SF1 Q15 282 vs 7.1, SF10 Q15 996 vs 57; M4 SF10 Q15 3,681 vs 81, SF1 Q15 151 vs 5.2.
 - [ ] the decision "this runs on the CPU" is made before any GPU start-up or upload, so the fallback costs what the cpu device costs (within noise)
 - [ ] the device note is unchanged; every result still equals DuckDB
 - [ ] proven on both machines with `gate_scoreboard.py --devices cpu,gpu --queries 15 --random 18 --repeats 3` (r17 is seed 17)
+- Root causes: (a) a two-table join counts and filters its sides with sub-queries (`_count_side`, `_flag_side`, `_join_side`) that ran with the forced GPU, so a filter count over customer uploaded it (CUDA start-up + upload) and the join then ran on the CPU; (b) Q15 is not that: its CTE's aggregate really ran on the GPU (a forced GPU's cost), but the device note described only the last stage. Fix: `_side_opts` plans side sub-queries as AUTO (the GPU only for an attached table), and the device note ends with "; N earlier steps ran on the GPU".
+- Before / after (Linux, mx's own ms, best of 3, daytime and relative): SF1 r17 forced GPU 173 → 0.9 ms (cpu 0.9); Q15 forced GPU unchanged at ~285 ms, now reported as "2 earlier steps ran on the GPU". Tests: `tests/test_mx_device.py` (two F-216 tests, failing before: 157.9 ms vs 1.5), full pytest 29,868 passed (1 site test failed on the deck text, fixed), mojo-test all ok. Review: PASS; should-fixes taken (UNION note, "; " separator), views' own steps left out by design.
 
 ## F-055 GPU correctness sweep [done]
 Needs: none · Agreed 2026-10-15 · Report: `docs/bench/gpu-correctness-sf1.md`

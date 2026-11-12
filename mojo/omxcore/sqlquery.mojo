@@ -15,7 +15,7 @@ Each statement then goes to the engine as the one-SELECT statement it was before
 """
 from std.time import perf_counter_ns
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN
-from .query import OVERFLOW_MESSAGE
+from .query import OVERFLOW_MESSAGE, GPU
 from .sql import (SqlStatement, SqlQuery, SqlExpr, SelectItem, TableRef, WinSpec, Cte, SubQuery, OrderItem, parse_query, sql_error, lower_ascii, EXPLAIN_NONE, EXPLAIN_ANALYZE,
                   SET_NONE, SET_UNION_ALL, SET_UNION, SET_INTERSECT, SET_EXCEPT, split_copy, CopyTo, CTE_AUTO, CTE_MATERIALIZED, CTE_INLINED,
                   X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, JK_INNER, JK_LEFT)
@@ -61,6 +61,7 @@ struct QueryRun(Movable):
     var steps: List[String]
     var next: Int
     var text: String
+    var gpu_runs: Int                 # F-216: statements (the root too) whose result ran on the GPU
 
     def __init__(out self, mut q: SqlQuery, text: String):
         self.stmts = List[SqlStatement]()
@@ -69,6 +70,7 @@ struct QueryRun(Movable):
         self.steps = List[String]()
         self.next = 0
         self.text = text
+        self.gpu_runs = 0
 
     def fresh(mut self, prefix: String, catalog: Catalog) -> String:
         """The one place an internal name is made: a name no source or view of the catalog has (a user's table called `__d2` stays theirs)."""
@@ -273,6 +275,8 @@ def exec_statement[P: Planner](mut run: QueryRun, mut catalog: Catalog, idx: Int
         run.ctes.shrink(mark)
         raise e^
     run.ctes.shrink(mark)
+    if r.device == GPU:
+        run.gpu_runs += 1
     return r^
 
 
@@ -1759,6 +1763,19 @@ def _copy_to[P: Planner](mut catalog: Catalog, cp: CopyTo, planner: P, options: 
     return r^
 
 
+def _gpu_steps_note(mut r: SqlResult, earlier: Int):
+    """F-216: the device note says how many earlier steps (a CTE, a subquery, a derived table, a UNION's legs) ran on the GPU, so a statement whose last stage
+    ran on the CPU does not hide the GPU work and its uploads. A view's own steps are its own query's: they are not counted here."""
+    if earlier <= 0:
+        return
+    var said = String(earlier) + (" earlier step ran" if earlier == 1 else " earlier steps ran") + " on the GPU"
+    for i in range(len(r.notes)):
+        if r.notes[i].startswith("device: "):
+            r.notes[i] += "; " + said
+            return
+    r.notes.append("device: CPU (the statement's last stage); " + said)        # (a UNION's result has no device note of its own)
+
+
 def sql_with[P: Planner](mut catalog: Catalog, text: String, planner: P, options: PlannerOptions = PlannerOptions()) raises -> SqlResult:
     """`sql` with the physical planner of your choice (anything that implements `Planner`)."""
     var cp = split_copy(text)
@@ -1776,6 +1793,7 @@ def sql_with[P: Planner](mut catalog: Catalog, text: String, planner: P, options
     var run = QueryRun(q, text)
     var t0 = perf_counter_ns()
     var r = exec_statement(run, work, root, planner, options)
+    _gpu_steps_note(r, run.gpu_runs - (1 if r.device == GPU else 0))
     for step in run.steps:
         r.notes.append("step: " + step)
     r.ms = Float64(perf_counter_ns() - t0) / 1e6

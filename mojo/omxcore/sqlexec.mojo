@@ -1062,6 +1062,15 @@ def _attached(src: SqlSource, opts: PlannerOptions) -> Bool:
     return Bool(opts.device_table) and src.kind == SRC_TABLE and opts.device_table.value().is_live() and opts.device_table.value().mirrors(src.table)
 
 
+def _side_opts(opts: PlannerOptions) -> PlannerOptions:
+    """F-216: the options a join's side sub-queries (filter counts, filtered reads) run with. The join runs on the CPU, so a forced GPU is AUTO there: a side
+    uses the GPU only when its table is already on it (an attached DeviceTable), never an upload to count or filter rows the CPU then joins."""
+    var o = opts.copy()
+    if o.device == GPU:
+        o.device = AUTO
+    return o^
+
+
 def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu) raises:
     """The device copy of the table: the attached one, else the table is uploaded for this query (every column: `DeviceTable` takes a whole table). A table that
     does not fit stays unresident (it runs in pieces). A copy uploaded by an earlier run of this query (the 128-bit retry) is released first."""
@@ -1511,7 +1520,7 @@ def _join_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, needed: 
         return JoinSide(src.table, cols^, kc^, True)
     var sq = side_query(catalog, q, t, needed)
     sq.is_side = build                                              # F-158: only the side the hash table is built from counts against the join budget
-    var r = _run_sql_once(catalog, sq, planner, opts, trust, String())
+    var r = _run_sql_once(catalog, sq, planner, _side_opts(opts), trust, String())
     var cols = List[Int]()
     for i in range(len(needed)):
         cols.append(i)
@@ -1553,7 +1562,7 @@ def _flag_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, needed: 
     var table = catalog.sources[q.sources[t]].table
     var n = table.rows()
     var flags = List[UInt8](length=n, fill=0)
-    var o2 = opts.copy()
+    var o2 = _side_opts(opts)
     o2.keep_at = Int(flags.unsafe_ptr())
     var sq = side_query(catalog, q, t, List[Int]())
     sq.keep_flags = True
@@ -1689,7 +1698,7 @@ def _count_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, planner
             catalog.sources[src].table = smp.value()
             var r: SqlResult
             try:
-                r = _run_sql_once(catalog, count_query(catalog, q, t), planner, opts, trust, String())
+                r = _run_sql_once(catalog, count_query(catalog, q, t), planner, _side_opts(opts), trust, String())
             except e:
                 catalog.sources[src].table = full
                 catalog.sources[src].range_cols = r_cols^
@@ -1707,7 +1716,7 @@ def _count_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, planner
                 res.notes.append("filter count of " + _label(q, t) + ": sampled (" + commas(hits) + " of " + commas(smp.value().rows()) + " sample rows pass), scaled to " + commas(n) + " rows")
                 return min(n, Int(Float64(hits) * Float64(n) / Float64(smp.value().rows()) + 0.5))
             res.notes.append("filter count of " + _label(q, t) + ": every row (only " + commas(hits) + " sample rows pass, too few for a share)")
-    var r2 = _run_sql_once(catalog, count_query(catalog, q, t), planner, opts, trust, String())
+    var r2 = _run_sql_once(catalog, count_query(catalog, q, t), planner, _side_opts(opts), trust, String())
     return Int(r2.table.get(0, 0))
 
 
