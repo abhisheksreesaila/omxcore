@@ -33,6 +33,14 @@
     <div class="src note">bench/2026-11-12-night/sf10-tpch.json · sf10-random-cpu.json · median of 3, summed</div>
   </div>
 
+  <h2>Why Mojo: the speed comes with the language, so the work goes into the algorithms</h2>
+  <div class="grid g3" style="margin:14px 0">
+    <div class="card"><div class="card-h">SIMD and threads, built in</div><div class="card-b"><p style="margin:0">Filters, arithmetic and sums run several values per instruction, and every scan, join and group-by splits across all cores, with no hand-written intrinsics and no thread library to wire up.</p></div></div>
+    <div class="card"><div class="card-h">One source for every chip</div><div class="card-b"><p style="margin:0">The same kernels compile for the CPU, NVIDIA GPUs and Apple's GPU. There is no separate C++, CUDA and Metal codebase to keep in step, and the whole engine ships in about 13 MB (DuckDB's library is 60 MB).</p></div></div>
+    <div class="card"><div class="card-h">Specialized when it compiles</div><div class="card-b"><p style="margin:0">Each kernel is built for its data type, key layout and device ahead of time, so the inner loops make no decisions at run time. A plain scan and aggregate already matches or beats DuckDB.</p></div></div>
+  </div>
+  <p style="font-size:14.5px;max-width:78ch">So the engineering time goes where DuckDB's lead actually is: the plan. On 12 November 2026, six fixes in one day took TPC-H Q21 from 1,052 ms to about 500 ms and Q17 from 337 ms to about 160 ms (SF10). Five of the six changed what the engine does: which columns it carries, how it sizes a group table, when it touches the GPU. The sixth changed how a build is split across threads. None of them needed a faster loop. Mojo is not free of low-level work (memory and lifetimes in the hot paths are still managed by hand), but the hardware plumbing is the language's job, not ours. <a href="how-it-got-fast.html">Which wins come from Mojo and which don't →</a></p>
+
   <div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start">
     <div class="card">
       <div class="card-h">quickstart.py</div>
