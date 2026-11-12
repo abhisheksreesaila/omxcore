@@ -83,6 +83,32 @@ def _shadow(mut q2: BoundQuery, mut sh: _Shadows, ncols: Int, operand: Int) -> I
     return len(q2.rexprs) - 1
 
 
+def _reads_wide_literal(q: BoundQuery) -> Bool:
+    """A constant past int64 among the expressions the stage evaluates (HAVING, the select list, ORDER BY). F-220: a comparison with a finer constant is
+    rewritten to a 64-bit one at bind time, which leaves the wide node behind with nothing reading it (or still read elsewhere: an alias, BETWEEN)."""
+    var seen = List[Bool](length=len(q.pexprs), fill=False)
+    var todo = List[Int]()
+    if q.having >= 0:
+        todo.append(q.having)
+    for o in q.outputs:
+        todo.append(o)
+    for k in q.order:
+        todo.append(k.expr)
+    while len(todo) > 0:
+        var e = todo.pop()
+        if e < 0 or e >= len(q.pexprs) or seen[e]:
+            continue
+        seen[e] = True
+        ref x = q.pexprs[e]
+        if x.op == B_WLIT:
+            return True
+        todo.append(x.a)
+        todo.append(x.b)
+        for i in x.items:
+            todo.append(i)
+    return False
+
+
 def run_post(q: BoundQuery, keys: List[ValCol], aggs: List[ValCol], dicts: DictAccess, opts: PlannerOptions, n: Int,
              mut notes: List[String]) raises -> Table:
     """The result table of `q` from its `n` groups' key and aggregate values. F-192: the kernel's registers are int64, so a total past int64 (a wide
@@ -92,9 +118,8 @@ def run_post(q: BoundQuery, keys: List[ValCol], aggs: List[ValCol], dicts: DictA
     for a in aggs:
         if a.is_wide():
             wide = True
-    for x in q.pexprs:                                               # (a constant past int64 is only ever read here)
-        if x.op == B_WLIT:
-            wide = True
+    if _reads_wide_literal(q):                                       # (a constant past int64 is only ever read here)
+        wide = True
     if not wide:
         var attempt = notes.copy()
         var failed = False
@@ -109,6 +134,8 @@ def run_post(q: BoundQuery, keys: List[ValCol], aggs: List[ValCol], dicts: DictA
             notes = attempt^
             return table^
         notes.append("stage after aggregation: a value passed int64; ran again in 128 bits")
+    else:
+        notes.append("stage after aggregation: in 128 bits (a total or a constant past int64)")     # F-220: say so when it starts there
     return _run_post(q, keys, aggs, dicts, opts, n, notes, True)
 
 

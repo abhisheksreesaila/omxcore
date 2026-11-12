@@ -9,7 +9,7 @@ It checks types the way DuckDB does for the subset (decimal scales aligned, a st
 DATE) and raises with the position of the offending text. Nothing here reads data: the planner and the executor do.
 """
 from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN
-from .wide import parse_wide, wide_lo, wide_hi
+from .wide import parse_wide, wide_lo, wide_hi, wide_make, wide_text
 from .parquet import ParquetScan
 from .frame import Frame, Overlay, Formula
 from .expr import MAX_QUANTILE_BINS, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST, N_SCALE_TO
@@ -505,6 +505,11 @@ def kind_name(kind: Int, scale: Int = 0) -> String:
         return "DECIMAL(" + String(scale) + ")"
     var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT"]
     return names[kind]
+
+
+def _is_number_constant(x: BExpr) -> Bool:
+    """F-220: an INT or DECIMAL literal (a wide one too)."""
+    return (x.op == B_LIT or x.op == B_WLIT) and _is_numeric(x.kind)
 
 
 def _is_numeric(kind: Int) -> Bool:
@@ -1368,6 +1373,9 @@ struct _Binder(Movable):
                 b = t
                 op = C_GT if code == C_LT else C_GE if code == C_LE else C_LT if code == C_GT else C_LE if code == C_GE else code
         elif _is_numeric(x.kind) and _is_numeric(y.kind):
+            var cut = self.coarser_constant(a, b, op, ast)
+            if cut >= 0:
+                return cut
             self.align(a, b, ast)
         elif (x.kind == FLOAT.value and _is_num(y.kind)) or (y.kind == FLOAT.value and _is_num(x.kind)):
             _ = self.float_pair(a, b, ast)
@@ -1376,6 +1384,53 @@ struct _Binder(Movable):
         else:
             raise self.err(ast, "cannot compare " + kind_name(x.kind, x.scale) + " with " + kind_name(y.kind, y.scale) + " (`" + opname + "`)")
         return self.mk(B_CMP, BOOL.value, 0, a, b, Int64(op), "", ast)
+
+    def coarser_constant(mut self, a: Int, b: Int, code: Int, ast: Int) raises -> Int:
+        """F-220: `v op C`, C a constant of more decimal places than the number v, is `v op C'` with C' the constant at v's scale, rounded the way `op` needs
+        (> floor, >= ceil, < ceil, <= floor): exact, and C' fits 64 bits where C at its own scale may not (TPC-H Q11's HAVING against the subquery's total
+        x 0.0001000000, scale 12, past int64: the whole stage after aggregation ran in 128 bits, 35 ms over 304,774 groups against 1.4). = and <> are left
+        alone: an inexact C would answer false where v is NULL. -1: not this shape (the caller aligns the scales as before)."""
+        var v = a
+        var c = b
+        var op = code
+        if _is_number_constant(self.at(a)) and not _is_number_constant(self.at(b)):
+            v = b
+            c = a
+            op = C_GT if code == C_LT else C_GE if code == C_LE else C_LT if code == C_GT else C_LE if code == C_GE else code
+        var vx = self.at(v)
+        var cx = self.at(c)
+        if not _is_number_constant(cx) or _is_number_constant(vx) or cx.scale <= vx.scale:
+            return -1
+        if op != C_LT and op != C_LE and op != C_GT and op != C_GE:
+            return -1
+        var text = wide_text(wide_make(cx.value, cx.hi) if cx.op == B_WLIT else Int128(cx.value), cx.scale)
+        var dot = text.find(".")                               # (scale > 0: there is one)
+        var keep = text[byte=:dot + 1 + vx.scale] if vx.scale > 0 else text[byte=:dot]
+        var exact = True
+        for d in String(text[byte=dot + 1 + vx.scale:]).as_bytes():
+            if d != UInt8(48):
+                exact = False
+        var n = parse_number(String(keep))
+        if not n.ok:
+            return -1
+        if n.scale != vx.scale:                                # (parse_number keeps every digit after the dot: `keep` has v's scale)
+            return -1
+        var r = n.value
+        var neg = text.startswith("-")
+        if not exact:                                          # the kept digits are C truncated toward zero: floor below zero is one lower, ceil above zero one higher
+            var up = op == C_GE or op == C_LT
+            if up and not neg:
+                if r == Int64.MAX:                             # (past int64 either way: left to the 128-bit stage, as before)
+                    return -1
+                r += 1
+            elif not up and neg:
+                if r == Int64.MIN:
+                    return -1
+                r -= 1
+        var lit = self.mk(B_LIT, INT.value if vx.scale == 0 else DECIMAL.value, vx.scale, -1, -1, r, String(), ast)
+        var vv = v
+        self.align(vv, lit, ast)
+        return self.mk(B_CMP, BOOL.value, 0, vv, lit, Int64(op), "", ast)
 
     def numeric_result(self, x: BExpr, y: BExpr, ast: Int) raises -> Bool:
         """Both operands are numbers (INT, DECIMAL or, after aggregation, FLOAT)."""
