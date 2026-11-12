@@ -54,6 +54,7 @@ comptime DIRECT_FACTOR = 8              # past this many key values a build row 
 comptime PART_ROWS = 8192               # rows per hash partition: a 16-byte-entry table of 2x that many slots is 256 KB (L2)
 comptime MAX_PBITS = 12
 comptime BITMAP_MAX_RANGE = 1 << 26     # a hashed map's presence bitmap covers at most 8 MB
+comptime OWN_BITMAPS_MAX = 64 << 20     # a presence bitmap is built as one bitmap per task (no atomics) when they take at most this much together
 comptime BITMAP_MIN_KEYS = 4096         # a smaller map is cache-resident anyway
 comptime DIRECT_FILTER_MIN = 1 << 20    # F-161: a direct array of at least this many keys (4 MB of Int32, past L2) with at most 1 key in DIRECT_FILTER_SPARSE present gets a presence
 comptime DIRECT_FILTER_SPARSE = 4       # bitmap (the runtime join filter: a miss is answered by one load from a cache-resident bitmap, the array is read only for hits)
@@ -301,14 +302,40 @@ def hj_build(keys_a: Int, ok_a: Int, n: Int, threads: Int, presence: Bool = Fals
         var bmw = UP(unsafe_from_address=_alloc(8 * nwords))
         unsafe_memset_zero(BP(unsafe_from_address=Int(bmw)), 8 * nwords)
 
-        def setbits(t: Int) {imm}:
-            for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
-                if has_ok and oks[i] == 0:
-                    continue
-                var d = Int(keys[i] - lo)
-                _fetch_or_u64(bmw + (d >> 6), UInt64(1) << UInt64(d & 63))
+        if T > 1 and 8 * nwords * T <= OWN_BITMAPS_MAX:
+            # each task sets its own bitmap with plain ORs, then the words are OR'd together: no atomic per row (Q22's anti join, 15M orders keys over
+            # 1.5M values, built in 27 ms with a fetch-or per row)
+            var own = UP(unsafe_from_address=_alloc(8 * nwords * T))
 
-        par_n(setbits, T, T)
+            def setown(t: Int) {imm}:
+                var mine = own + t * nwords
+                unsafe_memset_zero(BP(unsafe_from_address=Int(mine)), 8 * nwords)       # (each task zeroes its own: no serial memset, its pages first touched by it)
+                for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
+                    if has_ok and oks[i] == 0:
+                        continue
+                    var d = Int(keys[i] - lo)
+                    mine[d >> 6] = mine[d >> 6] | (UInt64(1) << UInt64(d & 63))
+
+            par_n(setown, T, T)
+
+            def merge(t: Int) {imm}:
+                for w in range(_slice(nwords, t, T), _slice(nwords, t + 1, T)):
+                    var acc = UInt64(0)
+                    for k in range(T):
+                        acc |= own[k * nwords + w]
+                    bmw[w] = acc
+
+            par_n(merge, T, T)
+            _free(Int(own))
+        else:
+            def setbits(t: Int) {imm}:
+                for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
+                    if has_ok and oks[i] == 0:
+                        continue
+                    var d = Int(keys[i] - lo)
+                    _fetch_or_u64(bmw + (d >> 6), UInt64(1) << UInt64(d & 63))
+
+            par_n(setbits, T, T)
         var distinct = 0
         for w in range(nwords):
             distinct += Int(pop_count(bmw[w]))
