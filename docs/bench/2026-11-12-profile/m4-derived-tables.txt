@@ -1,0 +1,77 @@
+mx 0
+{ 1.93 1.33 1.38 }
+== SF10/Q7inner: 761 ms, 58365 rows
+    filter count of lineitem: sampled (144,592 of 473,088 sample rows pass), scaled to 59,986,052 rows
+    join order: lineitem > supplier > orders > customer > n1 > n2 (a star from lineitem, 59,986,052 rows: every other table is reached through a unique key; the planner's order was supplier first)
+    join start: lineitem (18,333,805 of 59,986,052 rows after its filter)
+    join 1: lineitem (18,333,805 rows) with supplier (100,000 of 100,000 rows): hash table on supplier (a dimension of the star, unique keys); estimated 18,333,805 rows at most
+    join 2: lineitem + supplier (18,333,805 rows) with orders (15,000,000 of 15,000,000 rows): hash table on orders (a dimension of the star, unique keys); estimated 18,333,805 rows at most
+    join 3: lineitem + supplier + orders (18,333,805 rows) with customer (1,500,000 of 1,500,000 rows): hash table on customer (a dimension of the star, unique keys); estimated 18,333,805 rows at most
+    join 4: lineitem + supplier + orders + customer (18,333,805 rows) with n1 (2 of 25 rows): hash table on n1 (a dimension of the star, unique keys); estimated 18,333,805 rows at most
+    join 5: lineitem + supplier + orders + customer + n1 (18,333,805 rows) with n2 (2 of 25 rows): hash table on n2 (a dimension of the star, unique keys); estimated 18,333,805 rows at most
+    star dimension group, join 1: 100,000 rows with 2 rows of n1 on 1 key (one key (the column itself)), hash table on 2 rows: direct array, unique keys, 8,010 rows out (estimated 8,000), 0.42 ms
+    star dimension supplier+n1: 8,010 rows, direct array, unique keys, one key (the column itself), built in 0.55 ms
+    star dimension group, join 1: 1,500,000 rows with 2 rows of n2 on 1 key (one key (the column itself)), hash table on 2 rows: direct array, unique keys, 120,469 rows out (estimated 120,000), 2.9 ms
+    star dimension group, join 2: 120,469 rows with 15,000,000 rows of orders on 1 key (one key (the column itself)), hash table on 120,469 rows: hash table (16 partitions), unique keys, 1,205,808 rows out (estimated 2,078,841), 47.32
+    star dimension orders+customer+n2: 1,205,808 rows, hash table (256 partitions), unique keys, one key (the column itself), built in 56.17 ms
+    join path: fused: a star: 59,986,052 probe rows meet 2 dimensions (supplier+n1, orders+customer+n2) with unique keys in one pass of blocks of 1,024; 2 dimension columns are gathered into per-worker scratch (no joined row and no in
+    kernel: 103 instructions a row, 4 computed values, 0 plain columns gathered
+    rows: 58,365 rows selected
+    time: kernel 611.57 ms, order and output 0.29 ms
+== SF10/Q8inner: 466 ms, 24254 rows
+    filter count of orders: sampled (36,040 of 118,784 sample rows pass), scaled to 15,000,000 rows
+    join order: part > lineitem > supplier > n2 > orders > customer > n1 > region (greedy from every start table, cost 70,983,494, the written order meets a table no equality reaches yet)
+    join start: part (13,452 of 2,000,000 rows after its filter)
+    join 1: part (13,452 rows) with lineitem (59,986,052 of 59,986,052 rows): hash table on the rows joined so far, the smaller side; estimated 312,649 rows, cost 60,325,605
+    join 2: part + lineitem (312,649 rows) with supplier (100,000 of 100,000 rows): hash table on supplier, the smaller side; estimated 309,134 rows, cost 821,783
+    join 3: part + lineitem + supplier (309,134 rows) with n2 (25 of 25 rows): hash table on n2, the smaller side; estimated 309,134 rows, cost 618,318
+    join 4: part + lineitem + supplier + n2 (309,134 rows) with orders (4,551,118 of 15,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 309,134 rows, cost 5,787,654
+    join 5: part + lineitem + supplier + n2 + orders (309,134 rows) with customer (1,500,000 of 1,500,000 rows): hash table on the rows joined so far, the smaller side; estimated 309,134 rows, cost 2,427,402
+    join 6: part + lineitem + supplier + n2 + orders + customer (309,134 rows) with n1 (25 of 25 rows): hash table on n1, the smaller side; estimated 309,134 rows, cost 618,318
+    join 7: part + lineitem + supplier + n2 + orders + customer + n1 (309,134 rows) with region (1 of 5 rows): hash table on region, the smaller side; estimated 61,826 rows, cost 370,962
+    join step 1: 13,452 rows with 59,986,052 rows of lineitem on 1 key (one key (the column itself)), hash table on 13,452 rows: hash table (2 partitions), unique keys, 403,487 rows out (estimated 312,649), 293.25 ms
+    join step 2: 403,487 rows with 100,000 rows of supplier on 1 key (one key (the column itself)), hash table on 100,000 rows: direct array, unique keys, 403,487 rows out (estimated 309,134), 2.1 ms
+    join step 3: 403,487 rows with 25 rows of n2 on 1 key (one key (the column itself)), hash table on 25 rows: direct array, unique keys, 403,487 rows out (estimated 309,134), 1.32 ms
+    runtime join filter: orders is read only where its key has a partner among the 403,487 rows joined so far (398,149 of 15,000,000 rows), 63.93 ms
+    join step 4: 403,487 rows with 120,751 rows of orders on 1 key (one key (the column itself)), hash table on 403,487 rows: hash table (64 partitions), repeated keys (CSR rows), 122,404 rows out (estimated 309,134), 68.61 ms
+    join step 5: 122,404 rows with 1,500,000 rows of customer on 1 key (one key (the column itself)), hash table on 122,404 rows: hash table (16 partitions), repeated keys (CSR rows), 122,404 rows out (estimated 309,134), 5.73 ms
+    star dimension group, join 1: 25 rows with 1 rows of region on 1 key (one key (the column itself)), hash table on 1 rows: direct array, unique keys, 5 rows out (estimated 5), 0.01 ms
+    star dimension n1+region: 5 rows, presence bitmap: 5 keys in 24 values, one bit each (no hash table), one key (the column itself), built in 0.04 ms
+    join path: fused: a star: 122,404 probe rows meet 1 dimensions (n1+region) with unique keys in one pass of blocks of 1,024; 0 dimension columns are gathered into per-worker scratch (no joined row and no intermediate table is writt
+    kernel: 69 instructions a row, 2 computed values, 1 plain column gathered
+    rows: 24,254 rows selected
+    time: kernel 0.83 ms, order and output 0.06 ms
+== SF10/Q9inner: 843 ms, 3261613 rows
+    join order: part > lineitem > supplier > nation > orders > partsupp (greedy from every start table, cost 116,567,976, the written order meets a table no equality reaches yet)
+    join start: part (108,782 of 2,000,000 rows after its filter)
+    join 1: part (108,782 rows) with lineitem (59,986,052 of 59,986,052 rows): hash table on the rows joined so far, the smaller side; estimated 2,528,292 rows, cost 62,731,908
+    join 2: part + lineitem (2,528,292 rows) with supplier (100,000 of 100,000 rows): hash table on supplier, the smaller side; estimated 2,499,868 rows, cost 5,228,160
+    join 3: part + lineitem + supplier (2,499,868 rows) with nation (25 of 25 rows): hash table on nation, the smaller side; estimated 2,499,868 rows, cost 4,999,786
+    join 4: part + lineitem + supplier + nation (2,499,868 rows) with orders (15,000,000 of 15,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 2,499,868 rows, cost 22,499,604
+    join 5: part + lineitem + supplier + nation + orders (2,499,868 rows) with partsupp (8,000,000 of 8,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 8,000,000 rows, cost 20,999,736
+    join step 1: 108,782 rows with 59,986,052 rows of lineitem on 1 key (one key (the column itself)), hash table on 108,782 rows: hash table (16 partitions), unique keys, 3,261,613 rows out (estimated 2,528,292), 342.94 ms
+    join step 2: 3,261,613 rows with 100,000 rows of supplier on 1 key (one key (the column itself)), hash table on 100,000 rows: direct array, unique keys, 3,261,613 rows out (estimated 2,499,868), 33.22 ms
+    join step 3: 3,261,613 rows with 25 rows of nation on 1 key (one key (the column itself)), hash table on 25 rows: direct array, unique keys, 3,261,613 rows out (estimated 2,499,868), 17.63 ms
+    join step 4: 3,261,613 rows with 15,000,000 rows of orders on 1 key (one key (the column itself)), hash table on 3,261,613 rows: hash table (512 partitions), repeated keys (CSR rows), 3,261,613 rows out (estimated 2,499,868), 143.
+    last join: the rows joined so far (3,261,613) with partsupp (8,000,000 rows), estimated 8,000,000 rows out
+    join: inner on l_suppkey, l_partkey = ps_suppkey, ps_partkey: 3,261,613 rows of rows joined so far and 8,000,000 rows of last table after their filters (rows joined so far read in place) (last table read in place)
+    join build side: rows joined so far (3,261,613 rows, forced by the options): hash table (512 partitions), repeated keys (CSR rows)
+    join keys: 2 keys packed into one int64 (199998600000 combinations)
+    join time: sides 1.36 ms, keys 9.11 ms, build 45.31 ms
+    join path: materialized: 3,261,613 matching pairs gathered into one table of 10 columns (the build side's keys repeat)
+    join time: gather 119.71 ms
+    kernel: 21 instructions a row, 2 computed values, 1 plain column gathered
+    dates: 1 per-day table over 2406 days (each date function of a column ran once per day of its range, never per row)
+    rows: 3,261,613 rows selected
+    time: kernel 20.51 ms, order and output 7.96 ms
+== SF10/Q13inner: 237 ms, 1500000 rows
+    join: left on c_custkey = o_custkey: 1,500,000 rows of customer and 14,845,369 rows of orders after their filters (customer read in place) (orders read in place)
+    join build filter: orders keeps 14,845,369 of 15,000,000 rows: the filter's flags are the keys' ok bytes, no filtered copy is written
+    join build side: orders (14,845,369 rows, the right side: a left join builds on it): direct array, repeated keys (CSR rows)
+    join keys: one key (the column itself)
+    join time: sides 134.64 ms, keys 0.28 ms, build 30.83 ms
+    join path: fused: 1,500,000 probe rows look their partner up in blocks of 1,024 and 2 build-side columns are gathered into per-worker scratch (no joined row is written) (a row without a partner stays: its build-side columns are NU
+    group: dense, 1 key c_custkey 1500000 = 1,500,000 slots: the domain of 1,500,000 slots is no more than 4x the rows
+    kernel: 8 instructions a row (1 slot)
+    finish: groups 1.65 ms, columns 8.48 ms, then HAVING, ORDER BY and the select list over the groups 3.61 ms
+    time: kernel 55.59 ms, holistic states 0.0 ms, finish 13.75 ms

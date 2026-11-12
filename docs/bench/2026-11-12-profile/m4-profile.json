@@ -1,0 +1,447 @@
+{
+ "SF10/Q1": {
+  "ms": 308.591,
+  "duckdb": 329.5907910214737,
+  "buckets": {
+   "kernel": 308.35,
+   "holistic": 0.0,
+   "finish": 0.14
+  },
+  "untimed": 0.10099999999999909
+ },
+ "SF10/Q2": {
+  "ms": 63.923,
+  "duckdb": 18.12212506774813,
+  "buckets": {
+   "join sides": 0.01,
+   "join keys": 0.0,
+   "join build": 0.05,
+   "kernel": 0.31,
+   "output": 0.07,
+   "subquery steps": 61.0
+  },
+  "untimed": 2.483000000000004
+ },
+ "SF10/Q3": {
+  "ms": 397.161,
+  "duckdb": 277.2004170110449,
+  "buckets": {
+   "join steps": 113.63,
+   "join sides": 8.69,
+   "join keys": 0.0,
+   "join build": 6.95,
+   "kernel": 170.29,
+   "holistic": 0.0,
+   "finish": 0.55
+  },
+  "untimed": 97.05100000000004
+ },
+ "SF10/Q4": {
+  "ms": 215.059,
+  "duckdb": 183.1768749980256,
+  "buckets": {
+   "join sides": 0.0,
+   "join keys": 0.0,
+   "join build": 0.98,
+   "kernel": 1.19,
+   "holistic": 0.0,
+   "finish": 0.06,
+   "subquery steps": 211.0
+  },
+  "untimed": 1.8290000000000077
+ },
+ "SF10/Q5": {
+  "ms": 321.935,
+  "duckdb": 267.5459999591112,
+  "buckets": {
+   "join steps": 67.37,
+   "dimension build": 83.47,
+   "kernel": 173.73,
+   "holistic": 0.0,
+   "finish": 0.12
+  },
+  "untimed": 0.0
+ },
+ "SF10/Q6": {
+  "ms": 67.848,
+  "duckdb": 125.84191595669836,
+  "buckets": {
+   "kernel": 67.72,
+   "holistic": 0.0,
+   "finish": 0.06
+  },
+  "untimed": 0.06799999999999784
+ },
+ "SF10/Q7": {
+  "ms": 712.754,
+  "duckdb": 303.9517079014331,
+  "buckets": {
+   "kernel": 0.21,
+   "holistic": 0.0,
+   "finish": 0.11
+  },
+  "untimed": 712.434
+ },
+ "SF10/Q8": {
+  "ms": 492.312,
+  "duckdb": 312.509624985978,
+  "buckets": {
+   "kernel": 0.09,
+   "holistic": 0.0,
+   "finish": 0.06
+  },
+  "untimed": 492.16200000000003
+ },
+ "SF10/Q9": {
+  "ms": 833.16,
+  "duckdb": 884.2997499741614,
+  "buckets": {
+   "kernel": 2.39,
+   "holistic": 0.0,
+   "finish": 0.11
+  },
+  "untimed": 830.66
+ },
+ "SF10/Q10": {
+  "ms": 287.974,
+  "duckdb": 375.98308303859085,
+  "buckets": {
+   "join steps": 10.709999999999999,
+   "dimension build": 32.99,
+   "kernel": 204.05,
+   "holistic": 0.0,
+   "finish": 1.71
+  },
+  "untimed": 38.51399999999998
+ },
+ "SF10/Q11": {
+  "ms": 22.946,
+  "duckdb": 10.343416943214834,
+  "buckets": {
+   "join steps": 0.24,
+   "join sides": 0.0,
+   "join keys": 0.0,
+   "join build": 0.02,
+   "kernel": 10.49,
+   "holistic": 0.0,
+   "finish": 0.66,
+   "subquery steps": 9.0
+  },
+  "untimed": 2.5360000000000014
+ },
+ "SF10/Q12": {
+  "ms": 274.99,
+  "duckdb": 260.76479197945446,
+  "buckets": {
+   "join sides": 246.38,
+   "join keys": 0.0,
+   "join build": 3.5,
+   "kernel": 24.82,
+   "holistic": 0.0,
+   "finish": 0.15
+  },
+  "untimed": 0.1400000000000432
+ },
+ "SF10/Q13": {
+  "ms": 238.226,
+  "duckdb": 256.86249998398125,
+  "buckets": {
+   "kernel": 0.91,
+   "holistic": 0.0,
+   "finish": 0.18
+  },
+  "untimed": 237.136
+ },
+ "SF10/Q14": {
+  "ms": 100.796,
+  "duckdb": 195.65112504642457,
+  "buckets": {
+   "join sides": 92.99,
+   "join keys": 0.0,
+   "join build": 1.91,
+   "text tables": 0.01,
+   "kernel": 5.66,
+   "holistic": 0.0,
+   "finish": 0.09
+  },
+  "untimed": 0.1360000000000099
+ },
+ "SF10/Q15": {
+  "ms": 87.4,
+  "duckdb": 142.27575005497783,
+  "buckets": {
+   "join sides": 0.44,
+   "join keys": 0.0,
+   "join build": 0.0,
+   "kernel": 0.12,
+   "output": 0.04,
+   "subquery steps": 0.0
+  },
+  "untimed": 86.80000000000001
+ },
+ "SF10/Q16": {
+  "ms": 80.782,
+  "duckdb": 59.916040976531804,
+  "buckets": {
+   "join sides": 5.05,
+   "join keys": 0.0,
+   "join build": 1.0,
+   "join gather": 18.23,
+   "kernel": 7.12,
+   "holistic": 4.77,
+   "finish": 2.41
+  },
+  "untimed": 42.202
+ },
+ "SF10/Q17": {
+  "ms": 182.276,
+  "duckdb": 145.9660839755088,
+  "buckets": {
+   "join sides": 0.0,
+   "join keys": 0.0,
+   "join build": 0.03,
+   "kernel": 0.59,
+   "holistic": 0.0,
+   "finish": 0.02,
+   "subquery steps": 181.0
+  },
+  "untimed": 0.6360000000000241
+ },
+ "SF10/Q18": {
+  "ms": 415.31,
+  "duckdb": 454.2794580338523,
+  "buckets": {
+   "join steps": 7.98,
+   "join sides": 0.0,
+   "join keys": 0.0,
+   "join build": 0.01,
+   "kernel": 81.66,
+   "holistic": 0.0,
+   "finish": 0.73,
+   "subquery steps": 295.0
+  },
+  "untimed": 29.930000000000007
+ },
+ "SF10/Q19": {
+  "ms": 246.143,
+  "duckdb": 342.54770795814693,
+  "buckets": {
+   "join sides": 227.6,
+   "join keys": 0.0,
+   "join build": 3.42,
+   "kernel": 14.92,
+   "holistic": 0.0,
+   "finish": 0.04
+  },
+  "untimed": 0.16300000000003934
+ },
+ "SF10/Q20": {
+  "ms": 243.297,
+  "duckdb": 228.66887506097555,
+  "buckets": {
+   "join sides": 0.0,
+   "join keys": 0.0,
+   "join build": 0.14,
+   "kernel": 0.08,
+   "output": 0.64,
+   "subquery steps": 463.0
+  },
+  "untimed": 0.0
+ },
+ "SF10/Q21": {
+  "ms": 555.494,
+  "duckdb": 500.6761249387637,
+  "buckets": {
+   "join sides": 0.0,
+   "join keys": 0.0,
+   "join build": 3.84,
+   "kernel": 4.48,
+   "holistic": 0.0,
+   "finish": 0.2,
+   "subquery steps": 544.0
+  },
+  "untimed": 2.9740000000000464
+ },
+ "SF10/Q22": {
+  "ms": 51.975,
+  "duckdb": 40.336625068448484,
+  "buckets": {
+   "kernel": 0.11,
+   "holistic": 0.0,
+   "finish": 0.06,
+   "subquery steps": 13.0
+  },
+  "untimed": 38.805
+ },
+ "SF10/r43": {
+  "ms": 232.164,
+  "duckdb": 261.8671669624746,
+  "buckets": {
+   "kernel": 156.13,
+   "holistic": 0.0,
+   "finish": 70.55
+  },
+  "untimed": 5.4839999999999804
+ },
+ "SF10/r95": {
+  "ms": 420.432,
+  "duckdb": 689.105459023267,
+  "buckets": {
+   "join sides": 278.11,
+   "join keys": 0.0,
+   "join build": 76.88,
+   "kernel": 65.21,
+   "holistic": 0.0,
+   "finish": 0.08
+  },
+  "untimed": 0.15200000000004366
+ },
+ "SF10/r68": {
+  "ms": 148.974,
+  "duckdb": 237.00395901687443,
+  "buckets": {
+   "kernel": 68.25,
+   "holistic": 66.5,
+   "finish": 6.26
+  },
+  "untimed": 7.963999999999999
+ },
+ "SF10/r59": {
+  "ms": 478.586,
+  "duckdb": 648.2884580036625,
+  "buckets": {
+   "dimension build": 74.11,
+   "kernel": 293.75,
+   "holistic": 0.0,
+   "finish": 0.1
+  },
+  "untimed": 110.62599999999998
+ },
+ "SF10/r73": {
+  "ms": 581.052,
+  "duckdb": 584.3206669669598,
+  "buckets": {
+   "dimension build": 109.77,
+   "join steps": 99.58,
+   "kernel": 388.53,
+   "holistic": 0.0,
+   "finish": 0.39
+  },
+  "untimed": 0.0
+ },
+ "SF10/r74": {
+  "ms": 383.224,
+  "duckdb": 722.9499169625342,
+  "buckets": {
+   "join sides": 16.6,
+   "join keys": 0.0,
+   "join build": 65.78,
+   "kernel": 245.89,
+   "holistic": 0.0,
+   "finish": 4.99
+  },
+  "untimed": 49.964
+ },
+ "SF10/r93": {
+  "ms": 175.613,
+  "duckdb": 131.8730830680579,
+  "buckets": {
+   "kernel": 39.79,
+   "holistic": 39.46,
+   "finish": 93.88
+  },
+  "untimed": 2.483000000000004
+ },
+ "SF10/r84": {
+  "ms": 717.0,
+  "duckdb": 1236.1742079956457,
+  "buckets": {
+   "join steps": 111.24,
+   "join sides": 8.87,
+   "join keys": 0.0,
+   "join build": 57.89,
+   "kernel": 393.78,
+   "holistic": 0.0,
+   "finish": 27.99
+  },
+  "untimed": 117.23000000000002
+ },
+ "SF10/r70": {
+  "ms": 34.758,
+  "duckdb": 18.38712499011308,
+  "buckets": {
+   "kernel": 24.54,
+   "holistic": 0.0,
+   "finish": 6.39
+  },
+  "untimed": 3.828000000000003
+ },
+ "SF10/r9": {
+  "ms": 48.093,
+  "duckdb": 31.694959034211934,
+  "buckets": {
+   "join sides": 3.06,
+   "join keys": 0.0,
+   "join build": 1.18,
+   "distinct fold": 6.43,
+   "kernel": 21.51,
+   "holistic": 0.0,
+   "finish": 19.64
+  },
+  "untimed": 0.0
+ },
+ "SF10/r40": {
+  "ms": 121.494,
+  "duckdb": 241.86425004154444,
+  "buckets": {
+   "kernel": 118.04,
+   "holistic": 1.67,
+   "finish": 1.59
+  },
+  "untimed": 0.1939999999999884
+ },
+ "SF10/r14": {
+  "ms": 35.766,
+  "duckdb": 38.7062500230968,
+  "buckets": {
+   "kernel": 29.79,
+   "holistic": 0.0,
+   "finish": 2.83
+  },
+  "untimed": 3.146000000000001
+ },
+ "SF10/r67": {
+  "ms": 65.539,
+  "duckdb": 95.6364170415327,
+  "buckets": {
+   "kernel": 65.42,
+   "holistic": 0.0,
+   "finish": 0.04
+  },
+  "untimed": 0.07899999999999352
+ },
+ "SF10/r12": {
+  "ms": 13.795,
+  "duckdb": 6.212124950252473,
+  "buckets": {
+   "join sides": 13.06,
+   "join keys": 0.0,
+   "join build": 0.0,
+   "distinct fold": 0.0,
+   "kernel": 0.18,
+   "holistic": 0.0,
+   "finish": 0.06
+  },
+  "untimed": 0.4949999999999992
+ },
+ "SF10/r69": {
+  "ms": 266.366,
+  "duckdb": 825.2446250990033,
+  "buckets": {
+   "kernel": 213.04,
+   "holistic": 0.0,
+   "finish": 26.67
+  },
+  "untimed": 26.656000000000006
+ }
+}
