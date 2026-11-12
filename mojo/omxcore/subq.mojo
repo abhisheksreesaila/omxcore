@@ -542,14 +542,21 @@ struct Flat(Movable):
         self.scope = Scope()
 
 
-def flatten(mut st: SqlStatement, sc: Scope, mut flat: Flat) raises:
+def flatten(mut st: SqlStatement, sc: Scope, mut flat: Flat, consumed: List[Int]) raises:
     """Names every column the statement reads once, in a table of its own: the select items without an alias keep the name they would have had, every
-    column reference loses its qualifier (and gets a `name_2` when two tables have a column of one name)."""
+    column reference loses its qualifier (and gets a `name_2` when two tables have a column of one name). F-218: the conjuncts in `consumed` are the flat table's
+    own filter (it runs them; nothing reads them after), so a column only they read is not one of its columns: a dimension's key or a filtered column would
+    otherwise be carried, and a star join gathers a dimension's rows for it (TPC-H Q21: 11 columns and 812 ms at SF10, 3 columns and about 200 ms without)."""
     flat.scope = sc.copy()
     var skip = List[Bool](length=len(st.exprs), fill=False)                     # the references that mean a subquery's own table keep their names
     for sub in st.subs:
         for e in sub.inner:
             skip[e] = True
+    for c in consumed:                                                          # (by each kind's child slots: a call's or a CAST's numbers are not nodes)
+        var under = List[Int]()
+        collect(st, c, under)
+        for u in under:
+            skip[u] = True
     # the names the select items would show, before any reference changes
     var shown = List[String]()
     for it in st.items:

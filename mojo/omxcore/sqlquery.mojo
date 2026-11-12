@@ -1441,13 +1441,14 @@ def run_stages[P: Planner](mut run: QueryRun, mut catalog: Catalog, var st: SqlS
         var orig = clone_shell(st)
         var sc = scope_of(st, catalog)
         var flat = Flat()
-        flatten(st, sc, flat)
+        flatten(st, sc, flat, plain)
         var t0 = flat_source(orig, flat, plain)
         t0.text = st.text
         var r0 = run_plain(catalog, t0^, run.text, planner, opts)
         var rows0 = r0.table.rows()
+        var cols0 = r0.table.columns()
         var name0 = register_result(run, catalog, r0, "__t")
-        run.steps.append("outer tables read by a subquery: " + name0 + " (" + _commas(rows0) + " rows" + _took(tm0) + ")")
+        run.steps.append("outer tables read by a subquery: " + name0 + " (" + _commas(rows0) + " rows, " + String(cols0) + (" column" if cols0 == 1 else " columns") + _took(tm0) + ")")
         for si in range(len(st.subs)):                                          # a subquery's outer references name the flat table (its own columns may share a name)
             for e in st.subs[si].outer:
                 st.exprs[e].text2 = name0
