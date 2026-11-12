@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quiet-night scoreboard, 2026-11-12 02:00-06:00 PST. Stages run in priority order, each with its own report, so a run cut
+# Quiet-night scoreboard, 2026-11-12 (until 06:00 PST), on Linux or macOS. Stages run in priority order, each with its own report, so a run cut
 # off at the deadline still leaves the earlier stages complete. A cut stage keeps its per-run log in the same folder.
 set -u
 cd "$(dirname "$0")/.."
@@ -7,16 +7,17 @@ PIXI="${PIXI:-$HOME/.pixi/bin/pixi}"
 OUT="${OUT:-docs/bench/2026-11-12-night}"
 DEADLINE=$(date -d "${DEADLINE:-06:00}" +%s)
 mkdir -p "$OUT"
+load1() { if [ -r /proc/loadavg ]; then cut -d' ' -f1 /proc/loadavg; else sysctl -n vm.loadavg | awk '{print $2}'; fi; }  # Linux, macOS
 log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/driver.log"; }
 
 # Wait up to 30 minutes for a quiet machine (1-minute load under 2); run anyway after that and say so.
 for _ in $(seq 60); do
-  load=$(cut -d' ' -f1 /proc/loadavg)
+  load=$(load1)
   awk "BEGIN{exit !($load < ${QUIET:-2})}" && break
   log "waiting for quiet: load $load"; sleep 30
 done
-log "start: load $(cut -d' ' -f1 /proc/loadavg), main $(git rev-parse --short HEAD)"
-nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader >> "$OUT/driver.log"
+log "start: load $(load1), main $(git rev-parse --short HEAD)"
+command -v nvidia-smi > /dev/null && nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader >> "$OUT/driver.log"
 
 stage() {  # name, then gate_scoreboard args
   local name=$1; shift
