@@ -2,6 +2,9 @@
 
 **End goal (owner, 2026-11-13, docs/briefs/robotics.md approved: "yes, and yes, go on autopilot"):** a robot-learning engineer opens community LeRobot v3 datasets where they sit, finds the moments that match a typed phrase (mixed with ordinary filters) in under a second on the 3090, and exports them as a LeRobot v3 dataset `lerobot` trains on; the engine (omxcore) owns the data (docs/adr/0001-engine-owns-multimodal-data.md).
 
+## Amendment (owner, 2026-11-13, D-R08 / D-R09)
+Hero changed to search by example (one clip → every clip like it), phrases kept as a rough first cut. M0 stays FAIL as recorded and is now informational; the demo slice is M1-M5 below as written, except: the verbs live in Python (`omxcore.robot`), the CLI is `python -m omxcore.robot`, M3's search adds query-by-example, and M6 comes after the films. Done for today: M1-M5 PASS, a demo page over the embedded pool, and the report.
+
 ## Milestones (each proved by `pixi run -e robotics python scripts/check_robotics.py`)
 - **M0 Spike: do embeddings find the moments?** EmbeddingGemma 2 on the 3090 over ≥ 50 episodes from ≥ 3 open-licence LeRobot datasets with ≥ 10 distinct tasks; 10 phrases written before any embedding is looked at (paraphrases of real tasks, never the task string itself), frame mode and clip mode; precision@10 (a hit = the moment's episode has the phrase's task) and frames/s recorded. PASS: one mode reaches mean p@10 ≥ 0.6, and that mode is chosen in docs/goals/robotics/decisions.md. FAIL stops the build and is reported (the brief's riskiest assumption).
 - **M1 Open where it sits:** `omxcore.robot.open_lerobot(path_or_repo)` reads a LeRobot v3 dataset's Parquet and meta without copying it: an episodes table, a frames table with a video reference column (file, timestamp per camera). SQL over it equals pyarrow on the same files (tests/test_robot_open.py).

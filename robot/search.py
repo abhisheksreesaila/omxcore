@@ -1,0 +1,144 @@
+"""The embedded pool and search on the GPU (robotics goal M3, hero changed by D-R08 to search by example).
+
+An `Index` is one Arrow table of moments (dataset, robot, episode, t, task, seconds, vector: fixed_size_list<float32, 768>)
+saved as Parquet. Search is a matrix multiply and a stable sort on the GPU, after an ordinary filter (`where`):
+- `query` a phrase: needs the model; each episode scores its best moment (or each moment, unit="moment").
+- `query` an example (dataset, episode) or a list of them: their moments' mean vector, normalised; episodes score their
+  own mean vector (M0: R-precision 0.75 against 0.36 for phrases). The examples themselves are left out of the answer.
+- `query` a vector.
+Ties go to the lower row id (the stable sort), which the NumPy reference in tests/test_robot_search.py repeats.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import torch
+
+DIM = 768
+
+
+def moments_table(dataset, robot, episodes, ts, tasks, seconds, vectors) -> pa.Table:
+    v = np.ascontiguousarray(vectors, dtype=np.float32)
+    flat = pa.array(v.reshape(-1))
+    return pa.table({"dataset": pa.array(dataset, pa.string()), "robot": pa.array(robot, pa.string()),
+                     "episode": pa.array(episodes, pa.int64()), "t": pa.array(ts, pa.float64()),
+                     "task": pa.array(tasks, pa.string()), "seconds": pa.array(seconds, pa.float64()),
+                     "vector": pa.FixedSizeListArray.from_arrays(flat, v.shape[1])})
+
+
+class Index:
+    def __init__(self, table: pa.Table, device: str = "cuda"):
+        self.table = table
+        self.device = device if (device != "cuda" or torch.cuda.is_available()) else "cpu"
+        v = table["vector"].combine_chunks()
+        self.np = v.values.to_numpy(zero_copy_only=False).reshape(len(table), v.type.list_size)
+        self.v = torch.from_numpy(self.np).to(self.device)
+        # episodes: one row each, in first-seen order; `ep_of[i]` is moment i's episode row
+        keys = list(zip(table["dataset"].to_pylist(), table["episode"].to_pylist()))
+        self.ep_keys, first, self.ep_of = [], {}, np.empty(len(keys), np.int64)
+        for i, k in enumerate(keys):
+            if k not in first:
+                first[k] = len(self.ep_keys)
+                self.ep_keys.append(k)
+            self.ep_of[i] = first[k]
+        self.ep_pos = first
+        ep_of = torch.from_numpy(self.ep_of).to(self.device)
+        s = torch.zeros(len(self.ep_keys), self.v.shape[1], device=self.device).index_add_(0, ep_of, self.v)
+        self.ep_v = torch.nn.functional.normalize(s, dim=-1)
+        self.ep_of_t = ep_of
+        _, idx = np.unique(self.ep_of, return_index=True)   # each episode's first moment
+        self.episodes = table.drop_columns(["vector", "t"]).take(pa.array(idx))
+        self._model = None
+
+    @classmethod
+    def load(cls, path, device="cuda") -> "Index":
+        return cls(pq.read_table(path, memory_map=True), device)
+
+    def save(self, path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(self.table, path)
+
+    def __len__(self):
+        return len(self.table)
+
+    # --- queries -------------------------------------------------------------------------------------------------
+    def phrase_vector(self, phrase: str) -> np.ndarray:
+        from . import gemma
+        if self._model is None:
+            self._model = gemma.load()
+        return gemma.embed_text(self._model, [phrase])[0]
+
+    def example_vector(self, examples) -> np.ndarray:
+        rows = [self.ep_pos[(d, int(e))] for d, e in examples]
+        v = self.ep_v[rows].mean(0)
+        return torch.nn.functional.normalize(v, dim=0).cpu().numpy()
+
+    def _mask(self, where, unit):
+        """Boolean mask over moments (unit="moment") or episodes, from a pyarrow Expression or a SQL WHERE string."""
+        t = self.table.drop_columns(["vector"]) if unit == "moment" else self.episodes
+        if where is None:
+            return None
+        if isinstance(where, str):
+            import duckdb
+            con = duckdb.connect()
+            con.register("m", t.append_column("_row", pa.array(np.arange(len(t)))))
+            keep = con.execute(f"SELECT _row FROM m WHERE {where}").fetchnumpy()["_row"]
+            m = np.zeros(len(t), bool)
+            m[keep] = True
+        else:
+            m = _expr_mask(t, where)
+        return torch.from_numpy(np.asarray(m, bool)).to(self.device)
+
+    def search(self, query, k: int = 10, where=None, unit: str = "episode"):
+        """Top k as a list of dicts (dataset, episode, task, score[, t]), best first."""
+        exclude = []
+        if isinstance(query, str):
+            q, how = self.phrase_vector(query), "max"
+        elif isinstance(query, tuple) and len(query) == 2 and isinstance(query[0], str):
+            q, how, exclude = self.example_vector([query]), "mean", [query]
+        elif isinstance(query, list):
+            q, how, exclude = self.example_vector(query), "mean", list(query)
+        else:
+            q, how = np.asarray(query, np.float32), "max"
+        qt = torch.from_numpy(np.asarray(q, np.float32)).to(self.device)
+        if unit == "moment":
+            s = self.v @ qt
+        elif how == "mean":
+            s = self.ep_v @ qt
+        else:
+            s = torch.full((len(self.ep_keys),), -torch.inf, device=self.device)
+            s = s.scatter_reduce(0, self.ep_of_t, self.v @ qt, reduce="amax")
+        mask = self._mask(where, unit)
+        if mask is not None:
+            s = torch.where(mask, s, torch.tensor(-torch.inf, device=self.device))
+        for d, e in exclude:
+            j = self.ep_pos[(d, int(e))]
+            if unit == "moment":
+                s = torch.where(self.ep_of_t == j, torch.tensor(-torch.inf, device=self.device), s)
+            else:
+                s[j] = -torch.inf
+        order = torch.sort(s, descending=True, stable=True)
+        n = int(torch.isfinite(s).sum())
+        top, sc = order.indices[:min(k, n)].cpu().numpy(), order.values[:min(k, n)].cpu().numpy()
+        t = self.table if unit == "moment" else self.episodes
+        out = []
+        for i, v in zip(top, sc):
+            r = {"dataset": t["dataset"][int(i)].as_py(), "episode": t["episode"][int(i)].as_py(),
+                 "task": t["task"][int(i)].as_py(), "robot": t["robot"][int(i)].as_py(),
+                 "score": round(float(v), 4), "row": int(i)}
+            if unit == "moment":
+                r["t"] = t["t"][int(i)].as_py()
+            out.append(r)
+        return out
+
+
+def _expr_mask(t: pa.Table, expr) -> np.ndarray:
+    """Rows of `t` where a pyarrow Expression holds (nulls count as false)."""
+    import pyarrow.dataset as pads
+    rows = pads.dataset(t.append_column("_row", pa.array(np.arange(len(t))))).to_table(filter=expr)["_row"].to_numpy()
+    m = np.zeros(len(t), bool)
+    m[rows] = True
+    return m

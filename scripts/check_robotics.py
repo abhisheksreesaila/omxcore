@@ -60,11 +60,16 @@ CHECKS = {
     "M6": m6,
 }
 
+# Amendment D-R08 / D-R09 (owner, 2026-11-13): M0 stays FAIL as recorded and no longer gates; M6 comes after the films.
+# They still run and print, marked "(not gating)", so the record stays visible.
+NOT_GATING = {"M0", "M6"}
+
 if __name__ == "__main__":
     want = sys.argv[1:] or list(CHECKS)
     bad = 0
     for m in want:
         ok, why = CHECKS[m]()
-        bad += not ok
-        print(f"{m} {'PASS' if ok else 'FAIL'}  {why}")
+        gate = m not in NOT_GATING
+        bad += gate and not ok
+        print(f"{m} {'PASS' if ok else 'FAIL'}{'' if gate else ' (not gating, D-R08)'}  {why}")
     sys.exit(1 if bad else 0)

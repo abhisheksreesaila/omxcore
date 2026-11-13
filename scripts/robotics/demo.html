@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omxcore robot search</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f4f4f7; --surface:#ffffff; --surface-2:#eceef3; --ink:#15161c; --ink-2:#5b5f6e; --ink-3:#8b8fa0; --line:#e1e3ea;
+  --accent:#4f46e5; --accent-ink:#ffffff; --accent-soft:#ecebfd; --good:#0e7a43; --good-soft:#e3f3ea; --warn:#b4540a; --warn-soft:#fbeedd;
+  --focal:#15161c; --focal-ink:#f3f3f7; --focal-2:#9a9db0;
+  --shadow-1:0 1px 2px rgba(20,22,40,.06),0 2px 8px rgba(20,22,40,.06); --shadow-2:0 2px 4px rgba(20,22,40,.08),0 8px 24px rgba(20,22,40,.10);
+  --r-lg:18px; --r-md:14px; --r-sm:10px; --spring:cubic-bezier(.2,.9,.25,1.05); --ease:cubic-bezier(.2,.7,.2,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:active{transform:scale(.96)}
+/* top islands: brand · search · beacon */
+header{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:1fr minmax(0,720px) 1fr;gap:16px;align-items:center;padding:14px 24px;background:var(--bg)}
+.brand{white-space:nowrap;display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.01em}
+.brand svg{width:26px;height:26px}
+.brand small{font-weight:500;color:var(--ink-3)}
+.search{display:flex;align-items:center;gap:6px;background:var(--surface);border-radius:999px;box-shadow:var(--shadow-1);padding:5px 5px 5px 16px}
+.search input{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;font-size:15px;padding:8px 0;color:var(--ink)}
+.search input::placeholder{color:var(--ink-3)}
+.seg{display:flex;background:var(--surface-2);border-radius:999px;padding:3px}
+.seg button{padding:6px 12px;border-radius:999px;font-size:13px;font-weight:500;color:var(--ink-2);transition:background .2s var(--ease),color .2s}
+.seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-1)}
+.beacon{justify-self:end;white-space:nowrap;display:flex;align-items:center;gap:10px;background:var(--focal);color:var(--focal-ink);border-radius:999px;padding:8px 16px 8px 12px;font-size:13px;box-shadow:var(--shadow-2);transition:padding .35s var(--spring)}
+.beacon .dot{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.2)}
+.beacon b{font-weight:600}
+.beacon .sep{color:var(--focal-2)}
+main{display:grid;grid-template-columns:360px 1fr;gap:20px;padding:4px 24px 120px;max-width:1600px;margin:0 auto}
+/* focal card */
+.focal{position:sticky;top:76px;align-self:start;background:var(--focal);color:var(--focal-ink);border-radius:var(--r-lg);padding:16px;box-shadow:var(--shadow-2);min-height:200px}
+.focal .kicker{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--focal-2);margin-bottom:10px}
+.focal video{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r-md);background:#000;display:block}
+.focal h2{font-size:18px;line-height:1.3;margin:12px 0 4px;font-weight:600;letter-spacing:-.01em}
+.focal .sub{color:var(--focal-2);font-size:13px}
+.focal .stack{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.focal .stack video{aspect-ratio:1}
+.focal .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.focal .stat{background:#23242c;border-radius:var(--r-sm);padding:10px 12px}
+.focal .stat b{display:block;font-size:22px;font-weight:600;letter-spacing:-.02em}
+.focal .stat span{font-size:12px;color:var(--focal-2)}
+.focal .hint{margin-top:14px;font-size:13px;color:var(--focal-2);line-height:1.5}
+.focal .hint kbd{font-family:"JetBrains Mono",monospace;font-size:12px;background:#23242c;border-radius:6px;padding:1px 6px;color:var(--focal-ink)}
+/* results */
+.bar{display:flex;align-items:baseline;gap:12px;margin:2px 2px 12px}
+.bar h1{font-size:20px;margin:0;font-weight:700;letter-spacing:-.02em}
+.bar .meta{color:var(--ink-2);font-size:13px}
+.bar .meta b{color:var(--ink);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.card{position:relative;background:var(--surface);border-radius:var(--r-md);box-shadow:var(--shadow-1);overflow:hidden;cursor:pointer;
+  transition:transform .35s var(--spring),box-shadow .2s var(--ease);animation:rise .42s var(--spring) both}
+.card:hover{transform:translateY(-2px);box-shadow:var(--shadow-2)}
+.card:active{transform:scale(.97)}
+.card video{width:100%;aspect-ratio:4/3;object-fit:cover;display:block;background:#0d0e12}
+.card .body{padding:9px 11px 11px}
+.card .task{font-size:13px;line-height:1.3;height:2.6em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.card .row{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:12px;color:var(--ink-3)}
+.chip{white-space:nowrap;display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 8px;font-size:11.5px;font-weight:600}
+.chip.real{background:var(--warn-soft);color:var(--warn)}
+.chip.sim{background:var(--accent-soft);color:var(--accent)}
+.chip.same{background:var(--good-soft);color:var(--good)}
+.chip.same svg{width:11px;height:11px}
+.score{margin-left:auto;font-family:"JetBrains Mono",monospace;color:var(--ink-2)}
+.rank{position:absolute;top:8px;left:8px;background:rgba(10,11,16,.72);color:#fff;font:600 11px "JetBrains Mono",monospace;border-radius:999px;padding:2px 7px}
+.pick{position:absolute;top:8px;right:8px;width:26px;height:26px;border-radius:50%;background:rgba(255,255,255,.92);box-shadow:var(--shadow-1);display:grid;place-items:center;transition:background .2s,transform .3s var(--spring)}
+.pick svg{width:14px;height:14px;opacity:.35}
+.card.picked{box-shadow:0 0 0 2.5px var(--accent),var(--shadow-2)}
+.card.picked .pick{background:var(--accent);transform:scale(1.08)}
+.card.picked .pick svg{opacity:1;stroke:#fff}
+@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+/* dock */
+.dock{position:fixed;left:50%;bottom:22px;transform:translate(-50%,140%);display:flex;align-items:center;gap:10px;background:var(--surface);border-radius:999px;box-shadow:var(--shadow-2);padding:8px 8px 8px 18px;transition:transform .45s var(--spring);z-index:6}
+.dock.show{transform:translate(-50%,0)}
+.dock .n{font-weight:600}
+.btn{border-radius:999px;padding:10px 16px;font-weight:600;font-size:13.5px;transition:transform .15s,box-shadow .2s,background .2s}
+.btn.primary{background:var(--accent);color:var(--accent-ink);box-shadow:var(--shadow-1)}
+.btn.primary:hover{box-shadow:var(--shadow-2);transform:translateY(-1px)}
+.btn.tonal{background:var(--surface-2)}
+.btn.tonal:hover{background:#e2e4ec}
+.btn.go{background:var(--accent);color:#fff;padding:9px 16px}
+.toast{position:fixed;right:24px;bottom:24px;width:380px;background:var(--focal);color:var(--focal-ink);border-radius:var(--r-lg);box-shadow:var(--shadow-2);padding:16px;opacity:0;transform:translateY(12px);transition:opacity .22s var(--ease),transform .28s var(--ease);pointer-events:none;z-index:7}
+.toast.show{opacity:1;transform:none;pointer-events:auto}
+.toast h3{margin:0 0 8px;font-size:15px;display:flex;align-items:center;gap:8px}
+.toast h3 svg{width:18px;height:18px;stroke:#34d399}
+.toast .line{font-size:13px;color:var(--focal-2);margin:3px 0}
+.toast .line b{color:var(--focal-ink);font-weight:600}
+.toast code{display:block;margin-top:10px;background:#23242c;border-radius:8px;padding:8px 10px;font:12px "JetBrains Mono",monospace;color:#c9cbe0;white-space:pre-wrap;word-break:break-all}
+.empty{color:var(--ink-3);padding:40px 0;text-align:center}
+@media (max-width:900px){
+  header{grid-template-columns:1fr;padding:12px 16px}
+  .beacon{justify-self:start}
+  main{grid-template-columns:1fr;padding:4px 16px 120px}
+  .focal{position:relative;top:0}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+  .toast{left:16px;right:16px;width:auto}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="none"><rect x="3" y="3" width="26" height="26" rx="8" fill="#4f46e5"/><circle cx="14" cy="14" r="6" stroke="#fff" stroke-width="2.4"/><path d="M18.5 18.5 24 24" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>
+    omxcore <small>robot search</small>
+  </div>
+  <form class="search" id="form">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8b8fa0" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="q" placeholder="Describe a moment, or click a clip" autocomplete="off">
+    <div class="seg" id="seg">
+      <button type="button" data-r="" class="on">All robots</button>
+      <button type="button" data-r="so100">Real SO-100</button>
+      <button type="button" data-r="panda">Sim Panda</button>
+    </div>
+  </form>
+  <div class="beacon" id="beacon"><span class="dot"></span><span id="beaconText">Loading the pool…</span></div>
+</header>
+
+<main>
+  <aside class="focal" id="focal"></aside>
+  <section>
+    <div class="bar"><h1 id="title">Pick a clip</h1><span class="meta" id="meta"></span></div>
+    <div class="grid" id="grid"></div>
+  </section>
+</main>
+
+<div class="dock" id="dock">
+  <span><span class="n" id="nPicked">0</span> clips picked</span>
+  <button class="btn tonal" id="more">More like these</button>
+  <button class="btn tonal" id="clear">Clear</button>
+  <button class="btn primary" id="export">Export as LeRobot dataset</button>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"/></svg>';
+const state = {robot: "", query: null, picked: new Map(), pool: null, hits: []};
+const clipUrl = (d, e) => `/clip/${d.replace("/", "__")}/${e}.mp4`;
+const key = h => `${h.dataset}:${h.episode}`;
+const robotChip = r => r === "so100" ? '<span class="chip real">real</span>' : '<span class="chip sim">sim</span>';
+const fmt = n => n.toLocaleString("en-US");
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function beacon(extra) {
+  const p = state.pool;
+  if (!p) return;
+  $("#beaconText").innerHTML = `<b>${fmt(p.episodes)}</b> episodes <span class="sep">·</span> <b>${p.hours}</b> h <span class="sep">·</span> ${p.gpu.replace("NVIDIA GeForce ", "")}` +
+    (extra ? ` <span class="sep">·</span> ${extra}` : "");
+}
+
+function card(h, i, opts = {}) {
+  const el = document.createElement("div");
+  el.className = "card" + (state.picked.has(key(h)) ? " picked" : "");
+  el.style.animationDelay = `${Math.min(i, 24) * 22}ms`;
+  const same = opts.sameTask && h.task === opts.sameTask;
+  el.innerHTML = `
+    <video src="${clipUrl(h.dataset, h.episode)}" muted loop playsinline autoplay preload="auto"></video>
+    ${opts.rank ? `<span class="rank">${i + 1}</span>` : ""}
+    <button class="pick" title="Pick"><svg viewBox="0 0 24 24" fill="none" stroke="#15161c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"/></svg></button>
+    <div class="body">
+      <div class="task">${h.task}</div>
+      <div class="row">${robotChip(h.robot)}${same ? `<span class="chip same">${CHECK}same task</span>` : ""}
+        ${h.score !== undefined ? `<span class="score">${h.score.toFixed(3)}</span>` : `<span class="score">${h.seconds}s</span>`}</div>
+    </div>`;
+  el.querySelector(".pick").onclick = ev => { ev.stopPropagation(); togglePick(h, el); };
+  el.onclick = () => byExample([h]);
+  return el;
+}
+
+function togglePick(h, el) {
+  const k = key(h);
+  if (state.picked.has(k)) state.picked.delete(k); else state.picked.set(k, h);
+  el.classList.toggle("picked", state.picked.has(k));
+  dock();
+}
+
+function dock() {
+  $("#nPicked").textContent = state.picked.size;
+  $("#dock").classList.toggle("show", state.picked.size > 0);
+}
+
+function focalIdle() {
+  const p = state.pool;
+  $("#focal").innerHTML = `
+    <div class="kicker">The pool</div>
+    <h2>Every clip of a robot doing one thing, from one example.</h2>
+    <div class="sub">Community LeRobot v3 datasets, opened where they sit. Frames decoded and embedded on the GPU once.</div>
+    <div class="stats">
+      <div class="stat"><b>${fmt(p.episodes)}</b><span>episodes</span></div>
+      <div class="stat"><b>${p.hours} h</b><span>of robot video</span></div>
+      <div class="stat"><b>${fmt(p.moments)}</b><span>moments embedded</span></div>
+      <div class="stat"><b>${p.tasks}</b><span>tasks, ${Object.keys(p.datasets).length} datasets</span></div>
+    </div>
+    <div class="hint">Click a clip to rank every episode by how alike it is. Pick a few with <kbd>✓</kbd> for <b>More like these</b>, then export them as a dataset <kbd>lerobot</kbd> trains on.</div>`;
+}
+
+function focalQuery(q, ms, searched) {
+  const timing = `<div class="stats"><div class="stat"><b>${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms</b><span>to rank on the GPU</span></div>
+    <div class="stat"><b>${fmt(searched)}</b><span>episodes searched</span></div></div>`;
+  if (q.phrase) {
+    $("#focal").innerHTML = `<div class="kicker">Described</div><h2>“${q.phrase}”</h2>
+      <div class="sub">A rough first cut: words find distinctive objects well and look-alike tasks poorly. Click the best clip to refine by example.</div>${timing}`;
+  } else if (q.like.length === 1) {
+    const h = q.like[0];
+    $("#focal").innerHTML = `<div class="kicker">Clips like this one</div>
+      <video src="${clipUrl(h.dataset, h.episode)}" muted loop playsinline autoplay></video>
+      <h2>${h.task}</h2><div class="sub">${h.dataset} · episode ${h.episode} · ${robotChip(h.robot)}</div>${timing}`;
+  } else {
+    $("#focal").innerHTML = `<div class="kicker">Clips like these ${q.like.length}</div>
+      <div class="stack">${q.like.slice(0, 6).map(h => `<video src="${clipUrl(h.dataset, h.episode)}" muted loop playsinline autoplay></video>`).join("")}</div>
+      <h2>${[...new Set(q.like.map(h => h.task))].slice(0, 2).join(" · ")}</h2>${timing}`;
+  }
+}
+
+function render(hits, opts) {
+  const g = $("#grid");
+  g.innerHTML = "";
+  if (!hits.length) { g.innerHTML = '<div class="empty">Nothing matches that filter.</div>'; return; }
+  hits.forEach((h, i) => g.appendChild(card(h, i, opts)));
+}
+
+async function byExample(like) {
+  state.query = {like};
+  window.scrollTo({top: 0, behavior: "smooth"});
+  const r = await api("/api/search", {like: like.map(h => [h.dataset, h.episode]), robot: state.robot, k: 24});
+  focalQuery(state.query, r.ms, r.searched);
+  const tasks = new Set(like.map(h => h.task));
+  const same = r.hits.filter(h => tasks.has(h.task)).length;
+  $("#title").textContent = like.length === 1 ? "Clips like this" : `Clips like these ${like.length}`;
+  $("#meta").innerHTML = `<b>${same}</b> of ${r.hits.length} are the same task as the example`;
+  render(r.hits, {rank: true, sameTask: like.length === 1 ? like[0].task : [...tasks][0]});
+  beacon(`ranked in <b>${r.ms.toFixed(1)} ms</b>`);
+}
+
+async function byPhrase(phrase) {
+  state.query = {phrase};
+  const r = await api("/api/search", {phrase, robot: state.robot, k: 24});
+  focalQuery(state.query, r.ms, r.searched);
+  $("#title").textContent = "Described";
+  $("#meta").innerHTML = `ranked <b>${fmt(r.searched)}</b> episodes by their best moment`;
+  render(r.hits, {rank: true});
+  beacon(`ranked in <b>${r.ms.toFixed(1)} ms</b>`);
+}
+
+async function home() {
+  state.query = null;
+  const s = await api(`/api/sample?n=43&seed=${Math.floor(Math.random() * 1000)}`);
+  const hits = state.robot ? s.filter(h => h.robot === state.robot) : s;
+  $("#title").textContent = "Pick a clip";
+  $("#meta").textContent = "one episode of every task in the pool";
+  focalIdle();
+  render(hits, {});
+}
+
+$("#form").onsubmit = e => { e.preventDefault(); const v = $("#q").value.trim(); v ? byPhrase(v) : home(); };
+$("#seg").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  [...$("#seg").children].forEach(x => x.classList.toggle("on", x === b));
+  state.robot = b.dataset.r;
+  if (!state.query) home(); else if (state.query.phrase) byPhrase(state.query.phrase); else byExample(state.query.like);
+};
+$("#more").onclick = () => byExample([...state.picked.values()]);
+$("#clear").onclick = () => { state.picked.clear(); document.querySelectorAll(".card.picked").forEach(c => c.classList.remove("picked")); dock(); };
+document.querySelector(".brand").onclick = () => { $("#q").value = ""; home(); };
+$("#export").onclick = async () => {
+  const b = $("#export"); b.textContent = "Exporting…";
+  try {
+    const r = await api("/api/export", {episodes: [...state.picked.values()].map(h => [h.dataset, h.episode])});
+    const t = $("#toast");
+    t.innerHTML = `<h3>${CHECK} Exported, and lerobot loads it</h3>` + r.exports.map(x =>
+      `<div class="line"><b>${x.episodes}</b> episodes · <b>${fmt(x.frames)}</b> frames · written in <b>${x.ms} ms</b> · ${x.dataset}</div>`).join("") +
+      `<code>LeRobotDataset("local/…", root="${r.exports[0].path}")</code>`;
+    t.classList.add("show");
+    setTimeout(() => t.classList.remove("show"), 9000);
+  } catch (e) { alert(e.message); }
+  b.textContent = "Export as LeRobot dataset";
+};
+
+(async () => {
+  state.pool = await api("/api/pool");
+  beacon();
+  home();
+  const poll = setInterval(async () => { const p = await api("/api/pool"); if (p.model_ready) { state.pool = p; clearInterval(poll); } }, 3000);
+})();
+</script>
+</body>
+</html>

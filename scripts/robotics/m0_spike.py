@@ -22,7 +22,8 @@ import pyarrow.parquet as pq
 import torch
 from huggingface_hub import snapshot_download
 
-import gemma_embed
+import omx  # noqa: F401  (omxcore from this checkout)
+from omxcore.robot import gemma as gemma_embed
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "robotics" / "m0"

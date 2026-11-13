@@ -64,11 +64,12 @@ platforms = ["linux-64"]
 
 [feature.robotics.dependencies]
 python = "3.12.*"
-pyarrow = ">=22.0.0,<23"
+pyarrow = ">=24.0.0"
 duckdb = ">=1.4.3,<2"
 pytest = ">=9.1.1,<10"
-av = "*"
+av = ">=15,<16"
 huggingface_hub = "*"
+numpy = ">=2.0,<2.3"
 
 [feature.robotics.pypi-dependencies]
 polars = ">=1.29, <1.35"
@@ -76,6 +77,7 @@ torch = ">=2.15, <2.16"
 torchvision = "*"
 transformers = ">=5.22, <6"
 sentence-transformers = ">=6.3, <7"
+lerobot = { version = ">=0.7, <0.8", extras = ["dataset"] }
 
 [feature.robotics.tasks]
 check-robotics = "python scripts/check_robotics.py"
