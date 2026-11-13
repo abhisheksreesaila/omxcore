@@ -74,15 +74,17 @@ Brief: docs/briefs/robotics.md · ADR: docs/adr/0001-engine-owns-multimodal-data
 Owner, 2026-11-13: "It has to be Mojo. Mojo supports GPU first class... make it faster and better than everybody else. And it exists in the engine." omxplorer is one consumer; anyone else connects through the same documented API and plugin interface. Models stay outside the engine: vectors in, not models.
 Order: F-224 then F-225 (the search, lowest risk, the lever); F-226 (GPU decode) is the riskiest and starts as a spike beside them; then F-227, F-228, F-229, F-230, F-231, F-232. F-223 (SQL kernels at the hardware's limit) resumes after.
 
-## F-224 a VECTOR column: fixed-width float32 rows, held on the CPU and the GPU [todo]
+## F-224 a VECTOR column: fixed-width float32 rows, held on the CPU and the GPU [doing]
 Needs: none
+- [x] first slice (2026-11-13): `VectorIndex` (mojo/omxcore/vector.mojo) holds float32 vectors row for row with a table, a group id per row, group means, one upload to the GPU; still to do: the column kind in `Table` below
 - [ ] `ColumnKind` VECTOR with a dimension (`Table.add_vector_column(name, dim)`), validity like the other kinds; `DeviceTable` uploads it once as one contiguous float32 buffer
 - [ ] vectors come in through the API without a copy where the layout allows (Arrow `fixed_size_list<float32, d>` through the C data interface; a raw float32 buffer + count + dim from Mojo)
 - [ ] the Parquet writer and reader round-trip it (`fixed_size_list<float32>`), so an embedded pool is saved and reopened in place
 - [ ] tests: `mojo/tests/test_vector_column.mojo`; Python round trip equal to pyarrow
 
-## F-225 nearest-k on the GPU, with ordinary filters, in Mojo [todo]
+## F-225 nearest-k on the GPU, with ordinary filters, in Mojo [doing]
 Needs: F-224
+- [x] (2026-11-13) kernels: one warp a row / a group (coalesced dot, shuffle sum), exact top-k by bitonic sorts of 2,048-entry tiles in shared memory, merged until one tile; CPU path with SIMD; `mojo/tests/test_vector.mojo` equals a brute force exactly (integer vectors, ties to the lower id, filters, exclusions, 108 to 30,000 rows, k 1..512). On the 29,124-moment pool `tests/test_robot_search_native.py` equals the torch reference in every unit, CPU and GPU; warm on the 3090: by example 0.083 ms (torch 0.43), by example with a robot filter 0.085 ms (torch + DuckDB 7.3), best moment per episode 0.23 ms (0.37). The CPU path answers by example in 0.07 ms (1,851 group means): AUTO should pick the CPU for small units (to do)
 - [ ] a Mojo GPU kernel: dot product of a query (or the mean of several) against a VECTOR column, rows outside the WHERE masked, top-k with ties to the lower row id; a CPU path with SIMD for builds and machines without a GPU
 - [ ] per-group pooling for "best moment per episode" (max) and "episode vector" (mean, normalised), as `omxcore.robot.Index.search` does
 - [ ] SQL: `ORDER BY dot(vec, :q) DESC LIMIT k` and a `nearest(vec, :q, k)` table form, mixed with WHERE on any column; the query vector a bound parameter

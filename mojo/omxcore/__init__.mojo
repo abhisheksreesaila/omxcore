@@ -13,6 +13,7 @@ from .csvscan import CsvReport, CsvFailure
 from .frame import Frame, Formula
 from .floatfmt import float_text
 from .gpu import DeviceTable, gpu_available, gpu_device
+from .vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K
 from .sql import parse_sql, SqlStatement
 from .bind import Catalog, ViewSource, SqlSource, BoundQuery, bind_sql, SRC_TABLE, SRC_FRAME, SRC_SCAN
 from .planner import (Planner, RulePlanner, PlannerOptions, PhysicalPlan, KeyLayout, Stats, ColStat, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, GROUP_RUNS, BUILD_AUTO, BUILD_LEFT, BUILD_RIGHT, JoinStats, JoinPlan, JoinStep, rule_join_order,

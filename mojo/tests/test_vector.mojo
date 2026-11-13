@@ -1,0 +1,168 @@
+# F-224 / F-225: VectorIndex.search on the CPU and the GPU equals a brute force exactly. Vectors are small integers,
+# so every dot product is exact in float32 whatever the order of the sum, and ties (equal scores) go to the lower id
+# everywhere. Skips the GPU half when there is no GPU.
+from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, gpu_available
+from std.math import sqrt
+
+
+struct Rng(Movable):
+    var s: UInt64
+
+    def __init__(out self, seed: UInt64):
+        self.s = seed * 0x9E3779B97F4A7C15 + 1
+
+    def next(mut self) -> UInt64:
+        self.s ^= self.s << 13
+        self.s ^= self.s >> 7
+        self.s ^= self.s << 17
+        return self.s
+
+    def int(mut self, lo: Int, hi: Int) -> Int:
+        return lo + Int(self.next() % UInt64(hi - lo + 1))
+
+
+def expect(cond: Bool, what: String) raises:
+    if not cond:
+        raise Error("FAILED: " + what)
+
+
+def before(sa: Float64, ia: Int, sb: Float64, ib: Int) -> Bool:
+    return sa > sb or (sa == sb and ia < ib)
+
+
+def brute(scores: List[Float64], ok: List[Bool], k: Int) -> List[Int]:
+    """Ids of the k best (score desc, id asc) among ok, by selection: the plainest possible oracle."""
+    var taken = List[Bool](length=len(scores), fill=False)
+    var out = List[Int]()
+    for _ in range(k):
+        var best = -1
+        for i in range(len(scores)):
+            if ok[i] and not taken[i] and (best < 0 or before(scores[i], i, scores[best], best)):
+                best = i
+        if best < 0:
+            break
+        taken[best] = True
+        out.append(best)
+    return out^
+
+
+def ids(h: List[Hit]) -> List[Int]:
+    var o = List[Int]()
+    for x in h:
+        o.append(x.id)
+    return o^
+
+
+def same(a: List[Int], b: List[Int], label: String) raises:
+    var ok = len(a) == len(b)
+    if ok:
+        for i in range(len(a)):
+            if a[i] != b[i]:
+                ok = False
+    if not ok:
+        var sa = String()
+        var sb = String()
+        for x in a:
+            sa += String(x) + " "
+        for x in b:
+            sb += String(x) + " "
+        raise Error("FAILED: " + label + "\n  got  " + sa + "\n  want " + sb)
+
+
+def bitmap(ok: List[Bool]) -> List[UInt8]:
+    var m = List[UInt8](length=(len(ok) + 7) // 8, fill=0)
+    for i in range(len(ok)):
+        if ok[i]:
+            m[i >> 3] |= UInt8(1) << UInt8(i & 7)
+    return m^
+
+
+def run(n_groups: Int, per: Int, dim: Int, seed: UInt64) raises:
+    var rng = Rng(seed)
+    var n = n_groups * per
+    var data = List[Float32]()
+    var groups = List[Int]()
+    for r in range(n):
+        for _ in range(dim):
+            data.append(Float32(rng.int(-3, 3)))
+        groups.append((r * 7 + 3) % n_groups)        # groups interleaved, not contiguous
+    for d in range(dim):                               # row 5 duplicates row 3: an exact tie
+        data[5 * dim + d] = data[3 * dim + d]
+    var idx = VectorIndex(dim)
+    idx.add_rows(data, groups)
+    idx.build(use_gpu=True)
+    var q = List[Float32]()
+    for _ in range(dim):
+        q.append(Float32(rng.int(-2, 2)))
+    for d in range(dim):
+        q[d] = data[3 * dim + d]
+    var dot = List[Float64]()
+    for r in range(n):
+        var s = Float64(0)
+        for d in range(dim):
+            s += Float64(data[r * dim + d]) * Float64(q[d])
+        dot.append(s)
+    var keep_ok = List[Bool]()
+    for r in range(n):
+        keep_ok.append(r % 5 != 1)
+    var all_ok = List[Bool](length=n, fill=True)
+    var devices = List[Int]()
+    devices.append(0)
+    if idx.on_gpu():
+        devices.append(1)
+    var tag = "n=" + String(n) + " dim=" + String(dim)
+    for dev in devices:
+        var where = (" gpu " if dev == 1 else " cpu ") + tag
+        for k in [1, 10, 100, 512]:
+            same(ids(idx.search(q, k, VEC_ROWS, device=dev)), brute(dot, all_ok, k), "rows k=" + String(k) + where)
+            same(ids(idx.search(q, k, VEC_ROWS, keep=bitmap(keep_ok), device=dev)), brute(dot, keep_ok, k), "rows filtered k=" + String(k) + where)
+        var top2 = ids(idx.search(q, 2, VEC_ROWS, device=dev))
+        expect(top2[0] == 3 and top2[1] == 5, "the tie goes to the lower row id" + where)
+        # group max over kept rows, two groups excluded
+        var gbest = List[Float64](length=n_groups, fill=-1e300)
+        var gany = List[Bool](length=n_groups, fill=False)
+        for r in range(n):
+            if keep_ok[r]:
+                gany[groups[r]] = True
+                gbest[groups[r]] = max(gbest[groups[r]], dot[r])
+        var gok = gany.copy()
+        gok[groups[3]] = False
+        gok[0] = False
+        var excl: List[Int] = [groups[3], 0]
+        for k in [1, 7, 50]:
+            same(ids(idx.search(q, k, VEC_GROUP_MAX, keep=bitmap(keep_ok), exclude=excl, device=dev)), brute(gbest, gok, k), "group max k=" + String(k) + where)
+        # group mean: the reference recomputes the normalised means in float64 and ranks; integer data does not make
+        # these exact, so compare against the index's own float32 means scored in float64 (the ranking rule is what's tested)
+        var gm = List[Float64](length=n_groups, fill=0)
+        for g in range(n_groups):
+            var s = Float64(0)
+            for d in range(dim):
+                s += Float64(idx.gmean[g * dim + d]) * Float64(q[d])
+            gm[g] = s
+        var gall = List[Bool](length=n_groups, fill=True)
+        gall[1] = False
+        var got = idx.search(q, 20, VEC_GROUP_MEAN, exclude=[1], device=dev)
+        var want = brute(gm, gall, 20)
+        for i in range(len(got)):           # equal scores within float32 rounding may swap; the score sequence must match
+            expect(abs(Float64(got[i].score) - gm[want[i]]) < 1e-4, "group mean rank " + String(i) + where)
+        expect(len(got) == len(want), "group mean count" + where)
+    # by example: the query for groups {2, 4} is the mean of their means, normalised
+    var qe = idx.group_vector([2, 4])
+    var norm = Float64(0)
+    for d in range(dim):
+        norm += Float64(qe[d]) * Float64(qe[d])
+    expect(abs(sqrt(norm) - 1) < 1e-5, "group_vector is a unit vector")
+    print("ok", tag, "groups", n_groups, "gpu" if idx.on_gpu() else "cpu only")
+
+
+def main() raises:
+    run(12, 9, 48, 1)              # small: one tile
+    run(400, 13, 768, 2)           # 5,200 rows of 768: three tiles, two passes
+    run(3000, 10, 64, 3)           # 30,000 rows: 15 tiles, k 512 -> two merge passes
+    var empty = VectorIndex(8)
+    try:
+        _ = empty.search(List[Float32](length=8, fill=0), 3)
+        raise Error("FAILED: search before build must raise")
+    except e:
+        expect("build()" in String(e), "a clear error before build: " + String(e))
+    print("test_vector ok")
