@@ -91,6 +91,7 @@ Needs: F-224
 - [ ] ids equal a NumPy brute force (`tests/test_robot_search.py` cases, ported); equal the Python reference on the 29,124-moment pool; warm answer on the 3090 faster than torch's (today ~1 ms by example, 41 ms with a filter through DuckDB)
 
 ## F-226 video as a reference column, decoded on the GPU by the engine (NVDEC from Mojo) [doing] (riskiest: spike first)
+- Review (2026-11-13) of a4ed4be: FAIL on robustness: corrupt moov counts abort the process, a truncated mdat segfaults in libnvcuvid; plus output-buffer sizing, stream ordering, NaN / past-end times. Fixes in progress (t3 delegate).
 Needs: none
 - [x] spike: an MP4 (ISO BMFF) demuxer in Mojo (moov, stsz / stco / stts / stss: each frame's byte range and time) feeding NVIDIA's decoder through `libnvcuvid` (FFI), frames landing in device memory on the engine's DeviceContext; one LeRobot AV1 file decoded, frames equal to PyAV within 3/255. Go / no-go recorded in decisions with the frames/s (D-R13: GO; `mojo/omxcore/mp4.mojo`, `mojo/omxcore/video.mojo`)
 - [ ] `frames(table, rows)` returns uint8 frames on the device for any (file, timestamp) rows, one decoder session per file, GOP-aware seeking (done for one file: `VideoDecoder(path, ctx).frames(times)`; left: the table / rows entry over F-227's reference columns, a session per file kept between calls)
