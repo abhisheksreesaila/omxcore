@@ -1,0 +1,15 @@
+{
+  "written": "2026-11-13, from the task lists only, before any embedding was computed (pre-registered; committed before m0_spike.py ran)",
+  "phrases": [
+    {"phrase": "a robot arm sets a wine bottle onto the rack", "dataset": "lerobot/libero", "task": "put the wine bottle on the rack"},
+    {"phrase": "the gripper pulls open the middle cabinet drawer", "dataset": "lerobot/libero", "task": "open the middle drawer of the cabinet"},
+    {"phrase": "putting a moka pot on a stove and switching the burner on", "dataset": "lerobot/libero", "task": "turn on the stove and put the moka pot on it"},
+    {"phrase": "placing a mug inside the microwave and shutting its door", "dataset": "lerobot/libero", "task": "put the yellow and white mug in the microwave and close it"},
+    {"phrase": "storing a book in the caddy", "dataset": "lerobot/libero", "task": "pick up the book and place it in the back compartment of the caddy"},
+    {"phrase": "moving the ketchup bottle into the basket", "dataset": "lerobot/libero", "task": "pick up the ketchup and place it in the basket"},
+    {"phrase": "sliding the plate toward the front of the stove", "dataset": "lerobot/libero", "task": "push the plate to the front of the stove"},
+    {"phrase": "stacking the red block onto the blue block", "dataset": "lerobot/svla_so100_stacking", "task": "Put the red cube on top of the blue cube."},
+    {"phrase": "sorting colored cubes into two boxes, red to the right and blue to the left", "dataset": "lerobot/svla_so100_sorting", "task": "Put the red cube in the right box and the blue cube in the left box."},
+    {"phrase": "a robot picks up a cube and drops it into a box", "dataset": "lerobot/svla_so100_pickplace", "task": "Pick up the cube and place it in the box."}
+  ]
+}

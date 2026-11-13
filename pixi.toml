@@ -57,3 +57,29 @@ mxframe = { path = ".", editable = true }
 # patchelf edits ELF files, so it only exists for Linux (no osx-arm64 build; scripts/set_runpath.sh is Linux-only)
 [target.linux-64.dependencies]
 patchelf = ">=0.19.2,<0.20"
+
+# The robotics goal (docs/goals/robotics/GOAL.md): models, video decode and dataset tools, kept out of the default environment.
+[feature.robotics]
+platforms = ["linux-64"]
+
+[feature.robotics.dependencies]
+python = "3.12.*"
+pyarrow = ">=22.0.0,<23"
+duckdb = ">=1.4.3,<2"
+pytest = ">=9.1.1,<10"
+av = "*"
+huggingface_hub = "*"
+
+[feature.robotics.pypi-dependencies]
+polars = ">=1.29, <1.35"
+torch = ">=2.15, <2.16"
+torchvision = "*"
+transformers = ">=5.22, <6"
+sentence-transformers = ">=6.3, <7"
+
+[feature.robotics.tasks]
+check-robotics = "python scripts/check_robotics.py"
+
+[environments]
+# no default feature: modular pins transformers < 5.13, EmbeddingGemma 2 needs >= 5.18
+robotics = { features = ["robotics"], no-default-feature = true }
