@@ -91,7 +91,7 @@ def test_native_equals_reference_and_is_fast(pool):
            "example_filtered": best(lambda: idx.search(idx.ep_keys[e1], k=24, where="robot = 'panda'")),
            "best_moment": best(lambda: idx.search(phrase, k=10))}
     ours = {"example": got[0]["ms"], "example_filtered": got[1]["ms"], "best_moment": got[3]["ms"]}
-    print("native GPU ms", ours, "reference ms", {k: round(v, 3) for k, v in ref.items()}, "cpu ms", [g["ms"] for g in got[6:9]])
+    print("native GPU ms", ours, "reference ms", {k: round(v, 3) for k, v in ref.items()}, "cpu ms", [g["ms"] for g in got[6:12]])
     out = ROOT / "build" / "robotics" / "f225.json"
     out.write_text(json.dumps({"native_gpu_ms": ours, "reference_ms": ref, "native_cpu_ms": [g["ms"] for g in got[6:12]],
                                "build_ms": head["build_ms"], "rows": head["rows"]}, indent=1))

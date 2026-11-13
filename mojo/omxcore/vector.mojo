@@ -14,8 +14,9 @@ Units, as the Python reference `omxcore.robot.Index.search` (robot/search.py) do
 - VEC_ROWS        every row is ranked by dot(row, q)                                    (moments)
 - VEC_GROUP_MAX   every group by its best row: max over its kept rows of dot(row, q)   (a phrase: the best moment of an episode)
 - VEC_GROUP_MEAN  every group by dot(mean of its rows, normalised, q), all its rows     (by example: an episode's vector)
-`keep` masks rows (VEC_ROWS, VEC_GROUP_MAX) or groups (VEC_GROUP_MEAN); `exclude` lists groups to leave out (the
-examples themselves). Ties go to the lower id, so the CPU, the GPU and a brute force agree exactly whenever the
+`keep` masks rows (VEC_ROWS, VEC_GROUP_MAX: a group's best is over its kept rows, so a group filter is a row mask built
+from it) or groups (VEC_GROUP_MEAN); `exclude` lists groups to leave out (the examples themselves; an id with no group
+raises). A group id with no rows, or whose rows hold a NaN or infinity, is never an answer; a NaN score is never an answer. Ties go to the lower id, so the CPU, the GPU and a brute force agree exactly whenever the
 arithmetic is exact (tests use small-integer vectors for that).
 
 The GPU path: one warp a row (or a group) computes the dot products with coalesced loads and a shuffle reduction,
@@ -88,8 +89,10 @@ def _warp_sum(v: Float32) -> Float32:
     return x[0]
 
 
-def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, out_id_i: Int64, keep_i: Int64, n_i: Int64, dim_i: Int64):
-    """One warp a row: out_s[r] = dot(vecs[r], q), or -inf when `keep` clears the row; out_id[r] = r."""
+def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, out_id_i: Int64, keep_i: Int64, gkeep_i: Int64, group_i: Int64,
+                   n_i: Int64, dim_i: Int64):
+    """One warp a row: out_s[r] = dot(vecs[r], q); -inf when `keep` clears row r, when `gkeep` clears its group
+    (group[r], or r itself when `group_i` is 0: the rows are groups), or when the dot product is NaN. out_id[r] = r."""
     var n = Int(n_i)
     var dim = Int(dim_i)
     var t = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
@@ -106,15 +109,25 @@ def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, out_id_i: Int64, k
         d += _WARP
     var s = _warp_sum(acc)
     if lane == 0:
-        _F32P(unsafe_from_address=Int(out_s_i))[r] = s if _bit(Int(keep_i), r) else _neg_inf()
+        var g = Int(_I32P(unsafe_from_address=Int(group_i))[r]) if Int(group_i) != 0 else r
+        var ok = _bit(Int(keep_i), r) and _bit(Int(gkeep_i), g) and s == s
+        _F32P(unsafe_from_address=Int(out_s_i))[r] = s if ok else _neg_inf()
         _I32P(unsafe_from_address=Int(out_id_i))[r] = Int32(r)
 
 
-def _group_max_kernel(vecs_i: Int64, q_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64, out_id_i: Int64,
-                      keep_i: Int64, gkeep_i: Int64, g_i: Int64, dim_i: Int64):
-    """One warp a group: the best dot product over the group's kept rows (-inf: none kept, or the group excluded)."""
+@always_inline
+def _warp_max(v: Float32) -> Float32:
+    var x = SIMD[DType.float32, 1](v)
+    var off = _WARP // 2
+    while off > 0:
+        x = max(x, shuffle_down(x, UInt32(off)))
+        off //= 2
+    return x[0]
+
+
+def _segmax_kernel(row_s_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64, out_id_i: Int64, g_i: Int64):
+    """One warp a group: the max of its rows' scores (already -inf where filtered); -inf for a group with no rows."""
     var G = Int(g_i)
-    var dim = Int(dim_i)
     var t = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
     var g = t // _WARP
     var lane = t % _WARP
@@ -122,24 +135,15 @@ def _group_max_kernel(vecs_i: Int64, q_i: Int64, order_i: Int64, offs_i: Int64, 
         return
     var order = _I32P(unsafe_from_address=Int(order_i))
     var offs = _I32P(unsafe_from_address=Int(offs_i))
-    var q = _F32P(unsafe_from_address=Int(q_i))
+    var rs = _F32P(unsafe_from_address=Int(row_s_i))
     var best = _neg_inf()
-    if _bit(Int(gkeep_i), g):
-        for j in range(Int(offs[g]), Int(offs[g + 1])):
-            var r = Int(order[j])
-            if not _bit(Int(keep_i), r):
-                continue
-            var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
-            var acc = Float32(0)
-            var d = lane
-            while d < dim:
-                acc += v[d] * q[d]
-                d += _WARP
-            var s = _warp_sum(acc)
-            if s > best:
-                best = s
+    var j = Int(offs[g]) + lane
+    while j < Int(offs[g + 1]):
+        best = max(best, rs[Int(order[j])])
+        j += _WARP
+    var m = _warp_max(best)
     if lane == 0:
-        _F32P(unsafe_from_address=Int(out_s_i))[g] = best
+        _F32P(unsafe_from_address=Int(out_s_i))[g] = m
         _I32P(unsafe_from_address=Int(out_id_i))[g] = Int32(g)
 
 
@@ -203,14 +207,16 @@ struct _VecDevice(Movable):
     var gmean: DeviceBuffer[DType.float32]      # G * dim
     var order: DeviceBuffer[DType.int32]        # rows by group
     var offs: DeviceBuffer[DType.int32]         # G + 1
+    var group: DeviceBuffer[DType.int32]        # n: each row's group
 
     def __init__(out self, var ctx: DeviceContext, var vecs: DeviceBuffer[DType.float32], var gmean: DeviceBuffer[DType.float32],
-                 var order: DeviceBuffer[DType.int32], var offs: DeviceBuffer[DType.int32]):
+                 var order: DeviceBuffer[DType.int32], var offs: DeviceBuffer[DType.int32], var group: DeviceBuffer[DType.int32]):
         self.ctx = ctx^
         self.vecs = vecs^
         self.gmean = gmean^
         self.order = order^
         self.offs = offs^
+        self.group = group^
 
 
 # ---- the index -----------------------------------------------------------------------------------------------------
@@ -223,6 +229,7 @@ struct VectorIndex(Movable):
     var order: List[Int32]           # rows by group, stable (rows of a group in row order)
     var offs: List[Int32]            # group g's rows are order[offs[g] .. offs[g + 1])
     var gmean: List[Float32]         # G * dim: each group's mean vector, normalised to length 1 (a zero mean stays zero)
+    var present: List[UInt8]         # groups that have rows (bitmap), empty when every id 0 .. G-1 has rows
     var built: Bool
     var _dev: Int                    # address of a _VecDevice, 0: CPU only
 
@@ -236,6 +243,7 @@ struct VectorIndex(Movable):
         self.order = List[Int32]()
         self.offs = List[Int32]()
         self.gmean = List[Float32]()
+        self.present = List[UInt8]()
         self.built = False
         self._dev = 0
 
@@ -285,6 +293,7 @@ struct VectorIndex(Movable):
             at[g] += 1
         self.gmean = List[Float32](length=G * self.dim, fill=0)
         var acc = List[Float64](length=self.dim, fill=0)
+        var bad = List[Int]()
         for g in range(G):
             for d in range(self.dim):
                 acc[d] = 0
@@ -298,6 +307,14 @@ struct VectorIndex(Movable):
             norm = sqrt(norm)
             for d in range(self.dim):
                 self.gmean[g * self.dim + d] = Float32(acc[d] / norm) if norm > 0 else Float32(0)
+            if norm != norm or norm == Float64.MAX or norm > 1e300:
+                bad.append(g)                                # a NaN or infinite value in the group: no mean to rank by
+        self.present = List[UInt8]()
+        for g in range(G):
+            if self.offs[g] == self.offs[g + 1] or g in bad:   # a gap in the ids, or no usable mean: never an answer
+                if len(self.present) == 0:
+                    self.present = List[UInt8](length=ceildiv(G, 8), fill=0xFF)
+                self.present[g >> 3] &= ~(UInt8(1) << UInt8(g & 7))
         _free_device(self._dev)
         self._dev = 0
         if use_gpu and n > 0:
@@ -336,12 +353,14 @@ struct VectorIndex(Movable):
         var ids = self.rows() if unit != VEC_GROUP_MEAN else self.n_groups
         if len(keep) != 0 and len(keep) < ceildiv(ids, 8):
             raise Error("the filter bitmap covers " + String(len(keep) * 8) + " of " + String(ids) + " ids")
-        var gkeep = List[UInt8]()
+        var gkeep = self.present.copy()                    # groups that can answer: those with rows, less the exclusions
         if len(exclude) > 0:
-            gkeep = List[UInt8](length=ceildiv(self.n_groups, 8), fill=0xFF)
+            if len(gkeep) == 0:
+                gkeep = List[UInt8](length=ceildiv(self.n_groups, 8), fill=0xFF)
             for g in exclude:
-                if 0 <= g < self.n_groups:
-                    gkeep[g >> 3] &= ~(UInt8(1) << UInt8(g & 7))
+                if g < 0 or g >= self.n_groups:
+                    raise Error("exclude: no group " + String(g))
+                gkeep[g >> 3] &= ~(UInt8(1) << UInt8(g & 7))
         var use_gpu = self._dev != 0 if device == -1 else device == 1
         if use_gpu:
             if self._dev == 0:
@@ -405,7 +424,9 @@ def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
     var scores = List[Float32]()
     if unit == VEC_ROWS:
         for r in range(idx.rows()):
-            scores.append(_dot(idx.data, r * idx.dim, q, idx.dim) if _keep_bit(keep, r) else ninf)
+            var ok = _keep_bit(keep, r) and (len(gkeep) == 0 or _keep_bit(gkeep, idx.group[r]))
+            var s = _dot(idx.data, r * idx.dim, q, idx.dim) if ok else ninf
+            scores.append(s if s == s else ninf)
     elif unit == VEC_GROUP_MAX:
         for g in range(idx.n_groups):
             var best = ninf
@@ -413,16 +434,15 @@ def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
                 for j in range(Int(idx.offs[g]), Int(idx.offs[g + 1])):
                     var r = Int(idx.order[j])
                     if _keep_bit(keep, r):
-                        best = max(best, _dot(idx.data, r * idx.dim, q, idx.dim))
+                        var s = _dot(idx.data, r * idx.dim, q, idx.dim)
+                        if s == s:
+                            best = max(best, s)
             scores.append(best)
     else:
         for g in range(idx.n_groups):
             var ok = _keep_bit(keep, g) and _keep_bit(gkeep, g)
-            scores.append(_dot(idx.gmean, g * idx.dim, q, idx.dim) if ok else ninf)
-    if unit == VEC_ROWS and len(gkeep) > 0:
-        for r in range(idx.rows()):
-            if not _keep_bit(gkeep, idx.group[r]):
-                scores[r] = ninf
+            var s = _dot(idx.gmean, g * idx.dim, q, idx.dim) if ok else ninf
+            scores.append(s if s == s else ninf)
     return _top(scores, k)
 
 
@@ -433,7 +453,6 @@ def _upload(idx: VectorIndex) raises -> Int:
         if not gpu_available():
             return 0
         var ctx = DeviceContext()
-        var n = idx.rows()
         var vb = ctx.enqueue_create_buffer[DType.float32](max(len(idx.data), 1))
         ctx.enqueue_copy(dst_buf=vb, src_ptr=idx.data.unsafe_ptr())
         var gb = ctx.enqueue_create_buffer[DType.float32](max(len(idx.gmean), 1))
@@ -445,10 +464,16 @@ def _upload(idx: VectorIndex) raises -> Int:
         var fb = ctx.enqueue_create_buffer[DType.int32](max(len(idx.offs), 1))
         if len(idx.offs) > 0:
             ctx.enqueue_copy(dst_buf=fb, src_ptr=idx.offs.unsafe_ptr())
+        var g32 = List[Int32](length=len(idx.group), fill=0)
+        for r in range(len(idx.group)):
+            g32[r] = Int32(idx.group[r])
+        var grb = ctx.enqueue_create_buffer[DType.int32](max(len(g32), 1))
+        if len(g32) > 0:
+            ctx.enqueue_copy(dst_buf=grb, src_ptr=g32.unsafe_ptr())
         ctx.synchronize()
-        _ = n
+        _ = g32^
         var mem = unsafe_alloc[_VecDevice](1)
-        mem.unsafe_write(_VecDevice(ctx^, vb^, gb^, ob^, fb^))
+        mem.unsafe_write(_VecDevice(ctx^, vb^, gb^, ob^, fb^, grb^))
         return Int(mem)
     else:
         return 0
@@ -473,51 +498,39 @@ def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
         var dim = idx.dim
         var qb = ctx.enqueue_create_buffer[DType.float32](dim)
         ctx.enqueue_copy(dst_buf=qb, src_ptr=q.unsafe_ptr())
-        # row filter; for VEC_ROWS with excluded groups, the group mask folds into the row mask on the host
-        var rowkeep = keep.copy()
-        if unit == VEC_ROWS and len(gkeep) > 0:
-            if len(rowkeep) == 0:
-                rowkeep = List[UInt8](length=ceildiv(idx.rows(), 8), fill=0xFF)
-            for r in range(idx.rows()):
-                if not _keep_bit(gkeep, idx.group[r]):
-                    rowkeep[r >> 3] &= ~(UInt8(1) << UInt8(r & 7))
-        var kb = ctx.enqueue_create_buffer[DType.uint8](max(len(rowkeep), 1))
-        if len(rowkeep) > 0:
-            ctx.enqueue_copy(dst_buf=kb, src_ptr=rowkeep.unsafe_ptr())
-        var keep_a = Int64(Int(kb.unsafe_ptr())) if len(rowkeep) > 0 else Int64(0)
+        var kb = ctx.enqueue_create_buffer[DType.uint8](max(len(keep), 1))
+        if len(keep) > 0:
+            ctx.enqueue_copy(dst_buf=kb, src_ptr=keep.unsafe_ptr())
+        var keep_a = Int64(Int(kb.unsafe_ptr())) if len(keep) > 0 else Int64(0)
         var gk = ctx.enqueue_create_buffer[DType.uint8](max(len(gkeep), 1))
         if len(gkeep) > 0:
             ctx.enqueue_copy(dst_buf=gk, src_ptr=gkeep.unsafe_ptr())
         var gkeep_a = Int64(Int(gk.unsafe_ptr())) if len(gkeep) > 0 else Int64(0)
-        var m = idx.rows() if unit == VEC_ROWS else idx.n_groups
+        var n = idx.rows()
+        var m = n if unit == VEC_ROWS else idx.n_groups
         var sb = ctx.enqueue_create_buffer[DType.float32](max(m, 1))
         var ib = ctx.enqueue_create_buffer[DType.int32](max(m, 1))
-        var warps_per_block = _BLOCK // _WARP
+        var wpb = _BLOCK // _WARP
+        var group_a = Int64(Int(dev[].group.unsafe_ptr()))
+        var q_a = Int64(Int(qb.unsafe_ptr()))
         if unit == VEC_ROWS:
-            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].vecs.unsafe_ptr())), Int64(Int(qb.unsafe_ptr())), Int64(Int(sb.unsafe_ptr())),
-                Int64(Int(ib.unsafe_ptr())), keep_a, Int64(m), Int64(dim), grid_dim=ceildiv(m, warps_per_block), block_dim=_BLOCK)
+            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].vecs.unsafe_ptr())), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
+                keep_a, gkeep_a, group_a, Int64(n), Int64(dim), grid_dim=ceildiv(n, wpb), block_dim=_BLOCK)
         elif unit == VEC_GROUP_MAX:
-            ctx.enqueue_function[_group_max_kernel](Int64(Int(dev[].vecs.unsafe_ptr())), Int64(Int(qb.unsafe_ptr())), Int64(Int(dev[].order.unsafe_ptr())),
-                Int64(Int(dev[].offs.unsafe_ptr())), Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), keep_a, gkeep_a, Int64(m), Int64(dim),
-                grid_dim=ceildiv(m, warps_per_block), block_dim=_BLOCK)
-        else:
-            # group means as rows: keep = the group filter AND the exclusions, folded on the host
-            var gm = keep.copy()
-            if len(gkeep) > 0:
-                if len(gm) == 0:
-                    gm = gkeep.copy()
-                else:
-                    for i in range(len(gkeep)):
-                        gm[i] &= gkeep[i]
-            var gmb = ctx.enqueue_create_buffer[DType.uint8](max(len(gm), 1))
-            if len(gm) > 0:
-                ctx.enqueue_copy(dst_buf=gmb, src_ptr=gm.unsafe_ptr())
-            var gm_a = Int64(Int(gmb.unsafe_ptr())) if len(gm) > 0 else Int64(0)
-            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].gmean.unsafe_ptr())), Int64(Int(qb.unsafe_ptr())), Int64(Int(sb.unsafe_ptr())),
-                Int64(Int(ib.unsafe_ptr())), gm_a, Int64(m), Int64(dim), grid_dim=ceildiv(m, warps_per_block), block_dim=_BLOCK)
+            # every row scored in parallel (filtered rows and rows of excluded groups -inf), then each group's max
+            var rs = ctx.enqueue_create_buffer[DType.float32](max(n, 1))
+            var ri = ctx.enqueue_create_buffer[DType.int32](max(n, 1))
+            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].vecs.unsafe_ptr())), q_a, Int64(Int(rs.unsafe_ptr())), Int64(Int(ri.unsafe_ptr())),
+                keep_a, gkeep_a, group_a, Int64(n), Int64(dim), grid_dim=ceildiv(n, wpb), block_dim=_BLOCK)
+            ctx.enqueue_function[_segmax_kernel](Int64(Int(rs.unsafe_ptr())), Int64(Int(dev[].order.unsafe_ptr())), Int64(Int(dev[].offs.unsafe_ptr())),
+                Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), Int64(m), grid_dim=ceildiv(m, wpb), block_dim=_BLOCK)
             ctx.synchronize()
-            _ = gm^
-            _ = gmb^
+            _ = rs^
+            _ = ri^
+        else:
+            # the group means are the rows; keep filters groups, gkeep takes out empty and excluded ones (group id = row id)
+            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].gmean.unsafe_ptr())), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
+                keep_a, gkeep_a, Int64(0), Int64(m), Int64(dim), grid_dim=ceildiv(m, wpb), block_dim=_BLOCK)
         # exact top-k: tiles of 2,048 sorted in shared memory, the winners merged until one tile is left
         var cur_s = sb^
         var cur_i = ib^
@@ -542,11 +555,10 @@ def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
         _ = qb^
         _ = kb^
         _ = gk^
-        _ = rowkeep^
         var out = List[Hit]()
         var ninf = _neg_inf()
         for j in range(min(k, cur_m)):
-            if hs[j] == ninf or hi[j] == _NONE_ID:
+            if hs[j] == ninf or hs[j] != hs[j] or hi[j] == _NONE_ID:
                 break
             out.append(Hit(Int(hi[j]), hs[j]))
         return out^

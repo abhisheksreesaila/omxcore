@@ -116,6 +116,12 @@ def run(n_groups: Int, per: Int, dim: Int, seed: UInt64) raises:
         for k in [1, 10, 100, 512]:
             same(ids(idx.search(q, k, VEC_ROWS, device=dev)), brute(dot, all_ok, k), "rows k=" + String(k) + where)
             same(ids(idx.search(q, k, VEC_ROWS, keep=bitmap(keep_ok), device=dev)), brute(dot, keep_ok, k), "rows filtered k=" + String(k) + where)
+        # rows of excluded groups leave the answer (VEC_ROWS + exclude)
+        var rok = keep_ok.copy()
+        for r in range(n):
+            if groups[r] == groups[3] or groups[r] == 0:
+                rok[r] = False
+        same(ids(idx.search(q, 30, VEC_ROWS, keep=bitmap(keep_ok), exclude=[groups[3], 0], device=dev)), brute(dot, rok, 30), "rows excluded" + where)
         var top2 = ids(idx.search(q, 2, VEC_ROWS, device=dev))
         expect(top2[0] == 3 and top2[1] == 5, "the tie goes to the lower row id" + where)
         # group max over kept rows, two groups excluded
@@ -155,7 +161,35 @@ def run(n_groups: Int, per: Int, dim: Int, seed: UInt64) raises:
     print("ok", tag, "groups", n_groups, "gpu" if idx.on_gpu() else "cpu only")
 
 
+def edge_cases() raises:
+    """From the review: a group id with no rows is never an answer; a NaN score is never an answer (CPU and GPU agree);
+    an exclusion that names no group raises."""
+    var data: List[Float32] = [1, 0,  0, 1,  -1, 0,  0.5, 0]
+    var nan = Float32(from_bits=UInt32(0x7FC00000))
+    data[2] = nan                                     # row 1's vector is NaN
+    var idx = VectorIndex(2)
+    idx.add_rows(data, [0, 1, 3, 3])                  # group 2 has no rows
+    idx.build(use_gpu=True)
+    var q: List[Float32] = [1, 0]
+    var devices = List[Int]()
+    devices.append(0)
+    if idx.on_gpu():
+        devices.append(1)
+    for dev in devices:
+        var where = " gpu" if dev == 1 else " cpu"
+        same(ids(idx.search(q, 10, VEC_ROWS, device=dev)), [0, 3, 2], "NaN row left out" + where)
+        same(ids(idx.search(q, 10, VEC_GROUP_MEAN, device=dev)), [0, 3], "empty group 2 and the NaN group 1 left out" + where)
+        same(ids(idx.search(q, 10, VEC_GROUP_MAX, device=dev)), [0, 3], "group max: no empty group, no NaN group" + where)
+        try:
+            _ = idx.search(q, 3, VEC_GROUP_MEAN, exclude=[9], device=dev)
+            raise Error("FAILED: exclude of a missing group must raise")
+        except e:
+            expect("no group 9" in String(e), "clear error: " + String(e))
+    print("ok edge cases")
+
+
 def main() raises:
+    edge_cases()
     run(12, 9, 48, 1)              # small: one tile
     run(400, 13, 768, 2)           # 5,200 rows of 768: three tiles, two passes
     run(3000, 10, 64, 3)           # 30,000 rows: 15 tiles, k 512 -> two merge passes
