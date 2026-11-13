@@ -106,6 +106,16 @@ runs a SQL string through `build/mx` and DuckDB and compares typed values; tests
 save keeps the old file; dropping a handle cancels and frees. Engine functions take `job: JobCtl = JobCtl()` (a plain call passes none; SQL carries it in `PlannerOptions.job`). The serial build runs a job inside its start call.
 Rules, what is checked where, and the tests: `docs/omxcore-mojo-api.md` section 8c; `mojo/tests/test_job.mojo`, `test_jobs.mojo`.
 
+## Video: MP4 demux and NVDEC decode on the GPU (F-226)
+
+`open_mp4_video(path)` (`mp4.mojo`) reads only the `moov` box and gives each sample's byte offset, size, pts and keyframe flag;
+`VideoDecoder(path, ctx).frames(times)` (`video.mojo`) returns the frame played at each time as uint8 (N, 3, H, W) in a
+`DeviceBuffer` of the caller's `DeviceContext`. NVIDIA's `libnvcuvid` is opened with dlopen (`OwnedDLHandle`), so the
+package links nothing new; `nvdec_available()` asks first, and without NVDEC every entry raises a clear error. AV1 only so
+far. MAX's context is the CUDA primary context, so the decoder and the engine share it. Numbers and choices: decision
+D-R13 and the journal in `docs/goals/robotics/`. Tests: `mojo/tests/test_video_decode.mojo` (kernel, demux, every route
+to a frame gives the same bytes), `tests/test_robot_frames_native.py` (against PyAV, through `mojo/tools/video_probe.mojo`).
+
 ## Build switches (F-138b): the package on an app with no GPU, thread pool or C codecs
 
 Three compile-time switches, read when the app builds (`mojo build ... -D NAME`), not when the package is built. Each

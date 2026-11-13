@@ -88,12 +88,12 @@ Needs: F-224
 - [ ] SQL: `ORDER BY dot(vec, :q) DESC LIMIT k` and a `nearest(vec, :q, k)` table form, mixed with WHERE on any column; the query vector a bound parameter
 - [ ] ids equal a NumPy brute force (`tests/test_robot_search.py` cases, ported); equal the Python reference on the 29,124-moment pool; warm answer on the 3090 faster than torch's (today ~1 ms by example, 41 ms with a filter through DuckDB)
 
-## F-226 video as a reference column, decoded on the GPU by the engine (NVDEC from Mojo) [todo] (riskiest: spike first)
+## F-226 video as a reference column, decoded on the GPU by the engine (NVDEC from Mojo) [doing] (riskiest: spike first)
 Needs: none
-- [ ] spike: an MP4 (ISO BMFF) demuxer in Mojo (moov, stsz / stco / stts / stss: each frame's byte range and time) feeding NVIDIA's decoder through `libnvcuvid` (FFI), frames landing in device memory on the engine's DeviceContext; one LeRobot AV1 file decoded, frames equal to PyAV within 3/255. Go / no-go recorded in decisions with the frames/s
-- [ ] `frames(table, rows)` returns uint8 frames on the device for any (file, timestamp) rows, one decoder session per file, GOP-aware seeking
-- [ ] at least torchcodec's 1,591 frames/s at 640x480 on the 3090; a clear error on a machine without NVDEC (Mac: VideoToolbox is a later ticket)
-- [ ] tests: `mojo/tests/test_video_decode.mojo` + `tests/test_robot_frames_native.py` against PyAV
+- [x] spike: an MP4 (ISO BMFF) demuxer in Mojo (moov, stsz / stco / stts / stss: each frame's byte range and time) feeding NVIDIA's decoder through `libnvcuvid` (FFI), frames landing in device memory on the engine's DeviceContext; one LeRobot AV1 file decoded, frames equal to PyAV within 3/255. Go / no-go recorded in decisions with the frames/s (D-R13: GO; `mojo/omxcore/mp4.mojo`, `mojo/omxcore/video.mojo`)
+- [ ] `frames(table, rows)` returns uint8 frames on the device for any (file, timestamp) rows, one decoder session per file, GOP-aware seeking (done for one file: `VideoDecoder(path, ctx).frames(times)`; left: the table / rows entry over F-227's reference columns, a session per file kept between calls)
+- [ ] at least torchcodec's 1,591 frames/s at 640x480 on the 3090 (met: 2,200 steady on the reference workload, torchcodec 1,513 back to back; 5,600 at 256x256; 4,340 dense); a clear error on a machine without NVDEC (written: `nvdec_available()` and "video decode on the GPU needs NVIDIA's decoder ..."; not yet run on a machine without one) (Mac: VideoToolbox is a later ticket)
+- [x] tests: `mojo/tests/test_video_decode.mojo` + `tests/test_robot_frames_native.py` against PyAV
 
 ## F-227 open a LeRobot v3 dataset where it sits, in the engine [todo]
 Needs: F-228 for state / action columns

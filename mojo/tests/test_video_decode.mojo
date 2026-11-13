@@ -1,0 +1,163 @@
+# F-226: MP4 demux and NVDEC decode in Mojo. The pixel oracle is PyAV (tests/test_robot_frames_native.py); this test
+# checks what needs no Python: the conversion kernel against the formula on the CPU, the demuxer's sample table for a
+# known file, and that every route to a frame (one batch, one time at a time, out of order, repeated, dense forward
+# decoding) gives the same bytes. Skips cleanly without the LeRobot file in the Hugging Face cache or without NVDEC.
+from std.os import getenv
+from std.os.path import exists
+from std.math import ceildiv
+from max.gpu.host import DeviceContext, DeviceBuffer
+from omxcore.mp4 import open_mp4_video
+from omxcore.video import VideoDecoder, nvdec_available, decode_frames, nv12_to_rgb_kernel
+
+
+def expect(cond: Bool, what: String) raises:
+    if not cond:
+        raise Error("FAILED: " + what)
+
+
+def _so100() -> String:
+    var hub = getenv("HOME") + "/.cache/huggingface/hub/datasets--lerobot--svla_so100_pickplace/snapshots/728583b5eaf9e739a7f119e2def466fa1d552402"
+    return hub + "/videos/observation.images.top/chunk-000/file-000.mp4"
+
+
+def _host(ctx: DeviceContext, buf: DeviceBuffer[DType.uint8], n: Int) raises -> List[UInt8]:
+    var out = List[UInt8](length=n, fill=0)
+    ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=buf)
+    ctx.synchronize()
+    return out^
+
+
+def _frame(xs: List[UInt8], i: Int, size: Int) -> List[UInt8]:
+    var out = List[UInt8](capacity=size)
+    for k in range(i * size, (i + 1) * size):
+        out.append(xs[k])
+    return out^
+
+
+def _same(a: List[UInt8], b: List[UInt8]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+def test_kernel(ctx: DeviceContext) raises:
+    """NV12 with a pitch wider than the picture, BT.601 limited range, against the same formula on the CPU."""
+    var w = 6
+    var h = 4
+    var pitch = 8
+    var nv12 = List[UInt8](length=pitch * h * 3 // 2, fill=0)
+    for y in range(h):
+        for x in range(w):
+            nv12[y * pitch + x] = UInt8((y * 61 + x * 37 + 16) % 236 + 16)
+    for y in range(h // 2):
+        for x in range(w // 2):
+            nv12[pitch * h + y * pitch + 2 * x] = UInt8((x * 90 + y * 50 + 30) % 225 + 16)
+            nv12[pitch * h + y * pitch + 2 * x + 1] = UInt8((x * 40 + y * 120 + 200) % 225 + 16)
+    var src = ctx.enqueue_create_buffer[DType.uint8](len(nv12))
+    ctx.enqueue_copy(dst_buf=src, src_ptr=nv12.unsafe_ptr())
+    var dst = ctx.enqueue_create_buffer[DType.uint8](3 * w * h)
+    ctx.enqueue_function[nv12_to_rgb_kernel](Int64(Int(src.unsafe_ptr())), Int64(pitch), Int64(pitch * h),
+                                             Int64(Int(dst.unsafe_ptr())), Int64(w), Int64(h), Int64(0), Int64(0),
+                                             grid_dim=1, block_dim=256)
+    var got = _host(ctx, dst, 3 * w * h)            # synchronizes: the upload from `nv12` is done, and nv12 is read below
+    var worst = 0
+    for y in range(h):
+        for x in range(w):
+            var l = (Float64(nv12[y * pitch + x]) - 16.0) * 1.164383
+            var c = pitch * h + (y // 2) * pitch + (x // 2) * 2
+            var u = Float64(nv12[c]) - 128.0
+            var v = Float64(nv12[c + 1]) - 128.0
+            var want = List[Float64]()
+            want.append(l + 1.596027 * v)
+            want.append(l - 0.391762 * u - 0.812968 * v)
+            want.append(l + 2.017232 * u)
+            for ch in range(3):
+                var e = Int(min(max(want[ch], 0.0), 255.0))
+                var g = Int(got[ch * w * h + y * w + x])
+                worst = max(worst, abs(e - g))
+    expect(worst <= 1, "kernel: NV12 -> RGB within 1 of the CPU formula (worst " + String(worst) + ")")
+    print("ok kernel (worst difference", worst, ")")
+
+
+def test_demux(path: String) raises:
+    var v = open_mp4_video(path)
+    expect(v.codec == "av01" and v.width == 640 and v.height == 480, "demux: av01 640x480")
+    expect(v.timescale == 15360, "demux: timescale 15360")
+    expect(v.samples() == 19631, "demux: 19631 samples, got " + String(v.samples()))
+    expect(v.keyframes() == 9829, "demux: 9829 keyframes, got " + String(v.keyframes()))
+    expect(len(v.config) == 13 and v.config[0] == 0x0A, "demux: av1C holds one sequence header OBU (13 bytes)")
+    expect(v.offset[0] == 48 and v.size[0] == 30393 and v.pts[0] == 0 and v.key[0], "demux: sample 0")
+    expect(v.offset[1] == 30441 and v.size[1] == 40 and v.pts[1] == 512 and not v.key[1], "demux: sample 1")
+    expect(v.played_at(0.0) == 0 and v.played_at(-3.0) == 0, "played_at: before the first frame -> the first")
+    expect(v.played_at(512.0 / 15360.0) == 1 and v.played_at(1023.0 / 15360.0) == 1, "played_at: the frame whose interval holds t")
+    expect(v.played_at(1e9) == v.samples() - 1, "played_at: past the end -> the last")
+    expect(v.key_before(1) == 0 and v.key_before(2) == 2, "key_before")
+    var refused = False
+    try:
+        _ = open_mp4_video("test_video_decode_not_mp4.txt")
+    except e:
+        refused = "couldn't open" in String(e)
+    expect(refused, "demux: a missing file raises a clear error")
+    with open("not_mp4.bin", "w") as f:
+        f.write("this is not a video file at all, just text")
+    refused = False
+    try:
+        _ = open_mp4_video("not_mp4.bin")
+    except e:
+        refused = "not an MP4" in String(e)
+    expect(refused, "demux: a non-MP4 file raises 'not an MP4'")
+    print("ok demux")
+
+
+def test_decode(path: String, ctx: DeviceContext) raises:
+    var dec = VideoDecoder(path, ctx)
+    var w = dec.width()
+    var h = dec.height()
+    var size = 3 * w * h
+    expect(w == 640 and h == 480, "decode: 640x480")
+    # a batch with repeats, out of order, before the start and past the end
+    var times: List[Float64] = [2.25, 0.5, 0.0, 10.0, 0.5, -1.0, 1e9, 3.0 + 1.0 / 30.0]
+    var batch = _host(ctx, dec.frames(times), len(times) * size)
+    # each time alone (a fresh seek every call)
+    for i in range(len(times)):
+        var one: List[Float64] = [times[i]]
+        var alone = _host(ctx, dec.frames(one), size)
+        expect(_same(_frame(batch, i, size), alone), "decode: frame " + String(i) + " in a batch equals the same time alone")
+    expect(_same(_frame(batch, 1, size), _frame(batch, 4, size)), "decode: a repeated time gives the same frame")
+    expect(_same(_frame(batch, 2, size), _frame(batch, 5, size)), "decode: a time before the start gives the first frame")
+    # dense forward decoding (no seeks) reaches the same bytes as a seek to a non-keyframe
+    var dense = List[Float64]()
+    for k in range(0, 120):
+        dense.append(Float64(k) / 30.0)
+    var seeks0 = dec.seeks
+    var run = _host(ctx, dec.frames(dense), len(dense) * size)
+    expect(dec.seeks - seeks0 == 1, "decode: one forward run seeks once, got " + String(dec.seeks - seeks0))
+    expect(_same(_frame(run, 15, size), _frame(batch, 1, size)), "decode: 0.5 s by a forward run equals 0.5 s by a seek")
+    expect(_same(_frame(run, 91, size), _frame(batch, 7, size)), "decode: frame 91 (not a keyframe) by a run equals by a seek")
+    # not all one colour (a decoder that returned blank frames would pass the comparisons above)
+    var lo = 255
+    var hi = 0
+    for k in range(0, size, 997):
+        lo = min(lo, Int(batch[k]))
+        hi = max(hi, Int(batch[k]))
+    expect(hi - lo > 64, "decode: frames have content (range " + String(lo) + ".." + String(hi) + ")")
+    var once = _host(ctx, decode_frames(path, [Float64(2.25)], ctx), size)
+    expect(_same(once, _frame(batch, 0, size)), "decode_frames equals the session")
+    print("ok decode (seeks", dec.seeks, "samples fed", dec.fed, ")")
+
+
+def main() raises:
+    var path = _so100()
+    if not exists(path):
+        print("skip: the SO-100 video is not in the Hugging Face cache")
+        return
+    test_demux(path)
+    if not nvdec_available():
+        print("skip decode: no NVDEC on this machine")
+        return
+    var ctx = DeviceContext()
+    test_kernel(ctx)
+    test_decode(path, ctx)
