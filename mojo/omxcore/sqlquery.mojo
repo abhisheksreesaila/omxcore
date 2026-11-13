@@ -1573,9 +1573,15 @@ def run_stages[P: Planner](mut run: QueryRun, mut catalog: Catalog, var st: SqlS
 # ── inlining ─────────────────────────────────────────────────────────────────────────────────────────
 
 def _inlinable(k: SqlStatement) -> Bool:
-    """A derived table or CTE that is only a filter and a projection of one source: `SELECT cols | expressions FROM t [WHERE p]`."""
-    if k.no_from or k.set_op != SET_NONE or len(k.ctes) > 0 or k.has_right or len(k.extra) > 0 or k.table_kid >= 0 or k.join_on >= 0:
+    """A derived table or CTE that is only a filter and a projection of one source, or (F-223) of an inner join of named tables:
+    `SELECT cols | expressions FROM t [, u ... | JOIN u ON ...] [WHERE p]`."""
+    if k.no_from or k.set_op != SET_NONE or len(k.ctes) > 0 or k.table_kid >= 0:
         return False
+    if k.has_right and (k.join_kind != JK_INNER or len(k.join_using) > 0 or k.right_kid >= 0 or k.right_is_file or len(k.right_cols) > 0 or k.from_subquery):
+        return False
+    for x in k.extra:
+        if x.kid >= 0 or x.is_file or len(x.cols) > 0:
+            return False
     if len(k.group_by) > 0 or k.having >= 0 or k.distinct or len(k.order_by) > 0 or k.limit >= 0 or k.offset > 0 or len(k.wins) > 0 or k.qualify >= 0:
         return False
     for i in range(len(k.exprs)):
@@ -1647,6 +1653,12 @@ def try_inline[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlS
     if k.table_kid >= 0 or run.find_cte(k.table) >= 0 or catalog.view_index(k.table) >= 0:
         return False
     var star_kid = len(k.items) == 1 and k.items[0].star
+    if k.has_right:                                             # F-223: an inner join's other tables are named tables too (a CTE or a view is read on its own)
+        if star_kid or run.find_cte(k.right_table) >= 0 or catalog.view_index(k.right_table) >= 0:
+            return False
+        for x in k.extra:
+            if run.find_cte(x.name) >= 0 or catalog.view_index(x.name) >= 0:
+                return False
     var key = lower_ascii(shown)
     for it in st.items:
         if it.star and not star_kid and it.alias.byte_length() > 0 and lower_ascii(it.alias) != key:
@@ -1664,6 +1676,29 @@ def try_inline[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlS
     for it in st.items:
         if it.has_alias:
             own_aliases.append(lower_ascii(it.alias))
+    # F-223 (review): kept in place when a name would mean something else once inlined: two of the derived table's columns share a name (the first is
+    # the one read), an alias of the statement's is also a name of the derived table's (ORDER BY reads the alias first, the rewrite would read the column),
+    # or a column of a table under it (GROUP BY and WHERE would read that column, or find the name ambiguous)
+    for j in range(len(names)):
+        for i in range(j):
+            if names[i] == names[j]:
+                return False
+        if names[j] in own_aliases:
+            return False
+    var under_tables = List[String]()
+    under_tables.append(k.table)
+    if k.has_right:
+        under_tables.append(k.right_table)
+        for x in k.extra:
+            under_tables.append(x.name)
+    for tn in under_tables:
+        var si = catalog.find(tn)
+        if si < 0:
+            return False
+        ref tt = catalog.sources[si].table
+        for c in range(tt.columns()):
+            if lower_ascii(tt.name(c)) in own_aliases:
+                return False
     var before = len(st.exprs)
     var pick = List[Int](length=before, fill=-1)
     for n in range(before):
@@ -1730,6 +1765,8 @@ def try_inline[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlS
     var kw = -1
     if kcopy >= 0:
         kw = copy_expr(k, kcopy, st)
+    if k.join_on >= 0:                                           # an inner join's ON is a conjunct of the WHERE
+        kw = and_node(st, copy_expr(k, k.join_on, st), kw)
     st.where = and_node(st, kw, st.where)
     var table = k.table
     var talias = k.table_alias
@@ -1737,6 +1774,20 @@ def try_inline[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlS
     st.table_alias = talias
     st.table_is_file = False
     st.table_kid = -1
+    if k.has_right:                                              # F-223: the derived table's tables become the statement's, joined as before (inner joins, their conditions in the WHERE)
+        var rt = k.right_table
+        var ra = k.right_alias
+        st.has_right = True
+        st.right_table = rt
+        st.right_alias = ra
+        st.right_is_file = False
+        st.right_line = k.right_line
+        st.right_col = k.right_col
+        st.right_kid = -1
+        st.comma_join = True
+        st.join_kind = JK_INNER
+        st.join_on = -1
+        st.extra = k.extra.copy()
     if ci >= 0:
         run.steps.append("CTE " + run.ctes[ci].name + ": inlined into the query that reads it (its filter and columns merged, nothing materialized)")
     else:

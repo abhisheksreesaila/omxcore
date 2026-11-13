@@ -892,6 +892,9 @@ struct Program(Movable):
     var text_ns: Int                 # ... and how long that took
     var day_tabs: Int                # F-156: the per-day tables (a date function of one column, answered once per day of the column's range)
     var day_days: Int                # ... over how many days
+    var pre_n: Int                   # F-223: the predicate's first `pre_n` instructions compute the probe table's own filter into `pre_reg`, the rest compute the
+    var pre_reg: Int                 # conditions over the joined columns into `post_reg` (reading nothing of the first part's but its result), then AND the two:
+    var post_reg: Int                # a fused join may run the first part, probe the rows that pass, and run the rest on those (-1: no such split)
 
     def __init__(out self, n_table_cols: Int):
         self.pred = List[Int32]()
@@ -933,6 +936,9 @@ struct Program(Movable):
         self.text_ns = 0
         self.day_tabs = 0
         self.day_days = 0
+        self.pre_n = -1
+        self.pre_reg = -1
+        self.post_reg = -1
 
     def add_conv(mut self, why: String):
         for c in self.conv:
@@ -1660,10 +1666,12 @@ def cpu_code(p: Program) -> List[Int32]:
     var dead = prune_dead(all, p.prune_below, p.pred_reg) if p.prune_below >= 0 else List[Bool](length=max(len(all) // 5, 1), fill=False)
     var words = List[Int32]()                              # the instructions that stay
     var sec = List[Int]()                                  # and the section of each: 0 predicate, 1 body, 2 aggregates
+    var pre = List[Bool]()                                 # ... and whether it is in the predicate's first part (F-223, `Program.pre_n`)
     for i in range(len(all) // 5):
         if dead[i]:
             continue
         sec.append(0 if i < n_pred else (1 if i < n_pred + n_body else 2))
+        pre.append(i < p.pre_n)
         for k in range(5):
             words.append(all[i * 5 + k])
     var out = List[Int32]()
@@ -1672,9 +1680,10 @@ def cpu_code(p: Program) -> List[Int32]:
     counts.append(0)
     counts.append(0)
     var n = len(words) // 5
+    var n_pre = 0                                          # the kernel's instructions of the predicate's first part
     var i = 0
     while i < n:
-        if p.prune_below >= 0 and i + 2 < n and sec[i] == sec[i + 2] and Int(words[(i + 2) * 5]) == OP_ICMP:
+        if p.prune_below >= 0 and i + 2 < n and sec[i] == sec[i + 2] and pre[i] == pre[i + 2] and Int(words[(i + 2) * 5]) == OP_ICMP:
             var o1 = Int(words[i * 5])
             var o2 = Int(words[(i + 1) * 5])
             if (o1 == OP_LOADI and o2 == OP_LOAD_CONST) or (o1 == OP_LOAD_CONST and o2 == OP_LOADI):
@@ -1693,14 +1702,19 @@ def cpu_code(p: Program) -> List[Int32]:
                     out.append(words[cst * 5 + 2])         # the constant
                     out.append(words[j * 5 + 4])           # the comparison
                     counts[sec[i]] += 1
+                    n_pre += 1 if pre[i] else 0
                     i += 3
                     continue
         for k in range(5):
             out.append(words[i * 5 + k])
         counts[sec[i]] += 1
+        n_pre += 1 if pre[i] else 0
         i += 1
+    # words 9-11 (F-223): the predicate's first part (its instruction count and result) and the second part's result; word 8 (the front stage's
+    # predicate mode) is set by the fused join that uses them (jfront.front_spec)
+    var split = p.pre_n >= 0 and p.pre_reg >= 0 and p.post_reg >= 0
     var header: List[Int] = [MAGIC, p.n_regs, 0, counts[0], counts[1], counts[2],
-                             p.pred_reg, len(p.cols), 0, 0, 0, 0, 0, 0, 0, 0]
+                             p.pred_reg, len(p.cols), 0, n_pre if split else 0, p.pre_reg if split else -1, p.post_reg if split else -1, 0, 0, 0, 0]
     var code = List[Int32]()
     for h in header:
         code.append(Int32(h))

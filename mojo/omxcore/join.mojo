@@ -492,6 +492,17 @@ def with_probe_filter(q: BoundQuery, t: Int) -> BoundQuery:
 
 # ── a star: one probe table, several dimensions with unique keys, one pass (F-155) ──────────────────────────────────
 
+def _and_chain(mut q: BoundQuery, conj: List[Int], lo: Int, hi: Int) -> Int:
+    """The AND of conjuncts `conj[lo:hi]` (-1 for none)."""
+    if hi <= lo:
+        return -1
+    var acc = conj[lo]
+    for k in range(lo + 1, hi):
+        q.rexprs.append(BExpr(B_AND, BOOL.value, 0, acc, conj[k], 0, "", 0, 0))
+        acc = len(q.rexprs) - 1
+    return acc
+
+
 def final_needed(q: BoundQuery, conj: List[Int]) -> List[Bool]:
     """The global columns the rest of the query reads over the joined rows: the live expressions and the conjuncts `conj` across tables."""
     var cols = List[Bool](length=total_columns(q), fill=False)
@@ -516,9 +527,10 @@ def virtual_schema_multi(tabs: List[SharedTable], cols: List[List[Int]]) raises 
     return t^
 
 
-def star_query(q: BoundQuery, vglobal: List[Int], conj: List[Int]) -> BoundQuery:
+def star_query(q: BoundQuery, vglobal: List[Int], conj: List[Int], n_probe: Int = 0) -> BoundQuery:
     """The single-source query over a star's virtual columns (`vglobal[i]` is the global column that virtual column i is): the rest of the query, with the
-    conjuncts `conj` across tables (and the probe table's own filter) as its WHERE."""
+    conjuncts `conj` across tables (and the probe table's own filter) as its WHERE. F-223: the first `n_probe` conjuncts read only the probe table; with
+    others after them the WHERE is AND(those, the others) (`where_split`), so the pipeline can filter the probe rows before it looks them up."""
     var sq = copy_query(q)
     var colmap = List[Int](length=total_columns(q), fill=-1)
     for i in range(len(vglobal)):
@@ -551,11 +563,13 @@ def star_query(q: BoundQuery, vglobal: List[Int], conj: List[Int]) -> BoundQuery
     sq.edge_b = List[Int]()
     sq.resid = List[Int]()
     sq.where = -1
-    if len(conj) > 0:
-        var acc = conj[0]
-        for k in range(1, len(conj)):
-            sq.rexprs.append(BExpr(B_AND, BOOL.value, 0, acc, conj[k], 0, "", 0, 0))
-            acc = len(sq.rexprs) - 1
-        sq.where = acc
+    var split = n_probe > 0 and n_probe < len(conj)
+    var first = _and_chain(sq, conj, 0, n_probe if split else len(conj))
+    if split:
+        sq.rexprs.append(BExpr(B_AND, BOOL.value, 0, first, _and_chain(sq, conj, n_probe, len(conj)), 0, "", 0, 0))
+        sq.where = len(sq.rexprs) - 1
+        sq.where_split = True
+    else:
+        sq.where = first
     sq.where_text = "the conditions across the tables"
     return sq^

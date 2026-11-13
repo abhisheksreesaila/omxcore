@@ -653,6 +653,27 @@ struct _Emitter(Movable):
     def dict_has(self, d: Int) -> Bool:
         return self.dicts.has_derived(d)
 
+    def where_truth(mut self, q: BoundQuery) raises -> Int:
+        """`truth` of the WHERE. F-223: a split WHERE (`where_split`: AND(the probe table's filter, the rest)) is lowered as its two parts, the second
+        guarded by the first (an error flag fires only where the first passed) and reading nothing else of it, and the program records where the
+        first part ends (`Program.pre_n`): a fused join can then run it before the probe and the rest on the rows that pass."""
+        var x = self.rx[q.where].copy()
+        if not q.where_split or x.op != B_AND or self.guard >= 0:
+            return self.truth(q.where)
+        var a = self.truth(x.a)
+        var n_pre = len(self.p.pred) // 5
+        var saved = self.guard
+        self.guard = self.guard_with(a)
+        var b = self.truth(x.b)
+        self.free(self.guard)
+        self.guard = saved
+        self.p.pre_n = n_pre
+        self.p.pre_reg = a
+        self.p.post_reg = b
+        self.ins(OP_AND, a, a, b)
+        self.free(b)
+        return a
+
     def truth(mut self, cond: Int) raises -> Int:
         """A register that is 1.0 where the condition is true and 0.0 where it is false or unknown."""
         if self.known_ok(cond) and self.may_be_unknown(cond):
@@ -2583,7 +2604,7 @@ def lower_sql(q: BoundQuery, plan: PhysicalPlan, var nullable: List[Bool], var p
         e.ins(OP_NOT, mask, mask)
         e.guard = mask
     if q.where >= 0:
-        pred = e.truth(q.where)                                   # unknown and false both drop the row
+        pred = e.where_truth(q)                                   # unknown and false both drop the row
     e.guard = -1
     if masked:
         if pred >= 0:
@@ -2983,7 +3004,7 @@ def lower_rows(q: BoundQuery, computed: List[Int], var nullable: List[Bool], var
         e.ins(OP_NOT, mask, mask)
         e.guard = mask
     if q.where >= 0:
-        pred = e.truth(q.where)
+        pred = e.where_truth(q)
     e.guard = -1
     if masked:
         if pred >= 0:

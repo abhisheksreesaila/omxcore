@@ -430,6 +430,7 @@ struct BoundQuery(Movable):
     var rorder: List[SortKey]
     var fold_keys: Int               # F-206: >= 0 when this is the first phase of a COUNT(DISTINCT): the first `fold_keys` keys are the query's, the last one is the distinct value
     var fold_dist: List[Int]         # F-206: the aggregates that were COUNT(DISTINCT) (they count the groups of their key with a non-NULL value)
+    var where_split: Bool            # F-223: `where` is AND(the probe table's own filter, the conditions that read the joined columns): a fused join can run the first before its probe
 
     def src_name(self, g: Int) -> String:
         return self.col_names[g] if g < len(self.col_names) else String()
@@ -469,6 +470,7 @@ struct BoundQuery(Movable):
         self.rorder = List[SortKey]()
         self.fold_keys = -1
         self.fold_dist = List[Int]()
+        self.where_split = False
         self.source = -1
         self.rexprs = List[BExpr]()
         self.pexprs = List[BExpr]()
@@ -3032,4 +3034,5 @@ def copy_query(q: BoundQuery) -> BoundQuery:
     c.rorder = q.rorder.copy()
     c.fold_keys = q.fold_keys
     c.fold_dist = q.fold_dist.copy()
+    c.where_split = q.where_split
     return c^

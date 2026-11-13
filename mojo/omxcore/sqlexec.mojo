@@ -38,7 +38,7 @@ from .joincore import JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, no
 from .kernels.hashjoin_cpu import hj_build, JoinMap, MODE_BITS, PM_SEMI, PM_ANTI, PM_ANTI_NA, PM_NONE
 from .kargs import KernelRun
 from .winsql import plan_windows, finish_windows, point_wide_columns, fix_wide_columns, WIN_TABLE
-from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, FusedJoin, StageData, StreamStage, ProbeStream, chunk_join, stream_template, front_spec, jf_front
+from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, pred_splits, FusedJoin, StageData, StreamStage, ProbeStream, chunk_join, stream_template, front_spec, jf_front
 from std.memory import ArcPointer
 from .gpu import DeviceTable, HAS_GPU, gpu_available
 from .rows import RowStage, prepare_rows, execute_rows, _Item
@@ -1436,8 +1436,11 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
         trial = chunk_rows_total(lsrc, ch) >= TWO_PHASE_MIN_ROWS      # (fewer rows make at most that many groups: no trial)
     if gpu.use:                                                       # F-191
         _gpu_open(src, opts, gpu)
-    if fj and not ps and fj.value()[].pred_first and sp.p.pred_reg >= 0 and pred_reads_probe_only(sp.p, fj.value()[].n_probe_cols):
+    if fj and fj.value()[].pred_first and sp.p.pred_reg >= 0 and pred_reads_probe_only(sp.p, fj.value()[].n_probe_cols):
         notes.append("probe filter first: the filter reads only the probe table's columns, so each block of 1,024 rows is filtered before the probe and only the rows that pass are probed")
+    elif fj and pred_splits(sp.p, fj.value()[].n_probe_cols):
+        notes.append("probe filter first: the probe table's own filter runs on each block of 1,024 rows before the probe, so only the rows that pass are probed; " +
+                     "the conditions over the joined columns run on the rows the probe keeps")
     var t_run = perf_counter_ns()
     var ns_load = 0
     opts.job.stage(STAGE_AGGREGATE)
@@ -2774,7 +2777,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
     cat2.sources[0].fixed_rows = psrc_rows
     if streamed:
         _stream_overlay_fix(cat2.sources[0], psrc, vstage, vreal)
-    var jq = star_query(qx, vglobal, conj)
+    var jq = star_query(qx, vglobal, conj, len(conj0))
     if streamed:
         var skip = List[Int]()
         for c in range(len(vtab)):

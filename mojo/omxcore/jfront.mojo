@@ -23,6 +23,12 @@ from .joincore import JoinKeys, KeyPlan, probe_chunk_keys
 comptime DT_NULLMASK = 7
 comptime OP_CMPC = 38        # (kernels_aot/pipeline_cpu.mojo) the opcodes that read a program column; the others read registers
 comptime OP_STR = 40
+comptime OP_FLAG = 49
+# the front stage's predicate mode (header word 8, pipeline_cpu.Prog.pmode): after the probe; before it (F-161: it reads only probe columns); split (F-223:
+# its first part before the probe, the rest after it)
+comptime PM_AFTER = 0
+comptime PM_FIRST = 1
+comptime PM_SPLIT = 2
 
 # how the front stage treats a probe row (F-154): the inner join drops rows without a partner; a LEFT join keeps them (their build columns are NULL);
 # a semi / anti join keeps or drops rows by whether the key is present and gathers nothing (the numbers are the kernel's `PM_*` modes)
@@ -134,7 +140,7 @@ struct FusedJoin(Movable):
         self.fmode = 0
         self.n_probe_cols = probe.columns()
         self.stream = None
-        self.pred_first = False
+        self.pred_first = True                                       # F-223: a filter of the probe table's own runs before the dimensions are probed
         self.probe = probe
         self.build = probe
         self.vprobe = List[Bool]()
@@ -215,14 +221,27 @@ def _align8(n: Int) -> Int:
     return (n + 7) // 8 * 8
 
 
-def pred_reads_probe_only(p: Program, first: Int) -> Bool:
-    """True when no instruction of the predicate reads a column of the build side (program columns from table column `first` on are the build side's)."""
-    for k in range(len(p.pred) // 5):
+def pred_reads_probe_only(p: Program, first: Int, upto: Int = -1) -> Bool:
+    """True when no instruction of the predicate (its first `upto`, all of it for -1) reads a column of the build side (program columns from table
+    column `first` on are the build side's)."""
+    var n = len(p.pred) // 5 if upto < 0 else upto
+    for k in range(n):
         var op = Int(p.pred[5 * k])
         if op == OP_LOAD_COL or op == OP_LOADI or op == OP_CMPC or op == OP_STR or op == OP_ISNULL:
             if p.cols[Int(p.pred[5 * k + 2])] >= first:
                 return False
     return True
+
+
+def pred_splits(p: Program, first: Int) -> Bool:
+    """F-223: the predicate is split (`Program.pre_n`): its first part reads only probe columns, and its second part raises no error (its guard, the first
+    part's result, is not there when the second runs on the rows the probe kept), so the first can run before the probe and the second after it."""
+    if p.pre_n <= 0 or p.pre_reg < 0 or p.post_reg < 0 or p.pred_reg < 0:
+        return False
+    for k in range(p.pre_n, len(p.pred) // 5):
+        if Int(p.pred[5 * k]) == OP_FLAG:
+            return False
+    return pred_reads_probe_only(p, first, p.pre_n)
 
 
 def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpec:
@@ -235,7 +254,9 @@ def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpe
     fs.rows_a = fj.map[].r
     if fj.pred_first and p.pred_reg >= 0 and pred_reads_probe_only(p, fj.n_probe_cols):
         fs.pred_first = True
-        run.code[8] = Int32(1)
+        run.code[8] = Int32(PM_FIRST)
+    elif pred_splits(p, fj.n_probe_cols):
+        run.code[8] = Int32(PM_SPLIT)
     fs.keys_a = fj.keys.pk_addr
     fs.ok_a = fj.keys.po_addr
     fs.n_words = len(p.cols)

@@ -1021,7 +1021,11 @@ struct Prog(Copyable, Movable):
     var n_body: Int
     var n_aggs: Int
     var pred_reg: Int
-    var pred_first: Bool   # F-161 (header word 8): a fused run's predicate reads only the probe table's columns: it runs before the front stage, which probes the rows that pass
+    var pred_first: Bool   # F-161 (header word 8 = 1): a fused run's predicate reads only the probe table's columns: it runs before the front stage, which probes the rows that pass
+    var split: Bool        # F-223 (header word 8 = 2): its first `n_pre` instructions (the probe table's own filter, into `pre_reg`) run before the front stage, the rest
+    var n_pre: Int         # (the conditions over the joined columns, into `post_reg`, reading nothing of the first part but its result, which only guards errors that
+    var pre_reg: Int       # the host made sure cannot fire there) after it, on the rows it kept
+    var post_reg: Int
     var nl: Int      # partial lanes per (agg, group)
     var ovf: LP      # set to 1 by any integer sum (OP_AGG_ISUM) that passes int64; the caller's flag cell
 
@@ -1045,7 +1049,11 @@ struct Prog(Copyable, Movable):
         self.n_body = Int(code[4])
         self.n_aggs = Int(code[5])
         self.pred_reg = Int(code[6])
-        self.pred_first = Int(code[8]) != 0
+        self.pred_first = Int(code[8]) == 1
+        self.split = Int(code[8]) == 2
+        self.n_pre = Int(code[9])
+        self.pre_reg = Int(code[10])
+        self.post_reg = Int(code[11])
         if not has_gids:
             self.nl = WA
         elif n_groups <= LANE_GROUPS:       # a function of the group count alone: the order in which a
@@ -1520,11 +1528,12 @@ def _process_range[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                 var bcols = cols
                 comptime if fused:
                     var pre = p.pred_first and p.pred_reg >= 0       # the predicate (probe columns only) runs on the whole block, the front stage probes the rows that pass
-                    if pre and not first_round:
+                    var split = p.split and p.pred_reg >= 0          # ... or its first part does, and the rest runs on the rows the front stage kept
+                    if (pre or split) and not first_round:
                         nsel = front(k, i0, n, sel, ws)               # (a later round of the same block: the rows are the front stage's own)
-                    elif pre:
-                        _run_ops(p, regs, cols, p.n_pro, p.n_pred, i0, sel, False, n)
-                        var pr0 = regs + p.pred_reg * VEC
+                    elif pre or split:
+                        _run_ops(p, regs, cols, p.n_pro, p.n_pre if split else p.n_pred, i0, sel, False, n)
+                        var pr0 = regs + (p.pre_reg if split else p.pred_reg) * VEC
                         var kk0 = 0
                         for i in range(n):
                             sel[kk0] = Int32(i)
@@ -1537,7 +1546,16 @@ def _process_range[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                     nsel = nsel & FRONT_COUNT_MASK
                     bcols = LP(unsafe_from_address=Int(ws))
                     use_sel = nsel < n
-                    if nsel > 0 and p.pred_reg >= 0 and not pre:
+                    if nsel > 0 and split:
+                        _run_ops(p, regs, bcols, p.n_pro + p.n_pre, p.n_pred - p.n_pre, i0, sel, use_sel, nsel)
+                        var pr = regs + p.post_reg * VEC
+                        var kk = 0
+                        for j in range(nsel):
+                            sel[kk] = sel[j] if use_sel else Int32(j)
+                            kk += 1 if pr[j] != 0.0 else 0
+                        nsel = kk
+                        use_sel = nsel < n
+                    elif nsel > 0 and p.pred_reg >= 0 and not pre:
                         _run_ops(p, regs, bcols, p.n_pro, p.n_pred, i0, sel, use_sel, nsel)
                         var pr = regs + p.pred_reg * VEC
                         var kk = 0
