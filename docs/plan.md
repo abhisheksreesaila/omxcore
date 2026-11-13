@@ -69,6 +69,60 @@ Where the time went at SF10 (Linux, ours minus DuckDB, night run): Q21 +704 ms (
 - Proof: Linux SF10 (daytime): the inner step 495-506 → 348-351 ms (kernel 405 → 255), Q18 ~597 (morning) → 431 (DuckDB 334). M4 (quiet, same rows, best of 5 alternating): Q18 543 → 431 ms; DuckDB's night time there 454: Q18 now beats DuckDB on the M4. Tests: tests/test_f222_sorted_runs.py (37, equal DuckDB; out of order inside and between morsels, a run through every morsel, 1 / 3 / 16 threads, row groups, nullable keys, negative keys, count only, ORDER BY aggregate LIMIT). Full suite 29,975 passed, 0 failed; mojo-test 49 ok. M4: the F-222 tests pass; two M4-only failures predate it (logged in decisions.md).
 - Left for F-223: the 255 ms that remain are mostly the records each morsel writes and the copy into the result (review: reserve each morsel's buffer once, skip the unused hash table in runs mode).
 
+## Robotics in the engine, native (owner 2026-11-13): the engine stands alone, in Mojo, on the GPU
+Brief: docs/briefs/robotics.md · ADR: docs/adr/0001-engine-owns-multimodal-data.md (accepted 2026-11-13) · Reference: `omxcore.robot` (Python, D-R09), whose answers every native ticket must equal.
+Owner, 2026-11-13: "It has to be Mojo. Mojo supports GPU first class... make it faster and better than everybody else. And it exists in the engine." omxplorer is one consumer; anyone else connects through the same documented API and plugin interface. Models stay outside the engine: vectors in, not models.
+Order: F-224 then F-225 (the search, lowest risk, the lever); F-226 (GPU decode) is the riskiest and starts as a spike beside them; then F-227, F-228, F-229, F-230, F-231, F-232. F-223 (SQL kernels at the hardware's limit) resumes after.
+
+## F-224 a VECTOR column: fixed-width float32 rows, held on the CPU and the GPU [todo]
+Needs: none
+- [ ] `ColumnKind` VECTOR with a dimension (`Table.add_vector_column(name, dim)`), validity like the other kinds; `DeviceTable` uploads it once as one contiguous float32 buffer
+- [ ] vectors come in through the API without a copy where the layout allows (Arrow `fixed_size_list<float32, d>` through the C data interface; a raw float32 buffer + count + dim from Mojo)
+- [ ] the Parquet writer and reader round-trip it (`fixed_size_list<float32>`), so an embedded pool is saved and reopened in place
+- [ ] tests: `mojo/tests/test_vector_column.mojo`; Python round trip equal to pyarrow
+
+## F-225 nearest-k on the GPU, with ordinary filters, in Mojo [todo]
+Needs: F-224
+- [ ] a Mojo GPU kernel: dot product of a query (or the mean of several) against a VECTOR column, rows outside the WHERE masked, top-k with ties to the lower row id; a CPU path with SIMD for builds and machines without a GPU
+- [ ] per-group pooling for "best moment per episode" (max) and "episode vector" (mean, normalised), as `omxcore.robot.Index.search` does
+- [ ] SQL: `ORDER BY dot(vec, :q) DESC LIMIT k` and a `nearest(vec, :q, k)` table form, mixed with WHERE on any column; the query vector a bound parameter
+- [ ] ids equal a NumPy brute force (`tests/test_robot_search.py` cases, ported); equal the Python reference on the 29,124-moment pool; warm answer on the 3090 faster than torch's (today ~1 ms by example, 41 ms with a filter through DuckDB)
+
+## F-226 video as a reference column, decoded on the GPU by the engine (NVDEC from Mojo) [todo] (riskiest: spike first)
+Needs: none
+- [ ] spike: an MP4 (ISO BMFF) demuxer in Mojo (moov, stsz / stco / stts / stss: each frame's byte range and time) feeding NVIDIA's decoder through `libnvcuvid` (FFI), frames landing in device memory on the engine's DeviceContext; one LeRobot AV1 file decoded, frames equal to PyAV within 3/255. Go / no-go recorded in decisions with the frames/s
+- [ ] `frames(table, rows)` returns uint8 frames on the device for any (file, timestamp) rows, one decoder session per file, GOP-aware seeking
+- [ ] at least torchcodec's 1,591 frames/s at 640x480 on the 3090; a clear error on a machine without NVDEC (Mac: VideoToolbox is a later ticket)
+- [ ] tests: `mojo/tests/test_video_decode.mojo` + `tests/test_robot_frames_native.py` against PyAV
+
+## F-227 open a LeRobot v3 dataset where it sits, in the engine [todo]
+Needs: F-228 for state / action columns
+- [ ] `open_lerobot(path)` in Mojo: meta/info.json, tasks, episodes and data Parquet as engine tables over the files (no copy), the video reference columns (`<camera>.file`, `<camera>.ts`)
+- [ ] SQL over them equals `tests/test_robot_open.py`'s pyarrow answers
+
+## F-228 Parquet LIST and FIXED_SIZE_LIST of numbers [todo]
+Needs: none
+- [ ] the reader takes one-level lists of float / int leaves (LeRobot's `observation.state`, `action`) as VECTOR or list columns instead of raising "nested: not supported yet"; the writer writes them back
+- [ ] equal to pyarrow on every LeRobot data file in the cache
+
+## F-229 export a LeRobot v3 dataset from the engine [todo]
+Needs: F-227, F-228
+- [ ] the native `export(table, episodes, out)` with D-R11's rules (source video kept byte for byte, rows renumbered, stats from the rows); `lerobot` loads it bit for bit like `tests/test_robot_export.py`
+
+## F-230 the public API and the plugin interface, documented [todo]
+Needs: F-224, F-225
+- [ ] C ABI for open / frames / add_vectors / search / export (the engine's other libraries' pattern), the Python package `omxcore.robot` becomes a thin layer over it with the same answers
+- [ ] the embedder plugin interface: an outside model (omxplorer's runner, a notebook, a third party) hands vectors in; the engine never loads a model. EmbeddingGemma moves out of `omxcore.robot` into an example plugin
+- [ ] `docs/omxcore-mojo-api.md` and a robotics page in the docs site: every verb, its inputs and outputs, one worked example per language
+
+## F-231 `mx robot` on the command line [todo]
+Needs: F-225, F-227
+- [ ] `mx robot describe | search | export ... --json`, answers equal the Python CLI's
+
+## F-232 side by side with today's stack (robotics M6) [todo]
+Needs: F-225..F-229
+- [ ] the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
+
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
 - Paused (owner 2026-11-13): performance is close enough to DuckDB to stand on; robotics comes first. Held, not dropped: the Q8/Q9 big-table probe (the memory-bound item below: radix-partitioned builds, prefetching the probe's bucket a block ahead). It is days of work across the probe and build code with a full sweep on both machines, and a bitmap prefilter alone would barely help Q9, where nearly every probe finds a partner (the cost is cache misses, not rejected rows). Resume here, then the baseline scorecard (TPC-H + random, CPU and GPU, Linux and M4, against DuckDB) and the deeper Linux / Mac work (NVDEC, io_uring, pinned memory; unified memory, VideoToolbox). Measure before tuning, kernel by kernel (lessons: "profile before tuning, and measure by the thing that is actually the limit").
