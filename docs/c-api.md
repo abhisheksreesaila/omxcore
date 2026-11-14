@@ -794,10 +794,10 @@ omx_dataset_frames(d, "top", eps, ts, n, dst, dst_bytes);   /* an OWN_FRAMES rea
 | What a reader hands over | Checked (OMX_E_FORMAT names the reader, table and column) |
 | --- | --- |
 | info | a JSON object with `fps` > 0; `repo`, `robot`, `cameras`, `license`, `source_format` read, everything kept |
-| episodes | `episode_index` INT (unique), `length` INT, `task` TEXT optional (the engine adds `task`, `seconds`, `robot` when absent) |
+| episodes | `episode_index` INT (unique), `length` INT, `task` TEXT optional, `seconds` FLOAT optional (the engine adds `task`, `seconds`, `robot` when absent) |
 | frames | `episode_index`, `frame_index`, `index`, `task_index` INT, `timestamp` FLOAT; with `VIDEO_REFS` `<camera>.file` TEXT and `<camera>.ts` FLOAT |
 | tasks | `task_index` INT, `task` TEXT |
-| the tables together (F-241b; every reader, `lerobot` too) | each frame's `episode_index` listed in episodes; each episode's `length` present, 0 or more, and its frames' count; every `timestamp` present and finite; a frame with a `<camera>.file` has a present, finite `<camera>.ts` |
+| the tables together (F-241b; every reader, `lerobot` too) | each frame's `episode_index` listed in episodes; each episode's `length` present, 0 or more, and its frames' count; each episode's `seconds` present, finite and 0 or more; every `timestamp` present and finite; a frame with a `<camera>.file` has a present, finite `<camera>.ts` |
 
 Pixels come one of two ways. `OMX_CAP_VIDEO_REFS`: `<camera>.file` names a video the engine's decoders open (one file an
 episode and camera); the same trust rule as LeRobot's paths applies to every path a reader reports: no `..` part,
@@ -815,11 +815,15 @@ addresses and nothing else: lengths, offsets, null counts, buffer and child coun
 and UTF-8 are all checked before a value is read, and a struct that breaks the spec is refused (`OMX_E_FORMAT`), a
 failing or missing callback is `OMX_E_PLUGIN` with the producer's `get_last_error`. Values are copied into the engine's
 columns (they are its own Lists), so the producer's buffers are released as soon as each batch is read. Since only
-lengths are stated, the import refuses a stream before reading a batch when its rows (the bytes a row of its columns takes
-in the engine: 8 a value, 1 of validity, a DECIMAL 8 more, a vector 4 a float) or its text, vector values or dictionary
-would take more than half the machine's memory, at most 16 GiB, and caps a stream at 2^31 rows (`OMX_E_FORMAT`, inside
-a reader `OMX_E_PLUGIN`): a 3-row column relabelled 2^31 rows cannot be told from a table too large to import whole, and
-neither is a reader table.
+lengths are stated, the import keeps one running total for the whole stream of the memory it makes the engine hold, and
+refuses the stream before an allocation that would take the total past the budget, half the machine's memory, at most
+16 GiB (`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total counts each row (8 bytes a value and 1 of validity a
+column, a DECIMAL 8 more), checked before a batch's values are read; each vector row's floats, 4 bytes a float, NULL rows
+too (they hold zeros), checked once the batch's first non-NULL row gives the width; and each distinct word a TEXT column
+keeps (its bytes twice, plus 16). What a batch holds only while it is read (its text, a dictionary and its remap) must
+fit what is left. A stream is also capped at 2^31 rows: a 3-row column relabelled 2^31 rows cannot be told from a table
+too large to import whole, and neither is a reader table. `OMXCORE_IMPORT_BUDGET` (bytes) lowers the budget for tests;
+it never raises it.
 
 **Trust.** A reader is a plugin: code in the process (section "Where plugins come from"). The checks above guard against
 mistakes, a reader that answers its probe outside 0 .. 100 is skipped by "auto", and every call into one (its stream's

@@ -203,6 +203,7 @@ def test_probe_options_and_bad_files(robot, tmp_path):
 
 
 # ---- F-241b: malformed files are FormatErrors naming the file; a refused folder leaves no file open -------------------
+# (F-241c: /action a group, observations/images a dataset, a scalar qpos came back as PluginError, not FormatError)
 
 def _second_episode(folder: Path, kind: str):
     """A good episode_0 and a malformed episode_1 of `kind`."""
@@ -213,12 +214,19 @@ def _second_episode(folder: Path, kind: str):
         return
     with h5py.File(p, "w") as f:
         T = 4
-        f["observations/images/angle"] = np.zeros((T, H, W, 3), np.uint8)
-        f["observations/images/top"] = np.zeros((T, H, W, 3), np.uint8)
+        if kind == "images_dataset":
+            f["observations/images"] = np.zeros(3)                     # F-241c: a dataset where the camera group belongs
+        else:
+            f["observations/images/angle"] = np.zeros((T, H, W, 3), np.uint8)
+            f["observations/images/top"] = np.zeros((T, H, W, 3), np.uint8)
         f["observations/qvel"] = np.zeros((T, 14))
-        if kind != "no_action":
+        if kind == "action_group":
+            f.create_group("action")                                   # F-241c: a group where /action (T, d) belongs
+        elif kind != "no_action":
             f["action"] = np.zeros((T, 14))
-        if kind == "short_qpos":
+        if kind == "scalar_qpos":
+            f["observations/qpos"] = np.float32(3)                     # F-241c: a scalar signal
+        elif kind == "short_qpos":
             f["observations/qpos"] = np.zeros((T - 1, 14))
         elif kind == "square_qpos":
             f["observations/qpos"] = np.zeros((T, 7, 7))               # 49 a frame next to episode_0's 14
@@ -231,7 +239,10 @@ def _second_episode(folder: Path, kind: str):
 @pytest.mark.parametrize("kind, word", [("no_action", "episode_1.hdf5: no /action"), ("short_qpos", "episode_1.hdf5: observations/qpos has 3 rows"),
                                         ("junk", "episode_1.hdf5: not an HDF5 file"),
                                         ("square_qpos", r"episode_1.hdf5: observations/qpos is \(T, 7, 7\) a frame, episode_0.hdf5's is \(T, 14\)"),
-                                        ("narrow_qpos", r"episode_1.hdf5: observations/qpos is \(T, 7\) a frame")])
+                                        ("narrow_qpos", r"episode_1.hdf5: observations/qpos is \(T, 7\) a frame"),
+                                        ("action_group", "episode_1.hdf5: /action is a group, not a dataset"),
+                                        ("images_dataset", "episode_1.hdf5: /observations/images is a dataset, not a group of cameras"),
+                                        ("scalar_qpos", "episode_1.hdf5: /observations/qpos is a scalar, not a dataset")])
 def test_a_malformed_episode_file_is_a_format_error_naming_it(robot, tmp_path, kind, word):
     d = tmp_path / f"bad_{kind}"
     _second_episode(d, kind)

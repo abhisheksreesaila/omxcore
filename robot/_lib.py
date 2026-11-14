@@ -189,8 +189,32 @@ def lib() -> C.CDLL:
     return L
 
 
+# F-241c: a KeyboardInterrupt or SystemExit raised inside a plugin callback cannot cross the C call that ran the callback; the
+# callback fails the call (OMX_E_PLUGIN) and holds the exception here, and _check raises it, not the C error, once the call
+# returns (on whichever thread checks first: the engine may run a callback on another thread than the caller's).
+_held_lock = threading.Lock()
+_held: list = []
+
+
+def hold_interrupt(e: BaseException):
+    """Keeps `e` (a KeyboardInterrupt or SystemExit from a plugin callback) for the next _check to raise; the first one wins."""
+    with _held_lock:
+        if not _held:
+            _held.append(e)
+
+
+def raise_held():
+    """Raises the exception hold_interrupt kept, if any (and forgets it)."""
+    with _held_lock:
+        e = _held.pop() if _held else None
+    if e is not None:
+        raise e
+
+
 def _check(status: int):
-    """Raise the errors-module class of a failing status, with the library's message and hint (and a budget's numbers)."""
+    """Raise the errors-module class of a failing status, with the library's message and hint (and a budget's numbers); a
+    KeyboardInterrupt or SystemExit a plugin callback raised during the call comes first (hold_interrupt)."""
+    raise_held()
     if status == 0:
         return
     L = lib()
