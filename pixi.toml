@@ -78,6 +78,9 @@ torchvision = "*"
 transformers = ">=5.22, <6"
 sentence-transformers = ">=6.3, <7"
 lerobot = { version = ">=0.7, <0.8", extras = ["dataset"] }
+nvidia-dali-cuda130 = ">=2.4, <3"
+faiss-gpu-cu12 = ">=1.14, <2"
+lancedb = ">=0.41, <0.42"
 
 [feature.robotics.tasks]
 check-robotics = "python scripts/check_robotics.py"
