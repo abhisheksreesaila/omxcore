@@ -27,6 +27,10 @@ DIM = 768
 EMBEDDER_KEY = b"omxcore.embedder"
 
 
+class EmbedderMismatch(ValueError):
+    """An embedder other than the one a pool records (or of another width than its vectors)."""
+
+
 def embedder_info(e) -> dict:
     """The three facts of an embedder plugin (or of a dict of them) as a plain dict."""
     if isinstance(e, dict):
@@ -53,11 +57,9 @@ def moments_table(dataset, robot, episodes, ts, tasks, seconds, vectors) -> pa.T
 class Index:
     def __init__(self, table: pa.Table, device: str = "cuda", embedder=None):
         self.table = table
-        self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
+        self._embedder = None
         self.embedder_info = recorded_embedder(table)       # what made the vectors, from the file (or the plugin)
-        if embedder is not None:
-            self._check_embedder(embedder)
-            self.embedder_info = embedder_info(embedder)
+        self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
         self.device = device if (device != "cuda" or torch.cuda.is_available()) else "cpu"
         v = table["vector"].combine_chunks()
         self.np = v.values.to_numpy(zero_copy_only=False).reshape(len(table), v.type.list_size)
@@ -81,12 +83,33 @@ class Index:
             raise ValueError(f"the pool records {self.embedder_info['model_id']} ({self.embedder_info['dim']}-d) but "
                              f"holds {self.np.shape[1]}-wide vectors")
 
+    @property
+    def embedder(self):
+        """The plugin that embeds phrases. Setting it checks it against the pool (`_check_embedder`), and on a pool
+        that records no embedder, records this one's facts."""
+        return self._embedder
+
+    @embedder.setter
+    def embedder(self, e):
+        if e is not None:
+            self._check_embedder(e)
+            if self.embedder_info is None:
+                self.embedder_info = embedder_info(e)
+        self._embedder = e
+
     def _check_embedder(self, e):
-        """Refuse an embedder other than the one the pool records (another model's vectors rank as noise)."""
+        """Refuse an embedder other than the one the pool records (another model's vectors rank as noise, and a
+        normalised query against unnormalised rows, or the reverse, ranks by length), or one whose vectors are not
+        as wide as the pool's."""
         want, got = self.embedder_info, embedder_info(e)
-        if want is not None and (want["model_id"], want["dim"]) != (got["model_id"], got["dim"]):
-            raise ValueError(f"the pool was embedded by {want['model_id']} ({want['dim']}-d); the embedder "
-                             f"{got['model_id']} ({got['dim']}-d) makes vectors it cannot be searched with")
+        fmt = lambda x: f"{x['model_id']} ({x['dim']}-d, {'normalised' if x['normalized'] else 'not normalised'})"
+        if want is not None and want != got:
+            raise EmbedderMismatch(f"the pool was embedded by {fmt(want)}; the embedder {fmt(got)} makes vectors it cannot "
+                             "be searched with")
+        held = getattr(self, "np", None)
+        if held is not None and got["dim"] != held.shape[1]:
+            raise EmbedderMismatch(f"the embedder {fmt(got)} makes vectors the pool cannot be searched with: the pool holds "
+                             f"{held.shape[1]}-wide vectors")
 
     @classmethod
     def load(cls, path, device="cuda", embedder=None) -> "Index":

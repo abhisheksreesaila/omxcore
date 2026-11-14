@@ -147,15 +147,19 @@ def bitmap(mask) -> np.ndarray:
     return np.packbits(np.asarray(mask, bool), bitorder="little")
 
 
-def _keep_bitmap(keep, packed):
+def _keep_bitmap(keep, packed, ids):
     """`keep` (a boolean mask, one entry an id) or `packed` (a ready bitmap) as uint8 bytes, or None. Only a bool mask
-    is packed here: a uint8 array of 0 / 1 and a packed bitmap look alike, so any other dtype is refused."""
+    is packed here: a uint8 array of 0 / 1 and a packed bitmap look alike, so any other dtype is refused. The length
+    must match the `ids` the unit has exactly (a mask one short packs into the same bytes and would drop the last id
+    silently): `ids` entries for keep=, ceil(ids / 8) bytes for bitmap=."""
     if keep is not None and packed is not None:
         raise ValueError("pass keep= (a boolean mask) or bitmap= (packed bytes), not both")
     if packed is not None:
         b = np.asarray(packed)
         if b.dtype != np.uint8 or b.ndim != 1:
             raise TypeError(f"bitmap= is packed uint8 bytes (Arrow layout, see native.bitmap), got {b.dtype} {b.shape}")
+        if ids is not None and b.size != (ids + 7) // 8:
+            raise ValueError(f"OMX_E_ARG: bitmap= has {b.size} bytes, {(ids + 7) // 8} wanted for {ids} ids")
         return np.ascontiguousarray(b)
     if keep is None:
         return None
@@ -163,7 +167,10 @@ def _keep_bitmap(keep, packed):
     if m.dtype != np.bool_:
         raise TypeError(f"keep= is a boolean mask with one entry an id, got dtype {m.dtype}: for 0 / 1 values pass "
                         "keep=mask.astype(bool); for a packed bitmap pass bitmap=")
-    return bitmap(m.reshape(-1))
+    m = m.reshape(-1)
+    if ids is not None and m.size != ids:
+        raise ValueError(f"OMX_E_ARG: keep= has {m.size} entries, {ids} wanted (one an id of the unit)")
+    return bitmap(m)
 
 
 class VectorIndex(_Handle):
@@ -238,12 +245,19 @@ class VectorIndex(_Handle):
     def search(self, q, k: int = 10, unit=UNIT_ROWS, keep=None, exclude=None, device="auto", bitmap=None):
         """(ids int64, scores float32), best first. `unit`: UNIT_* or "rows" / "group_max" / "group_mean"; `keep` a
         boolean mask over the unit's ids (rows, or groups for group_mean), or `bitmap` the same filter already packed
-        (uint8, Arrow layout: `native.bitmap(mask)`); any non-bool `keep` raises TypeError. `exclude` group ids."""
+        (uint8, Arrow layout: `native.bitmap(mask)`); any non-bool `keep` raises TypeError, and a length other than
+        the unit's id count (rows for "rows" and "group_max", groups for "group_mean") ValueError. `exclude` group
+        ids."""
         h = self._live()
         unit = _UNITS[unit] if isinstance(unit, str) else int(unit)
         device = _DEVICES[device] if isinstance(device, str) else int(device)
         qv = np.ascontiguousarray(q, dtype=np.float32).reshape(-1)
-        kb = _keep_bitmap(keep, bitmap)
+        kb = None
+        if keep is not None or bitmap is not None:
+            if unit not in (UNIT_ROWS, UNIT_GROUP_MAX, UNIT_GROUP_MEAN):
+                raise ValueError(f"OMX_E_ARG: unknown unit {unit} (0 rows, 1 group max, 2 group mean)")
+            ids_n = self.groups if unit == UNIT_GROUP_MEAN else len(self)
+            kb = _keep_bitmap(keep, bitmap, ids_n if ids_n > 0 else None)   # 0 groups: not built, the engine says so
         ex = np.ascontiguousarray([] if exclude is None else exclude, dtype=np.int64)
         ids = np.empty(max(int(k), 1), np.int64)
         scores = np.empty(max(int(k), 1), np.float32)
@@ -358,7 +372,8 @@ class Video(_Handle):
     def frames(self, times) -> np.ndarray:
         """The frame played at each time (seconds in the file), uint8 (n, 3, H, W) on the host, in the order asked."""
         t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
-        for _ in range(2):                    # a file whose header states another size: the first call learns it
+        for _ in range(2):                    # a file whose header states another size: the first call learns it and
+                                              # is OMX_E_ARG ("picture size changed"); ask again at the real size
             out = np.empty((t.size, 3, self.height, self.width), np.uint8)
             try:
                 _check(lib().omx_video_frames(self._live(), _addr(t), t.size, _addr(out), out.size))

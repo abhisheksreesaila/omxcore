@@ -166,10 +166,13 @@ double  omx_video_duration(const omx_video *h);     /* seconds: the latest time 
  * Times may come in any order and repeat; the output keeps your order. A NaN or a time past the end is OMX_E_ARG.
  * The size: read omx_video_width / omx_video_height before the call; dst_bytes is checked against them before
  * anything is decoded. In the rare file whose header states another size than its pictures, the first call learns
- * the real one and returns OMX_E_ARG if dst is then too small: read the size again and retry.
+ * the real one, copies nothing and returns OMX_E_ARG with "picture size changed: re-read width/height and retry"
+ * (whatever dst_bytes is: the frames would not have the layout you sized for); omx_video_width / omx_video_height
+ * then give the real size, so read them again, size dst again and repeat the call.
  * Device memory: the frames are decoded into one device buffer of the output's size, so a call whose output does
- * not fit what the GPU can give now (90% of its free memory) is OMX_E_ARG before any allocation; ask for fewer
- * frames a call. */
+ * not fit what the GPU can give now is OMX_E_ARG before any allocation; ask for fewer frames a call. What it can
+ * give: 90% of the free memory the CUDA runtime reports; if the runtime cannot report it, 90% of 1 GiB (refusing
+ * larger calls rather than risking an out-of-memory report). */
 omx_status omx_video_frames(omx_video *h, const double *times, int64_t n, uint8_t *dst, int64_t dst_bytes);
 
 /* As omx_video_frames, but the frames stay in device memory: *out = an omx_frames handle you free with
@@ -186,7 +189,10 @@ omx_status omx_video_frames(omx_video *h, const double *times, int64_t n, uint8_
  *     caching allocator: omx_frames_free hands it back at once and the next omx_video_frames_device may decode into
  *     the same block on the engine's own stream, which knows nothing of yours, so a kernel still queued on your
  *     stream would read other frames. The same holds for writes.
- *   - One call's frames must fit the GPU's free memory, as for omx_video_frames (OMX_E_ARG before any allocation). */
+ *   - One call's frames must fit the GPU's free memory, as for omx_video_frames (OMX_E_ARG before any allocation).
+ *   - A file whose header states another size than its pictures needs no retry here: the call learns the real size,
+ *     checks the output at that size against the GPU's free memory again (OMX_E_ARG, nothing allocated or printed,
+ *     when it no longer fits) and decodes once more. omx_frames_shape gives the real size. */
 omx_status omx_video_frames_device(omx_video *h, const double *times, int64_t n, omx_frames **out);
 uintptr_t  omx_frames_device_ptr(const omx_frames *f);          /* 0 for NULL */
 omx_status omx_frames_shape(const omx_frames *f, int64_t out4[4]);   /* n, 3, height, width */

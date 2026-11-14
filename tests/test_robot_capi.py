@@ -246,3 +246,70 @@ def test_c_getters_on_null_follow_one_rule(lib):
     assert L.omx_vec_model_id(None) is None and b"omx_vec_model_id: NULL handle" in L.omx_last_error()
     assert L.omx_vec_dim(None) == -2 and L.omx_vec_rows(None) == -2 and L.omx_vec_groups(None) == -2
     assert L.omx_video_duration(None) == -1.0
+
+
+def test_ctypes_keep_length_must_match_the_unit(lib):
+    """Re-review D: a mask one short packs into the same bytes and would drop the last id silently; refuse it."""
+    from omxcore.robot import native
+    v = np.eye(9, dtype=np.float32)
+    with native.VectorIndex(9) as idx:
+        idx.add_rows(v, [0, 0, 1, 1, 2, 2, 3, 3, 3])
+        idx.build(gpu=False)
+        q = np.arange(9, dtype=np.float32)                             # row r scores r
+        ok_rows, ok_groups = np.ones(9, bool), np.ones(4, bool)
+        assert list(idx.search(q, 9, keep=ok_rows, device="cpu")[0]) == list(range(8, -1, -1))
+        for unit, good, ids in (("rows", ok_rows, 9), ("group_max", ok_rows, 9), ("group_mean", ok_groups, 4)):
+            idx.search(q, 4, unit=unit, keep=good, device="cpu")
+            idx.search(q, 4, unit=unit, bitmap=native.bitmap(good), device="cpu")
+            for bad in (good[:-1], np.ones(ids + 1, bool)):
+                with pytest.raises(ValueError, match=f"keep= has {bad.size} entries, {ids} wanted"):
+                    idx.search(q, 4, unit=unit, keep=bad, device="cpu")
+            with pytest.raises(ValueError, match="bitmap= has 3 bytes"):
+                idx.search(q, 4, unit=unit, bitmap=np.zeros(3, np.uint8), device="cpu")
+        # 8 rows: a 7-entry mask packs into the same single byte as the 8-entry one
+        with native.VectorIndex(8) as idx8:
+            idx8.add_rows(np.eye(8, dtype=np.float32))
+            idx8.build(gpu=False)
+            with pytest.raises(ValueError, match="keep= has 7 entries, 8 wanted"):
+                idx8.search(np.arange(8, dtype=np.float32), 8, keep=np.ones(7, bool), device="cpu")
+
+
+def _stated(src, dst, w, h):
+    """A copy of the MP4 whose sample description (stsd's av01 entry) states w x h; the pictures keep their size."""
+    b = bytearray(src.read_bytes())
+    i = b.find(b"stsd")
+    j = b.find(b"av01", i)
+    assert i >= 0 and j > i
+    b[j + 28:j + 30] = w.to_bytes(2, "big")
+    b[j + 30:j + 32] = h.to_bytes(2, "big")
+    dst.write_bytes(bytes(b))
+    return dst
+
+
+@pytest.mark.parametrize("stated", [64, 512])
+def test_ctypes_frames_of_a_file_stating_another_size(lib, tmp_path, stated):
+    """Re-review A / B: the host call is refused once (OMX_E_ARG, "picture size changed"), Video.frames re-reads the
+    size and returns the real 256x256 frames; the device call retries by itself. Nothing printed (C test)."""
+    from omxcore.robot import native
+    mp4 = libero_mp4()
+    if mp4 is None:
+        pytest.skip("no LeRobot LIBERO file in the Hugging Face cache")
+    if not native.nvdec_available():
+        pytest.skip("no NVDEC")
+    with native.Video(mp4) as v:
+        ref = v.frames([0.0, 1.0])
+    assert ref.shape == (2, 3, 256, 256)
+    path = _stated(mp4, tmp_path / f"stated-{stated}.mp4", stated, stated)
+    with native.Video(path) as v:
+        assert (v.width, v.height) == (stated, stated)
+        got = v.frames([0.0, 1.0])
+        assert got.shape == ref.shape and np.array_equal(got, ref)
+        assert (v.width, v.height) == (256, 256)
+    with native.Video(path) as v:
+        out = np.empty((2, 3, stated, stated), np.uint8)
+        t = np.array([0.0, 1.0])
+        L = native.lib()
+        assert L.omx_video_frames(v._live(), t.ctypes.data, 2, out.ctypes.data, out.size) == -1
+        assert b"picture size changed: re-read width/height and retry" in L.omx_last_error()
+    with native.Video(path) as v, v.frames_device([0.0, 1.0]) as dev:
+        assert dev.shape == (2, 3, 256, 256) and np.array_equal(dev.numpy(), ref)

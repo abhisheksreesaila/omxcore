@@ -132,7 +132,22 @@ No Python is linked.
   still queued on your stream would read other frames, silently. So synchronise the stream you read on
   (`cudaStreamSynchronize`, or an event recorded after your last kernel and `cudaEventSynchronize`), then free.
   The Python `DeviceFrames` does this for you (below).
-- One call's frames must fit the GPU's free memory (90% of it): more is `OMX_E_ARG` before any allocation.
+- One call's frames must fit the GPU's free memory (90% of what the CUDA runtime reports free; 90% of 1 GiB when it
+  cannot report it): more is `OMX_E_ARG` before any allocation.
+
+### A file that states another size than its pictures
+
+The MP4 header (the sample description) states a picture size, which `omx_video_width` / `omx_video_height` report
+until the first decode; a rare file states one its pictures do not have. The first call that decodes learns the real
+size, and from then on the getters report it:
+
+- `omx_video_frames` copies nothing and returns `OMX_E_ARG`, "picture size changed: re-read width/height and retry",
+  even when your buffer is big enough (the frames would not have the layout you sized for). Read the size again, size
+  the buffer again, call again. The Python `Video.frames` does this for you.
+- `omx_video_frames_device` retries by itself: it checks the output at the real size against the GPU's free memory
+  again (`OMX_E_ARG` when it no longer fits, nothing printed) and decodes once more; `omx_frames_shape` has the size.
+- In Mojo, `VideoDecoder.frames` raises `RESIZED_MESSAGE` (and `resized()` is True) with no retry inside;
+  `frames_within(times, budget)` checks the budget and asks again at the real size.
 
 ## A worked example in Python
 
@@ -163,7 +178,9 @@ dev.release(stream=s)                      # or wait on just the stream (or even
 
 `keep=` is a boolean mask (one entry an id); a filter already packed as the engine's bitmap goes in `bitmap=`
 (`native.bitmap(mask)` packs one). A `keep` of any other dtype raises `TypeError`, since a uint8 array of 0 / 1 and a
-packed bitmap look alike. A closed `VectorIndex`, `Video` or `DeviceFrames` raises `native.ClosedError` (a
+packed bitmap look alike. Its length must be the unit's id count exactly (rows for `rows` and `group_max`, groups for
+`group_mean`; `ceil(ids / 8)` bytes for `bitmap=`), else `ValueError`: a mask one short packs into the same bytes and
+would drop the last id silently. A closed `VectorIndex`, `Video` or `DeviceFrames` raises `native.ClosedError` (a
 `ValueError`) from every method.
 
 Errors raise: `ValueError` for `OMX_E_ARG`, `FileNotFoundError` for `OMX_E_IO`, `native.NoGPUError` for
@@ -176,8 +193,9 @@ the CPU and the GPU, and that frames equal PyAV's (mean absolute difference unde
 
 A saved pool (`Index.save`, `python -m omxcore.robot embed`) records its embedder (`model_id`, `dim`, `normalized`)
 in the Parquet key-value metadata under `omxcore.embedder` (JSON). `Index.load` reads it, and a phrase embedded by a
-plugin of another model (`search --embedder`, `Index(..., embedder=...)`) or a query vector of another width is
-refused with a `ValueError`. The native reader (F-227) will read the same key.
+plugin of another model, width or normalisation (`search --embedder`, `Index(..., embedder=...)`, `idx.embedder =
+plugin`) is refused with `search.EmbedderMismatch` (a `ValueError`), as is a query vector of another width. The CLI
+prints the refusal on one line and exits with status 2. The native reader (F-227) will read the same key.
 
 ## Embedder plugins
 
