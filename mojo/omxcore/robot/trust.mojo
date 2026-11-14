@@ -24,7 +24,7 @@ before the open is the only one (a later ticket can use fcntl F_GETPATH there).
 from std.os.path import realpath, isdir, islink, exists
 from std.os import getenv
 from std.ffi import external_call
-from .errors import fail, OMX_E_IO, OMX_E_FORMAT
+from .errors import fail, one_line, OMX_E_IO, OMX_E_FORMAT
 
 
 def _dirname(p: String) -> String:
@@ -191,8 +191,9 @@ def close_quietly(mut f: FileHandle):
 
 
 def reword(e: Error, via: String, path: String) -> Error:
-    """`e` with the read path (`/proc/self/fd/N`) a reader put in its message replaced by the dataset's own path."""
+    """`e` with the read path (`/proc/self/fd/N`) a reader put in its message replaced by the dataset's own path (its newlines
+    escaped, as `fail` does: the path cannot add a hint to a coded error)."""
     var m = String(e)
     if via != path and via.byte_length() > 0:
-        m = m.replace(via, path)
+        m = m.replace(via, one_line(path))
     return Error(m)

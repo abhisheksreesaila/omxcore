@@ -14,6 +14,10 @@ as values. An error raised by the shared engine below robot/ (Parquet, SQL, the 
 function names the code it stands for (`failure`'s `default`). The one exception is the SQL front end, whose messages
 are shared with `mx sql` and pinned by its own tests: `sql_failure` gives those a code here, in one place.
 
+The markers ("\nhint: ", "\nbudget: ") come only from the coded form: `coded` (and `within`) write a newline of the message, the hint
+or the context as the two characters `\n`, so a user's text (a camera key, a path, a quoted SQL name) cannot add a hint or
+budget numbers or cut the message short (F-234 review). `failure` reads the last hint marker, and budget numbers only of OMX_E_BUDGET.
+
 The status values are the C header's (include/omxcore_robot.h); existing ones never change.
 """
 
@@ -64,11 +68,18 @@ def code_name(code: Int32) -> String:
     return ""
 
 
+def one_line(text: String) -> String:
+    """`text` with each newline written as the two characters `\\n` (so it cannot hold a marker)."""
+    if "\n" not in text:
+        return text
+    return text.replace("\n", "\\n")
+
+
 def coded(code: Int32, message: String, hint: String = "") -> String:
-    """The text `fail` raises: "<CODE>: <message>", then "\\nhint: <hint>" when there is one."""
-    var s = code_name(code) + ": " + message
+    """The text `fail` raises: "<CODE>: <message>", then "\\nhint: <hint>" when there is one (newlines in either escaped)."""
+    var s = code_name(code) + ": " + one_line(message)
     if hint.byte_length() > 0:
-        s += HINT_MARK + hint
+        s += HINT_MARK + one_line(hint)
     return s^
 
 
@@ -129,7 +140,7 @@ def within(e: Error, context: String) -> Error:
     var end = _prefix_end(m)
     if end < 0:
         return Error(context + m)
-    return Error(String(m[byte=:end]) + context + String(m[byte=end:]))
+    return Error(String(m[byte=:end]) + one_line(context) + String(m[byte=end:]))
 
 
 @fieldwise_init
@@ -155,7 +166,7 @@ def failure(e: Error, default: Int32) -> Failure:
     var needed = -1
     var available = -1
     var max_frames = -1
-    var b = rest.find(BUDGET_MARK)
+    var b = rest.rfind(BUDGET_MARK) if code == OMX_E_BUDGET else -1
     if b >= 0:
         var nums = String(rest[byte=b + BUDGET_MARK.byte_length():]).split(" ")
         var head = String(rest[byte=:b])
@@ -168,7 +179,7 @@ def failure(e: Error, default: Int32) -> Failure:
             except:
                 pass
     var hint = String()
-    var h = rest.find(HINT_MARK)
+    var h = rest.rfind(HINT_MARK)
     if h >= 0:
         hint = String(rest[byte=h + HINT_MARK.byte_length():])
         var body = String(rest[byte=:h])
@@ -176,18 +187,50 @@ def failure(e: Error, default: Int32) -> Failure:
     return Failure(code, rest^, hint^, needed, available, max_frames)
 
 
+# The SQL engine's own refusals of a feature it does not have yet, and its no-GPU errors, by how the engine starts them. Only
+# the start counts: a message that quotes the user's SQL (a CAST error names the expression) can hold any words after it.
+def _sql_unsupported_starts() -> List[String]:
+    var s = List[String]()
+    s.append("join: a side of 2^31 rows")
+    s.append("a LEFT join on keys too wide")
+    s.append("the tables are not all reached by equalities")
+    s.append("nearest-k per group: GROUP BY a DECIMAL")
+    s.append("sum(...) OVER is not supported")
+    s.append("avg(...) OVER is not supported")
+    s.append("this aggregate is not supported")
+    s.append("plan node kind ")
+    s.append("`//` on a FLOAT is not supported")
+    s.append("`%` on a FLOAT is not supported")
+    s.append("`//` and `%` on a FLOAT are not supported")
+    s.append("compression codec ")
+    s.append("a Parquet column chunk lives in another file")
+    s.append("zstd: dictionaries are not supported")
+    return s^
+
+
+def _sql_no_gpu_starts() -> List[String]:
+    var s = List[String]()
+    s.append("no GPU on this build")
+    s.append("DeviceTable: no GPU found")
+    s.append("device GPU: no GPU found")
+    return s^
+
+
 def sql_failure(e: Error) -> Error:
     """An error from running a query, coded: the SQL front end's refusals ("SQL error at line L, column C: ...", shared with
-    `mx sql`) are OMX_E_ARG, a feature it does not have yet ("... not supported ...") OMX_E_UNSUPPORTED, no GPU when one
-    was asked for OMX_E_NO_GPU; an error that already has a code keeps it; anything else is OMX_E_FAILED. The SQL
-    engine's messages are pinned by its own tests, so they get their code here rather than at each raise."""
+    `mx sql`) are OMX_E_ARG; the engine's refusal of a feature it does not have yet OMX_E_UNSUPPORTED and no GPU when one was
+    asked for OMX_E_NO_GPU, each known by how the engine starts that message (`_sql_*_starts`), never by words anywhere in
+    it; an error that already has a code keeps it; anything else is OMX_E_FAILED. The SQL engine's messages are pinned by
+    its own tests, so they get their code here rather than at each raise."""
     var m = String(e)
     if _prefix_end(m) >= 0:
         return Error(m)
     if m.startswith("SQL error at line "):
         return fail(OMX_E_ARG, m)
-    if "not supported" in m:
-        return fail(OMX_E_UNSUPPORTED, m)
-    if "no GPU" in m or "No GPU" in m:
-        return fail(OMX_E_NO_GPU, m)
+    for start in _sql_unsupported_starts():
+        if m.startswith(start):
+            return fail(OMX_E_UNSUPPORTED, m)
+    for start in _sql_no_gpu_starts():
+        if m.startswith(start):
+            return fail(OMX_E_NO_GPU, m)
     return fail(OMX_E_FAILED, m)

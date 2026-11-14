@@ -52,12 +52,38 @@ interface when it is native.
   checked before any allocation (a request for more frames than the GPU holds is `OMX_E_BUDGET`, not an out-of-memory
   report), and `tests/test_robot_capi.py` asserts the C test, which calls every error path, writes nothing to stderr
   (`tests/test_robot_errors.py` does the same for one real failing call per status from Python).
-- **ABI 2 (F-234).** What changed for an ABI 1 caller: a budget refusal (`omx_video_frames`, `omx_video_frames_device`,
-  `omx_dataset_frames`, `omx_dataset_frames_device`) is `OMX_E_BUDGET`, not `OMX_E_ARG`; `omx_vec_set_embedder` with
-  another width is `OMX_E_MISMATCH`, not `OMX_E_ARG`; an episode row that names no video file for the camera is
-  `OMX_E_FORMAT`, not `OMX_E_ARG`; video the decoder does not handle (not 8-bit 4:2:0, a size that changes inside the
-  file, an MP4 edit list or sample table it does not read) is `OMX_E_UNSUPPORTED`, and one call's files of different
-  picture sizes `OMX_E_FORMAT`, where ABI 1 said `OMX_E_FAILED` or `OMX_E_FORMAT`. Messages kept their text.
+- **ABI 2 (F-234).** Existing codes keep their values and messages their text, except that a newline inside a message
+  now reads as the two characters `\n`. What changed for an ABI 1 caller (ABI 1 -> ABI 2; `tests/test_robot_errors.py`
+  pins this list against the header):
+  - frames that do not fit the GPU memory that can be used now (`omx_video_frames`, `omx_video_frames_device`,
+    `omx_dataset_frames`, `omx_dataset_frames_device`): `OMX_E_ARG` -> `OMX_E_BUDGET`, and `OMX_E_FAILED` ->
+    `OMX_E_BUDGET` when the decode finds it
+  - `omx_vec_set_embedder` with another width than the index: `OMX_E_ARG` -> `OMX_E_MISMATCH`
+  - an episode row that names no video file for the camera (`omx_dataset_frames`, `omx_dataset_frames_device`,
+    `omx_dataset_frame_size`): `OMX_E_ARG` -> `OMX_E_FORMAT`
+  - video the decoder does not handle (not `8-bit 4:2:0`, a picture size that changes inside the file, an MP4 edit
+    list or sample table it does not read), from `omx_video_open` or a decoding call: `OMX_E_FORMAT` or `OMX_E_FAILED`
+    -> `OMX_E_UNSUPPORTED`
+  - a malformed or truncated MP4 found by a decoding call (`omx_video_frames`, `omx_video_frames_device`,
+    `omx_dataset_frames`, `omx_dataset_frames_device`, `omx_dataset_frame_size`; the dataset calls open their files as
+    they decode): `OMX_E_FAILED` -> `OMX_E_FORMAT`
+  - a dataset's video file that cannot be opened, or shrinks, after the call's checks (`omx_dataset_frames`,
+    `omx_dataset_frames_device`, `omx_dataset_frame_size`): `OMX_E_FAILED` -> `OMX_E_IO`; a file that shrinks while
+    `omx_video_open` opens it: `OMX_E_FORMAT` -> `OMX_E_IO`
+  - one call's files of different picture sizes, and an episodes table without the camera's from_timestamp and
+    to_timestamp (`omx_dataset_frames`, `omx_dataset_frames_device`): `OMX_E_FAILED` -> `OMX_E_FORMAT`
+  - a dataset file whose path cannot be resolved to check where it points, found while decoding or exporting:
+    `OMX_E_FAILED` -> `OMX_E_FORMAT`
+  - a GPU context that `omx_video_open` cannot create: `OMX_E_FORMAT` -> `OMX_E_FAILED`
+  - `omx_dataset_open`: a folder with no `meta/info.json` or no `meta/tasks.parquet`, and a `meta/info.json` that
+    cannot be read: `OMX_E_FORMAT` -> `OMX_E_IO`
+  - `omx_dataset_export`, `omx_dataset_export_moments`: a dataset that cannot be exported (frames without a FLOAT
+    timestamp column or INT episode_index and frame_index columns, an episode with no rows in the data files, an
+    episode that names no video file for a camera): `OMX_E_ARG` -> `OMX_E_FORMAT`; a malformed `meta/info.json` or
+    `meta/stats.json`: `OMX_E_FAILED` -> `OMX_E_FORMAT`
+  - `omx_dataset_sql`: an error that says "not supported" or "no GPU" only where it quotes the query (a CAST error
+    quotes the expression) or after a name of the user's: `OMX_E_UNSUPPORTED` or `OMX_E_NO_GPU` -> `OMX_E_FAILED` (the
+    engine's own refusals keep `OMX_E_UNSUPPORTED` and `OMX_E_NO_GPU`)
 - **Ownership.** Arrays you pass in are borrowed for the call (`omx_vec_add_rows` copies the rows). Output buffers
   are yours, sized as the header says. A handle is yours until its `omx_*_free`, called once; `omx_*_free(NULL)` does
   nothing.

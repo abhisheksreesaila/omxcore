@@ -228,5 +228,5 @@ def test_frames_per_second_through_the_dataset(so100, native):
 def test_dataset_errors(native, tmp_path):
     with pytest.raises(FileNotFoundError, match="not a folder"):
         native.Dataset(tmp_path / "missing")
-    with pytest.raises(native.EngineError, match="OMX_E_FORMAT"):
+    with pytest.raises(FileNotFoundError, match="OMX_E_IO: .*has no meta/info.json"):     # a missing file (F-234 review)
         native.Dataset(tmp_path)
