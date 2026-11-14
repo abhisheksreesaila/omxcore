@@ -2,7 +2,8 @@
 # kinds, read back without a copy, gathered with the other columns, uploaded to the GPU once as one float32 buffer,
 # and a clear "column `x` is a VECTOR: ..." error from every path that cannot read one.
 from omxcore import (Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, DeviceTable, gpu_available, Catalog, sql, Frame,
-                     write_parquet, read_parquet, take_rows)
+                     write_parquet, read_parquet, take_rows, Query, col, lit, sum, count, max_of, count_distinct, top_k, median, CPU,
+                     Window, row_number, compute_windows, sql_params, VectorIndex)
 
 
 def expect(cond: Bool, what: String) raises:
@@ -135,6 +136,125 @@ def test_sql_refuses_clearly() raises:
         expect_error(String(e), "column `v` is a VECTOR", "Frame")
 
 
+def two_wide() raises -> SharedTable:
+    """The reviewer's probe: v = [r + 1, 1], so a slot read (0) and a value read differ on every row."""
+    var t = Table.empty()
+    var id = t.add_column("id", INT)
+    var v = t.add_vector_column("v", 2)
+    for r in range(4):
+        t.append(id, Int64(r))
+        var x = List[Float32]()
+        x.append(Float32(r + 1))
+        x.append(1.0)
+        t.append_vector(v, x)
+    return t^.share()
+
+
+def test_query_builder_refuses_vectors() raises:
+    """F-224 review: the builder read a VECTOR's slot (0 for every row): sum(col("v")) was 0 and where(v > 0) kept no row, no error."""
+    var s = two_wide()
+    var ok = Query(s).where(col("id") > 0).agg(count(), sum(col("id"))).compute(CPU)
+    expect(ok.counts[0] == 3, "ordinary columns of a table with a VECTOR still work in the builder")
+    var cases: List[String] = ["sum", "max", "where", "where_null", "group", "distinct", "top_k", "median", "count_v", "formula", "window_part",
+                               "window_arg", "join_left", "join_right"]
+    for name in cases:
+        try:
+            if name == "sum":
+                _ = Query(s).agg(sum(col("v"))).compute(CPU)
+            elif name == "max":
+                _ = Query(s).agg(max_of(col("v"))).compute(CPU)
+            elif name == "where":
+                _ = Query(s).where(col("v") > 0).agg(count()).compute(CPU)
+            elif name == "where_null":
+                _ = Query(s).where(col("v") * 2 > col("id")).agg(count()).compute(CPU)
+            elif name == "group":
+                _ = Query(s).group_by(col("v"), groups=4).agg(count()).compute(CPU)
+            elif name == "distinct":
+                _ = Query(s).agg(count_distinct(col("v"))).compute(CPU)
+            elif name == "top_k":
+                _ = Query(s).agg(top_k(col("v"), 2)).compute(CPU)
+            elif name == "median":
+                _ = Query(s).agg(median(col("v"))).compute(CPU)
+            elif name == "count_v":
+                _ = Query(s).agg(count(col("v"))).compute(CPU)
+            elif name == "formula":
+                _ = Query(s).agg(sum(col("id") + col("v"))).compute(CPU)
+            elif name == "window_part":
+                _ = compute_windows(Query(s).window(row_number().over(Window().partition_by(col("v")))))
+            elif name == "window_arg":
+                _ = compute_windows(Query(s).where(col("v") > 0).window(row_number().over(Window().partition_by(col("id")))))
+            elif name == "join_left":
+                var l: List[String] = ["v"]
+                var r: List[String] = ["id"]
+                _ = Query(s).join(s, l, r).agg(count()).compute(CPU)
+            else:
+                var l: List[String] = ["id"]
+                var r: List[String] = ["v"]
+                _ = Query(s).join(s, l, r).agg(count()).compute(CPU)
+            raise Error("FAILED: the builder read a VECTOR (" + name + ") without an error")
+        except e:
+            expect_error(String(e), "column `v` is a VECTOR", "builder " + name)
+
+
+def test_group_layout_is_kept_and_float_zero_is_one_group() raises:
+    """F-225 review: per-group nearest-k built its group ids every query (a Dict lookup a row); they are now built once and kept with the
+    table. And a FLOAT key groups as the engine's GROUP BY does: -0.0 and 0.0 one group, every NaN one group."""
+    var t = Table.empty()
+    var g = t.add_column("g", FLOAT)
+    var v = t.add_vector_column("v", 2)
+    var nan = Float64(from_bits=UInt64(0x7FF8000000000000))
+    var nan2 = Float64(from_bits=UInt64(0xFFF8000000000001))       # another NaN's bits
+    var keys: List[Float64] = [0.0, -0.0, 1.0, nan, nan2]
+    for r in range(5):
+        t.append_float(g, keys[r])
+        var x = List[Float32]()
+        x.append(Float32(r + 1))
+        x.append(0.0)
+        t.append_vector(v, x)
+    var s = t^.share()
+    var cat = Catalog()
+    cat.add_table("t", s)
+    var q: List[List[Float32]] = [[1.0, 0.0]]
+    expect(s._table[].groups[].size() == 0, "no layout before a per-group query")
+    for round in range(2):
+        var r = sql_params(cat, "SELECT g, max(dot(v, ?)) AS s FROM t GROUP BY g ORDER BY s DESC LIMIT 10", q)
+        expect(r.table.rows() == 3, "three groups (0.0 = -0.0, 1.0, NaN), round " + String(round) + ": " + String(r.table.rows()))
+        expect(r.table.get_float(1, 0) == 5 and r.table.get_float(1, 1) == 3 and r.table.get_float(1, 2) == 2, "each group's best row")
+        var z = r.table.get_float(0, 2)
+        expect(z == 0.0 and UInt64(z.to_bits()) == 0, "the zero group is shown by its first row, 0.0")
+        expect(s._table[].groups[].size() == 1, "one layout kept, built by the first query only")
+
+
+def test_nan_and_infinite_query_vectors_raise() raises:
+    """F-225 review: a NaN in the query vector returned no row and no error; every search now refuses NaN or an infinity in the query."""
+    var idx = VectorIndex(2)
+    var data: List[Float32] = [1, 0, 0, 1]
+    idx.add_rows(data, List[Int]())
+    idx.build(use_gpu=True)
+    var bad: List[Float32] = [Float32(from_bits=UInt32(0x7FC00000)), Float32(from_bits=UInt32(0x7F800000)), Float32(from_bits=UInt32(0xFF800000))]
+    var words: List[String] = ["NaN", "infinity", "infinity"]
+    for i in range(3):
+        var q: List[Float32] = [1.0, bad[i]]
+        for dev in range(2 if idx.on_gpu() else 1):
+            try:
+                _ = idx.search(q, 2, device=dev)
+                raise Error("FAILED: a query holding " + words[i] + " ran")
+            except e:
+                expect_error(String(e), words[i], "VectorIndex.search device " + String(dev))
+        var cat = Catalog()
+        var t = Table.empty()
+        var vc = t.add_vector_column("v", 2)
+        var row: List[Float32] = [1, 0]
+        t.append_vector(vc, row)
+        cat.add_table("t", t^.share())
+        var ps: List[List[Float32]] = [q.copy()]
+        try:
+            _ = sql_params(cat, "SELECT dot(v, ?) AS s FROM t ORDER BY s DESC LIMIT 1", ps)
+            raise Error("FAILED: SQL ran a query holding " + words[i])
+        except e:
+            expect_error(String(e), words[i], "SQL")
+
+
 def test_device_upload() raises:
     if not gpu_available():
         print("  (no GPU: device upload skipped)")
@@ -156,5 +276,8 @@ def main() raises:
     test_bulk_and_errors()
     test_take_rows()
     test_sql_refuses_clearly()
+    test_query_builder_refuses_vectors()
+    test_group_layout_is_kept_and_float_zero_is_one_group()
+    test_nan_and_infinite_query_vectors_raise()
     test_device_upload()
     print("ok")

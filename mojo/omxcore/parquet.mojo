@@ -45,7 +45,7 @@ from .fan import ParTask, run_tasks                              # F-187
 from .kernels._fpenv import par_n, core_count
 from std.collections import Dict
 from std.memory import ArcPointer
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM
 from .arrowschema import arrow_fixed_sizes, arrow_schema_of
 from .mapped import _Mapped, _MAP_ALIGN
 from .csv import CsvOptions
@@ -1479,6 +1479,8 @@ def _close_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
         col.push(0, False)
         return
     var n = len(st.cur)
+    if n > VECTOR_MAX_DIM:                                   # (a fixed_size_list this wide is refused when the schema is read: so is a list)
+        raise Error("column `" + nd.name + "`: a row holds " + String(n) + " values, more than a VECTOR takes (" + String(VECTOR_MAX_DIM) + ")")
     if st.dim == 0:
         if n == 0:
             raise Error("column `" + nd.name + "` holds an empty list: only fixed-size lists of float32 are read (as VECTOR) so far; F-228 adds the rest")
@@ -1669,6 +1671,9 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
             elif not st.open:
                 raise Error("column `" + nd.name + "`: a page starts inside a row (corrupt file)")
             if d == nd.max_def:
+                if len(st.cur) == VECTOR_MAX_DIM:            # (stop before holding a row no VECTOR takes)
+                    raise Error("column `" + nd.name + "`: a row holds more than " + String(VECTOR_MAX_DIM) + " values, more than a VECTOR takes (" +
+                                String(VECTOR_MAX_DIM) + ")")
                 st.cur.append(vals[vi])
                 vi += 1
             elif d >= nd.def_at_rep:

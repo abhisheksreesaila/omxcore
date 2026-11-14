@@ -25,7 +25,7 @@ from .frame import _text_less
 from .viewcache import ResultCache
 from std.memory import ArcPointer
 
-comptime K_NULL = 6          # the type of a bare NULL literal
+comptime K_NULL = 99         # the type of a bare NULL literal: no ColumnKind's value (6 was, until VECTOR took it: F-224 review)
 
 # ── the catalog ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -945,6 +945,9 @@ struct _Binder(Movable):
         if lc >= self.n_stored or rc >= self.n_stored:
             raise sql_error(line, col, "a join key that is a frame's formula column (`" + self.src_names[lc if lc >= self.n_stored else rc] + "`) is not supported yet: join on the stored columns " +
                             "(a formula column can be read, filtered and aggregated after the join)")
+        for c in [lc, rc]:
+            if self.src_kinds[c] == VECTOR.value:                  # (join keys skip value(): F-224 review)
+                raise sql_error(line, col, vector_refusal(self.src_names[c]))
         var lk = self.src_kinds[lc]
         var rk = self.src_kinds[rc]
         var ok = (_is_numeric(lk) and _is_numeric(rk)) or (lk == rk and (lk == DATE.value or lk == BOOL.value or lk == TEXT.value or lk == FLOAT.value))

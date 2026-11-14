@@ -810,6 +810,20 @@ def _run_kid[P: Planner](mut run: QueryRun, mut catalog: Catalog, kid: Int, plan
     return r.take_table()
 
 
+def _exists_reads_no_columns(mut k: SqlStatement):
+    """EXISTS asks only whether rows come back: `SELECT *` (no GROUP BY, HAVING or set operation) becomes `SELECT 1`, so a column no path reads (a
+    VECTOR, F-224 review) does not refuse a query that never reads it, as DuckDB accepts it."""
+    if k.set_op != SET_NONE or len(k.group_by) > 0 or k.having >= 0 or len(k.items) == 0:
+        return
+    for it in k.items:
+        if not it.star:
+            return
+    var line = k.items[0].line
+    var col = k.items[0].col
+    k.exprs.append(SqlExpr(X_INT, "1", String(), -1, -1, -1, List[Int](), False, line, col))
+    k.items = [SelectItem(len(k.exprs) - 1, "__exists", True, line, col)]
+
+
 def _substitute[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlStatement, n: Int, planner: P, opts: PlannerOptions) raises:
     """An uncorrelated subquery runs once and its answer takes its place in the expression: a value, TRUE or FALSE, or a list of values."""
     var kid = st.exprs[n].items[0]
@@ -818,6 +832,8 @@ def _substitute[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: Sql
     var col = st.exprs[n].col
     var neg = st.exprs[n].flag
     var tm = Int(perf_counter_ns())
+    if kind == X_EXISTS_Q:
+        _exists_reads_no_columns(run.stmts[kid])
     var t = _run_kid(run, catalog, kid, planner, opts)
     if kind == X_EXISTS_Q:
         var has = t.rows() > 0
