@@ -260,18 +260,26 @@ class Index(_lib._Handle):
 
     def _vector(self, phrase, vector, embedder) -> np.ndarray:
         if phrase is not None:
-            from .plugins import load_embedder
-            rec = self.embedder
             if embedder is None:
-                embedder = load_embedder((rec or {}).get("plugin", "embeddinggemma"))
-            elif isinstance(embedder, str):
-                embedder = load_embedder(embedder)
+                embedder = (self.embedder or {}).get("plugin") or "embeddinggemma"
+            if isinstance(embedder, str):
+                embedder = self._named_embedder(embedder)
             self.check_embedder(embedder)
             return np.asarray(embedder.embed_text([phrase])[0], np.float32)
         q = np.asarray(vector, np.float32)
         if q.ndim != 1 or q.shape[0] != self.dim:
             raise EmbedderMismatch(f"a query vector of shape {q.shape}; the index holds {self.dim}-wide vectors")
         return np.ascontiguousarray(q)
+
+    def _named_embedder(self, name: str):
+        """The embedder plugin `name`, made once (F-243b): the registry's instance (`plugins.get`), kept on this index too, so
+        a phrase query after the first loads no model (a plugin the registry refused to hold would otherwise be made again)."""
+        held = self.__dict__.setdefault("_embedders", {})
+        e = held.get(name)
+        if e is None:
+            from . import plugins
+            e = held[name] = plugins.check_embedder(plugins.get("embedder", name))
+        return e
 
     @_locked
     def search(self, *, like=None, phrase: str | None = None, vector=None, where=None, k: int = 10, unit: str = "episode",

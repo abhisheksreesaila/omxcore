@@ -19,7 +19,7 @@ print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `
 The verbs (docs/design/robot-api.md 1.2):
 - `robot.open(source, *, reader="auto", revision=None, download=True, device="auto", gpu_budget=None) -> Dataset`
 - `Dataset`: `episodes` / `frames` / `tasks` / `table(name)` (pyarrow, zero copy), `sql(query, *vectors)`, `describe()`,
-  `episode(e)`, `decode(episodes, times=None, *, fps, camera, device, decoder) -> Frames` (no times: the whole episode), `use_index(path | index)` / `index` +
+  `episode(e)`, `episode_frames(e)`, `video_path(e, camera)`, `decode(episodes, times=None, *, fps, camera, device, decoder) -> Frames` (no times: the whole episode), `use_index(path | index)` / `index` +
   `search(*, like | phrase | vector, where, k, unit) -> pyarrow.Table`, `export(out, *, episodes | ranges) -> Path`, `close()`.
 - `embed(datasets, embedder, *, fps, camera, episodes, per_task, batch, device) -> MomentIndex` (F-239): the engine's
   embed pipeline over one or several datasets (also `ds.embed(embedder, ...)`); the model stays in the plugin.
@@ -60,10 +60,12 @@ def _deprecated(old: str, new: str):
 
 
 def open_lerobot(path_or_repo, videos: bool = True, revision: str | None = None) -> Dataset:
-    """Deprecated: `robot.open(path_or_repo)`, which this now is (F-243: the facade Dataset; `videos` is accepted and unused,
-    the engine reads video only when a verb decodes it)."""
+    """Deprecated: `robot.open(path_or_repo)`. The facade Dataset with the reference Dataset's other names kept (F-243b,
+    robot/_compat.py `LegacyDataset`): `tasks` as a dict, `task_of(e)`, `data_files()`, `video_path(camera, chunk, file)`.
+    `videos` is accepted and unused (the engine reads video only when a verb decodes it)."""
     _deprecated("open_lerobot", "robot.open(path_or_repo)")
-    return open(path_or_repo, revision=revision)
+    from ._compat import open_lerobot as f
+    return f(path_or_repo, revision=revision)
 
 
 def describe(ds) -> dict:

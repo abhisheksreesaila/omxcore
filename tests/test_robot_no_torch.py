@@ -67,7 +67,7 @@ print("imported", len({_modules()!r}))
     assert "omxcore.robot.search" in _modules() and "omxcore.robot.__main__" in _modules()
 
 
-VERBS = BLOCK + """
+VERBS_BODY = """
 import json, sys, warnings
 from pathlib import Path
 import numpy as np
@@ -90,6 +90,12 @@ with robot.open(root) as ds:
     hits = ds.search(vector=v[2], k=1)
     assert hits.column("episode").to_pylist() == [2]
     idx.save(out / "pool.parquet")
+    class Stub:                                     # a phrase query without a model (the embedder is the caller's)
+        model_id, dim, normalized = "stub/m", 4, True
+        def embed_text(self, texts):
+            return np.stack([v[4]] * len(texts))
+    assert ds.search(phrase="a cube", embedder=Stub(), k=1).column("episode").to_pylist() == [4]
+    assert ds.episode_frames(3).num_rows == ds.episode(3)["length"] and ds.video_path(3).is_file()
     done.append("search")
     assert ds.export(out / "exp", episodes=[2, 4]) == out / "exp"
     assert json.loads((out / "exp/meta/info.json").read_text())["total_episodes"] == 2
@@ -102,10 +108,13 @@ with robot.open(root) as ds:
         assert old.search(v[3], k=1)[0]["episode"] == 3
         assert robot.export(ds, [3], out / "old") == out / "old"
         assert robot.describe(ds)["episodes"] == 50
+        with robot.open_lerobot(root) as leg:
+            assert leg.task_of(3) == leg.episode(3)["task"] and isinstance(leg.tasks, dict) and leg.data_files()
     done.append("deprecated")
 assert not {n.split(".")[0] for n in sys.modules} & {"torch", "torchcodec", "duckdb"}, sorted(sys.modules)
 print(" ".join(done))
 """
+VERBS = BLOCK + VERBS_BODY
 
 CLI = BLOCK + """
 import runpy, sys
@@ -141,6 +150,43 @@ def test_open_sql_decode_search_export_with_them_blocked(tmp_path):
     x = _run(CLI, "export", root, "--from-search", tmp_path / "hits.json", "--out", tmp_path / "cli", "--json")
     assert x.returncode == 0, x.stderr[-3000:]
     assert json.loads(x.stdout)["episodes"] == 2
+
+
+def _torch_installed() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("torch") is not None
+
+
+def test_nothing_imports_them_when_they_are_installed(tmp_path):
+    """F-243b: the same modules and verbs with nothing blocked, where torch is installed (the robotics env): none of the three
+    is imported on its own (the block test proves the package does not need them; this proves it does not load them)."""
+    if not _torch_installed():
+        pytest.skip("torch is not installed in this environment (the robotics env has it)")
+    code = f"""
+import importlib, sys, warnings
+warnings.simplefilter("ignore", DeprecationWarning)
+for m in {_modules()!r}:
+    importlib.import_module(m)
+loaded = {{n.split(".")[0] for n in sys.modules}} & {set(BLOCKED)!r}
+assert not loaded, sorted(loaded)
+print("imported", len({_modules()!r}))
+"""
+    r = _run(code)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert r.stdout.strip() == f"imported {len(_modules())}"
+    root = so100_root()
+    if root is None:
+        pytest.skip("SO-100 pick-place is not in the Hugging Face cache")
+    build_lib()
+    r = _run(VERBS_BODY, root, tmp_path)
+    assert r.returncode == 0, r.stderr[-3000:]
+    from omxcore.robot import _lib
+    want = "sql decode search export deprecated" if _lib.nvdec_available() else "sql search export deprecated"
+    assert r.stdout.strip().splitlines()[-1] == want
+    for cmd in (["describe", root, "--json"],
+                ["search", "--index", tmp_path / "pool.parquet", "--like", "lerobot/svla_so100_pickplace:1", "-k", "2", "--json"]):
+        c = _run(CLI.replace(BLOCK, ""), *cmd)
+        assert c.returncode == 0, c.stderr[-3000:]
 
 
 def _blocked_imports(path: Path) -> list[tuple[str, str, int]]:

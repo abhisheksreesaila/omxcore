@@ -248,6 +248,34 @@ class Dataset:
             raise KeyError(f"{self.repo}: no episode {e}")
         return ep.slice(i, 1).to_pylist()[0]
 
+    def episode_frames(self, e: int) -> pa.Table:
+        """The `frames` rows of episode `e` (its frames in the table's order, every column), zero copy when the episode's
+        rows are one run of the table (its `dataset_from_index` .. `dataset_to_index`, as LeRobot v3 stores them). KeyError
+        for an episode the dataset does not have."""
+        r = self.episode(e)
+        f = self.frames
+        a, b = r.get("dataset_from_index"), r.get("dataset_to_index")
+        if a is not None and b is not None and 0 <= a < b <= f.num_rows and "index" in f.column_names \
+                and f.column("index")[a].as_py() == a and f.column("index")[b - 1].as_py() == b - 1:
+            return f.slice(a, b - a)
+        return f.filter(pc.equal(f.column("episode_index"), int(e)))
+
+    def video_path(self, e: int, camera: str | None = None) -> Path:
+        """The video file that holds episode `e`'s frames for `camera` (default the first camera), as the engine resolved it
+        (the `<camera>.file` column of `frames`). KeyError for an unknown episode or camera; UnsupportedError for a dataset
+        whose reader hands over decoded frames (no video files)."""
+        cams = self.cameras
+        cam = camera or (cams[0] if cams else None)
+        if cam not in cams:
+            raise KeyError(f"{self.repo}: no camera {camera!r} (cameras: {', '.join(cams) or 'none'})")
+        rows = self.episode_frames(e)
+        col = f"{cam}.file"
+        if col not in rows.column_names:
+            raise UnsupportedError(f"{self.repo}: the {self.reader} reader hands over decoded frames: no video file for {cam}")
+        if rows.num_rows == 0:
+            raise KeyError(f"{self.repo}: episode {e} has no frames")
+        return Path(rows.column(col)[0].as_py())
+
     def describe(self) -> dict:
         """What the dataset holds: repo, root, reader, robot, fps, episodes, frames, hours, cameras, tasks (text: episodes),
         license. Computed from the native tables (no `omx_dataset_describe` yet, a gap recorded under F-236); `license` from

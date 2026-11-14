@@ -135,8 +135,8 @@ def _main(argv=None):
         t0 = time.perf_counter()
         plugin = None
         if a.embedder:
-            from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
-            plugin = load_embedder(a.embedder)
+            from . import plugins                            # the registry's instance (F-243b: no deprecated name inside)
+            plugin = plugins.check_embedder(plugins.get("embedder", a.embedder))
         idx = load_index(a.index)
         if plugin is not None:
             idx.check_embedder(plugin)                   # refuses a plugin of another model than the index records
