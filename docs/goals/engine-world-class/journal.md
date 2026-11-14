@@ -94,3 +94,4 @@
 - Main full Mojo suite after F-231d: 60/60. F-241d merged (92947f2): library rebuilt, C reference page regenerated from the new header; 637 default (one earlier loaded run had 2 failures that did not recur; not identified) + 158 robotics tests pass; review started.
 - F-241d re-review FAIL (held batches double the real peak vs the count); F-241e started; F-247 to be written (realloc-grown columns).
 - F-231e: review fixes for F-231d (mx sql --out in place for pipes/devices, kept file mode, robot refuses pipes, env cleanup lists ignored, mkdir race + Ctrl-C folders, export writes checked, macOS F_FULLFSYNC); waiting on review.
+- F-231e merged (1c498c5): mx + library rebuilt; 826 default tests pass on main (agent's full suite 60/60); re-review started.
