@@ -2,7 +2,9 @@
 
 omxcore's Python-free API (`docs/omxcore-mojo-api.md`, brief `docs/briefs/mojo-api.md`).
 
-- **Source:** the API in `mojo/omxcore/`. The native kernels stay in `kernels_aot/` (the Python path builds its
+- **Source:** the API in `mojo/omxcore/`; the robot data code (LeRobot reader, MP4, NVDEC, JSON) in the subpackage
+  `mojo/omxcore/robot/` (F-233, `docs/design/robot-api.md` 3.1: `from omxcore.robot import ...`; `from omxcore import ...`
+  still re-exports its names for one release). The build copies every `.mojo` under `mojo/omxcore/`. The native kernels stay in `kernels_aot/` (the Python path builds its
   `.so` files from them); `scripts/build_mojo_pkg.sh` copies them into the package as `omxcore/kernels/` with their
   imports made package-relative. Edit kernels in `kernels_aot/`, never in `build/`.
 - **Build:** `pixi run bash scripts/build_mojo_pkg.sh` -> `build/omxcore.mojoc`. A program uses it with
@@ -108,8 +110,8 @@ Rules, what is checked where, and the tests: `docs/omxcore-mojo-api.md` section 
 
 ## Video: MP4 demux and NVDEC decode on the GPU (F-226)
 
-`open_mp4_video(path)` (`mp4.mojo`) reads only the `moov` box and gives each sample's byte offset, size, pts and keyframe flag;
-`VideoDecoder(path, ctx).frames(times)` (`video.mojo`) returns the frame played at each time as uint8 (N, 3, H, W) in a
+`open_mp4_video(path)` (`robot/video/mp4.mojo`) reads only the `moov` box and gives each sample's byte offset, size, pts and keyframe flag;
+`VideoDecoder(path, ctx).frames(times)` (`robot/video/nvdec.mojo`) returns the frame played at each time as uint8 (N, 3, H, W) in a
 `DeviceBuffer` of the caller's `DeviceContext`. NVIDIA's `libnvcuvid` is opened with dlopen (`OwnedDLHandle`), so the
 package links nothing new; `nvdec_available()` asks first, and without NVDEC every entry raises a clear error. AV1 only so
 far. MAX's context is the CUDA primary context, so the decoder and the engine share it. Numbers and choices: decision
@@ -127,7 +129,7 @@ F-228: one-level Parquet lists of float32 / float64 / int32 / int64 read as VECT
 
 ## LeRobot datasets (F-227)
 
-`open_lerobot(path)` (`lerobot.mojo`, with the JSON reader `json.mojo`) opens a LeRobot v3 dataset where it sits: episodes, frames (state / action as VECTOR, `<camera>.file` / `<camera>.ts`) and tasks
+`open_lerobot(path)` (`robot/readers/lerobot.mojo`, with the JSON reader `robot/json.mojo`) opens a LeRobot v3 dataset where it sits: episodes, frames (state / action as VECTOR, `<camera>.file` / `<camera>.ts`) and tasks
 tables, `ds.catalog()` for SQL, `frames` / `frames_at` decoded on the GPU with a kept decoder per MP4 (at most 16 open, least recently used closed first); paths from info.json must stay inside the folder. The C interface has it as `omx_dataset_*` / `omx_result_*`. Rules: `docs/omxcore-mojo-api.md`
 section 8f. Tests: `mojo/tests/test_lerobot.mojo`, `tests/test_robot_dataset_native.py`, `tests/c/test_robot_capi.c`. The package calls `mapped.file_seek`, never `FileHandle.seek` (its lseek declaration clashes with the Parquet scan's).
 

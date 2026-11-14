@@ -19,7 +19,7 @@ cut short inside its media data is refused when it is opened, not when the decod
 
 Checked against PyAV's packet list (pts, size, keyframe) in tests/test_robot_frames_native.py.
 """
-from .mapped import file_seek
+from ...mapped import file_seek
 from std.collections import List
 
 

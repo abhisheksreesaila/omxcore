@@ -148,12 +148,18 @@ Needs: F-225..F-229
 Goal: docs/goals/engine-world-class/GOAL.md W6-W8 · Decisions D-W03..D-W14. Order and parallel safety: design section 5 (waves 1-6). Shared files (`include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`, `robot/_lib.py`, `robot/__init__.py`, `docs/c-api.md`): each ticket writes its own marked section only; "alone" tickets run with no other robot ticket in flight.
 Every ticket: `pixi run pytest`, `pixi run mojo-test`, the C tests and the oracle tests (native equals `omxcore.robot`'s reference) pass; docs/c-api.md and the design doc updated; reviewer PASS.
 
-## F-233 the robot code as a Mojo subpackage `omxcore.robot`, the capi's helpers split out [todo] (wave 1, alone)
+## F-233 the robot code as a Mojo subpackage `omxcore.robot`, the capi's helpers split out [review] (wave 1, alone)
 Design: docs/design/robot-api.md 3.1 · Needs: none · Touches: mojo/omxcore/{lerobot,video,mp4,json,__init__}.mojo, mojo/capi/, scripts/build_mojo_pkg.sh, mojo/tests imports
-- [ ] `mojo/omxcore/robot/` holds `dataset.mojo`, `readers/lerobot.mojo`, `video/{mp4,nvdec,convert,decode}.mojo`, `json.mojo`, `errors.mojo` (empty until F-234), `__init__.mojo`; the LeRobot struct splits into `Dataset` (reader-agnostic) + the reader that fills it; no behaviour change
-- [ ] `from omxcore import open_lerobot, frames, frames_at, LeRobotDataset, VideoDecoder, Mp4Video, decode_frames, nvdec_available, parse_json` still compiles (re-exports), and `from omxcore.robot import ...` gives the same
-- [ ] capi helpers (thread-local error, C strings, handle boxes) in `mojo/capi/_handles.mojo`; every `@export` still defined in `omxcore_robot.mojo` (`nm -D build/libomxcore_robot.so` lists the same symbols as before: a test)
-- [ ] a check that no module in `robot/` imports one above it in the design's diagram (`scripts/check_robot_layers.py`, run by pytest)
+- [x] `mojo/omxcore/robot/` holds `readers/lerobot.mojo`, `video/{mp4,nvdec,convert,decode}.mojo`, `json.mojo`, `errors.mojo` (empty until F-234), `__init__.mojo` (git mv; video.mojo split into nvdec / convert / decode); no behaviour change. `dataset.mojo` and the struct split: F-233b (D-W17)
+- [x] `from omxcore import open_lerobot, frames, frames_at, LeRobotDataset, VideoDecoder, Mp4Video, decode_frames, nvdec_available, parse_json` still compiles (re-exports), and `from omxcore.robot import ...` gives the same
+- [ ] capi helpers (thread-local error, C strings, handle boxes) in `mojo/capi/_handles.mojo`: F-233b (D-W17)
+- [x] every `@export` still defined in `omxcore_robot.mojo` (`nm -D build/libomxcore_robot.so` lists the same 57 symbols as before; `tests/test_robot_capi.py::test_header_and_library_agree` pins them to the header)
+- [x] a check that no module in `robot/` imports one above it in the design's diagram (`scripts/check_robot_layers.py`, run by `tests/test_robot_layers.py`); the one import it still allows (reader -> video/nvdec) is a PENDING entry that fails once F-233b removes it
+
+## F-233b the Dataset / reader split and the capi helpers file [todo] (wave 1, alone; after the F-227 re-review fixes land)
+Design: docs/design/robot-api.md 3.1 · Needs: F-233 · Touches: mojo/omxcore/robot/{dataset,readers/lerobot}.mojo, mojo/capi/, scripts/check_robot_layers.py
+- [ ] `robot/dataset.mojo`: `Dataset` (tables, cameras, fps, video refs, catalog, decoder cache, budget), reader-agnostic; `readers/lerobot.mojo` fills it and no longer imports `video/` (the PENDING entry in check_robot_layers.py removed); `LeRobotDataset` kept as an alias; no behaviour change
+- [ ] capi helpers (thread-local error, C strings, handle boxes) in `mojo/capi/_handles.mojo`; every `@export` still in `omxcore_robot.mojo`; `nm -D` lists the same symbols
 
 ## F-234 one error model: status codes, `errors.mojo`, `omxcore.robot.errors` [todo] (wave 1, alone)
 Design: 1.4 · Needs: F-233 · Touches: header, capi (every function's error path), robot/native.py -> robot/_lib.py, new robot/errors.py

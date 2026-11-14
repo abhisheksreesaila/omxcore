@@ -5,8 +5,8 @@
 from std.sys import argv
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
-from omxcore.mp4 import open_mp4_video
-from omxcore.video import VideoDecoder, nvdec_available
+from omxcore.robot.video.mp4 import open_mp4_video
+from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available
 from omxcore.gpu import gpu_budget
 
 

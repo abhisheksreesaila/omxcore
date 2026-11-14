@@ -306,7 +306,7 @@ stays where it is. `omxcore/__init__.mojo` keeps re-exporting today's names (`op
 Public vs private: each module's public names are the ones `robot/__init__.mojo` re-exports; everything else is `_`-prefixed or
 documented "internal" (vgroups, the kernels in vector.mojo, `_DecState`, json.mojo). Dependencies only point down the diagram;
 `dataset.mojo` never imports a reader, a reader never imports `video/` (readers hand back reference columns; decode resolves them).
-What moves: `lerobot.mojo` -> `robot/readers/lerobot.mojo` (its dataset struct splits into `Dataset` + the reader that fills it),
+What moves (F-233 did the file moves; the Dataset / reader split and the capi helper split are F-233b in docs/plan.md): `lerobot.mojo` -> `robot/readers/lerobot.mojo` (its dataset struct splits into `Dataset` + the reader that fills it),
 `video.mojo` -> `robot/video/{nvdec,convert,decode}.mojo`, `mp4.mojo` -> `robot/video/mp4.mojo`, `json.mojo` -> `robot/json.mojo`
 (the core may import it from there; nothing in the core does today). The capi's 1,300 lines split: helpers to `mojo/capi/_handles.mojo`
 and the per-noun glue into the robot modules, but **every `@export` stays defined in `omxcore_robot.mojo`** (a library that only

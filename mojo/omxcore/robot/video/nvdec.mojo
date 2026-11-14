@@ -38,12 +38,12 @@ from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv
 from std.sys import CompilationTarget
-from max.gpu import thread_idx, block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host._nvidia_cuda import CUDA
-from .gpu import HAS_GPU, gpu_budget, human_bytes
+from ...gpu import HAS_GPU, gpu_budget, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
-from .mapped import _Mapped, file_seek
+from ...mapped import _Mapped, file_seek
+from .convert import nv12_to_rgb_kernel, _BLOCK
 
 comptime NVDEC = HAS_GPU and CompilationTarget.is_linux()
 comptime NO_NVDEC_MESSAGE = "video decode on the GPU needs NVIDIA's decoder (NVDEC: libnvcuvid.so.1 from the NVIDIA driver) and a CUDA GPU"
@@ -80,7 +80,6 @@ comptime _PROC_OUTPUT_STREAM = 56     # CUVIDPROCPARAMS.output_stream (CUstream)
 comptime _OUTPUT_SURFACES = 4        # pictures mapped at once: converted together, then one sync and unmap for the lot
 comptime _DISPLAY_DELAY = 2
 
-comptime _BLOCK = 256
 
 
 def nvdec_available() -> Bool:
@@ -93,59 +92,6 @@ def nvdec_available() -> Bool:
             return False
     else:
         return False
-
-
-# ---- the conversion kernel ------------------------------------------------------------------------------------------
-
-comptime _BP = Pointer[UInt8, MutUntrackedOrigin]
-
-
-def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int64, w_i: Int64, h_i: Int64,
-                       bt709_i: Int64, full_i: Int64):
-    """One thread a pixel: NV12 (a luma plane, then interleaved U / V at half resolution, `pitch` bytes a row) to planar
-    RGB uint8 at dst (3 planes of h x w). The chroma sample of each 2 x 2 block is used as is (no interpolation), as
-    swscale's unscaled yuv420p -> rgb24 converter does."""
-    var w = Int(w_i)
-    var h = Int(h_i)
-    var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
-    if i >= w * h:
-        return
-    var y = i // w
-    var x = i - y * w
-    var pitch = Int(pitch_i)
-    var src = Int(src_i)
-    var yy = Float32(_BP(unsafe_from_address=src + y * pitch + x)[])
-    var c = src + Int(chroma_i) + (y >> 1) * pitch + (x & ~1)
-    var u = Float32(_BP(unsafe_from_address=c)[]) - 128.0
-    var v = Float32(_BP(unsafe_from_address=c + 1)[]) - 128.0
-    var r: Float32
-    var g: Float32
-    var b: Float32
-    if full_i != 0:
-        if bt709_i != 0:
-            r = yy + 1.5748 * v
-            g = yy - 0.1873 * u - 0.4681 * v
-            b = yy + 1.8556 * u
-        else:
-            r = yy + 1.402 * v
-            g = yy - 0.344136 * u - 0.714136 * v
-            b = yy + 1.772 * u
-    else:
-        var l = (yy - 16.0) * 1.164383
-        if bt709_i != 0:
-            r = l + 1.792741 * v
-            g = l - 0.213249 * u - 0.532909 * v
-            b = l + 2.112402 * u
-        else:
-            r = l + 1.596027 * v
-            g = l - 0.391762 * u - 0.812968 * v
-            b = l + 2.017232 * u
-    var plane = w * h
-    var dst = Int(dst_i)
-    # truncated, not rounded: swscale's tables round down (MAD to PyAV 0.47/255 truncated, 0.95 rounded half up)
-    _BP(unsafe_from_address=dst + i)[] = UInt8(min(max(r, 0.0), 255.0))
-    _BP(unsafe_from_address=dst + plane + i)[] = UInt8(min(max(g, 0.0), 255.0))
-    _BP(unsafe_from_address=dst + 2 * plane + i)[] = UInt8(min(max(b, 0.0), 255.0))
 
 
 # ---- NVDEC entry points, looked up once a session ------------------------------------------------------------------
@@ -713,13 +659,6 @@ def _release(ctx: DeviceContext, st_addr: Int, parser: Int):
     _Bytes(unsafe_from_address=st[].pkt).free()
     _ = st.take_pointee()
     st.free()
-
-
-def decode_frames(path: String, times: List[Float64], ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
-    """The frame played at each time (seconds in the file) of the video at `path`, decoded on the GPU of `ctx`:
-    uint8 (N, 3, H, W) in device memory, in the order asked (`frames_within` the engine's GPU budget)."""
-    var dec = VideoDecoder(path, ctx)
-    return dec.frames_within(times, gpu_budget(ctx))
 
 
 def _sort_ints(mut xs: List[Int]):
