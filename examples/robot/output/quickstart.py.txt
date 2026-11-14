@@ -1,0 +1,17 @@
+<Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras observation.images.top, observation.images.wrist>
+pyarrow.Table
+task: string
+n: int64
+----
+task: [["Pick up the cube and place it in the box."]]
+n: [[50]]
+<Frames (3, 3, 480, 640) uint8 on cuda:0>
+pyarrow.Table
+episode: int64
+task: string
+score: double
+----
+episode: [[1,5,2,0,4]]
+task: [["Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box."]]
+score: [[0.9999744892120361,0.9999381899833679,0.9999276399612427,0.9999101758003235,0.9999079704284668]]
+out/picked

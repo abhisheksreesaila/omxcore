@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top oq-read" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot data limits, budgets and error codes</title>
+<meta name="description" content="Every OMX_E_* status code with its meaning, Python exception and what to do; the GPU, host and Arrow import budgets; and what omxcore's robot verbs do not support yet.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<main class="main" id="main">
+
+  <span class="kick">robotics · limits and errors</span>
+  <h1>What fails, <span class="tone2">and what to do</span></h1>
+  <nav class="rnav" aria-label="Robotics pages">
+    <a class="chip" data-press href="robotics.html">Concepts</a>
+    <a class="chip" data-press href="robotics-quickstart.html">Quick starts</a>
+    <a class="chip" data-press href="robotics-plugins.html">Plugins</a>
+    <a class="chip" data-press href="robotics-c-api.html">C API</a>
+    <a class="chip on" data-press aria-current="page" href="robotics-limits.html">Limits and errors</a>
+  </nav>
+  <div class="read"><b>How to read this</b>Three parts: the status codes (the table is generated from the header and <code>robot/errors.py</code>, so it lists exactly the codes the engine has), the memory budgets the engine checks before it allocates, and what is not supported yet. Look up a code you got; read the last part before you plan around a feature.</div>
+
+  <p class="lede">Nothing in the robot verbs prints or aborts. Every failure is a status code with a message and, when the fix is obvious, a hint.</p>
+  <p>In C a call returns the code; <code>omx_status_name(s)</code> names it, <code>omx_last_error()</code> is the message and <code>omx_last_error_hint()</code> the fix, valid until the next failing call on the same thread. In Python each code is an exception class under <code>OmxError</code> (with <code>.code</code>, <code>.message</code>, <code>.hint</code>) that is also the builtin you would catch without knowing omxcore, so <code>except FileNotFoundError</code> catches a missing dataset. <code>mx robot</code> prints <code>{"error": {"code", "message", "hint"}}</code> and exits 1 (2 for a usage error, and for an embedder that does not match the index).</p>
+
+  <h2 id="codes">Status codes</h2>
+<!-- gen:codes -->
+<div class="tablewrap"><table class="tbl codes"><tr><th>code</th><th class="r">value</th><th>Python</th><th>meaning (the header)</th><th>what to do</th></tr><tr id="OMX_OK"><td class="mono">OMX_OK</td><td class="r">0</td><td class="mono"></td><td>success</td><td>Nothing: the call worked.</td></tr><tr id="OMX_E_ARG"><td class="mono">OMX_E_ARG</td><td class="r">-1</td><td class="mono">ArgError (ValueError)</td><td>a bad argument: a range (k, unit, device, ids), a size (buffer), NULL data, a NaN, SQL refused</td><td>Fix the argument the message names (a range, a buffer size, an episode or camera the dataset lacks, SQL the engine refuses). Retrying the same call fails the same way.</td></tr><tr id="OMX_E_HANDLE"><td class="mono">OMX_E_HANDLE</td><td class="r">-2</td><td class="mono">ClosedError (ValueError)</td><td>a NULL handle</td><td>A NULL handle in C, a closed object in Python: open it again, and free each handle exactly once.</td></tr><tr id="OMX_E_STATE"><td class="mono">OMX_E_STATE</td><td class="r">-3</td><td class="mono">StateError (RuntimeError)</td><td>the handle is not ready: an index searched before omx_vec_build, or not on the GPU</td><td>Do the missing step first: build the index (omx_vec_build), attach one (ds.use_index / ds.embed), or record the embedder before adding rows.</td></tr><tr id="OMX_E_NO_GPU"><td class="mono">OMX_E_NO_GPU</td><td class="r">-4</td><td class="mono">NoGPUError (RuntimeError)</td><td>a GPU or NVDEC was asked for and this machine (or build) has none</td><td>Ask for the CPU (device "cpu"), or decode with a CPU decoder plugin (plugins/dav1d) on a machine without NVDEC.</td></tr><tr id="OMX_E_IO"><td class="mono">OMX_E_IO</td><td class="r">-5</td><td class="mono">FileError (FileNotFoundError)</td><td>a file or folder could not be opened for reading (missing, no permission)</td><td>Check the path: missing, unreadable, or a Hugging Face repo id not in the cache (download it once from Python or with huggingface-cli; C and mx never download).</td></tr><tr id="OMX_E_FORMAT"><td class="mono">OMX_E_FORMAT</td><td class="r">-6</td><td class="mono">FormatError (ValueError)</td><td>a file is malformed or truncated (MP4, JSON, Parquet), or a dataset is inconsistent</td><td>The file or dataset is malformed, truncated or inconsistent (or a path in it points outside its folder): the message names the file, table or column. Re-download or regenerate it.</td></tr><tr id="OMX_E_UNSUPPORTED"><td class="mono">OMX_E_UNSUPPORTED</td><td class="r">-7</td><td class="mono">UnsupportedError (NotImplementedError)</td><td>valid input the engine does not handle yet (a codec other than AV1, LeRobot before v3)</td><td>Valid input the engine does not handle yet (H.264 video, LeRobot before v3, exporting another reader's data): see the planned list below.</td></tr><tr id="OMX_E_FAILED"><td class="mono">OMX_E_FAILED</td><td class="r">-8</td><td class="mono">InternalError (RuntimeError)</td><td>the engine raised past the argument checks; <a href="robotics-c-api.html#omx_last_error"><code>omx_last_error</code></a>() says why</td><td>The engine raised past its checks: the message says why. Report it with the message if it is not your input.</td></tr><tr id="OMX_E_BUDGET"><td class="mono">OMX_E_BUDGET</td><td class="r">-9</td><td class="mono">BudgetError (MemoryError, ValueError)</td><td>the call does not fit the GPU memory that can be used now (omx_last_error_budget); ABI 2</td><td>Ask for fewer frames a call (omx_last_error_budget / BudgetError.max_frames says how many fit), or raise the GPU budget.</td></tr><tr id="OMX_E_MISMATCH"><td class="mono">OMX_E_MISMATCH</td><td class="r">-10</td><td class="mono">EmbedderMismatch (ValueError)</td><td>another model or another vector width than the index records; ABI 2</td><td>Search or add with the model the index records (omx_index_embedder), or build a new index for the new model.</td></tr><tr id="OMX_E_PLUGIN"><td class="mono">OMX_E_PLUGIN</td><td class="r">-11</td><td class="mono">PluginError (LookupError)</td><td>a plugin not found, of another ABI, or breaking its contract; ABI 2 (the omx_plugin_* calls, F-238)</td><td>Build or install the plugin (bash plugins/&lt;name&gt;/build.sh), check the registry's refusals (mx robot plugins), or fix the contract the message names.</td></tr></table></div>
+<!-- /gen:codes -->
+  <p>Two Python exceptions refine a code: <code>NoIndexError</code> (an <code>OMX_E_STATE</code>: a dataset asked to search with no index attached) and <code>VersionError</code> (an <code>OMX_E_UNSUPPORTED</code>: LeRobot before v3); <code>PluginNotFoundError</code> and <code>PluginContractError</code> split <code>OMX_E_PLUGIN</code>. ABI 2 added the last three codes; existing codes keep their values, and the header lists every case whose code changed from ABI 1.</p>
+
+  <h2 id="budgets">Budgets</h2>
+  <p>Sizes are checked before anything is allocated, so a request too large for the machine is a code, not an out-of-memory report from an allocator or a killed process.</p>
+  <div class="tablewrap"><table class="tbl">
+    <tr><th>budget</th><th>default</th><th>set it</th><th>when it is exceeded</th></tr>
+    <tr><td><b>GPU</b>: device memory one call may use (decoded frames, batches of the embed pipeline)</td><td>90% of the GPU's free memory at the time of the call</td><td><code>robot.open(..., gpu_budget="4G")</code>, <code>OMXCORE_GPU_BUDGET</code>, <code>mx robot ... --gpu-budget 4G</code></td><td><code>OMX_E_BUDGET</code> / <code>BudgetError</code> with <code>.needed</code>, <code>.available</code> and <code>.max_frames</code> (C: <code>omx_last_error_budget(out3)</code>); the embed pipeline cuts its batches to fit instead</td></tr>
+    <tr><td><b>Host</b>: frames decoded to, or copied to, host memory</td><td>90% of the memory available now (<code>MemAvailable</code>)</td><td>ask for fewer frames a call, or sample with <code>fps=</code></td><td><code>BudgetError</code>, whose hint gives the number of frames that fit</td></tr>
+    <tr><td><b>Arrow import</b>: what a reader's tables, or <code>omx_result_from_arrow_stream</code>, make the engine hold</td><td>half the machine's memory, at most 16 GiB, one running total a stream; at most 2<sup>31</sup> rows</td><td><code>OMXCORE_IMPORT_BUDGET</code> (bytes) lowers it, for tests; nothing raises it</td><td><code>OMX_E_FORMAT</code> before the allocation that would pass it (<code>OMX_E_PLUGIN</code> inside a reader)</td></tr>
+  </table></div>
+  <p>Other fixed limits: a search returns at most k = 512 hits (<code>OMX_VEC_MAX_K</code>); vectors are 1 to 65,536 floats wide; an embedder that says its vectors are normalised must write rows of unit length (squared length within 2e-3 of 1); a plugin's <code>last_error</code> is read up to 4,096 bytes.</p>
+
+  <h2 id="not-yet">Not supported yet</h2>
+  <div class="callout"><b class="t">Phrase search is below the bar</b><p>Search by phrase works and is a rough first cut: on ten phrases written before looking, precision at 10 was 0.36 against the robotics goal's bar of 0.6 (its milestone M0, recorded as FAIL). It does well on distinctive objects and badly between look-alike tasks. Search by example (R-precision 0.744 over 1,851 episodes) is the feature to build on. <code>mx</code> embeds a phrase only with a native embedder that has a text side, and none of the shipped native ones has one (<code>meancolor</code> has no text side); a phrase against an <code>embeddinggemma</code> index runs through Python (<code>python -m omxcore.robot search --phrase</code>), or pass the vector yourself.</p></div>
+  <ul>
+    <li><b>Codecs.</b> Video decodes as AV1 only (NVDEC on an NVIDIA GPU, or <code>dav1d</code> on the CPU), 8-bit 4:2:0. H.264 and HEVC are <code>OMX_E_UNSUPPORTED</code>; on NVDEC they are a planned follow-up. There is no VideoToolbox decoder for Apple machines yet (the same table would take one).</li>
+    <li><b>Formats.</b> LeRobot v3 is built in; earlier LeRobot versions are refused (<code>VersionError</code>). Other formats come through reader plugins: ALOHA HDF5 is the example; ROS 2 bags / MCAP, robomimic HDF5 and RLDS are not written yet.</li>
+    <li><b>Export</b> writes LeRobot v3 from the built-in reader's datasets only: a dataset another reader filled is refused (<code>OMX_E_UNSUPPORTED</code>), since export never re-encodes and an <code>own_frames</code> source has no video file to keep.</li>
+    <li><b>Downloads.</b> Only Python downloads from Hugging Face; C and <code>mx</code> read repo ids already in the cache and otherwise fail with <code>OMX_E_IO</code> and the command that fetches one.</li>
+    <li><b>One GPU.</b> The engine uses the first GPU only (<code>device="cuda:1"</code> is <code>OMX_E_UNSUPPORTED</code>).</li>
+    <li><b>Python plugins and <code>mx</code>.</b> <code>mx</code> links no Python, so it sees native plugins only; <code>python -m omxcore.robot</code> has the same verbs and sees both.</li>
+    <li><b>SQL.</b> A VECTOR column is read only through <code>dot(v, ?)</code> (nearest-k), never selected as a value; by-example search (group means, examples left out) has no SQL spelling; pixels never enter SQL.</li>
+    <li><b>Plugin calls</b> have no timeout: a reader whose <code>probe</code> never returns hangs an "auto" open (name the reader to skip probing).</li>
+  </ul>
+  <h3 id="planned">C functions designed but not built</h3>
+  <p>The design's line-up of verbs across Python, C, <code>mx</code> and SQL marks these C names <code>planned:</code>. Python already offers each through a workaround over the calls that exist; <code>scripts/check_robot_surface.py</code> fails the day one lands in the header, so this list cannot go stale:</p>
+<!-- gen:planned -->
+<ul class="planned"><li><b>open</b>: <code>omx_dataset_set_budget</code>, <code>omx_dataset_set_device</code>, <code>omx_resolve_hf</code></li><li><b>describe</b>: <code>omx_dataset_describe</code></li><li><b>decode</b>: <code>omx_dataset_decode</code>, <code>omx_dataset_decode_device</code></li></ul>
+<!-- /gen:planned -->
+
+  <h2 id="next">Next</h2>
+  <div class="btns cta"><a data-press class="btn fill" href="robotics.html">Back to the concepts</a><a data-press class="btn tonal" href="robotics-c-api.html">The C reference</a></div>
+</main>
+</div>
+</body>
+</html>

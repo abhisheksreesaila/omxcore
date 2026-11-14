@@ -80,3 +80,4 @@
 - 2026-11-14 · F-242 (t3/9a6eeee2): quick starts in Python / C / mx robot (pixi run robot-quickstart-py|c|sh, same hits [1, 5, 2, 0, 4]), every public name typed with a doctested example, py.typed, scripts/check_robot_surface.py (design 2.3 amended: 6 C names planned, primitives row, Mojo open_dataset; 22 getters documented); deprecated plugins.embed duplicate fixed. [review]
 - Main full Mojo suite after F-231c: 60/60.
 - F-242 merged (feeb56b): 640 default + 158 robotics tests pass on main; quick starts run; review started.
+- 2026-11-14 · W9 (t3/4ddc0538): robotics docs section, docs/site/robotics*.html (concepts, quick starts in Python / C / mx / SQL with recorded outputs, plugin guide, C reference generated from the header, limits and errors); new examples/robot/sql.py|sh; tests/test_site_robotics.py; site + examples tests 346 pass default, 120 robotics. [review]

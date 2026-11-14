@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top oq-read" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot data in omxcore: the concepts</title>
+<meta name="description" content="How omxcore opens LeRobot v3 datasets where they sit: the tables, moments and episodes, the moments index, search by example and by phrase, export, plugins, devices and budgets.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<main class="main" id="main">
+
+  <span class="kick">robotics · concepts</span>
+  <h1>Robot data, <span class="tone2">where it sits</span></h1>
+  <nav class="rnav" aria-label="Robotics pages">
+    <a class="chip on" data-press aria-current="page" href="robotics.html">Concepts</a>
+    <a class="chip" data-press href="robotics-quickstart.html">Quick starts</a>
+    <a class="chip" data-press href="robotics-plugins.html">Plugins</a>
+    <a class="chip" data-press href="robotics-c-api.html">C API</a>
+    <a class="chip" data-press href="robotics-limits.html">Limits and errors</a>
+  </nav>
+  <div class="read"><b>How to read this</b>The ideas behind omxcore's robot verbs, one at a time, in the order you meet them: a dataset, its moments, an index, search, export, plugins, devices. Each section ends with the names it introduced in Python, C and <code>mx robot</code>. The <a href="robotics-quickstart.html">quick starts</a> run all of it in ten lines; the <a href="robotics-limits.html">limits page</a> says what does not work yet.</div>
+
+  <p class="lede">omxcore opens a LeRobot v3 dataset in place, answers SQL over its tables, decodes its video on the GPU, finds the moments like the one you show it, and writes the picks back out as a dataset <code>lerobot</code> trains on.</p>
+  <p>Every verb is Mojo inside the engine. Python (<code>omxcore.robot</code>), C (<code>libomxcore_robot.so</code>, one header) and the command line (<code>mx robot</code>) are thin front ends over the same calls, so the three give the same answers: the quick starts check that they pick the same five episodes. Models stay outside the engine. It takes vectors in, and it can call an embedder plugin through a function table, but it never loads, downloads or links a model.</p>
+
+  <div class="flow" aria-label="The verbs in order">
+    <span class="chip">open</span><i>→</i><span class="chip">sql</span><i>→</i><span class="chip">decode</span><i>→</i><span class="chip">embed</span><i>→</i><span class="chip">search</span><i>→</i><span class="chip">export</span>
+  </div>
+
+  <h2 id="dataset">A dataset</h2>
+  <p>A <b>LeRobot v3</b> dataset is a folder (a Hugging Face snapshot is one) of Parquet tables and MP4 video:</p>
+  <pre class="tree" data-tree>meta/info.json                                         fps, robot type, features (signals and cameras), path templates
+meta/tasks.parquet                                     task_index -> the task text
+meta/episodes/chunk-000/file-000.parquet               one row an episode: length, task, where its video starts and ends
+data/chunk-000/file-000.parquet                        one row a frame: episode_index, frame_index, timestamp, observation.state, action, ...
+videos/observation.images.top/chunk-000/file-000.mp4   many episodes per AV1 file, one file a camera</pre>
+  <p><code>robot.open("lerobot/svla_so100_pickplace")</code> reads it where it is: no import step, no copy. A repo id already in the Hugging Face cache is found there; Python downloads one that is not (once), while C and <code>mx</code> never touch the network and say which command fetches it. The engine registers three SQL tables:</p>
+  <div class="tablewrap"><table class="tbl">
+    <tr><th>table</th><th>one row</th><th>columns you will use</th></tr>
+    <tr><td class="mono">episodes</td><td>an episode</td><td><code>episode_index</code>, <code>length</code> (frames), <code>task</code>, <code>seconds</code> and <code>robot</code> (the engine adds these two), each camera's file and time range</td></tr>
+    <tr><td class="mono">frames</td><td>a frame</td><td><code>episode_index</code>, <code>frame_index</code>, <code>timestamp</code> (seconds from the episode's start), <code>index</code> (the global row), <code>task_index</code>, signals such as <code>observation.state</code> and <code>action</code> (VECTOR columns)</td></tr>
+    <tr><td class="mono">tasks</td><td>a task</td><td><code>task_index</code>, <code>task</code></td></tr>
+  </table></div>
+  <p>The same tables come back as pyarrow tables (<code>ds.episodes</code>, <code>ds.frames</code>, <code>ds.tasks</code>), zero copy for numbers and vectors through the Arrow C Data Interface. A dataset also knows its cameras, fps and robot (<code>ds.describe()</code>, <code>mx robot describe</code>). Paths inside a dataset are untrusted: a file it names must resolve inside its folder (or its Hugging Face blobs), or the open is refused.</p>
+  <p class="note"><b>Names</b> · Python <code>robot.open</code>, <code>ds.sql</code>, <code>ds.episodes</code> · C <a href="robotics-c-api.html#omx_dataset_open"><code>omx_dataset_open</code></a>, <a href="robotics-c-api.html#omx_dataset_sql"><code>omx_dataset_sql</code></a>, <a href="robotics-c-api.html#omx_dataset_table"><code>omx_dataset_table</code></a> · <code>mx robot describe</code>, <code>mx robot sql</code></p>
+
+  <h2 id="moments">Moments and episodes</h2>
+  <p>An <b>episode</b> is one recording, one attempt at one task: a few hundred frames at 30 fps for the SO-100 arm. A <b>moment</b> is a point in an episode, named by <code>(episode, seconds)</code>. Moments are how pixels are asked for: <code>ds.decode(3, [0.0, 0.5, 1.0])</code> returns the frames shown at those times of episode 3 as one <code>Frames</code> object of shape <code>(3, 3, 480, 640)</code>, uint8, planar RGB, on the GPU when there is one. Times clamp into the episode. <code>Frames</code> hands its memory to torch, CuPy or JAX without a copy (DLPack, the CUDA array interface), or to NumPy on the host.</p>
+  <p>The decoder reads the MP4 itself: it finds the keyframes, decodes in GOP-sized batches on NVDEC, and converts YUV to RGB with one integer formula on the CPU and the GPU, so every decoder gives the same bytes. Pixels never enter SQL; a query picks the moments and decode fetches them: <code>ds.decode(ds.sql("SELECT episode_index, timestamp FROM frames WHERE ..."))</code>.</p>
+  <p class="note"><b>Names</b> · Python <code>ds.decode</code>, <code>Frames</code> · C <a href="robotics-c-api.html#omx_dataset_frames"><code>omx_dataset_frames</code></a>, <a href="robotics-c-api.html#omx_dataset_frames_device"><code>omx_dataset_frames_device</code></a> · <code>mx robot decode</code></p>
+
+  <h2 id="index">The index</h2>
+  <p>To search by what the camera saw, every moment needs a vector. An <b>embedder</b> turns a frame into a float32 row of fixed width. <code>ds.embed("meancolor", fps=1)</code> runs the engine's pipeline: sample one moment a second of every episode, decode them in batches within the memory budget, call the embedder's <code>embed_frames</code>, check what it wrote (no NaN, no infinity, unit length when it says so, nothing past its rows), and add the rows to a <b>moments index</b>.</p>
+  <div class="terms">
+    <div class="card"><b>The moments table</b><p>One row a moment: <code>dataset</code>, <code>robot</code>, <code>episode</code>, <code>t</code>, <code>task</code>, <code>seconds</code>, <code>vector</code>. Attached to a dataset it is SQL table <code>moments</code>.</p></div>
+    <div class="card"><b>The embedder record</b><p>The index records its model (<code>model_id</code>, width, normalised or not, plugin and version) and refuses vectors of any other (<code>OMX_E_MISMATCH</code>).</p></div>
+    <div class="card"><b>Exact search</b><p>The vectors sit in a <code>VectorIndex</code> on the GPU or the CPU; a query ranks every row by dot product (cosine for unit vectors) and keeps the exact top k, ties to the lower row. The two devices give the same answer.</p></div>
+    <div class="card"><b>Saved as Parquet</b><p><code>index.save("idx.parquet")</code>; the embedder goes in the file's metadata (<code>omxcore.embedder</code>). <code>robot.load_index</code>, <code>ds.use_index</code> or <code>mx robot sql --index</code> read it back.</p></div>
+  </div>
+  <p>The shipped embedders are <code>meancolor</code> (C, no model: each frame's mean colour over a 4 × 4 grid, 48 values, the one the examples use because it runs anywhere) and <code>embeddinggemma</code> (Python, EmbeddingGemma 2 on the GPU, 768 values, the real one). An embedder is a plugin, below; vectors made anywhere else go in with <code>omx_index_add</code>.</p>
+  <p class="note"><b>Names</b> · Python <code>ds.embed</code>, <code>robot.embed</code>, <code>MomentIndex</code>, <code>robot.load_index</code> · C <a href="robotics-c-api.html#omx_dataset_embed"><code>omx_dataset_embed</code></a>, <a href="robotics-c-api.html#omx_index_add"><code>omx_index_add</code></a>, <a href="robotics-c-api.html#omx_index_save"><code>omx_index_save</code></a> · <code>mx robot embed</code></p>
+
+  <h2 id="search">Search: by example, and by phrase</h2>
+  <p><b>By example</b> is the one to use. <code>ds.search(like=3, k=5)</code> takes episode 3's moments, averages them (each episode's mean vector, normalised), and ranks every other episode by how close its own mean is, leaving the example out. Several examples (<code>like=[3, 7, 12]</code>) mean "more like these". A <code>where</code> clause in SQL over the moments table (<code>"seconds &gt; 10 AND robot = 'so100'"</code>) filters first, in the engine. With EmbeddingGemma over 1,851 episodes of four datasets, by-example search finds an episode of the same task with R-precision 0.744 (0.9 to 1.0 on the real-robot sets), ranked in about 1 ms on an RTX 3090.</p>
+  <div class="callout"><b class="t">Honest note: phrase search</b><p><b>By phrase</b> works, and is below the bar. <code>ds.search(phrase="put the cube in the box")</code> embeds the text with the index's own model (it must have a text side: <code>embeddinggemma</code> does, <code>meancolor</code> does not) and ranks each episode by its best moment. Measured on ten phrases written before looking (paraphrases of real tasks), precision at 10 was 0.36 against a bar of 0.6: good on distinctive objects, weak between look-alike tasks. The robotics goal recorded that as its M0 FAIL and made search by example the feature. Use phrases as a rough first cut.</p></div>
+  <p>The answer is a table, best first: <code>dataset, episode, task, robot, score, row</code> (and <code>t</code> with <code>unit="moment"</code>, each moment on its own). In SQL the phrase and vector forms are one query over <code>moments</code>; the by-example form (group means, examples left out) has no SQL spelling:</p>
+  <div class="card codecard"><div class="card-h"><b>examples/robot/sql.py</b>&nbsp;· the last query (<a href="robotics-quickstart.html#sql">the whole file</a>)</div>
+  <pre class="code" data-src="examples/robot/sql.py" data-from="print(ds.sql(&quot;SELECT episode, max(dot" data-to="like).column">print(ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE episode &lt;&gt; 3 GROUP BY episode ORDER BY s DESC LIMIT 3",
+             like).column("episode").to_pylist())
+</pre></div>
+  <p class="note"><b>Names</b> · Python <code>ds.search</code>, <code>index.search</code> · C <a href="robotics-c-api.html#omx_index_search"><code>omx_index_search</code></a> with an <code>omx_search_query</code> · <code>mx robot search</code></p>
+
+  <h2 id="export">Export</h2>
+  <p><code>ds.export("out/picked", episodes=hits)</code> writes the chosen episodes (a list, or a search result) as a new LeRobot v3 dataset: the tables rewritten with episodes renumbered from 0, <code>meta/info.json</code> and <code>meta/stats.json</code> updated, and the video files hard-linked (copied when the output is on another file system), never re-encoded, so the frames are the source's bytes. <code>ranges=[(3, 1.5, 4.0)]</code> exports moments instead of whole episodes (half-open, timestamps re-based). <code>LeRobotDataset(root=...)</code> loads the result; the tests compare it with lerobot's read of the source, frame for frame. The writer creates only fresh files (it refuses a folder that is not new or empty).</p>
+  <p class="note"><b>Names</b> · Python <code>ds.export</code> · C <a href="robotics-c-api.html#omx_dataset_export"><code>omx_dataset_export</code></a>, <a href="robotics-c-api.html#omx_dataset_export_moments"><code>omx_dataset_export_moments</code></a> · <code>mx robot export</code></p>
+
+  <h2 id="plugins">Plugins</h2>
+  <p>Three kinds of plugin, one registry inside the engine, the same for every front end:</p>
+  <div class="terms">
+    <div class="card"><b>Embedders</b><p>frames (and maybe text) in, float32 rows out. <code>meancolor</code> (C), <code>embeddinggemma</code> (Python).</p></div>
+    <div class="card"><b>Decoders</b><p>compressed packets in, YUV 4:2:0 pictures out. Built in: <code>nvdec</code>. Example: <code>dav1d</code> (AV1 on the CPU, for machines without NVDEC).</p></div>
+    <div class="card"><b>Readers</b><p>a source in, the episodes / frames / tasks tables out as Arrow streams. Built in: <code>lerobot</code>. Example: <code>aloha_hdf5</code> (Python, ALOHA episode files).</p></div>
+    <div class="card"><b>Found the same way</b><p>native libraries from <code>OMXCORE_PLUGIN_PATH</code>, the engine's folder and a checkout's <code>plugins/*/build/</code>; Python ones from the entry point group <code>omxcore.plugins</code>. <code>mx robot plugins</code> lists them and every refusal.</p></div>
+  </div>
+  <p>A plugin is code in your process. The engine checks every descriptor and every row a plugin writes, which catches mistakes, not malice; what keeps you safe is which folders it scans. The <a href="robotics-plugins.html">plugin guide</a> writes one of each kind.</p>
+
+  <h2 id="devices">Devices and budgets</h2>
+  <p><code>device="auto"</code> (the default everywhere) means the GPU when the engine can use one, else the CPU; a dataset sets it once for its verbs (<code>robot.open(..., device="cpu")</code>, <code>mx robot ... --device</code>). Decode follows the decoder that runs: NVDEC frames land on the GPU, a CPU decoder's on the host. Only the first GPU is used today.</p>
+  <p>Before any allocation the engine checks the call against a <b>budget</b>, so a request that cannot fit is refused with a code (<code>OMX_E_BUDGET</code>, Python's <code>BudgetError</code> with <code>.max_frames</code>), never an out-of-memory crash or a page of allocator output:</p>
+  <ul>
+    <li><b>GPU</b>: 90% of the GPU's free memory, or <code>gpu_budget="4G"</code> / <code>OMXCORE_GPU_BUDGET</code> / <code>mx --gpu-budget</code>.</li>
+    <li><b>Host</b>: frames decoded or copied to the host may take at most 90% of the memory available now.</li>
+    <li><b>Arrow import</b> (a reader's tables, <code>omx_result_from_arrow_stream</code>): one running total a stream, at most half the machine's memory and 16 GiB.</li>
+  </ul>
+  <p>The numbers behind each refusal, and every code, are on <a href="robotics-limits.html">Limits and errors</a>.</p>
+
+  <h2 id="next">Next</h2>
+  <div class="btns cta"><a data-press class="btn fill" href="robotics-quickstart.html">Run the quick starts</a><a data-press class="btn tonal" href="robotics-plugins.html">Write a plugin</a><a data-press class="btn tonal" href="robotics-c-api.html">C reference</a></div>
+</main>
+</div>
+</body>
+</html>

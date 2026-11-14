@@ -5,6 +5,7 @@
 const PAGES = [
   ["story.html", "The story", "book", "Story"],
   ["engine.html", "Engine", "cpu"],
+  ["robotics.html", "Robotics", "bot"],   // the robotics section: robotics-*.html light this item too
   ["benchmarks.html", "Benchmarks", "chart"],
   ["auto-mode.html", "CPU or GPU", "zap"],
   ["internals.html", "Internals", "layers"],
@@ -25,6 +26,7 @@ const ICONS = {  // Lucide-style strokes (ISC)
   out: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   flag: '<path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 8 2a6 6 0 0 0 4-1v12a6 6 0 0 1-4 1c-3 0-5-2-8-2a6 6 0 0 0-4 1"/>',
+  bot: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M12 8V4H8"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
 };
 // omxcore's mark (omxlabs/assets/marks.js "core"): a chip with nine cores; brand.css lights them in a wave on hover
@@ -58,7 +60,8 @@ function syncThemeButton() {
 function shellItems() {
   if (window.SHELL_ITEMS) return window.SHELL_ITEMS.map((it, i) => ({ ...it, icon: it.icon || "flag", on: false, i }));
   const here = location.pathname.split("/").pop() || "index.html";
-  return PAGES.map(([href, label, icon, short], i) => ({ href, label, short: short || label, icon, on: href === here, i }));
+  const inSection = (href) => href === here || here.startsWith(href.replace(/\.html$/, "-"));   // robotics-plugins.html is under robotics.html
+  return PAGES.map(([href, label, icon, short], i) => ({ href, label, short: short || label, icon, on: inSection(href), i }));
 }
 
 function renderShell() {

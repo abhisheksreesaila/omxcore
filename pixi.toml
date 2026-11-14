@@ -38,6 +38,8 @@ robot-quickstart-build = "bash examples/robot/build.sh"
 robot-quickstart-py = { cmd = "rm -rf build/quickstart/py && python examples/robot/quickstart.py build/quickstart/py", depends-on = ["robot-quickstart-build"] }
 robot-quickstart-c = { cmd = '''rm -rf build/quickstart/c && build/quickstart/quickstart_c "$(python -c 'import omxcore.robot.hub as h; print(h.resolve("lerobot/svla_so100_pickplace")[0])')" build/quickstart/c''', depends-on = ["robot-quickstart-build"] }
 robot-quickstart-sh = { cmd = "rm -rf build/quickstart/sh && bash examples/robot/quickstart.sh build/quickstart/sh", depends-on = ["robot-quickstart-build"] }
+robot-sql-py = { cmd = "python examples/robot/sql.py", depends-on = ["robot-quickstart-build"] }
+robot-sql-sh = { cmd = "rm -rf build/quickstart/sql && bash examples/robot/sql.sh build/quickstart/sql", depends-on = ["robot-quickstart-build"] }
 
 # `import omxcore` from this checkout in every `pixi run`, whatever the folder's name (F-236c: the robotics env had no omxcore)
 [activation]
