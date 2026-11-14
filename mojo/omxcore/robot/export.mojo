@@ -62,6 +62,7 @@ from ..floatfmt import float_text
 from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
 from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats
 from .trust import close_quietly
+from ..fdio import write_all, errno_text
 from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
@@ -414,7 +415,12 @@ def _copy_new(src: String, name: String, dst: String) raises:
             var b = fin.read_bytes(COPY_CHUNK)
             if len(b) == 0:
                 break
-            fout.write_bytes(Span(b))
+            var err = write_all(fout._get_raw_fd(), Int(b.unsafe_ptr()), len(b))     # F-231e: write_bytes aborted on a full disk
+            _ = b^                                       # (kept alive past the call: it takes only the address)
+            if err != 0:
+                fin.close()
+                fout.close()
+                raise Error(errno_text(err))
         fin.close()
         fout.close()
         _check_new_file(tmp)
@@ -440,8 +446,10 @@ def _write_new_text(path: String, text: String) raises:
     _fresh(tmp)
     try:
         var f = open(tmp, "w")
-        f.write(text)
+        var err = write_all(f._get_raw_fd(), Int(text.unsafe_ptr()), text.byte_length())   # F-231e: f.write cut it silently
         f.close()
+        if err != 0:
+            raise Error(errno_text(err))
         _check_new_file(tmp)
     except e:
         _unlink(tmp)
@@ -942,6 +950,8 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
     except err:
         _remove_tree(stage)
         _undo_out(made)
+        if code_of(err) == OMX_E_IO and stage in String(err):         # F-231e: name the path in `out` it was for, not the staging folder
+            raise Error(String(err).replace(stage, o))
         if code_of(err) != OMX_OK:                                    # a refusal or a coded failure: as it was raised
             raise err^
         raise fail(OMX_E_IO, "export: " + String(err))                            # (makedirs and the like: a file system error)

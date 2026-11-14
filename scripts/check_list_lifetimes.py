@@ -9,7 +9,8 @@ function too) it finds each local value whose address is taken --
     xs.unsafe_ptr()          ranks[i].unsafe_ptr()          run.i64(r) / run.i32(r) / run.u8(r)   (a pointer into a KernelRun)
 
 (also when the pointer is first held in a variable, or goes through Int(...)) -- and requires the name to appear again in the code
-after the last such line: a real use, or the keep-alive `_ = xs^`. A mention in a comment or a string does not count. Parameters, fields
+after the call that takes the address (another argument of that same call is evaluated before it: `f(Int(xs.unsafe_ptr()), len(xs))`
+does not keep xs alive, F-231e): a real use, or the keep-alive `_ = xs^`. A mention in a comment or a string does not count. Parameters, fields
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
 
@@ -76,6 +77,27 @@ def functions(raw, code):
         yield i, raw[i:j], code[i:j]
 
 
+def after_call(cbody, at, col):
+    """The code after the call whose arguments hold the address taken at (`at`, `col`): its other arguments are evaluated before the
+    call, so `write_all(fd, Int(b.unsafe_ptr()), len(b))` frees `b` before write_all runs (F-231e: an export copy wrote freed bytes)."""
+    before = "\n".join(cbody[:at]) + "\n" + cbody[at][:col]          # (from the function's start: a call can span lines)
+    depth = before.count("(") - before.count(")") + before.count("[") - before.count("]")
+    i, j = at, col
+    while depth > 0 and i < len(cbody):
+        text = cbody[i]
+        while j < len(text) and depth > 0:
+            if text[j] in "([":
+                depth += 1
+            elif text[j] in ")]":
+                depth -= 1
+            j += 1
+        if depth > 0:
+            i, j = i + 1, 0
+    if i >= len(cbody):
+        return ""
+    return cbody[i][j:] + "\n" + "\n".join(cbody[i + 1:])
+
+
 def check(path):
     raw = open(path).read().split("\n")
     code = strip(raw)
@@ -96,7 +118,7 @@ def check(path):
             declared = any(re.search(rf"\bvar {name}\b", l) for l in cbody[:at + 1])
             if not declared:                                         # a parameter or a `ref`: the caller owns it
                 continue
-            later = cbody[at][col:] + "\n" + "\n".join(cbody[at + 1:])   # a use later on the same line counts (`f(UnsafePointer(to=n)) or n != 0`)
+            later = after_call(cbody, at, col)     # a use after the call counts (`f(UnsafePointer(to=n)) or n != 0`), one among its arguments not
             if not re.search(rf"\b{name}\b", later):
                 bad.append((path, start + at + 1, name))
     return bad

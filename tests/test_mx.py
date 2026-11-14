@@ -515,3 +515,71 @@ def test_out_replaces_an_existing_file_and_leaves_no_temp(mx, files, tmp_path):
         assert out.read_bytes() != b"old"
     assert pq.read_table(tmp_path / "o.parquet").num_rows == 7
     assert sorted(p.name for p in tmp_path.iterdir()) == ["o.csv", "o.json", "o.jsonl", "o.parquet"]
+
+
+def _read_fifo(path, got):
+    with open(path, "rb") as f:
+        got.append(f.read())
+
+
+@pytest.mark.parametrize("fmt", ["json", "csv", "parquet"])
+def test_out_that_is_a_pipe_is_written_into_it_never_replaced(mx, files, tmp_path, fmt):
+    """F-231e: since F-231d plain `mx sql --out` wrote a new file and renamed it over --out, so a FIFO with a reader was replaced by a
+    regular file (exit 0, the reader got nothing). A pipe, a device or a socket is written in place again (Parquet through the fd)."""
+    import os
+    import threading
+    fifo = tmp_path / f"pipe.{fmt}"
+    os.mkfifo(fifo)
+    got = []
+    reader = threading.Thread(target=_read_fifo, args=(fifo, got))
+    reader.start()
+    run_mx(mx, ["sql", "SELECT k, count(*) c FROM t GROUP BY k ORDER BY k", "--format", fmt, "--out", str(fifo)], {"t": files["parquet"]})
+    reader.join(timeout=30)
+    assert not reader.is_alive() and fifo.is_fifo(), "the FIFO is still a FIFO"
+    data = got[0]
+    if fmt == "parquet":
+        assert pq.read_table(pa.BufferReader(data)).num_rows == 7
+    elif fmt == "csv":
+        assert data.decode().splitlines()[0] == "k,c" and len(data.decode().splitlines()) == 8
+    else:
+        assert len(json.loads(data)["rows"]) == 7
+    assert sorted(p.name for p in tmp_path.iterdir()) == [fifo.name]
+
+
+def test_out_dev_stdout_prints_the_rows(mx, files):
+    """F-231e: `--out /dev/stdout` (a link to the process's stdout, here a pipe) exited 1 since F-231d (it tried to make a file in
+    /dev); the rows are printed again, before the summary object."""
+    p = subprocess.run([str(mx), "sql", "SELECT DISTINCT k FROM t ORDER BY k", "--format", "csv", "--out", "/dev/stdout", "-t", f"t={files['parquet']}"],
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-400:] + p.stderr[-400:]
+    lines = p.stdout.splitlines()
+    assert lines[0] == "k" and len(lines) == 9 and json.loads(lines[-1])["out"] == "/dev/stdout", p.stdout
+    p = subprocess.run([str(mx), "sql", "SELECT DISTINCT k FROM t ORDER BY k", "--out", "/dev/stdout", "-t", f"t={files['parquet']}"],
+                       capture_output=True, text=True)
+    assert p.returncode == 0 and len(json.loads(p.stdout.splitlines()[0])["rows"]) == 7, p.stdout
+
+
+def test_out_replacing_a_file_keeps_its_mode_and_a_link_is_replaced(mx, files, tmp_path):
+    """F-231e: the new file renamed over --out took the umask's mode, so a mode-600 result became 644 (world-readable). It now gets
+    the old file's mode; a link at --out is still replaced, its target left alone (D-W231d-2)."""
+    import os
+    for fmt in ("json", "parquet"):
+        out = tmp_path / f"private.{fmt}"
+        out.write_text("old")
+        out.chmod(0o600)
+        run_mx(mx, ["sql", "SELECT k FROM t", "--format", fmt, "--out", str(out)], {"t": files["parquet"]})
+        assert out.stat().st_mode & 0o7777 == 0o600 and out.read_bytes() != b"old", oct(out.stat().st_mode)
+    shared = tmp_path / "shared.json"
+    shared.write_text("old")
+    shared.chmod(0o640)
+    run_mx(mx, ["sql", "SELECT k FROM t", "--out", str(shared)], {"t": files["parquet"]})
+    assert shared.stat().st_mode & 0o7777 == 0o640
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    victim.chmod(0o600)
+    link = tmp_path / "link.json"
+    link.symlink_to(victim)
+    run_mx(mx, ["sql", "SELECT DISTINCT k FROM t", "--out", str(link)], {"t": files["parquet"]})
+    assert victim.read_text() == "keep me" and not link.is_symlink() and len(json.loads(link.read_text())["rows"]) == 7
+    assert link.stat().st_mode & 0o7777 == 0o600                  # (the mode of the file the link named: never wider)
+    assert sorted(p.name for p in tmp_path.iterdir() if ".mx-" in p.name or p.name.endswith(".tmp")) == []

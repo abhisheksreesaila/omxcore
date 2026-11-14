@@ -66,6 +66,20 @@ def run() -> Int:
     var addr = Int(run.i64(r))
     return kernel(addr)
 """,
+    "the only later mention is another argument of the same call (F-231e)": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var err = write_all(fd, Int(b.unsafe_ptr()), len(b))
+    return err
+""",
+    "another argument of the same call, the call spread over lines": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var err = write_all(fd,
+                        Int(b.unsafe_ptr()),
+                        len(b))
+    return err
+""",
 }
 
 GOOD = {
