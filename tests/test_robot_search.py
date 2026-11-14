@@ -1,15 +1,24 @@
-"""M3: search on the GPU equals a NumPy brute force (ties by row id, filters applied), and answers the pool in < 1 s warm."""
+"""M3: search on the GPU equals a NumPy brute force (ties by row id, filters applied), and answers the pool in < 1 s warm.
+The brute-force checks run on the reference Index (the oracle, tests/reference/robot_ref) and on the deprecated
+`omxcore.robot.search.Index`, the engine's index underneath (F-243); the pool checks use the oracle's episode table."""
 import time
+import warnings
 
 import numpy as np
 import pyarrow.dataset as pads
 import pytest
 
 from robot_common import INDEX, torch
-from omxcore.robot.search import Index, moments_table
+from robot_ref.search import Index, moments_table
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    from omxcore.robot.search import Index as NativeIndex
+
+IMPLS = {"reference": Index, "native": NativeIndex}
 
 
-def _random_index(n_eps=60, per=7, dim=768, seed=0, device="cuda"):
+def _random_index(n_eps=60, per=7, dim=768, seed=0, device="cuda", impl="reference"):
     rng = np.random.default_rng(seed)
     n = n_eps * per
     v = rng.standard_normal((n, dim)).astype(np.float32)
@@ -19,7 +28,7 @@ def _random_index(n_eps=60, per=7, dim=768, seed=0, device="cuda"):
     t = moments_table(ds, ["so100" if d == "a" else "panda" for d in ds], [e for e in range(n_eps) for _ in range(per)],
                       [float(i) for _ in range(n_eps) for i in range(per)], [f"task{e % 5}" for e in range(n_eps) for _ in range(per)],
                       [float(per)] * n, v)
-    return Index(t, device=device), v
+    return IMPLS[impl](t, device=device), v
 
 
 def _ref_top(scores, k):
@@ -29,18 +38,20 @@ def _ref_top(scores, k):
     return ids[keep][o][:k]
 
 
+@pytest.mark.parametrize("impl", list(IMPLS))
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_moment_vector_search_equals_numpy(device):
-    idx, v = _random_index(device=device)
+def test_moment_vector_search_equals_numpy(device, impl):
+    idx, v = _random_index(device=device, impl=impl)
     q = v[3]
     got = [r["row"] for r in idx.search(q, k=12, unit="moment")]
     assert got == list(_ref_top(v @ q, 12))
     assert got[:2] == [3, 5]          # the tie goes to the lower row id
 
 
+@pytest.mark.parametrize("impl", list(IMPLS))
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_filters_sql_and_expression(device):
-    idx, v = _random_index(device=device)
+def test_filters_sql_and_expression(device, impl):
+    idx, v = _random_index(device=device, impl=impl)
     q = v[40]
     s = (v @ q).astype(np.float64)
     keep = np.array([d == "b" and t >= 2 for d, t in zip(idx.table["dataset"].to_pylist(), idx.table["t"].to_pylist())])
@@ -50,8 +61,9 @@ def test_filters_sql_and_expression(device):
     assert [r["row"] for r in idx.search(q, k=10, unit="moment", where=expr)] == want
 
 
-def test_episode_by_example_equals_numpy():
-    idx, v = _random_index()
+@pytest.mark.parametrize("impl", list(IMPLS))
+def test_episode_by_example_equals_numpy(impl):
+    idx, v = _random_index(impl=impl)
     eps = np.array(idx.table["episode"].to_pylist())
     mean = np.stack([v[eps == e].mean(0) for e in range(60)])
     mean /= np.linalg.norm(mean, axis=1, keepdims=True)

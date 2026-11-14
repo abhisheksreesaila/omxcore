@@ -4,7 +4,7 @@
 - no Python in the library (an embedder links it from C, C++, Rust ...);
 - tests/c/test_robot_capi.c, compiled with the system C compiler against the header, runs every function and its error
   paths (bad k, wrong dimension, missing file, truncated MP4 ...) and must print PASS;
-- the ctypes layer (omxcore.robot.native) equals a NumPy brute force on small exact data.
+- the ctypes layer (omxcore.robot._lib) equals a NumPy brute force on small exact data.
 The comparisons with the torch reference and PyAV on real data are in tests/test_robot_native_capi.py (robotics env).
 """
 import re
@@ -120,7 +120,7 @@ def brute(v, groups, q, k, unit, keep=None, exclude=()):
 
 @pytest.mark.parametrize("gpu", [False, True])
 def test_ctypes_index_equals_brute_force(lib, gpu):
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     if gpu and not native.gpu_available():
         pytest.skip("no GPU")
     rng = np.random.default_rng(7)
@@ -152,7 +152,7 @@ def test_ctypes_index_equals_brute_force(lib, gpu):
 
 
 def test_ctypes_embedder_metadata_and_errors(lib, tmp_path):
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
 
     class Unit:
         model_id, dim, normalized = "example/unit@2", 3, True
@@ -197,7 +197,7 @@ def test_the_worked_c_example_in_the_docs_runs(lib, tmp_path):
 
 def test_ctypes_keep_is_a_bool_mask_and_bitmap_is_explicit(lib):
     """A 0 / 1 uint8 mask and a packed bitmap look alike: only bool masks are packed, packed bytes go in bitmap=."""
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     v = np.eye(8, dtype=np.float32)
     with native.VectorIndex(8) as idx:
         idx.add_rows(v)
@@ -222,7 +222,7 @@ def test_ctypes_keep_is_a_bool_mask_and_bitmap_is_explicit(lib):
 
 
 def test_ctypes_closed_objects_say_so(lib, tmp_path):
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     idx = native.VectorIndex(4, model_id="example/m@1", normalized=False)
     idx.close()
     assert idx.closed
@@ -235,7 +235,7 @@ def test_ctypes_closed_objects_say_so(lib, tmp_path):
 
 
 def test_ctypes_embedder_only_on_an_empty_index(lib):
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     with native.VectorIndex(2) as idx:
         idx.add_rows(np.array([[3, 4]], np.float32))                   # length 5: never checked as unit length
         with pytest.raises(native.EngineError, match="OMX_E_STATE: .*already holds 1 rows"):
@@ -245,7 +245,7 @@ def test_ctypes_embedder_only_on_an_empty_index(lib):
 
 def test_c_getters_on_null_follow_one_rule(lib):
     """Counts give OMX_E_HANDLE, flags 0 (false in C), pointers NULL; each sets the last error."""
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     L = native.lib()
     assert L.omx_vec_on_gpu(None) == 0 and b"omx_vec_on_gpu: NULL handle" in L.omx_last_error()
     assert L.omx_vec_normalized(None) == 0 and b"omx_vec_normalized: NULL handle" in L.omx_last_error()
@@ -256,7 +256,7 @@ def test_c_getters_on_null_follow_one_rule(lib):
 
 def test_ctypes_keep_length_must_match_the_unit(lib):
     """Re-review D: a mask one short packs into the same bytes and would drop the last id silently; refuse it."""
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     v = np.eye(9, dtype=np.float32)
     with native.VectorIndex(9) as idx:
         idx.add_rows(v, [0, 0, 1, 1, 2, 2, 3, 3, 3])
@@ -296,7 +296,7 @@ def _stated(src, dst, w, h):
 def test_ctypes_frames_of_a_file_stating_another_size(lib, tmp_path, stated):
     """Re-review A / B: the host call is refused once (OMX_E_ARG, "picture size changed"), Video.frames re-reads the
     size and returns the real 256x256 frames; the device call retries by itself. Nothing printed (C test)."""
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     mp4 = libero_mp4()
     if mp4 is None:
         pytest.skip("no LeRobot LIBERO file in the Hugging Face cache")

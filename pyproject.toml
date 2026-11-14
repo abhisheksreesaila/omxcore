@@ -55,7 +55,7 @@ Repository = "https://github.com/abhisheksreesaila/omxcore"
 # Declare the root package explicitly so setuptools does not treat docs/, scripts/
 # and llm-ctx/ as implicit namespace packages. The repo root is `omxcore`; `mxframe` is the forwarding module.
 package-dir = { "omxcore" = ".", "mxframe" = "compat/mxframe" }
-packages = ["omxcore", "omxcore.kernels_aot", "omxcore.robot", "omxcore.robot._ref", "mxframe"]
+packages = ["omxcore", "omxcore.kernels_aot", "omxcore.robot", "mxframe"]
 
 [tool.setuptools.package-data]
 # Ship the pre-compiled AOT .so files and the Mojo package.

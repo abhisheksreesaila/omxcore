@@ -1,6 +1,6 @@
 """F-227 review: a LeRobot dataset folder is untrusted input. Broken folders are built at test time in tmp_path from the
 SO-100 pick-place snapshot (its files hard-linked, or copied across filesystems, so they are inside the copy; nothing is
-written to the cache), and opened through the C interface (omxcore.robot.native.Dataset):
+written to the cache), and opened through the C interface (omxcore.robot._lib.Dataset):
 - paths from info.json (video_path with each camera key, data_path) that are absolute or have a `..` part, a backslash or
   a NUL are OMX_E_FORMAT at open; a video file whose folder resolves outside the dataset folder is OMX_E_FORMAT at frames;
 - F-227 S1: a file that is itself a symbolic link is read only when it resolves inside the dataset folder, or, for a
@@ -30,7 +30,7 @@ TOP = "observation.images.top"
 @pytest.fixture(scope="module")
 def native():
     build_lib()
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     return native
 
 

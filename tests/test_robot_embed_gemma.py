@@ -42,7 +42,7 @@ def gemma():
 def _old_path(robot, plugin, decode):
     """F-230's embed(), with `decode(episode, times)` giving the frames (uint8 (n, 3, H, W) on the GPU)."""
     from omx_embeddinggemma import gemma
-    from omxcore.robot._ref.decode import sample_times
+    from robot_ref.decode import sample_times
     ds = robot.open(SO100)
     cols = {k: [] for k in ("dataset", "robot", "episode", "t", "task", "seconds")}
     buf, vecs = [], []
@@ -76,8 +76,8 @@ def test_embeddinggemma_through_the_engine_equals_its_old_path(gemma):
     same_cols, same = _old_path(robot, plugin, lambda d, e, ts: d.decode(e, ts, device="cuda").torch())
     assert cols == same_cols
     assert np.abs(v - same).max() <= 1e-6, np.abs(v - same).max()     # same frames in: float32 rounding
-    from omxcore.robot._ref.dataset import open_lerobot
-    from omxcore.robot._ref.decode import frames as ref_frames
+    from robot_ref.dataset import open_lerobot
+    from robot_ref.decode import frames as ref_frames
     ref = open_lerobot(SO100)
     mad = []
 
@@ -99,7 +99,7 @@ def test_embeddinggemma_through_the_engine_equals_its_old_path(gemma):
 def test_embed_dataset_keeps_its_f230_shape(gemma):
     """`plugin.embed_dataset(ds, episodes, fps)` (F-230's entry) runs the engine's pipeline and returns (moments table, stats)."""
     robot, plugin = gemma
-    from omxcore.robot._ref.dataset import open_lerobot
+    from robot_ref.dataset import open_lerobot
     t, stats = plugin.embed_dataset(open_lerobot(SO100), EPISODES[:2], fps=FPS, log=None)
     assert t.column_names == ["dataset", "robot", "episode", "t", "task", "seconds", "vector"]
     assert set(t["dataset"].to_pylist()) == {SO100} and set(stats) == {"frames", "decode_s", "embed_s", "wall_s"}

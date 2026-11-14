@@ -75,6 +75,10 @@ test (most exist: `tests/test_robot_dataset_native.py`, `test_robot_search_nativ
    repo ids) gets its native twin in the listed ticket (section 3.4) before the alias switches. Nothing is dropped.
 4. The demo (`scripts/robotics/demo_server.py`) and the embeddinggemma plugin move to the new names (F-239, F-243).
 
+**As built in F-243 (D-W243-1..8):** the reference is `tests/reference/robot_ref/` (not packaged); every deprecated name runs the native
+verb through robot/_compat.py (`open_lerobot` is `robot.open`; `Index` keeps `load` / `search(query, k, where, unit)` -> list of dicts
+over `MomentIndex`); the CLI and the demo use the facade only; tests/test_robot_no_torch.py proves no torch / torchcodec / DuckDB import.
+
 ### 1.2 The verbs
 
 ```python

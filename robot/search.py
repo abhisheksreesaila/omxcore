@@ -1,9 +1,8 @@
-"""Deprecated (F-236): the reference `search` module now lives in `omxcore.robot._ref.search` (the oracle the native verbs are tested
-against, design docs/design/robot-api.md 1.1); this name stays importable for one release and is the very same module.
-New code uses the facade: `robot.open(...)` and the Dataset's verbs.
+"""Deprecated (F-243): `omxcore.robot.search` keeps its old names for one release (`Index`, `moments_table`, `embedder_info`, `recorded_embedder`, `DIM`, `EMBEDDER_KEY`, `EmbedderMismatch`, `FormatError`), now over the native facade
+(robot/_compat.py; each proven equal to the reference, tests/reference/robot_ref/, by its ticket's test). New code: robot.load_index(path) / ds.use_index(path) and .search(like= | phrase= | vector=).
 """
-import sys
+import warnings
 
-from ._ref import search as _ref_module
+from ._compat import Index, moments_table, embedder_info, recorded_embedder, DIM, EMBEDDER_KEY, EmbedderMismatch, FormatError  # noqa: F401
 
-sys.modules[__name__] = _ref_module
+warnings.warn("omxcore.robot.search is deprecated and goes in the next release: use robot.load_index(path) / ds.use_index(path) and .search(like= | phrase= | vector=)", DeprecationWarning, stacklevel=2)

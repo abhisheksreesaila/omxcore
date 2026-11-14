@@ -23,7 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
-from ..errors import EmbedderMismatch, FormatError   # EmbedderMismatch lives in errors (F-234); importable from here too
+from omxcore.robot.errors import EmbedderMismatch, FormatError   # EmbedderMismatch lives in errors (F-234); importable from here too
 
 DIM = 768
 EMBEDDER_KEY = b"omxcore.embedder"
@@ -134,7 +134,7 @@ class Index:
     # --- queries -------------------------------------------------------------------------------------------------
     def phrase_vector(self, phrase: str) -> np.ndarray:
         if self.embedder is None:
-            from ..plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
+            from omxcore.robot.plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
             e = load_embedder()
             self._check_embedder(e)
             self.embedder = e

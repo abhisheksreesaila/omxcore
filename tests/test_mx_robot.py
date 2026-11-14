@@ -1,7 +1,8 @@
 """F-231: `mx robot` (mojo/cli/mx.mojo), run as an agent runs it, against the cached LeRobot datasets and build/robotics/index.parquet.
 
-Each verb's answer equals the Python CLI's (`python -m omxcore.robot ... --json`: describe, export; search through the robotics
-env, whose torch the reference needs) or the native C API's (`omxcore.robot.native` over libomxcore_robot.so: sql with `?`
+Each verb's answer equals the Python CLI's (`python -m omxcore.robot ... --json`: describe, export, search; since F-243 the
+Python CLI runs the engine too, so search also equals the torch reference's, tests/reference/robot_ref/cli.py through the
+robotics env) or the native C API's (`omxcore.robot.native` over libomxcore_robot.so: sql with `?`
 vectors, decode, export); search also equals a NumPy brute force. Every error path answers `{"error": {code, message, hint}}`
 on stdout with --json and nothing on stderr, one line on stderr without it, exit 1 (2 for usage and OMX_E_MISMATCH).
 `mx sql --vector` binds `?` as sql_params does. Skips cleanly when a dataset is not in the Hugging Face cache.
@@ -82,11 +83,20 @@ def py_cli(args, python=None, code=0):
     return json.loads(p.stdout)
 
 
+def ref_cli(args):
+    """The torch reference's search (tests/reference/robot_ref/cli.py, the oracle) in the robotics env: its parsed stdout."""
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([shim(), str(ROOT / "tests" / "reference")]), HF_HUB_OFFLINE="1")
+    p = subprocess.run([str(ROBOTICS_PY), "-m", "robot_ref.cli"] + [str(a) for a in args], capture_output=True, text=True,
+                       env=env, cwd=ROOT)
+    assert p.returncode == 0, p.stdout[-800:] + p.stderr[-2000:]
+    return json.loads(p.stdout)
+
+
 @pytest.fixture(scope="module")
 def native():
     from capi_common import build_lib
     build_lib()
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     return native
 
 
@@ -498,15 +508,16 @@ def test_search_equals_the_python_cli(mx, pool, query_vector, tmp_path):
                     py_flags += ["--like", x]
             else:
                 py_flags += flags[i:i + 2]
-        answer = py_cli(["search", "--index", INDEX] + py_flags + ["--json"], python=ROBOTICS_PY)
-        assert list(answer) == KEYS["search"] and list(answer["index"]) == KEYS["search_index"]     # F-231b: mx's object (D-W13)
-        want = answer["hits"]
         got, _, _ = run(mx, ["robot", "search", INDEX] + flags + ["--json"])
-        assert answer["index"] == {k: v for k, v in got["index"].items()} | {"path": str(INDEX)}
-        agree(got["hits"], want, label)
-        assert all(g["task"] == w["task"] and g["robot"] == w["robot"] for g, w in zip(got["hits"], want)), label
-        if len(got["hits"]) == len(want) and all(abs(g["score"] - w["score"]) < 5e-5 for g, w in zip(got["hits"], want)):
-            assert [g["row"] for g in got["hits"]][:3] == [w["row"] for w in want][:3], label
+        for answer in (py_cli(["search", "--index", INDEX] + py_flags + ["--json"], python=ROBOTICS_PY),   # the Python CLI
+                       ref_cli(["search", "--index", INDEX] + py_flags + ["--json"])):                      # the oracle
+            assert list(answer) == KEYS["search"] and list(answer["index"]) == KEYS["search_index"]  # F-231b: mx's object (D-W13)
+            want = answer["hits"]
+            assert answer["index"] == {k: v for k, v in got["index"].items()} | {"path": str(INDEX)}
+            agree(got["hits"], want, label)
+            assert all(g["task"] == w["task"] and g["robot"] == w["robot"] for g, w in zip(got["hits"], want)), label
+            if len(got["hits"]) == len(want) and all(abs(g["score"] - w["score"]) < 5e-5 for g, w in zip(got["hits"], want)):
+                assert [g["row"] for g in got["hits"]][:3] == [w["row"] for w in want][:3], label
 
 
 def test_search_limited_to_a_dataset(mx, pool):
@@ -521,7 +532,7 @@ def test_search_limited_to_a_dataset(mx, pool):
 
 
 def test_search_on_the_gpu_equals_the_cpu(mx, pool, query_vector):
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     q, f = query_vector
     try:
         if not native.gpu_available():
@@ -904,12 +915,13 @@ def test_json_keys_without_data(mx, tmp_path):
     assert list(out) == KEYS["error"] and list(out["error"]) == KEYS["error_object"]
     if ROBOTICS_PY.exists():
         for unit, hit in (("episode", "search_hit"), ("moment", "search_hit_moment")):
-            want = py_cli(["search", "--index", path, "--like", "org/a:0", "--unit", unit, "--json"], python=ROBOTICS_PY)
             got, _, _ = run(mx, ["robot", "search", path, "--like", "org/a:0", "--unit", unit])
-            assert list(want) == KEYS["search"] and list(want["index"]) == KEYS["search_index"]
-            assert all(list(h) == KEYS[hit] for h in want["hits"])
-            assert [(h["dataset"], h["episode"], h["row"]) for h in want["hits"]] == [(h["dataset"], h["episode"], h["row"]) for h in got["hits"]]
-            assert want["index"] == got["index"]
+            args = ["search", "--index", path, "--like", "org/a:0", "--unit", unit, "--json"]
+            for want in (py_cli(args, python=ROBOTICS_PY), ref_cli(args)):          # the Python CLI, then the oracle
+                assert list(want) == KEYS["search"] and list(want["index"]) == KEYS["search_index"]
+                assert all(list(h) == KEYS[hit] for h in want["hits"])
+                assert [(h["dataset"], h["episode"], h["row"]) for h in want["hits"]] == [(h["dataset"], h["episode"], h["row"]) for h in got["hits"]]
+                assert want["index"] == got["index"]
 
 
 def test_a_snapshot_folder_is_named_by_its_repo_id(mx):

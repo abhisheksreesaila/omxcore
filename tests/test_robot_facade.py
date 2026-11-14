@@ -4,16 +4,17 @@ deprecated names, and the quick start of the package docstring.
 - `import omxcore.robot` with torch, torchcodec and duckdb blocked works, and `robot.open(...).sql(...)` runs;
 - the quick start in `omxcore.robot.__doc__` runs as written from a fresh interpreter;
 - open: a folder, a cached repo id, a repo id downloaded through huggingface_hub (faked), and the refusals;
-- every Dataset verb equals the reference (`robot/_ref/`) where both exist: tables, describe on the four cached datasets,
+- every Dataset verb equals the reference (tests/reference/robot_ref/, the oracle) where both exist: tables, describe on the four cached datasets,
   episode(e), decode (to the native path bit for bit, to torchcodec within 3/255), search (like / vector / where / units);
 - `Frames`: torch.from_dlpack and __cuda_array_interface__ share the engine's device pointer; the memory outlives close()
   while a tensor holds it; numpy() copies;
-- the deprecated names warn and keep their old types; `omxcore.robot.native` is `omxcore.robot._lib`.
+- the deprecated names warn, keep their old types and run the native verbs (F-243); `omxcore.robot.native` is `omxcore.robot._lib`.
 F-236c (the first five minutes): the quick start through `pixi run` in both environments with no PYTHONPATH (the activation
 shim), no traceback at exit when a tensor outlives closed Frames, repr and errors naming `org/name`, `dir(robot)` and every
 error class, sql() TEXT as plain strings, decode(episode) as the whole episode (or at fps=), export refusals like the engine's.
 Runs in both environments: the torch parts skip in the default one (`pixi run test`), all run in robotics.
 """
+import importlib
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 
 from capi_common import ROOT, build_lib, so100_root
@@ -67,7 +69,7 @@ def _nvdec(robot):
 
 
 def _ref(repo):
-    from omxcore.robot._ref.dataset import open_lerobot
+    from robot_ref.dataset import open_lerobot
     try:
         return open_lerobot(repo)
     except Exception as e:                         # not downloaded and no network
@@ -261,7 +263,7 @@ def test_sql_binds_vectors_in_order(robot, ds):
 
 @pytest.mark.parametrize("repo", FOUR)
 def test_describe_equals_the_reference(robot, repo):
-    from omxcore.robot._ref.dataset import describe
+    from robot_ref.dataset import describe
     ref = _ref(repo)
     want = describe(ref)
     with robot.open(repo) as d:
@@ -294,7 +296,7 @@ def test_decode_forms_equal_the_native_path(robot, ds):
 def test_decode_equals_the_reference_decoder(robot, ds):
     torch = pytest.importorskip("torch")
     _nvdec(robot)
-    from omxcore.robot._ref.decode import frames as ref_frames
+    from robot_ref.decode import frames as ref_frames
     ref = _ref(SO100)
     got = ds.decode(17, [0.5, 1.7, 3.0]).numpy()
     want = ref_frames(ref, 17, [0.5, 1.7, 3.0]).cpu().numpy()
@@ -456,7 +458,7 @@ def test_search_equals_the_reference(robot, ds):
     torch = pytest.importorskip("torch")
     if not INDEX.exists():
         pytest.skip("no build/robotics/index.parquet (scripts/robotics/build_index.sh)")
-    from omxcore.robot._ref.search import Index
+    from robot_ref.search import Index
     with pytest.raises(robot.NoIndexError):
         ds.search(like=3)
     ref = Index.load(INDEX, device="cuda" if torch.cuda.is_available() else "cpu")
@@ -622,59 +624,143 @@ def test_a_closed_dataset_refuses_every_verb(robot, ds):
 
 
 def test_native_module_is_the_lib_and_warns(robot):
-    r = _run("import warnings; warnings.simplefilter('error', PendingDeprecationWarning)\n"
-             "try:\n    import omxcore.robot.native\nexcept PendingDeprecationWarning as e:\n    print('warned', e)\n")
+    r = _run("import warnings; warnings.simplefilter('error', DeprecationWarning)\n"
+             "try:\n    import omxcore.robot.native\nexcept DeprecationWarning as e:\n    print('warned', e)\n")
     assert r.returncode == 0 and r.stdout.startswith("warned omxcore.robot.native is deprecated"), r.stderr
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PendingDeprecationWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
         from omxcore.robot import native, _lib
     assert native is _lib and native.Dataset is _lib.Dataset
 
 
-def test_reference_modules_keep_their_old_names(robot):
-    pytest.importorskip("torch")
-    import omxcore.robot.search as s, omxcore.robot.decode as d, omxcore.robot.exporter as x
-    from omxcore.robot._ref import search, decode, exporter
-    assert (s, d, x) == (search, decode, exporter)
+def test_alias_modules_warn_and_route_to_native(robot):
+    """F-243: `omxcore.robot.search`, `.decode` and `.exporter` keep their public names for one release, warn on import, and
+    are the native shims (robot/_compat.py), never the reference; the reference is not in the package."""
+    from omxcore.robot import _compat
+    names = {"search": ["Index", "moments_table", "embedder_info", "recorded_embedder", "DIM", "EMBEDDER_KEY",
+                        "EmbedderMismatch", "FormatError"],
+             "decode": ["frames", "frames_at", "sample_times"], "exporter": ["export"]}
+    for mod, attrs in names.items():
+        r = _run("import warnings; warnings.simplefilter('error', DeprecationWarning)\n"
+                 f"try:\n    import omxcore.robot.{mod}\nexcept DeprecationWarning as e:\n    print('warned', e)\n")
+        assert r.returncode == 0 and r.stdout.startswith(f"warned omxcore.robot.{mod} is deprecated"), r.stderr
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            m = importlib.import_module(f"omxcore.robot.{mod}")
+        for a in attrs:
+            assert getattr(m, a) is getattr(_compat, a), (mod, a)
+    with pytest.raises(ImportError):
+        importlib.import_module("omxcore.robot._ref")
+    assert _compat.sample_times(2.0, 2.0) == [0.0, 0.5, 1.0, 1.5] and _compat.sample_times(0.1, 1.0) == [0.0]
 
 
-def test_deprecated_names_warn_and_keep_their_types(robot, ds, tmp_path):
-    from omxcore.robot._ref.dataset import Dataset as RefDataset
+def test_deprecated_names_warn_and_run_native(robot, ds, tmp_path):
+    from robot_ref.dataset import open_lerobot as ref_open
     with pytest.warns(DeprecationWarning, match="robot.open"):
-        ref = robot.open_lerobot(SO100)
-    assert isinstance(ref, RefDataset)
+        old = robot.open_lerobot(SO100)
+    assert isinstance(old, robot.Dataset) and old.root == ds.root and old.episodes.num_rows == 50
+    ref = ref_open(SO100)                                         # an oracle dataset a caller still holds: opened natively
     with pytest.warns(DeprecationWarning, match=r"ds.describe\(\)"):
-        assert robot.describe(ref)["episodes"] == 50
+        assert robot.describe(ref) == ds.describe()
     with pytest.warns(DeprecationWarning):
         assert robot.describe(ds) == ds.describe()
     with pytest.warns(DeprecationWarning, match="ds.export"):
-        out = robot.export(ref, [3], tmp_path / "ref")
-    assert isinstance(out, Path) and json.loads((out / "meta/info.json").read_text())["exported_from"]["by"] == "omxcore.robot.export"
+        out = robot.export(old, [3], tmp_path / "old")
+    assert isinstance(out, Path) and out == tmp_path / "old"
+    ds.export(tmp_path / "nat", episodes=[3])                              # the alias's files are the native export's
+    assert json.loads((out / "meta/info.json").read_text()) == json.loads((tmp_path / "nat/meta/info.json").read_text())
+    data = "data/chunk-000/file-000.parquet"
+    assert pq.read_table(out / data).equals(pq.read_table(tmp_path / "nat" / data))
     with pytest.warns(DeprecationWarning):
-        assert robot.export(ds, [3], tmp_path / "nat") == tmp_path / "nat"
+        assert robot.export(ds, [3], tmp_path / "nat2") == tmp_path / "nat2"
+
+
+def test_deprecated_index_is_the_native_one(robot, tmp_path):
+    """`robot.Index` / `robot.moments_table` (deprecated): the old signatures over the native MomentIndex, answers equal to it."""
+    from omxcore.robot import _compat
+    with pytest.warns(DeprecationWarning, match="Index"):
+        assert robot.Index is _compat.Index
+    with pytest.warns(DeprecationWarning):
+        assert robot.moments_table is _compat.moments_table
+    rng = np.random.default_rng(3)
+    v = rng.standard_normal((24, 16)).astype(np.float32)
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    eps = [e for e in range(6) for _ in range(4)]
+    t = _compat.moments_table(["d"] * 24, ["panda" if e % 2 else "so100" for e in eps], eps, [float(i % 4) for i in range(24)],
+                              [f"task{e % 3}" for e in eps], [4.0] * 24, v)
+    old = _compat.Index(t, device="cpu")
+    assert len(old) == 24 and old.embedder_info is None and old.table.num_rows == 24
+    new = old.native
+    hits = old.search(v[5], k=4, unit="moment")
+    want = new.search(vector=v[5], k=4, unit="moment", device="cpu").to_pylist()
+    assert [h["row"] for h in hits] == [w["row"] for w in want] and hits[0]["row"] == 5
+    assert all(h["score"] == round(w["score"], 4) for h, w in zip(hits, want)) and list(hits[0]) == list(want[0])
+    assert old.search(("d", 2), k=3) == [dict(w, score=round(w["score"], 4)) for w in
+                                          new.search(like=("d", 2), k=3, device="cpu").to_pylist()]
+    assert [h["episode"] for h in old.search([("d", 1), ("d", 2)], k=6)] == \
+        new.search(like=[("d", 1), ("d", 2)], k=6, device="cpu").column("episode").to_pylist()
+    got = old.search(v[0], k=10, where="robot = 'panda' AND t >= 1", unit="moment")
+    assert got and all(eps[h["row"]] % 2 == 1 and h["t"] >= 1 for h in got)
+    assert [h["row"] for h in old.search(v[0], k=10, where=pc.field("robot") == "panda", unit="moment")] == \
+        [h["row"] for h in old.search(v[0], k=10, where="robot = 'panda'", unit="moment")]
+    old.save(tmp_path / "p.parquet")
+    again = _compat.Index.load(tmp_path / "p.parquet", device="cpu")
+    assert again.search(v[5], k=4, unit="moment") == hits
+    with pytest.raises(robot.EmbedderMismatch):
+        old.search(np.zeros(8, np.float32))
+
+
+def test_deprecated_index_equals_the_reference(robot):
+    """The deprecated Index (native underneath) answers the real pool as the oracle does (F-237's tolerance: scores within 1e-4,
+    the same rows wherever the gap to the neighbours is clear of float rounding)."""
+    torch = pytest.importorskip("torch")
+    if not INDEX.exists():
+        pytest.skip("no build/robotics/index.parquet (scripts/robotics/build_index.sh)")
+    from omxcore.robot import _compat
+    from robot_ref.search import Index as RefIndex
+    ref = RefIndex.load(INDEX, device="cuda" if torch.cuda.is_available() else "cpu")
+    old = _compat.Index.load(INDEX)
+    assert len(old) == len(ref) and old.embedder_info == ref.embedder_info
+    v = ref.np[1234]
+    cases = [((SO100, 3), {}), ([(SO100, 3), (SO100, 9)], {"k": 12}), (v, {}), (v, {"unit": "moment", "k": 20}),
+             ((SO100, 3), {"where": "robot = 'so100' AND seconds > 12"}), (v, {"where": pc.field("seconds") > 14})]
+    for q, kw in cases:
+        got, want = old.search(q, **kw), ref.search(q, **kw)
+        assert len(got) == len(want), kw
+        ws = [w["score"] for w in want]
+        for i, (g, w) in enumerate(zip(got, want)):
+            assert abs(g["score"] - w["score"]) <= 1e-4, (kw, i, g, w)
+            near = [abs(ws[i] - ws[j]) < 1e-4 for j in (i - 1, i + 1) if 0 <= j < len(ws)]
+            if not any(near):
+                assert (g["dataset"], g["episode"], g["row"], g.get("t")) == (w["dataset"], w["episode"], w["row"], w.get("t")), (kw, i)
 
 
 def test_deprecated_torch_names(robot, ds):
     torch = pytest.importorskip("torch")
-    from omxcore.robot._ref import search
-    with pytest.warns(DeprecationWarning, match="Index"):
-        assert robot.Index is search.Index
-    with pytest.warns(DeprecationWarning):
-        assert robot.moments_table is search.moments_table
     if not torch.cuda.is_available():
         pytest.skip("needs the GPU")
     _nvdec(robot)
+    from robot_ref.decode import frames as ref_frames, frames_at as ref_frames_at
     ref = _ref(SO100)
+    with pytest.warns(DeprecationWarning, match="robot.open"):
+        old = robot.open_lerobot(SO100)
     with pytest.warns(DeprecationWarning, match=r"ds.decode"):
-        x = robot.frames(ref, 3, [0.0, 1.0])
-    assert isinstance(x, torch.Tensor) and tuple(x.shape) == (2, 3, 480, 640)
+        x = robot.frames(old, 3, [0.0, 1.0])
+    assert isinstance(x, torch.Tensor) and tuple(x.shape) == (2, 3, 480, 640) and x.is_cuda
+    assert np.array_equal(x.cpu().numpy(), ds.decode(3, [0.0, 1.0], device="cpu").numpy())
+    times = [0.5, 1.7, 3.0]                                                   # the oracle (torchcodec) within 3/255, at
+    got = robot.frames(old, 17, times).cpu().numpy()                         # the times F-236 proved it on (a frame
+    want = ref_frames(ref, 17, times).cpu().numpy()                           # boundary such as t=0 can pick a neighbour)
+    assert (np.abs(got.astype(np.int16) - want.astype(np.int16)).mean(axis=(1, 2, 3)) <= 3.0).all()
     with pytest.warns(DeprecationWarning):
-        y = robot.frames_at(ref, [(3, 0.0), (7, 1.0)], device="cpu")
+        y = robot.frames_at(old, [(3, 0.0), (7, 1.0)], device="cpu")
     assert isinstance(y, torch.Tensor) and not y.is_cuda
+    assert np.array_equal(y.numpy(), ds.native.frames_at([(3, 0.0), (7, 1.0)]))
+    rows = [(17, t) for t in times]
     with pytest.warns(DeprecationWarning):
-        z = robot.frames(ds, 3, [0.0, 1.0])
-    assert isinstance(z, torch.Tensor) and z.is_cuda
-    assert np.array_equal(z.cpu().numpy(), ds.decode(3, [0.0, 1.0], device="cpu").numpy())
+        got = robot.frames_at(old, rows, device="cpu").numpy()
+    want = ref_frames_at(ref, rows, device="cpu").numpy()
+    assert (np.abs(got.astype(np.int16) - want.astype(np.int16)).mean(axis=(1, 2, 3)) <= 3.0).all()
     with pytest.warns(DeprecationWarning):
-        w = robot.frames_at(ds, [(3, 0.0), (7, 1.0)], device="cpu")
-    assert not w.is_cuda and np.array_equal(w.numpy(), ds.native.frames_at([(3, 0.0), (7, 1.0)]))
+        z = robot.frames(ref, 3, [0.0, 1.0])                                  # an oracle dataset: opened natively
+    assert z.is_cuda and np.array_equal(z.cpu().numpy(), x.cpu().numpy())

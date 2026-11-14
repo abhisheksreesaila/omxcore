@@ -1,6 +1,7 @@
 """Robotics M0 (docs/goals/robotics/GOAL.md): do EmbeddingGemma 2 embeddings find the moments a phrase describes?
 
-150 episodes (3 per LIBERO task, 10 per SO-100 set), main camera only, frames decoded on the CPU (PyAV) at 2 fps.
+150 episodes (3 per LIBERO task, 10 per SO-100 set), main camera only, frames decoded at 2 fps (attempts 1-2: PyAV on the CPU;
+since F-243 through the public API, `robot.open` + `ds.sql` for the episodes and tasks, `ds.decode(e, fps=2)` for the pixels).
 - frame mode: one image embedding a second.
 - clip mode: one video embedding per 4 s window (8 frames), every 2 s.
 - episode mode: one video embedding per episode (its 1 fps frames, at most 32), the moment being the whole episode.
@@ -16,14 +17,11 @@ import json
 import time
 from pathlib import Path
 
-import av
 import numpy as np
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
 import torch
-from huggingface_hub import snapshot_download
 
 import omx  # noqa: F401  (omxcore from this checkout)
+from omxcore import robot
 from omxcore.robot.plugins import import_plugin
 gemma_embed = importlib.import_module(import_plugin("embeddinggemma").__name__ + ".gemma")   # the model is a plugin (F-230)
 
@@ -42,44 +40,29 @@ SIDE = 256         # frames are resized to at most this side before embedding (L
 
 
 def episodes(repo, per_task):
-    root = Path(snapshot_download(repo, repo_type="dataset", allow_patterns=["meta/**", "data/**"]))
-    info = json.loads((root / "meta/info.json").read_text())
-    tasks = pq.read_table(root / "meta/tasks.parquet").to_pylist()
-    task_name = {t["task_index"]: t["__index_level_0__"] for t in tasks}
-    meta = pq.read_table(sorted((root / "meta/episodes").rglob("*.parquet")))
-    data = pq.read_table(sorted((root / "data").rglob("*.parquet")), columns=["episode_index", "task_index"])
-    first = data.group_by("episode_index").aggregate([("task_index", "min")])
-    ep_task = dict(zip(first["episode_index"].to_pylist(), first["task_index_min"].to_pylist()))
+    """The dataset (`robot.open`) and its first `per_task` episodes of each task, as [(episode, task)] in episode order."""
+    ds = robot.open(repo)
     chosen, seen = [], {}
-    for e in sorted(ep_task):
-        t = ep_task[e]
+    for r in ds.sql("SELECT episode_index, task FROM episodes ORDER BY episode_index").to_pylist():
+        t = r["task"]
         if seen.get(t, 0) < per_task:
             seen[t] = seen.get(t, 0) + 1
-            chosen.append(e)
-    return root, info, meta, [(e, task_name[ep_task[e]]) for e in chosen]
+            chosen.append((r["episode_index"], t))
+    return ds, chosen
 
 
-def decode(path, t0, t1, fps):
-    """Frames of [t0, t1) at `fps`, nearest decoded frame at or after each sample time (HWC uint8)."""
-    want = list(np.arange(t0, t1, 1.0 / fps))
+def decode(ds, e, cam, fps):
+    """An episode's frames every 1 / fps seconds from its start (the engine's decode), each at most SIDE on its longest side,
+    as [(t, HWC uint8)]."""
+    from PIL import Image
+    with ds.decode(e, fps=fps, camera=cam) as px:
+        x = px.numpy()
     out = []
-    with av.open(str(path)) as c:
-        s = c.streams.video[0]
-        s.thread_type = "AUTO"
-        c.seek(int(max(t0 - 1.0, 0) / s.time_base), stream=s, backward=True)
-        for f in c.decode(s):
-            t = float(f.pts * s.time_base)
-            if t < want[0] - 1e-6:
-                continue
-            if t >= t1:
-                break
-            while want and t >= want[0] - 1e-6:
-                img = f.to_image()
-                if max(img.size) > SIDE:
-                    img.thumbnail((SIDE, SIDE))
-                out.append((want.pop(0), np.asarray(img)))
-            if not want:
-                break
+    for i, f in enumerate(x):
+        img = Image.fromarray(np.ascontiguousarray(f.transpose(1, 2, 0)))
+        if max(img.size) > SIDE:
+            img.thumbnail((SIDE, SIDE))
+        out.append((round(i / fps, 3), np.asarray(img)))
     return out
 
 
@@ -90,17 +73,11 @@ def main():
     t_dec = time.perf_counter()
     licences = {}
     for repo, (cam, per_task) in SETS.items():
-        root, info, meta, chosen = episodes(repo, per_task)
-        licences[repo] = info.get("license") or "see dataset card"
-        snapshot_download(repo, repo_type="dataset", allow_patterns=[f"videos/{cam}/**"])
-        by_ep = {r["episode_index"]: r for r in meta.to_pylist()}
+        ds, chosen = episodes(repo, per_task)
+        licences[repo] = ds.info.get("license") or "see dataset card"
         for e, task in chosen:
-            r = by_ep[e]
-            path = root / info["video_path"].format(video_key=cam, chunk_index=r[f"videos/{cam}/chunk_index"],
-                                                    file_index=r[f"videos/{cam}/file_index"])
-            t0, t1 = r[f"videos/{cam}/from_timestamp"], r[f"videos/{cam}/to_timestamp"]
-            for t, f in decode(path, t0, t1, FPS):
-                rows.append((repo, e, task, round(t - t0, 3), f))
+            for t, f in decode(ds, e, cam, FPS):
+                rows.append((repo, e, task, t, f))
     t_dec = time.perf_counter() - t_dec
     n_eps = len({(r[0], r[1]) for r in rows})
     print(f"decoded {len(rows)} frames of {n_eps} episodes in {t_dec:.1f} s")

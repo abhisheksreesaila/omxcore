@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from ..errors import FileError, VersionError
+from omxcore.robot.errors import FileError, VersionError
 
 
 @dataclass

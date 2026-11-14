@@ -1,8 +1,8 @@
-"""F-227: a LeRobot v3 dataset opened natively by the engine (robot/readers/lerobot.mojo, through the C interface: omxcore.robot.native.Dataset)
-equals the Python reference (omxcore.robot.open_lerobot: pyarrow over the same files) and its answers:
+"""F-227: a LeRobot v3 dataset opened natively by the engine (robot/readers/lerobot.mojo, through the C interface: omxcore.robot._lib.Dataset)
+equals the Python reference (tests/reference/robot_ref `open_lerobot`: pyarrow over the same files) and its answers:
 - the episodes and frames tables, column by column (state / action as VECTOR equal the float32 lists), the video reference columns;
 - SQL over them equals DuckDB over the reference's Arrow tables (tests/test_robot_open.py's queries, GROUP BY task, a join, nearest-k);
-- frames through the dataset equal robot/_ref/decode.py's (torchcodec on NVDEC) within 3/255 mean absolute difference per frame.
+- frames through the dataset equal tests/reference/robot_ref/decode.py's (torchcodec on NVDEC) within 3/255 mean absolute difference per frame.
 Prints the numbers the ticket asks for: open time for LIBERO and SO-100, frames/s through the dataset API.
 Robotics env: `pixi run -e robotics bash scripts/run_tests.sh tests/test_robot_dataset_native.py`.
 """
@@ -16,7 +16,8 @@ import pytest
 from robot_common import SO100, torch
 from capi_common import build_lib
 from omxcore import robot
-from omxcore.robot.decode import frames as ref_frames, frames_at as ref_frames_at
+from robot_ref.dataset import open_lerobot as ref_open
+from robot_ref.decode import frames as ref_frames, frames_at as ref_frames_at
 
 LIBERO = "lerobot/libero"
 
@@ -24,13 +25,13 @@ LIBERO = "lerobot/libero"
 @pytest.fixture(scope="module")
 def native():
     build_lib()
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     return native
 
 
 def _open_both(native, repo):
     try:
-        ref = robot.open_lerobot(repo)
+        ref = ref_open(repo)
     except Exception as e:                                        # not downloaded and no network: skip, as the other robot tests do
         pytest.skip(f"{repo}: {e}")
     t = time.perf_counter()

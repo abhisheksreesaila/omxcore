@@ -24,8 +24,8 @@ The verbs (docs/design/robot-api.md 1.2):
 - `embed(datasets, embedder, *, fps, camera, episodes, per_task, batch, device) -> MomentIndex` (F-239): the engine's
   embed pipeline over one or several datasets (also `ds.embed(embedder, ...)`); the model stays in the plugin.
 - `load_index(path) -> MomentIndex` (F-237: the native moments index, `omx_index`): `search(...)`, `add(ds, episodes, t,
-  vectors)`, `save(path)`, `table`, `embedder`; `MomentIndex(dim= | embedder=)` makes an empty one. (`robot.Index` stays the
-  deprecated torch reference for one release, the oracle the native one is tested against.)
+  vectors)`, `save(path)`, `table`, `embedder`; `MomentIndex(dim= | embedder=)` makes an empty one. (`robot.Index`, deprecated: the
+  old signature over it.)
 - `Frames`: uint8 (n, 3, H, W) on the host or the GPU; `__dlpack__`, `__cuda_array_interface__`, `numpy()`, `torch()`, `to()`.
 - `VectorIndex`, `Video`: the engine's primitives (docs/c-api.md). `plugins`: the plugin registry (embedders, readers,
   decoders; F-238): `plugins.list()`, `plugins.get(kind, name)`, `plugins.register(obj)`, `plugins.load_library(path)`.
@@ -33,10 +33,12 @@ The verbs (docs/design/robot-api.md 1.2):
   (`ArgError`, `FileError`, `BudgetError`, `NoGPUError`, `EmbedderMismatch`, `PluginError` / `PluginNotFoundError`, ...), each
   also the builtin it was before (ValueError, FileNotFoundError, ...). Messages name a dataset by its repo id (`org/name`).
 
-Deprecated, kept for one release with their old behaviour and return types (each warns `DeprecationWarning`): `open_lerobot`
-(the reference Dataset), `describe(ds)`, `frames(ds, ...)` / `frames_at(ds, ...)` (torch tensors), `Index` (the torch
-reference index), `moments_table`, `embed(ds, episodes, ...)` (the F-230 form), `export(ds, episodes, out)`. They run the reference (`robot/_ref/`) on a reference
-dataset; given a `robot.open` Dataset they call its native verb. `omxcore.robot.native` is `omxcore.robot._lib`.
+Deprecated, kept for one release with their old signatures and return types (each warns `DeprecationWarning`), each over
+the native verb since F-243 (robot/_compat.py; proven equal to the reference by its ticket's test): `open_lerobot` (= `robot.open`),
+`describe(ds)`, `frames(ds, ...)` / `frames_at(ds, ...)` (torch tensors, through `Frames.torch()`), `Index` (`Index.load(path)`,
+`.search(query, k, where, unit)` -> a list of dicts, over `MomentIndex`), `moments_table`, `embed(ds, episodes, ...)` (the F-230
+form), `export(ds, episodes, out)`; the modules `omxcore.robot.search`, `.decode`, `.exporter` and `.native` (= `._lib`) warn on
+import. The torch reference they replaced is the tests' oracle (tests/reference/robot_ref/), not part of the package.
 
 The package never imports torch, torchcodec or DuckDB (a test blocks them). CLI: `python -m omxcore.robot --help`.
 """
@@ -57,47 +59,39 @@ def _deprecated(old: str, new: str):
                   stacklevel=3)
 
 
-def open_lerobot(path_or_repo, videos: bool = True, revision: str | None = None):
-    """Deprecated: `robot.open(path_or_repo)`. The reference reader (pyarrow), returning the reference Dataset as before."""
+def open_lerobot(path_or_repo, videos: bool = True, revision: str | None = None) -> Dataset:
+    """Deprecated: `robot.open(path_or_repo)`, which this now is (F-243: the facade Dataset; `videos` is accepted and unused,
+    the engine reads video only when a verb decodes it)."""
     _deprecated("open_lerobot", "robot.open(path_or_repo)")
-    from ._ref.dataset import open_lerobot as ref
-    return ref(path_or_repo, videos=videos, revision=revision)
+    return open(path_or_repo, revision=revision)
 
 
 def describe(ds) -> dict:
     """Deprecated: `ds.describe()`."""
     _deprecated("describe", "ds.describe()")
-    if isinstance(ds, Dataset):
-        return ds.describe()
-    from ._ref.dataset import describe as ref
-    return ref(ds)
+    from ._compat import _dataset
+    return _dataset(ds).describe()
 
 
 def frames(ds, episode: int, times, camera: str | None = None, device: str = "cuda"):
     """Deprecated: `ds.decode(episode, times).torch()`. A torch tensor uint8 (n, 3, H, W), as before."""
     _deprecated("frames", "ds.decode(episode, times) (Frames; .torch() for a tensor)")
-    if isinstance(ds, Dataset):
-        return ds.decode(episode, times, camera=camera, device=device).torch()
-    from ._ref.decode import frames as ref
-    return ref(ds, episode, times, camera=camera, device=device)
+    from ._compat import frames as f
+    return f(ds, episode, times, camera=camera, device=device)
 
 
 def frames_at(ds, rows, camera: str | None = None, device: str = "cuda"):
     """Deprecated: `ds.decode(rows).torch()`. A torch tensor uint8 (n, 3, H, W), as before."""
     _deprecated("frames_at", "ds.decode(rows) (Frames; .torch() for a tensor)")
-    if isinstance(ds, Dataset):
-        return ds.decode(list(rows), camera=camera, device=device).torch()
-    from ._ref.decode import frames_at as ref
-    return ref(ds, rows, camera=camera, device=device)
+    from ._compat import frames_at as f
+    return f(ds, rows, camera=camera, device=device)
 
 
 def export(ds, episodes, out, repo_id: str | None = None):
     """Deprecated: `ds.export(out, episodes=episodes)`. Returns the output folder (a Path), as before."""
     _deprecated("export", "ds.export(out, episodes=...)")
-    if isinstance(ds, Dataset):
-        return ds.export(out, episodes=episodes)
-    from ._ref.exporter import export as ref
-    return ref(ds, episodes, out, repo_id=repo_id)
+    from ._compat import export as f
+    return f(ds, episodes, out, repo_id=repo_id)
 
 
 def embed(datasets, embedder=None, *, fps: float = 1.0, camera=None, episodes=None, per_task: int = 0, batch: int = 256,
@@ -159,13 +153,13 @@ def _old_embed_call(datasets, embedder, old) -> bool:
     return not isinstance(embedder, str) and not hasattr(embedder, "embed_frames")    # a list of episodes in the second place
 
 
-_DEPRECATED_ATTRS = {"Index": ("._ref.search", "Index", "robot.load_index / ds.use_index + ds.search (the native Index: F-237)"),
-                     "moments_table": ("._ref.search", "moments_table", "the native Index (F-237)")}
+_DEPRECATED_ATTRS = {"Index": ("._compat", "Index", "robot.load_index / ds.use_index + ds.search (the native Index: F-237)"),
+                     "moments_table": ("._compat", "moments_table", "the native Index (F-237)")}
 _LAZY = {"VectorIndex": "._lib", "Video": "._lib", "load_embedder": ".plugins"}
 
 
 def __getattr__(name):
-    """Primitives load on first use; the deprecated reference classes warn (and import torch only then)."""
+    """Primitives load on first use; the deprecated names warn (`Index`, `moments_table`: robot/_compat.py over the native index)."""
     import importlib
     if name in _DEPRECATED_ATTRS:
         mod, attr, new = _DEPRECATED_ATTRS[name]

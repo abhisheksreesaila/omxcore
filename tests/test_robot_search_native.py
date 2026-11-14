@@ -1,5 +1,5 @@
 """F-225: the engine's native search (mojo/omxcore/vector.mojo, through mojo/tools/vector_probe.mojo) equals the Python
-reference (robot/_ref/search.py, torch) on the real pool, every mode, CPU and GPU; and it is at least as fast warm."""
+reference (tests/reference/robot_ref/search.py, torch) on the real pool, every mode, CPU and GPU; and it is at least as fast warm."""
 import json
 import subprocess
 import time
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from robot_common import INDEX, ROOT, torch
-from omxcore.robot.search import Index
+from robot_ref.search import Index
 
 pytestmark = [pytest.mark.skipif(not INDEX.exists(), reason="no build/robotics/index.parquet (scripts/robotics/build_index.sh)"),
               pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the GPU")]

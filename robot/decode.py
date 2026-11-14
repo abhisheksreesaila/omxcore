@@ -1,9 +1,8 @@
-"""Deprecated (F-236): the reference `decode` module now lives in `omxcore.robot._ref.decode` (the oracle the native verbs are tested
-against, design docs/design/robot-api.md 1.1); this name stays importable for one release and is the very same module.
-New code uses the facade: `robot.open(...)` and the Dataset's verbs.
+"""Deprecated (F-243): `omxcore.robot.decode` keeps its old names for one release (`frames`, `frames_at`, `sample_times`), now over the native facade
+(robot/_compat.py; each proven equal to the reference, tests/reference/robot_ref/, by its ticket's test). New code: ds.decode(episodes, times) (Frames; .torch() for a tensor).
 """
-import sys
+import warnings
 
-from ._ref import decode as _ref_module
+from ._compat import frames, frames_at, sample_times  # noqa: F401
 
-sys.modules[__name__] = _ref_module
+warnings.warn("omxcore.robot.decode is deprecated and goes in the next release: use ds.decode(episodes, times) (Frames; .torch() for a tensor)", DeprecationWarning, stacklevel=2)

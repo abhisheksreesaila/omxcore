@@ -1,4 +1,5 @@
-"""M1: a LeRobot v3 dataset opened where it sits equals pyarrow (and SQL) over the same files."""
+"""M1: a LeRobot v3 dataset opened where it sits equals pyarrow (and SQL) over the same files: the reference reader (the oracle,
+tests/reference/robot_ref; F-243). The native reader equals it table for table in tests/test_robot_dataset_native.py."""
 import duckdb
 import numpy as np
 import pyarrow.compute as pc
@@ -6,12 +7,12 @@ import pyarrow.parquet as pq
 import pytest
 
 from robot_common import SO100
-from omxcore import robot
+from robot_ref.dataset import describe, open_lerobot
 
 
 @pytest.fixture(scope="module")
 def ds():
-    return robot.open_lerobot(SO100)
+    return open_lerobot(SO100)
 
 
 def test_frames_equal_the_parquet(ds):
@@ -25,7 +26,7 @@ def test_frames_equal_the_parquet(ds):
 def test_episodes_and_tasks(ds):
     assert ds.episodes.num_rows == ds.info["total_episodes"]
     assert set(ds.episodes["task"].to_pylist()) <= set(ds.tasks.values())
-    d = robot.describe(ds)
+    d = describe(ds)
     assert d["episodes"] == 50 and d["robot"] == "so100" and d["cameras"] == ["observation.images.top", "observation.images.wrist"]
 
 

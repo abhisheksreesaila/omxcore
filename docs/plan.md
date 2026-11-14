@@ -270,11 +270,12 @@ Design: 0, 2.3 · Needs: F-231 · Touches: examples/robot/, robot/*.py docstring
 - [ ] every public name has type hints and a docstring with an example; `py.typed` shipped; `help(robot)` lists the verbs
 - [ ] `scripts/check_robot_surface.py`: every row of the design's verb table exists in Python (`__all__`), the header and `mx robot --help`, and every header function is in docs/c-api.md (run by pytest: the line-up stays one to one)
 
-## F-243 the reference leaves the package: an oracle in tests, every consumer on the public API [todo] (wave 6, parallel-safe with F-242)
+## F-243 the reference leaves the package: an oracle in tests, every consumer on the public API [review] (wave 6, parallel-safe with F-242)
 Design: 1.1 · Needs: F-237, F-229, F-239 · Touches: robot/_ref/ -> tests/reference/robot_ref/, robot/native.py, scripts/robotics/, tests importing the reference
-- [ ] `robot/_ref/` moves to `tests/reference/robot_ref/`; the oracle tests import it from there; the deprecated aliases route to native (each already proven equal by its ticket)
-- [ ] `scripts/robotics/demo_server.py` and `m0_*` use `robot.open`, `ds.decode`, `robot.load_index`, `ds.export`; the demo flow (show a clip, find like it, export) works on the running demo
-- [ ] the installed package (`pip install .` into a scratch env) has no torch / torchcodec / duckdb import anywhere in `omxcore.robot`
+- [x] (2026-11-14) `robot/_ref/` moves to `tests/reference/robot_ref/`; the oracle tests import it from there; the deprecated aliases route to native (each already proven equal by its ticket)
+- [x] (2026-11-14) `scripts/robotics/demo_server.py` and `m0_*` use `robot.open`, `ds.decode`, `robot.load_index`, `ds.export`; the demo flow (show a clip, find like it, export) works on the running demo
+- [x] (2026-11-14) the installed package (`pip install .` into a scratch env) has no torch / torchcodec / duckdb import anywhere in `omxcore.robot`
+- As built (D-W243-1..8): tests/reference/robot_ref/ (`robot_ref`, plus `cli.py`, the old CLI search, mx's oracle); robot/_compat.py holds the deprecated names over the facade (`omxcore.robot.search` / `.decode` / `.exporter` re-export it and warn; `native` warns DeprecationWarning, tests and benchmarks on `_lib`); `python -m omxcore.robot` runs the engine; M2-M4 run oracle and engine; the no-torch proof is tests/test_robot_no_torch.py (meta_path block over every module, verb and the CLI, AST scan; no pip, D-W243-8); `robot.open` raises VersionError for non-v3 (D-W243-4)
 
 ## F-244 open a dataset lazily: episodes and meta at once, data files when a query reads them [todo] (found by the F-232 harness)
 Needs: F-227 · Benchmark (busy machine, hint): the LIBERO fused flow loses to LeRobot + Polars + torchcodec only on open (all 377 data files read, ~260 ms, vs LeRobot's ~7 ms metadata open)

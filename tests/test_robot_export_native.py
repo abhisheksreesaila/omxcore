@@ -1,7 +1,7 @@
-"""F-229: a LeRobot v3 dataset exported by the engine (robot/export.mojo through the C interface: omxcore.robot.native.Dataset.export)
+"""F-229: a LeRobot v3 dataset exported by the engine (robot/export.mojo through the C interface: omxcore.robot._lib.Dataset.export)
 - loads in lerobot 0.7's LeRobotDataset, and every checked frame, action, state, timestamp and task equals what lerobot reads from the
   source dataset (frames bit for bit: the video is linked, not re-encoded, D-R11);
-- equals the Python reference's export (robot/_ref/exporter.py) of the same episodes: the data file table for table (types and values), the
+- equals the Python reference's export (tests/reference/robot_ref/exporter.py) of the same episodes: the data file table for table (types and values), the
   episodes file's non-stats columns, info.json but `exported_from`, tasks.parquet byte for byte, stats.json and the per-episode stats
   (their Arrow types, list<double> / list<int64> / the cameras' (C, 1, 1) lists, and their values in float64);
 - F-229 review: info.json paths that would write through a link into the source are refused with the source unchanged; a failed
@@ -23,6 +23,8 @@ import pytest
 from robot_common import SO100, torch
 from capi_common import build_lib
 from omxcore import robot
+from robot_ref.dataset import open_lerobot as ref_open
+from robot_ref.exporter import export as ref_export
 
 LIBERO = "lerobot/libero"
 CASES = [(SO100, [31, 4, 17]), (LIBERO, [900, 12])]
@@ -33,13 +35,13 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the
 @pytest.fixture(scope="module")
 def native():
     build_lib()
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     return native
 
 
 def _open(native, repo):
     try:
-        ref = robot.open_lerobot(repo)
+        ref = ref_open(repo)
     except Exception as e:                                        # not downloaded and no network: skip, as the other robot tests do
         pytest.skip(f"{repo}: {e}")
     return ref, native.Dataset(ref.root)
@@ -67,7 +69,7 @@ def test_lerobot_loads_the_native_export(native, tmp_path, repo, episodes):
     out = ds.export(tmp_path / "native", episodes=episodes)
     secs = time.perf_counter() - t
     t = time.perf_counter()
-    want_out = robot.export(ref, episodes, tmp_path / "ref")
+    want_out = ref_export(ref, episodes, tmp_path / "ref")
     ref_secs = time.perf_counter() - t
     print(f"\n{repo}: native export {secs * 1000:.0f} ms, Python reference {ref_secs * 1000:.0f} ms ({len(episodes)} episodes)")
 
@@ -206,7 +208,7 @@ def test_export_time(native, tmp_path, repo, n):
     ds.export(tmp_path / "native", episodes=eps)
     secs = time.perf_counter() - t
     t = time.perf_counter()
-    robot.export(ref, eps, tmp_path / "ref")
+    ref_export(ref, eps, tmp_path / "ref")
     ref_secs = time.perf_counter() - t
     print(f"\n{repo}: {n} episodes exported natively in {secs * 1000:.0f} ms (Python reference {ref_secs * 1000:.0f} ms)")
     assert _data_table(tmp_path / "native").equals(_data_table(tmp_path / "ref"))
