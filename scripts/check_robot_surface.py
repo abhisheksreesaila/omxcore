@@ -1,4 +1,4 @@
-"""The robot surface line-up check (F-242): docs/design/robot-api.md section 2.3 against the code, one to one.
+"""The robot surface line-up check (F-242): docs/design/robot-api.md section 2.3 against the code (verbs and Python names both ways).
 
     pixi run python scripts/check_robot_surface.py [--mx build/mx]      (exit 0: every check holds; 1: each failure printed)
 
@@ -16,6 +16,10 @@ What it checks:
 2. the other way: every verb of `mx robot --help` is a row's CLI verb, and every public name in `__all__` (deprecated names
    and the OmxError classes aside) is named by a row;
 3. every `omx_*` function the header declares is named in docs/c-api.md.
+
+What it does not check (F-242 review): a header function need not be named by a table row (only by docs/c-api.md), and
+flags are checked only where a row's cell names them (a renamed flag no row names passes). Verbs and Python names go both
+ways; C functions and flags one way.
 
 `mx robot --help` comes from the binary when `--mx` (default build/mx) exists, else from the ROBOT_USAGE text in
 mojo/cli/mx.mojo (the same text: no build needed). tests/test_robot_surface.py runs it.

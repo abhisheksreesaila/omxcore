@@ -80,16 +80,16 @@ def py_run(built, tmp_path_factory):
 
 
 def _py_hits(stdout: str) -> list[int]:
-    m = re.search(r"^episode: \[\[([\d,]+)\]\]$", stdout, re.M)
-    assert m, stdout
-    return [int(x) for x in m.group(1).split(",")]
+    hits = [int(e) for e in re.findall(r"^episode +(\d+)  score [\d.]+  \S", stdout, re.M)]
+    assert hits, stdout
+    return hits
 
 
 def test_python_quick_start(py_run):
     stdout, out = py_run
     assert re.search(r"^<Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras "
                      r"observation\.images\.top, observation\.images\.wrist>$", stdout, re.M), stdout
-    assert 'task: [["Pick up the cube and place it in the box."]]' in stdout and "n: [[50]]" in stdout
+    assert re.search(r"^  50 episodes  Pick up the cube and place it in the box\.$", stdout, re.M), stdout
     assert re.search(r"^<Frames \(3, 3, 480, 640\) uint8 on cuda:0>$", stdout, re.M), stdout
     hits = _py_hits(stdout)
     assert len(hits) == 5 and 3 not in hits                   # the example is left out of the answer
