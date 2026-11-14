@@ -51,3 +51,4 @@
 - F-240 re-review PASS (F-240 done); F-240b recorded (BT.2020 coefficients, NVDEC vs dav1d on a corrupt av1C, nits).
 - 2026-11-14 · F-239b (t3/703c25de): embed runs without a GPU through dav1d (C, Python, mx = the GPU's rows); omx_embed_options.device 0 = AUTO (OMX_EMBED_DEVICE_*); the per-plugin call guard exported (omx_plugin_call_begin / end, 94 symbols) and NativePlugin.lock() on it (Python + engine calls: 0 overlaps); one lock per Python Dataset handle (8 threads, close mid-call); a dataset named twice and a camera-less dataset are ArgError; D-W239b-1..5.
 - F-239b merged (13e19c0) with F-241: _lib.Dataset combines reader= and the lock (reader / info_json under it); 98 symbols; 244 default + 106 robotics tests and the embed / plugin / lerobot Mojo tests pass.
+- F-241 review PASS (F-241 done; the plugin model complete: embedders, decoders, readers). F-241b started; F-236c and F-231b running.
