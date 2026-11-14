@@ -95,3 +95,4 @@
 - F-241d re-review FAIL (held batches double the real peak vs the count); F-241e started; F-247 to be written (realloc-grown columns).
 - F-231e: review fixes for F-231d (mx sql --out in place for pipes/devices, kept file mode, robot refuses pipes, env cleanup lists ignored, mkdir race + Ctrl-C folders, export writes checked, macOS F_FULLFSYNC); waiting on review.
 - F-231e merged (1c498c5): mx + library rebuilt; 826 default tests pass on main (agent's full suite 60/60); re-review started.
+- F-231e re-review FAIL (/dev/stdout to a file replaced; temp file 644 during the write); F-231f started.
