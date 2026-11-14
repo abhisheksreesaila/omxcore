@@ -13,6 +13,7 @@
  */
 #define _POSIX_C_SOURCE 200809L  /* setenv */
 #include <math.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1097,6 +1098,157 @@ static void test_export(const char *root, const char *scratch) {
     test_export_paths(root, scratch);
 }
 
+/* ---- tables through the Arrow C Data Interface (F-235) ---------------------------------------------------------------
+ * The structs come from the header alone (no nanoarrow, no Arrow library): their layout is the spec's. */
+_Static_assert(sizeof(struct ArrowSchema) == 72 && offsetof(struct ArrowSchema, dictionary) == 48 &&
+               offsetof(struct ArrowSchema, release) == 56 && offsetof(struct ArrowSchema, private_data) == 64, "ArrowSchema");
+_Static_assert(sizeof(struct ArrowArray) == 80 && offsetof(struct ArrowArray, buffers) == 40 &&
+               offsetof(struct ArrowArray, release) == 64 && offsetof(struct ArrowArray, private_data) == 72, "ArrowArray");
+_Static_assert(sizeof(struct ArrowArrayStream) == 40 && offsetof(struct ArrowArrayStream, release) == 24, "ArrowArrayStream");
+
+static int64_t arrow_child(const struct ArrowSchema *s, const char *name) {
+    for (int64_t i = 0; i < s->n_children; i++)
+        if (strcmp(s->children[i]->name, name) == 0) return i;
+    return -1;
+}
+
+static int arrow_valid(const struct ArrowArray *a, int64_t i) {
+    const uint8_t *m = (const uint8_t *)a->buffers[0];
+    return m == NULL || ((m[(a->offset + i) >> 3] >> ((a->offset + i) & 7)) & 1);
+}
+
+static void test_arrow(const char *root) {
+    struct ArrowSchema sch;
+    struct ArrowArray arr;
+    struct ArrowArrayStream st;
+    sch.release = (void (*)(struct ArrowSchema *))1;      /* garbage in: a failed call must leave the outputs released */
+    arr.release = (void (*)(struct ArrowArray *))1;
+    st.release = (void (*)(struct ArrowArrayStream *))1;
+    FAILS(omx_result_arrow(NULL, &sch, &arr), OMX_E_HANDLE, "NULL handle");
+    CHECK(sch.release == NULL && arr.release == NULL, "outputs released after a failure");
+    FAILS(omx_result_arrow(NULL, NULL, NULL), OMX_E_ARG, "both NULL");
+    FAILS(omx_result_arrow_stream(NULL, 0, &st), OMX_E_HANDLE, "NULL handle");
+    CHECK(st.release == NULL, "stream released after a failure");
+    FAILS(omx_result_arrow_stream(NULL, 0, NULL), OMX_E_ARG, "out is NULL");
+    FAILS(omx_dataset_table_arrow(NULL, "frames", &sch, NULL), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_dataset_table_arrow_stream(NULL, "frames", 0, &st), OMX_E_HANDLE, "NULL handle");
+    CHECK(omx_result_column_data(NULL, 0) == NULL, "column data of NULL");
+    if (strcmp(root, "-") == 0) {
+        printf("ok arrow: no dataset given, NULL arguments refused, struct layouts\n");
+        return;
+    }
+    omx_dataset *d = NULL;
+    omx_result *r = NULL;
+    OK(omx_dataset_open(root, &d));
+    FAILS(omx_dataset_table_arrow(d, "nope", &sch, &arr), OMX_E_ARG, "no table `nope`");
+    FAILS(omx_dataset_table_arrow_stream(d, "frames", -1, &st), OMX_E_ARG, "chunk_rows is -1");
+
+    /* the frames table: zero copy, alive after the result and the dataset are freed */
+    OK(omx_dataset_table(d, "frames", &r));
+    int64_t sc = column_of(r, "observation.state"), ic = column_of(r, "index");
+    const float *engine_state = omx_result_column_data(r, sc);
+    const int64_t *engine_index = omx_result_column_data(r, ic);
+    float *want = malloc(sizeof(float) * 19631 * 6);
+    OK(omx_result_vectors(r, sc, want, 19631 * 6));
+    OK(omx_result_arrow(r, &sch, &arr));
+    FAILS(omx_result_column_data(r, 99) == NULL ? OMX_E_ARG : OMX_OK, OMX_E_ARG, "column 99");
+    omx_result_free(r);
+    omx_dataset_free(d);
+    CHECK(strcmp(sch.format, "+s") == 0 && sch.n_children == arr.n_children && arr.length == 19631 && arr.n_buffers == 1,
+          "a struct array of the columns");
+    int64_t s_at = arrow_child(&sch, "observation.state"), i_at = arrow_child(&sch, "index"), f_at = arrow_child(&sch, "observation.images.top.file");
+    CHECK(s_at == sc && i_at == ic && f_at >= 0, "children in column order");
+    const struct ArrowSchema *ss = sch.children[s_at];
+    const struct ArrowArray *sa = arr.children[s_at];
+    CHECK(strcmp(ss->format, "+w:6") == 0 && ss->n_children == 1 && strcmp(ss->children[0]->format, "f") == 0 &&
+          (ss->flags & ARROW_FLAG_NULLABLE), "state: fixed_size_list<float32, 6>");
+    CHECK(sa->n_children == 1 && sa->children[0]->length == 19631 * 6 && sa->children[0]->buffers[1] == (const void *)engine_state,
+          "state's floats are the engine's buffer (zero copy)");
+    CHECK(memcmp(sa->children[0]->buffers[1], want, sizeof(float) * 19631 * 6) == 0, "state readable after both frees");
+    CHECK(strcmp(sch.children[i_at]->format, "l") == 0 && arr.children[i_at]->buffers[1] == (const void *)engine_index &&
+          arr.children[i_at]->null_count == 0 && arr.children[i_at]->buffers[0] == NULL, "index: int64, zero copy, no bitmap");
+    const struct ArrowSchema *fs = sch.children[f_at];
+    const struct ArrowArray *fa = arr.children[f_at];
+    CHECK(strcmp(fs->format, "l") == 0 && fs->dictionary != NULL && strcmp(fs->dictionary->format, "u") == 0 &&
+          fa->dictionary != NULL && fa->dictionary->length >= 1, "a TEXT column: dictionary<int64, utf8>");
+    const int32_t *offs = (const int32_t *)fa->dictionary->buffers[1];
+    const char *bytes = (const char *)fa->dictionary->buffers[2];
+    int64_t code0 = ((const int64_t *)fa->buffers[1])[0];
+    CHECK(offs[code0 + 1] - offs[code0] > 4 && memcmp(bytes + offs[code0 + 1] - 4, ".mp4", 4) == 0, "the first row's file is an .mp4");
+    /* move a child out (the spec's rule), release the parent first, the child still reads */
+    struct ArrowArray moved = *arr.children[s_at];
+    arr.children[s_at]->release = NULL;
+    arr.release(&arr);
+    CHECK(arr.release == NULL, "the parent released");
+    arr.release = NULL;
+    CHECK(memcmp(moved.children[0]->buffers[1], want, sizeof(float) * 19631 * 6) == 0, "a moved child outlives its parent");
+    moved.release(&moved);
+    CHECK(moved.release == NULL, "the moved child released");
+    sch.release(&sch);
+    CHECK(sch.release == NULL, "the schema released");
+
+    /* a stream in chunks */
+    OK(omx_dataset_open(root, &d));
+    OK(omx_dataset_table_arrow_stream(d, "frames", 5000, &st));
+    omx_dataset_free(d);
+    OK(st.get_schema(&st, &sch) == 0 ? OMX_OK : OMX_E_FAILED);
+    i_at = arrow_child(&sch, "index");
+    int64_t total = 0, batches = 0, ok_index = 1;
+    for (;;) {
+        CHECK(st.get_next(&st, &arr) == 0, "get_next: %s", st.get_last_error(&st) ? st.get_last_error(&st) : "");
+        if (arr.release == NULL) break;
+        const struct ArrowArray *ia = arr.children[i_at];
+        const int64_t *iv = (const int64_t *)ia->buffers[1];
+        for (int64_t i = 0; i < ia->length; i++)
+            if (iv[ia->offset + i] != total + i) ok_index = 0;
+        CHECK(ia->offset == total && arr.length == (batches < 3 ? 5000 : 19631 - 15000), "batch %lld: offset %lld", (long long)batches, (long long)ia->offset);
+        total += arr.length;
+        batches++;
+        arr.release(&arr);
+    }
+    CHECK(batches == 4 && total == 19631 && ok_index, "4 batches of the 19,631 frames, index 0.. in order");
+    sch.release(&sch);
+    st.release(&st);
+    CHECK(st.release == NULL, "the stream released");
+
+    /* converted kinds: BOOL bits, DATE int32, DECIMAL 16 bytes; NULLs; a batch that does not start on a byte */
+    OK(omx_dataset_open(root, &d));
+    OK(omx_dataset_sql(d, "SELECT episode_index, length > 400 AS long_one, CAST('2024-01-02' AS DATE) AS day, "
+                          "CAST(length AS DECIMAL(10, 2)) AS money, CASE WHEN episode_index % 3 = 0 THEN NULL ELSE length END AS maybe "
+                          "FROM episodes ORDER BY episode_index", NULL, NULL, 0, &r));
+    int64_t lens[50];
+    omx_result *lr = NULL;
+    OK(omx_dataset_sql(d, "SELECT length FROM episodes ORDER BY episode_index", NULL, NULL, 0, &lr));
+    OK(omx_result_int64(lr, 0, lens, 50));
+    omx_result_free(lr);
+    OK(omx_result_arrow_stream(r, 13, &st));
+    omx_result_free(r);
+    omx_dataset_free(d);
+    OK(st.get_schema(&st, &sch) == 0 ? OMX_OK : OMX_E_FAILED);
+    CHECK(strcmp(sch.children[1]->format, "b") == 0 && strcmp(sch.children[2]->format, "tdD") == 0 &&
+          strcmp(sch.children[3]->format, "d:18,2") == 0 && strcmp(sch.children[4]->format, "l") == 0, "formats b, tdD, d:18,2, l");
+    int64_t row = 0, good = 1;
+    for (;;) {
+        CHECK(st.get_next(&st, &arr) == 0, "get_next");
+        if (arr.release == NULL) break;
+        const struct ArrowArray *b = arr.children[1], *dd = arr.children[2], *m = arr.children[3], *mb = arr.children[4];
+        for (int64_t i = 0; i < arr.length; i++, row++) {
+            int bitv = (((const uint8_t *)b->buffers[1])[i >> 3] >> (i & 7)) & 1;
+            if (bitv != (lens[row] > 400)) good = 0;
+            if (((const int32_t *)dd->buffers[1])[i] != 19724) good = 0;              /* 2024-01-02 */
+            const int64_t *dec = (const int64_t *)m->buffers[1] + 2 * i;
+            if (dec[0] != lens[row] * 100 || dec[1] != 0) good = 0;
+            if (arrow_valid(mb, i) != (row % 3 != 0)) good = 0;
+            if (row % 3 != 0 && ((const int64_t *)mb->buffers[1])[mb->offset + i] != lens[row]) good = 0;
+        }
+        arr.release(&arr);
+    }
+    CHECK(row == 50 && good, "BOOL, DATE, DECIMAL converted, NULLs kept, across 13-row batches (%lld rows)", (long long)row);
+    sch.release(&sch);
+    st.release(&st);
+    printf("ok arrow: zero-copy state and index, a dictionary TEXT, alive after the frees, a moved child, streams in chunks, converted kinds\n");
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4) {
         fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir> [<LeRobot SO-100 pick-place folder or ->]\n", argv[0]);
@@ -1107,6 +1259,7 @@ int main(int argc, char **argv) {
     test_video(argv[1], argv[2]);
     test_dataset(argc == 4 ? argv[3] : "-", argv[2], argv[1]);
     test_export(argc == 4 ? argv[3] : "-", argv[2]);
+    test_arrow(argc == 4 ? argv[3] : "-");
     printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
     return 0;
 }

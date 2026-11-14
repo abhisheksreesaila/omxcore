@@ -69,6 +69,28 @@ def library_path() -> Path:
 
 
 _lib = None
+_ARROW_SIG = {
+    "omx_result_arrow": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_void_p]),
+    "omx_result_arrow_stream": (C.c_int32, [C.c_void_p, C.c_int64, C.c_void_p]),
+    "omx_dataset_table_arrow": (C.c_int32, [C.c_void_p, C.c_char_p, C.c_void_p, C.c_void_p]),
+    "omx_dataset_table_arrow_stream": (C.c_int32, [C.c_void_p, C.c_char_p, C.c_int64, C.c_void_p]),
+    "omx_result_column_data": (C.c_void_p, [C.c_void_p, C.c_int64]),
+}
+_STREAM_BYTES = 40                                     # sizeof(struct ArrowArrayStream)
+
+
+def has_arrow() -> bool:
+    """Whether the library exports tables through the Arrow C Data Interface (F-235); else Result copies column by column."""
+    return hasattr(lib(), "omx_result_arrow_stream")
+
+
+def _import_stream(export):
+    """A pyarrow RecordBatchReader over the ArrowArrayStream that `export(address)` fills (pyarrow moves the struct out, so this
+    buffer may go at once; the stream and every batch keep the engine's columns alive until pyarrow releases them)."""
+    import pyarrow as pa
+    st = (C.c_byte * _STREAM_BYTES)()
+    _check(export(C.addressof(st)))
+    return pa.RecordBatchReader._import_from_c(C.addressof(st))
 
 
 def lib() -> C.CDLL:
@@ -124,6 +146,10 @@ def lib() -> C.CDLL:
     for name, (res, args) in sig.items():
         f = getattr(L, name)
         f.restype, f.argtypes = res, args
+    for name, (res, args) in _ARROW_SIG.items():       # F-235; an ABI 2 library built before it lacks them: the copy path then
+        if hasattr(L, name):
+            f = getattr(L, name)
+            f.restype, f.argtypes = res, args
     _lib = L
     return L
 
@@ -408,7 +434,11 @@ KIND_INT, KIND_DECIMAL, KIND_TEXT, KIND_DATE, KIND_BOOL, KIND_FLOAT, KIND_VECTOR
 
 
 class Result(_Handle):
-    """`omx_result`: a result table read column by column (to_arrow / column)."""
+    """`omx_result`: a result table. `to_arrow()` is a pyarrow Table through the Arrow C Data Interface (F-235: INT, FLOAT, VECTOR
+    and TEXT's codes are the engine's own buffers, zero copy, kept alive by the table after this result and its dataset are
+    closed; TEXT is a dictionary column, BOOL / DATE / DECIMAL converted once). `to_reader(chunk_rows)` streams it in batches,
+    and `__arrow_c_stream__` hands it to any Arrow consumer (Polars, DuckDB). `column(c)` / `to_arrow(copy=True)` are the
+    column-by-column copy of ABI 2 before F-235, kept for one release (and used by a library without the Arrow functions)."""
 
     def __init__(self, handle: C.c_void_p):
         self._h = handle
@@ -474,10 +504,29 @@ class Result(_Handle):
                             pa.decimal128(18, s))
         return pa.array(v, mask=mask)
 
-    def to_arrow(self):
+    def to_arrow(self, copy: bool = False):
+        """The result as a pyarrow Table (zero copy where the layouts match; `copy=True`: the old column-by-column copy)."""
+        if copy or not has_arrow():
+            return self.to_arrow_copy()
+        return self.to_reader().read_all()
+
+    def to_arrow_copy(self):
         import pyarrow as pa
         names = self.column_names
         return pa.table({name: self.column(c) for c, name in enumerate(names)})
+
+    def to_reader(self, chunk_rows: int = 0):
+        """The result as a pyarrow RecordBatchReader of `chunk_rows` rows a batch (0: one batch), zero copy as `to_arrow`."""
+        h = self._live()
+        return _import_stream(lambda addr: lib().omx_result_arrow_stream(h, int(chunk_rows), addr))
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        """The Arrow PyCapsule stream interface: `polars.DataFrame(result)`, `duckdb.sql("FROM result")`, `pa.table(result)`."""
+        return self.to_reader().__arrow_c_stream__(requested_schema)
+
+    def column_data(self, c: int) -> int:
+        """The address of the engine's own storage of column c (`omx_result_column_data`): what a zero-copy Arrow buffer points at."""
+        return lib().omx_result_column_data(self._live(), int(c)) or 0
 
 
 class Dataset(_Handle):
@@ -538,17 +587,29 @@ class Dataset(_Handle):
                                      C.byref(r)))
         return Result(r)
 
-    def sql(self, query: str, params=None):
-        """The query's rows as a pyarrow Table; `params` the `?` vectors in order (float32)."""
+    def sql(self, query: str, params=None, copy: bool = False):
+        """The query's rows as a pyarrow Table (zero copy as `Result.to_arrow`); `params` the `?` vectors in order (float32)."""
         with self.result(query, params) as r:
-            return r.to_arrow()
+            return r.to_arrow(copy=copy)
 
-    def table(self, name: str):
-        """The dataset's table `name` ("episodes", "frames", "tasks") as a pyarrow Table."""
+    def table(self, name: str, copy: bool = False):
+        """The dataset's table `name` ("episodes", "frames", "tasks") as a pyarrow Table, zero copy as `Result.to_arrow` (it stays
+        valid after this dataset is closed); `copy=True` the old column-by-column copy."""
+        if not copy and has_arrow():
+            return self.table_reader(name).read_all()
+        with self.table_result(name) as res:
+            return res.to_arrow(copy=True)
+
+    def table_result(self, name: str) -> Result:
+        """The dataset's table `name` as a Result handle (shared with the dataset, no copy)."""
         r = C.c_void_p()
         _check(lib().omx_dataset_table(self._live(), name.encode(), C.byref(r)))
-        with Result(r) as res:
-            return res.to_arrow()
+        return Result(r)
+
+    def table_reader(self, name: str, chunk_rows: int = 0):
+        """The dataset's table `name` as a pyarrow RecordBatchReader of `chunk_rows` rows a batch (0: one batch)."""
+        h = self._live()
+        return _import_stream(lambda addr: lib().omx_dataset_table_arrow_stream(h, name.encode(), int(chunk_rows), addr))
 
     def frame_size(self, camera: str | None = None, episode: int = 0) -> tuple:
         out = (C.c_int64 * 2)()

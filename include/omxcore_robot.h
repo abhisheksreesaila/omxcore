@@ -358,6 +358,107 @@ omx_status omx_dataset_export(omx_dataset *d, const int64_t *episodes, int64_t n
 omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, const double *t0, const double *t1, int64_t n,
                                       const char *out_dir);
 
+/* ---- tables through the Arrow C Data Interface (F-235) -----------------------------------------------------------------
+ * A result, or a dataset's table, handed to any Arrow consumer (pyarrow, Polars, DuckDB, arrow-rs, nanoarrow ...) without
+ * copying its big columns. The structs are the Arrow project's (https://arrow.apache.org/docs/format/CDataInterface.html and
+ * CStreamInterface.html), declared here under their standard guards, so no Arrow header or library is needed; a program that
+ * includes Arrow's own declarations first gets the same structs.
+ *
+ * A table is a struct array ("+s"), one child a column, its name the column's, every child nullable. The kinds:
+ *   OMX_KIND_INT      int64 ("l")                         zero copy
+ *   OMX_KIND_FLOAT    float64 ("g")                       zero copy
+ *   OMX_KIND_TEXT     dictionary: int64 indices ("l"),    the indices zero copy (the engine's codes); the words copied once a
+ *                     utf8 words ("u")                    call (large_utf8 "U" when they hold more than 2^31 - 1 bytes)
+ *   OMX_KIND_VECTOR   fixed_size_list<float32, d>         zero copy (the row-major rows; the child "item" covers every row of
+ *                     ("+w:d", child "f")                 the table, a chunk is the parent's offset)
+ *   OMX_KIND_BOOL     boolean ("b")                       converted: bits from the engine's 0 / 1 values
+ *   OMX_KIND_DATE     date32 ("tdD")                      converted: int32 days since 1970-01-01
+ *   OMX_KIND_DECIMAL  decimal128(18, scale) ("d:18,s")    converted: 16-byte little-endian integers
+ *   a total past int64 (a wide SUM): decimal128(38, scale) ("d:38,s"; scale 0 for an INT), converted
+ * Validity bitmaps are the engine's own for zero-copy columns (Arrow's layout already); a column with no NULL in the rows
+ * exported has none (buffer NULL, null_count 0). A zero-copy column of a batch that does not start at row 0 has `offset` set
+ * to its first row; converted columns start at offset 0.
+ *
+ * Ownership, the spec's rules: what these calls write is yours to release, once, with its own `release` callback (a struct
+ * whose `release` is NULL is released already; calling it twice is not allowed by the spec, but this library's callbacks do
+ * nothing the second time). Every exported array keeps the engine's columns alive itself, so free the omx_result and the
+ * omx_dataset whenever you like: the arrays stay valid until released. Children may be moved out of an array (the spec's
+ * "moving child arrays") and released after their parent. Release may be called from any thread. The data is read-only.
+ * On a failure the output structs are left released (their `release` NULL): nothing to free.
+ * Errors: OMX_E_HANDLE (a NULL result or dataset), OMX_E_ARG (NULL outputs, a negative chunk_rows, no such table name),
+ * OMX_E_FAILED (out of memory for the dictionaries or converted buffers). A stream's get_schema / get_next return 0 or ENOMEM
+ * (12) and its get_last_error says why. Nothing is printed. */
+#ifndef ARROW_C_DATA_INTERFACE
+#define ARROW_C_DATA_INTERFACE
+
+#define ARROW_FLAG_DICTIONARY_ORDERED 1
+#define ARROW_FLAG_NULLABLE 2
+#define ARROW_FLAG_MAP_KEYS_SORTED 4
+
+struct ArrowSchema {
+    /* Array type description */
+    const char *format;
+    const char *name;
+    const char *metadata;
+    int64_t flags;
+    int64_t n_children;
+    struct ArrowSchema **children;
+    struct ArrowSchema *dictionary;
+    /* Release callback */
+    void (*release)(struct ArrowSchema *);
+    /* Opaque producer-specific data */
+    void *private_data;
+};
+
+struct ArrowArray {
+    /* Array data description */
+    int64_t length;
+    int64_t null_count;
+    int64_t offset;
+    int64_t n_buffers;
+    int64_t n_children;
+    const void **buffers;
+    struct ArrowArray **children;
+    struct ArrowArray *dictionary;
+    /* Release callback */
+    void (*release)(struct ArrowArray *);
+    /* Opaque producer-specific data */
+    void *private_data;
+};
+
+#endif /* ARROW_C_DATA_INTERFACE */
+
+#ifndef ARROW_C_STREAM_INTERFACE
+#define ARROW_C_STREAM_INTERFACE
+
+struct ArrowArrayStream {
+    /* Callbacks providing stream functionality */
+    int (*get_schema)(struct ArrowArrayStream *, struct ArrowSchema *out);
+    int (*get_next)(struct ArrowArrayStream *, struct ArrowArray *out);
+    const char *(*get_last_error)(struct ArrowArrayStream *);
+    /* Release callback */
+    void (*release)(struct ArrowArrayStream *);
+    /* Opaque producer-specific data */
+    void *private_data;
+};
+
+#endif /* ARROW_C_STREAM_INTERFACE */
+
+/* The result as one struct array: its schema into *schema and its rows into *array. Either may be NULL (schema only, or rows
+ * only), not both. */
+omx_status omx_result_arrow(const omx_result *r, struct ArrowSchema *schema, struct ArrowArray *array);
+/* The result as a stream of batches of chunk_rows rows each (the last one shorter; 0: every row in one batch; a result with
+ * no rows has a schema and no batch). Batches are made when get_next asks for them; the stream holds the table until its
+ * release, the batches until theirs. */
+omx_status omx_result_arrow_stream(const omx_result *r, int64_t chunk_rows, struct ArrowArrayStream *out);
+/* The same for one of the dataset's tables ("episodes", "frames", "tasks"), without making a result. */
+omx_status omx_dataset_table_arrow(omx_dataset *d, const char *name, struct ArrowSchema *schema, struct ArrowArray *array);
+omx_status omx_dataset_table_arrow_stream(omx_dataset *d, const char *name, int64_t chunk_rows, struct ArrowArrayStream *out);
+/* The engine's own storage of column c, the buffer zero-copy exports point at: rows int64 values (every kind but VECTOR: the
+ * kind's stored integer, a FLOAT's bits, a TEXT's codes) or rows * dim float32 values (VECTOR). Valid while the result or an
+ * export of it is alive; read only. NULL on an error or for a column with no rows. */
+const void *omx_result_column_data(const omx_result *r, int64_t c);
+
 #ifdef __cplusplus
 }
 #endif
