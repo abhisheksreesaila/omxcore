@@ -2,7 +2,7 @@
 equals the Python reference (omxcore.robot.open_lerobot: pyarrow over the same files) and its answers:
 - the episodes and frames tables, column by column (state / action as VECTOR equal the float32 lists), the video reference columns;
 - SQL over them equals DuckDB over the reference's Arrow tables (tests/test_robot_open.py's queries, GROUP BY task, a join, nearest-k);
-- frames through the dataset equal robot/decode.py's (torchcodec on NVDEC) within 3/255 mean absolute difference per frame.
+- frames through the dataset equal robot/_ref/decode.py's (torchcodec on NVDEC) within 3/255 mean absolute difference per frame.
 Prints the numbers the ticket asks for: open time for LIBERO and SO-100, frames/s through the dataset API.
 Robotics env: `pixi run -e robotics bash scripts/run_tests.sh tests/test_robot_dataset_native.py`.
 """
