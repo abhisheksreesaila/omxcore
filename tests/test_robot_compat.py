@@ -192,3 +192,46 @@ def test_a_reference_dataset_is_opened_once(robot, monkeypatch):
     assert not _compat._dataset(old).closed and len(opened) == 2
     _compat._close_opened()
     assert _compat._OPENED == {}
+
+
+def test_legacy_video_path_takes_every_form(robot):
+    """F-243b re-review: what open_lerobot returns accepts the facade's `video_path(e, camera=...)` and the reference's
+    keyword form, and says what it wants when the old form is incomplete."""
+    if not _cached(SO100):
+        pytest.skip(f"{SO100} is not in the Hugging Face cache")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        old = robot.open_lerobot(SO100)
+    with old:
+        cam = old.cameras[0]
+        r = old.episode(0)
+        ch, fi = r[f"videos/{cam}/chunk_index"], r[f"videos/{cam}/file_index"]
+        want = old.video_path(cam, ch, fi)
+        assert old.video_path(0, camera=cam) == want == old.video_path(0) == old.video_path(e=0, camera=cam)
+        assert old.video_path(camera=cam, chunk=ch, file=fi) == want
+        with pytest.raises(TypeError, match="all three"):
+            old.video_path(cam, ch)
+        with pytest.raises(TypeError, match="old form"):
+            old.video_path(0, cam, chunk=ch)
+
+
+def test_a_replaced_folder_is_opened_afresh(robot, tmp_path):
+    """F-243b re-review: the per-folder open cache keyed on the path alone kept serving a folder replaced under it."""
+    root = so100_root()
+    if root is None:
+        pytest.skip("SO-100 pick-place is not in the Hugging Face cache")
+    import shutil
+    from omxcore.robot import _compat
+    a = tmp_path / "a"
+    a.mkdir()
+    for sub in ("meta", "data"):
+        shutil.copytree(Path(root) / sub, a / sub)
+    ref = types.SimpleNamespace(root=a, repo="x/a")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        assert robot.describe(ref)["episodes"] == 50
+        a.rename(tmp_path / "b")
+        with robot.open(root) as d:                                 # a different dataset now lives at `a`
+            d.export(a, episodes=[3, 7])
+        assert robot.describe(ref)["episodes"] == 2
+    _compat._close_opened()

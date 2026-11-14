@@ -135,8 +135,13 @@ def test_python_decode_by_name_on_the_gpu(dav1d, so100, nvdec_frames, lib):
     """With the GPU: decoder="dav1d" decodes on the CPU and converts on the GPU (the pictures uploaded), the same bytes; device
     Frames too."""
     import omxcore.robot as robot
+    from omxcore.robot import plugins
     with robot.open(str(so100)) as ds:
-        a = ds.decode(ROWS, camera=CAM, decoder="dav1d", device="cpu").numpy()
+        try:
+            a = ds.decode(ROWS, camera=CAM, decoder="dav1d", device="cpu").numpy()
+        except robot.PluginNotFoundError as e:      # a rare flake under -n 8 (F-243b re-review): let it name its own cause
+            raise AssertionError(f"{e}\nsearch path: {plugins.search_path()}\ndecoders: {plugins.list('decoder')}\n"
+                                 f"refused: {plugins.refused()}\nOMXCORE_PLUGIN_PATH={os.environ.get('OMXCORE_PLUGIN_PATH')}") from e
         with ds.decode(ROWS, camera=CAM, decoder="dav1d") as dev:
             b = dev.numpy()
         c = ds.decode(ROWS, camera=CAM, decoder="auto", device="cpu").numpy()   # auto on this machine: nvdec

@@ -44,15 +44,28 @@ def _dataset(ds):
     root = getattr(ds, "root", None)
     if root is None:
         raise TypeError(f"expected a robot.open Dataset, not {type(ds).__name__}")
-    key = str(Path(root).resolve())
+    key = _folder_key(root)               # the path and meta/info.json's identity: a replaced folder is opened afresh
     with _OPENED_LOCK:
         d = _OPENED.get(key)
         if d is None or d.closed:
             d = _OPENED[key] = open(root)
-            if len(_OPENED) == 1:
+            global _ATEXIT
+            if not _ATEXIT:
                 atexit.register(_close_opened)
-    d.repo = getattr(ds, "repo", None) or d.repo
+                _ATEXIT = True
     return d
+
+
+_ATEXIT = False
+
+
+def _folder_key(root) -> tuple:
+    p = Path(root).resolve()
+    try:
+        st = (p / "meta" / "info.json").stat()
+        return (str(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(p),)
 
 
 def _close_opened():
@@ -82,11 +95,19 @@ class LegacyDataset(Dataset):
     def data_files(self) -> list:
         return sorted((self.root / "data").rglob("*.parquet"))
 
-    def video_path(self, e_or_camera, camera_or_chunk=None, file: int | None = None) -> Path:
-        if isinstance(e_or_camera, str):                 # the reference's form: (camera, chunk, file) -> the file's path
-            return self.root / self.info["video_path"].format(video_key=e_or_camera, chunk_index=int(camera_or_chunk),
-                                                             file_index=int(file))
-        return super().video_path(e_or_camera, camera_or_chunk)
+    def video_path(self, e=None, camera=None, chunk: int | None = None, file: int | None = None) -> Path:
+        """Both forms (F-243b re-review): the facade's `video_path(e, camera=None)` and the reference's
+        `video_path(camera, chunk, file)` (positional, or `camera=, chunk=, file=`)."""
+        if isinstance(e, str):                           # the reference's positional form: (camera, chunk, file)
+            e, camera, chunk, file = None, e, camera, chunk
+        if e is None:
+            if camera is None or chunk is None or file is None:
+                raise TypeError("video_path: pass an episode (video_path(e, camera=None)) or the old form "
+                                "video_path(camera, chunk, file) with all three")
+            return self.root / self.info["video_path"].format(video_key=camera, chunk_index=int(chunk), file_index=int(file))
+        if chunk is not None or file is not None:
+            raise TypeError("video_path: chunk= and file= belong to the old form video_path(camera, chunk, file), not an episode")
+        return super().video_path(e, camera)
 
 
 def open_lerobot(path_or_repo, revision: str | None = None) -> LegacyDataset:
