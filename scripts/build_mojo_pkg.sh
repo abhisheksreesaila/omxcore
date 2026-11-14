@@ -4,7 +4,7 @@
 # command in STABLE.md. (A .mojoc is named by its package directory; a forwarding package would have to re-export
 # every module and name of the first one, so building the one source under two names is the plain way.)
 #
-# The API lives in mojo/omxcore/. The kernels stay in kernels_aot/ (one source: the Python path builds its .so
+# The API lives in mojo/omxcore/ (with its subpackages, e.g. omxcore/robot/). The kernels stay in kernels_aot/ (one source: the Python path builds its .so
 # files from them with flat imports, `from pipeline_cpu import ...`). They are copied into the package as
 # omxcore/kernels/ with those imports made package-relative, because a .mojoc does not carry modules that were
 # only on the -I path, and a shared library that re-imports @export functions does not export them.
@@ -40,7 +40,10 @@ else
   trap 'rm -rf "$work" "$lockdir"' EXIT
 fi
 sha1() { if command -v sha1sum > /dev/null; then sha1sum; else shasum; fi; }
-stamp="$( { mojo --version 2>/dev/null; cat "$root"/mojo/omxcore/*.mojo "$root"/kernels_aot/*.mojo "$0"; } | sha1 | cut -c1-40)"
+# every .mojo of the package, subpackages too (omxcore/robot/, F-233), by path and content: a move changes the stamp
+pkg_sources() { (cd "$root/mojo/omxcore" && find . -name '*.mojo' | LC_ALL=C sort); }
+stamp="$( { mojo --version 2>/dev/null; pkg_sources; pkg_sources | while read -r f; do cat "$root/mojo/omxcore/$f"; done
+            cat "$root"/kernels_aot/*.mojo "$0"; } | sha1 | cut -c1-40)"
 # build_one <package name>: stage the sources as <name>/, precompile, publish build/<name>.mojoc
 build_one() {
   local name="$1" out="$root/build/$1.mojoc"
@@ -50,7 +53,7 @@ build_one() {
   fi
   local stage="$work/$name"
   mkdir -p "$stage/kernels"
-  cp "$root"/mojo/omxcore/*.mojo "$stage/"
+  pkg_sources | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$root/mojo/omxcore/$f" "$stage/$f"; done
   cp "$root"/kernels_aot/*.mojo "$stage/kernels/"
   echo '"""The native kernels (copied from kernels_aot/ by scripts/build_mojo_pkg.sh: edit them there)."""' > "$stage/kernels/__init__.mojo"
   for f in "$root"/kernels_aot/*.mojo; do

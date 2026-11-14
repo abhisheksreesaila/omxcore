@@ -1078,16 +1078,16 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | --- | --- |
 | `omx_vec_create / add_rows / build / search / group_vector / free` | `VectorIndex` (`vector.mojo`) |
 | `omx_vec_set_embedder / model_id / normalized` | the embedder metadata recorded with an index (the plugin contract) |
-| `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`video.mojo`, `mp4.mojo`) |
+| `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`) |
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
-| `omx_dataset_open / sql / table / frames / frames_device / frame_size / decoders_open / free`, `omx_result_*` | `LeRobotDataset` (`lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
+| `omx_dataset_open / sql / table / frames / frames_device / frame_size / decoders_open / free`, `omx_result_*` | `LeRobotDataset` (`robot/readers/lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
 `plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
 with `omxcore.robot.plugins.load_embedder(name)`.
 
-## 8f. LeRobot datasets (F-227: `lerobot.mojo`, `json.mojo`)
+## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
 Python. The Python `omxcore.robot.open_lerobot` (robot/dataset.py) is the reference whose tables these equal.
@@ -1133,7 +1133,7 @@ its `shape`), the first file's decoder's only when info.json states neither, so 
 (or the `budget` passed), else it raises naming the bytes; a file whose pictures are another size raises when decoded (one call returns
 frames of one size). Unknown episodes or cameras and NaN times raise.
 
-**JSON** (`json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
+**JSON** (`robot/json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
 `child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, `\u0000` refused, a malformed text raises
 naming the byte.
 

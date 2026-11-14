@@ -30,9 +30,7 @@ from .blocks import range_aggregate, read_block, RangeResult, RangeAgg, MORSEL
 from .job import (Job, JobCtl, JobProgress, JobBody, JobDone, NoCallback, start_job, start_job_then, JOB_RUNNING, JOB_DONE, JOB_FAILED, JOB_CANCELLED, CANCELLED_MESSAGE,
                   STAGE_START, STAGE_PLAN, STAGE_READ, STAGE_AGGREGATE, STAGE_WRITE, STAGE_FINISH, STAGE_SORT, state_name, JOBS_ARE_THREADED)
 from .jobs import compute_job, sql_job, read_csv_job, scan_csv_job, read_parquet_job, save_job, write_parquet_job, permutation_job, frame_snapshot
-# F-226: video in the engine: an MP4 demuxer and NVIDIA's hardware decoder (NVDEC) from Mojo, frames on the engine's GPU
-from .mp4 import Mp4Video, open_mp4_video
-from .video import VideoDecoder, decode_frames, nvdec_available
-# F-227: a LeRobot v3 dataset opened where it sits (lerobot.mojo), with the small JSON reader it needs
-from .json import parse_json, JsonDoc
-from .lerobot import LeRobotDataset, open_lerobot, frames, frames_at
+# F-226 / F-227: video in the engine (an MP4 demuxer and NVIDIA's hardware decoder) and a LeRobot v3 dataset opened where it
+# sits. The code lives in the subpackage omxcore.robot (F-233); these names are re-exported here for one release.
+from .robot import (Mp4Video, open_mp4_video, VideoDecoder, decode_frames, nvdec_available, parse_json, JsonDoc,
+                    LeRobotDataset, open_lerobot, frames, frames_at)

@@ -16,7 +16,7 @@ cat "$out/probe.txt"
 
 echo "== package"   # scripts/build_mojo_pkg.sh's staging, without flock / GNU sed
 stage="$root/build/stage/omxcore"; rm -rf "$root/build/stage"; mkdir -p "$stage/kernels"
-cp "$root"/mojo/omxcore/*.mojo "$stage/"
+(cd "$root/mojo/omxcore" && find . -name '*.mojo') | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$root/mojo/omxcore/$f" "$stage/$f"; done   # subpackages too (F-233)
 cp "$root"/kernels_aot/*.mojo "$stage/kernels/"
 echo '"""The native kernels (copied from kernels_aot/)."""' > "$stage/kernels/__init__.mojo"
 for f in "$root"/kernels_aot/*.mojo; do

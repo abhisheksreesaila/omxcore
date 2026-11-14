@@ -5,9 +5,9 @@ functions over opaque handles. No Python is linked. The header is the contract; 
 types behind handles and turns every raised error into a status code plus a message:
 
     omx_vec    a `VectorIndex` (vector.mojo) and the embedder metadata recorded with it (model id, normalisation)
-    omx_video  a `VideoDecoder` (video.mojo over mp4.mojo) on its own `DeviceContext`
+    omx_video  a `VideoDecoder` (robot/video/nvdec.mojo over robot/video/mp4.mojo) on its own `DeviceContext`
     omx_frames decoded frames kept in device memory (`omx_video_frames_device`), for zero-copy consumers
-    omx_dataset a `LeRobotDataset` (lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
+    omx_dataset a `LeRobotDataset` (robot/readers/lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
 
 Where it lives and how it is built: the kernels_aot/ libraries compile flat sources with `-I kernels_aot`; this one
 needs the package (`build/omxcore.mojoc`, vector / video / mp4), so it sits in mojo/capi/ and is built by
@@ -27,10 +27,10 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query
-from omxcore.video import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
+from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
-from omxcore.lerobot import LeRobotDataset, open_lerobot, frames_of_files, _peak_of
+from omxcore.robot.readers.lerobot import LeRobotDataset, open_lerobot, frames_of_files, _peak_of
 from omxcore.bind import Catalog
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
@@ -757,7 +757,7 @@ def omx_frames_free(f: Int) abi("C"):
 
 # ---- LeRobot datasets and SQL results (F-227) ----------------------------------------------------------------------
 #
-# omx_dataset  a `LeRobotDataset` (lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4, at most
+# omx_dataset  a `LeRobotDataset` (robot/readers/lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4, at most
 #              MAX_DECODERS at once), a DeviceContext made on the first frames call, and one C copy of each of its strings, made on
 #              first use (freed with the handle)
 # omx_result   a result table (SQL, or one of the dataset's tables, shared): typed column getters, nothing to parse

@@ -6,8 +6,10 @@ from std.os import getenv
 from std.os.path import exists
 from std.math import ceildiv
 from max.gpu.host import DeviceContext, DeviceBuffer
-from omxcore.mp4 import open_mp4_video
-from omxcore.video import VideoDecoder, nvdec_available, decode_frames, nv12_to_rgb_kernel
+from omxcore.robot.video.mp4 import open_mp4_video
+from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available
+from omxcore.robot.video.decode import decode_frames
+from omxcore.robot.video.convert import nv12_to_rgb_kernel
 
 
 def expect(cond: Bool, what: String) raises:

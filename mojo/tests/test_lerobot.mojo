@@ -1,4 +1,4 @@
-# F-227: a LeRobot v3 dataset opened where it sits (lerobot.mojo), on the datasets in the Hugging Face cache (each skipped when absent):
+# F-227: a LeRobot v3 dataset opened where it sits (omxcore/robot/readers/lerobot.mojo), on the datasets in the Hugging Face cache (each skipped when absent):
 # the tables against info.json's totals and the reference's rules, SQL over them (GROUP BY task, a join, nearest-k over state), and frames
 # through the dataset equal to a VideoDecoder asked directly for the same file and times. Against the Python reference and DuckDB:
 # tests/test_robot_dataset_native.py. Also the JSON reader and the video_path template.
@@ -7,8 +7,8 @@ from std.os.path import exists
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from omxcore import Catalog, sql, sql_params, TEXT, FLOAT, INT, VECTOR, nvdec_available, VideoDecoder
-from omxcore.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
-from omxcore.json import parse_json, J_OBJ, J_ARR, J_STR
+from omxcore.robot.readers.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
+from omxcore.robot.json import parse_json, J_OBJ, J_ARR, J_STR
 
 
 def expect(cond: Bool, what: String) raises:

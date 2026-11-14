@@ -1,4 +1,4 @@
-"""F-227: a LeRobot v3 dataset opened natively by the engine (lerobot.mojo, through the C interface: omxcore.robot.native.Dataset)
+"""F-227: a LeRobot v3 dataset opened natively by the engine (robot/readers/lerobot.mojo, through the C interface: omxcore.robot.native.Dataset)
 equals the Python reference (omxcore.robot.open_lerobot: pyarrow over the same files) and its answers:
 - the episodes and frames tables, column by column (state / action as VECTOR equal the float32 lists), the video reference columns;
 - SQL over them equals DuckDB over the reference's Arrow tables (tests/test_robot_open.py's queries, GROUP BY task, a join, nearest-k);

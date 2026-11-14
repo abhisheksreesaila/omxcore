@@ -36,12 +36,12 @@ from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
-from .parquet import read_parquet, parquet_columns
-from .bind import Catalog
-from .json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
-from .video import VideoDecoder
-from .gpu import gpu_budget, human_bytes
+from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
+from ...parquet import read_parquet, parquet_columns
+from ...bind import Catalog
+from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
+from ..video.nvdec import VideoDecoder
+from ...gpu import gpu_budget, human_bytes
 
 
 comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
@@ -463,7 +463,7 @@ def _sorted_by(t: SharedTable, c: Int) raises -> Table:
         for r in range(n):
             keys.append(t.get(c, r))
         _merge_sort_by(order, keys)
-    from .table import take_rows
+    from ...table import take_rows
     return take_rows(t, order)
 
 

@@ -1,0 +1,75 @@
+"""F-233: scripts/check_robot_layers.py: the robot subpackage's imports point down docs/design/robot-api.md 3.1's diagram. The repo
+passes; a copy of the package with one forbidden import added fails, naming the line."""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "check_robot_layers.py"
+PKG = ROOT / "mojo" / "omxcore"
+
+
+def check(pkg):
+    return subprocess.run([sys.executable, str(SCRIPT), str(pkg)], capture_output=True, text=True)
+
+
+def test_the_repos_package_passes():
+    r = check(PKG)
+    assert r.returncode == 0, r.stdout
+
+
+def test_the_robot_modules_sit_in_the_subpackage():
+    robot = PKG / "robot"
+    for rel in ["__init__", "errors", "json", "readers/__init__", "readers/lerobot",
+                "video/__init__", "video/mp4", "video/nvdec", "video/convert", "video/decode"]:
+        assert (robot / f"{rel}.mojo").is_file(), rel
+    for old in ["lerobot", "video", "mp4", "json"]:
+        assert not (PKG / f"{old}.mojo").exists(), f"{old}.mojo is still in the core"
+
+
+@pytest.fixture
+def pkg_copy(tmp_path):
+    dst = tmp_path / "omxcore"
+    shutil.copytree(PKG, dst, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    return dst
+
+
+def _add_import(pkg, rel, line):
+    p = pkg / rel
+    p.write_text(line + "\n" + p.read_text())
+
+
+@pytest.mark.parametrize("rel, line, says", [
+    ("table.mojo", "from .robot.video.nvdec import VideoDecoder", "core module table.mojo imports robot/video/nvdec.mojo"),
+    ("robot/video/mp4.mojo", "from .nvdec import VideoDecoder", "imports point down"),
+    ("robot/video/nvdec.mojo", "from ..readers.lerobot import LeRobotDataset", "imports point down"),
+    ("robot/readers/lerobot.mojo", "from ..video.decode import decode_frames", "which the design forbids"),
+    ("robot/json.mojo", "from omxcore.robot.video.mp4 import Mp4Video", "imports point down"),
+])
+def test_a_forbidden_import_fails(pkg_copy, rel, line, says):
+    _add_import(pkg_copy, rel, line)
+    r = check(pkg_copy)
+    assert r.returncode == 1 and says in r.stdout, r.stdout
+    assert f"{Path(rel).name}:1:" in r.stdout, r.stdout
+
+
+def test_the_core_may_import_the_json_reader(pkg_copy):
+    _add_import(pkg_copy, "output.mojo", "from .robot.json import parse_json")
+    r = check(pkg_copy)
+    assert r.returncode == 0, r.stdout
+
+
+def test_a_pending_exception_no_longer_needed_fails(pkg_copy):
+    p = pkg_copy / "robot" / "readers" / "lerobot.mojo"
+    p.write_text(p.read_text().replace("from ..video.nvdec import VideoDecoder\n", ""))
+    r = check(pkg_copy)
+    assert r.returncode == 1 and "is no longer needed" in r.stdout, r.stdout
+
+
+def test_a_module_with_no_layer_fails(pkg_copy):
+    (pkg_copy / "robot" / "stray.mojo").write_text("from .json import parse_json\n")
+    r = check(pkg_copy)
+    assert r.returncode == 1 and "robot/stray.mojo has no layer" in r.stdout, r.stdout

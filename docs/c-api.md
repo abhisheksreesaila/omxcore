@@ -15,8 +15,8 @@ anything that can call C) connects through the same documented interface. Models
 | Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py` |
 
 What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), MP4 video decoded
-on the GPU by NVDEC (`video.mojo`, `mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
-tables and frames through their video reference columns (`lerobot.mojo`, F-227; below). Export (F-229) joins the same
+on the GPU by NVDEC (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
+tables and frames through their video reference columns (`robot/readers/lerobot.mojo`, F-227; below). Export (F-229) joins the same
 interface when it is native.
 
 ## Rules that hold for every function
