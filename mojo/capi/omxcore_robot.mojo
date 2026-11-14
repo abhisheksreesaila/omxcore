@@ -1325,3 +1325,81 @@ def omx_result_word(r: Int, c: Int, code: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_ARG, "omx_result_word: code " + String(code) + " of " + String(nw))
         return 0
     return res[].word(c, code)
+
+
+# ---- export (F-229): kept in its own block at the end of the file (F-233b moves the handle helpers above; this block only uses them) ----
+
+from omxcore.robot.export import export as _export_episodes, export_moments as _export_ranges
+
+comptime _EXPORT_MAX = 1 << 24          # episodes or ranges one export call takes
+
+
+def _export_error(m: String) -> Int32:
+    """What export raised, as a status: a file that could not be read or written OMX_E_IO; a video or tasks file outside the dataset folder
+    OMX_E_FORMAT; every refusal of the arguments or the output folder (module doc of robot/export.mojo) OMX_E_ARG; anything else OMX_E_FAILED."""
+    if " is missing" in m or "copying `" in m or "writing `" in m or "reading `" in m or "couldn't write" in m or "could not move" in m:
+        return _set_error(OMX_E_IO, m)
+    if "outside the dataset folder" in m:
+        return _set_error(OMX_E_FORMAT, m)
+    if m.startswith("export:") or ": no episode " in m:
+        return _set_error(OMX_E_ARG, m)
+    return _set_error(OMX_E_FAILED, m)
+
+
+def _export_args(h: Int, n: Int, out_dir: Int, what: String) -> Int32:
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, what + ": NULL handle")
+    if out_dir == 0:
+        return _set_error(OMX_E_ARG, what + ": out_dir is NULL")
+    if n < 1 or n > _EXPORT_MAX:
+        return _set_error(OMX_E_ARG, what + ": n is " + String(n) + " (1 .. " + String(_EXPORT_MAX) + ")")
+    return OMX_OK
+
+
+@export
+def omx_dataset_export(h: Int, episodes: Int, n: Int, out_dir: Int) abi("C") -> Int32:
+    """Writes n whole episodes (int64 episode_index values, in the order given, renumbered 0..n-1) as a LeRobot v3 dataset in folder out_dir."""
+    var rc = _export_args(h, n, out_dir, "omx_dataset_export")
+    if rc != OMX_OK:
+        return rc
+    if episodes == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_export: episodes is NULL")
+    var e = _I64(unsafe_from_address=episodes)
+    var eps = List[Int](capacity=n)
+    for i in range(n):
+        eps.append(Int(e[i]))
+    var d = _DsP(unsafe_from_address=h)
+    _runtime()
+    try:
+        _ = _export_episodes(d[].ds, eps, _c_text(out_dir))
+        return OMX_OK
+    except err:
+        return _export_error(String(err))
+
+
+@export
+def omx_dataset_export_moments(h: Int, episodes: Int, t0: Int, t1: Int, n: Int, out_dir: Int) abi("C") -> Int32:
+    """Writes n ranges (episodes[i], t0[i], t1[i]: the rows with t0 <= timestamp < t1, seconds from the episode's start) as new episodes
+    0..n-1, re-based, the video still referenced at the source's offsets."""
+    var rc = _export_args(h, n, out_dir, "omx_dataset_export_moments")
+    if rc != OMX_OK:
+        return rc
+    if episodes == 0 or t0 == 0 or t1 == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_export_moments: episodes, t0 and t1 must not be NULL")
+    var e = _I64(unsafe_from_address=episodes)
+    var a = _F64(unsafe_from_address=t0)
+    var b = _F64(unsafe_from_address=t1)
+    var eps = List[Int](capacity=n)
+    var aa = List[Float64](capacity=n)
+    var bb = List[Float64](capacity=n)
+    for i in range(n):
+        eps.append(Int(e[i]))
+        aa.append(a[i])
+        bb.append(b[i])
+    var d = _DsP(unsafe_from_address=h)
+    _runtime()
+    try:
+        _ = _export_ranges(d[].ds, eps, aa, bb, _c_text(out_dir))
+        return OMX_OK
+    except err:
+        return _export_error(String(err))

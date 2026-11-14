@@ -125,6 +125,8 @@ def lib() -> C.CDLL:
         "omx_result_valid": (i32, [ptr, i64, ptr, i64]), "omx_result_int64": (i32, [ptr, i64, ptr, i64]),
         "omx_result_float64": (i32, [ptr, i64, ptr, i64]), "omx_result_vectors": (i32, [ptr, i64, ptr, i64]),
         "omx_result_word_count": (i64, [ptr, i64]), "omx_result_word": (C.c_char_p, [ptr, i64, i64]),
+        "omx_dataset_export": (i32, [ptr, ptr, i64, C.c_char_p]),
+        "omx_dataset_export_moments": (i32, [ptr, ptr, ptr, ptr, i64, C.c_char_p]),
     }
     for name, (res, args) in sig.items():
         f = getattr(L, name)
@@ -571,6 +573,35 @@ class Dataset(_Handle):
     def frames(self, episode: int, times, camera: str | None = None) -> np.ndarray:
         """Episode `episode`'s frames at `times` (seconds from its start), uint8 (n, 3, H, W) on the host."""
         return self.frames_at([(episode, float(t)) for t in times], camera)
+
+    def export(self, out, episodes=None, ranges=None) -> Path:
+        """Writes a LeRobot v3 dataset that `lerobot` loads unchanged into folder `out` (new or empty; not inside this dataset), from
+        exactly one of: `episodes`, episode_index values (a list, or a table with an `episode_index` column: a search result's rows),
+        whole and renumbered 0..n-1 in that order; or `ranges`, [(episode, t0, t1), ...]: the rows with t0 <= timestamp < t1 of each,
+        re-based as a new episode. Video is hard-linked (else copied) byte for byte, never re-encoded (F-229, docs/omxcore-mojo-api.md 8f).
+        Raises FileExistsError for a non-empty `out`, ValueError for any other refusal."""
+        if (episodes is None) == (ranges is None):
+            raise ValueError("OMX_E_ARG: export takes exactly one of episodes= and ranges=")
+        out = Path(out)
+        if out.exists() and out.is_dir() and any(out.iterdir()):
+            raise FileExistsError(f"{out} is not empty")
+        h = self._live()
+        if episodes is not None:
+            if hasattr(episodes, "column_names") and "episode_index" in episodes.column_names:
+                episodes = episodes.column("episode_index").to_pylist()
+            e = np.ascontiguousarray([int(x) for x in episodes], dtype=np.int64)
+            if e.size == 0:
+                raise ValueError("OMX_E_ARG: no episodes to export")
+            _check(lib().omx_dataset_export(h, _addr(e), e.size, str(out).encode()))
+        else:
+            rows = [tuple(r) for r in ranges]
+            if not rows:
+                raise ValueError("OMX_E_ARG: no ranges to export")
+            e = np.ascontiguousarray([int(r[0]) for r in rows], dtype=np.int64)
+            a = np.ascontiguousarray([float(r[1]) for r in rows], dtype=np.float64)
+            b = np.ascontiguousarray([float(r[2]) for r in rows], dtype=np.float64)
+            _check(lib().omx_dataset_export_moments(h, _addr(e), _addr(a), _addr(b), e.size, str(out).encode()))
+        return out
 
     def frames_device(self, rows, camera: str | None = None) -> DeviceFrames:
         camera = camera or self.cameras[0]

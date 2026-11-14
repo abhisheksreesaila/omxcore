@@ -1081,6 +1081,7 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`) |
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
 | `omx_dataset_open / sql / table / frames / frames_device / frame_size / decoders_open / free`, `omx_result_*` | `LeRobotDataset` (`robot/readers/lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
+| `omx_dataset_export / export_moments` | `export` / `export_moments` (`robot/export.mojo`, section 8f, "Export") |
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
@@ -1142,6 +1143,54 @@ Hugging Face cache, skipped when absent: totals, the reference columns, SQL, fra
 (robotics env: equal to the reference and DuckDB), `tests/test_robot_dataset_paths.py` (broken folders built in tmp: paths out of the
 folder, link loops, the walk's caps, columns in another order, 16 decoders over 20 files), `tests/c/test_robot_capi.c` (the C interface,
 section 8e).
+
+### Export (F-229: `robot/export.mojo`)
+
+Chosen episodes, or time ranges of them, written as a LeRobot v3 dataset that `lerobot` (0.7) loads unchanged. The Python
+`omxcore.robot.export` (robot/exporter.py) is the reference whose files these equal; the rules are decision D-R11.
+
+```mojo
+from omxcore.robot import export, export_moments, ExportResult
+var r = export(ds, [31, 4, 17], "out/picked")                               # whole episodes, renumbered 0..n-1 in this order
+var r = export_moments(ds, [3, 3], [1.5, 6.0], [4.0, 9.0], "out/moments")   # ranges (episode, t0, t1): rows with t0 <= timestamp < t1
+r.episodes; r.frames; r.videos_linked; r.videos_copied; r.seconds
+```
+
+**What is written.** *Video*: every MP4 file an exported episode's frames are in, byte for byte at its original chunk / file path,
+hard-linked to the source file (links resolved), copied when linking fails (another filesystem); nothing is cut or re-encoded, each new
+episode keeps its (chunk, file, from_timestamp, to_timestamp), so lerobot decodes exactly the source's frames. *Data*: the episodes' rows,
+each episode's ordered by frame_index, in one Parquet file at info.json's `data_path` for chunk 0, file 0; `episode_index` renumbered and
+`index` contiguous from 0, every other column as the source holds it, in pyarrow's layout (`ParquetStyle.like_pyarrow()`, below), so the
+source's Arrow types come back: `list<float>` state and action, `float` timestamp, `int64` indices. *meta/episodes/chunk-000/file-000.parquet*:
+the reference's columns (episode_index, `tasks` list<string>, length, data/..., dataset_from_index / to_index, meta/episodes/..., per camera
+videos/<camera>/chunk_index, file_index, from_timestamp, to_timestamp), then `stats/<feature>/min|max|mean|std|count` of every numeric
+feature (info.json's features that are not video, image or string) over the episode's rows, computed in float64 and stored as
+`list<float>` (the reference writes `list<double>`; lerobot drops `stats/` columns when it loads). *meta/stats.json*: the cameras' stats
+copied from the source's text, every numeric feature's min / max / mean / std (population) / count over all exported rows (float64, the
+shortest text that reads back, as Python's json). *meta/info.json*: the source's members, their text unchanged, but `total_episodes`,
+`total_frames`, `splits`; `data_files_size_in_mb` / `video_files_size_in_mb` added when absent; `exported_from` ({repo, episodes, by;
+ranges for moments}; repo is `org/name` for a Hugging Face snapshot folder). *meta/tasks.parquet*: copied byte for byte.
+
+**Moments.** Range i is the rows of its episode with `t0 <= timestamp < t1` (seconds from the episode's start), re-based as new episode i:
+frame_index from 0, timestamp minus the first kept row's (float64, rounded to the column's float32), `from_timestamp` + that first
+timestamp and `to_timestamp` the last kept frame's end (at most the source's). One episode may appear in several ranges; ranges may overlap.
+
+**Refused before anything is written** (an error from `export`): no episodes, an episode listed twice (whole form), an unknown episode, a
+range with a NaN, `t1 <= t0` or no rows; an output that exists and is not an empty folder, that is inside the dataset's folder (links
+resolved), or whose part below its last existing folder holds a `..`; a video file missing or outside the dataset folder (`check_inside`).
+An error while writing leaves what was written. Times (RTX 3090 box, warm cache, same filesystem so the videos are hard-linked): 9 SO-100
+episodes 6 ms, 9 LIBERO episodes 7 ms, 100 LIBERO episodes 37 ms, through the C interface (the Python reference: 24, 124, 239 ms).
+
+**The Parquet writer's pyarrow style** (`write_parquet(path, table, style=ParquetStyle.like_pyarrow(text_lists))`, F-229): every column
+OPTIONAL (pyarrow's nullable fields), a FLOAT the file stored as float32 (scale `F32_COLUMN`) written as FLOAT again (exact), VECTOR as a
+plain LIST with no `ARROW:schema` (pyarrow reads `list<float>`, the engine VECTOR(d)), and the TEXT columns named in `text_lists` as a LIST
+of one string a row (`list<string>`; the engine reads it back as TEXT). The default style is unchanged.
+
+Tests: `mojo/tests/test_export.mojo` (the export opened again by the engine's reader: rows bit for bit, renumbering, tasks, totals, stats,
+video files; moments' frames on the GPU equal the source's at the same times; every refusal; the writer's style read back),
+`tests/test_robot_export_native.py` (robotics env: lerobot 0.7 loads the export, frames / actions / states / timestamps / tasks equal the
+source's through lerobot bit for bit, on SO-100 and LIBERO; equal to the reference's export file by file; the moments form; refusals;
+timings), `tests/c/test_robot_capi.c` (`omx_dataset_export*` and their error codes).
 
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column

@@ -873,6 +873,59 @@ static void test_dataset(const char *root, const char *scratch) {
     printf("ok dataset: frames over three episodes, host and device equal, refusals\n");
 }
 
+/* ---- export (F-229) ------------------------------------------------------------------------------------------------ */
+
+static int exists_path(const char *p) {
+    FILE *f = fopen(p, "r");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static void test_export(const char *root, const char *scratch) {
+    char out[2048], path[4096];
+    int64_t eps[3] = {31, 4, 17};
+    FAILS(omx_dataset_export(NULL, eps, 3, "x"), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_dataset_export_moments(NULL, eps, NULL, NULL, 1, "x"), OMX_E_HANDLE, "NULL handle");
+    if (strcmp(root, "-") == 0) {
+        printf("ok export: no dataset given, NULL handle refused\n");
+        return;
+    }
+    omx_dataset *d = NULL;
+    OK(omx_dataset_open(root, &d));
+    snprintf(out, sizeof out, "%s/export_c", scratch);
+    FAILS(omx_dataset_export(d, eps, 3, NULL), OMX_E_ARG, "out_dir is NULL");
+    FAILS(omx_dataset_export(d, NULL, 3, out), OMX_E_ARG, "episodes is NULL");
+    FAILS(omx_dataset_export(d, eps, 0, out), OMX_E_ARG, "n is 0");
+    int64_t dup[2] = {4, 4}, unknown[1] = {9999};
+    FAILS(omx_dataset_export(d, dup, 2, out), OMX_E_ARG, "listed twice");
+    FAILS(omx_dataset_export(d, unknown, 1, out), OMX_E_ARG, "no episode 9999");
+    snprintf(path, sizeof path, "%s/meta/inside", root);
+    FAILS(omx_dataset_export(d, eps, 3, path), OMX_E_ARG, "inside the dataset");
+    snprintf(path, sizeof path, "%s/meta/info.json", out);
+    CHECK(!exists_path(out), "a refused export writes nothing");
+    OK(omx_dataset_export(d, eps, 3, out));
+    CHECK(exists_path(path), "meta/info.json written");
+    FAILS(omx_dataset_export(d, eps, 3, out), OMX_E_ARG, "not empty");
+    omx_dataset *e = NULL;
+    OK(omx_dataset_open(out, &e));
+    CHECK(omx_dataset_episodes(e) == 3 && omx_dataset_camera_count(e) == 2 && omx_dataset_fps(e) == 30.0, "the export opens: 3 episodes");
+    omx_dataset_free(e);
+    double t0[2] = {1.0, 0.5}, t1[2] = {3.0, 2.0}, nan_t[1] = {NAN};
+    int64_t mep[2] = {4, 17};
+    snprintf(out, sizeof out, "%s/export_c_moments", scratch);
+    FAILS(omx_dataset_export_moments(d, mep, t0, NULL, 2, out), OMX_E_ARG, "must not be NULL");
+    FAILS(omx_dataset_export_moments(d, mep, t1, t0, 1, out), OMX_E_ARG, "t1 must be after t0");
+    FAILS(omx_dataset_export_moments(d, mep, nan_t, t1, 1, out), OMX_E_ARG, "NaN");
+    CHECK(!exists_path(out), "a refused export writes nothing");
+    OK(omx_dataset_export_moments(d, mep, t0, t1, 2, out));
+    OK(omx_dataset_open(out, &e));
+    CHECK(omx_dataset_episodes(e) == 2 && omx_dataset_frame_count(e) == 60 + 45, "two ranges: 60 + 45 frames, got %lld",
+          (long long)omx_dataset_frame_count(e));
+    omx_dataset_free(e);
+    omx_dataset_free(d);
+    printf("ok export: episodes and moments written and opened again, refusals\n");
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4) {
         fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir> [<LeRobot SO-100 pick-place folder or ->]\n", argv[0]);
@@ -881,6 +934,7 @@ int main(int argc, char **argv) {
     test_vectors();
     test_video(argv[1], argv[2]);
     test_dataset(argc == 4 ? argv[3] : "-", argv[2]);
+    test_export(argc == 4 ? argv[3] : "-", argv[2]);
     printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
     return 0;
 }

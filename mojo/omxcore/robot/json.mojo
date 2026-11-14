@@ -6,7 +6,8 @@
 
 A node is an index: `kind(n)` (J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ), `string(n)`, `number(n)`, `boolean(n)`; an array's or object's
 children are `child(n, i)` for i < `size(n)`, an object member's name `key(c)`. `get(obj, name)` is -1 when the member is absent (the first
-member of that name when the text repeats one). The text is untrusted: depth is capped at 64, every escape and number is checked, and a
+member of that name when the text repeats one). `raw(n)` is node n's text exactly as the source holds it (F-229: export copies parts of
+info.json and stats.json unchanged); `json_string(s)` writes a string as a JSON literal. The text is untrusted: depth is capped at 64, every escape and number is checked, and a
 malformed text raises naming the byte offset; so does a NUL character (`\\u0000`; a raw NUL is a control character, refused too). A struct cannot hold a list of itself in Mojo, so the tree is flat (docs/lessons.md).
 """
 from std.collections.string import atof
@@ -26,8 +27,14 @@ struct JsonDoc(Movable):
     var texts: List[String]          # J_STR: the value
     var keys_: List[String]          # a member of an object: its name ("" otherwise)
     var kids: List[List[Int]]        # J_ARR / J_OBJ: the children in order
+    var starts: List[Int]            # each node's first byte in `source` ...
+    var ends: List[Int]              # ... and the byte after its last
+    var source: List[UInt8]          # the text parsed
 
     def __init__(out self):
+        self.starts = List[Int]()
+        self.ends = List[Int]()
+        self.source = List[UInt8]()
         self.kinds = List[Int]()
         self.nums = List[Float64]()
         self.texts = List[String]()
@@ -64,6 +71,10 @@ struct JsonDoc(Movable):
                 out.append(self.keys_[c])
         return out^
 
+    def raw(self, n: Int) -> String:
+        """Node n's text as the source holds it (a number keeps its digits, an object its spacing)."""
+        return String(unsafe_from_utf8=Span(self.source)[self.starts[n]:self.ends[n]])
+
     def string(self, n: Int) raises -> String:
         if n < 0 or self.kinds[n] != J_STR:
             raise Error("JSON: expected a string")
@@ -85,6 +96,8 @@ struct JsonDoc(Movable):
         self.texts.append(String())
         self.keys_.append(key)
         self.kids.append(List[Int]())
+        self.starts.append(0)
+        self.ends.append(0)
         return len(self.kinds) - 1
 
 
@@ -239,6 +252,14 @@ def _value(mut p: _JP, mut doc: JsonDoc, key: String, depth: Int) raises -> Int:
     if depth > JSON_MAX_DEPTH:
         raise p.fail("nesting deeper than " + String(JSON_MAX_DEPTH))
     p.ws()
+    var start = p.i
+    var n = _value_at(p, doc, key, depth)
+    doc.starts[n] = start
+    doc.ends[n] = p.i
+    return n
+
+
+def _value_at(mut p: _JP, mut doc: JsonDoc, key: String, depth: Int) raises -> Int:
     var c = p.peek()
     if c == 123:                                         # {
         var n = doc._add(J_OBJ, key)
@@ -316,4 +337,34 @@ def parse_json(text: String) raises -> JsonDoc:
     p.ws()
     if p.i != len(p.b):
         raise p.fail("text after the value")
+    doc.source = p.b.copy()
     return doc^
+
+
+def json_string(s: String) -> String:
+    """`s` as a JSON string literal: quotes, `\\` and `\"` escaped, control characters as \\uXXXX (UTF-8 kept as it is)."""
+    var out = List[UInt8]()
+    out.append(34)
+    comptime HEX = "0123456789abcdef"
+    for c in s.as_bytes():
+        if c == 34 or c == 92:
+            out.append(92)
+            out.append(c)
+        elif c == 10:
+            out.append(92)
+            out.append(110)
+        elif c == 9:
+            out.append(92)
+            out.append(116)
+        elif c == 13:
+            out.append(92)
+            out.append(114)
+        elif c < 32:
+            for b in "\\u00".as_bytes():
+                out.append(b)
+            out.append(HEX.as_bytes()[Int(c) >> 4])
+            out.append(HEX.as_bytes()[Int(c) & 15])
+        else:
+            out.append(c)
+    out.append(34)
+    return String(unsafe_from_utf8=Span(out))
