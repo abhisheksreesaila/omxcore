@@ -1,0 +1,133 @@
+# F-238: the plugin registry (omxcore/robot/plugins.mojo) from Mojo: the built-ins, in-process registration of descriptors made
+# here in memory (an embedder with its table, a header-only reader), every rule a descriptor is checked against, the duplicate
+# refusal, the facts as JSON, and a missing library (OMX_E_IO). Libraries (dlopen, omx_plugin_entry, OMXCORE_PLUGIN_PATH) are
+# tested from C: tests/c/test_robot_plugins.c (tests/test_robot_plugin_registry.py).
+from std.ffi import external_call
+from std.memory import Pointer
+from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
+                                   plugin_registry_json, KIND_EMBEDDER, KIND_READER, KIND_DECODER, CAP_TEXT, CAP_OWN_FRAMES,
+                                   HEADER_SIZE, EMBEDDER_SIZE, PLUGIN_ABI_VERSION, cap_names)
+from omxcore.robot.errors import code_of, OMX_E_PLUGIN, OMX_E_IO, OMX_E_ARG
+
+
+def expect(cond: Bool, what: String) raises:
+    if not cond:
+        raise Error("FAILED: " + what)
+
+
+def c_str(s: String) -> Int:
+    var p = external_call["calloc", Int](1, s.byte_length() + 1)
+    var d = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var src = s.unsafe_ptr()
+    for i in range(s.byte_length()):
+        d[i] = src[i]
+    return p
+
+
+def put(a: Int, v: Int):
+    Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[] = Int64(v)
+
+
+def put32(a: Int, v: Int32):
+    Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=a)[] = v
+
+
+def descriptor(size: Int, kind: Int32, name: String, version: String, caps: UInt64) -> Int:
+    """A descriptor in memory kept for the process (its strings too), every function slot pointing at a dummy address."""
+    var p = external_call["calloc", Int](1, 128)
+    put(p, size)
+    put32(p + 8, PLUGIN_ABI_VERSION)
+    put32(p + 12, kind)
+    put(p + 16, c_str(name))
+    put(p + 24, c_str(version) if version.byte_length() > 0 else 0)
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + 32)[] = caps
+    for off in range(56, 128, 8):
+        put(p + off, 4096)          # never called here: the registry only checks the slots are not NULL
+    return p
+
+
+def refused(addr: Int, part: String) raises:
+    try:
+        plugin_register(addr)
+    except e:
+        var m = String(e)
+        expect(code_of(e) == OMX_E_PLUGIN, "refused with OMX_E_PLUGIN: " + m)
+        expect(part in m, "`" + part + "` in: " + m)
+        return
+    raise Error("FAILED: not refused (" + part + ")")
+
+
+def json_at(p: Int) -> String:
+    return String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=p))
+
+
+def main() raises:
+    # built-ins first, header-only
+    expect(plugin_count(0) >= 2 and plugin_count(KIND_READER) >= 1 and plugin_count(KIND_DECODER) >= 1, "built-ins")
+    var lr = plugin_find(KIND_READER, "lerobot")
+    expect(lr == plugin_at(0, 0) and Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=lr)[] == Int64(HEADER_SIZE), "lerobot first")
+    expect("\"source\": \"builtin\"" in json_at(plugin_info_json(plugin_find(KIND_DECODER, "nvdec"))), "nvdec built in")
+    var n0 = plugin_count(0)
+
+    # an embedder with its table: model_id at 56, dim 64, normalized 72, embed_frames 80, embed_text 88
+    var emb = descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "mojo_embedder", "2.0", CAP_TEXT)
+    put(emb + 56, c_str("example/mojo@2"))
+    put(emb + 64, 8)
+    put(emb + 72, 1)
+    plugin_register(emb)
+    expect(plugin_count(0) == n0 + 1 and plugin_find(KIND_EMBEDDER, "mojo_embedder") == emb, "registered and found")
+    var j = json_at(plugin_info_json(emb))
+    expect("\"kind\": \"embedder\", \"name\": \"mojo_embedder\", \"version\": \"2.0\", \"abi\": 1, \"size\": 96, \"caps\": [\"text\"]" in j, j)
+    expect("\"source\": \"registered\", \"path\": null, \"table\": true, \"model_id\": \"example/mojo@2\", \"dim\": 8, \"normalized\": true" in j, j)
+    refused(emb, "duplicate")
+
+    # a header-only reader (a front end runs it)
+    var head = descriptor(HEADER_SIZE, KIND_READER, "mojo_reader", "0.1", CAP_OWN_FRAMES)
+    plugin_register(head)
+    expect("\"table\": false" in json_at(plugin_info_json(head)), "header-only")
+
+    # the rules
+    var small = descriptor(40, KIND_DECODER, "small", "1", 0)
+    refused(small, "smaller than the omx_plugin header (56 bytes)")
+    var abi = descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "abi2", "1", 0)
+    put32(abi + 8, 2)
+    refused(abi, "built for plugin ABI 2; this engine speaks plugin ABI 1")
+    refused(descriptor(EMBEDDER_SIZE, 9, "kind9", "1", 0), "kind 9 is not")
+    refused(descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "Upper", "1", 0), "its name `Upper` is not 1 .. 64 characters")
+    refused(descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "noversion", "", 0), "`version` is NULL")
+    refused(descriptor(EMBEDDER_SIZE - 8, KIND_EMBEDDER, "partial", "1", 0), "smaller than the embedder's descriptor (omx_embedder, 96 bytes")
+    var nomodel = descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "nomodel", "1", 0)
+    put(nomodel + 56, 0)
+    refused(nomodel, "`info.model_id` is NULL")
+    var notext = descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "notext", "1", CAP_TEXT)
+    put(notext + 56, c_str("m"))
+    put(notext + 64, 4)
+    put(notext + 72, 0)
+    put(notext + 88, 0)
+    refused(notext, "`embed_text` function is NULL (it declares OMX_CAP_TEXT)")
+    var dec = descriptor(104, KIND_DECODER, "mojo_decoder", "1", 0)
+    put(dec + 56, c_str("av01"))
+    refused(dec, "OMX_CAP_HOST_OUTPUT")
+    expect(plugin_count(0) == n0 + 2, "nothing refused was registered")
+
+    # arguments and libraries
+    try:
+        _ = plugin_count(4)
+        raise Error("FAILED: kind 4 counted")
+    except e:
+        expect(code_of(e) == OMX_E_ARG, String(e))
+    try:
+        _ = plugin_find(KIND_DECODER, "no_such_decoder")
+        raise Error("FAILED: no_such_decoder found")
+    except e:
+        expect(code_of(e) == OMX_E_PLUGIN and "no decoder plugin `no_such_decoder` is registered (decoders: nvdec" in String(e), String(e))
+    try:
+        plugin_load("/no/such/plugin.so")
+        raise Error("FAILED: a missing library loaded")
+    except e:
+        expect(code_of(e) == OMX_E_IO and "does not exist" in String(e), String(e))
+    var reg = json_at(plugin_registry_json())
+    expect("\"name\": \"mojo_reader\"" in reg and "\"kind\": \"embedder\", \"name\": \"notext\", \"reason\": " in reg and
+           "/no/such/plugin.so" in reg, reg)
+    expect(len(cap_names(0xFFFFFFFFFFFFFFFF)) == 9, "nine named caps")
+    print("ok plugin registry:", plugin_count(0), "plugins")

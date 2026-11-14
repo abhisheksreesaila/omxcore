@@ -45,6 +45,8 @@ from omxcore.robot.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, 
                                   sql_failure, budget_hint)
 from _handles import (_I64, _U8, _OPQ, _owned, _static_word, _c_string, _get_message, _key, _set_error, _runtime, _c_text,
                       _put_box, _free_box, _set_failure, _record, _status_name, _HDR)
+from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
+                                   plugin_registry_json)   # F-238
 
 comptime ABI_VERSION: Int32 = 2         # 2 (F-234): OMX_E_BUDGET / _MISMATCH / _PLUGIN, omx_status_name, omx_last_error_hint / _budget
 # the status codes (OMX_OK, OMX_E_*) are robot/errors.mojo's, imported above: one list for the engine and the header
@@ -1409,3 +1411,83 @@ def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
     if rc != OMX_OK:
         return 0
     return _arrow_column_data(_ResP(unsafe_from_address=r)[].t, c)
+
+
+# ---- plugins (F-238) --------------------------------------------------------------------------------------------------
+# The one registry for embedders, readers and decoders (robot/plugins.mojo; header section "plugins"). Thin: arguments checked,
+# the registry's raised error mapped by its code (OMX_E_PLUGIN for a plugin that breaks the contract, OMX_E_IO for a missing
+# library, OMX_E_ARG for a bad kind or index).
+
+@export
+def omx_plugin_register(p: Int) abi("C") -> Int32:
+    if p == 0:
+        return _set_error(OMX_E_ARG, "omx_plugin_register: the descriptor is NULL")
+    try:
+        plugin_register(p)
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_PLUGIN, "omx_plugin_register")
+
+
+@export
+def omx_plugin_load(path: Int) abi("C") -> Int32:
+    if path == 0:
+        return _set_error(OMX_E_ARG, "omx_plugin_load: path is NULL")
+    try:
+        plugin_load(_c_text(path))
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_PLUGIN, "omx_plugin_load")
+
+
+@export
+def omx_plugin_count(kind: Int32) abi("C") -> Int:
+    try:
+        return plugin_count(kind)
+    except e:
+        return Int(_fail(e, OMX_E_PLUGIN, "omx_plugin_count"))
+
+
+@export
+def omx_plugin_at(kind: Int32, i: Int) abi("C") -> Int:
+    if i < 0:
+        _ = _set_error(OMX_E_ARG, "omx_plugin_at: index " + String(i) + " is negative")
+        return 0
+    try:
+        return plugin_at(kind, i)
+    except e:
+        _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_at")
+        return 0
+
+
+@export
+def omx_plugin_find(kind: Int32, name: Int) abi("C") -> Int:
+    if name == 0:
+        _ = _set_error(OMX_E_ARG, "omx_plugin_find: name is NULL")
+        return 0
+    try:
+        return plugin_find(kind, _c_text(name))
+    except e:
+        _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_find")
+        return 0
+
+
+@export
+def omx_plugin_info_json(p: Int) abi("C") -> Int:
+    if p == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_plugin_info_json: the plugin is NULL")
+        return 0
+    try:
+        return plugin_info_json(p)
+    except e:
+        _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_info_json")
+        return 0
+
+
+@export
+def omx_plugin_registry_json() abi("C") -> Int:
+    try:
+        return plugin_registry_json()
+    except e:
+        _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_registry_json")
+        return 0

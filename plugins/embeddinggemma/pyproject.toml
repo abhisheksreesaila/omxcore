@@ -1,5 +1,6 @@
 # An example embedder plugin for omxcore (F-230). `pip install plugins/embeddinggemma` beside omxcore; the engine finds it
-# through the entry point below (omxcore.robot.plugins.load_embedder("embeddinggemma")).
+# through the `omxcore.plugins` entry point below (omxcore.robot.plugins.get("embedder", "embeddinggemma"), F-238). The
+# `omxcore.embedders` entry stays for omxcore before F-238 (which reads only that group); omxcore reads it for one release.
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
@@ -11,6 +12,9 @@ description = "EmbeddingGemma 2 as an omxcore embedder plugin: frames and text i
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = ["numpy", "torch", "sentence-transformers", "pillow"]
+
+[project.entry-points."omxcore.plugins"]
+embeddinggemma = "omx_embeddinggemma:plugin"
 
 [project.entry-points."omxcore.embedders"]
 embeddinggemma = "omx_embeddinggemma:plugin"

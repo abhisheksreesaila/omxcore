@@ -1,0 +1,775 @@
+"""omxcore.robot.plugins: the one plugin registry for embedders, dataset readers and video decoders (F-238, docs/design/robot-api.md
+4.1-4.2, D-W07).
+
+The registry is keyed by (kind, name) and holds the address of each plugin's descriptor: a C struct that starts with the common
+header `omx_plugin` (include/omxcore_robot.h) followed by the kind's function table (`omx_embedder`, `omx_reader`, `omx_decoder`).
+The engine reads only the fields inside the descriptor's `size`, and keeps the facts it checked (name, version, caps, the kind's
+facts) as copies, so a listing never reads the plugin's memory again. Entries come from three sources, in this order of precedence;
+a later entry with a (kind, name) already registered is refused (OMX_E_PLUGIN), and the refusal is kept for the listing:
+
+  1. built in: reader `lerobot`, decoder `nvdec` (header-only entries: the engine runs them itself; their tables come with
+     F-240 / F-241);
+  2. native shared libraries: `plugin_load(path)`, or found once a process, on the registry's first use, as `*.so` / `*.dylib` in
+     the folders of OMXCORE_PLUGIN_PATH (colon-separated), then `<this library's folder>/omxcore/plugins/`, then, in a source
+     checkout (`<library folder>/../include/omxcore_robot.h` exists), `<checkout>/plugins/*/build/`. A library exports one function,
+     `const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count)`, returning its entries (several allowed);
+  3. in-process registration: `plugin_register(address)` (C programs that link a plugin, and Python's adapters).
+
+Every check names the plugin and what is wrong (`fail(OMX_E_PLUGIN, ...)`): a library that does not load (dlopen's message), one
+without `omx_plugin_entry`, an entry of another plugin ABI, a `size` smaller than the header (or than its kind's table, for a
+library), an unknown kind, a bad name, a NULL function the kind needs, a duplicate. A library refused while scanning does not fail
+the call that triggered the scan: it is listed under "refused" in `plugin_registry_json`. Libraries are never unloaded (their
+descriptors stay valid for the process). One recursive lock guards the registry; a plugin library whose constructor calls back
+into the registry while it is being loaded is refused (OMX_E_PLUGIN) instead of deadlocking.
+"""
+from std.ffi import external_call, _get_global, OwnedDLHandle
+from std.memory import Pointer, UnsafePointer
+from std.memory.alloc import unsafe_alloc
+from std.sys import CompilationTarget
+from std.os import getenv, listdir
+from std.os.path import realpath, isdir, isfile, exists
+from .errors import fail, failure, OMX_E_ARG, OMX_E_IO, OMX_E_PLUGIN
+from .json import json_string
+
+comptime PLUGIN_ABI_VERSION: Int32 = 1
+
+comptime KIND_EMBEDDER: Int32 = 1
+comptime KIND_READER: Int32 = 2
+comptime KIND_DECODER: Int32 = 3
+
+# capability flags (uint64), the header's OMX_CAP_*: bit 0 common, 8.. embedder, 16.. reader, 24.. decoder
+comptime CAP_THREAD_SAFE: UInt64 = 1
+comptime CAP_TEXT: UInt64 = 1 << 8
+comptime CAP_DEVICE_INPUT: UInt64 = 1 << 9
+comptime CAP_HOST_INPUT: UInt64 = 1 << 10
+comptime CAP_VIDEO_REFS: UInt64 = 1 << 16
+comptime CAP_OWN_FRAMES: UInt64 = 1 << 17
+comptime CAP_VECTORS: UInt64 = 1 << 18
+comptime CAP_HOST_OUTPUT: UInt64 = 1 << 24
+comptime CAP_DEVICE_OUTPUT: UInt64 = 1 << 25
+
+# the descriptor layout (byte offsets of include/omxcore_robot.h on a 64-bit machine; tests/c/test_robot_plugins.c checks every one
+# with offsetof, and tests/test_robot_plugin_registry.py checks the ctypes mirror against the same numbers)
+comptime HEADER_SIZE = 56          # sizeof(omx_plugin)
+comptime _OFF_ABI = 8
+comptime _OFF_KIND = 12
+comptime _OFF_NAME = 16
+comptime _OFF_VERSION = 24
+comptime _OFF_CAPS = 32
+comptime _OFF_SELF = 40
+comptime _OFF_LAST_ERROR = 48
+comptime EMBEDDER_SIZE = 96        # sizeof(omx_embedder): header, omx_embedder_info (model_id 56, dim 64, normalized 72),
+comptime _OFF_MODEL_ID = 56        #   embed_frames 80, embed_text 88
+comptime _OFF_DIM = 64
+comptime _OFF_NORMALIZED = 72
+comptime _OFF_EMBED_FRAMES = 80
+comptime _OFF_EMBED_TEXT = 88
+comptime READER_SIZE = 112         # sizeof(omx_reader): probe 56, open 64, info 72, table 80, decode 88, frame_size 96, close 104
+comptime DECODER_SIZE = 104        # sizeof(omx_decoder): codecs 56, open 64, send 72, receive 80, flush 88, close 96
+
+comptime MAX_ENTRIES = 64          # entries one omx_plugin_entry may return
+comptime MAX_NAME = 64
+comptime MAX_VERSION = 256
+comptime MAX_MODEL_ID = 4096
+comptime MAX_CODECS = 256
+comptime ENTRY_SYMBOL = "omx_plugin_entry"
+comptime PATH_VAR = "OMXCORE_PLUGIN_PATH"
+
+
+def _own(s: String) -> String:
+    """A heap copy of `s`'s bytes. Strings kept past the call that made them (in the registry, returned from a helper) are made
+    with it: a String made from a literal and returned from a function of this module (`kind_name`) pointed at dead memory in
+    libomxcore_robot.so (right length, invalid address; the same code ran clean in a Mojo test binary)."""
+    var out = List[UInt8](capacity=s.byte_length() + 1)
+    for b in s.as_bytes():
+        out.append(b)
+    return String(unsafe_from_utf8=Span(out))
+
+
+def kind_name(kind: Int32) -> String:
+    if kind == KIND_EMBEDDER:
+        return _own("embedder")
+    if kind == KIND_READER:
+        return _own("reader")
+    if kind == KIND_DECODER:
+        return _own("decoder")
+    return ""
+
+
+def _kind_json(kind: Int32) -> String:
+    """The kind as a JSON value ("null" for none). Spelt out: `json_string(kind_name(k))` built from a refusal's kind came out
+    with the wrong length (bytes past the literal) in Mojo 1.1, while the same call over a registered entry's kind did not."""
+    if kind == KIND_EMBEDDER:
+        return _own("\"embedder\"")
+    if kind == KIND_READER:
+        return _own("\"reader\"")
+    if kind == KIND_DECODER:
+        return _own("\"decoder\"")
+    return _own("null")
+
+
+def kind_size(kind: Int32) -> Int:
+    """sizeof the kind's descriptor in plugin ABI 1 (its whole function table)."""
+    if kind == KIND_EMBEDDER:
+        return EMBEDDER_SIZE
+    if kind == KIND_READER:
+        return READER_SIZE
+    if kind == KIND_DECODER:
+        return DECODER_SIZE
+    return 0
+
+
+def cap_names(caps: UInt64) -> List[String]:
+    """The OMX_CAP_* flags set, by name (lower case, as Python declares them); unknown bits are not named."""
+    var out = List[String]()
+    var names = List[String]()
+    var bits = List[UInt64]()
+    names.append("thread_safe")
+    bits.append(CAP_THREAD_SAFE)
+    names.append("text")
+    bits.append(CAP_TEXT)
+    names.append("device_input")
+    bits.append(CAP_DEVICE_INPUT)
+    names.append("host_input")
+    bits.append(CAP_HOST_INPUT)
+    names.append("video_refs")
+    bits.append(CAP_VIDEO_REFS)
+    names.append("own_frames")
+    bits.append(CAP_OWN_FRAMES)
+    names.append("vectors")
+    bits.append(CAP_VECTORS)
+    names.append("host_output")
+    bits.append(CAP_HOST_OUTPUT)
+    names.append("device_output")
+    bits.append(CAP_DEVICE_OUTPUT)
+    for i in range(len(bits)):
+        if caps & bits[i] != 0:
+            out.append(_own(names[i]))
+    return out^
+
+
+# ---- reading a descriptor ----------------------------------------------------------------------------------------
+
+def _word(a: Int) -> Int:
+    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+
+
+def _half(a: Int) -> Int32:
+    return Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=a)[]
+
+
+def _uword(a: Int) -> UInt64:
+    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=a)[]
+
+
+def _c_len(p: Int, limit: Int) -> Int:
+    """strnlen(p, limit + 1): more than `limit` means too long."""
+    return external_call["strnlen", Int](p, limit + 1)
+
+
+def _copy_text(p: Int, n: Int) -> String:
+    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var out = List[UInt8](capacity=n)
+    for i in range(n):
+        out.append(b[i])
+    return String(unsafe_from_utf8=Span(out))
+
+
+def _plugin_text(p: Int, limit: Int, field: String, who: String) raises -> String:
+    """A descriptor's C string, checked: not NULL, 1 .. limit bytes, no control characters."""
+    if p == 0:
+        raise fail(OMX_E_PLUGIN, who + ": `" + field + "` is NULL")
+    var n = _c_len(p, limit)
+    if n == 0 or n > limit:
+        raise fail(OMX_E_PLUGIN, who + ": `" + field + "` must be 1 .. " + String(limit) + " bytes")
+    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    for i in range(n):
+        if b[i] < 32 or b[i] == 127:
+            raise fail(OMX_E_PLUGIN, who + ": `" + field + "` holds a control character")
+    return _copy_text(p, n)
+
+
+def _valid_name(p: Int) -> String:
+    """The name when it is 1 .. 64 of [a-z0-9_], else ""."""
+    if p == 0:
+        return String()
+    var n = _c_len(p, MAX_NAME)
+    if n == 0 or n > MAX_NAME:
+        return String()
+    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    for i in range(n):
+        var c = b[i]
+        if not ((c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95):
+            return String()
+    return _copy_text(p, n)
+
+
+def _printable(p: Int, limit: Int) -> String:
+    """A C string for a message, whatever it holds: at most `limit` bytes, non-printable bytes as `?`."""
+    if p == 0:
+        return _own("NULL")
+    var n = _c_len(p, limit)
+    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var out = List[UInt8]()
+    for i in range(min(n, limit)):
+        var c = b[i]
+        out.append(c if c >= 32 and c < 127 else UInt8(63))
+    return String(unsafe_from_utf8=Span(out))
+
+
+@fieldwise_init
+struct PluginEntry(Copyable, Movable):
+    """One registered plugin: its descriptor's address and the facts checked when it was registered (copies)."""
+    var addr: Int           # the descriptor (const omx_plugin *): what omx_plugin_find returns
+    var kind: Int32
+    var name: String
+    var version: String
+    var abi: Int32
+    var size: Int
+    var caps: UInt64
+    var source: String      # "builtin" | "library" | "registered"
+    var path: String        # the library's real path ("" otherwise)
+    var model_id: String    # embedder facts ("" / 0 otherwise)
+    var dim: Int
+    var normalized: Int
+    var codecs: String      # decoder facts
+    var json: Int           # its info JSON, a malloc'd C string kept for the process
+
+
+@fieldwise_init
+struct Refusal(Copyable, Movable):
+    """A plugin or library the registry refused, with the reason (listed by plugin_registry_json)."""
+    var path: String        # the library ("" for an in-process registration)
+    var kind: Int32         # 0 when unknown
+    var name: String        # "" when unknown
+    var reason: String
+
+
+def _reason(e: Error) -> String:
+    """A refusal's text for the listing: the message without its code (and the hint after it, when there is one)."""
+    var f = failure(e, OMX_E_PLUGIN)
+    return f.message + (String(" (hint: ") + f.hint + ")" if f.hint.byte_length() > 0 else String())
+
+
+def _check_descriptor(addr: Int, source: String, path: String) raises -> PluginEntry:
+    """The facts of descriptor `addr`, or the reason it breaks the contract (OMX_E_PLUGIN). `source` "library" requires the kind's
+    whole table; an in-process registration may be header-only (size == sizeof(omx_plugin): a front end runs it)."""
+    var where_ = String(" from `") + path + "`" if path.byte_length() > 0 else String()
+    if addr == 0:
+        raise fail(OMX_E_PLUGIN, "a NULL plugin descriptor" + where_)
+    var size = _word(addr)
+    var vname = _valid_name(_word(addr + _OFF_NAME)) if size >= HEADER_SIZE else String()
+    var shown = String("?")
+    if vname.byte_length() > 0:
+        shown = vname.copy()
+    var who = String("plugin `") + shown + "`" + where_
+    if size < HEADER_SIZE:
+        raise fail(OMX_E_PLUGIN, who + ": its size " + String(size) + " is smaller than the omx_plugin header (" + String(HEADER_SIZE) +
+                   " bytes)", hint="set size = sizeof(the kind's struct) from include/omxcore_robot.h")
+    var abi = _half(addr + _OFF_ABI)
+    var kind = _half(addr + _OFF_KIND)
+    if abi != PLUGIN_ABI_VERSION:
+        raise fail(OMX_E_PLUGIN, who + " was built for plugin ABI " + String(abi) + "; this engine speaks plugin ABI " +
+                   String(PLUGIN_ABI_VERSION), hint="rebuild the plugin against this engine's include/omxcore_robot.h")
+    var kn = kind_name(kind)
+    if kn.byte_length() == 0:
+        raise fail(OMX_E_PLUGIN, who + ": kind " + String(kind) + " is not OMX_PLUGIN_EMBEDDER (1), OMX_PLUGIN_READER (2) or OMX_PLUGIN_DECODER (3)")
+    who = kn + " " + who
+    if vname.byte_length() == 0:
+        raise fail(OMX_E_PLUGIN, who + ": its name `" + _printable(_word(addr + _OFF_NAME), MAX_NAME + 8) +
+                   "` is not 1 .. 64 characters of a-z, 0-9 and _")
+    var version = _plugin_text(_word(addr + _OFF_VERSION), MAX_VERSION, "version", who)
+    var caps = _uword(addr + _OFF_CAPS)
+    var full = kind_size(kind)
+    var has_table = size >= full
+    if not has_table and (size != HEADER_SIZE or source == "library"):
+        raise fail(OMX_E_PLUGIN, who + ": its size " + String(size) + " is smaller than the " + kn + "'s descriptor (omx_" + kn + ", " +
+                   String(full) + " bytes in plugin ABI 1)", hint="set size = sizeof(omx_" + kn + ")")
+    var model_id = String()
+    var dim = 0
+    var normalized = 0
+    var codecs = String()
+    if has_table:
+        if kind == KIND_EMBEDDER:
+            model_id = _plugin_text(_word(addr + _OFF_MODEL_ID), MAX_MODEL_ID, "info.model_id", who)
+            dim = _word(addr + _OFF_DIM)
+            if dim < 1 or dim > 65536:
+                raise fail(OMX_E_PLUGIN, who + ": info.dim must be 1 .. 65536, not " + String(dim))
+            normalized = _word(addr + _OFF_NORMALIZED)
+            if normalized != 0 and normalized != 1:
+                raise fail(OMX_E_PLUGIN, who + ": info.normalized must be 0 or 1, not " + String(normalized))
+            _need(addr, _OFF_EMBED_FRAMES, "embed_frames", who)
+            if caps & CAP_TEXT != 0:
+                _need(addr, _OFF_EMBED_TEXT, "embed_text", who, " (it declares OMX_CAP_TEXT)")
+        elif kind == KIND_READER:
+            _need(addr, 56, "probe", who)
+            _need(addr, 64, "open", who)
+            _need(addr, 72, "info", who)
+            _need(addr, 80, "table", who)
+            if caps & CAP_OWN_FRAMES != 0:
+                _need(addr, 88, "decode", who, " (it declares OMX_CAP_OWN_FRAMES)")
+                _need(addr, 96, "frame_size", who, " (it declares OMX_CAP_OWN_FRAMES)")
+            _need(addr, 104, "close", who)
+        else:
+            codecs = _plugin_text(_word(addr + 56), MAX_CODECS, "codecs", who)
+            _need(addr, 64, "open", who)
+            _need(addr, 72, "send", who)
+            _need(addr, 80, "receive", who)
+            _need(addr, 88, "flush", who)
+            _need(addr, 96, "close", who)
+            if caps & (CAP_HOST_OUTPUT | CAP_DEVICE_OUTPUT) == 0:
+                raise fail(OMX_E_PLUGIN, who + ": a decoder declares OMX_CAP_HOST_OUTPUT, OMX_CAP_DEVICE_OUTPUT or both")
+    var e = PluginEntry(addr, kind, _own(vname), _own(version), abi, size, caps, _own(source), _own(path), _own(model_id), dim,
+                        normalized, _own(codecs), 0)
+    e.json = _c_copy(_info_json(e))
+    return e^
+
+
+def _need(addr: Int, off: Int, field: String, who: String, why: String = "") raises:
+    if _word(addr + off) == 0:
+        raise fail(OMX_E_PLUGIN, who + ": its `" + field + "` function is NULL" + why)
+
+
+def _info_json(e: PluginEntry) -> String:
+    var s = String("{\"kind\": ") + json_string(kind_name(e.kind)) + ", \"name\": " + json_string(e.name) + ", \"version\": " + \
+            json_string(e.version) + ", \"abi\": " + String(e.abi) + ", \"size\": " + String(e.size) + ", \"caps\": ["
+    var names = cap_names(e.caps)
+    for i in range(len(names)):
+        s += (", " if i > 0 else "") + json_string(names[i])
+    s += "], \"caps_bits\": " + String(e.caps) + ", \"source\": " + json_string(e.source) + ", \"path\": " + \
+         (json_string(e.path) if e.path.byte_length() > 0 else String("null")) + ", \"table\": " + \
+         ("true" if e.size >= kind_size(e.kind) else "false")
+    if e.kind == KIND_EMBEDDER and e.size >= EMBEDDER_SIZE:
+        s += ", \"model_id\": " + json_string(e.model_id) + ", \"dim\": " + String(e.dim) + ", \"normalized\": " + \
+             ("true" if e.normalized == 1 else "false")
+    if e.kind == KIND_DECODER and e.codecs.byte_length() > 0:
+        s += ", \"codecs\": " + json_string(e.codecs)
+    return s + "}"
+
+
+def _c_copy(s: String) -> Int:
+    """A malloc'd NUL-terminated copy, kept for the process (0 when malloc fails)."""
+    var n = s.byte_length()
+    var p = external_call["malloc", Int](n + 1)
+    if p == 0:
+        return 0
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var src = s.unsafe_ptr()
+    for i in range(n):
+        dst[i] = src[i]
+    dst[n] = 0
+    return p
+
+
+# ---- the registry (one a process) ------------------------------------------------------------------------------
+
+struct Registry(Movable):
+    var entries: List[PluginEntry]
+    var refused: List[Refusal]
+    var libraries: List[String]     # real paths of the libraries registered: each is read once (a refused one is read again)
+    var dirs: List[String]          # the folders the scan read, in order
+    var ready: Bool                 # built-ins and the scan done
+    var busy: Bool                  # inside a library's dlopen / entry call (a re-entrant call is refused)
+    var generation: Int             # bumped by every change: the cached report is rebuilt after one
+    var report: Int                 # plugin_registry_json's C string (old ones are kept: a caller may still read them)
+    var report_gen: Int
+
+    def __init__(out self):
+        self.entries = List[PluginEntry]()
+        self.refused = List[Refusal]()
+        self.libraries = List[String]()
+        self.dirs = List[String]()
+        self.ready = False
+        self.busy = False
+        self.generation = 0
+        self.report = 0
+        self.report_gen = -1
+
+
+comptime _RegP = UnsafePointer[Registry, MutAnyOrigin]
+comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
+
+
+def _registry_init() -> _OPQ:
+    var block = unsafe_alloc[Int](2)
+    var mem = unsafe_alloc[Registry](1)
+    mem.unsafe_write(Registry())
+    block[0] = Int(mem)
+    var mutex = external_call["calloc", Int](1, 128)       # pthread_mutex_t: 40 bytes on Linux, 64 on macOS
+    var attr = external_call["calloc", Int](1, 64)
+    _ = external_call["pthread_mutexattr_init", Int32](attr)
+    comptime if CompilationTarget.is_macos():
+        _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(2))     # PTHREAD_MUTEX_RECURSIVE
+    else:
+        _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(1))
+    _ = external_call["pthread_mutex_init", Int32](mutex, attr)
+    block[1] = mutex
+    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(block)))
+
+
+def _registry_keep(p: _OPQ):
+    pass                                                    # kept for the process: descriptors and strings handed out stay valid
+
+
+def _block() -> Int:
+    return Int(_get_global["OMXCORE_PLUGIN_REGISTRY", _registry_init, _registry_keep]().value())
+
+
+def _enter() raises -> _RegP:
+    """Locks the registry, refuses a call made from inside a plugin library's load, and fills it on first use."""
+    var b = _block()
+    var mutex = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b + 8)[]
+    _ = external_call["pthread_mutex_lock", Int32](mutex)
+    var r = _RegP(unsafe_from_address=Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b)[])
+    if r[].busy:
+        _ = external_call["pthread_mutex_unlock", Int32](mutex)
+        raise fail(OMX_E_PLUGIN, "the plugin registry was called from inside a plugin library while it is being loaded (its "
+                   "constructor or omx_plugin_entry): refused", hint="return the entries from omx_plugin_entry instead")
+    if not r[].ready:
+        r[].ready = True
+        _add_builtins(r)
+        _scan(r)
+    return r
+
+
+def _leave():
+    var b = _block()
+    _ = external_call["pthread_mutex_unlock", Int32](Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b + 8)[])
+
+
+def _builtin(kind: Int32, name: String, version: String, caps: UInt64) -> Int:
+    """A header-only descriptor in memory kept for the process."""
+    var p = external_call["calloc", Int](1, HEADER_SIZE)
+    var w = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=p)
+    w[] = Int64(HEADER_SIZE)
+    Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=p + _OFF_ABI)[] = PLUGIN_ABI_VERSION
+    Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=p + _OFF_KIND)[] = kind
+    Pointer[Int, MutUntrackedOrigin](unsafe_from_address=p + _OFF_NAME)[] = _c_copy(name)
+    Pointer[Int, MutUntrackedOrigin](unsafe_from_address=p + _OFF_VERSION)[] = _c_copy(version)
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + _OFF_CAPS)[] = caps
+    return p
+
+
+def _add_builtins(r: _RegP):
+    try:
+        _add(r, _check_descriptor(_builtin(KIND_READER, "lerobot", "builtin (LeRobot v3)", CAP_VIDEO_REFS | CAP_THREAD_SAFE),
+                                  "builtin", String()))
+        _add(r, _check_descriptor(_builtin(KIND_DECODER, "nvdec", "builtin (NVIDIA NVDEC, av01)", CAP_DEVICE_OUTPUT),
+                                  "builtin", String()))
+    except e:
+        r[].refused.append(Refusal(String(), 0, String(), _reason(e)))
+
+
+def _source_label(e: PluginEntry) -> String:
+    if e.source == "library":
+        return "`" + e.path + "`"
+    if e.source == "builtin":
+        return _own("the engine (built in)")
+    return _own("an in-process registration")
+
+
+def _add(r: _RegP, var e: PluginEntry) raises:
+    """Registers `e` unless its (kind, name) is taken (OMX_E_PLUGIN naming both)."""
+    for i in range(len(r[].entries)):
+        ref old = r[].entries[i]
+        if old.kind == e.kind and old.name == e.name:
+            var from_ = String(" from `") + e.path + "`" if e.path.byte_length() > 0 else String()
+            raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "`" + from_ + " is a duplicate: a " + kind_name(e.kind) +
+                       " plugin of that name is already registered from " + _source_label(old) + ": refused",
+                       hint="rename one of them, or remove one from " + PATH_VAR + " (the first one found wins)")
+        if old.addr == e.addr:
+            raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "`: this descriptor is already registered (as `" +
+                       old.name + "`)")
+    r[].entries.append(e^)
+    r[].generation += 1
+
+
+def _dirname(p: String) -> String:
+    var slash = p.rfind("/")
+    if slash > 0:
+        return String(p[byte=:slash])
+    return _own("/")
+
+
+def _anchor():
+    """A function of this binary, for dladdr."""
+    pass
+
+
+def _library_dir() -> String:
+    """The folder of the binary this code is in (libomxcore_robot.so, or `mx`), by dladdr; "" when unknown."""
+    var f = _anchor
+    var code = UnsafePointer(to=f).bitcast[Int]()[]     # lifetime: ok (the code address, read at once)
+    var info = external_call["calloc", Int](4, 8)          # Dl_info: dli_fname, dli_fbase, dli_sname, dli_saddr
+    if info == 0:
+        return String()
+    var ok = external_call["dladdr", Int32](code, info)
+    var fname = _word(info)
+    external_call["free", NoneType](info)
+    if ok == 0 or fname == 0:
+        return String()
+    var n = _c_len(fname, 4096)
+    if n == 0 or n > 4096:
+        return String()
+    var path = _copy_text(fname, n)
+    if not path.startswith("/"):
+        return String()
+    try:
+        return _dirname(realpath(path))
+    except:
+        return _dirname(path)
+
+
+def search_path() -> List[String]:
+    """The folders the scan reads, in order: OMXCORE_PLUGIN_PATH's, then <library folder>/omxcore/plugins, then a checkout's
+    plugins/*/build (those that exist)."""
+    var out = List[String]()
+    var env = getenv(PATH_VAR)
+    if env.byte_length() > 0:
+        for part in env.split(":"):
+            var d = String(part)
+            if d.byte_length() > 0:
+                out.append(d)
+    var lib = _library_dir()
+    if lib.byte_length() > 0:
+        out.append(lib + "/omxcore/plugins")
+        var root = _dirname(lib)
+        if isfile(root + "/include/omxcore_robot.h") and isdir(root + "/plugins"):
+            try:
+                var names = listdir(root + "/plugins")
+                sort(names)
+                for name in names:
+                    var d = root + "/plugins/" + name + "/build"
+                    if isdir(d):
+                        out.append(d)
+            except:
+                pass
+    return out^
+
+
+def _scan(r: _RegP):
+    var dirs = search_path()
+    for d in dirs:
+        r[].dirs.append(d)
+        if not isdir(d):
+            continue
+        var names: List[String]
+        try:
+            names = listdir(d)
+        except:
+            continue
+        sort(names)
+        for name in names:
+            if not (name.endswith(".so") or name.endswith(".dylib")):
+                continue
+            var p = d + "/" + name
+            if not isfile(p):
+                continue
+            try:
+                _load(r, p)
+            except e:
+                r[].refused.append(Refusal(p, 0, String(), _reason(e)))
+                r[].generation += 1
+
+
+comptime _EntryFn = def(Int32, UnsafePointer[Int64, MutAnyOrigin]) thin abi("C") -> Int
+
+
+def _load(r: _RegP, path: String) raises:
+    """dlopen `path`, call its omx_plugin_entry, check every entry, register them all or none. A library already loaded (same real
+    path) is not read again."""
+    if not exists(path):
+        raise fail(OMX_E_IO, "plugin library `" + path + "` does not exist")
+    if not isfile(path):
+        raise fail(OMX_E_IO, "plugin library `" + path + "` is not a file")
+    var real = realpath(path)
+    for i in range(len(r[].libraries)):
+        if r[].libraries[i] == real:
+            return
+    r[].busy = True
+    var mem = unsafe_alloc[OwnedDLHandle](1)              # never freed: the library stays loaded for the process
+    try:
+        mem.unsafe_write(OwnedDLHandle(real))
+    except e:
+        mem.free()
+        r[].busy = False
+        raise fail(OMX_E_PLUGIN, "plugin library `" + real + "` could not be loaded: " + String(e))
+    var sym = mem[].get_symbol[_EntryFn](ENTRY_SYMBOL)
+    if not sym:
+        r[].busy = False
+        raise fail(OMX_E_PLUGIN, "`" + real + "` is not an omxcore plugin: it exports no `" + ENTRY_SYMBOL + "` function",
+                   hint="export const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) (docs/c-api.md, Plugins)")
+    var f: Int = Int(sym.value())
+    var entry = UnsafePointer(to=f).bitcast[_EntryFn]()[]  # lifetime: ok (read at once)
+    var count: Int64 = -1
+    var arr = entry(PLUGIN_ABI_VERSION, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=count))))
+    r[].busy = False
+    if count < 0 or count > Int64(MAX_ENTRIES):
+        raise fail(OMX_E_PLUGIN, "`" + real + "`: " + ENTRY_SYMBOL + " wrote count " + String(count) + " (0 .. " + String(MAX_ENTRIES) +
+                   " allowed)")
+    if arr == 0 or count == 0:
+        raise fail(OMX_E_PLUGIN, "`" + real + "`: " + ENTRY_SYMBOL + " returned no plugin for host plugin ABI " + String(PLUGIN_ABI_VERSION),
+                   hint="the library may serve another engine version: rebuild it against this engine's include/omxcore_robot.h")
+    var found = List[PluginEntry]()
+    for i in range(Int(count)):
+        var e = _check_descriptor(_word(arr + 8 * i), "library", real)
+        for j in range(len(found)):
+            if found[j].kind == e.kind and found[j].name == e.name:
+                raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "` from `" + real + "` is listed twice by " + ENTRY_SYMBOL)
+        found.append(e^)
+    for j in range(len(found)):            # all or none: check every duplicate against the registry first
+        for i in range(len(r[].entries)):
+            ref old = r[].entries[i]
+            if old.kind == found[j].kind and old.name == found[j].name:
+                raise fail(OMX_E_PLUGIN, kind_name(old.kind) + " plugin `" + old.name + "` from `" + real + "` is a duplicate: a " +
+                           kind_name(old.kind) + " plugin of that name is already registered from " + _source_label(old) + ": refused",
+                           hint="rename one of them, or remove one from " + PATH_VAR + " (the first one found wins)")
+    for j in range(len(found)):
+        _add(r, found[j].copy())
+    r[].libraries.append(real)
+
+
+# ---- the public calls (each locks the registry) -----------------------------------------------------------------
+
+def _check_kind(kind: Int32, any_ok: Bool, what: String) raises:
+    if kind == 0 and any_ok:
+        return
+    if kind_name(kind).byte_length() == 0:
+        raise fail(OMX_E_ARG, what + ": kind " + String(kind) + " is not OMX_PLUGIN_EMBEDDER (1), OMX_PLUGIN_READER (2) or " +
+                   "OMX_PLUGIN_DECODER (3)" + (String(" or 0 (every kind)") if any_ok else String()))
+
+
+def plugin_register(addr: Int) raises:
+    """Registers an in-process descriptor (C programs that link a plugin; Python's adapters). It must stay valid for the process."""
+    var r = _enter()
+    try:
+        var e = _check_descriptor(addr, "registered", String())
+        _add(r, e^)
+    except err:
+        if addr != 0:
+            var n = String()
+            var k = Int32(0)
+            if _word(addr) >= HEADER_SIZE:
+                n = _valid_name(_word(addr + _OFF_NAME))
+                var k0 = _half(addr + _OFF_KIND)
+                if k0 >= KIND_EMBEDDER and k0 <= KIND_DECODER:
+                    k = k0
+            r[].refused.append(Refusal(String(), k, n, _reason(err)))
+            r[].generation += 1
+        _leave()
+        raise err
+    _leave()
+
+
+def plugin_load(path: String) raises:
+    """Loads a plugin library (every entry it returns, or none); a library already loaded is not read again."""
+    var r = _enter()
+    try:
+        _load(r, path)
+    except err:
+        r[].refused.append(Refusal(path, 0, String(), _reason(err)))
+        r[].generation += 1
+        _leave()
+        raise err
+    _leave()
+
+
+def plugin_count(kind: Int32) raises -> Int:
+    _check_kind(kind, True, "omx_plugin_count")
+    var r = _enter()
+    var n = 0
+    for i in range(len(r[].entries)):
+        if kind == 0 or r[].entries[i].kind == kind:
+            n += 1
+    _leave()
+    return n
+
+
+def plugin_at(kind: Int32, index: Int) raises -> Int:
+    """The descriptor of the `index`-th plugin of `kind` (0: every kind) in registration order."""
+    _check_kind(kind, True, "omx_plugin_at")
+    var r = _enter()
+    var n = 0
+    for i in range(len(r[].entries)):
+        if kind == 0 or r[].entries[i].kind == kind:
+            if n == index:
+                var a = r[].entries[i].addr
+                _leave()
+                return a
+            n += 1
+    _leave()
+    raise fail(OMX_E_ARG, "omx_plugin_at: index " + String(index) + " is past the " + String(n) + " " +
+               (kind_name(kind) + " " if kind != 0 else String()) + "plugins registered")
+
+
+def plugin_find(kind: Int32, name: String) raises -> Int:
+    _check_kind(kind, False, "omx_plugin_find")
+    var r = _enter()
+    var have = String()
+    for i in range(len(r[].entries)):
+        ref e = r[].entries[i]
+        if e.kind == kind:
+            if e.name == name:
+                var a = e.addr
+                _leave()
+                return a
+            have += (", " if have.byte_length() > 0 else "") + e.name
+    var dirs = String()
+    for d in r[].dirs:
+        dirs += (":" if dirs.byte_length() > 0 else "") + d
+    _leave()
+    if have.byte_length() == 0:
+        have = String("none")
+    if dirs.byte_length() == 0:
+        dirs = String("no folder")
+    raise fail(OMX_E_PLUGIN, "no " + kind_name(kind) + " plugin `" + name + "` is registered (" + kind_name(kind) + "s: " +
+               have + "; libraries searched in " + dirs + ")",
+               hint="put the plugin's library in a folder of " + PATH_VAR + ", or call omx_plugin_load(path)")
+
+
+def plugin_info_json(addr: Int) raises -> Int:
+    """The registered descriptor's facts as JSON (a C string kept for the process)."""
+    var r = _enter()
+    for i in range(len(r[].entries)):
+        if r[].entries[i].addr == addr:
+            var j = r[].entries[i].json
+            _leave()
+            if j == 0:
+                raise fail(OMX_E_PLUGIN, "omx_plugin_info_json: out of memory")
+            return j
+    _leave()
+    raise fail(OMX_E_ARG, "omx_plugin_info_json: that address is no registered plugin (take it from omx_plugin_find or omx_plugin_at)")
+
+
+def plugin_registry_json() raises -> Int:
+    """The whole registry as JSON: {"abi", "search_path": [...], "plugins": [info...], "refused": [{"path", "kind", "name",
+    "reason"}]}. A C string kept for the process (a new one after each change)."""
+    var r = _enter()
+    if r[].report_gen != r[].generation or r[].report == 0:
+        var s = String("{\"abi\": ") + String(PLUGIN_ABI_VERSION) + ", \"search_path\": ["
+        for i in range(len(r[].dirs)):
+            s += (", " if i > 0 else "") + json_string(r[].dirs[i])
+        s += "], \"plugins\": ["
+        for i in range(len(r[].entries)):
+            s += (", " if i > 0 else "") + _info_json(r[].entries[i])
+        s += "], \"refused\": ["
+        for i in range(len(r[].refused)):
+            ref f = r[].refused[i]
+            # each piece in its own statement: a kind_name() literal inside a conditional expression came out with the wrong length
+            var path_j = String("null")
+            if f.path.byte_length() > 0:
+                path_j = json_string(f.path)
+            var kind_j = _kind_json(f.kind)
+            var name_j = String("null")
+            if f.name.byte_length() > 0:
+                name_j = json_string(f.name)
+            s += (", " if i > 0 else "") + "{\"path\": " + path_j + ", \"kind\": " + kind_j + ", \"name\": " + name_j + \
+                 ", \"reason\": " + json_string(f.reason) + "}"
+        s += "]}"
+        r[].report = _c_copy(s)
+        r[].report_gen = r[].generation
+    var p = r[].report
+    _leave()
+    if p == 0:
+        raise fail(OMX_E_PLUGIN, "omx_plugin_registry_json: out of memory")
+    return p

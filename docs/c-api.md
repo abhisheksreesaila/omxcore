@@ -11,8 +11,9 @@ anything that can call C) connects through the same documented interface. Models
 | Its source (Mojo, `@export` functions over the engine's own types) | `mojo/capi/omxcore_robot.mojo` |
 | Python over it (ctypes, no torch) | `omxcore.robot.native` (`robot/native.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
+| The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/robot/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
 | An example plugin (EmbeddingGemma 2) | `plugins/embeddinggemma/` (package `omx_embeddinggemma`) |
-| Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py` |
+| Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py`, `tests/c/test_robot_plugins.c` + `tests/c/plugin_fixture.c` (run by `tests/test_robot_plugin_registry.py`) |
 
 What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), MP4 video decoded
 on the GPU by NVDEC (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
@@ -438,25 +439,177 @@ In Python a plugin is any object with those attributes and methods (`omxcore.rob
 `check_embedder`), found by name:
 
 ```python
-from omxcore.robot.plugins import load_embedder
+import omxcore.robot as robot
 from omxcore.robot import native
 
-gemma = load_embedder("embeddinggemma")        # the model loads on first use, not here
+gemma = robot.plugins.get("embedder", "embeddinggemma")   # the model loads on first use, not here
 idx = native.VectorIndex.for_embedder(gemma)    # records model_id, dim, normalized
 idx.add_rows(gemma.embed_frames(frames_on_gpu), episode_ids)
 idx.build()
 ids, scores = idx.search(gemma.embed_text(["put the mug in the microwave"])[0], k=10, unit="group_max")
 ```
 
-**Writing one.** A package `omx_<name>` with a factory `plugin(**kwargs)` returning the object, declared as an entry point:
+**Writing one.** A package `omx_<name>` with a factory `plugin(**kwargs)` returning the object, declared as an entry point
+(F-238: the group `omxcore.plugins`; the object also says `kind = "embedder"`, `name`, `version`, `abi = 1`, `caps`, see
+[Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238)):
 
 ```toml
-[project.entry-points."omxcore.embedders"]
+[project.entry-points."omxcore.plugins"]
 mymodel = "omx_mymodel:plugin"
 ```
 
-`pip install` it beside omxcore and `load_embedder("mymodel")` finds it. In a source checkout,
+`pip install` it beside omxcore and `robot.plugins.get("embedder", "mymodel")` finds it (the older group
+`omxcore.embedders` and `load_embedder("mymodel")` still work for one release, with a `DeprecationWarning`). In a source checkout,
 `plugins/<name>/omx_<name>/` is found without installing. `plugins/embeddinggemma/` is the worked example (EmbeddingGemma
 2, 768-d, unit length, 70 vision tokens a frame, image processing on the GPU); `python -m omxcore.robot embed
 <datasets> --out pool.parquet [--embedder NAME]` runs a plugin over LeRobot datasets, and `tests/test_robot_plugins.py`
 has a ten-line text embedder going end to end through the C interface.
+
+## Plugins: one registry for embedders, readers and decoders (F-238)
+
+One registry inside the engine (`mojo/omxcore/robot/plugins.mojo`) holds every plugin of three kinds, keyed by kind and
+name: **embedders** (frames or text in, float32 rows out), **dataset readers** (a source in, the episodes / frames / tasks
+tables out) and **video decoders** (packets in, YUV pictures out). C, `mx` and Python see the same registry: C and `mx`
+directly (native plugins only: `mx` links no Python), Python through `omxcore.robot.plugins`, which also adapts Python
+plugins into it. The rules in full are in the header's "plugins" section; the design is docs/design/robot-api.md 4.
+
+### The descriptor
+
+A plugin is a **descriptor**: a C struct that starts with the common header `omx_plugin`, then its kind's function table.
+Offsets on a 64-bit machine (`tests/c/test_robot_plugins.c` checks each with `offsetof`; the engine reads these offsets, and
+`omxcore.robot.plugins`' ctypes structs are checked against the same numbers):
+
+| struct (size) | fields (byte offset) |
+| --- | --- |
+| `omx_plugin` (56) | `size` 0 (int64: sizeof the kind's struct), `abi` 8 (int32: `OMX_PLUGIN_ABI_VERSION`, 1), `kind` 12 (int32: `OMX_PLUGIN_EMBEDDER` 1, `_READER` 2, `_DECODER` 3), `name` 16, `version` 24, `caps` 32 (uint64 `OMX_CAP_*`), `self` 40 (passed back to every function), `last_error` 48 (`const char *(*)(void *self)`, may be NULL) |
+| `omx_embedder` (96) | `base` 0, `info` 56 (`omx_embedder_info`: `model_id` 56, `dim` 64, `normalized` 72), `embed_frames` 80, `embed_text` 88 (NULL without `OMX_CAP_TEXT`) |
+| `omx_reader` (112) | `base` 0, `probe` 56, `open` 64, `info` 72, `table` 80 (an Arrow C stream), `decode` 88 and `frame_size` 96 (`OMX_CAP_OWN_FRAMES` only), `close` 104 |
+| `omx_decoder` (104) | `base` 0, `codecs` 56 (`"av01"`, `"avc1,hvc1"`), `open` 64, `send` 72, `receive` 80 (`OMX_DECODER_AGAIN` when it needs more input), `flush` 88, `close` 96 |
+| `omx_frames_view` (56) | what `embed_frames` reads: `n`, `channels`, `height`, `width`, `on_device`, `device_id`, `data` (uint8 planar RGB) |
+| `omx_picture` (96) | what `receive` writes: `width`, `height`, `on_device`, `device_id`, `plane[3]`, `pitch[3]`, `layout` (`OMX_YUV_I420` / `OMX_YUV_NV12`), `pts` |
+
+Capability flags (`caps`): `OMX_CAP_THREAD_SAFE` (bit 0, any kind); embedders `OMX_CAP_TEXT`, `OMX_CAP_DEVICE_INPUT`,
+`OMX_CAP_HOST_INPUT` (bits 8-10); readers `OMX_CAP_VIDEO_REFS`, `OMX_CAP_OWN_FRAMES`, `OMX_CAP_VECTORS` (bits 16-18); decoders
+`OMX_CAP_HOST_OUTPUT`, `OMX_CAP_DEVICE_OUTPUT` (bits 24-25). Python plugins name the same flags in a set:
+`caps = {"text", "device_input"}`.
+
+**Versioning.** `size` says how much of the struct the plugin was built with; the engine reads nothing past it. A later
+plugin ABI adds optional fields at the end (gated by `size` and a cap flag) without a bump; only a change to an existing
+field bumps `OMX_PLUGIN_ABI_VERSION`, and a descriptor of another ABI is refused. `omx_plugin_entry` receives the engine's
+ABI, so one library can serve several.
+
+**What the engine checks** when it registers a descriptor (each refusal is `OMX_E_PLUGIN`, its message naming the plugin,
+the library and the rule): `size` at least the header (56) and, for a library, the kind's whole struct; `abi` 1; a known
+`kind`; `name` 1 .. 64 of `[a-z0-9_]`; `version` 1 .. 256 bytes of text; the kind's functions not NULL (embedder
+`embed_frames`, and `embed_text` with `OMX_CAP_TEXT`; reader `probe`, `open`, `info`, `table`, `close`, and `decode` /
+`frame_size` with `OMX_CAP_OWN_FRAMES`; decoder `codecs`, `open`, `send`, `receive`, `flush`, `close`, and an output cap);
+an embedder's `info` (`model_id` 1 .. 4096 bytes, `dim` 1 .. 65536, `normalized` 0 / 1); no plugin of the same kind and
+name already registered. A plugin's functions return `omx_status`, never abort or print, and leave the reason for
+`last_error(self)`, which the engine copies at once. The engine calls one plugin session from one thread at a time unless
+the plugin sets `OMX_CAP_THREAD_SAFE`.
+
+### Where plugins come from
+
+In this order of precedence (a later plugin with a kind and name already taken is refused, and listed with the reason):
+
+1. **Built in**: reader `lerobot`, decoder `nvdec`. Their descriptors are header-only (`size` 56: the engine runs them
+   itself; F-240 / F-241 put them behind the same tables).
+2. **Libraries**: on the registry's first use in a process (any `omx_plugin_*` call), every `*.so` / `*.dylib` in, in order,
+   the folders of **`OMXCORE_PLUGIN_PATH`** (colon-separated), `<the folder of libomxcore_robot.so>/omxcore/plugins/`, and in a
+   source checkout `plugins/<name>/build/` (sorted). A library that does not load, exports no `omx_plugin_entry`, serves no
+   descriptor for this ABI or returns one that breaks a rule is refused whole; during this scan a refusal is not an error of
+   the call that triggered it (`omx_plugin_registry_json` lists it). `omx_plugin_load(path)` loads one more at any time and
+   returns the refusal as its status (`OMX_E_IO` for a missing file). A library is read once (the same real path again is
+   `OMX_OK`) and never unloaded.
+3. **In process**: `omx_plugin_register(&descriptor)`, for a program that links a plugin in, and for Python's adapters.
+   A registered descriptor may be header-only (a front end runs it).
+
+### The calls
+
+| | |
+| --- | --- |
+| `omx_plugin_register(p)` | register an in-process descriptor (valid for the process) |
+| `omx_plugin_load(path)` | load a library now |
+| `omx_plugin_count(kind)` | plugins of a kind, `0` for every kind |
+| `omx_plugin_at(kind, i)` | the i-th, in registration order (built-ins first) |
+| `omx_plugin_find(kind, name)` | by name; NULL with `OMX_E_PLUGIN` naming what is there and the folders searched |
+| `omx_plugin_info_json(p)` | `{"kind", "name", "version", "abi", "size", "caps", "caps_bits", "source", "path", "table", ...}` plus embedder `model_id` / `dim` / `normalized`, decoder `codecs` |
+| `omx_plugin_registry_json()` | `{"abi", "search_path", "plugins": [...], "refused": [{"path", "kind", "name", "reason"}]}` |
+
+A found plugin is called through its table: cast the `const omx_plugin *` to the kind's struct when its `size` covers it.
+```
+const omx_plugin *p = omx_plugin_find(OMX_PLUGIN_EMBEDDER, "meancolor");
+const omx_embedder *e = (const omx_embedder *)p;           /* p->size >= sizeof(omx_embedder) */
+omx_frames_view v = { .n = n, .channels = 3, .height = h, .width = w, .data = frames };
+omx_status s = e->embed_frames(p->self, &v, rows);          /* rows: n * e->info.dim floats */
+```
+
+### A minimal plugin in C
+
+One embedder (each frame's mean red, green and blue, plus a constant, normalised to unit length), the whole library. Build
+it with `cc -shared -fPIC -I include meanrgb.c -o build/plugins/libmeanrgb.so -lm` and point `OMXCORE_PLUGIN_PATH` at
+`build/plugins` (the docs test compiles and loads it):
+
+```c plugin
+#include <math.h>
+#include <stddef.h>
+#include "omxcore_robot.h"
+
+static const char *last_error(void *self) { (void)self; return "frames must have 3 channels"; }
+
+static omx_status embed_frames(void *self, const omx_frames_view *f, float *out) {
+    (void)self;
+    if (f->channels != 3 || f->on_device) return OMX_E_ARG;
+    int64_t px = f->height * f->width;
+    for (int64_t i = 0; i < f->n; i++) {
+        double v[4] = { 0, 0, 0, 255 }, norm = 0;
+        for (int c = 0; c < 3; c++) {
+            for (int64_t k = 0; k < px; k++) v[c] += f->data[(i * 3 + c) * px + k];
+            v[c] /= (double)px;
+        }
+        for (int j = 0; j < 4; j++) norm += v[j] * v[j];
+        for (int j = 0; j < 4; j++) out[i * 4 + j] = (float)(v[j] / sqrt(norm));
+    }
+    return OMX_OK;
+}
+
+static const omx_embedder meanrgb = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER,
+              .name = "meanrgb", .version = "1.0", .caps = OMX_CAP_HOST_INPUT | OMX_CAP_THREAD_SAFE,
+              .self = NULL, .last_error = last_error },
+    .info = { .model_id = "example/meanrgb@1", .dim = 4, .normalized = 1 },
+    .embed_frames = embed_frames,
+    .embed_text = NULL,                          /* no OMX_CAP_TEXT */
+};
+
+const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) {
+    static const omx_plugin *entries[] = { &meanrgb.base };
+    if (host_abi != OMX_PLUGIN_ABI_VERSION) { *count = 0; return NULL; }
+    *count = 1;
+    return entries;
+}
+```
+
+### Python
+
+```python
+import omxcore.robot as robot
+
+robot.plugins.list()                              # every plugin: PluginInfo(kind, name, version, abi, caps, source, path, ...)
+robot.plugins.list("decoder")                     # one kind
+m = robot.plugins.get("embedder", "meanrgb")      # a native plugin: NativePlugin (model_id, dim, embed_frames(frames) over its table)
+g = robot.plugins.get("embedder", "embeddinggemma")   # a Python plugin: the object its factory made
+robot.plugins.load_library("build/plugins/libmeanrgb.so")   # a library now (else found on OMXCORE_PLUGIN_PATH)
+robot.plugins.register(MyEmbedder())              # an object of your own, now in the engine's registry too
+robot.plugins.refused()                           # what was refused, with the reason
+```
+
+Python plugins are found through the entry point group **`omxcore.plugins`**: an entry point loads to a factory
+`plugin(**options)` (cheap: load a model on first use, since `list()` makes one of each) returning an object with `kind`,
+`name`, `version`, `abi`, `caps` and its kind's methods, or to a string, the path of a native library. The group
+`omxcore.embedders` is still read as embedders for one release (`DeprecationWarning`), as is `load_embedder(name)`; an
+F-230 embedder without `kind` / `name` / `version` / `caps` gets kind embedder, the entry point's name and `text` in its
+caps. A Python plugin is adapted into the engine's registry when first made: an embedder gets a full `omx_embedder` table
+whose functions are ctypes callbacks into the object (so C code, and the engine's embed pipeline in F-239, call it like a
+native one; `tests/test_robot_plugin_registry.py` calls one from C), readers and decoders a header-only entry until their
+adapters (F-241, F-240).

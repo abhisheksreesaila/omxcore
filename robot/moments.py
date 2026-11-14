@@ -100,7 +100,7 @@ class Moments:
         return out
 
     def _phrase_vector(self, phrase: str, embedder) -> np.ndarray:
-        from .plugins import load_embedder
+        from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
         if embedder is None:
             name = (self.embedder_info or {}).get("plugin", "embeddinggemma")
             embedder = load_embedder(name)
