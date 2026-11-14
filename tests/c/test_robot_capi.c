@@ -1,0 +1,512 @@
+/*
+ * F-230: every function of include/omxcore_robot.h, called from C the way a third party would, against a brute force
+ * written here. Built and run by tests/test_robot_capi.py:
+ *
+ *   cc -std=c11 -O1 -Wall -Werror tests/c/test_robot_capi.c -I include -L build -lomxcore_robot -Wl,-rpath,build \
+ *      -lpthread -lm -o test_robot_capi
+ *   ./test_robot_capi <video.mp4 or -> <scratch dir>
+ *
+ * Vectors are small integers, so every dot product is exact and the CPU, the GPU and the brute force must agree on ids
+ * and scores exactly (OMX_VEC_GROUP_MEAN normalises, so its scores are compared within 1e-5). The video part needs an
+ * AV1 MP4 and NVDEC; with "-" or without NVDEC it checks the error paths that need neither. Prints "ok <check>" per
+ * check and "PASS" at the end; exits 1 on the first failure.
+ */
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "omxcore_robot.h"
+
+static int checks = 0;
+
+#define CHECK(cond, ...)                                                                                     \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond);                                  \
+            fprintf(stderr, __VA_ARGS__);                                                                    \
+            fprintf(stderr, " (last error: %s)\n", omx_last_error());                                       \
+            exit(1);                                                                                         \
+        }                                                                                                    \
+        checks++;                                                                                            \
+    } while (0)
+
+/* a call that must fail with `code` and leave a message naming `word` */
+#define FAILS(call, code, word)                                                                              \
+    do {                                                                                                     \
+        omx_status rc_ = (call);                                                                             \
+        CHECK(rc_ == (code), "%s returned %d, wanted %d", #call, rc_, (code));                               \
+        CHECK(strstr(omx_last_error(), (word)) != NULL, "message '%s' lacks '%s'", omx_last_error(), (word)); \
+    } while (0)
+
+#define OK(call)                                                                                             \
+    do {                                                                                                     \
+        omx_status rc_ = (call);                                                                             \
+        CHECK(rc_ == OMX_OK, "%s returned %d", #call, rc_);                                                  \
+    } while (0)
+
+/* ---- the brute force -------------------------------------------------------------------------------------------- */
+
+enum { DIM = 8, ROWS = 300, GROUPS = 30, GAP = 7 }; /* group GAP has no rows */
+
+static float vecs[ROWS * DIM];
+static int64_t groups_of[ROWS];
+
+static unsigned rnd_state = 12345;
+static int rnd(int lo, int hi) { /* lo .. hi inclusive */
+    rnd_state = rnd_state * 1103515245u + 12345u;
+    return lo + (int)((rnd_state >> 16) % (unsigned)(hi - lo + 1));
+}
+
+static int bit(const uint8_t *m, int64_t i) { return m == NULL || ((m[i >> 3] >> (i & 7)) & 1); }
+
+typedef struct { int64_t id; double score; } hit;
+
+static int by_score(const void *a, const void *b) {
+    const hit *x = a, *y = b;
+    if (x->score != y->score) return x->score > y->score ? -1 : 1;
+    return x->id < y->id ? -1 : (x->id > y->id);
+}
+
+static void group_means(double *means /* GROUPS * DIM, normalised */) {
+    memset(means, 0, sizeof(double) * GROUPS * DIM);
+    for (int r = 0; r < ROWS; r++)
+        for (int d = 0; d < DIM; d++) means[groups_of[r] * DIM + d] += vecs[r * DIM + d];
+    for (int g = 0; g < GROUPS; g++) {
+        double n = 0;
+        for (int d = 0; d < DIM; d++) n += means[g * DIM + d] * means[g * DIM + d];
+        n = sqrt(n);
+        for (int d = 0; d < DIM; d++) means[g * DIM + d] = n > 0 ? means[g * DIM + d] / n : 0;
+    }
+}
+
+static int excluded(int64_t g, const int64_t *ex, int nex) {
+    for (int i = 0; i < nex; i++)
+        if (ex[i] == g) return 1;
+    return 0;
+}
+
+/* the reference answer: `want` gets up to k hits, returns how many */
+static int brute(const float *q, int k, int unit, const uint8_t *keep, const int64_t *ex, int nex, hit *want) {
+    static hit all[ROWS + GROUPS];
+    int m = 0;
+    if (unit == OMX_VEC_ROWS) {
+        for (int r = 0; r < ROWS; r++) {
+            if (!bit(keep, r) || excluded(groups_of[r], ex, nex)) continue;
+            double s = 0;
+            for (int d = 0; d < DIM; d++) s += (double)vecs[r * DIM + d] * q[d];
+            all[m++] = (hit){r, s};
+        }
+    } else if (unit == OMX_VEC_GROUP_MAX) {
+        for (int g = 0; g < GROUPS; g++) {
+            if (excluded(g, ex, nex)) continue;
+            int any = 0;
+            double best = 0;
+            for (int r = 0; r < ROWS; r++) {
+                if (groups_of[r] != g || !bit(keep, r)) continue;
+                double s = 0;
+                for (int d = 0; d < DIM; d++) s += (double)vecs[r * DIM + d] * q[d];
+                if (!any || s > best) best = s;
+                any = 1;
+            }
+            if (any) all[m++] = (hit){g, best};
+        }
+    } else {
+        double means[GROUPS * DIM];
+        group_means(means);
+        for (int g = 0; g < GROUPS; g++) {
+            if (g == GAP || !bit(keep, g) || excluded(g, ex, nex)) continue;
+            double s = 0;
+            for (int d = 0; d < DIM; d++) s += (double)(float)means[g * DIM + d] * q[d];
+            all[m++] = (hit){g, s};
+        }
+    }
+    qsort(all, m, sizeof(hit), by_score);
+    int n = m < k ? m : k;
+    memcpy(want, all, sizeof(hit) * n);
+    return n;
+}
+
+static void same(omx_vec *h, const float *q, int k, int unit, const uint8_t *keep, int64_t keep_bytes,
+                 const int64_t *ex, int nex, int64_t device, const char *label) {
+    int64_t ids[OMX_VEC_MAX_K], count = -1;
+    float scores[OMX_VEC_MAX_K];
+    hit want[OMX_VEC_MAX_K];
+    OK(omx_vec_search(h, q, DIM, k, unit, keep, keep_bytes, ex, nex, device, ids, scores, &count));
+    int n = brute(q, k, unit, keep, ex, nex, want);
+    CHECK(count == n, "%s: %lld answers, wanted %d", label, (long long)count, n);
+    for (int i = 0; i < n; i++) {
+        double tol = unit == OMX_VEC_GROUP_MEAN ? 1e-5 : 0;
+        CHECK(fabs(scores[i] - want[i].score) <= tol, "%s: score %d is %g, wanted %g", label, i, scores[i], want[i].score);
+        int tie = unit == OMX_VEC_GROUP_MEAN && ((i > 0 && fabs(want[i - 1].score - want[i].score) < 1e-5) ||
+                                                 (i + 1 < n && fabs(want[i + 1].score - want[i].score) < 1e-5));
+        CHECK(tie || ids[i] == want[i].id, "%s: id %d is %lld, wanted %lld", label, i, (long long)ids[i],
+              (long long)want[i].id);
+    }
+}
+
+/* ---- threads: two indexes searched at once ---------------------------------------------------------------------- */
+
+typedef struct { omx_vec *h; int64_t device; int64_t first[10]; int failures; } job;
+
+static void *search_many(void *arg) {
+    job *j = arg;
+    float q[DIM];
+    for (int d = 0; d < DIM; d++) q[d] = (float)(d % 3) - 1;
+    for (int round = 0; round < 200; round++) {
+        int64_t ids[10], count = 0;
+        float scores[10];
+        if (omx_vec_search(j->h, q, DIM, 10, OMX_VEC_ROWS, NULL, 0, NULL, 0, j->device, ids, scores, &count) != OMX_OK ||
+            count != 10 || memcmp(ids, j->first, sizeof ids) != 0)
+            j->failures++;
+    }
+    return NULL;
+}
+
+/* copies the new thread's last error (freed when the thread ends) and fails a call of its own */
+static void *fresh_thread_error(void *out) {
+    snprintf((char *)out, 256, "%s", omx_last_error());
+    omx_vec *h = NULL;
+    (void)omx_vec_create(-1, &h);
+    return NULL;
+}
+
+/* ---- the vector checks ------------------------------------------------------------------------------------------ */
+
+static omx_vec *make_index(int use_gpu) {
+    omx_vec *h = NULL;
+    OK(omx_vec_create(DIM, &h));
+    CHECK(h != NULL, "a handle");
+    OK(omx_vec_add_rows(h, vecs, 100, groups_of));                    /* in two parts: rows append */
+    OK(omx_vec_add_rows(h, vecs + 100 * DIM, ROWS - 100, groups_of + 100));
+    OK(omx_vec_build(h, use_gpu));
+    return h;
+}
+
+static void test_vectors(void) {
+    for (int r = 0; r < ROWS; r++) {
+        int64_t g = rnd(0, GROUPS - 1);
+        groups_of[r] = g == GAP ? GAP + 1 : g;
+        for (int d = 0; d < DIM; d++) vecs[r * DIM + d] = (float)rnd(-4, 4);
+    }
+    CHECK(omx_robot_abi_version() == OMX_ROBOT_ABI_VERSION, "abi version %d", omx_robot_abi_version());
+    printf("ok abi version\n");
+
+    /* create errors */
+    omx_vec *bad = (omx_vec *)1;
+    FAILS(omx_vec_create(0, &bad), OMX_E_ARG, "dim");
+    CHECK(bad == NULL, "out is cleared on failure");
+    FAILS(omx_vec_create(-5, &bad), OMX_E_ARG, "dim");
+    FAILS(omx_vec_create(8, NULL), OMX_E_ARG, "NULL");
+
+    /* NULL handles */
+    CHECK(omx_vec_rows(NULL) == OMX_E_HANDLE, "rows(NULL)");
+    CHECK(omx_vec_dim(NULL) == OMX_E_HANDLE, "dim(NULL)");
+    CHECK(omx_vec_groups(NULL) == OMX_E_HANDLE, "groups(NULL)");
+    CHECK(omx_vec_on_gpu(NULL) == OMX_E_HANDLE, "on_gpu(NULL)");
+    CHECK(omx_vec_normalized(NULL) == OMX_E_HANDLE, "normalized(NULL)");
+    CHECK(omx_vec_model_id(NULL) == NULL, "model_id(NULL)");
+    FAILS(omx_vec_add_rows(NULL, vecs, 1, NULL), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_vec_build(NULL, 0), OMX_E_HANDLE, "NULL handle");
+    omx_vec_free(NULL);
+    printf("ok create and NULL handles\n");
+
+    /* add_rows errors and the state before build */
+    omx_vec *h = NULL;
+    OK(omx_vec_create(DIM, &h));
+    CHECK(omx_vec_dim(h) == DIM && omx_vec_rows(h) == 0 && omx_vec_groups(h) == 0, "an empty index");
+    float q[DIM] = {1, -2, 0, 3, 1, 0, -1, 2};
+    int64_t ids[OMX_VEC_MAX_K], count = 0;
+    float scores[OMX_VEC_MAX_K];
+    FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_CPU, ids, scores, &count), OMX_E_STATE, "build");
+    FAILS(omx_vec_add_rows(h, NULL, 3, NULL), OMX_E_ARG, "NULL");
+    FAILS(omx_vec_add_rows(h, vecs, -1, NULL), OMX_E_ARG, "n must be");
+    int64_t neg[2] = {0, -3};
+    FAILS(omx_vec_add_rows(h, vecs, 2, neg), OMX_E_ARG, "group id -3");
+    CHECK(omx_vec_rows(h) == 0, "a refused add adds nothing");
+    OK(omx_vec_add_rows(h, vecs, 4, groups_of));
+    FAILS(omx_vec_add_rows(h, vecs, 4, NULL), OMX_E_ARG, "every row has a group id");
+    CHECK(omx_vec_rows(h) == 4, "4 rows");
+    FAILS(omx_vec_group_vector(h, neg, 1, q), OMX_E_STATE, "build");
+    omx_vec_free(h);
+    printf("ok add_rows errors\n");
+
+    /* the embedder metadata and the normalisation check */
+    OK(omx_vec_create(2, &h));
+    CHECK(strcmp(omx_vec_model_id(h), "") == 0 && omx_vec_normalized(h) == 0, "no embedder yet");
+    FAILS(omx_vec_set_embedder(h, "m", 3, 1), OMX_E_ARG, "3-wide");
+    FAILS(omx_vec_set_embedder(h, NULL, 2, 1), OMX_E_ARG, "NULL");
+    FAILS(omx_vec_set_embedder(h, "", 2, 1), OMX_E_ARG, "bytes");
+    FAILS(omx_vec_set_embedder(h, "m", 2, 7), OMX_E_ARG, "0 or 1");
+    FAILS(omx_vec_set_embedder(NULL, "m", 2, 1), OMX_E_HANDLE, "NULL handle");
+    OK(omx_vec_set_embedder(h, "example/unit-model@1", 2, 1));
+    CHECK(strcmp(omx_vec_model_id(h), "example/unit-model@1") == 0, "model id %s", omx_vec_model_id(h));
+    CHECK(omx_vec_normalized(h) == 1, "normalised");
+    float unit_rows[4] = {0.6f, 0.8f, 1.0f, 0.0f}, long_row[4] = {0.6f, 0.8f, 3.0f, 4.0f};
+    OK(omx_vec_add_rows(h, unit_rows, 2, NULL));
+    FAILS(omx_vec_add_rows(h, long_row, 2, NULL), OMX_E_ARG, "row 1");
+    CHECK(omx_vec_rows(h) == 2, "the refused batch added nothing");
+    omx_vec_free(h);
+    printf("ok embedder metadata\n");
+
+    /* answers equal the brute force, CPU and GPU, every unit, filters and exclusions */
+    int gpu = omx_gpu_available();
+    uint8_t keep_rows[(ROWS + 7) / 8], keep_groups[(GROUPS + 7) / 8];
+    for (int i = 0; i < (int)sizeof keep_rows; i++) keep_rows[i] = (uint8_t)rnd(0, 255);
+    for (int i = 0; i < (int)sizeof keep_groups; i++) keep_groups[i] = (uint8_t)rnd(0, 255);
+    int64_t ex[3] = {2, 5, 11};
+    for (int use_gpu = 0; use_gpu <= gpu; use_gpu++) {
+        h = make_index(use_gpu);
+        CHECK(omx_vec_rows(h) == ROWS && omx_vec_groups(h) == GROUPS, "rows %lld groups %lld",
+              (long long)omx_vec_rows(h), (long long)omx_vec_groups(h));
+        CHECK(omx_vec_on_gpu(h) == use_gpu, "on gpu %d", omx_vec_on_gpu(h));
+        int64_t dev = use_gpu ? OMX_DEVICE_GPU : OMX_DEVICE_CPU;
+        const char *where = use_gpu ? "gpu" : "cpu";
+        for (int t = 0; t < 5; t++) {
+            float qq[DIM];
+            for (int d = 0; d < DIM; d++) qq[d] = (float)rnd(-3, 3);
+            int ks[3] = {1, 7, 40};
+            for (int ki = 0; ki < 3; ki++) {
+                int k = ks[ki];
+                same(h, qq, k, OMX_VEC_ROWS, NULL, 0, NULL, 0, dev, where);
+                same(h, qq, k, OMX_VEC_ROWS, keep_rows, sizeof keep_rows, ex, 3, dev, where);
+                same(h, qq, k, OMX_VEC_GROUP_MAX, NULL, 0, NULL, 0, dev, where);
+                same(h, qq, k, OMX_VEC_GROUP_MAX, keep_rows, sizeof keep_rows, ex, 3, dev, where);
+                same(h, qq, k, OMX_VEC_GROUP_MEAN, NULL, 0, NULL, 0, dev, where);
+                same(h, qq, k, OMX_VEC_GROUP_MEAN, keep_groups, sizeof keep_groups, ex, 3, dev, where);
+                same(h, qq, k, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_AUTO, where);
+            }
+        }
+        /* k larger than the answers: every group but the gap and the exclusions */
+        same(h, q, OMX_VEC_MAX_K, OMX_VEC_GROUP_MEAN, NULL, 0, ex, 3, dev, where);
+        OK(omx_vec_search(h, q, DIM, OMX_VEC_MAX_K, OMX_VEC_GROUP_MEAN, NULL, 0, ex, 3, dev, ids, scores, &count));
+        CHECK(count == GROUPS - 1 - 3, "%lld groups answer", (long long)count);
+
+        /* group_vector: the normalised mean of the groups' means */
+        int64_t like[2] = {3, 9};
+        float gv[DIM];
+        OK(omx_vec_group_vector(h, like, 2, gv));
+        double means[GROUPS * DIM], want[DIM], n2 = 0;
+        group_means(means);
+        for (int d = 0; d < DIM; d++) {
+            want[d] = (double)(float)means[3 * DIM + d] + (double)(float)means[9 * DIM + d];
+            n2 += want[d] * want[d];
+        }
+        for (int d = 0; d < DIM; d++) CHECK(fabs(gv[d] - want[d] / sqrt(n2)) < 1e-6, "group vector %d", d);
+        same(h, gv, 10, OMX_VEC_GROUP_MEAN, NULL, 0, like, 2, dev, "by example");
+        FAILS(omx_vec_group_vector(h, like, 0, gv), OMX_E_ARG, "at least one");
+        int64_t nog[1] = {GROUPS};
+        FAILS(omx_vec_group_vector(h, nog, 1, gv), OMX_E_ARG, "no group 30");
+
+        /* search errors */
+        FAILS(omx_vec_search(h, q, DIM, 0, OMX_VEC_ROWS, NULL, 0, NULL, 0, dev, ids, scores, &count), OMX_E_ARG, "k is 1 .. 512");
+        CHECK(count == 0, "count cleared on failure");
+        FAILS(omx_vec_search(h, q, DIM, 513, OMX_VEC_ROWS, NULL, 0, NULL, 0, dev, ids, scores, &count), OMX_E_ARG, "not 513");
+        FAILS(omx_vec_search(h, q, DIM - 1, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, dev, ids, scores, &count), OMX_E_ARG, "the query has 7 values, the index 8");
+        FAILS(omx_vec_search(h, q, DIM, 5, 3, NULL, 0, NULL, 0, dev, ids, scores, &count), OMX_E_ARG, "unknown unit");
+        FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, 2, ids, scores, &count), OMX_E_ARG, "device");
+        FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, keep_rows, 3, NULL, 0, dev, ids, scores, &count), OMX_E_ARG, "38 needed");
+        FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, nog, 1, dev, ids, scores, &count), OMX_E_ARG, "no group 30");
+        FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 2, dev, ids, scores, &count), OMX_E_ARG, "exclude");
+        FAILS(omx_vec_search(h, NULL, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, dev, ids, scores, &count), OMX_E_ARG, "NULL");
+        FAILS(omx_vec_search(NULL, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, dev, ids, scores, &count), OMX_E_HANDLE, "NULL handle");
+        if (!use_gpu)
+            FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_GPU, ids, scores, &count),
+                  gpu ? OMX_E_STATE : OMX_E_NO_GPU, gpu ? "not on the GPU" : "GPU");
+        /* adding rows unbuilds */
+        OK(omx_vec_add_rows(h, vecs, 1, groups_of));
+        FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_CPU, ids, scores, &count), OMX_E_STATE, "build");
+        omx_vec_free(h);
+        printf("ok search equals the brute force on the %s, and its errors\n", where);
+    }
+
+    /* an index without groups: rows only */
+    OK(omx_vec_create(DIM, &h));
+    OK(omx_vec_add_rows(h, vecs, ROWS, NULL));
+    OK(omx_vec_build(h, 0));
+    CHECK(omx_vec_groups(h) == 0, "no groups");
+    FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_GROUP_MAX, NULL, 0, NULL, 0, OMX_DEVICE_CPU, ids, scores, &count), OMX_E_ARG, "no groups");
+    FAILS(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, ex, 1, OMX_DEVICE_CPU, ids, scores, &count), OMX_E_ARG, "has none");
+    OK(omx_vec_search(h, q, DIM, 5, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_CPU, ids, scores, &count));
+    CHECK(count == 5, "5 rows");
+    omx_vec_free(h);
+    printf("ok an index without groups\n");
+
+    /* two threads, two indexes, at once (GPU and CPU when there is a GPU) */
+    job jobs[2];
+    pthread_t th[2];
+    for (int i = 0; i < 2; i++) {
+        jobs[i].h = make_index(gpu && i == 0);
+        jobs[i].device = gpu && i == 0 ? OMX_DEVICE_GPU : OMX_DEVICE_CPU;
+        jobs[i].failures = 0;
+        float qq[DIM];
+        for (int d = 0; d < DIM; d++) qq[d] = (float)(d % 3) - 1;
+        float sc[10];
+        int64_t c = 0;
+        OK(omx_vec_search(jobs[i].h, qq, DIM, 10, OMX_VEC_ROWS, NULL, 0, NULL, 0, jobs[i].device, jobs[i].first, sc, &c));
+    }
+    for (int i = 0; i < 2; i++) CHECK(pthread_create(&th[i], NULL, search_many, &jobs[i]) == 0, "thread");
+    for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
+    for (int i = 0; i < 2; i++) {
+        CHECK(jobs[i].failures == 0, "thread %d: %d searches differed", i, jobs[i].failures);
+        omx_vec_free(jobs[i].h);
+    }
+    printf("ok two threads search two indexes at once\n");
+
+    /* the last error is per thread: a failure on another thread does not change this thread's */
+    FAILS(omx_vec_create(0, &bad), OMX_E_ARG, "dim must be");
+    pthread_t other;
+    char theirs[256] = "unset";
+    CHECK(pthread_create(&other, NULL, fresh_thread_error, theirs) == 0, "thread");
+    pthread_join(other, NULL);
+    CHECK(strcmp(theirs, "") == 0, "a fresh thread has no error: '%s'", theirs);
+    CHECK(strstr(omx_last_error(), "dim must be") != NULL, "this thread's error stays");
+    printf("ok last error is per thread\n");
+}
+
+/* ---- video ------------------------------------------------------------------------------------------------------ */
+
+static void write_file(const char *path, const void *data, size_t n) {
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "open %s", path);
+    CHECK(fwrite(data, 1, n, f) == n, "write %s", path);
+    fclose(f);
+}
+
+static void test_video(const char *mp4, const char *scratch) {
+    char path[4096];
+    omx_video *v = (omx_video *)1;
+    snprintf(path, sizeof path, "%s/no-such-file.mp4", scratch);
+    FAILS(omx_video_open(path, &v), OMX_E_IO, "cannot be opened");
+    CHECK(v == NULL, "out cleared");
+    FAILS(omx_video_open(NULL, &v), OMX_E_ARG, "NULL");
+    FAILS(omx_video_open(path, NULL), OMX_E_ARG, "NULL");
+    CHECK(omx_video_width(NULL) == OMX_E_HANDLE && omx_video_height(NULL) == OMX_E_HANDLE &&
+          omx_video_frame_count(NULL) == OMX_E_HANDLE && omx_video_duration(NULL) == -1.0, "NULL video getters");
+    double t0 = 0;
+    uint8_t one;
+    FAILS(omx_video_frames(NULL, &t0, 1, &one, 1), OMX_E_HANDLE, "NULL handle");
+    omx_frames *fr = (omx_frames *)1;
+    FAILS(omx_video_frames_device(NULL, &t0, 1, &fr), OMX_E_HANDLE, "NULL handle");
+    CHECK(fr == NULL, "out cleared");
+    CHECK(omx_frames_device_ptr(NULL) == 0 && omx_frames_device_id(NULL) == OMX_E_HANDLE, "NULL frames getters");
+    int64_t shape[4];
+    FAILS(omx_frames_shape(NULL, shape), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_frames_copy_to_host(NULL, &one, 1), OMX_E_HANDLE, "NULL handle");
+    omx_video_free(NULL);
+    omx_frames_free(NULL);
+    printf("ok video: missing file, NULL arguments\n");
+
+    if (!omx_nvdec_available()) {
+        snprintf(path, sizeof path, "%s/garbage.mp4", scratch);
+        write_file(path, "not an mp4 at all, just bytes", 29);
+        FAILS(omx_video_open(path, &v), OMX_E_NO_GPU, "NVDEC");
+        printf("ok video: no NVDEC here, open says so (decode checks skipped)\n");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/garbage.mp4", scratch);
+    write_file(path, "not an mp4 at all, just bytes", 29);
+    FAILS(omx_video_open(path, &v), OMX_E_FORMAT, "");
+    CHECK(strlen(omx_last_error()) > 0, "a message");
+    CHECK(v == NULL, "out cleared");
+    printf("ok video: a file that is not an MP4 -> OMX_E_FORMAT (%s)\n", omx_last_error());
+    if (strcmp(mp4, "-") == 0) {
+        printf("ok video: no MP4 given, decode checks skipped\n");
+        return;
+    }
+
+    /* truncated copies of the real file: the sample table points past the end */
+    FILE *f = fopen(mp4, "rb");
+    CHECK(f != NULL, "open %s", mp4);
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *bytes = malloc((size_t)size);
+    CHECK(fread(bytes, 1, (size_t)size, f) == (size_t)size, "read %s", mp4);
+    fclose(f);
+    long cuts[3] = {size / 2, size - 1, 100};
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s/truncated-%d.mp4", scratch, i);
+        write_file(path, bytes, (size_t)cuts[i]);
+        FAILS(omx_video_open(path, &v), OMX_E_FORMAT, "");
+        CHECK(v == NULL, "out cleared");
+        printf("ok video: truncated to %ld of %ld bytes -> OMX_E_FORMAT (%s)\n", cuts[i], size, omx_last_error());
+    }
+    free(bytes);
+
+    OK(omx_video_open(mp4, &v));
+    int64_t w = omx_video_width(v), h = omx_video_height(v), nf = omx_video_frame_count(v);
+    double dur = omx_video_duration(v);
+    CHECK(w > 0 && h > 0 && nf > 0 && dur > 0, "w %lld h %lld frames %lld duration %g", (long long)w, (long long)h,
+          (long long)nf, dur);
+    printf("ok video: %lld x %lld, %lld frames, %.3f s\n", (long long)w, (long long)h, (long long)nf, dur);
+
+    double times[4] = {0.0, dur / 2, 0.0, dur - 1e-3};
+    size_t one_frame = (size_t)(3 * w * h), need = 4 * one_frame;
+    uint8_t *host = malloc(need), *back = malloc(need);
+    OK(omx_video_frames(v, times, 4, host, (int64_t)need));
+    CHECK(memcmp(host, host + 2 * one_frame, one_frame) == 0, "the same time gives the same frame");
+    int varied = 0;
+    for (size_t i = 1; i < one_frame && !varied; i++) varied = host[i] != host[0];
+    CHECK(varied, "a frame is not one flat colour");
+    CHECK(memcmp(host, host + one_frame, one_frame) != 0, "0 s and the middle differ");
+
+    /* frame errors */
+    double nan_t = NAN, late = dur + 1.0, neg = -1.0;
+    FAILS(omx_video_frames(v, &nan_t, 1, host, (int64_t)need), OMX_E_ARG, "NaN");
+    FAILS(omx_video_frames(v, &late, 1, host, (int64_t)need), OMX_E_ARG, "past the end");
+    FAILS(omx_video_frames(v, times, 0, host, (int64_t)need), OMX_E_ARG, "times");
+    FAILS(omx_video_frames(v, NULL, 1, host, (int64_t)need), OMX_E_ARG, "times");
+    FAILS(omx_video_frames(v, times, 4, host, (int64_t)need - 1), OMX_E_ARG, "needed");
+    FAILS(omx_video_frames(v, times, 4, NULL, (int64_t)need), OMX_E_ARG, "NULL");
+    OK(omx_video_frames(v, &neg, 1, back, (int64_t)need));            /* before the first frame: the first */
+    CHECK(memcmp(back, host, one_frame) == 0, "a negative time shows the first frame");
+    printf("ok video: frames at times, and their errors\n");
+
+    /* the device path: same bytes, a device pointer, valid after the video is freed */
+    OK(omx_video_frames_device(v, times, 4, &fr));
+    CHECK(fr != NULL, "frames handle");
+    OK(omx_frames_shape(fr, shape));
+    CHECK(shape[0] == 4 && shape[1] == 3 && shape[2] == h && shape[3] == w, "shape");
+    FAILS(omx_frames_shape(fr, NULL), OMX_E_ARG, "NULL");
+    CHECK(omx_frames_device_ptr(fr) != 0, "a device pointer");
+    CHECK(omx_frames_device_id(fr) == 0, "device 0");
+    FAILS(omx_video_frames_device(v, &late, 1, &fr), OMX_E_ARG, "past the end");
+    CHECK(fr == NULL, "out cleared on failure");
+    OK(omx_video_frames_device(v, times, 4, &fr));
+    omx_video_free(v);                                                 /* the frames outlive their video */
+    memset(back, 0, need);
+    FAILS(omx_frames_copy_to_host(fr, back, (int64_t)need - 1), OMX_E_ARG, "needed");
+    OK(omx_frames_copy_to_host(fr, back, (int64_t)need));
+    CHECK(memcmp(back, host, need) == 0, "device frames equal the host copy");
+    omx_frames_free(fr);
+    printf("ok video: device frames equal the host frames and outlive the video\n");
+
+    /* a second session on the same file, many frames, reopened */
+    OK(omx_video_open(mp4, &v));
+    int n = nf < 64 ? (int)nf : 64;
+    double *many = malloc(sizeof(double) * n);
+    for (int i = 0; i < n; i++) many[i] = dur * (n - 1 - i) / n;      /* backwards: seeks */
+    uint8_t *lots = malloc((size_t)n * one_frame);
+    OK(omx_video_frames(v, many, n, lots, (int64_t)((size_t)n * one_frame)));
+    CHECK(memcmp(lots + (size_t)(n - 1) * one_frame, host, one_frame) == 0, "the last asked (0 s) equals the first frame");
+    omx_video_free(v);
+    free(many);
+    free(lots);
+    free(host);
+    free(back);
+    printf("ok video: %d frames backwards on a new session\n", n);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir>\n", argv[0]);
+        return 2;
+    }
+    test_vectors();
+    test_video(argv[1], argv[2]);
+    printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
+    return 0;
+}

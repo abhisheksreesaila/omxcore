@@ -4,7 +4,11 @@ Verbs, for people and agents:
 - `open_lerobot(path_or_repo)` / `describe(ds)`: a LeRobot v3 dataset where it sits, as Arrow tables.
 - `frames(ds, episode, times)`: pixels decoded on the GPU (NVDEC) only when asked.
 - `embed(ds)` -> moments; `Index(moments).search(query, k, where)`: by example (one clip or a few) or by phrase.
+  The model is a plugin (`plugins.load_embedder`, default EmbeddingGemma in plugins/embeddinggemma/): the engine
+  never loads one (ADR 0001).
 - `export(ds, episodes, out)`: a LeRobot v3 dataset `lerobot` trains on.
+- `native`: the engine's C interface (libomxcore_robot.so, include/omxcore_robot.h) from Python:
+  `VectorIndex`, `Video` (docs/c-api.md). `Index` (torch) stays the reference the native answers are tested against.
 CLI: `python -m omxcore.robot --help`.
 Heavy modules (torch, the model) load on first use, so `describe` stays light.
 """
@@ -21,8 +25,9 @@ def describe(ds) -> dict:
             "cameras": ds.cameras, "tasks": tasks, "license": ds.info.get("license")}
 
 
-_VERBS = {"frames": ".decode", "frames_at": ".decode", "embed": ".embedding", "Index": ".search",
-          "moments_table": ".search", "export": ".exporter"}
+_VERBS = {"frames": ".decode", "frames_at": ".decode", "embed": ".plugins", "load_embedder": ".plugins",
+          "Index": ".search", "moments_table": ".search", "export": ".exporter",
+          "VectorIndex": ".native", "Video": ".native"}
 
 
 def __getattr__(name):
@@ -33,4 +38,5 @@ def __getattr__(name):
     return getattr(importlib.import_module(_VERBS[name], __name__), name)
 
 
-__all__ = ["Dataset", "open_lerobot", "describe", "frames", "frames_at", "embed", "Index", "moments_table", "export"]
+__all__ = ["Dataset", "open_lerobot", "describe", "frames", "frames_at", "embed", "load_embedder", "Index", "moments_table",
+           "export", "VectorIndex", "Video"]

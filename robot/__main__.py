@@ -20,6 +20,7 @@ def main(argv=None):
     m.add_argument("--out", required=True)
     m.add_argument("--fps", type=float, default=1.0)
     m.add_argument("--per-task", type=int, default=0, help="at most this many episodes per task (0: all)")
+    m.add_argument("--embedder", default="embeddinggemma", help="the embedder plugin (omxcore.robot.plugins)")
     m.add_argument("--json", action="store_true")
     s = sub.add_parser("search", help="rank episodes (or moments) by example or by phrase")
     s.add_argument("--index", required=True)
@@ -43,10 +44,9 @@ def main(argv=None):
         r = describe(open_lerobot(a.dataset, videos=False))
     elif a.cmd == "embed":
         import pyarrow as pa
-        from .embedding import embed
+        from .plugins import load_embedder
         from .search import Index
-        from . import gemma
-        model, parts, stats = gemma.load(), [], {}
+        plugin, parts, stats = load_embedder(a.embedder), [], {}      # the model lives in the plugin (F-230)
         for name in a.datasets:
             ds = open_lerobot(name)
             eps = None
@@ -56,11 +56,12 @@ def main(argv=None):
                     if seen.get(t, 0) < a.per_task:
                         seen[t] = seen.get(t, 0) + 1
                         eps.append(e)
-            t, st = embed(ds, eps, fps=a.fps, model=model, log=lambda m: print(m, file=sys.stderr))
+            t, st = plugin.embed_dataset(ds, eps, fps=a.fps, log=lambda m: print(m, file=sys.stderr))
             parts.append(t)
             stats[ds.repo] = st
         Index(pa.concat_tables(parts), device="cpu").save(a.out)
-        r = {"index": a.out, "moments": sum(len(t) for t in parts), "per_dataset": stats}
+        r = {"index": a.out, "moments": sum(len(t) for t in parts), "per_dataset": stats,
+             "embedder": {"model_id": plugin.model_id, "dim": plugin.dim, "normalized": plugin.normalized}}
     elif a.cmd == "search":
         from .search import Index
         idx = Index.load(a.index)

@@ -1,4 +1,4 @@
-"""EmbeddingGemma 2 over frames that are already on the GPU (robotics goal, M0 attempt 2).
+"""EmbeddingGemma 2 over frames that are already on the GPU (robotics goal, M0 attempt 2; an example plugin since F-230).
 
 sentence-transformers runs the model's image processor on the CPU: at 256-pixel frames that is 2.1 s per 64 frames, while
 the processor's own torchvision path on the GPU takes 0.036 s. Every frame of a batch has the same size, so the text around

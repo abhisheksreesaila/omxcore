@@ -1,0 +1,191 @@
+# omxcore's C interface and embedder plugins (F-230)
+
+The engine stands alone. omxplorer is one program that uses it; any other program (C, C++, Rust, Go, Zig, Python,
+anything that can call C) connects through the same documented interface. Models stay outside the engine
+(`docs/adr/0001-engine-owns-multimodal-data.md`): an **embedder plugin** owns a model and hands the engine vectors.
+
+| What | Where |
+| --- | --- |
+| The header (the contract: every function, ownership, threads) | `include/omxcore_robot.h` |
+| The library | `build/libomxcore_robot.so`, built by `pixi run bash scripts/build_robot_capi.sh` |
+| Its source (Mojo, `@export` functions over the engine's own types) | `mojo/capi/omxcore_robot.mojo` |
+| Python over it (ctypes, no torch) | `omxcore.robot.native` (`robot/native.py`) |
+| The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
+| An example plugin (EmbeddingGemma 2) | `plugins/embeddinggemma/` (package `omx_embeddinggemma`) |
+| Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py` |
+
+What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), and MP4 video decoded
+on the GPU by NVDEC (`video.mojo`, `mp4.mojo`; AV1). Opening LeRobot datasets (F-227) and export (F-229) join the
+same interface when they are native.
+
+## Rules that hold for every function
+
+- **Status codes.** Functions return `omx_status`: `OMX_OK` (0) or a negative `OMX_E_*` code. Getters return a count
+  (>= 0) or `OMX_E_HANDLE` for a NULL handle.
+
+  | Code | Meaning |
+  | --- | --- |
+  | `OMX_E_ARG` (-1) | a bad argument: k outside 1..512, a query whose length is not the index's dimension, an unknown unit or device, a group id out of range, a buffer too small, NULL data, a NaN time or a time past the end of a video |
+  | `OMX_E_HANDLE` (-2) | a NULL handle |
+  | `OMX_E_STATE` (-3) | an index searched before `omx_vec_build` (or rows added since), or asked for the GPU when built for the CPU |
+  | `OMX_E_NO_GPU` (-4) | a GPU or NVDEC was asked for and there is none |
+  | `OMX_E_IO` (-5) | a file cannot be opened for reading |
+  | `OMX_E_FORMAT` (-6) | a malformed or truncated MP4 (every table and byte range is checked when the file is opened, before any decode) |
+  | `OMX_E_UNSUPPORTED` (-7) | a valid file in a codec the engine does not decode yet (only AV1 today) |
+  | `OMX_E_FAILED` (-8) | the engine raised past the checks; the message says why |
+
+- **Messages.** A failing call sets the calling thread's last error, `omx_last_error()`. A successful call leaves
+  it alone, so read it right after the failure. Nothing is printed and nothing aborts your process.
+- **Ownership.** Arrays you pass in are borrowed for the call (`omx_vec_add_rows` copies the rows). Output buffers
+  are yours, sized as the header says. A handle is yours until its `omx_*_free`, called once; `omx_*_free(NULL)` does
+  nothing.
+- **Threads.** A handle is not locked: use each handle from one thread at a time. Different handles can be used
+  from different threads at once (the C test searches two indexes from two threads). The last error is per thread.
+- **Integers** are `int64_t` (counts, ids, k, flags); statuses are `int32_t`.
+
+## A worked example in C
+
+Find the episodes most like episode 3, leaving out episode 3 itself, then fetch two frames of a video, from C:
+
+```c
+#include <stdio.h>
+#include "omxcore_robot.h"
+
+#define CHECK(call) do { omx_status s_ = (call); if (s_ != OMX_OK) { \
+    fprintf(stderr, "%s: %d %s\n", #call, s_, omx_last_error()); return 1; } } while (0)
+
+int main(void) {
+    enum { DIM = 4, N = 6 };
+    float rows[N * DIM] = {1, 0, 0, 0,  0.9f, 0.1f, 0, 0,  0, 1, 0, 0,  0, 0.8f, 0.2f, 0,  0, 0, 1, 0,  0.7f, 0.3f, 0, 0};
+    int64_t episode[N] = {3, 3, 5, 5, 8, 9};           /* a group id per row; ids need not be dense */
+
+    omx_vec *idx = NULL;
+    CHECK(omx_vec_create(DIM, &idx));
+    CHECK(omx_vec_set_embedder(idx, "example/my-model@1", DIM, 0));   /* who made the rows */
+    CHECK(omx_vec_add_rows(idx, rows, N, episode));                   /* copied */
+    CHECK(omx_vec_build(idx, 1));                                     /* uploads to the GPU when there is one */
+
+    int64_t like[1] = {3};
+    float q[DIM];
+    CHECK(omx_vec_group_vector(idx, like, 1, q));                     /* "like episode 3" */
+    int64_t ids[5], n = 0;
+    float scores[5];
+    CHECK(omx_vec_search(idx, q, DIM, 5, OMX_VEC_GROUP_MEAN, NULL, 0, like, 1, OMX_DEVICE_AUTO, ids, scores, &n));
+    for (int64_t i = 0; i < n; i++) printf("episode %lld  %.3f\n", (long long)ids[i], scores[i]);
+    omx_vec_free(idx);
+
+    omx_video *v = NULL;
+    if (omx_video_open("file-000.mp4", &v) != OMX_OK) {               /* OMX_E_IO, _FORMAT, _NO_GPU, _UNSUPPORTED */
+        fprintf(stderr, "video: %s\n", omx_last_error());
+        return 0;
+    }
+    double times[2] = {0.0, 1.5};
+    int64_t w = omx_video_width(v), h = omx_video_height(v);
+    static uint8_t frames[2 * 3 * 640 * 480];
+    if (2 * 3 * w * h <= (int64_t)sizeof frames)
+        CHECK(omx_video_frames(v, times, 2, frames, sizeof frames)); /* uint8 (2, 3, h, w), planar RGB */
+    omx_video_free(v);
+    return 0;
+}
+```
+
+Build and run (from the repo root, after `pixi run bash scripts/build_robot_capi.sh`):
+
+```sh
+cc -std=c11 example.c -I include -L build -lomxcore_robot -Wl,-rpath,$PWD/build -o example && ./example
+```
+
+The library finds the Mojo runtime through its RUNPATH (`$ORIGIN/../.pixi/envs/default/lib` in a checkout; the pip and
+conda layouts are covered by `scripts/set_runpath.sh`). No Python is linked.
+
+### Zero-copy frames on the GPU
+
+`omx_video_frames_device` keeps the frames in device memory and returns an `omx_frames` handle:
+
+- `omx_frames_device_ptr(f)` is a CUDA device address of `n * 3 * height * width` bytes (`omx_frames_shape`), in the
+  **primary context** of device `omx_frames_device_id(f)`: the context the CUDA runtime, PyTorch and CuPy use, so
+  they read it directly with no copy.
+- The frames are **complete when the call returns** (the engine synchronises its stream): no event or stream wait.
+- The memory lives **until `omx_frames_free(f)`**, independent of the video (free the video first if you like).
+  Never `cudaFree` it.
+
+## A worked example in Python
+
+`omxcore.robot.native` is a thin ctypes layer over the same library (no torch needed):
+
+```python
+import numpy as np
+from omxcore.robot import native
+
+idx = native.VectorIndex(768, model_id="google/embeddinggemma-2", normalized=True)
+idx.add_rows(vectors, groups)          # float32 (n, 768), int64 (n,) or None; unit-length rows are checked
+idx.build(gpu=True)
+
+q = idx.group_vector([3, 9])           # "like episodes 3 and 9"
+ids, scores = idx.search(q, k=24, unit="group_mean", exclude=[3, 9])
+ids, scores = idx.search(phrase_vec, k=10, unit="group_max", keep=robot_is_panda)   # boolean mask over rows
+
+with native.Video("file-000.mp4") as v:
+    frames = v.frames([0.0, 1.5])      # NumPy uint8 (2, 3, H, W)
+    dev = v.frames_device([0.0, 1.5])  # stays on the GPU
+
+import torch
+t = torch.as_tensor(dev, device="cuda")   # zero copy through __cuda_array_interface__; keep `dev` alive while t is used
+```
+
+Errors raise: `ValueError` for `OMX_E_ARG`, `FileNotFoundError` for `OMX_E_IO`, `native.NoGPUError` for
+`OMX_E_NO_GPU`, `native.EngineError` (with `.status`) for the rest. The library is found at `$OMXCORE_ROBOT_LIB`, else
+`build/libomxcore_robot.so`.
+
+The torch implementation (`omxcore.robot.Index`, `robot/search.py`) stays as the reference:
+`tests/test_robot_native_capi.py` checks the C interface gives its answers on the 29,124-moment pool in every unit, on
+the CPU and the GPU, and that frames equal PyAV's (mean absolute difference under 1/255 on the LeRobot files).
+
+## Embedder plugins
+
+The engine never loads a model. A plugin owns one and hands the engine float32 rows; the engine records what made them.
+
+**The contract** is three facts and two functions:
+
+| | Meaning |
+| --- | --- |
+| `model_id` | a stable model name and revision, e.g. `google/embeddinggemma-2` |
+| `dim` | the width of every vector |
+| `normalized` | every vector has unit length (so dot product = cosine); the engine then checks each row it is given |
+| `embed_frames(frames)` | uint8 `(n, 3, H, W)` (host, or on the GPU as `omx_video_frames_device` gives them) to float32 `(n, dim)` |
+| `embed_text(texts)` | strings to float32 `(n, dim)` (a frames-only model may refuse) |
+
+In C the facts are `omx_embedder_info` and `omx_vec_set_embedder`; the functions are the plugin's own (the engine does
+not call into the model). The flow is the same in every language:
+
+1. `omx_vec_create(info.dim)`, `omx_vec_set_embedder(h, info.model_id, info.dim, info.normalized)`;
+2. per batch: decode frames with `omx_video_frames` / `omx_video_frames_device`, embed them in the plugin, then
+   `omx_vec_add_rows(h, rows, n, episode_ids)`;
+3. `omx_vec_build(h, 1)`; a phrase goes through the plugin's `embed_text` to the query of `omx_vec_search`.
+
+In Python a plugin is any object with those attributes and methods (`omxcore.robot.plugins.Embedder`, checked by
+`check_embedder`), found by name:
+
+```python
+from omxcore.robot.plugins import load_embedder
+from omxcore.robot import native
+
+gemma = load_embedder("embeddinggemma")        # the model loads on first use, not here
+idx = native.VectorIndex.for_embedder(gemma)    # records model_id, dim, normalized
+idx.add_rows(gemma.embed_frames(frames_on_gpu), episode_ids)
+idx.build()
+ids, scores = idx.search(gemma.embed_text(["put the mug in the microwave"])[0], k=10, unit="group_max")
+```
+
+**Writing one.** A package `omx_<name>` with a factory `plugin(**kwargs)` returning the object, declared as an entry point:
+
+```toml
+[project.entry-points."omxcore.embedders"]
+mymodel = "omx_mymodel:plugin"
+```
+
+`pip install` it beside omxcore and `load_embedder("mymodel")` finds it. In a source checkout,
+`plugins/<name>/omx_<name>/` is found without installing. `plugins/embeddinggemma/` is the worked example (EmbeddingGemma
+2, 768-d, unit length, 70 vision tokens a frame, image processing on the GPU); `python -m omxcore.robot embed
+<datasets> --out pool.parquet [--embedder NAME]` runs a plugin over LeRobot datasets, and `tests/test_robot_plugins.py`
+has a ten-line text embedder going end to end through the C interface.

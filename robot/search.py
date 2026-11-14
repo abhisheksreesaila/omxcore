@@ -30,8 +30,9 @@ def moments_table(dataset, robot, episodes, ts, tasks, seconds, vectors) -> pa.T
 
 
 class Index:
-    def __init__(self, table: pa.Table, device: str = "cuda"):
+    def __init__(self, table: pa.Table, device: str = "cuda", embedder=None):
         self.table = table
+        self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
         self.device = device if (device != "cuda" or torch.cuda.is_available()) else "cpu"
         v = table["vector"].combine_chunks()
         self.np = v.values.to_numpy(zero_copy_only=False).reshape(len(table), v.type.list_size)
@@ -51,7 +52,6 @@ class Index:
         self.ep_of_t = ep_of
         _, idx = np.unique(self.ep_of, return_index=True)   # each episode's first moment
         self.episodes = table.drop_columns(["vector", "t"]).take(pa.array(idx))
-        self._model = None
 
     @classmethod
     def load(cls, path, device="cuda") -> "Index":
@@ -66,10 +66,10 @@ class Index:
 
     # --- queries -------------------------------------------------------------------------------------------------
     def phrase_vector(self, phrase: str) -> np.ndarray:
-        from . import gemma
-        if self._model is None:
-            self._model = gemma.load()
-        return gemma.embed_text(self._model, [phrase])[0]
+        if self.embedder is None:
+            from .plugins import load_embedder
+            self.embedder = load_embedder()
+        return self.embedder.embed_text([phrase])[0]
 
     def example_vector(self, examples) -> np.ndarray:
         rows = [self.ep_pos[(d, int(e))] for d, e in examples]
