@@ -66,3 +66,4 @@
 - Main full Mojo suite after F-241b merge: 60/60 pass.
 - 2026-11-14 · F-243 (t3/08cfe6d3, 5e8d31b): reference moved to tests/reference/robot_ref (the oracle); deprecated names over the facade (robot/_compat.py); CLI, demo, m0 on the public API (demo flow: clip, like-search 2.6 ms, export loads in lerobot); no-torch block + AST test; 336 default + 409 robotics robot tests pass (22 frames_native setup errors: no mojo in robotics, lessons), M1-M5 PASS; review started.
 - F-243 merged (a4a8f97): stale robot/_ref bytecode removed in main; 442 default + robotics facade/no-torch tests pass; review started.
+- F-243 review FAIL (embedder reloaded per phrase; open_lerobot lost methods); F-243b started.

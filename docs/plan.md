@@ -275,6 +275,7 @@ Design: 0, 2.3 · Needs: F-231 · Touches: examples/robot/, robot/*.py docstring
 - [ ] `scripts/check_robot_surface.py`: every row of the design's verb table exists in Python (`__all__`), the header and `mx robot --help`, and every header function is in docs/c-api.md (run by pytest: the line-up stays one to one)
 
 ## F-243 the reference leaves the package: an oracle in tests, every consumer on the public API [review] (wave 6, parallel-safe with F-242)
+- Review (2026-11-14) of a4a8f97: FAIL, two must-fixes: phrase search reloads the embedder every query (deprecated load_embedder inside the package; demo 2-3.6 s a phrase), and open_lerobot lost video_path / episode_frames / task_of / data_files that design 1.1 keeps. Oracle still independent; no torch in sys.modules even unblocked. Fixes + docs + bench export + alias dataset cache in F-243b (running).
 Design: 1.1 · Needs: F-237, F-229, F-239 · Touches: robot/_ref/ -> tests/reference/robot_ref/, robot/native.py, scripts/robotics/, tests importing the reference
 - [x] (2026-11-14) `robot/_ref/` moves to `tests/reference/robot_ref/`; the oracle tests import it from there; the deprecated aliases route to native (each already proven equal by its ticket)
 - [x] (2026-11-14) `scripts/robotics/demo_server.py` and `m0_*` use `robot.open`, `ds.decode`, `robot.load_index`, `ds.export`; the demo flow (show a clip, find like it, export) works on the running demo
