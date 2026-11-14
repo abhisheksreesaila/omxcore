@@ -1087,14 +1087,18 @@ turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGe
 `plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
 with `omxcore.robot.plugins.load_embedder(name)`.
 
-## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/json.mojo`)
+## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `robot/json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
 Python. The Python `omxcore.robot.open_lerobot` (robot/dataset.py) is the reference whose tables these equal.
 
+The reader fills a `Dataset` (`robot/dataset.mojo`, F-233b: the tables, cameras, fps, robot, the video refs, the files it may open, the
+decoders and budget; reader-agnostic, it imports no reader); `LeRobotDataset` is kept as an alias of `Dataset`, and `frames` / `frames_at`
+are the Dataset's (still importable from `omxcore.robot.readers.lerobot`).
+
 ```mojo
-from omxcore import open_lerobot, frames, frames_at, LeRobotDataset
-var ds = open_lerobot("/data/lerobot/svla_so100_pickplace")     # meta/info.json, tasks, episodes and data Parquet
+from omxcore import open_lerobot, frames, frames_at, LeRobotDataset   # or from omxcore.robot import open_lerobot, Dataset, ...
+var ds = open_lerobot("/data/lerobot/svla_so100_pickplace")     # a Dataset: meta/info.json, tasks, episodes and data Parquet
 ds.episodes; ds.frames; ds.tasks                                 # SharedTables
 ds.fps; ds.robot; ds.cameras; ds.video_file(camera, episode); ds.video_span(camera, episode)
 var cat = ds.catalog()                                           # "episodes", "frames", "tasks"

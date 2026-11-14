@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# F-230: build the robot C interface, build/libomxcore_robot.so (source mojo/capi/omxcore_robot.mojo, header
+# F-230: build the robot C interface, build/libomxcore_robot.so (source mojo/capi/omxcore_robot.mojo + its helpers _handles.mojo, header
 # include/omxcore_robot.h), against the Mojo package build/omxcore.mojoc.
 #
 # Usage:  pixi run bash scripts/build_robot_capi.sh [output.so]     (default: build/libomxcore_robot.so)
@@ -21,7 +21,7 @@ mkdir -p "$TMPDIR" "$root/build" "$(dirname "$out")"
 bash "$root/scripts/build_mojo_pkg.sh" > "$root/build/pkg-build.log" 2>&1 \
   || { grep -E "error:" -A4 "$root/build/pkg-build.log" | head -40; exit 1; }
 sha1() { if command -v sha1sum > /dev/null; then sha1sum; else shasum; fi; }
-stamp="$( { mojo --version 2>/dev/null; cat "$root/mojo/capi/omxcore_robot.mojo" "$root/build/omxcore.mojoc.stamp" "$0"; } | sha1 | cut -c1-40)"
+stamp="$( { mojo --version 2>/dev/null; cat "$root"/mojo/capi/*.mojo "$root/build/omxcore.mojoc.stamp" "$0"; } | sha1 | cut -c1-40)"
 if [ -f "$out" ] && [ "$(cat "$out.stamp" 2>/dev/null)" = "$stamp" ]; then
   echo "$out is up to date"
   exit 0

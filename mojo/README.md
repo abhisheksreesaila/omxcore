@@ -129,7 +129,7 @@ F-228: one-level Parquet lists of float32 / float64 / int32 / int64 read as VECT
 
 ## LeRobot datasets (F-227)
 
-`open_lerobot(path)` (`robot/readers/lerobot.mojo`, with the JSON reader `robot/json.mojo`) opens a LeRobot v3 dataset where it sits: episodes, frames (state / action as VECTOR, `<camera>.file` / `<camera>.ts`) and tasks
+`open_lerobot(path)` (`robot/readers/lerobot.mojo`, with the JSON reader `robot/json.mojo`; it fills a `Dataset`, `robot/dataset.mojo`) opens a LeRobot v3 dataset where it sits: episodes, frames (state / action as VECTOR, `<camera>.file` / `<camera>.ts`) and tasks
 tables, `ds.catalog()` for SQL, `frames` / `frames_at` decoded on the GPU with a kept decoder per MP4 (at most 16 open, least recently used closed first); paths from info.json must stay inside the folder. The C interface has it as `omx_dataset_*` / `omx_result_*`. Rules: `docs/omxcore-mojo-api.md`
 section 8f. Tests: `mojo/tests/test_lerobot.mojo`, `tests/test_robot_dataset_native.py`, `tests/c/test_robot_capi.c`. The package calls `mapped.file_seek`, never `FileHandle.seek` (its lseek declaration clashes with the Parquet scan's).
 

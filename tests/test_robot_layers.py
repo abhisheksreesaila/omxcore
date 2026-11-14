@@ -23,7 +23,7 @@ def test_the_repos_package_passes():
 
 def test_the_robot_modules_sit_in_the_subpackage():
     robot = PKG / "robot"
-    for rel in ["__init__", "errors", "json", "readers/__init__", "readers/lerobot",
+    for rel in ["__init__", "errors", "json", "trust", "dataset", "readers/__init__", "readers/lerobot",
                 "video/__init__", "video/mp4", "video/nvdec", "video/convert", "video/decode"]:
         assert (robot / f"{rel}.mojo").is_file(), rel
     for old in ["lerobot", "video", "mp4", "json"]:
@@ -47,6 +47,9 @@ def _add_import(pkg, rel, line):
     ("robot/video/mp4.mojo", "from .nvdec import VideoDecoder", "imports point down"),
     ("robot/video/nvdec.mojo", "from ..readers.lerobot import LeRobotDataset", "imports point down"),
     ("robot/readers/lerobot.mojo", "from ..video.decode import decode_frames", "which the design forbids"),
+    ("robot/readers/lerobot.mojo", "from ..video.nvdec import VideoDecoder", "which the design forbids"),   # F-233b: no exception left
+    ("robot/dataset.mojo", "from .readers.lerobot import open_lerobot", "which the design forbids"),
+    ("robot/dataset.mojo", "from .index import Index", "imports point down"),
     ("robot/json.mojo", "from omxcore.robot.video.mp4 import Mp4Video", "imports point down"),
 ])
 def test_a_forbidden_import_fails(pkg_copy, rel, line, says):
@@ -62,11 +65,24 @@ def test_the_core_may_import_the_json_reader(pkg_copy):
     assert r.returncode == 0, r.stdout
 
 
-def test_a_pending_exception_no_longer_needed_fails(pkg_copy):
-    p = pkg_copy / "robot" / "readers" / "lerobot.mojo"
-    p.write_text(p.read_text().replace("from ..video.nvdec import VideoDecoder\n", ""))
-    r = check(pkg_copy)
-    assert r.returncode == 1 and "is no longer needed" in r.stdout, r.stdout
+def _script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_robot_layers", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_no_pending_exception_is_left():
+    """F-233b removed the last one (reader -> video/nvdec): the strict rule holds for the whole package."""
+    assert _script().PENDING == {}
+
+
+def test_a_pending_exception_no_longer_needed_fails():
+    mod = _script()
+    mod.PENDING[("readers/lerobot", "video/nvdec")] = "a stale entry"
+    problems = mod.check(str(PKG))
+    assert any("is no longer needed" in p for p in problems), problems
 
 
 def test_a_module_with_no_layer_fails(pkg_copy):

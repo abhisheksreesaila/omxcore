@@ -7,7 +7,7 @@ types behind handles and turns every raised error into a status code plus a mess
     omx_vec    a `VectorIndex` (vector.mojo) and the embedder metadata recorded with it (model id, normalisation)
     omx_video  a `VideoDecoder` (robot/video/nvdec.mojo over robot/video/mp4.mojo) on its own `DeviceContext`
     omx_frames decoded frames kept in device memory (`omx_video_frames_device`), for zero-copy consumers
-    omx_dataset a `LeRobotDataset` (robot/readers/lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
+    omx_dataset a `Dataset` (robot/dataset.mojo, filled by robot/readers/lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
 
 Where it lives and how it is built: the kernels_aot/ libraries compile flat sources with `-I kernels_aot`; this one
 needs the package (`build/omxcore.mojoc`, vector / video / mp4), so it sits in mojo/capi/ and is built by
@@ -30,11 +30,14 @@ from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_
 from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
-from omxcore.robot.readers.lerobot import LeRobotDataset, open_lerobot, frames_of_files, _peak_of
+from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of
+from omxcore.robot.readers.lerobot import open_lerobot
 from omxcore.bind import Catalog
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
 from omxcore.gpu import gpu_budget_override
+from _handles import (_I64, _U8, _OPQ, _owned, _static_word, _c_string, _get_message, _key, _set_error, _runtime, _c_text,
+                      _put_box, _free_box)
 
 comptime ABI_VERSION: Int32 = 1
 
@@ -52,110 +55,7 @@ comptime _MAX_ID = 1 << 31              # row and group ids are int32 inside the
 
 comptime _F32 = Pointer[Float32, MutUntrackedOrigin]
 comptime _F64 = Pointer[Float64, MutUntrackedOrigin]
-comptime _I64 = Pointer[Int64, MutUntrackedOrigin]
 comptime _I32 = Pointer[Int32, MutUntrackedOrigin]
-comptime _U8 = Pointer[UInt8, MutUntrackedOrigin]
-comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
-
-
-# ---- the calling thread's last error (pthread key, created once a process) ------------------------------------
-# The process-wide block holds three words: the pthread key, the address of a static "out of memory" message (stored
-# when a message cannot be copied) and of a static "" (returned when the thread has no error). Neither static string
-# is ever freed: `_owned` tells them from the malloc'd copies.
-
-def _free_message(p: Int):
-    """The key's destructor: a thread that ends gives back its last message. It lives in this library, so the library
-    must not be dlclose'd while a thread that called it is alive (the header says so)."""
-    if _owned(p):
-        external_call["free", NoneType](p)
-
-
-def _static_c(s: String) -> Int:
-    var p = Int(unsafe_alloc[UInt8](s.byte_length() + 1))
-    var dst = _U8(unsafe_from_address=p)
-    var src = s.unsafe_ptr()
-    for i in range(s.byte_length()):
-        dst[i] = src[i]
-    dst[s.byte_length()] = 0
-    return p
-
-
-def _key_init() -> _OPQ:
-    var p = unsafe_alloc[UInt64](3)        # pthread_key_t: unsigned int on Linux, unsigned long on macOS
-    p[0] = 0
-    p[1] = UInt64(_static_c("out of memory (the error message could not be copied)"))
-    p[2] = UInt64(_static_c(""))
-    var f = _free_message
-    _ = external_call["pthread_key_create", Int32](Int(p), UnsafePointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(p)))
-
-
-def _key_destroy(p: _OPQ):
-    pass
-
-
-def _block() -> Int:
-    return Int(_get_global["OMXCORE_ROBOT_ERR_KEY", _key_init, _key_destroy]().value())
-
-
-def _key() -> Int:
-    var addr = _block()
-    comptime if CompilationTarget.is_macos():
-        return Int(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=addr)[])
-    else:
-        return Int(Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=addr)[])
-
-
-def _static_word(i: Int) -> Int:
-    return Int(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_block() + 8 * i)[])
-
-
-def _owned(p: Int) -> Bool:
-    return p != 0 and p != _static_word(1) and p != _static_word(2)
-
-
-def _c_string(s: String) -> Int:
-    """A malloc'd NUL-terminated copy (freed by the next error on the thread, or by the key's destructor at thread
-    exit); the static "out of memory" message when malloc fails."""
-    var n = s.byte_length()
-    var p = external_call["malloc", Int](n + 1)
-    if p == 0:
-        return _static_word(1)
-    var dst = _U8(unsafe_from_address=p)
-    var src = s.unsafe_ptr()
-    for i in range(n):
-        dst[i] = src[i]
-    dst[n] = 0
-    return p
-
-
-def _get_message(key: Int) -> Int:
-    comptime if CompilationTarget.is_macos():
-        return external_call["pthread_getspecific", Int](UInt64(key))
-    else:
-        return external_call["pthread_getspecific", Int](UInt32(key))
-
-
-def _set_error(code: Int32, msg: String) -> Int32:
-    var key = _key()
-    var old = _get_message(key)
-    comptime if CompilationTarget.is_macos():
-        _ = external_call["pthread_setspecific", Int32](UInt64(key), _c_string(msg))
-    else:
-        _ = external_call["pthread_setspecific", Int32](UInt32(key), _c_string(msg))
-    if _owned(old):
-        external_call["free", NoneType](old)
-    return code
-
-
-def _runtime_init() -> _OPQ:
-    # a Mojo library loaded by a host process has no async runtime until one is pinned (docs/lessons.md, 2026-09-29)
-    _ = external_call["KGEN_CompilerRT_AsyncRT_GetOrCreateCPUDevice", Int]()
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=1))
-
-
-def _runtime():
-    _ = _get_global["OMXCORE_ROBOT_RUNTIME", _runtime_init, _key_destroy]()
 
 
 @export
@@ -757,18 +657,18 @@ def omx_frames_free(f: Int) abi("C"):
 
 # ---- LeRobot datasets and SQL results (F-227) ----------------------------------------------------------------------
 #
-# omx_dataset  a `LeRobotDataset` (robot/readers/lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4, at most
+# omx_dataset  a `Dataset` (robot/dataset.mojo, filled by robot/readers/lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4, at most
 #              MAX_DECODERS at once), a DeviceContext made on the first frames call, and one C copy of each of its strings, made on
 #              first use (freed with the handle)
 # omx_result   a result table (SQL, or one of the dataset's tables, shared): typed column getters, nothing to parse
 
 struct _Dataset(Movable):
-    var ds: LeRobotDataset
+    var ds: Dataset
     var cat: Catalog
     var ctx: Int                    # a heap DeviceContext, 0 until the first frames call
     var strings: List[Int]          # the C strings handed out: [0] robot, [1 + i] camera i; 0 until first asked (freed with the handle)
 
-    def __init__(out self, var ds: LeRobotDataset):
+    def __init__(out self, var ds: Dataset):
         self.cat = ds.catalog()
         self.strings = List[Int](length=1 + len(ds.cameras), fill=0)
         self.ds = ds^
@@ -832,13 +732,7 @@ comptime _ResP = UnsafePointer[_Result, MutAnyOrigin]
 
 
 def _new_result(t: SharedTable, out_handle: Int):
-    var mem = unsafe_alloc[_Result](1)
-    mem.unsafe_write(_Result(t))
-    _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
-
-
-def _c_text(p: Int) -> String:
-    return String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=p))
+    _put_box(_Result(t), out_handle)
 
 
 @export
@@ -854,9 +748,7 @@ def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
     _runtime()
     try:
         var ds = open_lerobot(p)
-        var mem = unsafe_alloc[_Dataset](1)
-        mem.unsafe_write(_Dataset(ds^))
-        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        _put_box(_Dataset(ds^), out_handle)
         return OMX_OK
     except e:
         var m = String(e)
@@ -867,11 +759,7 @@ def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_dataset_free(h: Int) abi("C"):
-    if h == 0:
-        return
-    var p = _DsP(unsafe_from_address=h)
-    _ = p.take_pointee()
-    p.free()
+    _free_box[_Dataset](h)
 
 
 @export
@@ -1147,11 +1035,7 @@ def _ctx_budget(ctx: DeviceContext) -> Int:
 
 @export
 def omx_result_free(r: Int) abi("C"):
-    if r == 0:
-        return
-    var p = _ResP(unsafe_from_address=r)
-    _ = p.take_pointee()
-    p.free()
+    _free_box[_Result](r)
 
 
 @export
