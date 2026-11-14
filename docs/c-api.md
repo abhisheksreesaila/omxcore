@@ -548,7 +548,9 @@ an embedder's `info` (`model_id` 1 .. 4096 bytes, `dim` 1 .. 65536, `normalized`
 name already registered. A plugin's functions return `omx_status`, never abort or print, and leave the reason for
 `last_error(self)`, which the engine copies at once. The engine calls one plugin session from one thread at a time unless
 the plugin sets `OMX_CAP_THREAD_SAFE`: the engine holds a mutex of that plugin's around each call into it, and Python's
-`NativePlugin` a lock of its own per descriptor (`with plugin.lock(): ...` when you call `.table` yourself).
+`NativePlugin` a lock of its own per descriptor (`with plugin.lock(): ...` when you call `.table` yourself). The two locks are
+separate: a Python call and an engine call into one plugin can overlap until the engine exports its guard (D-W238-12, F-239),
+so a plugin without `OMX_CAP_THREAD_SAFE` should be called from one side at a time.
 
 ### Where plugins come from
 
@@ -609,7 +611,7 @@ omx_status s = e->embed_frames(p->self, &v, rows);          /* rows: n * e->info
 
 One embedder (each frame's mean red, green and blue, plus a constant, normalised to unit length), the whole library. Build
 it with `cc -shared -fPIC -I include meanrgb.c -o build/plugins/libmeanrgb.so -lm` and point `OMXCORE_PLUGIN_PATH` at
-`build/plugins` (the docs test compiles and loads it):
+`$PWD/build/plugins`, an absolute path (relative entries are refused; the docs test compiles and loads it):
 
 ```c plugin
 #include <math.h>

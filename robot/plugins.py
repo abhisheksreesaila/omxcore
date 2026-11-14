@@ -522,6 +522,8 @@ class NativePlugin:
         if first:
             self._check_first_batch(out)
             out = out[:n]
+        elif not np.isfinite(out).all():          # every batch (F-238 re-review: one that turns bad on batch 2 reached an index)
+            raise from_status(-11, f"embedder plugin `{self.name}`: embed_frames wrote a value that is not finite (NaN or infinity)")
         return out
 
     def _check_first_batch(self, out: np.ndarray):
