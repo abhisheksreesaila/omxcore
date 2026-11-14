@@ -3,7 +3,7 @@
 # and a clear "column `x` is a VECTOR: ..." error from every path that cannot read one.
 from omxcore import (Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, DeviceTable, gpu_available, Catalog, sql, Frame,
                      write_parquet, read_parquet, take_rows, Query, col, lit, sum, count, max_of, count_distinct, top_k, median, CPU,
-                     Window, row_number, compute_windows, sql_params, VectorIndex)
+                     Window, row_number, compute_windows, sql_params, VectorIndex, range_aggregate, read_block)
 
 
 def expect(cond: Bool, what: String) raises:
@@ -196,6 +196,31 @@ def test_query_builder_refuses_vectors() raises:
             expect_error(String(e), "column `v` is a VECTOR", "builder " + name)
 
 
+def test_blocks_refuse_and_joins_carry_vectors() raises:
+    """F-224 re-review: range_aggregate / read_block read a VECTOR's slot (count 4, sum 0, values 0, no error); a builder join of tables
+    holding a VECTOR failed with "a VECTOR has a dimension" though neither the key nor the query touched it."""
+    var s = two_wide()
+    var vc = s.index("v")
+    var cols = List[Int]()
+    cols.append(vc)
+    try:
+        _ = range_aggregate(s, cols, 0, s.rows())
+        raise Error("FAILED: range_aggregate read a VECTOR without an error")
+    except e:
+        expect_error(String(e), "column `v` is a VECTOR", "range_aggregate")
+    var vals = List[Int64](length=s.rows(), fill=0)
+    var nulls = List[UInt8](length=s.rows(), fill=0)
+    try:
+        read_block(s, cols, 0, s.rows(), vals, nulls)
+        raise Error("FAILED: read_block read a VECTOR without an error")
+    except e:
+        expect_error(String(e), "column `v` is a VECTOR", "read_block")
+    var l: List[String] = ["id"]
+    var r: List[String] = ["id"]
+    var j = Query(s).join(s, l, r).agg(count(), sum(col("id"))).compute(CPU)
+    expect(j.counts[0] == s.rows(), "a builder join of tables holding a VECTOR, on ordinary keys, runs")
+
+
 def test_group_layout_is_kept_and_float_zero_is_one_group() raises:
     """F-225 review: per-group nearest-k built its group ids every query (a Dict lookup a row); they are now built once and kept with the
     table. And a FLOAT key groups as the engine's GROUP BY does: -0.0 and 0.0 one group, every NaN one group."""
@@ -277,6 +302,7 @@ def main() raises:
     test_take_rows()
     test_sql_refuses_clearly()
     test_query_builder_refuses_vectors()
+    test_blocks_refuse_and_joins_carry_vectors()
     test_group_layout_is_kept_and_float_zero_is_one_group()
     test_nan_and_infinite_query_vectors_raise()
     test_device_upload()

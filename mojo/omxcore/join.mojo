@@ -6,7 +6,7 @@ gets a compact dictionary), or uses the source table itself when nothing filters
 aggregates, ORDER BY, LIMIT) runs over the joined rows: a table made from the pairs, or, when the build side's keys are unique, the probe table with
 the build side's columns gathered per block inside the pipeline (`jfront.mojo`).
 """
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from .bind import (BoundQuery, BExpr, Catalog, KeySpec, AggSpec, SortKey, copy_query, B_COL, B_LIT, B_AND, B_AGG, F_COUNT_STAR)
 from .joincore import JoinSide, _unique_name
 
@@ -209,7 +209,8 @@ def virtual_schema(left: JoinSide, right: JoinSide, outer_right: Bool = False) r
         ref sd = left if side == 0 else right
         for c in sd.cols:
             var kind = sd.table.kind(c)
-            var col = t.add_column(_unique_name(t, sd.table.name(c)), kind, scale=sd.table.scale(c))
+            # a VECTOR is carried with its dimension (reading it is refused where a query reads it, not here)
+            var col = t.add_vector_column(_unique_name(t, sd.table.name(c)), sd.table.dim(c)) if kind == VECTOR else t.add_column(_unique_name(t, sd.table.name(c)), kind, scale=sd.table.scale(c))
             if kind == TEXT:
                 t.share_dictionary(col, sd.table, c)
             t.cols[col].nulls = sd.table.null_count(c)
@@ -520,7 +521,7 @@ def virtual_schema_multi(tabs: List[SharedTable], cols: List[List[Int]]) raises 
     for s in range(len(tabs)):
         for c in cols[s]:
             var kind = tabs[s].kind(c)
-            var col = t.add_column(_unique_name(t, tabs[s].name(c)), kind, scale=tabs[s].scale(c))
+            var col = t.add_vector_column(_unique_name(t, tabs[s].name(c)), tabs[s].dim(c)) if kind == VECTOR else t.add_column(_unique_name(t, tabs[s].name(c)), kind, scale=tabs[s].scale(c))
             if kind == TEXT:
                 t.share_dictionary(col, tabs[s], c)
             t.cols[col].nulls = tabs[s].null_count(c)

@@ -19,7 +19,7 @@ number of threads; MIN / MAX of a FLOAT put NaN above +inf (MAX is NaN when the 
 wins); MIN / MAX of TEXT use the case-insensitive order of `Frame.permutation` (bytes break ties); nulls are skipped as SQL skips them.
 """
 from std.memory import Pointer
-from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from .frame import Frame, _text_less
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import LP, BP
@@ -175,6 +175,8 @@ def _prep_table(t: SharedTable, cols: List[Int], need_seen: Bool) raises -> _Pre
     p.total = t.rows()
     for k in range(len(cols)):
         var c = cols[k]
+        if t.kind(c) == VECTOR:          # its per-row slot holds 0: never read it as a number (F-224 re-review)
+            raise Error("column `" + t.name(c) + "` is a VECTOR: range_aggregate and read_block read numbers, text and dates; search vectors with nearest-k SQL (docs/omxcore-mojo-api.md, Vectors)")
         p.kinds.append(t.kind(c).value)
         p.scales.append(t.scale(c))
         var w = len(t.dictionary(c)) if t.kind(c) == TEXT and need_seen else 0
