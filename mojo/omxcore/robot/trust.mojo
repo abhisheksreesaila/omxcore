@@ -9,8 +9,10 @@ The rule: a file is read only when its real path (every link resolved) is inside
 folder is a Hugging Face snapshot `<hub>/datasets--<org>--<name>/snapshots/<rev>`, a file of that same repo's blob store:
 - `<hub>/datasets--<org>--<name>/blobs/<name>` (huggingface_hub's layout: each snapshot file is a link to its repo's blob), or
 - `<hub>/blobs/<xx>/<xx...>`, the hub-wide content store some installs keep (a repo blob is then itself a link there; seen on this
-  project's machine), accepted only when the snapshot file's own link points into its repo's `blobs/` (so a snapshot file cannot
-  link straight to another dataset's content).
+  project's machine), accepted only when `<hub>` is the real Hugging Face cache (HF_HUB_CACHE / HF_HOME/hub / ~/.cache/huggingface/hub)
+  and the snapshot file's own link points into its repo's `blobs/` (so a snapshot file cannot link straight to another dataset's content).
+A path that exists but cannot be resolved here is refused (fail closed). Hard links cannot be told apart from the file itself: a
+local user who can hard-link another file into the folder can have it read (an extracted tarball cannot make them).
 A file outside these is refused (`... is outside the dataset folder ...: refused`), whatever the link chain: an extracted tarball
 cannot hand the engine any MP4 or Parquet the user can read. Folders: the walkers in readers/ do not enter a folder that is a link.
 
@@ -19,7 +21,8 @@ final location only: the link-hop rule above is checked before the open), and th
 names the very file that was checked even if the path was swapped since. Where `/proc/self/fd` does not exist (macOS) the check
 before the open is the only one (a later ticket can use fcntl F_GETPATH there).
 """
-from std.os.path import realpath, isdir, islink
+from std.os.path import realpath, isdir, islink, exists
+from std.os import getenv
 from std.ffi import external_call
 
 
@@ -73,7 +76,10 @@ struct FileTrust(Copyable, Movable):
         var repo_dir = _dirname(snaps)
         if _basename(snaps) == "snapshots" and _basename(repo_dir).startswith("datasets--") and repo_dir != "/":
             self.repo_blobs = repo_dir + "/blobs"
-            self.hub_blobs = _dirname(repo_dir) + "/blobs"
+            # the hub-wide store only for the real Hugging Face cache: a `datasets--*/snapshots/*` layout extracted anywhere else
+            # (a tarball inside or beside the hub) must not reach other repos' blobs by hash (F-227 S1 review)
+            if _is_hf_hub(_dirname(repo_dir)):
+                self.hub_blobs = _dirname(repo_dir) + "/blobs"
 
     def _inside(self, real: String) -> Bool:
         return real.startswith(self.real_root + "/")
@@ -106,7 +112,9 @@ struct FileTrust(Copyable, Movable):
         try:
             real = realpath(path)
         except:
-            return
+            if exists(path):     # it resolves for the kernel but not here (e.g. a path past PATH_MAX): fail closed (F-227 S1 review)
+                raise Error("dataset `" + self.repo + "`: `" + path + "` cannot be resolved to check where it points: refused")
+            return               # missing, or a dangling link: opening it says so
         if self._inside(real) or self._repo_blob(real):
             return
         if self._hub_blob(real):
@@ -148,6 +156,23 @@ struct FileTrust(Copyable, Movable):
         while it is used: close it after the read, on every path (an explicit `close` keeps it alive)."""
         var p = _fd_path(f)
         return p if p.byte_length() > 0 else path
+
+
+def _is_hf_hub(hub: String) -> Bool:
+    """Whether `hub` (a real path) is the Hugging Face cache this user's tools write: HF_HUB_CACHE, else HF_HOME/hub, else
+    ~/.cache/huggingface/hub (huggingface_hub's own order). Only that folder's hub-wide blob store is trusted."""
+    var want = getenv("HF_HUB_CACHE")
+    if want.byte_length() == 0:
+        var home = getenv("HF_HOME")
+        if home.byte_length() > 0:
+            want = home + "/hub"
+        else:
+            var xdg = getenv("XDG_CACHE_HOME")
+            want = (xdg if xdg.byte_length() > 0 else getenv("HOME") + "/.cache") + "/huggingface/hub"
+    try:
+        return realpath(want) == hub
+    except:
+        return False
 
 
 def _fd_path(f: FileHandle) -> String:

@@ -196,13 +196,16 @@ files are found (16 folders deep, 100,000 files of one kind and 1,000,000 entrie
 library reads from it only files that belong to it. Every file it opens (meta/info.json, meta/tasks.parquet, every
 episodes and data file, every MP4 before a decoder opens it) must, with every link resolved, be inside the dataset's
 folder, or, when the folder is a Hugging Face snapshot `<hub>/datasets--<org>--<name>/snapshots/<rev>`, in that same
-repo's `blobs/` (or the hub-wide `<hub>/blobs/<xx>/` store some installs keep, reached through the repo's own `blobs/`).
+repo's `blobs/` (or the hub-wide `<hub>/blobs/<xx>/` store some installs keep, reached through the repo's own `blobs/`,
+and only when `<hub>` is the caller's real Hugging Face cache: `HF_HUB_CACHE`, else `HF_HOME/hub`, else `~/.cache/huggingface/hub`).
 Anything else is `OMX_E_FORMAT` ("... is outside the dataset folder ...: refused"): a link in the folder cannot hand the
 library another dataset's MP4 or any Parquet file the calling user can read. Links that stay inside the folder are read.
 On Linux the file that was opened is checked again by the real path of `/proc/self/fd/N` and read through it, so a link
 swapped between the check and the open is refused too (macOS: the check before the open only). A folder that resolves
-to `/` is refused. The library does not judge what a file holds beyond parsing it (a malformed one is `OMX_E_FORMAT`),
-and it trusts the caller's own Hugging Face cache. `omx_dataset_frames_device` keeps the frames on the GPU as an
+to `/` is refused, and so is a path that exists but cannot be resolved (fail closed). Hard links cannot be told apart
+from the file itself: a local user who can hard-link another file into the folder can have it read (an extracted tarball
+cannot create hard links to outside files). The library does not judge what a file holds beyond parsing it (a malformed one is `OMX_E_FORMAT`),
+and it trusts the links inside the caller's own Hugging Face cache (huggingface_hub writes them). `omx_dataset_frames_device` keeps the frames on the GPU as an
 `omx_frames` handle (the rules above).
 
 From Python (`omxcore.robot.native.Dataset`):

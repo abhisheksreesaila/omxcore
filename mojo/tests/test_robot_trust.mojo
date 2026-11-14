@@ -32,6 +32,14 @@ def symlink(target: String, at: String) raises:
         raise Error("symlink " + at + " -> " + target + " failed")
 
 
+def setenv(name: String, value: String):
+    var a = String(name)
+    var b = String(value)
+    _ = external_call["setenv", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr(), Int32(1))
+    _ = a^
+    _ = b^
+
+
 def write(path: String, text: String) raises:
     var f = open(path, "w")
     f.write(text)
@@ -133,6 +141,17 @@ def test_hugging_face_layout() raises:
     symlink("../../../blobs/b3", snap + "/data/h.parquet")                         # repo blob -> the hub-wide store
     symlink("../../../../datasets--other--set/blobs/b2", snap + "/data/g.parquet")  # another dataset's blob
     symlink("../../../../blobs/ab/abcd12", snap + "/data/k.parquet")               # straight at the store
+    # review: the hub-wide store is trusted only for the real Hugging Face cache, so a look-alike layout elsewhere reaches only its repo's blobs
+    setenv("HF_HUB_CACHE", realpath(".") + "/not-the-hub")
+    var fake = FileTrust(snap, "rev1")
+    expect(fake.repo_blobs == repo + "/blobs" and fake.hub_blobs == "", "a look-alike hub is not the real cache: no hub-wide store")
+    fake.check(snap + "/data/f.parquet")
+    try:
+        fake.check(snap + "/data/h.parquet")
+        raise Error("FAILED: a look-alike hub reached the hub-wide store")
+    except e:
+        refused(e, "a look-alike hub's store")
+    setenv("HF_HUB_CACHE", hub)                                                     # now it is the cache
     var t = FileTrust(snap, "rev1")
     expect(t.repo_blobs == repo + "/blobs" and t.hub_blobs == hub + "/blobs", "a snapshot root is recognised")
     t.check(snap + "/data/f.parquet")
@@ -242,10 +261,31 @@ def test_dataset_links() raises:
         print("skip frames: no NVDEC")
 
 
+def test_unresolvable_fails_closed() raises:
+    """Review: a path that exists but that realpath cannot resolve (here past PATH_MAX through short links) passed the pre-open check."""
+    var base = realpath(".") + "/deep"
+    makedirs(base + "/s0")
+    var name = String("d") * 200
+    for i in range(21):
+        makedirs(base + "/s" + String(i) + "/" + name)
+        symlink(base + "/s" + String(i) + "/" + name, base + "/s" + String(i + 1))
+    write(base + "/s21/v.mp4", "outside")
+    makedirs(base + "/ds")
+    symlink(base + "/s21/v.mp4", base + "/ds/v.mp4")
+    var t = FileTrust(base + "/ds", "ds")
+    try:
+        t.check(base + "/ds/v.mp4")
+        raise Error("FAILED: an unresolvable path passed")
+    except e:
+        expect("cannot be resolved" in String(e) and "refused" in String(e), "fails closed: " + String(e))
+    t.check(base + "/ds/missing.mp4")                    # truly missing still passes the check (opening it says it is missing)
+
+
 def main() raises:
     test_root_of_slash()
     test_plain_folder()
     test_hugging_face_layout()
     test_walk_entries_cap()
+    test_unresolvable_fails_closed()
     test_dataset_links()
     print("ok")
