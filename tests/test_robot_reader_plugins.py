@@ -9,7 +9,11 @@
 - trust: a VIDEO_REFS reader reporting a file outside the dataset folder (absolute, `..`, or a link out) is refused at open;
   one inside opens with its video refs;
 - a reader with precomputed vectors (VECTORS) builds a moments index with no model (`omx_index_add`), and search works on it;
-- the built-in LeRobot reader still opens through omx_dataset_open_with ("lerobot", "auto") and reports itself.
+- the built-in LeRobot reader still opens through omx_dataset_open_with ("lerobot", "auto") and reports itself;
+- F-241b: the tables against each other, for every reader (a fixture reader per inconsistency, and a LeRobot copy with one
+  length off): an unlisted or missing episode, a length that is not the frame count (or negative, or NULL), a timestamp or
+  `<camera>.ts` that is NULL or not finite; a Python reader's own exceptions are PluginError, its OmxErrors keep their code;
+  a decode of the right bytes in the wrong picture size is refused.
 Runs in both environments (no h5py: plugins/aloha_hdf5 is tests/test_robot_aloha_hdf5.py).
 """
 import ctypes as C
@@ -295,3 +299,112 @@ def test_the_builtin_lerobot_reader_by_name(robot):
     assert L.omx_dataset_open_with(str(root).encode(), b"nope_reader", C.byref(out)) == -11
     assert "no reader plugin `nope_reader`" in L.omx_last_error().decode()
     assert L.omx_dataset_open_with(b"/no/such/folder", None, C.byref(out)) == -5
+
+
+# ---- F-241b: the tables checked against each other, for every reader --------------------------------------------------
+
+def _eps(index, length):
+    return pa.table({"episode_index": pa.array(index, pa.int64()), "length": pa.array(length, pa.int64())})
+
+
+def _frames_with(**cols):
+    t = tables()
+    f = t["frames"]
+    for name, arr in cols.items():
+        f = f.set_column(f.column_names.index(name), name, arr) if name in f.column_names else f.append_column(name, arr)
+    t["frames"] = f
+    return t
+
+
+def _inconsistent():
+    nan = pa.array([float("nan")] * 10)
+    t_len = tables()
+    t_len["episodes"] = _eps([0, 1], [50, 5])                      # 5 + 5 frames: seconds would read 5.0 and 0.5
+    t_neg = tables()
+    t_neg["episodes"] = _eps([0, 1], [-5, 5])
+    t_null_len = tables()
+    t_null_len["episodes"] = pa.table({"episode_index": pa.array([0, 1], pa.int64()), "length": pa.array([None, 5], pa.int64())})
+    t_unlisted = tables()
+    t_unlisted["episodes"] = _eps([0], [5])                        # frames of episode 1 too
+    t_null_ep = _frames_with(episode_index=pa.array([0] * 5 + [None] * 5, pa.int64()))
+    return [
+        (t_len, "episode 0 has length 50 but its frames table holds 5"),
+        (t_neg, "episode 0 has length -5"),
+        (t_null_len, "episode 0 has no length"),
+        (t_unlisted, "names episode 1, which its episodes table does not list"),
+        (t_null_ep, "has no episode_index"),
+        (_frames_with(timestamp=nan), "has timestamp nan"),
+        (_frames_with(timestamp=pa.array([0.0] * 9 + [float("inf")])), "has timestamp inf"),
+        (_frames_with(timestamp=pa.array([0.0] * 9 + [None], pa.float64())), "has timestamp NULL"),
+    ]
+
+
+@pytest.mark.parametrize("case", range(8))
+def test_tables_that_disagree_are_refused_naming_the_reader(robot, folder, case):
+    t, word = _inconsistent()[case]
+    r = Reader(uniq("disagree"), tabs=t)
+    with pytest.raises(robot.FormatError, match=word) as ei:
+        open_with(robot, r, folder)
+    assert f"reader `{r.name}`" in str(ei.value)
+    assert r.closed == 1
+
+
+@pytest.mark.parametrize("ts, word", [([None] + [0.1] * 9, "`cam.ts` NULL"), ([float("nan")] * 10, "`cam.ts` nan"),
+                                      ([0.0] * 9 + [float("-inf")], "`cam.ts` -inf")])
+def test_a_video_ref_without_a_finite_time_is_refused(robot, folder, ts, word):
+    (folder / "videos").mkdir()
+    (folder / "videos" / "cam.mp4").write_bytes(b"\0" * 16)
+    t = tables(extra={"cam.file": pa.array(["videos/cam.mp4"] * 10), "cam.ts": pa.array(ts, pa.float64())})
+    r = Reader(uniq("refs_ts"), caps=("video_refs",), tabs=t)
+    with pytest.raises(robot.FormatError, match=word):
+        open_with(robot, r, folder)
+    assert r.closed == 1
+
+
+def test_the_lerobot_reader_meets_the_same_rule(robot, tmp_path):
+    """A real LeRobot dataset copied with one episode's length off by one: the built-in reader refuses it the same way."""
+    import shutil
+    import pyarrow.parquet as pq
+    root = so100_root()
+    if root is None:
+        pytest.skip("SO-100 pick-place is not in the Hugging Face cache")
+    dst = tmp_path / "so100"
+    shutil.copytree(root / "meta", dst / "meta")
+    shutil.copytree(root / "data", dst / "data")
+    ds = robot.open(str(dst))                                     # the copy opens as the original does
+    ds.close()
+    f = dst / "meta" / "episodes" / "chunk-000" / "file-000.parquet"
+    ep = pq.read_table(f)
+    length = ep.column("length").to_pylist()
+    length[3] += 1
+    f.unlink()                                                    # (copied read-only from the cache's blobs)
+    pq.write_table(ep.set_column(ep.column_names.index("length"), "length", pa.array(length, ep.schema.field("length").type)), f)
+    with pytest.raises(robot.FormatError, match=r"reader `lerobot`: episode 3 has length \d+ but its frames table holds"):
+        robot.open(str(dst))
+
+
+# ---- F-241b: a Python reader's own exceptions, and decode's picture size -----------------------------------------------
+
+def test_a_python_readers_exceptions_are_plugin_errors_its_omx_errors_keep_their_code(robot, folder):
+    from omxcore.robot.errors import FormatError, ArgError
+
+    def raising(exc):
+        def make(name):
+            raise exc
+        return make
+    for exc, cls, status in [(ValueError("bad value"), robot.PluginError, -11), (TypeError("bad type"), robot.PluginError, -11),
+                             (RuntimeError("melted"), robot.PluginError, -11), (KeyError("k"), robot.PluginError, -11),
+                             (FileNotFoundError("gone"), robot.PluginError, -11),
+                             (FormatError("episode_3.hdf5: truncated"), robot.FormatError, -6), (ArgError("fps"), robot.ArgError, -1)]:
+        with pytest.raises(cls) as ei:
+            open_with(robot, Reader(uniq("exc"), make=raising(exc)), folder)
+        assert ei.value.status == status, (exc, ei.value)
+        assert str(exc.args[0]) in str(ei.value)
+
+
+def test_a_decode_of_the_right_bytes_but_the_wrong_picture_size_is_refused(robot, folder):
+    r = Reader(uniq("transposed"), size=(4, 6), decode=lambda c, e, t: np.zeros((len(t), 3, 6, 4), np.uint8))
+    ds = open_with(robot, r, folder)
+    with pytest.raises(robot.PluginError, match=r"not \(1, 3, 4, 6\)"):
+        ds.decode(0, [0.0], device="cpu")
+    ds.close()

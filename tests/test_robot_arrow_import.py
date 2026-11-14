@@ -11,7 +11,10 @@ plugins' path into the engine.
   negative length, a child shorter than its batch, offsets going down or past their child, a dictionary index outside
   its dictionary, text that is not UTF-8, a null_count without a bitmap, a schema without a release callback, a released
   stream, missing callbacks, get_next failing (its get_last_error in the message); the stream is released exactly once on
-  every path.
+  every path;
+- lengths past the buffers (F-241b): a stream claiming more than 2^31 rows, or rows x the bytes a row takes in the engine past
+  the import budget (half the host's memory, at most 16 GiB), is refused before a value is read, for every column kind, a
+  relabelled null column and a relabelled dictionary too.
 Runs in both environments.
 """
 import ctypes as C
@@ -349,3 +352,74 @@ def test_a_released_or_null_stream_is_refused(lib):
     assert lib.lib().omx_result_from_arrow_stream(None, C.byref(r)) == -1
     ts = Tampered(INTS)
     assert lib.lib().omx_result_from_arrow_stream(C.addressof(ts.st), None) == -1 and ts.released == 1
+
+
+# ---- F-241b: lengths past the buffers: the row cap and the memory budget, before any value is read ----------------------
+
+def _relabel(length):
+    """Every array of the batch (the struct, each column, a list's or dictionary's own) claims `length` rows over its real buffers."""
+    def hook(ts, a):
+        ts.set(a, "length", length)
+        for i in range(a.n_children):
+            ts.set(ts.child(a, i), "length", length)
+    return hook
+
+
+KINDS = {
+    "null": pa.table({"n": pa.nulls(3)}),
+    "int": INTS,
+    "uint32": pa.table({"u": pa.array([1, 2, 3], pa.uint32())}),
+    "float64": pa.table({"f": pa.array([1.0, 2.0, 3.0])}),
+    "float32": pa.table({"f": pa.array([1.0, 2.0, 3.0], pa.float32())}),
+    "bool": pa.table({"b": pa.array([True, False, True])}),
+    "date32": pa.table({"d": pa.array([datetime.date(2020, 1, d) for d in (1, 2, 3)])}),
+    "decimal": pa.table({"d": pa.array([decimal.Decimal("1.5")] * 3, pa.decimal128(10, 2))}),
+    "utf8": TEXT,
+    "dict": DICT,
+    "fsl": pa.table({"v": pa.FixedSizeListArray.from_arrays(pa.array(np.arange(6, dtype=np.float32)), 2)}),
+    "list": LISTS,
+}
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+@pytest.mark.parametrize("length, word", [(2 ** 31 - 1, "more than the import's budget"), (2 ** 31 + 1, "more than 2147483648 rows"),
+                                          (2 ** 40, "more than 2147483648 rows")])
+def test_a_huge_length_over_tiny_buffers_is_refused_before_a_value_is_read(lib, kind, length, word):
+    """3 real rows relabelled: refused (FormatError) by the row cap or by rows x the bytes a row takes against the budget (half
+    the host's memory, at most 16 GiB: 2^31 - 1 rows of the smallest column, 9 bytes, are past it on any host), never read."""
+    ts = Tampered(KINDS[kind], array_hook=_relabel(length))
+    status = run_stream(lib, ts)
+    msg = lib.lib().omx_last_error().decode()
+    assert status == -6, (kind, status, msg)
+    assert word in msg, msg
+    assert ts.released == 1
+
+
+def test_a_relabelled_null_column_takes_no_memory(lib):
+    """The F-241 review's case: a 3-row null column relabelled 2^26 rows imported in 1.2 s and added ~520 MB; 2^26 rows of one null
+    column (600 MB) are within the budget and do import, but a relabelling past the budget is refused at once, before a row is added."""
+    import resource
+    import time
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    t0 = time.perf_counter()
+    ts = Tampered(pa.table({"a": pa.nulls(3), "b": pa.nulls(3)}), array_hook=_relabel(2 ** 31 - 1))
+    assert run_stream(lib, ts) == -6 and ts.released == 1
+    assert "more than the import's budget" in lib.lib().omx_last_error().decode()
+    assert time.perf_counter() - t0 < 1.0
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 100_000     # KB: nothing was pushed
+
+
+def test_the_budget_names_the_sizes(lib):
+    ts = Tampered(INTS, array_hook=_relabel(2 ** 31 - 1))
+    run_stream(lib, ts)
+    msg = lib.lib().omx_last_error().decode()
+    assert "2147483647 rows of 1 columns" in msg and "GB" in msg and "lengths past their buffers" in msg, msg
+
+
+@pytest.mark.parametrize("length, word", [(2 ** 31 + 1, "words (at most 2147483648)"), (2 ** 31 - 1, "more than the import's budget")])
+def test_a_dictionary_relabelled_huge_is_refused(lib, length, word):
+    def hook(ts, a):
+        ts.set(ArrowArray.from_address(ts.child(a, 0).dictionary), "length", length)
+    ts = Tampered(DICT, array_hook=hook)
+    assert run_stream(lib, ts) == -6 and ts.released == 1
+    assert word in lib.lib().omx_last_error().decode(), lib.lib().omx_last_error().decode()

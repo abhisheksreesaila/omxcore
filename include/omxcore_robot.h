@@ -708,12 +708,16 @@ typedef struct omx_reader {
  *     INT, task TEXT optional; frames episode_index, frame_index, index, task_index INT, timestamp FLOAT, and with
  *     OMX_CAP_VIDEO_REFS per camera <camera>.file TEXT and <camera>.ts FLOAT; tasks task_index INT, task TEXT. The engine adds
  *     episodes' task (the frames' lowest task_index), seconds (length / fps) and robot when the reader leaves them out;
+ *   - then the tables against each other, for every reader and the built-in "lerobot" (OMX_E_FORMAT naming the reader): each
+ *     frame's episode_index is listed in episodes; each episode's length is present, 0 or more, and its frames' count; every
+ *     timestamp is present and finite; a frame with a <camera>.file has a present, finite <camera>.ts;
  *   - OMX_CAP_VIDEO_REFS: each <camera>.file is a video the engine's decoders open (one file an episode and camera); a path
  *     with a `..` part, a backslash or a NUL, or one that (links resolved) is outside the dataset folder, is refused at open
  *     (OMX_E_FORMAT). The source is closed once the tables are read;
  *   - OMX_CAP_OWN_FRAMES: the source stays open until omx_dataset_free; the frames calls ask frame_size(camera, episode)
  *     (each side 1 .. 65,536; one size a call) and decode(camera, episodes, times, n, dst, n * 3 * H * W) for planar RGB in
- *     host memory (omx_dataset_frames_device then copies it to the GPU); the reader picks the frame for each time.
+ *     host memory (omx_dataset_frames_device then copies it to the GPU); the reader picks the frame for each time, the times
+ *     as the caller gave them (not clamped into the episode: a reader clamps or refuses them itself).
  * A status outside OMX_OK .. OMX_E_PLUGIN from any function is refused (OMX_E_PLUGIN); a failing one is passed on with the
  * plugin's last_error. Export (omx_dataset_export*) refuses a dataset another reader filled (OMX_E_UNSUPPORTED). */
 
@@ -734,7 +738,10 @@ const char *omx_dataset_info_json(omx_dataset *d);
  * length, offsets going down or past their values, a dictionary index outside its dictionary, text that is not UTF-8, a
  * null_count without a bitmap, a schema without a release callback, a released stream; a list column of two widths, a NULL
  * inside a vector), OMX_E_PLUGIN (a callback NULL or failing: get_last_error's text in the message). Only buffer addresses are
- * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^36 rows, 65,536 columns. */
+ * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^31 rows, 65,536 columns, and a table whose rows
+ * (the bytes a row of its columns takes in the engine) or text, vector values or dictionary would take more than half this
+ * machine's memory, at most 16 GiB, is refused before any value is read (OMX_E_FORMAT: lengths past their buffers cannot be
+ * told from a table too large to import whole). */
 omx_status  omx_result_from_arrow_stream(struct ArrowArrayStream *stream, omx_result **out);
 
 /* ---- decoders (F-240) -------------------------------------------------------------------------------------------------
