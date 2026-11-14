@@ -190,24 +190,23 @@ def lib() -> C.CDLL:
 
 
 # F-241c: a KeyboardInterrupt or SystemExit raised inside a plugin callback cannot cross the C call that ran the callback; the
-# callback fails the call (OMX_E_PLUGIN) and holds the exception here, and _check raises it, not the C error, once the call
-# returns (on whichever thread checks first: the engine may run a callback on another thread than the caller's).
-_held_lock = threading.Lock()
-_held: list = []
+# callback fails the call (OMX_E_PLUGIN) and holds the exception, and _check raises it, not the C error, once the call returns.
+# F-241d: held per thread. The engine starts no thread (nothing in mojo/omxcore/robot or mojo/capi does): a callback runs on the
+# thread that made the C call, so that thread's _check is the one to raise it, and another thread's calls never see it.
+_held = threading.local()
 
 
 def hold_interrupt(e: BaseException):
-    """Keeps `e` (a KeyboardInterrupt or SystemExit from a plugin callback) for the next _check to raise; the first one wins."""
-    with _held_lock:
-        if not _held:
-            _held.append(e)
+    """Keeps `e` (a KeyboardInterrupt or SystemExit from a plugin callback) for this thread's next _check; the first one wins."""
+    if getattr(_held, "e", None) is None:
+        _held.e = e
 
 
 def raise_held():
-    """Raises the exception hold_interrupt kept, if any (and forgets it)."""
-    with _held_lock:
-        e = _held.pop() if _held else None
+    """Raises the exception hold_interrupt kept on this thread, if any (and forgets it)."""
+    e = getattr(_held, "e", None)
     if e is not None:
+        _held.e = None
         raise e
 
 
@@ -684,6 +683,7 @@ class Dataset(_Handle):
             if not self.closed:
                 lib().omx_dataset_free(self._h)
                 self._h = C.c_void_p()
+                raise_held()                  # a reader's close() interrupted (F-241d): raised here, not by a later call
 
     def __del__(self, _finalizing=sys.is_finalizing):
         if _finalizing() and not self.closed and self._python_reader():

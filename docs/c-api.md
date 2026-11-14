@@ -814,14 +814,16 @@ header lists them and the refusals. The C Data Interface carries no buffer sizes
 addresses and nothing else: lengths, offsets, null counts, buffer and child counts, offsets buffers, dictionary indices
 and UTF-8 are all checked before a value is read, and a struct that breaks the spec is refused (`OMX_E_FORMAT`), a
 failing or missing callback is `OMX_E_PLUGIN` with the producer's `get_last_error`. Values are copied into the engine's
-columns (they are its own Lists), so the producer's buffers are released as soon as each batch is read. Since only
-lengths are stated, the import keeps one running total for the whole stream of the memory it makes the engine hold, and
+columns (they are its own Lists). The importer reads every batch of the stream before it copies any, so each column is
+allocated once for all its rows (grown batch by batch, the freed buffers stayed with the allocator: 1.2 to 1.9 times the
+values), then copies and releases the batches one by one. Since only lengths are stated, the import keeps one running total for the whole stream of the memory it makes the engine hold, and
 refuses the stream before an allocation that would take the total past the budget, half the machine's memory, at most
-16 GiB (`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total counts each row (8 bytes a value and 1 of validity a
-column, a DECIMAL 8 more), checked before a batch's values are read; each vector row's floats, 4 bytes a float, NULL rows
-too (they hold zeros), checked once the batch's first non-NULL row gives the width; and each distinct word a TEXT column
-keeps (its bytes twice, plus 16). What a batch holds only while it is read (its text, a dictionary and its remap) must
-fit what is left. A stream is also capped at 2^31 rows: a 3-row column relabelled 2^31 rows cannot be told from a table
+16 GiB (`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total is never below the import's real peak. It counts each
+batch held (128 bytes) and each row (8 bytes a value and 1 of validity a column, a DECIMAL 8 more), checked before a batch's
+values are read; each vector row's floats, 4 bytes a float, NULL rows too (they hold zeros), checked once the width is known
+(the schema's, or a list's first non-NULL row); and each distinct word a TEXT column keeps, its bytes twice plus 192 (the
+word list's slot and the lookup map's entry, both grown by doubling). What a batch holds only while it is read (its text, a
+dictionary and its remap) must fit what is left. A stream is also capped at 2^31 rows: a 3-row column relabelled 2^31 rows cannot be told from a table
 too large to import whole, and neither is a reader table. `OMXCORE_IMPORT_BUDGET` (bytes) lowers the budget for tests;
 it never raises it.
 

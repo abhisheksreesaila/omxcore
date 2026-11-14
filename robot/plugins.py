@@ -609,8 +609,10 @@ class _Adapter:
                 entry = self.sources.pop(int(source or 0), None)
             if entry is not None and callable(getattr(entry[0], "close", None)):
                 entry[0].close()
-        except BaseException:               # close never fails (void in C)
-            pass
+        except BaseException as e:          # close never fails (void in C); an interrupt is held for the caller (F-241d)
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                from . import _lib
+                _lib.hold_interrupt(e)
 
 
 class _DeviceView:
