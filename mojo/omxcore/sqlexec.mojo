@@ -270,6 +270,7 @@ struct PartAcc(Movable):
         par_n(fold_parts, W, W)
         _ = order^                                                    # (the closure read them through addresses: alive until the workers are done)
         _ = start^
+        _ = hashes^                                                   # (F-231f: fold_parts reads hp[o]; its last use was the order loop above)
         if bad[0] != 0:
             raise Error(OVERFLOW_MESSAGE)
 

@@ -80,6 +80,37 @@ def run() -> Int:
                         len(b))
     return err
 """,
+    "the pointer kept in a variable, the list last named among the arguments of the call that uses it (F-231f)": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var p = Int(b.unsafe_ptr())
+    _ = write_all(3, p, len(b))
+    return 0
+""",
+    "the only later mention is a keyword argument named like the list (F-231f)": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var r = kernel(Int(b.unsafe_ptr()))
+    return g(b=1) + r
+""",
+    "the only later mention is a field of the same name": """
+def run(o: Thing) -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var r = kernel(Int(b.unsafe_ptr()))
+    return o.b + r
+""",
+    "the pointer read by a later closure after the list's last use (sqlexec's _route, F-231f)": """
+def run(n: Int) -> Int:
+    var hashes = List[UInt64](length=n, fill=0)
+    var hp = hashes.unsafe_ptr()
+    var s = Int(hashes[0])
+
+    def work(t: Int) {imm}:
+        _ = hp[t]
+
+    par_n(work, 4, 4)
+    return s
+""",
 }
 
 GOOD = {
@@ -105,6 +136,29 @@ struct S:
     var xs: List[Int64]
     def run(self) -> Int:
         return kernel(Int(self.xs.unsafe_ptr()))
+""",
+    "the pointer kept in a variable and the list kept alive after the call that uses it": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var err = write_all(3, p, 4)
+    _ = b^
+    return err
+""",
+    "a call's result assigned (the address only an argument) and the list kept alive after it": """
+def run() -> Int:
+    var d = List[UInt8](length=4, fill=0)
+    var bad = kernel(1, Int(d.unsafe_ptr()))
+    _ = d^
+    if bad >= 0:
+        return bad
+    return 0
+""",
+    "a keyword argument named like the list beside a real use": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var r = kernel(Int(b.unsafe_ptr()))
+    return g(b=len(b)) + r
 """,
     "the owner passed to the function that reads the region": """
 def run() -> Int:

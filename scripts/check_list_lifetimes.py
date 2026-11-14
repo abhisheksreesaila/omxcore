@@ -10,7 +10,9 @@ function too) it finds each local value whose address is taken --
 
 (also when the pointer is first held in a variable, or goes through Int(...)) -- and requires the name to appear again in the code
 after the call that takes the address (another argument of that same call is evaluated before it: `f(Int(xs.unsafe_ptr()), len(xs))`
-does not keep xs alive, F-231e): a real use, or the keep-alive `_ = xs^`. A mention in a comment or a string does not count. Parameters, fields
+does not keep xs alive, F-231e) or, when the address is kept in a variable, after the last call that uses that variable
+(`var p = Int(b.unsafe_ptr()); _ = write_all(3, p, len(b))` frees b first, F-231f): a real use, or the keep-alive `_ = xs^`. A
+keyword argument named like the list (`g(b=1)`) and a field (`x.b`) are not uses. A mention in a comment or a string does not count. Parameters, fields
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
 
@@ -98,6 +100,48 @@ def after_call(cbody, at, col):
     return cbody[i][j:] + "\n" + "\n".join(cbody[i + 1:])
 
 
+ASSIGN = re.compile(r"^\s*(?:var\s+)?([A-Za-z_]\w*)\s*(?::\s*[^=]+)?=(?!=)")
+
+
+WRAP = re.compile(r"^(?:Int|UInt|Int64|UInt64)\(")
+
+
+def held_in(line, start, end):
+    """The variable a statement `var p = xs.unsafe_ptr()` (or `p = Int(xs.unsafe_ptr())`, `p = UnsafePointer(to=x).bitcast[...]()`)
+    keeps the address taken at line[start:end] in: the right-hand side is that address, maybe through Int(...) and a bitcast. None
+    when it is a call that only takes the address as an argument (`r = kernel(Int(xs.unsafe_ptr()))`: the call's own rule)."""
+    m = ASSIGN.match(line)
+    if not m or m.end() > start or m.group(1) == "_":
+        return None
+    rhs = line[m.end():].strip()
+    while WRAP.match(rhs) and rhs.endswith(")"):
+        rhs = rhs[WRAP.match(rhs).end():-1].strip()
+    return m.group(1) if rhs.startswith(line[start:end].strip()) else None
+
+
+def last_use_of(cbody, var, at, col):
+    """(line, column just after) of the last mention of `var` after (`at`, `col`), or None."""
+    found = None
+    for i in range(at, len(cbody)):
+        text = cbody[i]
+        for m in re.finditer(rf"(?<![\w.]){re.escape(var)}\b", text):
+            if i == at and m.start() < col:
+                continue
+            found = (i, m.end())
+    return found
+
+
+def used_in(name, text):
+    """Whether `text` uses the local `name`: a mention that is not a field (`x.name`) and not a keyword argument (`g(name=1)`)."""
+    for m in re.finditer(rf"(?<![\w.]){re.escape(name)}\b", text):
+        before = text[:m.start()].rstrip()
+        after = text[m.end():]
+        if before.endswith(("(", ",")) and re.match(r"\s*=(?!=)", after):
+            continue                               # a keyword argument named like the list
+        return True
+    return False
+
+
 def check(path):
     raw = open(path).read().split("\n")
     code = strip(raw)
@@ -111,15 +155,20 @@ def check(path):
                 root = m.group(1) or m.group(4) or m.group(5) or m.group(6)
                 if m.group(1) and m.group(2):                        # a field of something: `self.x`, `look.table` (the owner keeps it)
                     continue
-                last[root] = (i, m.end())
-        for name, (at, col) in last.items():
+                last[root] = (i, m.start(), m.end())
+        for name, (at, start_col, col) in last.items():
             if name == "self":
                 continue
             declared = any(re.search(rf"\bvar {name}\b", l) for l in cbody[:at + 1])
             if not declared:                                         # a parameter or a `ref`: the caller owns it
                 continue
             later = after_call(cbody, at, col)     # a use after the call counts (`f(UnsafePointer(to=n)) or n != 0`), one among its arguments not
-            if not re.search(rf"\b{name}\b", later):
+            held = held_in(cbody[at], start_col, col)
+            if held:                               # F-231f: the address kept in a variable: the list must outlive the last call that uses it
+                last_use = last_use_of(cbody, held, at, col)
+                if last_use is not None:
+                    later = after_call(cbody, *last_use)
+            if not used_in(name, later):
                 bad.append((path, start + at + 1, name))
     return bad
 
