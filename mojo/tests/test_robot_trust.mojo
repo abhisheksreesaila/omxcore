@@ -10,6 +10,7 @@ from std.ffi import external_call
 from max.gpu.host import DeviceContext
 from omxcore import nvdec_available
 from omxcore.robot.trust import FileTrust
+from omxcore.robot.errors import code_of, OMX_E_FORMAT
 from omxcore.robot.readers.lerobot import open_lerobot, frames, _parquet_files
 
 
@@ -278,6 +279,7 @@ def test_unresolvable_fails_closed() raises:
         raise Error("FAILED: an unresolvable path passed")
     except e:
         expect("cannot be resolved" in String(e) and "refused" in String(e), "fails closed: " + String(e))
+        expect(code_of(e) == OMX_E_FORMAT, "fails closed as OMX_E_FORMAT (review: it had no code, OMX_E_FAILED in a decode): " + String(e))
     t.check(base + "/ds/missing.mp4")                    # truly missing still passes the check (opening it says it is missing)
 
 

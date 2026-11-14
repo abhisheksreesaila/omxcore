@@ -16,7 +16,7 @@ Heavy modules (torch, the model) load on first use, so `describe` stays light.
 """
 from .dataset import Dataset, open_lerobot
 from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, NoGPUError, FileError, FormatError,
-                     UnsupportedError, InternalError, BudgetError, EmbedderMismatch, PluginError)
+                     UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError)
 
 
 def describe(ds) -> dict:
@@ -44,4 +44,4 @@ def __getattr__(name):
 
 __all__ = ["Dataset", "open_lerobot", "describe", "frames", "frames_at", "embed", "load_embedder", "Index", "moments_table",
            "export", "VectorIndex", "Video", "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError",
-           "FileError", "FormatError", "UnsupportedError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError"]
+           "FileError", "FormatError", "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError"]

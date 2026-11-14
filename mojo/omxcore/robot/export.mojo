@@ -322,6 +322,14 @@ def _write_text(path: String, text: String) raises:
         raise fail(OMX_E_IO, "export: writing `" + path + "`: " + String(e))
 
 
+def _write_parquet_io(path: String, t: Table, style: ParquetStyle) raises:
+    """write_parquet, its failure OMX_E_IO (the shared engine's "couldn't write `...`" has no code; ABI 1 said OMX_E_IO)."""
+    try:
+        write_parquet(path, t, style=style)
+    except e:
+        raise fail(OMX_E_IO, "export: writing `" + path + "`: " + String(e))
+
+
 def _read_text(path: String) raises -> String:
     try:
         var f = open(path, "r")
@@ -674,8 +682,8 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
     var data_out = o + "/" + data_rel
     makedirs(_parent(data_out), exist_ok=True)
     res.frames = data.rows()
-    write_parquet(data_out, data, style=ParquetStyle.like_pyarrow())
-    write_parquet(o + "/meta/episodes/chunk-000/file-000.parquet", e, style=ParquetStyle.like_pyarrow(["tasks"]))
+    _write_parquet_io(data_out, data, ParquetStyle.like_pyarrow())
+    _write_parquet_io(o + "/meta/episodes/chunk-000/file-000.parquet", e, ParquetStyle.like_pyarrow(["tasks"]))
     _copy_file(tasks_src, o + "/meta/tasks.parquet")
     _write_text(o + "/meta/stats.json", stats)
     _write_text(o + "/meta/info.json", text)

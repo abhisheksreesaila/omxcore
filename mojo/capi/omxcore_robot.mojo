@@ -412,17 +412,17 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
         return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
     _runtime()
     try:
-        var ctx = DeviceContext()
+        var ctx = DeviceContext()                     # the GPU / driver failing is no fault of the file: OMX_E_FAILED
         var mem = unsafe_alloc[VideoDecoder](1)
         try:
             mem.unsafe_write(VideoDecoder(p, ctx))
         except e:
             mem.free()
-            raise e^
+            return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, IO); the rest: the file
         _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
-        return _fail(e, OMX_E_FORMAT)                 # robot code raises with its code (NO_GPU, UNSUPPORTED, IO); the rest: the file
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -908,10 +908,6 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
         return _fail(sql_failure(e), OMX_E_FAILED)
 
 
-def _sql_error(m: String) -> Int32:
-    """A query's error as a status (robot/errors.mojo `sql_failure`: the SQL front end's refusals OMX_E_ARG, a feature it does not
-    have yet OMX_E_UNSUPPORTED, no GPU OMX_E_NO_GPU, the rest OMX_E_FAILED)."""
-    return _fail(sql_failure(Error(m)), OMX_E_FAILED)
 
 
 @export
@@ -962,9 +958,6 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
         return _fail(e, OMX_E_FAILED)
 
 
-def _video_error(m: String) -> Int32:
-    """A decode's error by its code (NO_GPU, FORMAT for a file outside the folder, UNSUPPORTED, BUDGET ...); OMX_E_FAILED without one."""
-    return _fail(Error(m), OMX_E_FAILED)
 
 
 def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int, out_handle: Int, what: String) -> Int32:

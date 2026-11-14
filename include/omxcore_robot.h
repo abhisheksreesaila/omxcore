@@ -45,16 +45,40 @@
 extern "C" {
 #endif
 
-/* omx_robot_abi_version() returns this; a change that breaks callers bumps it.
- * ABI 2 (F-234): three new status codes (OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN) and omx_status_name,
- * omx_last_error_hint, omx_last_error_budget. What changed for ABI 1 callers: a call refused because its frames do not
- * fit the GPU memory that can be used now (omx_video_frames, omx_video_frames_device, omx_dataset_frames,
- * omx_dataset_frames_device) returns OMX_E_BUDGET, not OMX_E_ARG; omx_vec_set_embedder with another width than the
- * index returns OMX_E_MISMATCH, not OMX_E_ARG; a dataset episode that names no video file for a camera is OMX_E_FORMAT,
- * not OMX_E_ARG; video in a form the decoder does not handle (not 8-bit 4:2:0, a picture size that changes inside the
- * file, an MP4 edit list or sample table it does not read) is OMX_E_UNSUPPORTED, frames of one call from files of
- * different sizes OMX_E_FORMAT, where ABI 1 said OMX_E_FAILED or OMX_E_FORMAT. Every existing code keeps its value and
- * every message its text (without the code: omx_status_name gives it). */
+/* omx_robot_abi_version() returns this; a change that breaks callers bumps it. ABI 2 (F-234): three new status codes
+ * (OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN) and omx_status_name, omx_last_error_hint, omx_last_error_budget. Every
+ * existing code keeps its value and every message its text (without the code: omx_status_name gives it), except that a
+ * newline inside a message now reads as the two characters \n. What changed for ABI 1 callers (ABI 1 -> ABI 2;
+ * tests/test_robot_errors.py pins this list):
+ *   - frames that do not fit the GPU memory that can be used now (omx_video_frames, omx_video_frames_device,
+ *     omx_dataset_frames, omx_dataset_frames_device): OMX_E_ARG -> OMX_E_BUDGET, and OMX_E_FAILED -> OMX_E_BUDGET when
+ *     the decode finds it
+ *   - omx_vec_set_embedder with another width than the index: OMX_E_ARG -> OMX_E_MISMATCH
+ *   - an episode row that names no video file for the camera (omx_dataset_frames, omx_dataset_frames_device,
+ *     omx_dataset_frame_size): OMX_E_ARG -> OMX_E_FORMAT
+ *   - video the decoder does not handle (not 8-bit 4:2:0, a picture size that changes inside the file, an MP4 edit
+ *     list or sample table it does not read), from omx_video_open or a decoding call: OMX_E_FORMAT or OMX_E_FAILED ->
+ *     OMX_E_UNSUPPORTED
+ *   - a malformed or truncated MP4 found by a decoding call (omx_video_frames, omx_video_frames_device,
+ *     omx_dataset_frames, omx_dataset_frames_device, omx_dataset_frame_size; the dataset calls open their files as
+ *     they decode): OMX_E_FAILED -> OMX_E_FORMAT
+ *   - a dataset's video file that cannot be opened, or shrinks, after the call's checks (omx_dataset_frames,
+ *     omx_dataset_frames_device, omx_dataset_frame_size): OMX_E_FAILED -> OMX_E_IO; a file that shrinks while
+ *     omx_video_open opens it: OMX_E_FORMAT -> OMX_E_IO
+ *   - one call's files of different picture sizes, and an episodes table without the camera's from_timestamp and
+ *     to_timestamp (omx_dataset_frames, omx_dataset_frames_device): OMX_E_FAILED -> OMX_E_FORMAT
+ *   - a dataset file whose path cannot be resolved to check where it points, found while decoding or exporting:
+ *     OMX_E_FAILED -> OMX_E_FORMAT
+ *   - a GPU context that omx_video_open cannot create: OMX_E_FORMAT -> OMX_E_FAILED
+ *   - omx_dataset_open: a folder with no meta/info.json or no meta/tasks.parquet, and a meta/info.json that cannot be
+ *     read: OMX_E_FORMAT -> OMX_E_IO
+ *   - omx_dataset_export, omx_dataset_export_moments: a dataset that cannot be exported (frames without a FLOAT
+ *     timestamp column or INT episode_index and frame_index columns, an episode with no rows in the data files, an
+ *     episode that names no video file for a camera): OMX_E_ARG -> OMX_E_FORMAT; a malformed meta/info.json or
+ *     meta/stats.json: OMX_E_FAILED -> OMX_E_FORMAT
+ *   - omx_dataset_sql: an error that says "not supported" or "no GPU" only where it quotes the query (a CAST error
+ *     quotes the expression) or after a name of the user's: OMX_E_UNSUPPORTED or OMX_E_NO_GPU -> OMX_E_FAILED (the
+ *     engine's own refusals keep OMX_E_UNSUPPORTED and OMX_E_NO_GPU) */
 #define OMX_ROBOT_ABI_VERSION 2
 
 typedef int32_t omx_status;
@@ -252,8 +276,9 @@ typedef struct omx_result omx_result;
 #define OMX_KIND_FLOAT    5   /* omx_result_float64 */
 #define OMX_KIND_VECTOR   6   /* omx_result_vectors: rows * dim float32, row-major (omx_result_column_dim) */
 
-/* Open the dataset in folder `path`. Errors: OMX_E_IO (not a folder this process can read), OMX_E_UNSUPPORTED (a LeRobot
- * version other than v3), OMX_E_FORMAT (anything else wrong: no meta/info.json, malformed JSON or Parquet, a \u0000 in
+/* Open the dataset in folder `path`. Errors: OMX_E_IO (not a folder this process can read, no meta/info.json or
+ * meta/tasks.parquet, a file that cannot be read), OMX_E_UNSUPPORTED (a LeRobot version other than v3), OMX_E_FORMAT
+ * (anything else wrong: malformed JSON or Parquet, a \u0000 in
  * info.json, missing columns, a video_path / data_path / camera key that is absolute or has a `..` part, a backslash or a
  * NUL; the message names the file). Folders that are symbolic links are not entered when the data and episodes files are
  * found (files that are links are read: a Hugging Face snapshot). Nothing is decoded: video files are opened on the first

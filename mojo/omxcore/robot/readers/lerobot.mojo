@@ -334,7 +334,7 @@ def open_lerobot(path: String) raises -> Dataset:
     var trust = FileTrust(root, String(root[byte=slash + 1:]) if slash >= 0 else root)   # refuses a root of `/`
     var info_path = root + "/meta/info.json"
     if not isfile(info_path):
-        raise fail(OMX_E_FORMAT, "`" + root + "` has no meta/info.json: not a LeRobot dataset")
+        raise fail(OMX_E_IO, "`" + root + "` has no meta/info.json: not a LeRobot dataset")      # a missing file is IO (Python agrees)
     var text = String()
     try:
         var f = trust.open(info_path)
@@ -387,7 +387,7 @@ def open_lerobot(path: String) raises -> Dataset:
     # tasks: task_index -> text
     var tasks_path = root + "/meta/tasks.parquet"
     if not isfile(tasks_path):
-        raise fail(OMX_E_FORMAT, "`" + root + "` has no meta/tasks.parquet")
+        raise fail(OMX_E_IO, "`" + root + "` has no meta/tasks.parquet")
     var tr = _read_checked(ds.trust, tasks_path, False)
     ref tt = tr.table
     var name_c = tt.index("task")

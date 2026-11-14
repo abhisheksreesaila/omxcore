@@ -168,9 +168,9 @@ Every public function and class has type hints, a docstring with one example, an
 | `OMX_E_NO_GPU` -4 | `NoGPUError` | `RuntimeError` | a GPU / NVDEC asked for and absent (hint: the CPU decoder plugin) |
 | `OMX_E_IO` -5 | `FileError` | `FileNotFoundError` (an `OSError`) | missing, unreadable, not in the HF cache |
 | `OMX_E_FORMAT` -6 | `FormatError` | `ValueError` | malformed MP4, JSON, Parquet, a reader table missing a column |
-| `OMX_E_UNSUPPORTED` -7 | `UnsupportedError` | `NotImplementedError` | a codec no decoder handles, LeRobot v2 |
+| `OMX_E_UNSUPPORTED` -7 | `UnsupportedError`; `VersionError(UnsupportedError, ValueError)` | `NotImplementedError` | a codec no decoder handles, LeRobot v2 (`VersionError` from the Python reader, also the `ValueError` it was) |
 | `OMX_E_FAILED` -8 | `InternalError` | `RuntimeError` | the engine raised past the checks |
-| `OMX_E_BUDGET` -9 (new) | `BudgetError` (`.needed`, `.available`, `.max_frames`) | `MemoryError` | a call that would not fit the GPU budget (today `OMX_E_ARG` with a message) |
+| `OMX_E_BUDGET` -9 (new) | `BudgetError` (`.needed`, `.available`, `.max_frames`) | `MemoryError`, `ValueError` | a call that would not fit the GPU budget (`OMX_E_ARG`, a `ValueError`, in ABI 1) |
 | `OMX_E_MISMATCH` -10 (new) | `EmbedderMismatch` | `ValueError` | another model than the index records, another width |
 | `OMX_E_PLUGIN` -11 (new) | `PluginError` | `LookupError` | a plugin not found, of another ABI, or breaking its contract |
 
@@ -180,7 +180,10 @@ plugin errors are `PluginNotFoundError(PluginError, ModuleNotFoundError)` and `P
 function beside `omx_last_error_hint`, D-W234-2); `python -m omxcore.robot` exits 2 for an `OMX_E_MISMATCH` (the
 `--embedder` flag names another model, so the command line is what to fix) and 1 for every other error. The Mojo side raises through one
 helper, `robot/errors.mojo` `fail(code, message, hint="")`, which prefixes the message with the code name (`"OMX_E_FORMAT: ..."`), so
-the C boundary maps by prefix instead of guessing, and Mojo callers can match the code too. `mx robot` prints `{"error": {"code",
+the C boundary maps by prefix instead of guessing, and Mojo callers can match the code too. The markers after the message
+("\nhint: ", "\nbudget: ") come only from that coded form: a newline in a message, hint or added context is written as the
+two characters `\n`, so a camera key, a path or a quoted SQL name cannot fake a hint or budget numbers (F-234 review). A
+missing file is `OMX_E_IO` in every front end (a folder without `meta/info.json` too). `mx robot` prints `{"error": {"code",
 "message", "hint"}}` (section 2.3). The three new codes and the renamed decode symbols bump `OMX_ROBOT_ABI_VERSION` to 2 (F-234);
 the old `omx_dataset_frames*` symbols remain as aliases in ABI 2.
 

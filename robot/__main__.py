@@ -40,9 +40,27 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _wants_json(args) -> bool:
+    """Whether --json is on the line as the option (before a `--`, not the value of an option that takes one), for an error
+    raised before argparse has finished: a dataset path named `--json` (after `--`, or as --out's value) is no option."""
+    takes_value = {"--out", "--fps", "--per-task", "--embedder", "--index", "--like", "--phrase", "--where", "-k", "--unit",
+                   "--episodes", "--from-search"}
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a == "--":
+            return False
+        elif a == "--json":
+            return True
+        elif a in takes_value:
+            skip = True
+    return False
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
-    _Parser.json_errors = "--json" in args
+    _Parser.json_errors = _wants_json(args)
     try:
         _main(args)
     except Exception as e:          # every failure answers with a code; a KeyboardInterrupt still stops the process
@@ -81,6 +99,7 @@ def _main(argv=None):
     x.add_argument("--out", required=True)
     x.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
+    _Parser.json_errors = a.json                         # what argparse read decides from here on
 
     from . import open_lerobot, describe
     if a.cmd == "describe":

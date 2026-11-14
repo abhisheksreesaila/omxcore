@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from .errors import UnsupportedError
+from .errors import FileError, VersionError
 
 
 @dataclass
@@ -97,9 +97,11 @@ def open_lerobot(path_or_repo: str | Path, videos: bool = True, revision: str | 
         repo = str(path_or_repo)
         pats = ["meta/**", "data/**"] + (["videos/**"] if videos else [])
         root = Path(snapshot_download(repo, repo_type="dataset", revision=revision, allow_patterns=pats))
+    if not (root / "meta/info.json").is_file():          # a missing file is OMX_E_IO, as the C reader says
+        raise FileError(f"`{root}` has no meta/info.json: not a LeRobot dataset")
     info = json.loads((root / "meta/info.json").read_text())
     if not str(info.get("codebase_version", "")).startswith("v3"):
-        raise UnsupportedError(f"{repo}: LeRobot {info.get('codebase_version')} is not v3",
+        raise VersionError(f"{repo}: LeRobot {info.get('codebase_version')} is not v3",
                                hint="convert it with LeRobot's v2.1 -> v3.0 script "
                                "(lerobot.datasets.v30.convert_dataset_v21_to_v30)")
     tt = pq.read_table(root / "meta/tasks.parquet")

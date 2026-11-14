@@ -818,7 +818,7 @@ static void test_dataset(const char *root, const char *scratch, const char *othe
     CHECK(d == NULL, "out cleared");
     FAILS(omx_dataset_open(NULL, &d), OMX_E_ARG, "NULL");
     FAILS(omx_dataset_open(path, NULL), OMX_E_ARG, "NULL");
-    FAILS(omx_dataset_open(scratch, &d), OMX_E_FORMAT, "meta/info.json");        /* a folder that is no dataset */
+    FAILS(omx_dataset_open(scratch, &d), OMX_E_IO, "meta/info.json");            /* a folder with no info.json: a missing file (F-234 review) */
     snprintf(path, sizeof path, "%s/old/meta", scratch);
     make_dir(path);
     snprintf(path, sizeof path, "%s/old/meta/info.json", scratch);

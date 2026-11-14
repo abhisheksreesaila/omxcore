@@ -8,7 +8,10 @@
         ...
 
 Each class is also the builtin a caller would catch without knowing this module (`ArgError` is a `ValueError`,
-`FileError` a `FileNotFoundError`, `BudgetError` a `MemoryError` ...), so code written before F-234 keeps working.
+`FileError` a `FileNotFoundError`, `BudgetError` a `MemoryError` and the `ValueError` a budget refusal was before F-234,
+`VersionError` (LeRobot before v3) a `NotImplementedError` and the `ValueError` it was ...), so `except ValueError` /
+`FileNotFoundError` / `RuntimeError` written before F-234 keeps catching what it caught, with one exception
+(D-W234-6): `FormatError` is a `ValueError`, no longer the `RuntimeError` (`EngineError`) a malformed file was.
 `str(e)` is "<CODE>: <message>", then the hint on its own line. Nothing here imports numpy, torch or the C library.
 """
 from __future__ import annotations
@@ -84,13 +87,18 @@ class UnsupportedError(OmxError, NotImplementedError):
     status = -7
 
 
+class VersionError(UnsupportedError, ValueError):
+    """OMX_E_UNSUPPORTED: a LeRobot dataset of another version than v3 (also the ValueError the Python reader raised before
+    F-234)."""
+
+
 class InternalError(OmxError, RuntimeError):
     """OMX_E_FAILED: the engine raised past its checks; the message says why."""
     status = -8
 
 
-class BudgetError(OmxError, MemoryError):
-    """OMX_E_BUDGET: the call does not fit the GPU memory that can be used now. `.needed` / `.available` bytes and
+class BudgetError(OmxError, MemoryError, ValueError):
+    """OMX_E_BUDGET: the call does not fit the GPU memory that can be used now (also the ValueError it was before F-234). `.needed` / `.available` bytes and
     `.max_frames` (how many frames of this size one call can surely ask for; 0 when not even one fits), -1 when unknown."""
     status = -9
 
@@ -136,11 +144,14 @@ def from_status(status: int, message: str, hint: str = "", **budget) -> OmxError
 
 def as_omx(e: BaseException) -> OmxError:
     """Any exception as an OmxError, for an edge that must answer with a code (the CLI): an OmxError as it is; else by
-    builtin type (FileNotFoundError / OSError -> OMX_E_IO, NotImplementedError -> UNSUPPORTED, ValueError / KeyError ->
-    ARG, anything else OMX_E_FAILED with the type's name)."""
+    builtin type (FileExistsError -> OMX_E_ARG, as C says for export's output folder that is not empty; FileNotFoundError /
+    OSError -> OMX_E_IO, NotImplementedError -> UNSUPPORTED, ValueError / KeyError -> ARG, anything else OMX_E_FAILED with
+    the type's name)."""
     if isinstance(e, OmxError):
         return e
     msg = str(e) if not isinstance(e, KeyError) else (str(e.args[0]) if e.args else "")
+    if isinstance(e, FileExistsError):
+        return ArgError(msg)
     if isinstance(e, OSError):
         return FileError(msg or type(e).__name__)
     if isinstance(e, NotImplementedError):
@@ -151,5 +162,5 @@ def as_omx(e: BaseException) -> OmxError:
 
 
 __all__ = ["OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
-           "UnsupportedError", "InternalError", "BudgetError", "EmbedderMismatch", "MismatchError", "PluginError",
+           "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "MismatchError", "PluginError",
            "PluginNotFoundError", "PluginContractError", "EngineError", "STATUS", "from_status", "as_omx"]
