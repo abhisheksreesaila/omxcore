@@ -1,0 +1,24 @@
+# An example dataset reader plugin for omxcore (F-241): ALOHA / ACT episode_N.hdf5 folders read by h5py. `pip install
+# plugins/aloha_hdf5` beside omxcore; the engine finds it through the `omxcore.plugins` entry point below
+# (robot.open(folder) probes it; robot.open(folder, reader="aloha_hdf5") names it). In a source checkout it is found without
+# installing (plugins/aloha_hdf5/omx_aloha_hdf5).
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omx-aloha-hdf5"
+version = "0.1.0"
+description = "ALOHA / ACT HDF5 episodes as an omxcore dataset reader: episodes, frames and tasks tables, and the camera frames"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["numpy", "h5py", "pyarrow"]
+
+[project.optional-dependencies]
+jpeg = ["opencv-python-headless"]      # episodes saved with compress=True (JPEG frames); Pillow works too
+
+[project.entry-points."omxcore.plugins"]
+aloha_hdf5 = "omx_aloha_hdf5:plugin"
+
+[tool.setuptools]
+packages = ["omx_aloha_hdf5"]

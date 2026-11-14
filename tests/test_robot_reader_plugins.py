@@ -1,0 +1,297 @@
+"""F-241: the dataset reader contract (`omx_reader`, docs/design/robot-api.md 4.5) with Python readers made here.
+
+- a reader adapted by robot.plugins.register is a full omx_reader table (no longer header-only), probed by "auto" (the highest
+  score wins; a probe that raises claims nothing, one answering outside 0 .. 100 is skipped), opened by name in Python and C;
+- the engine checks what a reader hands over and names the reader, table and column on a miss (FormatError); the info JSON
+  needs fps; a reader raising, returning something that is not Arrow, or a decode of the wrong shape is refused, never a crash;
+- own frames: decode goes through the reader's decode (host and, with a GPU, device frames), a frame_size outside 1 .. 65,536
+  is refused; export refuses a dataset another reader filled (UnsupportedError);
+- trust: a VIDEO_REFS reader reporting a file outside the dataset folder (absolute, `..`, or a link out) is refused at open;
+  one inside opens with its video refs;
+- a reader with precomputed vectors (VECTORS) builds a moments index with no model (`omx_index_add`), and search works on it;
+- the built-in LeRobot reader still opens through omx_dataset_open_with ("lerobot", "auto") and reports itself.
+Runs in both environments (no h5py: plugins/aloha_hdf5 is tests/test_robot_aloha_hdf5.py).
+"""
+import ctypes as C
+import itertools
+import json
+import os
+
+import numpy as np
+import pyarrow as pa
+import pytest
+
+from capi_common import build_lib, so100_root
+
+_names = itertools.count()
+
+
+@pytest.fixture(scope="module")
+def robot():
+    build_lib()
+    import omxcore.robot as r
+    return r
+
+
+def uniq(base):
+    """A reader name not registered yet in this process (the registry refuses a second of a kind and name)."""
+    return f"{base}_{os.getpid()}_{next(_names)}"
+
+
+def tables(n_eps=2, length=5, fps=10.0, cams=(), extra=None, drop=None):
+    eps = pa.table({"episode_index": pa.array(range(n_eps), pa.int64()), "length": pa.array([length] * n_eps, pa.int64())})
+    e = np.repeat(np.arange(n_eps), length)
+    f = np.tile(np.arange(length), n_eps)
+    cols = {"episode_index": pa.array(e, pa.int64()), "frame_index": pa.array(f, pa.int64()),
+            "timestamp": pa.array(f / fps), "index": pa.array(np.arange(n_eps * length), pa.int64()),
+            "task_index": pa.array(e % 2, pa.int64()),
+            "observation.state": pa.FixedSizeListArray.from_arrays(pa.array(np.arange(n_eps * length * 2, dtype=np.float32)), 2)}
+    cols.update(extra or {})
+    for d in drop or ():
+        cols.pop(d)
+    tasks = pa.table({"task_index": pa.array([0, 1], pa.int64()), "task": ["pick", "place"]})
+    return {"episodes": eps, "frames": pa.table(cols), "tasks": tasks}
+
+
+class Source:
+    def __init__(self, reader, path):
+        self.r, self.path = reader, path
+
+    def info(self):
+        return self.r.info_obj
+
+    def table(self, name):
+        return self.r.make_table(name)
+
+    def frame_size(self, camera, episode):
+        return self.r.size
+
+    def decode(self, camera, episodes, times):
+        return self.r.decode_fn(camera, episodes, times)
+
+    def close(self):
+        self.r.closed += 1
+
+
+class Reader:
+    kind = "reader"
+    version = "test"
+
+    def __init__(self, name, score=50, caps=("own_frames",), info=None, tabs=None, size=(4, 6), decode=None, make=None):
+        self.name, self.score, self.caps = name, score, set(caps)
+        self.info_obj = info if info is not None else {"fps": 10.0, "robot": "tester", "cameras": ["cam"], "source_format": "test"}
+        self.tabs = tabs if tabs is not None else tables()
+        self.size, self.closed, self.opened = size, 0, []
+        self.decode_fn = decode or self._frames
+        self.make_table = make or (lambda name: self.tabs[name])
+
+    def probe(self, path):
+        if callable(self.score):
+            return self.score(path)
+        return self.score if os.path.basename(path).startswith("ds_") else 0
+
+    def open(self, path, options):
+        self.opened.append((path, options))
+        return Source(self, path)
+
+    def _frames(self, camera, episodes, times):
+        h, w = self.size
+        out = np.empty((len(times), 3, h, w), np.uint8)
+        for i, (e, t) in enumerate(zip(episodes, times)):
+            out[i] = (int(e) * 50 + int(round(t * 10))) % 256
+        return out
+
+
+@pytest.fixture
+def folder(tmp_path):
+    d = tmp_path / "ds_one"
+    d.mkdir()
+    return d
+
+
+def open_with(robot, reader, folder, by_name=True):
+    robot.plugins.register(reader)
+    return robot.open(str(folder), reader=reader.name if by_name else "auto")
+
+
+def test_a_python_reader_is_a_full_table_and_opens_by_name_and_auto(robot, folder):
+    r = Reader(uniq("own"), score=60)
+    ds = open_with(robot, r, folder)
+    info = [p for p in robot.plugins.list("reader") if p.name == r.name][0]
+    assert info.table and info.source == "python" and "own_frames" in info.caps
+    assert ds.reader == r.name and ds.fps == 10.0 and ds.robot == "tester" and ds.cameras == ["cam"]
+    assert ds.info["source_format"] == "test"
+    ep = ds.episodes
+    assert ep.column("task").cast(pa.string()).to_pylist() == ["pick", "place"]      # the lowest task_index rule
+    assert ep.column("seconds").to_pylist() == [0.5, 0.5] and ep.column("robot").cast(pa.string()).to_pylist() == ["tester"] * 2
+    got = ds.sql("SELECT episode_index, count(*) AS n FROM frames GROUP BY episode_index ORDER BY episode_index")
+    assert got.column("n").to_pylist() == [5, 5]
+    top = ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 2', np.array([1, 0], np.float32))
+    assert top.column("index").to_pylist() == [9, 8] and top.column("s").to_pylist() == [18.0, 16.0]
+    px = ds.decode([0, 1, 1], [0.0, 0.2, 0.4], device="cpu").numpy()
+    assert px.shape == (3, 3, 4, 6) and [int(px[i, 0, 0, 0]) for i in range(3)] == [0, 52, 54]
+    ds.close()
+    assert r.closed == 1                                         # the source closed with the dataset
+    other = robot.open(str(folder))                              # auto: its probe claims ds_* folders
+    assert other.reader == r.name
+    other.close()
+
+
+def test_device_frames_from_a_reader(robot, folder):
+    from omxcore.robot import _lib
+    if not _lib.gpu_available():
+        pytest.skip("no GPU: the device copy of a reader's frames needs one")
+    r = Reader(uniq("own_gpu"))
+    ds = open_with(robot, r, folder)
+    px = ds.decode(1, [0.1, 0.3], device="cuda")
+    assert px.device.startswith("cuda") or "cuda" in str(px.device)
+    assert [int(v) for v in px.numpy()[:, 0, 0, 0]] == [51, 53]
+
+
+def test_auto_takes_the_highest_probe_and_skips_bad_answers(robot, tmp_path):
+    d = tmp_path / "ds_two"
+    d.mkdir()
+    low, high = Reader(uniq("low"), score=30), Reader(uniq("high"), score=70)
+    wild, boom = Reader(uniq("wild"), score=1000), Reader(uniq("boom"), score=lambda p: 1 / 0)
+    for r in (low, wild, boom, high):
+        robot.plugins.register(r)
+    ds = robot.open(str(d))
+    assert ds.reader == high.name
+    ds.close()
+    nobody = tmp_path / "nothing_here"
+    nobody.mkdir()
+    with pytest.raises(robot.FileError, match="meta/info.json"):   # no reader claims it: the LeRobot reader says why
+        robot.open(str(nobody))
+
+
+def test_an_unknown_reader_name(robot, folder):
+    from omxcore.robot.errors import PluginNotFoundError
+    with pytest.raises(PluginNotFoundError):
+        robot.open(str(folder), reader="no_such_reader_here")
+
+
+@pytest.mark.parametrize("drop, table, column", [
+    ("timestamp", "frames", "timestamp"), ("index", "frames", "index"), ("task_index", "frames", "task_index"),
+    ("frame_index", "frames", "frame_index")])
+def test_a_missing_column_names_reader_table_and_column(robot, folder, drop, table, column):
+    r = Reader(uniq("miss"), tabs=tables(drop=[drop]))
+    with pytest.raises(robot.FormatError) as ei:
+        open_with(robot, r, folder)
+    assert f"reader `{r.name}`: table `{table}` has no column `{column}`" in str(ei.value)
+    assert r.closed == 1                                         # closed after the refusal
+
+
+def test_wrong_kinds_and_bad_episodes(robot, folder):
+    t = tables()
+    t["episodes"] = pa.table({"episode_index": ["a", "b"], "length": [5, 5]})
+    r = Reader(uniq("kind"), tabs=t)
+    with pytest.raises(robot.FormatError, match=r"table `episodes`, column `episode_index` is TEXT, not INT"):
+        open_with(robot, r, folder)
+    t = tables()
+    t["episodes"] = pa.table({"episode_index": pa.array([1, 1], pa.int64()), "length": pa.array([5, 5], pa.int64())})
+    with pytest.raises(robot.FormatError, match="listed twice"):
+        open_with(robot, Reader(uniq("twice"), tabs=t), folder)
+    t = tables()
+    t["tasks"] = pa.table({"task_index": pa.array([0], pa.int64())})
+    with pytest.raises(robot.FormatError, match="table `tasks` has no column `task`"):
+        open_with(robot, Reader(uniq("notask"), tabs=t), folder)
+
+
+@pytest.mark.parametrize("info, word", [({"robot": "x"}, "no `fps`"), ({"fps": -3}, "no `fps`"),
+                                        ({"fps": 10, "cameras": "cam"}, "not a list"), ({"fps": 10, "cameras": ["a", "a"]}, "twice")])
+def test_info_is_checked(robot, folder, info, word):
+    with pytest.raises(robot.FormatError, match=word):
+        open_with(robot, Reader(uniq("info"), info=info), folder)
+
+
+def test_a_misbehaving_reader_is_refused_not_a_crash(robot, folder):
+    def raising(name):
+        raise RuntimeError("the source melted")
+    with pytest.raises(robot.OmxError, match="the source melted"):
+        open_with(robot, Reader(uniq("raise"), make=raising), folder)
+    with pytest.raises(robot.PluginError, match="not a pyarrow Table"):
+        open_with(robot, Reader(uniq("notarrow"), make=lambda name: [1, 2, 3]), folder)
+    with pytest.raises(robot.OmxError, match="info"):
+        open_with(robot, Reader(uniq("badinfo"), info=["not", "a", "dict"]), folder)
+    with pytest.raises(robot.UnsupportedError, match="list of `l`"):
+        open_with(robot, Reader(uniq("unsup"), tabs=tables(extra={"bad": pa.array([[1]] * 10, pa.list_(pa.int64()))})), folder)
+    r = Reader(uniq("shape"), decode=lambda c, e, t: np.zeros((len(t), 3, 2, 2), np.uint8))
+    ds = open_with(robot, r, folder)
+    with pytest.raises(robot.PluginError, match="decode returned shape"):
+        ds.decode(0, [0.0], device="cpu")
+    ds.close()
+    ds = open_with(robot, Reader(uniq("size"), size=(0, 5)), folder)
+    with pytest.raises(robot.PluginError, match="frame_size"):
+        ds.decode(0, [0.0], device="cpu")
+
+
+def test_export_refuses_another_readers_dataset(robot, folder, tmp_path):
+    ds = open_with(robot, Reader(uniq("exp")), folder)
+    with pytest.raises(robot.UnsupportedError, match="no video to keep"):
+        ds.export(tmp_path / "out", episodes=[0])
+
+
+def _refs_reader(name, file_value, folder):
+    t = tables(extra={"cam.file": pa.array([file_value] * 10), "cam.ts": pa.array(np.tile(np.arange(5) / 10.0, 2))})
+    return Reader(name, caps=("video_refs",), tabs=t)
+
+
+@pytest.mark.parametrize("path, word", [("/etc/passwd", "outside the dataset folder"), ("../x.mp4", "`..` part"),
+                                        ("link.mp4", "outside the dataset folder")])
+def test_a_reader_reporting_a_path_outside_the_folder_is_refused(robot, folder, tmp_path, path, word):
+    outside = tmp_path / "secret.mp4"
+    outside.write_bytes(b"\0" * 16)
+    (folder / "link.mp4").symlink_to(outside)
+    r = _refs_reader(uniq("refs"), path, folder)
+    with pytest.raises(robot.FormatError, match=word):
+        open_with(robot, r, folder)
+    assert r.closed == 1
+
+
+def test_a_reader_reporting_a_path_inside_opens_with_video_refs(robot, folder, tmp_path):
+    (folder / "videos").mkdir()
+    (folder / "videos" / "cam.mp4").write_bytes(b"\0" * 16)
+    r = _refs_reader(uniq("refs_ok"), "videos/cam.mp4", folder)
+    ds = open_with(robot, r, folder)
+    assert ds.reader == r.name and ds.cameras == ["cam"] and r.closed == 1     # tables copied: the source closed at once
+    with pytest.raises(robot.UnsupportedError, match="LeRobot"):
+        ds.export(tmp_path / "out", episodes=[0])
+    with pytest.raises(robot.OmxError):                                       # not an MP4: the engine's decoder refuses it
+        ds.decode(0, [0.0], device="cpu")
+
+
+def test_a_reader_with_vectors_builds_an_index_with_no_model(robot, folder):
+    rng = np.random.default_rng(3)
+    emb = rng.normal(size=(10, 8)).astype(np.float32)
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True)
+    info = {"fps": 10.0, "cameras": [], "embedders": {"embedding": {"model_id": "precomputed/test", "dim": 8, "normalized": True}}}
+    r = Reader(uniq("vec"), caps=("vectors",), info=info,
+               tabs=tables(extra={"embedding": pa.FixedSizeListArray.from_arrays(pa.array(emb.reshape(-1)), 8)}))
+    ds = open_with(robot, r, folder)
+    assert ds.info["embedders"]["embedding"]["dim"] == 8
+    rows = ds.frames                                              # the engine's table, zero copy
+    vecs = np.asarray(rows.column("embedding").to_pylist(), np.float32)
+    assert np.array_equal(vecs, emb)
+    idx = robot.MomentIndex(dim=8)
+    idx.add(ds, rows.column("episode_index").to_numpy(), rows.column("timestamp").to_numpy(), vecs)
+    assert len(idx) == 10
+    hits = idx.search(vector=emb[7], k=1, unit="moment", device="cpu")
+    assert hits.column("episode").to_pylist() == [1] and abs(hits.column("t").to_pylist()[0] - 0.2) < 1e-9
+
+
+def test_the_builtin_lerobot_reader_by_name(robot):
+    root = so100_root()
+    if root is None:
+        pytest.skip("SO-100 pick-place is not in the Hugging Face cache")
+    from omxcore.robot import _lib
+    for reader in ("lerobot", "auto", None):
+        h = _lib.Dataset(root, reader=reader)
+        assert h.reader == "lerobot" and json.loads(h.info_json)["codebase_version"].startswith("v3")
+        h.close()
+    ds = robot.open(str(root), reader="lerobot")
+    assert ds.reader == "lerobot" and ds.info["fps"] == ds.fps
+    L = _lib.lib()
+    out = C.c_void_p()
+    assert L.omx_dataset_open_with(str(root).encode(), b"nope_reader", C.byref(out)) == -11
+    assert "no reader plugin `nope_reader`" in L.omx_last_error().decode()
+    assert L.omx_dataset_open_with(b"/no/such/folder", None, C.byref(out)) == -5

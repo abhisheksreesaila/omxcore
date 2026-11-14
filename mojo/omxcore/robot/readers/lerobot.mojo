@@ -385,6 +385,7 @@ def open_lerobot(path: String) raises -> Dataset:
     if doc.kind(doc.root()) != J_OBJ:
         raise fail(OMX_E_FORMAT, "`" + info_path + "` does not hold a JSON object")
     var ds = Dataset(root, trust^)
+    ds.info_json = text
     ds.version = _info_text(doc, "codebase_version", "")
     if not ds.version.startswith("v3"):
         raise fail(OMX_E_UNSUPPORTED, "`" + root + "`: LeRobot " + (ds.version if ds.version.byte_length() > 0 else "(no codebase_version)") + " is not v3",

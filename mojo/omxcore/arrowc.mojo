@@ -35,7 +35,7 @@ No module of robot/ is imported (the core sits below it, scripts/check_robot_lay
 from std.ffi import external_call
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
-from .table import SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN, VECTOR_MAX_DIM
 
 comptime SCHEMA_BYTES = 72
 comptime ARRAY_BYTES = 80
@@ -535,3 +535,760 @@ def column_data(t: SharedTable, c: Int) -> Int:
     if t.kind(c) == VECTOR:
         return Int(t.vectors(c).unsafe_ptr())
     return Int(t.values(c).unsafe_ptr())
+
+
+# ---- import (F-241): an ArrowArrayStream into a Table ------------------------------------------------------------------
+#
+# The reader plugins' path in (docs/design/robot-api.md 4.5): a producer (pyarrow, nanoarrow, Arrow C++, a C reader) hands a
+# stream, the engine reads its schema and every batch into one `Table`, copying the values into the engine's columns (the
+# engine's columns are its own Lists, so nothing is borrowed: the stream and each batch are released as soon as they are read).
+# What is taken, by the column's Arrow format:
+#
+#     int8 .. int64 "c s i l", uint8 .. uint32 "C S I", uint64 "L" (a value past int64 is refused)   INT
+#     null "n" (every row NULL)                                                                     INT
+#     float64 "g"                                                                                   FLOAT
+#     float32 "f"                                                                                   FLOAT (scale F32_COLUMN, as Parquet's)
+#     boolean "b"                                                                                   BOOL
+#     date32 "tdD", date64 "tdm" (milliseconds, floored to days)                                    DATE
+#     decimal128 "d:P,S" (S 0 .. 18; a value past int64 makes the column wide, F-192)               DECIMAL
+#     utf8 "u", large_utf8 "U"; a dictionary of either over any integer index                       TEXT
+#     fixed_size_list<float32 | float64, d> "+w:d"                                                  VECTOR (d)
+#     list / large_list<float32 | float64> "+l" / "+L" whose non-NULL rows all hold d values         VECTOR (d)
+#
+# Anything else is refused as unsupported (IMPORT_UNSUPPORTED), naming the column and its format. Nothing the producer hands is
+# trusted but its buffer addresses (the C Data Interface does not carry buffer sizes): every length, offset, null count, buffer
+# count, child count, offsets buffer (starting at 0 or more, never going down, ending inside its child / within the limits),
+# dictionary index and UTF-8 text is checked before a value is read, and a struct that breaks the spec is refused
+# (IMPORT_MALFORMED) instead of read. A callback that fails or is missing is the producer's fault (IMPORT_PRODUCER). The caller
+# codes these (no robot/ module is imported here): OMX_E_FORMAT, OMX_E_PLUGIN, OMX_E_UNSUPPORTED.
+#
+# Ownership: the importer releases what it was handed, on every path: the stream (its release callback) once read or refused,
+# the schema after the last batch, each batch after it is copied. A stream whose release callback is NULL is refused (released
+# streams cannot be read); a schema returned without one is refused (and cannot be freed). End of stream is a batch returned
+# released (release NULL), as the spec says. Bounds: IMPORT_MAX_BATCHES batches, IMPORT_MAX_ROWS rows, IMPORT_MAX_COLUMNS columns,
+# IMPORT_MAX_WORD bytes a text value: a producer that never ends is cut off.
+
+comptime IMPORT_MALFORMED = 1
+comptime IMPORT_PRODUCER = 2
+comptime IMPORT_UNSUPPORTED = 3
+comptime IMPORT_MAX_BATCHES = 1 << 24
+comptime IMPORT_MAX_ROWS = 1 << 36
+comptime IMPORT_MAX_COLUMNS = 65536
+comptime IMPORT_MAX_WORD = 1 << 30
+comptime _MAX_LEN = 1 << 40               # any length or offset beyond is refused: no sum below can overflow
+comptime _MAX_FORMAT = 256
+comptime _MAX_NAME = 4096
+comptime _MAX_ERROR = 4096
+
+comptime _FnSchema = def(Int, Int) thin abi("C") -> Int32
+comptime _FnNext = def(Int, Int) thin abi("C") -> Int32
+comptime _FnLastErr = def(Int) thin abi("C") -> Int
+comptime _FnRelease = def(Int) thin abi("C") -> Int32     # void in C: the register's value is never read
+
+# source formats
+comptime _F_NULL = 0
+comptime _F_INT = 1
+comptime _F_UINT = 2
+comptime _F_F32 = 3
+comptime _F_F64 = 4
+comptime _F_BOOL = 5
+comptime _F_DATE32 = 6
+comptime _F_DATE64 = 7
+comptime _F_DEC = 8
+comptime _F_TEXT = 9
+comptime _F_DICT = 10
+comptime _F_FSL = 11
+comptime _F_LIST = 12
+
+
+def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
+    var a = addr
+    return UnsafePointer(to=a).bitcast[FT]()[]      # lifetime: ok (read here, at once)
+
+
+def _u8(p: Int) -> Int:
+    return Int(Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)[])
+
+
+def _bit_at(p: Int, i: Int) -> Bool:
+    return (_u8(p + i // 8) >> (i % 8)) & 1 == 1
+
+
+def _int_at(p: Int, i: Int, width: Int, signed: Bool) -> Int64:
+    """Element i of an integer buffer of `width` bytes a value."""
+    if width == 1:
+        var v = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+        return Int64(Int8(v)) if signed else Int64(v)
+    if width == 2:
+        var v = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=p + 2 * i)[]
+        return Int64(Int16(v)) if signed else Int64(v)
+    if width == 4:
+        var v = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p + 4 * i)[]
+        return Int64(Int32(v)) if signed else Int64(v)
+    return Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=p + 8 * i)[]
+
+
+def _utf8_ok(p: Int, n: Int) -> Bool:
+    """Whether the n bytes at p are well-formed UTF-8 (no overlong forms, no surrogates, nothing past U+10FFFF)."""
+    var i = 0
+    while i < n:
+        var b = _u8(p + i)
+        if b < 0x80:
+            i += 1
+            continue
+        var need: Int
+        var lo = 0x80
+        var hi = 0xBF
+        if b >= 0xC2 and b <= 0xDF:
+            need = 1
+        elif b >= 0xE0 and b <= 0xEF:
+            need = 2
+            if b == 0xE0:
+                lo = 0xA0
+            elif b == 0xED:
+                hi = 0x9F
+        elif b >= 0xF0 and b <= 0xF4:
+            need = 3
+            if b == 0xF0:
+                lo = 0x90
+            elif b == 0xF4:
+                hi = 0x8F
+        else:
+            return False
+        if i + need > n - 1:
+            return False
+        for k in range(need):
+            var c = _u8(p + i + 1 + k)
+            var a = lo if k == 0 else 0x80
+            var z = hi if k == 0 else 0xBF
+            if c < a or c > z:
+                return False
+        i += need + 1
+    return True
+
+
+def _bytes_text(p: Int, n: Int) -> String:
+    var out = List[UInt8](capacity=n)
+    for i in range(n):
+        out.append(UInt8(_u8(p + i)))
+    return String(unsafe_from_utf8=Span(out))
+
+
+def _shown(p: Int, n: Int) -> String:
+    """n bytes as printable text for a message (anything else as `?`)."""
+    var out = List[UInt8](capacity=n)
+    for i in range(n):
+        var b = _u8(p + i)
+        out.append(UInt8(b) if b >= 32 and b < 127 else UInt8(63))
+    return String(unsafe_from_utf8=Span(out))
+
+
+def _c_text_checked(p: Int, limit: Int, what: String, mut why: Int) raises -> String:
+    """A producer's C string: not NULL, at most `limit` bytes, UTF-8."""
+    if p == 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + " is NULL")
+    var n = external_call["strnlen", Int](p, limit + 1)
+    if n > limit:
+        why = IMPORT_MALFORMED
+        raise Error(what + " is longer than " + String(limit) + " bytes (no NUL)")
+    if not _utf8_ok(p, n):
+        why = IMPORT_MALFORMED
+        raise Error(what + " `" + _shown(p, n) + "` is not UTF-8")
+    return _bytes_text(p, n)
+
+
+struct _Spec(Copyable, Movable):
+    """One column of the stream: what it is in Arrow, and where it goes in the table."""
+    var name: String
+    var fmt: String
+    var src: Int            # _F_*
+    var width: Int          # bytes a value (integers, an offsets buffer, a dictionary's index)
+    var signed: Bool
+    var text_wide: Bool     # large_utf8 (64-bit offsets): the text itself, or a dictionary's words
+    var f64: Bool           # a vector's child is float64
+    var dim: Int            # a vector's width (0 while a list column has shown no row)
+    var scale: Int
+    var col: Int
+
+    def __init__(out self, name: String, fmt: String):
+        self.name = name
+        self.fmt = fmt
+        self.src = -1
+        self.width = 0
+        self.signed = True
+        self.text_wide = False
+        self.f64 = False
+        self.dim = 0
+        self.scale = 0
+        self.col = -1
+
+
+def _int_format(f: String, mut sp: _Spec) -> Bool:
+    if f == "c" or f == "C":
+        sp.width = 1
+    elif f == "s" or f == "S":
+        sp.width = 2
+    elif f == "i" or f == "I":
+        sp.width = 4
+    elif f == "l" or f == "L":
+        sp.width = 8
+    else:
+        return False
+    sp.signed = f == "c" or f == "s" or f == "i" or f == "l"
+    return True
+
+
+def _digits(s: String) -> Int:
+    """A run of decimal digits as an Int; -1 when `s` is empty or holds anything else (or more than 9 digits)."""
+    var b = s.as_bytes()
+    if len(b) == 0 or len(b) > 9:
+        return -1
+    var v = 0
+    for x in b:
+        if x < UInt8(48) or x > UInt8(57):
+            return -1
+        v = v * 10 + Int(x - UInt8(48))
+    return v
+
+
+def _vector_child(schema: Int, mut sp: _Spec, what: String, mut why: Int) raises:
+    if _get(schema, _S_N_CHILDREN) != 1 or _get(schema, _S_CHILDREN) == 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + " (`" + sp.fmt + "`): a list's schema has one child, not " + String(_get(schema, _S_N_CHILDREN)))
+    var kid = _get(_get(schema, _S_CHILDREN), 0)
+    if kid == 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": its child schema is NULL")
+    var cf = _c_text_checked(_get(kid, _S_FORMAT), _MAX_FORMAT, what + ": the child's format", why)
+    if cf == "f":
+        sp.f64 = False
+    elif cf == "g":
+        sp.f64 = True
+    else:
+        why = IMPORT_UNSUPPORTED
+        raise Error(what + ": a list of `" + cf + "` is not imported (a VECTOR is a list of float32 or float64)")
+
+
+def _spec_of(schema: Int, i: Int, mut why: Int) raises -> _Spec:
+    """Column i's schema read and checked."""
+    if schema == 0:
+        why = IMPORT_MALFORMED
+        raise Error("column " + String(i) + ": its schema is NULL")
+    var name = _c_text_checked(_get(schema, _S_NAME), _MAX_NAME, "column " + String(i) + "'s name", why)
+    var what = "column `" + name + "`"
+    var f = _c_text_checked(_get(schema, _S_FORMAT), _MAX_FORMAT, what + "'s format", why)
+    var sp = _Spec(name, f)
+    var dict = _get(schema, _S_DICTIONARY)
+    if dict != 0:
+        if not _int_format(f, sp):
+            why = IMPORT_MALFORMED
+            raise Error(what + ": a dictionary's index is an integer, not `" + f + "`")
+        var df = _c_text_checked(_get(dict, _S_FORMAT), _MAX_FORMAT, what + ": its dictionary's format", why)
+        if df != "u" and df != "U":
+            why = IMPORT_UNSUPPORTED
+            raise Error(what + ": a dictionary of `" + df + "` is not imported (TEXT takes a dictionary of utf8 or large_utf8)")
+        sp.src = _F_DICT
+        sp.text_wide = df == "U"
+        return sp^
+    if _int_format(f, sp):
+        sp.src = _F_INT if sp.signed else _F_UINT
+    elif f == "n":
+        sp.src = _F_NULL
+    elif f == "g":
+        sp.src = _F_F64
+    elif f == "f":
+        sp.src = _F_F32
+    elif f == "b":
+        sp.src = _F_BOOL
+    elif f == "tdD":
+        sp.src = _F_DATE32
+    elif f == "tdm":
+        sp.src = _F_DATE64
+    elif f == "u" or f == "U":
+        sp.src = _F_TEXT
+        sp.text_wide = f == "U"
+    elif f.startswith("d:"):
+        var parts = String(f[byte=2:]).split(",")
+        var ok = len(parts) == 2 or len(parts) == 3
+        var p = _digits(String(parts[0])) if ok else -1
+        var s = _digits(String(parts[1])) if ok else -1
+        if len(parts) == 3 and String(parts[2]) != "128":
+            why = IMPORT_UNSUPPORTED
+            raise Error(what + ": decimal `" + f + "`: only 128-bit decimals are imported")
+        if p < 1 or p > 38 or s < 0:
+            why = IMPORT_UNSUPPORTED if p > 38 or (ok and String(parts[1]).startswith("-")) else IMPORT_MALFORMED
+            raise Error(what + ": decimal format `" + f + "` is not d:P,S with P 1 .. 38 and S >= 0")
+        if s > 18:
+            why = IMPORT_UNSUPPORTED
+            raise Error(what + ": decimal `" + f + "` has scale " + String(s) + " (a DECIMAL holds 0 .. 18 places)")
+        sp.src = _F_DEC
+        sp.scale = s
+    elif f.startswith("+w:"):
+        var d = _digits(String(f[byte=3:]))
+        if d < 1:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": fixed_size_list format `" + f + "` has no width")
+        if d > VECTOR_MAX_DIM:
+            why = IMPORT_UNSUPPORTED
+            raise Error(what + ": a vector of " + String(d) + " values (a VECTOR holds 1 .. " + String(VECTOR_MAX_DIM) + ")")
+        _vector_child(schema, sp, what, why)
+        sp.src = _F_FSL
+        sp.dim = d
+    elif f == "+l" or f == "+L":
+        _vector_child(schema, sp, what, why)
+        sp.src = _F_LIST
+        sp.width = 4 if f == "+l" else 8
+    else:
+        why = IMPORT_UNSUPPORTED
+        raise Error(what + ": Arrow format `" + f + "` is not imported (INT, FLOAT, BOOL, DATE, DECIMAL, TEXT and float vectors are)")
+    return sp^
+
+
+def _add_column(mut t: Table, mut sp: _Spec, mut why: Int) raises:
+    try:
+        if sp.src == _F_FSL:
+            sp.col = t.add_vector_column(sp.name, sp.dim)
+        elif sp.src == _F_LIST:
+            sp.col = t.add_vector_column(sp.name, 1)          # the width is set by the first row that has one
+            t.cols[sp.col].dim = 0
+        elif sp.src == _F_TEXT or sp.src == _F_DICT:
+            sp.col = t.add_column(sp.name, TEXT)
+        elif sp.src == _F_F64:
+            sp.col = t.add_column(sp.name, FLOAT)
+        elif sp.src == _F_F32:
+            sp.col = t.add_column(sp.name, FLOAT, F32_COLUMN)
+        elif sp.src == _F_BOOL:
+            sp.col = t.add_column(sp.name, BOOL)
+        elif sp.src == _F_DATE32 or sp.src == _F_DATE64:
+            sp.col = t.add_column(sp.name, DATE)
+        elif sp.src == _F_DEC:
+            sp.col = t.add_column(sp.name, DECIMAL, sp.scale)
+        else:
+            sp.col = t.add_column(sp.name, INT)
+    except e:
+        why = IMPORT_MALFORMED
+        raise Error("the stream's schema: " + String(e))
+
+
+struct _Node:
+    """One ArrowArray's fields, read once and checked against the spec's limits."""
+    var addr: Int
+    var length: Int
+    var nulls: Int
+    var offset: Int
+    var n_buffers: Int
+    var n_children: Int
+    var buffers: Int
+    var children: Int
+    var dictionary: Int
+
+    def __init__(out self, a: Int, what: String, n_buffers: Int, n_children: Int, mut why: Int) raises:
+        self.addr = a
+        if a == 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": its array is NULL")
+        self.length = _get(a, _A_LENGTH)
+        self.nulls = _get(a, _A_NULL_COUNT)
+        self.offset = _get(a, _A_OFFSET)
+        self.n_buffers = _get(a, _A_N_BUFFERS)
+        self.n_children = _get(a, _A_N_CHILDREN)
+        self.buffers = _get(a, _A_BUFFERS)
+        self.children = _get(a, _A_CHILDREN)
+        self.dictionary = _get(a, _A_DICTIONARY)
+        if self.length < 0 or self.length > _MAX_LEN or self.offset < 0 or self.offset > _MAX_LEN:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": length " + String(self.length) + " / offset " + String(self.offset) + " out of range")
+        if self.nulls < -1 or self.nulls > self.length:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": null_count " + String(self.nulls) + " with length " + String(self.length))
+        if self.n_buffers != n_buffers:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": n_buffers is " + String(self.n_buffers) + ", this type has " + String(n_buffers))
+        if self.n_children != n_children:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": n_children is " + String(self.n_children) + ", this type has " + String(n_children))
+        if n_buffers > 0 and self.buffers == 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": its buffers array is NULL")
+        if n_children > 0 and self.children == 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": its children array is NULL")
+
+    def buffer(self, i: Int) -> Int:
+        return _get(self.buffers, i)
+
+    def child(self, i: Int) -> Int:
+        return _get(self.children, i)
+
+    def validity(self, what: String, mut why: Int) raises -> Int:
+        """The validity bitmap to read (0: every row valid)."""
+        if self.n_buffers == 0 or self.nulls == 0:
+            return 0
+        var v = self.buffer(0)
+        if v == 0 and self.nulls > 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": null_count " + String(self.nulls) + " but no validity bitmap")
+        return v
+
+    def data(self, i: Int, rows: Int, what: String, mut why: Int) raises -> Int:
+        var p = self.buffer(i)
+        if p == 0 and rows > 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": buffer " + String(i) + " is NULL")
+        return p
+
+    def need(self, rows: Int, what: String, mut why: Int) raises:
+        """The rows [0, rows) of the node's logical length must exist."""
+        if rows > self.length:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": its length " + String(self.length) + " is shorter than the " + String(rows) + " rows read from it")
+
+
+def _offsets(p: Int, width: Int, first: Int, n: Int, limit: Int, what: String, mut why: Int) raises -> Int:
+    """Checks offsets [first, first + n] of an offsets buffer: the first 0 or more, never going down, the last at most `limit`.
+    Returns the last."""
+    if p == 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": its offsets buffer is NULL")
+    var prev = Int(_int_at(p, first, width, True))
+    if prev < 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": offset " + String(prev) + " is negative")
+    for i in range(1, n + 1):
+        var o = Int(_int_at(p, first + i, width, True))
+        if o < prev:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": its offsets go down (" + String(prev) + " then " + String(o) + ")")
+        prev = o
+    if prev > limit:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": an offset " + String(prev) + " is past its " + String(limit) + " values")
+    return prev
+
+
+def _word_at(offs: Int, data: Int, wide: Bool, k: Int, what: String, mut why: Int) raises -> String:
+    var w = 8 if wide else 4
+    var a = Int(_int_at(offs, k, w, True))
+    var b = Int(_int_at(offs, k + 1, w, True))
+    if b - a > IMPORT_MAX_WORD:
+        why = IMPORT_UNSUPPORTED
+        raise Error(what + ": a text value of " + String(b - a) + " bytes (at most " + String(IMPORT_MAX_WORD) + ")")
+    if not _utf8_ok(data + a, b - a):
+        why = IMPORT_MALFORMED
+        raise Error(what + ": a text value is not UTF-8")
+    return _bytes_text(data + a, b - a)
+
+
+def _push_wide(mut t: Table, c: Int, lo: Int64, hi: Int64, valid: Bool):
+    """A DECIMAL value of 128 bits: the column becomes wide (F-192: `high` one a row) on the first that int64 cannot hold."""
+    ref col = t.cols[c]
+    var wide = len(col.high) > 0
+    if valid and hi != (lo >> 63) and not wide:
+        for r in range(len(col.values)):
+            col.high.append(col.values[r] >> 63)
+        wide = True
+    col.push(lo if valid else 0, valid)
+    if wide:
+        col.high.append(hi if valid else 0)
+
+
+def _set_dim(mut t: Table, mut sp: _Spec, d: Int, what: String, mut why: Int) raises:
+    """A list column's width, from its first row with values (the rows before it were NULL: zeros)."""
+    if d < 1 or d > VECTOR_MAX_DIM:
+        why = IMPORT_UNSUPPORTED if d > VECTOR_MAX_DIM else IMPORT_MALFORMED
+        raise Error(what + ": a vector of " + String(d) + " values (a VECTOR holds 1 .. " + String(VECTOR_MAX_DIM) + ")")
+    sp.dim = d
+    ref col = t.cols[sp.col]
+    col.dim = d
+    col.vecs.resize(len(col.values) * d, 0)
+
+
+def _column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut why: Int) raises:
+    """Rows [poff, poff + n) of column array `a` (a child of a batch whose offset is poff) appended to the table."""
+    var what = "column `" + sp.name + "`"
+    var src = sp.src
+    var nb = 2
+    var nk = 0
+    if src == _F_NULL:
+        nb = 0
+    elif src == _F_TEXT:
+        nb = 3
+    elif src == _F_FSL:
+        nb = 1
+        nk = 1
+    elif src == _F_LIST:
+        nk = 1
+    var nd = _Node(a, what, nb, nk, why)
+    nd.need(poff + n, what, why)
+    var base = poff + nd.offset
+    var c = sp.col
+    if src == _F_NULL:
+        for _ in range(n):
+            t.cols[c].push(0, False)
+        return
+    var valid = nd.validity(what, why)
+    if src == _F_TEXT:
+        var w = 8 if sp.text_wide else 4
+        var offs = nd.buffer(1)
+        var last = _offsets(offs, w, base, n, _MAX_LEN, what, why)
+        var data = nd.data(2, last - Int(_int_at(offs, base, w, True)), what, why)
+        for i in range(n):
+            if valid != 0 and not _bit_at(valid, base + i):
+                t.cols[c].push(0, False)
+                continue
+            var code = t.add_word(c, _word_at(offs, data, sp.text_wide, base + i, what, why))
+            t.cols[c].push(Int64(code), True)
+        return
+    if src == _F_DICT:
+        var idx = nd.data(1, n, what, why)
+        var d = _Node(nd.dictionary, what + "'s dictionary", 3, 0, why)
+        var dw = 8 if sp.text_wide else 4
+        var doffs = d.buffer(1)
+        _ = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, what + "'s dictionary", why)
+        var ddata = d.data(2, d.length, what + "'s dictionary", why)
+        var dvalid = d.validity(what + "'s dictionary", why)
+        var remap = List[Int](length=d.length, fill=-1)
+        for i in range(n):
+            if valid != 0 and not _bit_at(valid, base + i):
+                t.cols[c].push(0, False)
+                continue
+            var k = Int(_int_at(idx, base + i, sp.width, sp.signed))
+            if k < 0 or k >= d.length:
+                why = IMPORT_MALFORMED
+                raise Error(what + ": index " + String(k) + " is outside its dictionary's " + String(d.length) + " words")
+            if dvalid != 0 and not _bit_at(dvalid, d.offset + k):
+                t.cols[c].push(0, False)
+                continue
+            if remap[k] < 0:
+                remap[k] = t.add_word(c, _word_at(doffs, ddata, sp.text_wide, d.offset + k, what + "'s dictionary", why))
+            t.cols[c].push(Int64(remap[k]), True)
+        return
+    if src == _F_FSL or src == _F_LIST:
+        var kid = _Node(nd.child(0), what + "'s values", 2, 0, why)
+        var kvalid = kid.validity(what + "'s values", why)
+        var vals = kid.buffer(1)
+        var esize = 8 if sp.f64 else 4
+        var offs = 0
+        if src == _F_FSL:
+            kid.need((base + n) * sp.dim, what + "'s values", why)
+        else:
+            offs = nd.buffer(1)
+            _ = _offsets(offs, sp.width, base, n, kid.length, what, why)
+        if vals == 0 and kid.length > 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + "'s values: buffer 1 is NULL")
+        for i in range(n):
+            var ok = valid == 0 or _bit_at(valid, base + i)
+            var at: Int
+            var cnt: Int
+            if src == _F_FSL:
+                at = (base + i) * sp.dim
+                cnt = sp.dim
+            else:
+                at = Int(_int_at(offs, base + i, sp.width, True))
+                cnt = Int(_int_at(offs, base + i + 1, sp.width, True)) - at
+                if ok and sp.dim == 0:
+                    _set_dim(t, sp, cnt, what, why)
+                if ok and cnt != sp.dim:
+                    why = IMPORT_MALFORMED
+                    raise Error(what + ": a row of " + String(cnt) + " values in a column of " + String(sp.dim) + " (a VECTOR has one width)")
+            ref col = t.cols[c]
+            if not ok:
+                for _ in range(sp.dim):
+                    col.vecs.append(0)
+                col.push(0, False)
+                continue
+            for j in range(cnt):
+                var e = kid.offset + at + j
+                if kvalid != 0 and not _bit_at(kvalid, at + j + kid.offset):
+                    why = IMPORT_MALFORMED
+                    raise Error(what + ": a NULL inside a vector (a vector's values are all present, or its row is NULL)")
+                if sp.f64:
+                    col.vecs.append(Float32(Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=vals + esize * e)[]))
+                else:
+                    col.vecs.append(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=vals + esize * e)[])
+            col.push(0, True)
+        return
+    var data = nd.data(1, n, what, why)
+    for i in range(n):
+        var k = base + i
+        if valid != 0 and not _bit_at(valid, k):
+            if src == _F_DEC:
+                _push_wide(t, c, 0, 0, False)
+            else:
+                t.cols[c].push(0, False)
+            continue
+        if src == _F_INT:
+            t.cols[c].push(_int_at(data, k, sp.width, True), True)
+        elif src == _F_UINT:
+            var v = _int_at(data, k, sp.width, False)
+            if sp.width == 8 and v < 0:
+                why = IMPORT_UNSUPPORTED
+                raise Error(what + ": uint64 value " + String(UInt64(v)) + " is past int64 (an INT is int64)")
+            t.cols[c].push(v, True)
+        elif src == _F_F64:
+            t.cols[c].push(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 8 * k)[], True)
+        elif src == _F_F32:
+            var x = Float64(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=data + 4 * k)[])
+            t.cols[c].push(Int64(x.to_bits()), True)
+        elif src == _F_BOOL:
+            t.cols[c].push(Int64(1) if _bit_at(data, k) else Int64(0), True)
+        elif src == _F_DATE32:
+            t.cols[c].push(_int_at(data, k, 4, True), True)
+        elif src == _F_DATE64:
+            var ms = _int_at(data, k, 8, True)
+            var days = ms // 86400000
+            t.cols[c].push(days, True)
+        else:                                                   # _F_DEC: 16-byte little-endian integers
+            var lo = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 16 * k)[]
+            var hi = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 16 * k + 8)[]
+            _push_wide(t, c, lo, hi, True)
+
+
+def _batch(mut t: Table, mut specs: List[_Spec], a: Int, rows_before: Int, mut why: Int) raises -> Int:
+    """One batch (a struct array, one child a column) appended; returns its rows."""
+    var nd = _Node(a, "a batch", 1, len(specs), why)
+    if nd.nulls > 0:
+        why = IMPORT_MALFORMED
+        raise Error("a batch has NULL rows of its own (a record batch's struct array has none)")
+    var n = nd.length
+    if rows_before + n > IMPORT_MAX_ROWS:
+        why = IMPORT_MALFORMED
+        raise Error("the stream holds more than " + String(IMPORT_MAX_ROWS) + " rows: refused")
+    for c in range(len(specs)):
+        ref sp = specs[c]
+        _column(t, sp, nd.child(c), nd.offset, n, why)
+    return n
+
+
+def _last_error(stream: Int) -> String:
+    var f = _get(stream, _T_GET_LAST_ERROR)
+    if f == 0:
+        return String()
+    var p = _fn[_FnLastErr](f)(stream)
+    if p == 0:
+        return String()
+    var n = external_call["strnlen", Int](p, _MAX_ERROR)
+    return _shown(p, n)
+
+
+def _producer_failed(stream: Int, call: String, rc: Int32, mut why: Int) -> Error:
+    why = IMPORT_PRODUCER
+    var msg = _last_error(stream)
+    return Error("the stream's " + call + " failed (" + String(rc) + ")" + (String(": ") + msg if msg.byte_length() > 0 else String()))
+
+
+def _release_at(p: Int, field: Int):
+    """Calls the release callback in word `field` of the struct at p (a schema's, an array's or a stream's) when it has one."""
+    if p == 0:
+        return
+    var r = _get(p, field)
+    if r != 0:
+        _ = _fn[_FnRelease](r)(p)
+
+
+def _import(stream: Int, mut why: Int) raises -> Table:
+    var gs = _get(stream, _T_GET_SCHEMA)
+    var gn = _get(stream, _T_GET_NEXT)
+    if gs == 0 or gn == 0:
+        why = IMPORT_PRODUCER
+        raise Error("the stream's get_schema or get_next is NULL")
+    var s = external_call["calloc", Int](1, SCHEMA_BYTES)
+    var a = external_call["calloc", Int](1, ARRAY_BYTES)
+    if s == 0 or a == 0:
+        _free(s)
+        _free(a)
+        raise Error("out of memory importing an Arrow stream")
+    var rc = _fn[_FnSchema](gs)(stream, s)
+    if rc != 0:
+        _free(s)
+        _free(a)
+        raise _producer_failed(stream, "get_schema", rc, why)
+    if _get(s, _S_RELEASE) == 0:
+        _free(s)
+        _free(a)
+        why = IMPORT_MALFORMED
+        raise Error("get_schema returned a schema without a release callback")
+    try:
+        var top = _c_text_checked(_get(s, _S_FORMAT), _MAX_FORMAT, "the stream's schema format", why)
+        if top != "+s":
+            why = IMPORT_MALFORMED
+            raise Error("the stream's schema is `" + top + "`, not a struct (`+s`) of columns")
+        var ncol = _get(s, _S_N_CHILDREN)
+        if ncol < 0 or ncol > IMPORT_MAX_COLUMNS:
+            why = IMPORT_MALFORMED
+            raise Error("the stream's schema has " + String(ncol) + " columns (0 .. " + String(IMPORT_MAX_COLUMNS) + ")")
+        if ncol == 0:
+            why = IMPORT_UNSUPPORTED
+            raise Error("the stream's schema has no columns (an engine table has at least one)")
+        if _get(s, _S_CHILDREN) == 0:
+            why = IMPORT_MALFORMED
+            raise Error("the stream's schema has " + String(ncol) + " columns and a NULL children array")
+        var specs = List[_Spec]()
+        var t = Table.empty()
+        for i in range(ncol):
+            var sp = _spec_of(_get(_get(s, _S_CHILDREN), i), i, why)
+            _add_column(t, sp, why)
+            specs.append(sp^)
+        var rows = 0
+        var batches = 0
+        while True:
+            _set(a, _A_RELEASE, 0)
+            var r2 = _fn[_FnNext](gn)(stream, a)
+            if r2 != 0:
+                raise _producer_failed(stream, "get_next", r2, why)
+            if _get(a, _A_RELEASE) == 0:
+                break                                      # the end of the stream
+            batches += 1
+            try:
+                if batches > IMPORT_MAX_BATCHES:
+                    why = IMPORT_MALFORMED
+                    raise Error("the stream holds more than " + String(IMPORT_MAX_BATCHES) + " batches: refused")
+                rows += _batch(t, specs, a, rows, why)
+            except e:
+                _release_at(a, _A_RELEASE)
+                raise e^
+            _release_at(a, _A_RELEASE)
+        for i in range(len(specs)):
+            if specs[i].src == _F_LIST and specs[i].dim == 0:
+                if rows > 0:
+                    why = IMPORT_MALFORMED
+                    raise Error("column `" + specs[i].name + "`: every row is NULL, so its vectors' width is unknown")
+                t.cols[specs[i].col].dim = 1
+        t.check()
+        _release_at(s, _S_RELEASE)
+        _free(s)
+        _free(a)
+        return t^
+    except e:
+        if why == 0:
+            why = IMPORT_MALFORMED
+        _release_at(s, _S_RELEASE)
+        _free(s)
+        _free(a)
+        raise e^
+
+
+def release_stream(stream: Int):
+    """Releases the stream at `stream` (when it is not NULL and not released yet)."""
+    _release_at(stream, _T_RELEASE)
+
+
+def import_stream(stream: Int, mut why: Int) raises -> Table:
+    """The stream at `stream` (a `struct ArrowArrayStream *`) read into a new Table, then released (always: also when refused).
+    On a refusal `why` says whose fault (IMPORT_MALFORMED, IMPORT_PRODUCER, IMPORT_UNSUPPORTED; 0 for out of memory)."""
+    why = 0
+    if stream == 0:
+        why = IMPORT_MALFORMED
+        raise Error("the stream is NULL")
+    if _get(stream, _T_RELEASE) == 0:
+        why = IMPORT_MALFORMED
+        raise Error("the stream is released (its release callback is NULL)")
+    try:
+        var t = _import(stream, why)
+        _release_at(stream, _T_RELEASE)
+        return t^
+    except e:
+        _release_at(stream, _T_RELEASE)
+        raise e^

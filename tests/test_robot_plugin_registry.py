@@ -420,7 +420,7 @@ def test_entry_points_from_installed_metadata(fixtures, tmp_path):
     assert any("`omxcore.embedders` entry point group is read for one release" in m and "old_style" in m for m in got["dep"])
     L = got["listed"]
     assert L["embedder/fake_embedder"] == ["python", True, ["host_input"]]
-    assert L["reader/fake_reader"] == ["python", False, ["own_frames"]]          # header-only until F-241's reader adapter
+    assert L["reader/fake_reader"] == ["python", True, ["own_frames"]]           # F-241: a full omx_reader table of callbacks
     assert L["embedder/old_style"] == ["python", True, ["device_input", "host_input", "text"]]
     assert L["embedder/fixture_embedder"][0] == "library" and L["decoder/fixture_decoder"][0] == "library"   # fake_native
     assert all(got["native"].values()), got["native"]                            # C sees the Python plugins too

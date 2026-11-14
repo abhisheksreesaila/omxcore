@@ -62,7 +62,7 @@ from ..floatfmt import float_text
 from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
 from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats
 from .trust import close_quietly
-from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT
+from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
 comptime EXPORTED_BY = "omxcore.robot.export"
@@ -107,8 +107,22 @@ struct _Piece(Copyable, Movable):
     var t1: Float64
 
 
+def _exportable(ds: LeRobotDataset) raises:
+    """F-241: export writes LeRobot v3 from a LeRobot dataset's own files (its video_path, data_path and per-episode stats). A
+    dataset another reader filled is refused: an OWN_FRAMES reader has no video to keep (re-encoding is a writer ticket), and a
+    VIDEO_REFS plugin's files are not laid out as LeRobot's (D-W241-6)."""
+    if ds.own_frames():
+        raise fail(OMX_E_UNSUPPORTED, "export: dataset `" + ds.repo + "` was read by reader `" + ds.reader + "`, which decodes its own " +
+                   "frames: there is no video to keep, and export never re-encodes", hint="export a LeRobot dataset; writing the frames as " +
+                   "new video is not built yet")
+    if ds.reader != "lerobot":
+        raise fail(OMX_E_UNSUPPORTED, "export: dataset `" + ds.repo + "` was read by reader `" + ds.reader + "`: export writes LeRobot " +
+                   "v3 from a LeRobot dataset's own files only (yet)")
+
+
 def export(ds: LeRobotDataset, episodes: List[Int], dest: String, repo_id: String = "") raises -> ExportResult:
     """Writes `episodes` (whole, renumbered 0..n-1 in this order) as a LeRobot v3 dataset in folder `out` (module doc)."""
+    _exportable(ds)
     if len(episodes) == 0:
         raise fail(OMX_E_ARG, "export: no episodes to export")
     var seen = Dict[Int, Int]()
@@ -126,6 +140,7 @@ def export(ds: LeRobotDataset, episodes: List[Int], dest: String, repo_id: Strin
 def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t1: List[Float64], dest: String,
                    repo_id: String = "") raises -> ExportResult:
     """Writes each (episodes[i], t0[i], t1[i]) as a new episode i: the rows with t0 <= timestamp < t1, re-based (module doc)."""
+    _exportable(ds)
     var n = len(episodes)
     if n == 0:
         raise fail(OMX_E_ARG, "export: no ranges to export")

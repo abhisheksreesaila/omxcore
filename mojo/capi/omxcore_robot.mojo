@@ -36,6 +36,7 @@ from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USA
 from std.os.path import isfile, isdir
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of
 from omxcore.robot.readers.lerobot import open_lerobot
+from omxcore.robot.readers import open_dataset
 from omxcore.bind import Catalog
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
@@ -707,7 +708,7 @@ struct _Dataset(Movable):
 
     def __init__(out self, var ds: Dataset):
         self.cat = ds.catalog()
-        self.strings = List[Int](length=1 + len(ds.cameras), fill=0)
+        self.strings = List[Int](length=3 + len(ds.cameras), fill=0)   # F-241: [1 + cameras] reader, [2 + cameras] info JSON
         self.ds = ds^
         self.ctx = 0
 
@@ -784,7 +785,7 @@ def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
         return _set_error(OMX_E_IO, "omx_dataset_open: `" + p + "` is not a folder this process can read")
     _runtime()
     try:
-        var ds = open_lerobot(p)
+        var ds = open_dataset(p, "auto")                # F-241: the reader that claims the folder (LeRobot built in, first)
         _put_box(_Dataset(ds^), out_handle)
         return OMX_OK
     except e:
@@ -938,6 +939,8 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
         return _set_error(OMX_E_ARG, "omx_dataset_frame_size: camera or out is NULL")
     var d = _DsP(unsafe_from_address=h)
     var cam = _c_text(camera)
+    if d[].ds.own_frames():
+        return _own_frame_size(d, cam, episode, out2)     # F-241: the reader plugin's frame_size
     var path = String()
     try:
         _ = d[].ds.camera_index(cam)
@@ -982,6 +985,8 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
     var ts = List[Float64](capacity=n)
     var e_in = _I64(unsafe_from_address=episodes)
     var t_in = _F64(unsafe_from_address=times)
+    if d[].ds.own_frames():
+        return _own_dataset_frames(d, cam, episodes, times, n, dst, dst_bytes, out_handle, what)   # F-241: the reader plugin decodes
     var files = Tuple[List[String], List[Int]](List[String](), List[Int]())
     try:
         _ = d[].ds.camera_index(cam)
@@ -1874,3 +1879,146 @@ def omx_video_decoder(h: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_HANDLE, "omx_video_decoder: NULL handle")
         return 0
     return _DecP(unsafe_from_address=h)[].c_name()
+
+
+
+# ---- dataset readers (F-241): its own block (robot/readers/ does the work; this block checks and codes) -----------------
+#
+# omx_dataset_open_with   a dataset read by a named reader ("auto", "lerobot", a registered reader plugin), the same handle
+# omx_dataset_reader      the reader that filled it; omx_dataset_info_json its info JSON (LeRobot: meta/info.json)
+# omx_result_from_arrow_stream   any Arrow C stream into a result (the reader plugins' import path, arrowc.import_stream)
+# and the frames calls of a dataset whose reader decodes its own pixels (OMX_CAP_OWN_FRAMES), reached from _dataset_frames and
+# omx_dataset_frame_size above.
+
+from omxcore.arrowc import import_stream as _arrow_import, release_stream as _arrow_release_stream, IMPORT_UNSUPPORTED as _IMPORT_UNSUPPORTED, IMPORT_PRODUCER as _IMPORT_PRODUCER
+from omxcore.robot.dataset import own_frames_at
+
+
+@export
+def omx_dataset_open_with(path: Int, reader: Int, out_handle: Int) abi("C") -> Int32:
+    """The dataset at `path` (a folder, or a file a reader plugin opens) read by `reader` (NULL or "auto": the reader that claims
+    it; "lerobot"; a registered reader plugin's name: OMX_E_PLUGIN for none)."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_open_with: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if path == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_open_with: path is NULL")
+    var p = _c_text(path)
+    var r = String("auto") if reader == 0 else _c_text(reader)
+    if not isdir(p) and not isfile(p):
+        return _set_error(OMX_E_IO, "omx_dataset_open_with: `" + p + "` is not a folder or a file this process can read")
+    _runtime()
+    try:
+        var ds = open_dataset(p, r)
+        _put_box(_Dataset(ds^), out_handle)
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FORMAT)
+
+
+@export
+def omx_dataset_reader(h: Int) abi("C") -> Int:
+    """The reader that filled the dataset ("lerobot", or the plugin's name); owned by the handle."""
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_dataset_reader: NULL handle")
+        return 0
+    var d = _DsP(unsafe_from_address=h)
+    return d[].c_string(1 + len(d[].ds.cameras), d[].ds.reader)
+
+
+@export
+def omx_dataset_info_json(h: Int) abi("C") -> Int:
+    """The reader's info JSON (LeRobot: meta/info.json's text as read at open); owned by the handle."""
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_dataset_info_json: NULL handle")
+        return 0
+    var d = _DsP(unsafe_from_address=h)
+    return d[].c_string(2 + len(d[].ds.cameras), d[].ds.info_json)
+
+
+@export
+def omx_result_from_arrow_stream(stream: Int, out_handle: Int) abi("C") -> Int32:
+    """An Arrow C stream read into a new result (its values copied); the stream is released, on success and on a refusal."""
+    if out_handle == 0:
+        _arrow_release_stream(stream)                 # the call takes the stream, also when refused
+        return _set_error(OMX_E_ARG, "omx_result_from_arrow_stream: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if stream == 0:
+        return _set_error(OMX_E_ARG, "omx_result_from_arrow_stream: stream is NULL")
+    _runtime()
+    var why = 0
+    try:
+        var t = _arrow_import(stream, why)
+        _new_result(t^.share(), out_handle)
+        return OMX_OK
+    except e:
+        var code = OMX_E_FORMAT
+        if why == _IMPORT_UNSUPPORTED:
+            code = OMX_E_UNSUPPORTED
+        elif why == _IMPORT_PRODUCER:
+            code = OMX_E_PLUGIN
+        elif why == 0:
+            code = OMX_E_FAILED
+        return _set_error(code, "omx_result_from_arrow_stream: " + String(e))
+
+
+def _own_frame_size(d: _DsP, cam: String, episode: Int, out2: Int) -> Int32:
+    try:
+        var hw = d[].ds.own_frame_size(cam, episode)
+        var o = _I64(unsafe_from_address=out2)
+        o[0] = Int64(hw[0])
+        o[1] = Int64(hw[1])
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_ARG, "omx_dataset_frame_size")
+
+
+def _own_dataset_frames(d: _DsP, cam: String, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int, out_handle: Int,
+                        what: String) -> Int32:
+    """The frames calls for an OWN_FRAMES reader's dataset: the plugin's decode into the caller's buffer (host), or onto the GPU."""
+    var eps = List[Int](capacity=n)
+    var ts = List[Float64](capacity=n)
+    var e_in = _I64(unsafe_from_address=episodes)
+    var t_in = _F64(unsafe_from_address=times)
+    var hw = (0, 0)
+    try:
+        _ = d[].ds.camera_index(cam)
+        for i in range(n):
+            var t = t_in[i]
+            if t != t:
+                return _set_error(OMX_E_ARG, what + ": time " + String(i) + " is NaN")
+            eps.append(Int(e_in[i]))
+            ts.append(t)
+            _ = d[].ds.episode_row(Int(e_in[i]))
+        hw = d[].ds.own_size_of(eps, cam)
+    except e:
+        return _fail(e, OMX_E_ARG, what)
+    var need = n * 3 * hw[0] * hw[1]
+    if out_handle == 0:
+        if dst_bytes < need:
+            return _set_error(OMX_E_ARG, what + ": the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed (" + String(n) +
+                              " x 3 x " + String(hw[0]) + " x " + String(hw[1]) + ")")
+        try:
+            d[].ds.own_decode(eps, ts, cam, hw, dst, dst_bytes)
+            return OMX_OK
+        except e:
+            return _fail(e, OMX_E_PLUGIN, what)
+    _runtime()
+    try:
+        ref ctx = d[].device()[]
+        if not on_gpu(ctx):
+            return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none", "use omx_dataset_frames (host memory)")
+        var budget = _ctx_budget(ctx)
+        if need > budget:
+            var fit = budget // (3 * hw[0] * hw[1])
+            return _set_failure(OMX_E_BUDGET, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +
+                                human_bytes(need) + " of device memory, " + human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call",
+                                budget_hint(fit), need, budget, fit)
+        var buf = own_frames_at(d[].ds, eps, ts, cam, ctx, budget)
+        ctx.synchronize()
+        var mem = unsafe_alloc[_Frames](1)
+        mem.unsafe_write(_Frames(buf^, n, hw[0], hw[1]))
+        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_PLUGIN, what)
