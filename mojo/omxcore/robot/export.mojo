@@ -62,11 +62,19 @@ from ..floatfmt import float_text
 from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
 from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats
 from .trust import close_quietly
-from .errors import fail, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT
+from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
 comptime EXPORTED_BY = "omxcore.robot.export"
 comptime STAGE = ".omx-export-tmp"         # the folder inside `out` everything is written into first
+def _export_ctx(e: Error, default: Int32) -> Error:
+    """`e` from below, with "export: " in front: its own code kept when it has one (F-229 re-review: a coded refusal was re-wrapped
+    with the code twice), `default` when it has none."""
+    if code_of(e) != OMX_OK:
+        return within(e, "export: ")
+    return fail(default, "export: " + String(e))
+
+
 comptime E_IO = "export: "                 # message start of an I/O failure (its code: OMX_E_IO, through fail)
 comptime E_FILE = "export: "               # message start of a trust refusal (its code: OMX_E_FORMAT, through fail)
 
@@ -167,7 +175,7 @@ def _rows_of(ds: LeRobotDataset, episodes: List[Int]) raises -> List[List[Int]]:
         try:
             _ = ds.episode_row(e)                        # (raises: no such episode)
         except err:
-            raise fail(OMX_E_ARG, "export: " + String(err))
+            raise _export_ctx(err, OMX_E_ARG)
         if e not in slot:
             slot[e] = len(got)
             got.append(List[Int]())
@@ -582,7 +590,7 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         data_rel = video_relpath(data_tpl, "", 0, 0)
         check_relpath(data_rel, "data_path")
     except e:
-        raise fail(OMX_E_ARG, "export: " + String(e))
+        raise _export_ctx(e, OMX_E_ARG)
     data_rel = _own_path(data_rel, ".parquet", "data_path `" + data_tpl + "` makes")
 
     # the source data columns: the frames table's, before the reader's <camera>.file / <camera>.ts
@@ -610,7 +618,7 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
             try:
                 rel = video_relpath(ds.video_path, cam, Int(ep.get(cc, r)), Int(ep.get(fc, r)))
             except e:
-                raise fail(OMX_E_ARG, "export: " + String(e))
+                raise _export_ctx(e, OMX_E_ARG)
             var src = ds.root + "/" + rel
             var out_rel = _own_path(rel, ".mp4", "video_path `" + ds.video_path + "` with camera `" + cam + "` makes")
             _check_input(ds, src)
@@ -674,8 +682,9 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         try:
             cam_t = episode_stats(ds, cam_names)
         except e:
-            var m = String(e)
-            raise fail(OMX_E_FORMAT if "outside the dataset folder" in m else OMX_E_IO, (E_FILE if "outside the dataset folder" in m else E_IO) + "the source's per-episode camera stats: " + m)
+            if code_of(e) != OMX_OK:
+                raise within(e, "export: the source's per-episode camera stats: ")
+            raise fail(OMX_E_IO, "export: the source's per-episode camera stats: " + String(e))
     var cam_row = Dict[Int, Int]()                       # source episode -> its row of cam_t
     if cam_t.columns() > 0:
         var c_e = cam_t.index("episode_index")
@@ -918,10 +927,9 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
     except err:
         _remove_tree(stage)
         _undo_out(made)
-        var m = String(err)
-        if m.startswith("export: "):
+        if code_of(err) != OMX_OK:                                    # a refusal or a coded failure: as it was raised
             raise err^
-        raise fail(OMX_E_IO, E_IO + m)                            # (makedirs and the like: a file system error)
+        raise fail(OMX_E_IO, "export: " + String(err))                            # (makedirs and the like: a file system error)
     res.episodes = n_ep
     res.seconds = Float64(perf_counter_ns() - t_start) / 1e9
     return res^

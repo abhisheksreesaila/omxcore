@@ -114,7 +114,7 @@ struct FileTrust(Copyable, Movable):
             real = realpath(path)
         except:
             if exists(path):     # it resolves for the kernel but not here (e.g. a path past PATH_MAX): fail closed (F-227 S1 review)
-                raise Error("dataset `" + self.repo + "`: `" + path + "` cannot be resolved to check where it points: refused")
+                raise fail(OMX_E_FORMAT, "dataset `" + self.repo + "`: `" + path + "` cannot be resolved to check where it points: refused")
             return               # missing, or a dangling link: opening it says so
         if self._inside(real) or self._repo_blob(real):
             return

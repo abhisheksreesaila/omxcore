@@ -13,7 +13,8 @@ from max.gpu.host import DeviceContext
 from omxcore import Table, INT, TEXT, FLOAT, VECTOR, F32_COLUMN, VEC_F64, VEC_I64, VEC_F64_C11, write_parquet, read_parquet, ParquetStyle, nvdec_available
 from omxcore.parquet import read_parquet_exact
 from omxcore.robot.readers.lerobot import open_lerobot, frames, LeRobotDataset
-from omxcore.robot.export import export, export_moments, ExportResult
+from omxcore.robot.export import export, export_moments, ExportResult, _export_ctx
+from omxcore.robot.errors import fail, code_of, OMX_E_ARG, OMX_E_IO
 from omxcore.robot.json import parse_json, json_string, J_OBJ
 
 
@@ -433,7 +434,17 @@ def test_exact_stats() raises:
     print("ok: exact per-episode stats")
 
 
+def test_export_ctx_keeps_codes() raises:
+    """F-229 re-review: a coded refusal raised while writing was re-wrapped as OMX_E_IO with its code twice
+    ("OMX_E_IO: export: OMX_E_ARG: export: two outputs at ..."): the code is kept once, an uncoded error gets the default."""
+    var kept = _export_ctx(fail(OMX_E_ARG, "two outputs at `x`"), OMX_E_IO)
+    expect(code_of(kept) == OMX_E_ARG and String(kept).count("OMX_E_") == 1 and "export: two outputs" in String(kept), "kept: " + String(kept))
+    var plain = _export_ctx(Error("Can not create directory: x"), OMX_E_IO)
+    expect(code_of(plain) == OMX_E_IO and String(plain).startswith("OMX_E_IO: export: "), "default: " + String(plain))
+
+
 def main() raises:
+    test_export_ctx_keeps_codes()
     test_style()
     test_no_write_through_links()
     test_exact_stats()
