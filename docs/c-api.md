@@ -224,7 +224,9 @@ For Arrow consumers the same tables also go out zero copy through the Arrow C Da
 (episode, seconds) rows, seconds from each episode's start clamped into it (`[0, to - from - 1 ms]`, as
 `omxcore.robot.frames`), in your order, from any number of files; `omx_dataset_frame_size(d, camera, episode, hw)`
 gives H and W. A decoder per MP4 file (NVDEC, or the one `omx_dataset_set_decoder` chose, F-240) is opened on first use and kept, at most 16 at once (one more closes the
-least recently used; `omx_dataset_decoders_open(d)` says how many are open), all closed by `omx_dataset_free`. Every
+least recently used; `omx_dataset_decoders_open(d)` says how many are open), all closed by `omx_dataset_free`. A dav1d
+decoder runs min(cores, 8) threads a session (`OMX_DAV1D_THREADS=N` sets it; 0 = every core), so 16 open decoders stay
+within a few times the machine's cores. Every
 check comes before any file is opened or anything allocated: camera, episodes and NaN times (`OMX_E_ARG`), each file
 inside the dataset's folder with links resolved, or in its Hugging Face repo's blobs (`OMX_E_FORMAT`, the trust model
 below), files (`OMX_E_IO`), NVDEC (`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its
@@ -741,13 +743,15 @@ YUV -> RGB conversion, so every decoder's frames are the same bytes. `nvdec` is 
 `_device` calls are `OMX_E_NO_GPU` there).
 
 ```
-omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a GPU, else the first CPU plugin for the codec */
+omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a GPU, else the first CPU plugin for the codec
+                                                   whose session opens (one that cannot, e.g. libdav1d missing, is skipped) */
 omx_dataset_frames(d, cam, eps, ts, n, dst, dst_bytes);
 omx_video *v;
 omx_video_open_with("file.mp4", "auto", &v);    /* omx_video_open stays NVDEC only */
 puts(omx_video_decoder(v));                     /* "nvdec" or "dav1d" */
 ```
 
-A plugin's statuses, picture layout, sizes and pitches are checked, a decoder that yields pictures for ever or never is
-refused, and nothing it does wrong (short of handing out bad plane addresses) crashes the process
+A plugin's statuses, picture layout, sizes and pitches (U and V of one pitch) are checked, a decoder that yields pictures for
+ever or never is refused, and nothing it does wrong (short of handing out bad plane addresses: those are trusted) crashes the
+process, with or without a GPU
 (tests/test_robot_decoders.py, tests/c/decoder_misbehave.c).

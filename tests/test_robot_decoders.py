@@ -7,7 +7,10 @@
   neither NVDEC nor a CPU decoder plugin gets NoGPUError whose hint names plugins/dav1d;
 - decoder plugins that break the contract (tests/c/decoder_misbehave.c: wrong sizes, NULL planes, narrow pitches, a bad layout,
   device pictures, AGAIN for ever, pictures for ever, statuses outside the contract, failing calls) are refused with the
-  decoder's name, and never crash or hang the process (each runs in a subprocess with a timeout).
+  decoder's name, and never crash or hang the process (each runs in a subprocess with a timeout), on a GPU and without one
+  (U and V planes of different pitches: refused before a byte is read; the engine's own status codes: OMX_E_PLUGIN);
+- "auto" skips a decoder whose session does not open (libdav1d missing) for the next one; dav1d prints nothing on a corrupt
+  stream (its logger is off).
 The frame-level oracles (PyAV, NVDEC, hidden frames, malformed MP4s) run through dav1d in tests/test_robot_frames_native.py.
 Runs in the default environment (`pixi run test tests/test_robot_decoders.py`).
 """
@@ -302,11 +305,20 @@ MISBEHAVE = {
     "bad_fail": ("FormatError", "decoder `bad_fail`: send failed: the misbehaving decoder failed on purpose"),
     "bad_open": ("UnsupportedError", "decoder `bad_open`: open failed: this decoder opens nothing"),
     "garbage": None,
+    "bad_vpitch": ("PluginError", "returned U and V planes of different pitches (640, 320): refused"),
 }
 
 
-@pytest.mark.parametrize("device", ["cpu", "auto"])
+@pytest.mark.parametrize("device", ["cpu", "auto", "nogpu"])
 def test_misbehaving_decoders_are_refused(misbehave, so100, device):
+    """Each misbehaving decoder by name, its frames to the host ("cpu"), wherever the engine puts them ("auto"), and with the
+    GPU hidden ("nogpu": the CPU converter reads the pictures; after the failures `garbage` still decodes, as nvdec does on a
+    GPU)."""
+    after = "garbage" if device == "nogpu" else "auto"
+    env = {"OMXCORE_PLUGIN_PATH": str(misbehave)}
+    if device == "nogpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""
+        device = "cpu"
     got = _last_json(_py(f"""
         import json
         import omxcore.robot as robot
@@ -318,9 +330,9 @@ def test_misbehaving_decoders_are_refused(misbehave, so100, device):
                     out[name] = ["frames", list(f.shape)]
                 except robot.OmxError as e:
                     out[name] = [type(e).__name__, str(e)]
-            ok = ds.decode([(3, 0.5)], camera={CAM!r}, decoder="auto", device="cpu").shape     # the dataset still decodes
+            ok = ds.decode([(3, 0.5)], camera={CAM!r}, decoder={after!r}, device="cpu").shape     # the dataset still decodes
         print(json.dumps({{"out": out, "after": list(ok)}}))
-        """.replace("\n        ", "\n"), env={"OMXCORE_PLUGIN_PATH": str(misbehave)}, timeout=600))
+        """.replace("\n        ", "\n"), env=env, timeout=600))
     for name, want in MISBEHAVE.items():
         cls, msg = got["out"][name]
         if want is None:
@@ -330,3 +342,130 @@ def test_misbehaving_decoders_are_refused(misbehave, so100, device):
         if want[0] == "PluginError":
             assert f"decoder `{name}`" in msg, (name, msg)
     assert got["after"] == [1, 3, 480, 640]
+
+
+def test_u_and_v_pitches_that_differ_without_a_gpu(misbehave, so100):
+    """F-240 review: I420 pitches (640, 640, 320) with the V plane's last byte before an unreadable page. Both converters read U
+    and V with one pitch, so on the CPU (no GPU) V read with U's pitch ran into the page and the process died (signal 11). The
+    picture is refused before a byte is read: the process exits 1 with the decoder named, never by a signal."""
+    r = _py(f"""
+        import sys
+        import omxcore.robot as robot
+        with robot.open({str(so100)!r}) as ds:
+            try:
+                ds.decode([(3, 0.5), (3, 2.0)], camera={CAM!r}, decoder="bad_vpitch")
+            except robot.OmxError as e:
+                print(type(e).__name__, e, file=sys.stderr)
+                sys.exit(1)
+        print("frames came back")
+        """.replace("\n        ", "\n"), env={"OMXCORE_PLUGIN_PATH": str(misbehave), "CUDA_VISIBLE_DEVICES": ""})
+    assert r.returncode == 1, (r.returncode, r.stdout[-2000:] + r.stderr[-2000:])
+    assert "PluginError OMX_E_PLUGIN: decoder `bad_vpitch` returned U and V planes of different pitches (640, 320): refused" in r.stderr, r.stderr
+
+
+def test_auto_skips_a_decoder_that_cannot_open(dav1d, misbehave, so100):
+    """D-W240-8: libdav1d missing (OMX_DAV1D_LIB names no file) and no GPU: "auto" skips dav1d, whose session does not open, for the
+    next registered decoder of the codec (bad_big, the first of the misbehave library on the path after dav1d's folder); with
+    dav1d the only one, the error is dav1d's own (what is missing), at open."""
+    mp4 = sorted((so100 / "videos" / CAM).rglob("*.mp4"))[0]
+    code = f"""
+        import json
+        from omxcore.robot import _lib, errors
+        try:
+            out = ["opened", _lib.Video({str(mp4)!r}, decoder="auto").decoder]
+        except errors.OmxError as e:
+            out = [type(e).__name__, str(e)]
+        print(json.dumps(out))
+        """.replace("\n        ", "\n")
+    env = {"CUDA_VISIBLE_DEVICES": "", "OMX_DAV1D_LIB": "/nonexistent/libdav1d.so.7"}
+    both = _last_json(_py(code, env=dict(env, OMXCORE_PLUGIN_PATH=os.pathsep.join([str(dav1d.parent), str(misbehave)]))))
+    assert both == ["opened", "bad_big"], both
+    alone = _last_json(_py(code, env=dict(env, OMXCORE_PLUGIN_PATH=str(dav1d.parent))))
+    assert alone[0] == "UnsupportedError" and "decoder `dav1d`: open failed: libdav1d could not be loaded (/nonexistent/libdav1d.so.7)" \
+        in alone[1], alone
+    ok = _last_json(_py(code, env={"CUDA_VISIBLE_DEVICES": "", "OMXCORE_PLUGIN_PATH": os.pathsep.join([str(dav1d.parent), str(misbehave)])}))
+    assert ok == ["opened", "dav1d"], ok                                   # the control: with libdav1d, dav1d is first
+
+
+def test_decoder_statuses_the_engine_owns_are_plugin_errors(misbehave, so100):
+    """A decoder returning one of the engine's own codes (OMX_E_BUDGET, OMX_E_MISMATCH) is refused as OMX_E_PLUGIN: a BudgetError
+    would promise budget numbers the plugin never set. OMX_MISBEHAVE_STATUS sets bad_fail's code."""
+    out = {}
+    for code, name in ((-9, "OMX_E_BUDGET"), (-10, "OMX_E_MISMATCH")):
+        out[name] = _last_json(_py(f"""
+            import json
+            import omxcore.robot as robot
+            with robot.open({str(so100)!r}) as ds:
+                try:
+                    ds.decode([(3, 0.5)], camera={CAM!r}, decoder="bad_fail", device="cpu")
+                    r = None
+                except robot.OmxError as e:
+                    r = [type(e).__name__, str(e)]
+            print(json.dumps(r))
+            """.replace("\n            ", "\n"), env={"OMXCORE_PLUGIN_PATH": str(misbehave), "OMX_MISBEHAVE_STATUS": str(code)}))
+    for name, got in out.items():
+        assert got is not None and got[0] == "PluginError", (name, got)
+        assert f"decoder `bad_fail`: send failed with {name}, a code outside the decoder contract: the misbehaving decoder failed " \
+            "on purpose" in got[1], (name, got)
+
+
+def _small_av1(path, w=96, h=64, n=12, full=False):
+    """A short AV1 MP4 from libaom (PyAV, the default environment); `full`: full-range BT.601, as libaom writes it."""
+    av = pytest.importorskip("av")
+    with av.open(str(path), "w", format="mp4") as c:
+        s = c.add_stream("libaom-av1", rate=30)
+        s.width, s.height, s.pix_fmt = w, h, "yuv420p"
+        s.options = {"cpu-used": "8", "g": "6"}
+        if full:
+            s.codec_context.color_range = av.video.reformatter.ColorRange.JPEG
+            s.codec_context.colorspace = av.video.reformatter.Colorspace.ITU601
+        for i in range(n):
+            img = np.zeros((h, w, 3), np.uint8)
+            img[..., 0] = (np.arange(w) * 255 // w)[None]
+            img[..., 1] = (np.arange(h) * 255 // h)[:, None]
+            img[..., 2] = (i * 20) % 256
+            f = av.VideoFrame.from_ndarray(img, format="rgb24").reformat(format="yuv420p")
+            if full:
+                f.color_range = s.codec_context.color_range
+            for p in s.encode(f):
+                c.mux(p)
+        for p in s.encode():
+            c.mux(p)
+    return path
+
+
+def test_dav1d_prints_nothing_on_a_corrupt_stream(dav1d, tmp_path):
+    """F-240 review: libdav1d logs to stderr by default ("Unknown OBU type 12", "Error parsing sequence header"); the plugin
+    turns its logger off, so a corrupt stream is the call's error and nothing is printed. The av1C sequence header and the
+    first sample's bytes are overwritten (seeded), each file decoded through dav1d with the GPU hidden, in one subprocess."""
+    src = _small_av1(tmp_path / "ok.mp4").read_bytes()
+    i = src.index(b"av1C")
+    cfg0, cfgend = i + 8, i - 4 + int.from_bytes(src[i - 4:i], "big")
+    j = src.index(b"mdat") + 4
+    files = []
+    for k in range(24):
+        b = bytearray(src)
+        r = np.random.default_rng(k)
+        if k % 2 == 0:                                                # the sequence header in av1C
+            for _ in range(1 + k % 4):
+                b[int(r.integers(cfg0, cfgend))] = int(r.integers(256))
+        else:                                                         # the first sample's OBUs: reserved / unknown types
+            b[j:j + 24] = bytes([0x62, 0x05]) + bytes(r.integers(0, 256, 22, dtype=np.uint8))
+        f = tmp_path / f"bad{k}.mp4"
+        f.write_bytes(bytes(b))
+        files.append(str(f))
+    r = _py(f"""
+        import json
+        from omxcore.robot import _lib, errors
+        out = []
+        for p in {files!r}:
+            try:
+                _lib.Video(p, decoder="dav1d").frames([0.0, 0.2])
+                out.append("frames")
+            except errors.OmxError as e:
+                out.append(type(e).__name__)
+        print(json.dumps(out))
+        """.replace("\n        ", "\n"), env={"CUDA_VISIBLE_DEVICES": "", "OMXCORE_PLUGIN_PATH": str(dav1d.parent)})
+    got = _last_json(r)
+    assert r.stderr == "", r.stderr[-3000:]
+    assert len(got) == len(files) and got.count("frames") < len(files), got           # some streams are refused, none print

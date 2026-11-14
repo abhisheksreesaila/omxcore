@@ -20,7 +20,11 @@ How it fits the engine:
   parser's parameters, with the session's state on the heap (its address is the callbacks' user data). Callbacks
   cannot raise; an error is recorded in the state and raised after `cuvidParseVideoData` returns.
 - Colour: BT.601 limited range unless the stream says BT.709 (matrix 1) or full range, as FFmpeg's swscale reads
-  "unspecified" for SD video (the frames are compared with PyAV's `to_ndarray(format="rgb24")`).
+  "unspecified" for SD video (the frames are compared with PyAV's `to_ndarray(format="rgb24")`). The matrix and range
+  come from the AV1 sequence header the engine reads itself (av1.mojo `stream_colour`, the facts a decoder plugin's
+  pictures are converted with), so NVDEC's frames are the same bytes as every decoder's: NVDEC's CUVIDEOFORMAT left a
+  full-range AV1 stream's color_range unset (colours off by up to 21, F-240 review). Its report is used only when no
+  sequence header can be read.
 - Streams: NVDEC's post-processing (the mapped picture) runs on the engine's own stream (`CUVIDPROCPARAMS.output_stream`
   is `ctx`'s CUstream), so the conversion kernel enqueued on `ctx` after it is ordered behind it on any stream kind.
 - Safety: the demuxer refuses a sample table that points past the file (`mp4.mojo`), so the parser never reads past the
@@ -44,6 +48,7 @@ from ...gpu import HAS_GPU, gpu_budget, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
+from .av1 import stream_colour
 from .plan import want_frames, seek_plan
 from ..errors import fail, coded, budget_fail, OMX_E_ARG, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED
 
@@ -132,6 +137,7 @@ struct _DecState(Movable):
     var surfaces: Int
     var bt709: Int
     var full: Int
+    var colour_known: Bool       # bt709 / full came from the stream's sequence header (av1.mojo), not from CUVIDEOFORMAT
     var err: String              # the first failure inside a callback ("" while none)
     var want_pts: List[Int]      # the frames this batch wants, sorted by pts
     var want_slot: List[Int]     # and the output slot each goes to
@@ -179,6 +185,7 @@ struct _DecState(Movable):
         self.surfaces = 0
         self.bt709 = 0
         self.full = 0
+        self.colour_known = False
         self.err = String()
         self.want_pts = List[Int]()
         self.want_slot = List[Int]()
@@ -237,8 +244,9 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     st[].coded_h = ch
     st[].width = dw
     st[].height = dh
-    st[].full = Int((fmt[_FMT_SIGNAL] >> 3) & 1)
-    st[].bt709 = 1 if fmt[_FMT_SIGNAL + 3] == 1 else 0
+    if not st[].colour_known:
+        st[].full = Int((fmt[_FMT_SIGNAL] >> 3) & 1)
+        st[].bt709 = 1 if fmt[_FMT_SIGNAL + 3] == 1 else 0
     var nsurf = max(Int(fmt[_FMT_MIN_SURFACES]), 8)
     st[].surfaces = nsurf
     var ci = _zeroed(_CREATE_SIZE)
@@ -426,6 +434,14 @@ struct VideoDecoder(Movable):
         mem.unsafe_write(_DecState(cuvid^, ctx, stream))
         self._st = Int(mem)
         var st = self._state()
+        try:                                             # a header the reader cannot parse leaves the decision to NVDEC's report
+            var col = stream_colour(self.video, self._file.data)
+            if col.found:
+                st[].bt709 = col.bt709
+                st[].full = col.full
+                st[].colour_known = True
+        except:
+            pass
         try:
             with self.ctx.push_context():
                 var cur = Int(0)

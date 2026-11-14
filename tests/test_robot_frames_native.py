@@ -513,3 +513,52 @@ def test_dav1d_frames_equal_nvdec(probe, tmp_path, dav1d_dir, name, episode):
     cpu = np.fromfile(tmp_path / "cpu.raw", np.uint8)
     nv = _frames(probe, tmp_path, path, sparse, "nvdec")
     assert cpu.size == nv.size and (cpu.reshape(nv.shape) == nv).all(), "dav1d on the CPU differs from NVDEC"
+
+
+def _encode_full_range(path, n=30, w=320, h=240):
+    """A full-range BT.601 AV1 MP4 from libaom (color_range 1 in the sequence header; no colour description), gradients that
+    move, so the range decides every pixel's value."""
+    with av.open(str(path), "w", format="mp4") as c:
+        s = c.add_stream("libaom-av1", rate=30)
+        s.width, s.height, s.pix_fmt = w, h, "yuv420p"
+        s.options = {"cpu-used": "8", "g": "10"}
+        s.codec_context.color_range = av.video.reformatter.ColorRange.JPEG
+        s.codec_context.colorspace = av.video.reformatter.Colorspace.ITU601
+        for i in range(n):
+            img = np.zeros((h, w, 3), np.uint8)
+            img[..., 0] = (np.arange(w) * 255 // w)[None]
+            img[..., 1] = (np.arange(h) * 255 // h)[:, None]
+            img[..., 2] = i * 8
+            f = av.VideoFrame.from_ndarray(img, format="rgb24").reformat(format="yuv420p")
+            f.color_range = s.codec_context.color_range
+            for p in s.encode(f):
+                c.mux(p)
+        for p in s.encode():
+            c.mux(p)
+
+
+def test_full_range_frames_equal_pyav(probe, tmp_path, dav1d_dir):
+    """F-240 review: on a full-range stream NVDEC's own report left the range unset (off by up to 21, MAD 8.1, while dav1d
+    matched PyAV within 1). Every decoder converts with the sequence header's matrix and range now: NVDEC == dav1d byte for byte
+    (and dav1d without a GPU), each within the usual tolerance of PyAV."""
+    path = tmp_path / "full.mp4"
+    _encode_full_range(path)
+    with av.open(str(path)) as c:
+        f = next(c.decode(c.streams.video[0]))
+        assert int(f.color_range) == 2, f"libaom wrote color_range {f.color_range}: the test needs a full-range stream"
+    times = [k / 30 for k in range(30)]
+    ref = _pyav(path, times).transpose(0, 3, 1, 2).astype(np.int16)
+    got = {}
+    for dec in DECODERS:
+        out = _frames(probe, tmp_path, path, times, dec)
+        d = np.abs(out.astype(np.int16) - ref)
+        print(f"full range ({dec}): max |{dec} - PyAV| {d.max()}, MAD {d.mean():.3f}")
+        assert d.mean() <= 1.0 and d.max() <= 3, (dec, d.max(), d.mean())
+        got[dec] = out
+    assert (got["nvdec"] == got["dav1d"]).all(), np.abs(got["nvdec"].astype(np.int16) - got["dav1d"]).max()
+    tf = tmp_path / "times.txt"
+    tf.write_text("\n".join(repr(float(t)) for t in times) + "\n")
+    r = subprocess.run([str(probe), "frames", path, tf, tmp_path / "cpu.raw"], capture_output=True, text=True,
+                       env=dict(_env("dav1d"), CUDA_VISIBLE_DEVICES=""))
+    assert r.returncode == 0 and r.stdout.split()[5] == "dav1d", r.stdout[-2000:] + r.stderr[-2000:]
+    assert (np.fromfile(tmp_path / "cpu.raw", np.uint8).reshape(got["dav1d"].shape) == got["dav1d"]).all()

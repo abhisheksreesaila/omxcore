@@ -8,6 +8,7 @@ raises (OMX_E_FORMAT), and bytes holding no sequence header give the defaults (B
 unspecified stream).
 """
 from ..errors import fail, OMX_E_FORMAT
+from .mp4 import Mp4Video, CODEC_AV1
 
 
 struct _Bits:
@@ -192,3 +193,18 @@ def _sequence_header(p: Int, n: Int) raises -> Av1Colour:
             sx = 1
             sy = 0
     return Av1Colour(True, 1 if mc == 1 else 0, full, depth, False, sx == 1 and sy == 1, max_w, max_h)
+
+
+def stream_colour(video: Mp4Video, data: Int) raises -> Av1Colour:
+    """The colour an AV1 track states: av1C's sequence header, else the first keyframe's (`data`: the mapped file's address; the
+    sample's range was checked by open_mp4_video). Not found for another codec. NVDEC and every decoder plugin convert with it,
+    so their frames are the same bytes (NVDEC's own report missed a full-range stream's color_range: F-240 review)."""
+    var col = Av1Colour(False, 0, 0, 8, False, True, 0, 0)
+    if video.codec != CODEC_AV1:
+        return col^
+    if len(video.config) > 0:
+        col = av1_colour(Int(video.config.unsafe_ptr()), len(video.config))
+    if not col.found:
+        var k = video.key_before(0)
+        col = av1_colour(data + video.offset[k], video.size[k])
+    return col^

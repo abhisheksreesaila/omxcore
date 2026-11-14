@@ -4,7 +4,9 @@ An omxcore decoder plugin (`omx_decoder`, include/omxcore_robot.h; docs/design/r
 [libdav1d](https://code.videolan.org/videolan/dav1d), VideoLAN's AV1 decoder. It lets a machine without an NVIDIA GPU decode
 LeRobot video: `ds.decode(...)`, `omx_dataset_frames`, `mx robot decode` all work with `CUDA_VISIBLE_DEVICES=""`.
 
-- codec `av01`; capabilities `HOST_OUTPUT | THREAD_SAFE` (one dav1d context a session, every core by default)
+- codec `av01`; capabilities `HOST_OUTPUT | THREAD_SAFE` (one dav1d context a session, min(cores, 8) threads by default)
+- prints nothing: libdav1d's logger (stderr by default: "Unknown OBU type 12") is turned off; a corrupt stream is the failing
+  call's status and message
 - codec-level, as the contract says: the engine reads the MP4, plans the seeks, batches, checks budgets and converts YUV to RGB;
   this plugin only turns packets into 8-bit I420 pictures (~250 lines of C)
 - its frames equal NVDEC's byte for byte (AV1 decoding is bit-exact and both go through the engine's one conversion:
@@ -28,7 +30,11 @@ A source checkout finds it in `plugins/*/build/`; elsewhere put the library in a
     mx robot decode lerobot/svla_so100_pickplace --episode 3 --times 0,0.5 --decoder dav1d --device cpu --out f.npy
     omx_dataset_set_decoder(d, "dav1d");           /* C */
 
-`OMX_DAV1D_THREADS=N` sets dav1d's threads (0, the default: every core).
+`OMX_DAV1D_THREADS=N` sets dav1d's threads a session (0: every core; default min(cores, 8)). A dataset keeps up to 16
+decoders open and the plugin takes no lock, so "every core a session" would put 16 x cores threads on the machine.
+
+If libdav1d cannot be loaded, the plugin is still listed; `decoder="dav1d"` then fails at open with what is missing, and
+`decoder="auto"` skips it for the next decoder of the codec.
 
 ## Speed (RTX 3090 machine, 2026-11-14; tests/test_robot_frames_native.py::test_gpu_frames_rate's workload)
 
