@@ -838,8 +838,8 @@ def _checkout_plugin(name: str):
 def import_plugin(name: str = DEFAULT) -> Any:
     """The plugin's package (module `omx_<name>`): installed, or from this checkout's plugins/<name>/ (F-230).
 
-    >>> robot.plugins.import_plugin("embeddinggemma").MODEL_ID
-    'google/embeddinggemma-2'
+    >>> robot.plugins.import_plugin("embeddinggemma").__name__
+    'omx_embeddinggemma'
     """
     if _checkout_plugin(name) is None:
         raise PluginNotFoundError(_not_found_message("embedder", name))

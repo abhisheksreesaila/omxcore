@@ -16,6 +16,9 @@ print(clip.shape)                                  # (n, 3, 480, 640)
 print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `lerobot` trains on
 ```
 
+The same flow with embed and search, in Python, C and `mx robot`: examples/robot/ (`pixi run robot-quickstart-py|c|sh`). Every name
+below has type hints and a docstring with a `>>>` example (tests/test_robot_examples.py runs them); the package ships `py.typed`.
+
 The verbs (docs/design/robot-api.md 1.2):
 - `robot.open(source, *, reader="auto", revision=None, download=True, device="auto", gpu_budget=None) -> Dataset`
 - `Dataset`: `episodes` / `frames` / `tasks` / `table(name)` (pyarrow, zero copy), `sql(query, *vectors)`, `describe()`,
@@ -56,8 +59,7 @@ from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, 
                      UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError,
                      PluginNotFoundError, PluginContractError)
 
-if TYPE_CHECKING:
-    import torch
+if TYPE_CHECKING:                                    # (torch is named in annotations as a string only: never imported)
     from .dataset import Episodes
     from .plugins import Embedder, NativePlugin
 
