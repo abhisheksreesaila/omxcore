@@ -40,7 +40,8 @@ def _dataset(ds):
     reference Dataset a caller still holds). The folder is opened once per root and kept (closed at exit), so a loop of
     `frames(ref_ds, ...)` does not reopen it. A folder counts as replaced when its meta/info.json changes identity (device,
     inode, mtime, size); files under data/ or videos/ replaced with info.json untouched, or info.json rewritten with the same
-    bytes within one mtime tick, keep the cached handle (a deprecated shim: robot.open reads the folder afresh)."""
+    bytes within one mtime tick, keep the cached handle (a deprecated shim: robot.open reads the folder afresh). A replaced
+    folder's old handle is dropped from the cache and freed when its last caller lets go of it."""
     from .dataset import Dataset, open
     if isinstance(ds, Dataset):
         return ds

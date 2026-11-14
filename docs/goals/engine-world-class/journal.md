@@ -74,3 +74,4 @@
 - F-241c merged (46e28b9): library rebuilt; 473 default + 127 robotics tests pass on main (agent's full Mojo suite 60/60); re-review started.
 - 2026-11-14 · F-231c (t3/22d8acb6): F-231b review fixes: --phrase refuses an unwritten row (NaN fill), --out nameless until linked (O_TMPFILE + linkat; fallback temp + signal handler), FROM-only file rewrite (lexer), --kind keeps folder refusals, --plugin-path ':' refused, `SELECT ?` SIGILL fixed in sql.mojo, nits (--repo-id, help bogus, huge scores, keys, Python embed --out); default 1845 + 2578 (one xdist-flaky decoder test, green alone) + robotics 92 pass, mojo-test passes.
 - F-241c re-review FAIL (word accounting 3-4x low -> abort inside budget; interrupts leak across threads); F-241d started.
+- e5e5c52 re-review PASS; F-243 done (docstring note added).
