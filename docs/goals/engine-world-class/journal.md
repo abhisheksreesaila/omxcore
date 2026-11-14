@@ -87,3 +87,4 @@
 - F-231d: --out writes checked (full disk, no /proc: OMX_E_IO naming --out, nothing left), plain mx sql --out through FreshOut, made folders removed on failure, ON-comma FROM items; waiting on review.
 - F-231d merged (08f3b4a): mx + library rebuilt; 2461 default tests pass on main; full Mojo suite and review started.
 - F-231d review FAIL (mx sql --out replaces /dev/stdout / FIFOs, drops file mode; env-var cleanup lists); F-231e started.
+- 2026-11-14 · W9b (t3/494fb8ff): W9 review fixes: pages fit a true 375 / 360 px phone (the old test measured 500 px; now an iframe, D-W9-7 amended), mx robot errors / torch / line count / path check as the code behaves, no tickets in prose, status codes as cards on a phone, Parquet decode called word-wide not SIMD; 353 default + 127 robotics tests pass.

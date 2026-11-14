@@ -16,6 +16,9 @@
 .oq-read main p, .oq-read main li { max-width: 70ch; text-wrap: pretty; }
 .oq-read main > p.lede { font: 400 22px/1.5 var(--oq-font-display); color: var(--oq-ink); max-width: 36em; }
 .oq-read .kick { margin-top: 8px; }
+.oq-read main p, .oq-read main li { overflow-wrap: anywhere; }         /* a long URL or path breaks rather than widen the page */
+.oq-read main .read { max-width: 76ch; }                               /* the "How to read this" box keeps the body's measure */
+.oq-read main p.note { font-size: 14px; color: var(--oq-ink-2); }
 
 /* the section's own pages, one row of chips under the title */
 .rnav { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 22px; }
@@ -25,6 +28,7 @@
 /* code: the tested files themselves, filled in by scripts/build_robotics_docs.py */
 .codecard { margin: 14px 0 18px; }
 .codecard .card-h { font: 500 12px var(--oq-font-mono); letter-spacing: .02em; color: var(--oq-ink-2); }
+.codecard .card-h { overflow-wrap: anywhere; }
 .codecard .card-h b { color: var(--oq-ink); font-weight: 600; }
 pre.code { margin: 0; padding: 14px 16px; overflow-x: auto; font: 12.5px/1.6 var(--oq-font-mono); color: var(--oq-ink); tab-size: 4; }
 pre.code.out { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--oq-ink-2); background: rgb(var(--oq-state) / .03); border-top: 1px solid var(--oq-line-2); }
@@ -35,8 +39,9 @@ details.more-code > summary { font: 500 12.5px var(--oq-font-mono); color: var(-
 .hsec h2 { scroll-margin-top: 84px; }
 .hprose { max-width: 76ch; }
 .hprose p, .hprose li { font-size: 15px; }
-.hprose code, .codes code { overflow-wrap: anywhere; }
-pre.hdoc { font: 12px/1.55 var(--oq-font-mono); color: var(--oq-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; padding: 0; margin: 10px 0; }
+.hprose p, .hprose li, .hprose code, .codes code { overflow-wrap: anywhere; }
+/* column-aligned header text (a table, a list): kept as written and scrolled sideways on a phone, like pre.decl */
+pre.hdoc { font: 12px/1.55 var(--oq-font-mono); color: var(--oq-ink-2); white-space: pre; overflow-x: auto; padding: 0; margin: 10px 0; }
 pre.decl { margin: 10px 0 18px; padding: 12px 14px; overflow-x: auto; font: 12px/1.55 var(--oq-font-mono); color: var(--oq-ink);
   background: var(--oq-surface-1); border: 1px solid var(--oq-line-2); border-radius: var(--oq-radius-card); }
 .anchor { display: block; position: relative; top: -84px; visibility: hidden; }
@@ -63,5 +68,18 @@ details.toc p a { margin-right: 8px; }
 
 @media (max-width: 820px) {
   .terms { grid-template-columns: minmax(0, 1fr); }
+  /* the status codes: one card a code instead of five columns */
+  .tablewrap:has(.codes) { overflow-x: visible; }
+  .tbl.codes, .tbl.codes tbody, .tbl.codes tr, .tbl.codes td { display: block; width: auto; }
+  .tbl.codes tr:first-child { display: none; }
+  .tbl.codes tr { background: var(--oq-surface-1); box-shadow: var(--oq-shadow-1); border-radius: var(--oq-radius-card); padding: 12px 14px; margin: 0 0 10px; }
+  .tbl.codes td { border: 0; padding: 2px 0; text-align: left; }
+  .tbl.codes td:nth-child(1) { display: inline; font-weight: 600; color: var(--oq-ink); }
+  .tbl.codes td:nth-child(2) { display: inline; margin-left: 8px; color: var(--oq-ink-2); }
+  .tbl.codes td:nth-child(2)::before { content: "= "; }
+  .tbl.codes td:nth-child(3) { color: var(--oq-ink-2); font-size: 13px; }
+  .tbl.codes td:nth-child(3):empty { display: none; }
+  .tbl.codes td:nth-child(4)::before { content: "Means: "; font-weight: 600; color: var(--oq-ink); }
+  .tbl.codes td:nth-child(5)::before { content: "Do: "; font-weight: 600; color: var(--oq-ink); }
   .oq-read main > p.lede { font-size: 19px; }
 }

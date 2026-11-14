@@ -169,11 +169,27 @@ def sections(text: str) -> list[tuple[str, str]]:
 
 
 def section_title(line: str) -> str:
-    """The title of a `/* ---- title ---- */` line: up to the ruler, the comment's end, a "(N bytes)" or the first sentence's end."""
+    """The title of a `/* ---- title ---- */` line: up to the ruler, the comment's end, a "(N bytes)" or the first sentence's end,
+    without the ticket that added it."""
     t = line.strip()[len("/* ----"):]
     t = re.split(r"-{3,}|\*/", t)[0]
     t = re.split(r"\s\(\d+ bytes\)|\.\s", t)[0]
-    return t.strip().rstrip(".") or "section"
+    return strip_tickets(t).strip().rstrip(".") or "section"
+
+
+TICKET = r"F-\d{3}[a-z]?"
+
+
+def strip_tickets(t: str) -> str:
+    """Prose without the header's ticket numbers ("(F-238)", ", F-239:", "ABI 2 (F-234):"): they are the project's history, not
+    something a reader of the reference can look up. The declarations keep them (they are the header verbatim)."""
+    t = re.sub(rf"saved before {TICKET}", "saved by an older build", t)
+    t = re.sub(rf"\s*\({TICKET}\)", "", t)                     # " (F-238)"
+    t = re.sub(rf"\(({TICKET})[;,:]\s*", "(", t)                # "(F-238; ..." / "(F-238: ..."
+    t = re.sub(rf"[,;]\s*{TICKET}(?=[:;,)])", "", t)             # ", F-239: sample" / "plugin, F-240)"
+    t = re.sub(rf"\b{TICKET}:\s*", "", t)                       # "F-237: the plugin's name"
+    t = re.sub(rf"\s*\b{TICKET}\b", "", t)
+    return re.sub(r"\(\s*\)", "", t)
 
 
 def slug(s: str) -> str:
@@ -231,7 +247,7 @@ def comment_only(chunk: str) -> str | None:
 def prose(comment: str) -> str:
     """A block comment as HTML paragraphs: ` * ` stripped, lines joined, `- ` / `N. ` lines as list items, and a run of
     lines aligned in columns (three spaces inside the text) kept as written."""
-    body = comment.strip()[2:-2]
+    body = strip_tickets(comment.strip()[2:-2])
     lines = [re.sub(r"^\s*\* ?", "", ln) if ln.lstrip().startswith("*") else ln for ln in body.splitlines()]
     while lines and not lines[0].strip():
         lines.pop(0)
@@ -273,12 +289,18 @@ def code_words(t: str, base: str = "") -> str:
     """Escape prose and set the header's names (omx_*, OMX_*) in <code>; a function the header declares links to its entry in
     the C reference (`base`: "" on that page, "robotics-c-api.html" elsewhere)."""
     t = esc(t)
+    urls = []
+    def keep_url(m):                         # a URL becomes a link, kept out of the name rules below
+        urls.append(m.group(0)); return f"\x00{len(urls) - 1}\x00"
+    t = re.sub(r"https?://[^\s<>\"]*[^\s<>\".,;:)]", keep_url, t)
+    # a shell command in the prose ("Linking: cc app.c -I include ..."): code, up to the sentence's end
+    t = re.sub(r"(?<![\w-])cc\s.*?(?=\.\s+[A-Z]|\.?$)", lambda m: f"<code>{m.group(0)}</code>", t)
     funcs = set(header_functions(HEADER.read_text()))
     t = re.sub(r"\b(omx_[a-z0-9_]+)\b(?=\()",
                lambda m: f'<a href="{base}#{m.group(1)}"><code>{m.group(1)}</code></a>' if m.group(1) in funcs
                else f"<code>{m.group(1)}</code>", t)
     t = re.sub(r"(?<![#\w>])\b(OMX_[A-Z0-9_]+)\b", r"<code>\1</code>", t)
-    return t
+    return re.sub(r"\x00(\d+)\x00", lambda m: f'<a href="{urls[int(m.group(1))]}">{urls[int(m.group(1))]}</a>', t)
 
 
 def c_reference(text: str) -> str:
@@ -329,7 +351,7 @@ def codes_table(text: str) -> str:
     rows = []
     for name, value, meaning in header_codes(text):
         rows.append(f'<tr id="{name}"><td class="mono">{name}</td><td class="r">{value}</td><td class="mono">{esc(py.get(name, "") or "")}</td>'
-                    f"<td>{code_words(meaning, 'robotics-c-api.html')}</td><td>{code_words(WHAT_TO_DO.get(name, ''), 'robotics-c-api.html')}</td></tr>")
+                    f"<td>{code_words(strip_tickets(meaning), 'robotics-c-api.html')}</td><td>{code_words(WHAT_TO_DO.get(name, ''), 'robotics-c-api.html')}</td></tr>")
     return ('<div class="tablewrap"><table class="tbl codes"><tr><th>code</th><th class="r">value</th><th>Python</th>'
             "<th>meaning (the header)</th><th>what to do</th></tr>" + "".join(rows) + "</table></div>")
 

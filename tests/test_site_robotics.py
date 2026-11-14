@@ -6,7 +6,8 @@
 - the pages are what scripts/build_robotics_docs.py makes from those files and the header (`--check`);
 - the C reference holds every function and status code of include/omxcore_robot.h and nothing else, its declarations verbatim;
 - no internal link is broken, anchors included; the Reading-mode fonts are self-hosted;
-- the concepts page fits a 375 px phone without horizontal scrolling (headless chromium, skipped without it).
+- every page fits a 375 px and a 360 px phone without horizontal scrolling (headless chromium in a phone-wide iframe, skipped
+  without it); prose names no tickets; the quick start's line count and mx robot's error output are as the pages say.
 """
 import html
 import os
@@ -231,23 +232,91 @@ def _chromium():
     return None
 
 
+# Headless chromium will not make a window narrower than 500 px (a 375 px --window-size measured at 500), so the page is
+# loaded in an iframe of the phone's width inside a wider host page; the probe in the page reports its own innerWidth and
+# scrollWidth to the host, and the test checks the frame really was that wide.
+_PROBE = ("<script>addEventListener('load', () => (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => "
+          "setTimeout(() => parent.postMessage('W=' + document.documentElement.scrollWidth + ' I=' + innerWidth, '*'), 300)));"
+          "</script></body>")
+
+
+def _measure(exe: str, page: Path, width: int, tmp_path: Path) -> tuple[int, int]:
+    host = tmp_path / f"host-{width}.html"
+    host.write_text(f'<!doctype html><html><body style="margin:0"><iframe src="{page.name}" style="border:0;width:{width}px;'
+                    'height:800px"></iframe><script>addEventListener("message", e => { document.title = e.data; });'
+                    "</script></body></html>")
+    r = subprocess.run([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=1024,900",
+                        "--virtual-time-budget=8000", "--dump-dom", host.as_uri()], capture_output=True, text=True, timeout=120)
+    m = re.search(r"<title>W=(\d+) I=(\d+)</title>", r.stdout)
+    if m is None:
+        pytest.skip(f"chromium gave no measurement: {r.stderr[-300:]}")
+    return int(m.group(1)), int(m.group(2))
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_fits_a_phone(name, tmp_path):
-    """At 375 px the page is no wider than the window (wide code scrolls inside its own block)."""
+    """At 375 px and 360 px the page is no wider than the window (wide code scrolls inside its own block)."""
     exe = _chromium()
     if exe is None:
         pytest.skip("no chromium for a headless render")
     for entry in SITE.iterdir():                                   # the site beside a copy of the page that measures itself
         if entry.name != name:
             (tmp_path / entry.name).symlink_to(entry)
-    probe = ("<script>addEventListener('load', () => (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => "
-             "setTimeout(() => { document.title = 'W=' + document.documentElement.scrollWidth + ' C=' + "
-             "document.documentElement.clientWidth; }, 300)));</script></body>")
-    (tmp_path / name).write_text((SITE / name).read_text().replace("</body>", probe))
-    r = subprocess.run([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=375,812",
-                        "--virtual-time-budget=6000", "--dump-dom", (tmp_path / name).as_uri()],
-                       capture_output=True, text=True, timeout=120)
-    m = re.search(r"<title>W=(\d+) C=(\d+)</title>", r.stdout)
-    if m is None:
-        pytest.skip(f"chromium gave no measurement: {r.stderr[-300:]}")
-    assert int(m.group(1)) <= int(m.group(2)), f"{name} is {m.group(1)} px wide in a {m.group(2)} px window"
+    (tmp_path / name).write_text((SITE / name).read_text().replace("</body>", _PROBE))
+    for width in (375, 360):
+        scroll, inner = _measure(exe, tmp_path / name, width, tmp_path)
+        assert inner == width, f"the frame measured {inner} px, not {width} (the test is not measuring a phone)"
+        assert scroll <= inner, f"{name} is {scroll} px wide in a {inner} px window"
+
+
+def _text_outside_pre(page: Path) -> str:
+    """The page's text with <pre> blocks, scripts and tags removed (what a reader reads as prose and headings)."""
+    t = re.sub(r"<(pre|script|style)\b.*?</\1>", " ", page.read_text(), flags=re.S)
+    return html.unescape(re.sub(r"<[^>]+>", " ", t))
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+def test_no_ticket_numbers_in_prose(page):
+    """Ticket numbers (F-238) are the project's history: headings and prose leave them out (the header's declarations, shown
+    verbatim in <pre>, keep theirs)."""
+    found = re.findall(r"\bF-\d{3}[a-z]?\b", _text_outside_pre(page))
+    assert not found, f"{page.name} names tickets in its prose: {sorted(set(found))}"
+    assert not re.search(r'id="h-[\w-]*-f-\d{3}', page.read_text()), f"{page.name}: an anchor named after a ticket"
+
+
+def test_the_line_count_is_the_quick_starts():
+    """'Eleven lines' (the quick start page's title, the concepts page) is the count of quickstart.py's lines from the open to
+    the export."""
+    lines = (ROOT / "examples" / "robot" / "quickstart.py").read_text().splitlines()
+    a = next(i for i, ln in enumerate(lines) if ln.startswith("ds = robot.open("))
+    b = next(i for i, ln in enumerate(lines) if "ds.export(" in ln)
+    words = {11: "eleven"}
+    n = b - a + 1
+    assert n in words, f"the quick start is {n} lines: name the number on the pages and here"
+    for name in ("robotics-quickstart.html", "robotics.html"):
+        counts = re.findall(r"\b(\w+) lines\b", _text_outside_pre(SITE / name), flags=re.I)
+        assert counts and all(c.lower() == words[n] for c in counts), (name, counts, n)
+
+
+def test_the_pages_say_how_mx_robot_reports_errors():
+    """The quick start and the limits page describe mx robot's errors the way build/mx behaves: one line on stderr and exit 1;
+    with --json the error object on stdout and nothing on stderr; exit 2 for a usage error."""
+    claim = ('An error is one line on stderr (mx robot: error: <message> (hint: …)) and exit 1; with --json it is '
+             '{"error": {"code", "message", "hint"}} on stdout instead, and nothing on stderr. Exit 2 is a usage error')
+    for name in ("robotics-quickstart.html", "robotics-limits.html"):
+        text = re.sub(r"\s+", " ", _text_outside_pre(SITE / name)).replace(" )", ")").replace("( ", "(")
+        text = re.sub(r" ([.;:,])", r"\1", text)
+        assert claim in text, f"{name} does not describe mx robot's errors as it behaves"
+    mx = ROOT / "build" / "mx"
+    if not mx.is_file():
+        pytest.skip("no build/mx (pixi run robot-quickstart-build)")
+    import json
+    missing = str(ROOT / "build" / "no-such-dataset")
+    r = subprocess.run([str(mx), "robot", "describe", missing], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and r.stdout == "" and len(r.stderr.strip().splitlines()) == 1, (r.returncode, r.stdout, r.stderr)
+    assert r.stderr.startswith("mx robot: error: "), r.stderr
+    r = subprocess.run([str(mx), "robot", "describe", missing, "--json"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and r.stderr == "", (r.returncode, r.stderr)
+    assert set(json.loads(r.stdout)["error"]) == {"code", "message", "hint"}, r.stdout
+    r = subprocess.run([str(mx), "robot", "no-such-verb"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2, (r.returncode, r.stderr)

@@ -20,7 +20,7 @@
 <main class="main" id="main">
 
   <span class="kick">robotics · quick starts</span>
-  <h1>Ten lines, <span class="tone2">four front ends</span></h1>
+  <h1>Eleven lines, <span class="tone2">four front ends</span></h1>
   <nav class="rnav" aria-label="Robotics pages">
     <a class="chip" data-press href="robotics.html">Concepts</a>
     <a class="chip on" data-press aria-current="page" href="robotics-quickstart.html">Quick starts</a>
@@ -34,7 +34,7 @@
   <p>Get the dataset once (Python downloads it on first open; C and <code>mx</code> read the Hugging Face cache only): <code>huggingface-cli download --repo-type dataset lerobot/svla_so100_pickplace</code>. From a checkout, <code>pixi run robot-quickstart-build</code> builds the library, <code>mx</code>, the <code>meancolor</code> embedder and the C program; each <code>pixi run robot-quickstart-*</code> task below builds first. The examples decode with NVDEC, so they need an NVIDIA GPU (or the <a href="robotics-plugins.html#decoder">dav1d decoder plugin</a> and <code>device="cpu"</code>).</p>
 
   <h2 id="python">Python</h2>
-  <p><code>omxcore.robot</code> is a thin facade over the C library: tables come back as pyarrow, pixels as <code>Frames</code> (DLPack, so <code>torch.from_dlpack(px)</code> costs no copy), search hits as a pyarrow table you can hand straight to <code>export</code>. Torch is never imported by the package.</p>
+  <p><code>omxcore.robot</code> is a thin facade over the C library: tables come back as pyarrow, pixels as <code>Frames</code> (DLPack, so <code>torch.from_dlpack(px)</code> costs no copy), search hits as a pyarrow table you can hand straight to <code>export</code>. The package imports torch only inside <code>Frames.torch()</code>; nothing else needs it.</p>
   <div class="card codecard"><div class="card-h"><b>examples/robot/quickstart.py</b></div>
     <pre class="code" data-src="examples/robot/quickstart.py">"""The omxcore robot quick start (docs/design/robot-api.md section 0): `pixi run robot-quickstart-py [OUT]`.
 
@@ -71,6 +71,7 @@ episode   4  score 0.9999  Pick up the cube and place it in the box.
 out/picked
 </pre>
     <div class="src">pixi run robot-quickstart-py</div></div>
+  <p class="note">Why every score is about 0.9999: <code>meancolor</code> embeds a frame as its average colours, so the quick start runs without a model, and this dataset is one task filmed fifty times; its episodes look alike to it. With a real model the ranking means something: by example, EmbeddingGemma scores 0.744 R-precision over 1,851 episodes of four datasets (<code>docs/goals/robotics/report.md</code>).</p>
 
   <h2 id="c">C</h2>
   <p>One header, <code>include/omxcore_robot.h</code>, and one library, no Python. Every call returns a status; on failure <code>omx_last_error()</code> says what happened and <code>omx_last_error_hint()</code> what to do. Handles are yours until their <code>omx_*_free</code>; buffers are yours, sized by the call that fills them. The <a href="robotics-c-api.html">C reference</a> has every function.</p>
@@ -233,7 +234,7 @@ exported 5 episodes to out/picked
   <p>Built by <code>examples/robot/build.sh</code>: <code>cc -std=c11 examples/robot/quickstart.c -I include -L build -lomxcore_robot -Wl,-rpath,$PWD/build</code>. A failing call prints its name, the code, the message and the hint, and exits 1; the test checks that too.</p>
 
   <h2 id="shell">The command line: mx robot</h2>
-  <p><code>mx robot</code> is a native subcommand of <code>mx</code> (no Python linked). Every verb prints one JSON object on stdout; exit 0, 1 for an error (<code>{"error": {"code", "message", "hint"}}</code>), 2 for a usage error. <code>--from-search</code> reads a search's hits straight into export. <code>mx</code> sees native plugins only, so it embeds with <code>meancolor</code> here; a Python embedder runs through <code>python -m omxcore.robot</code>, which takes the same verbs and flags.</p>
+  <p><code>mx robot</code> is a native subcommand of <code>mx</code> (no Python linked). Every verb prints its answer as one JSON object on stdout and exits 0. An error is one line on stderr (<code>mx robot: error: &lt;message&gt; (hint: …)</code>) and exit 1; with <code>--json</code> it is <code>{"error": {"code", "message", "hint"}}</code> on stdout instead, and nothing on stderr. Exit 2 is a usage error. <code>--from-search</code> reads a search's hits straight into export. <code>mx</code> sees native plugins only, so it embeds with <code>meancolor</code> here; a Python embedder runs through <code>python -m omxcore.robot</code>, which takes the same verbs and flags.</p>
   <div class="card codecard"><div class="card-h"><b>examples/robot/quickstart.sh</b></div>
     <pre class="code" data-src="examples/robot/quickstart.sh"><span class="c">#!/usr/bin/env bash</span>
 <span class="c"># The omxcore robot quick start on the command line (docs/design/robot-api.md section 0), through `mx robot` only:</span>

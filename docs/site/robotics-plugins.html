@@ -28,7 +28,7 @@
     <a class="chip" data-press href="robotics-c-api.html">C API</a>
     <a class="chip" data-press href="robotics-limits.html">Limits and errors</a>
   </nav>
-  <div class="read"><b>How to read this</b>First the contract every plugin shares (the descriptor, where the engine finds plugins and which folders it trusts), then one worked example of each kind: an embedder in C, a decoder in C, a reader in Python. Every snippet is cut from a file in the repository that the test suite builds and runs (named above each one), so it compiles as shown. The full rules are in the header (<a href="robotics-c-api.html#h-plugins-f-238">plugins section</a>) and <code>docs/c-api.md</code>.</div>
+  <div class="read"><b>How to read this</b>First the contract every plugin shares (the descriptor, where the engine finds plugins and which folders it trusts), then one worked example of each kind: an embedder in C, a decoder in C, a reader in Python. Every snippet is cut from a file in the repository that the test suite builds and runs (named above each one), so it compiles as shown. The full rules are in the header (<a href="robotics-c-api.html#h-plugins">plugins section</a>) and <code>docs/c-api.md</code>.</div>
 
   <p class="lede">A plugin hands the engine a small C struct of function pointers. The engine finds it, checks it, and calls it from its own pipelines: decode batching, the embed loop, opening a dataset.</p>
   <div class="tablewrap"><table class="tbl">
