@@ -206,6 +206,14 @@ Needs: F-237, F-238 merged (they edit the same Python files)
 - [ ] nits: export(episodes=[]) raises ArgError; decode(3.7, ...) an ArgError naming the accepted forms
 - [ ] usability: sql() results print like DuckDB / Polars (dictionary columns as strings, or a .show()); the quick start runs in the robotics env too (install the package there, or a pixi activation path); ds.decode(episode) without times decodes the whole episode (or at a given fps)
 
+## F-231b mx robot: what F-237 / F-238 now make possible [todo] (from F-231's gap list)
+Needs: F-231, F-237, F-238 merged
+- [ ] `mx robot search` reads the index's recorded embedder natively (F-237's omx_index / MomentIndex) and refuses another model (OMX_E_MISMATCH)
+- [ ] `mx robot plugins` lists the registry (omx_plugin_registry_json, refusals included); `--plugin-path`; `embed` / `--phrase` through a native embedder plugin once one exists (F-239 meancolor)
+- [ ] `--decoder dav1d` (F-240), `--reader` (F-241), `decode --rows`
+- [ ] the Python CLI prints `{"hits": [...]}` like mx (D-W03); `--from-search` keeps reading both
+- [ ] nearest-k over a Parquet file named in FROM (today: register it with -t)
+
 ## F-237 the moments index and search, native [done 2026-11-14] (wave 3, parallel-safe with F-229, F-238)
 - Review (2026-11-14) of cca63eb: FAIL on one must-fix: 8 threads searching one index on the GPU aborted the process (the handle is one thread at a time; ctypes releases the GIL). Fixed: robot/index.py serialises every engine call on an index (an RLock); test_threads_searching_one_index crashes without it, passes with it. Answers equal the reference everywhere probed; the Parquet metadata change clean. Follow-ups F-237b: a GPU budget check before the device copy (AUTO falls back to the CPU, GPU raises OMX_E_BUDGET; nothing printed) and the 2x host size documented; `add` copying the whole table each time (O(n^2) when adding datasets one by one); omx_embedder_info gets an `int64_t size` first while pre-release (or is frozen in the header: F-238 is adding plugin fields to it, so decide with F-238's merge); SQL error positions offset by the hidden wrapper (37 chars) in vecsql.where_mask; nits: ds.table('moments') after idx.close(), a stale _index_mine after idx.add, check_embedder ignoring plugin name documented, the t-in-where ranking rule in the Index.search docstring.
 Design: 1.2 (Index), 2.1, 3.4 items 4-5 · Needs: F-236 · Touches: new mojo/omxcore/robot/index.mojo, parquet.mojo (arbitrary key-value metadata, read and write), vecsql.mojo (`where_mask`), header + capi (own section), robot/index.py
