@@ -566,7 +566,17 @@ re-encoding of `OWN_FRAMES` sources is out of scope: export refuses them with `U
 **Example (to build, F-241): `plugins/aloha_hdf5/`**, a Python reader of ~150 lines over h5py for the ALOHA / ACT layout (one
 `episode_*.hdf5` per episode: `/observations/qpos`, `/observations/qvel`, `/action`, `/observations/images/<camera>` uint8 (T, H, W, 3)),
 caps `OWN_FRAMES`; fps from an option (default 50, ALOHA's). Tests build a two-episode file with h5py (`pixi add -e robotics h5py`),
-so no download. ROS 2 bag / MCAP come next as native readers: omxplorer's Mojo MCAP reader is the starting point (ADR 0001's "merged
+so no download.
+
+**As built (F-241, D-W241-1..9).** `robot/readers/reader.mojo` runs a reader plugin's table (every call, the stream's
+callbacks included, under its call lock) and `readers/__init__.mojo` `open_dataset(path, reader)` chooses: "auto" scores the
+built-in lerobot 100 for a folder with meta/info.json, else asks each plugin's probe (an answer outside 0 .. 100 skips it),
+the highest wins, ties to the earlier registered, and nothing above 0 falls back to the LeRobot reader so its errors are
+unchanged. The import (`arrowc.import_stream`, also public as `omx_result_from_arrow_stream`) copies the values into the
+engine's columns (they are its own Lists: zero copy goes the other way only) and checks every length, offset, count and
+UTF-8 byte first. Export refuses any reader but lerobot (`UnsupportedError`) until a writer lays out another reader's files.
+C: `omx_dataset_open_with(path, reader, out)` (no options argument yet), `omx_dataset_reader`, `omx_dataset_info_json`;
+`mx robot ... --reader`. ROS 2 bag / MCAP come next as native readers: omxplorer's Mojo MCAP reader is the starting point (ADR 0001's "merged
 once the engine's version is proven"); HDF5 robomimic and RLDS (TFRecord) follow the same contract.
 
 ---

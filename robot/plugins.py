@@ -27,7 +27,14 @@ and `text` is in its caps. Factories should be cheap (load a model on first use)
 
 Python plugins are registered into the engine's registry when first made (by `get`, `list` or `register`), so C and the
 engine's pipelines see them too: an embedder through a full function table (`omx_embedder`) whose functions are ctypes
-callbacks into the object; readers and decoders as header-only entries for now (their adapters come with F-241 / F-240).
+callbacks into the object, a reader likewise (`omx_reader`, F-241: its tables cross as Arrow C streams through pyarrow);
+decoders as header-only entries for now.
+
+The reader contract (F-241, docs/design/robot-api.md 4.5): `probe(path) -> int` (0 .. 100, cheap: names, magic bytes),
+`open(path, options) -> source`; the source has `info() -> dict` (`fps` required; `repo`, `robot`, `cameras`, `license`,
+`source_format`), `table(name) -> pyarrow.Table` (or a RecordBatchReader) for "episodes", "frames" and "tasks", and with
+caps `own_frames` `decode(camera, episodes, times) -> uint8 (n, 3, H, W)` and `frame_size(camera, episode) -> (H, W)`;
+`close()` optional. `robot.open(path, reader="auto" | name)` registers the Python readers first. plugins/aloha_hdf5 is one.
 
 Calls into a native plugin: one thread at a time unless it declares `thread_safe` (ctypes releases the GIL around a C call,
 so without this, threads overlapped inside a plugin that never promised to cope). NativePlugin's methods take one lock per
@@ -345,6 +352,8 @@ def _meta(obj, kind: str | None = None, name: str | None = None) -> dict:
         for attr in ("probe", "open"):
             if not callable(getattr(obj, attr, None)):
                 raise PluginContractError(f"reader plugin `{n}` has no `{attr}` method")
+        if "own_frames" in caps and "video_refs" in caps:
+            raise PluginContractError(f"reader plugin `{n}` declares both own_frames and video_refs: one way to its pixels")
     else:
         if not isinstance(getattr(obj, "codecs", None), str) or not obj.codecs:
             raise PluginContractError(f"decoder plugin `{n}` has no `codecs` (a string such as \"av01\")")
@@ -383,7 +392,23 @@ class _Adapter:
             d.embed_frames = self.cb_frames
             if "text" in meta["caps"]:
                 d.embed_text = self.cb_text
-        else:                               # readers (F-241) and decoders (F-240) get their adapters with their tickets
+        elif kind == "reader":              # F-241: the whole omx_reader table, each function a callback into the object
+            d = ReaderTable()
+            d.base = self._header(C.sizeof(ReaderTable))
+            f = dict(ReaderTable._fields_)
+            self.sources: dict = {}         # source handle (1, 2, ...) -> [the object's source, its info JSON bytes]
+            self._next = 0
+            self._sources_lock = threading.Lock()
+            self.cb_probe = f["probe"](self._probe)
+            self.cb_open = f["open"](self._open)
+            self.cb_info = f["info"](self._info)
+            self.cb_table = f["table"](self._table)
+            self.cb_decode = f["decode"](self._decode)
+            self.cb_frame_size = f["frame_size"](self._frame_size)
+            self.cb_close = f["close"](self._close)
+            d.probe, d.open, d.info, d.table = self.cb_probe, self.cb_open, self.cb_info, self.cb_table
+            d.decode, d.frame_size, d.close = self.cb_decode, self.cb_frame_size, self.cb_close
+        else:                               # decoders get their adapter with a later ticket (F-240 left them header-only)
             d = self._header(C.sizeof(PluginHeader))
         self.desc = d
 
@@ -439,6 +464,105 @@ class _Adapter:
             return 0
         except BaseException as e:
             return self._fail(e)
+
+
+    # ---- the reader table (F-241): a Python reader object behind omx_reader ------------------------------------------------
+    # The object: probe(path) -> 0 .. 100; open(path, options) -> a source with info() -> dict, table(name) -> anything pyarrow
+    # reads as a stream (a Table, a RecordBatchReader, an object with __arrow_c_stream__), and with own_frames decode(camera,
+    # episodes, times) -> uint8 (n, 3, H, W) and frame_size(camera, episode) -> (H, W); close() optional.
+
+    def _src(self, source):
+        with self._sources_lock:
+            entry = self.sources.get(int(source or 0))
+        if entry is None:
+            raise PluginContractError(f"reader `{self.meta['name']}`: source {source} is not open")
+        return entry
+
+    def _probe(self, _self, path) -> int:
+        try:
+            score = self.obj.probe(path.decode("utf-8", "surrogateescape"))
+            if isinstance(score, bool) or not isinstance(score, (int, np.integer)):
+                return -1                   # outside the contract: the engine skips the reader
+            return int(max(min(int(score), 2 ** 31 - 1), -2 ** 31))
+        except BaseException:               # a probe that fails claims nothing
+            return 0
+
+    def _open(self, _self, path, options, out) -> int:
+        try:
+            opts = json.loads(options.decode()) if options else None
+            src = self.obj.open(path.decode("utf-8", "surrogateescape"), opts)
+            with self._sources_lock:
+                self._next += 1
+                h = self._next
+                self.sources[h] = [src, None]
+            out[0] = h
+            return 0
+        except BaseException as e:
+            return self._fail(e)
+
+    def _info(self, _self, source, out) -> int:
+        try:
+            entry = self._src(source)
+            info = entry[0].info() if callable(getattr(entry[0], "info", None)) else entry[0].info
+            if not isinstance(info, dict):
+                raise PluginContractError(f"reader `{self.meta['name']}`: info() returned {type(info).__name__}, not a dict")
+            entry[1] = json.dumps(info).encode()        # kept until close: the engine reads it after this call
+            out[0] = entry[1]
+            return 0
+        except BaseException as e:
+            return self._fail(e)
+
+    def _table(self, _self, source, name, out) -> int:
+        try:
+            import pyarrow as pa
+            entry = self._src(source)
+            t = entry[0].table(name.decode())
+            if isinstance(t, pa.RecordBatch):
+                t = pa.Table.from_batches([t])
+            if isinstance(t, pa.Table):
+                t = t.to_reader()
+            elif not isinstance(t, pa.RecordBatchReader):
+                if not hasattr(t, "__arrow_c_stream__"):
+                    raise PluginContractError(f"reader `{self.meta['name']}`: table({name.decode()!r}) returned "
+                                              f"{type(t).__name__}, not a pyarrow Table / RecordBatchReader")
+                t = pa.RecordBatchReader.from_stream(t)
+            t._export_to_c(int(out))
+            return 0
+        except BaseException as e:
+            return self._fail(e)
+
+    def _decode(self, _self, source, camera, episodes, times, n, dst, dst_bytes) -> int:
+        try:
+            entry = self._src(source)
+            n = int(n)
+            eps = np.ctypeslib.as_array((C.c_int64 * n).from_address(episodes)).copy() if n else np.empty(0, np.int64)
+            ts = np.ctypeslib.as_array((C.c_double * n).from_address(times)).copy() if n else np.empty(0, np.float64)
+            px = np.ascontiguousarray(entry[0].decode(camera.decode(), eps, ts), dtype=np.uint8)
+            if px.ndim != 4 or px.shape[0] != n or px.shape[1] != 3 or px.nbytes != int(dst_bytes):
+                raise PluginContractError(f"reader `{self.meta['name']}`: decode returned shape {px.shape}, not ({n}, 3, H, W) "
+                                          f"of {int(dst_bytes)} bytes (H, W as frame_size gives)")
+            C.memmove(dst, px.ctypes.data, px.nbytes)
+            return 0
+        except BaseException as e:
+            return self._fail(e)
+
+    def _frame_size(self, _self, source, camera, episode, out) -> int:
+        try:
+            entry = self._src(source)
+            h, w = entry[0].frame_size(camera.decode(), int(episode))
+            out[0], out[1] = int(h), int(w)
+            return 0
+        except BaseException as e:
+            return self._fail(e)
+
+    def _close(self, _self, source):
+        try:
+            with self._sources_lock:
+                entry = self.sources.pop(int(source or 0), None)
+            if entry is not None and callable(getattr(entry[0], "close", None)):
+                entry[0].close()
+        except BaseException:               # close never fails (void in C)
+            pass
 
 
 class _DeviceView:

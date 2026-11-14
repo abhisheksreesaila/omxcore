@@ -22,7 +22,7 @@ from .errors import ArgError, BudgetError, NoGPUError, NoIndexError, PluginNotFo
 from .hub import resolve
 from .pixels import Frames, _parse_device
 
-READERS = ("lerobot",)                   # the built-in reader; reader plugins arrive with F-238 / F-241
+READERS = ("lerobot",)                   # the built-in reader; reader plugins are the registry's (F-241: robot.plugins.list("reader"))
 DECODERS = ("nvdec",)                    # the built-in decoder; decoder plugins are the registry's (F-240: robot.plugins.list("decoder"))
 _SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", re.I)
 
@@ -69,17 +69,33 @@ def open(source, *, reader: str = "auto", revision: str | None = None, download:
         ds = robot.open("lerobot/svla_so100_pickplace")
         ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")
 
-    `reader`: "auto" or "lerobot" (LeRobot v3, built in). `device`: the default of every verb, "auto" (the GPU when the
+    `reader` (F-241): "auto" (every registered reader's probe; the built-in LeRobot v3 reader claims a folder with
+    meta/info.json, and Python reader plugins, plugins/aloha_hdf5 among them, are registered first), "lerobot", or a reader
+    plugin's name (`robot.plugins.list("reader")`). `device`: the default of every verb, "auto" (the GPU when the
     engine has one, else the CPU), "cpu", "cuda" / "cuda:0". `gpu_budget`: the most GPU memory one decode may hand back, in
     bytes or "4G" (default: $OMXCORE_GPU_BUDGET, else the engine's rule, 90% of the free memory). Raises FileError (missing,
-    not cached and no download), FormatError / VersionError (not a LeRobot v3 dataset), PluginNotFoundError (another reader).
+    not cached and no download), FormatError / VersionError (not a LeRobot v3 dataset; a reader's tables missing a column),
+    PluginNotFoundError (no reader of that name), PluginError (a reader breaking its contract).
+
+        ds = robot.open("data/aloha_sim_insertion", reader="aloha_hdf5")     # episode_*.hdf5 files (plugins/aloha_hdf5)
     """
-    if reader not in ("auto",) + READERS:
-        raise PluginNotFoundError(f"no reader `{reader}`: the built-in reader is `lerobot` (reader plugins: F-238 / F-241)")
+    if not isinstance(reader, str) or not reader:
+        raise ArgError(f"reader must be \"auto\" or a reader's name, not {reader!r}")
     budget = parse_budget(gpu_budget)
     dev = _resolve_device(device)
     root, repo = resolve(source, revision=revision, download_missing=download)
-    return Dataset(_lib.Dataset(root), root=root, repo=repo, reader="lerobot", device=dev, gpu_budget=budget)
+    if reader not in ("auto",) + READERS:
+        from . import plugins
+        try:
+            plugins.get("reader", reader)          # a Python reader made and registered (or a native one found)
+        except PluginNotFoundError as e:
+            have = ", ".join(p.name for p in plugins.list("reader"))
+            raise PluginNotFoundError(f"no reader `{reader}` (readers: {have}): {e.message}", hint=e.hint) from None
+    elif reader == "auto" and not (Path(root) / "meta" / "info.json").is_file():
+        from . import plugins
+        plugins._scan_python()                     # the Python readers registered, so the engine's probe sees them
+    h = _lib.Dataset(root, reader=None if reader == "auto" and not _lib.has_readers() else reader)
+    return Dataset(h, root=root, repo=repo, reader=h.reader, device=dev, gpu_budget=budget)
 
 
 def _episode_list(episodes) -> list[int]:
@@ -156,11 +172,11 @@ class Dataset:
 
     @property
     def info(self) -> dict:
-        """The reader's info JSON (LeRobot: meta/info.json). Read by Python until the C library returns it
-        (`omx_dataset_info_json`, a gap recorded under F-236)."""
-        self._live()
+        """The reader's info JSON (LeRobot: meta/info.json; a reader plugin's info object), from `omx_dataset_info_json`."""
+        h = self._live()
         if self._info is None:
-            self._info = json.loads((self.root / "meta" / "info.json").read_text())
+            text = h.info_json
+            self._info = json.loads(text) if text else json.loads((self.root / "meta" / "info.json").read_text())
         return self._info
 
     def __repr__(self) -> str:

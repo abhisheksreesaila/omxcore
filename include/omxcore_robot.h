@@ -695,6 +695,48 @@ typedef struct omx_reader {
     void       (*close)(void *self, void *source);
 } omx_reader;
 
+/* ---- dataset readers (F-241) ------------------------------------------------------------------------------------------
+ * How the engine runs a reader (docs/design/robot-api.md 4.5; docs/c-api.md, "Reader plugins"):
+ *   - "auto" asks every registered reader: the built-in "lerobot" scores 100 for a folder holding meta/info.json, a plugin its
+ *     probe(path) (0 .. 100; any other answer and the plugin is skipped); the highest opens the path, ties to the earlier
+ *     registered; when none scores above 0 the LeRobot reader opens it and says why it is not a LeRobot dataset;
+ *   - open(path, options_json NULL, &source), then info(source, &json): a JSON object with "fps" (> 0, required), "repo",
+ *     "robot", "cameras" (names, in order), "license", "source_format", and anything else (kept: omx_dataset_info_json);
+ *   - table(source, name, stream) for "tasks", "frames", "episodes": each stream is read to its end and released by the
+ *     engine (see omx_result_from_arrow_stream for what it takes), with the plugin's call lock held while its callbacks run;
+ *   - the tables are checked (OMX_E_FORMAT naming the reader, table and column): episodes episode_index INT (unique), length
+ *     INT, task TEXT optional; frames episode_index, frame_index, index, task_index INT, timestamp FLOAT, and with
+ *     OMX_CAP_VIDEO_REFS per camera <camera>.file TEXT and <camera>.ts FLOAT; tasks task_index INT, task TEXT. The engine adds
+ *     episodes' task (the frames' lowest task_index), seconds (length / fps) and robot when the reader leaves them out;
+ *   - OMX_CAP_VIDEO_REFS: each <camera>.file is a video the engine's decoders open (one file an episode and camera); a path
+ *     with a `..` part, a backslash or a NUL, or one that (links resolved) is outside the dataset folder, is refused at open
+ *     (OMX_E_FORMAT). The source is closed once the tables are read;
+ *   - OMX_CAP_OWN_FRAMES: the source stays open until omx_dataset_free; the frames calls ask frame_size(camera, episode)
+ *     (each side 1 .. 65,536; one size a call) and decode(camera, episodes, times, n, dst, n * 3 * H * W) for planar RGB in
+ *     host memory (omx_dataset_frames_device then copies it to the GPU); the reader picks the frame for each time.
+ * A status outside OMX_OK .. OMX_E_PLUGIN from any function is refused (OMX_E_PLUGIN); a failing one is passed on with the
+ * plugin's last_error. Export (omx_dataset_export*) refuses a dataset another reader filled (OMX_E_UNSUPPORTED). */
+
+/* The dataset at `path` (a folder; a reader plugin may also open a file) read by `reader`: NULL or "auto" (the rule above),
+ * "lerobot", or a registered reader plugin's name (OMX_E_PLUGIN naming the readers there are). omx_dataset_open(path) is
+ * omx_dataset_open_with(path, "auto") for a folder. Errors as omx_dataset_open, plus the reader's own. */
+omx_status  omx_dataset_open_with(const char *path, const char *reader, omx_dataset **out);
+/* The reader that filled the dataset ("lerobot", or the plugin's name), and its info JSON (LeRobot: meta/info.json as read
+ * at open); valid until omx_dataset_free; NULL for NULL. */
+const char *omx_dataset_reader(omx_dataset *d);
+const char *omx_dataset_info_json(omx_dataset *d);
+/* An Arrow C stream read into a new result (the values copied into the engine's columns; the stream is released, also when
+ * refused). Taken, by Arrow format: int8 .. int64, uint8 .. uint64 (a value past int64 refused) and null as INT; float64,
+ * float32 as FLOAT; boolean BOOL; date32, date64 DATE; decimal128 (scale 0 .. 18) DECIMAL (wide past int64); utf8,
+ * large_utf8 and dictionaries of them over any integer index as TEXT; fixed_size_list<float32 | float64, d>, and list /
+ * large_list of them whose non-NULL rows all hold d values, as VECTOR (d). Errors: OMX_E_UNSUPPORTED (another type, no
+ * columns), OMX_E_FORMAT (a struct that breaks the C data interface: a wrong n_buffers or n_children, a negative or short
+ * length, offsets going down or past their values, a dictionary index outside its dictionary, text that is not UTF-8, a
+ * null_count without a bitmap, a schema without a release callback, a released stream; a list column of two widths, a NULL
+ * inside a vector), OMX_E_PLUGIN (a callback NULL or failing: get_last_error's text in the message). Only buffer addresses are
+ * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^36 rows, 65,536 columns. */
+omx_status  omx_result_from_arrow_stream(struct ArrowArrayStream *stream, omx_result **out);
+
 /* ---- decoders (F-240) -------------------------------------------------------------------------------------------------
  * Which decoder turns a file's packets into pictures. "auto": the built-in "nvdec" when this process has an NVIDIA GPU with
  * NVDEC and the codec is one it decodes (AV1), else the first registered decoder plugin (registration order) whose codecs

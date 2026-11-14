@@ -18,6 +18,7 @@ from omxcore.output import (json_string, columns_json, rows_json, rows_json_one,
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
 from omxcore.robot import Dataset, open_lerobot, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
+from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
 from omxcore.robot.json import J_ARR, J_OBJ, J_STR, J_NUM
 from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
 from omxcore.robot.plugins import plugin_find, plugin_entry, KIND_EMBEDDER
@@ -671,6 +672,7 @@ comptime ROBOT_USAGE = ("usage: mx robot describe <dataset> [--json]\n"
                         "       mx robot embed <dataset>... --embedder NAME --out idx.parquet [--fps 1] [--camera C] [--episodes 1,2 | --per-task N] [--batch 256] [--device auto|cpu|gpu] [--gpu-budget 4G] [--json]   (native embedder plugins: meancolor)\n"
                         "       mx robot plugins [--json]\n"
                         "<dataset>: a LeRobot v3 folder, or a Hugging Face repo id already in the HF cache (mx never downloads).\n"
+                        "--reader NAME (describe, sql, decode, export): auto (default: the reader that claims the folder), lerobot, or a native reader plugin.\n"
                         "Errors: {\"error\": {\"code\", \"message\", \"hint\"}} on stdout with --json, one line on stderr otherwise; exit 0 ok, 1 error, 2 usage.")
 
 comptime ROBOT_HELP_HINT = "`mx robot help`"
@@ -945,11 +947,14 @@ def resolve_dataset(arg: String) raises -> Tuple[String, String]:
                download_hint(arg))
 
 
-def open_dataset(arg: String, as_json: Bool) raises -> Dataset:
+def open_dataset(arg: String, as_json: Bool, reader: String = "auto") raises -> Dataset:
+    """The dataset `arg` names, read by `reader` (--reader: "auto", "lerobot" or a native reader plugin's name; mx links no Python,
+    so Python readers such as plugins/aloha_hdf5 are not seen)."""
     try:
         var rr = resolve_dataset(arg)
-        var ds = open_lerobot(rr[0])
-        ds.repo = rr[1]
+        var ds = read_dataset(rr[0], reader if reader.byte_length() > 0 else String("auto"))
+        if ds.reader == "lerobot":
+            ds.repo = rr[1]
         return ds^
     except e:
         robot_raise(e, OMX_E_FORMAT, as_json)
@@ -986,10 +991,7 @@ def describe_json(ds: Dataset) raises -> String:
     tasks += "}"
     var lic = String("null")
     try:
-        var f = ds.trust.open(ds.root + "/meta/info.json")
-        var text = f.read()
-        f.close()
-        var doc = parse_json(text)
+        var doc = parse_json(ds.info_json)               # the reader's info (LeRobot: meta/info.json as read at open)
         var n = doc.get(doc.root(), "license")
         if n >= 0:
             lic = doc.raw(n)
@@ -997,12 +999,12 @@ def describe_json(ds: Dataset) raises -> String:
         pass
     return ('{"repo":' + json_string(ds.repo) + ',"robot":' + json_string(ds.robot) + ',"fps":' + jfloat(ds.fps) + ',"episodes":' + String(ds.episodes.rows()) +
             ',"frames":' + String(ds.total_frames) + ',"hours":' + jfloat(rounded(secs / 3600.0, 3)) + ',"cameras":' + json_strings(ds.cameras) +
-            ',"tasks":' + tasks + ',"license":' + lic + ',"root":' + json_string(ds.root) + ',"reader":"lerobot"}')
+            ',"tasks":' + tasks + ',"license":' + lic + ',"root":' + json_string(ds.root) + ',"reader":' + json_string(ds.reader) + '}')
 
 
 def cmd_robot_describe() raises:
-    var a = parse_robot("describe", "--json", robot_wants_json())
-    var ds = open_dataset(one_dataset(a, "describe"), a.json)
+    var a = parse_robot("describe", "--json --reader", robot_wants_json())
+    var ds = open_dataset(one_dataset(a, "describe"), a.json, a.get("--reader"))
     try:
         print(describe_json(ds))
     except e:
@@ -1012,7 +1014,7 @@ def cmd_robot_describe() raises:
 # ---- sql ----------------------------------------------------------------------------------------------------------
 
 def cmd_robot_sql() raises:
-    var a = parse_robot("sql", "--json --csv --vector --param --format --out --max-rows --device", robot_wants_json())
+    var a = parse_robot("sql", "--json --csv --vector --param --format --out --max-rows --device --reader", robot_wants_json())
     if len(a.positional) != 2:
         robot_usage("mx robot sql takes a dataset and one SQL string, found " + String(len(a.positional)) + " arguments", a.json)
     var args = Args()
@@ -1042,7 +1044,7 @@ def cmd_robot_sql() raises:
             args.params.append("file:" + a.values[i])
         elif a.names[i] == "--param":
             args.params.append("list:" + a.values[i])
-    var ds = open_dataset(a.positional[0], a.json)
+    var ds = open_dataset(a.positional[0], a.json, a.get("--reader"))
     var cat = ds.catalog()
     var notes = List[String]()
     notes.append("dataset " + ds.repo + ": tables episodes (" + String(ds.episodes.rows()) + " rows), frames (" + String(ds.frames.rows()) +
@@ -1080,7 +1082,7 @@ def npy_header(shape: List[Int]) -> List[UInt8]:
 
 def cmd_robot_decode() raises:
     var t0 = perf_counter_ns()
-    var a = parse_robot("decode", "--json --episode --times --camera --out --gpu-budget --decoder --device", robot_wants_json())
+    var a = parse_robot("decode", "--json --episode --times --camera --out --gpu-budget --decoder --device --reader", robot_wants_json())
     var name = one_dataset(a, "decode")
     if not a.has("--episode") or not a.has("--times"):
         robot_usage("mx robot decode needs --episode E and --times t1,t2,... (seconds from the episode's start)", a.json)
@@ -1104,14 +1106,18 @@ def cmd_robot_decode() raises:
     if len(times) == 0 or len(times) > 1 << 20:
         robot_usage("--times needs 1 .. 1,048,576 times (seconds, comma-separated), found " + String(len(times)), a.json)
     var budget = robot_bytes("--gpu-budget", a.get("--gpu-budget"), a.json) if a.has("--gpu-budget") else -1
-    var ds = open_dataset(name, a.json)
+    var ds = open_dataset(name, a.json, a.get("--reader"))
     var cam = a.get("--camera")
     if cam.byte_length() == 0:
         if len(ds.cameras) == 0:
             robot_exit(OMX_E_ARG, "dataset `" + ds.repo + "` has no cameras", "", a.json, 1)
         cam = ds.cameras[0]
     try:
-        _ = ds.video_file(cam, episode)                  # the camera and the episode exist, before any decoding work
+        if ds.own_frames():                              # F-241: a reader plugin that decodes its own pixels (no video files)
+            _ = ds.camera_index(cam)
+            _ = ds.episode_row(episode)
+        else:
+            _ = ds.video_file(cam, episode)              # the camera and the episode exist, before any decoding work
     except e:
         robot_raise(e, OMX_E_ARG, a.json)
     try:
@@ -1121,7 +1127,8 @@ def cmd_robot_decode() raises:
     var ctx: DeviceContext
     try:
         ctx = DeviceContext(api="cpu") if dev == "cpu" else engine_context()    # --device auto: the GPU when there is one
-        decoder_possible(decoder, ctx)                   # a decoder can run here (NVDEC on the GPU, or a CPU plugin)
+        if not ds.own_frames():
+            decoder_possible(decoder, ctx)               # a decoder can run here (NVDEC on the GPU, or a CPU plugin)
     except e:
         robot_raise(e, OMX_E_NO_GPU, a.json)
         return
@@ -1449,7 +1456,7 @@ def episodes_from_search(path: String, repo: String) raises -> List[Int]:
 
 def cmd_robot_export() raises:
     var t0 = perf_counter_ns()
-    var a = parse_robot("export", "--json --episodes --from-search --ranges --out --repo-id", robot_wants_json())
+    var a = parse_robot("export", "--json --episodes --from-search --ranges --out --repo-id --reader", robot_wants_json())
     var name = one_dataset(a, "export")
     var out = a.get("--out")
     if out.byte_length() == 0:
@@ -1480,7 +1487,7 @@ def cmd_robot_export() raises:
                 t1s.append(robot_float("--ranges", bits[2], a.json))
         if len(eps) == 0:
             robot_usage("--ranges needs at least one episode:t0:t1", a.json)
-    var ds = open_dataset(name, a.json)
+    var ds = open_dataset(name, a.json, a.get("--reader"))
     try:
         if a.has("--from-search"):
             eps = episodes_from_search(a.get("--from-search"), ds.repo)

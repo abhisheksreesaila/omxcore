@@ -70,6 +70,7 @@ pytest = ">=9.1.1,<10"
 av = ">=15,<16"
 huggingface_hub = "*"
 numpy = ">=2.0,<2.3"
+h5py = ">=3.16.0,<4"
 
 [feature.robotics.pypi-dependencies]
 polars = ">=1.29, <1.35"

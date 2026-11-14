@@ -2,6 +2,8 @@
 
     dataset.mojo          Dataset (tables, cameras, video refs, decoders, budget; reader-agnostic): frames, frames_at
     readers/lerobot.mojo  the built-in LeRobot v3 reader: open_lerobot fills a Dataset (LeRobotDataset: its old name)
+    readers/reader.mojo   the reader plugin contract: a plugin's tables (Arrow C streams) into a Dataset (F-241); readers/
+                          open_dataset(path, reader) picks the reader ("auto": the one that claims the path)
     video/mp4.mojo        the MP4 container: Mp4Video, open_mp4_video
     video/nvdec.mojo      NVIDIA's hardware decoder (NVDEC): VideoDecoder, nvdec_available
     video/decoder.mojo    the one decode path over any decoder (NVDEC or a decoder plugin): FrameDecoder, choose_decoder (F-240)
@@ -26,6 +28,7 @@ from .video.decoder import FrameDecoder, choose_decoder, engine_context, on_gpu,
 from .json import parse_json, JsonDoc
 from .dataset import Dataset, frames, frames_at
 from .readers.lerobot import LeRobotDataset, open_lerobot
+from .readers import open_dataset
 from .export import export, export_moments, ExportResult
 from .index import MomentIndex, EmbedderInfo, SearchQuery, parse_embedder
 from .embed import embed, embed_into, EmbedOptions, EmbedStats, sample_times

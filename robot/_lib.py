@@ -25,6 +25,7 @@ The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of th
 from __future__ import annotations
 
 import ctypes as C
+import sys
 import os
 from pathlib import Path
 
@@ -87,12 +88,24 @@ _PLUGIN_SIG = {
     "omx_plugin_info_json": (C.c_char_p, [C.c_void_p]),
     "omx_plugin_registry_json": (C.c_char_p, []),
 }
+# ---- readers (F-241): a reader by name, its facts, and any Arrow stream in; a library built before F-241 lacks them
+_READER_SIG = {
+    "omx_dataset_open_with": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_void_p]),
+    "omx_dataset_reader": (C.c_char_p, [C.c_void_p]),
+    "omx_dataset_info_json": (C.c_char_p, [C.c_void_p]),
+    "omx_result_from_arrow_stream": (C.c_int32, [C.c_void_p, C.c_void_p]),
+}
 # ---- decoders (F-240): the decoder choice; a library built before F-240 lacks them (NVDEC only then)
 _DECODER_SIG = {
     "omx_dataset_set_decoder": (C.c_int32, [C.c_void_p, C.c_char_p]),
     "omx_video_open_with": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_void_p]),
     "omx_video_decoder": (C.c_char_p, [C.c_void_p]),
 }
+
+
+def has_readers() -> bool:
+    """Whether the library opens datasets through reader plugins (F-241: omx_dataset_open_with)."""
+    return hasattr(lib(), "omx_dataset_open_with")
 
 
 def has_arrow() -> bool:
@@ -166,7 +179,7 @@ def lib() -> C.CDLL:
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
-    for name, (res, args) in list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()):      # F-238, F-240
+    for name, (res, args) in list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()) + list(_READER_SIG.items()):  # F-238, F-240, F-241
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
@@ -560,27 +573,72 @@ class Result(_Handle):
         return lib().omx_result_column_data(self._live(), int(c)) or 0
 
 
-class Dataset(_Handle):
-    """`omx_dataset`: a LeRobot v3 dataset opened where it sits; SQL over its tables ("episodes", "frames", "tasks") and frames
-    decoded on the GPU through its video reference columns. One decoder per MP4 file is kept (at most 16 at once, the least
-    recently used closed first) until close()."""
+def result_from_arrow(data) -> Result:
+    """Any Arrow data (a pyarrow Table, RecordBatch or RecordBatchReader, or an object with `__arrow_c_stream__`: Polars, DuckDB)
+    imported into an engine result through `omx_result_from_arrow_stream` (F-241: the values copied into the engine's columns)."""
+    import pyarrow as pa
+    if isinstance(data, pa.RecordBatch):
+        data = pa.Table.from_batches([data])
+    if isinstance(data, pa.Table):
+        data = data.to_reader()
+    elif not isinstance(data, pa.RecordBatchReader):
+        data = pa.RecordBatchReader.from_stream(data)
+    st = (C.c_byte * _STREAM_BYTES)()
+    data._export_to_c(C.addressof(st))
+    r = C.c_void_p()
+    _check(lib().omx_result_from_arrow_stream(C.addressof(st), C.byref(r)))     # the engine releases the stream either way
+    return Result(r)
 
-    def __init__(self, path):
+
+class Dataset(_Handle):
+    """`omx_dataset`: a robot dataset opened where it sits (LeRobot v3 built in, or a reader plugin's, F-241); SQL over its tables
+    ("episodes", "frames", "tasks") and frames decoded through its video reference columns (or by the reader plugin, OWN_FRAMES).
+    One decoder per MP4 file is kept (at most 16 at once, the least recently used closed first) until close()."""
+
+    def __init__(self, path, reader: str | None = None):
         h = C.c_void_p()
-        _check(lib().omx_dataset_open(str(path).encode(), C.byref(h)))
+        if reader is None or reader == "auto" and not hasattr(lib(), "omx_dataset_open_with"):
+            _check(lib().omx_dataset_open(str(path).encode(), C.byref(h)))
+        else:
+            if not hasattr(lib(), "omx_dataset_open_with"):
+                raise ArgError(f"this library predates reader plugins (F-241): reader `{reader}`")
+            _check(lib().omx_dataset_open_with(str(path).encode(), str(reader).encode(), C.byref(h)))
         self._h = h
         self.path = str(path)
+        self._reader_name = self.reader
+
+    @property
+    def reader(self) -> str:
+        """The reader that filled the dataset: "lerobot", or a reader plugin's name."""
+        if not hasattr(lib(), "omx_dataset_reader"):
+            return "lerobot"
+        return lib().omx_dataset_reader(self._live()).decode()
+
+    @property
+    def info_json(self) -> str | None:
+        """The reader's info JSON (LeRobot: meta/info.json as read at open); None from a library before F-241."""
+        if not hasattr(lib(), "omx_dataset_info_json"):
+            return None
+        return lib().omx_dataset_info_json(self._live()).decode("utf-8", "replace")
 
     def close(self):
         if not self.closed:
             lib().omx_dataset_free(self._h)
             self._h = C.c_void_p()
 
-    def __del__(self):
+    def __del__(self, _finalizing=sys.is_finalizing):
+        if _finalizing() and not self.closed and self._python_reader():
+            return                            # freeing would call the reader's Python close() from a finalizing interpreter
         try:
             self.close()
         except Exception:                     # interpreter exit: ctypes or the library may already be torn down
             pass
+
+    def _python_reader(self) -> bool:
+        try:
+            return self._reader_name != "lerobot"     # (read at open: nothing is imported while the interpreter exits)
+        except Exception:
+            return True
 
     @property
     def episodes(self) -> int:

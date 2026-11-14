@@ -1016,3 +1016,57 @@ def plugin_entry(addr: Int, kind: Int32) raises -> PluginEntry:
     _leave()
     raise fail(OMX_E_PLUGIN, "that " + kind_name(kind) + " descriptor is not registered: the engine calls only plugins it has checked",
                hint="omx_plugin_register(&descriptor) first, or take it from omx_plugin_find / omx_plugin_at")
+
+
+# ---- readers and calls into any plugin (F-241) ----------------------------------------------------------------------
+
+@fieldwise_init
+struct ReaderEntry(Copyable, Movable):
+    """A registered dataset reader, as the engine's dataset opening chooses among them (robot/readers/)."""
+    var addr: Int           # the descriptor (const omx_reader *)
+    var name: String
+    var caps: UInt64
+    var table: Bool         # its size covers omx_reader's table (a header-only entry is run by a front end: the built-in lerobot)
+    var source: String
+
+
+def reader_entries() raises -> List[ReaderEntry]:
+    """Every registered reader in registration order (the built-in lerobot first), copied out."""
+    var r = _enter()
+    var out = List[ReaderEntry]()
+    for i in range(len(r[].entries)):
+        ref e = r[].entries[i]
+        if e.kind == KIND_READER:
+            out.append(ReaderEntry(e.addr, _own(e.name), e.caps, e.size >= READER_SIZE, _own(e.source)))
+    _leave()
+    return out^
+
+
+comptime _FnLastError = def(Int) thin abi("C") -> Int
+comptime MAX_PLUGIN_MESSAGE = 4096   # bytes of a plugin's last_error read (its memory: never read unbounded)
+
+
+def plugin_message(addr: Int) -> String:
+    """The plugin's last_error(self) after a failing call: at most MAX_PLUGIN_MESSAGE bytes, made valid UTF-8, one line; "" when
+    it gives none. Call it inside the same plugin_call_begin / end as the failing call (another call may replace it)."""
+    var f = _word(addr + _OFF_LAST_ERROR)
+    if f == 0:
+        return String()
+    var a = f
+    var p = UnsafePointer(to=a).bitcast[_FnLastError]()[](_word(addr + _OFF_SELF))   # lifetime: ok (read at once)
+    if p == 0:
+        return String()
+    var n = external_call["strnlen", Int](p, MAX_PLUGIN_MESSAGE)
+    return utf8_clean(_copy_text(p, n)).replace("\n", " ")
+
+
+def plugin_check(addr: Int, rc: Int32, who: String) raises:
+    """Raises for a failing status of a plugin call: the plugin's own code (OMX_E_ARG .. OMX_E_PLUGIN) with its message, or
+    OMX_E_PLUGIN for a value outside the contract. `who` names the plugin and the call ("reader `x`: open")."""
+    if rc == 0:
+        return
+    if rc > 0 or rc < -11:
+        raise fail(OMX_E_PLUGIN, who + " returned " + String(rc) + ", not a status of the plugin contract (OMX_OK or a negative "
+                   "OMX_E_* code): refused")
+    var msg = plugin_message(addr)
+    raise fail(rc, who + " failed" + (String(": ") + msg if msg.byte_length() > 0 else String()))

@@ -24,7 +24,7 @@ LAYERS = {
     "video/decoder": 3.5,             # F-240: the one decode path, over nvdec or a decoder plugin
     "video/nvdec": 3,
     "video/plan": 2.5,                # the plan every decoder runs (over mp4's sample table)
-    "video/mp4": 2, "video/convert": 2, "video/av1": 2,
+    "video/mp4": 2, "video/convert": 2, "video/av1": 2.25,   # av1 parses the sequence header out of mp4's sample entry (F-240)
     "plugins": 1,
     "json": 0, "trust": 0,
     "errors": -1,                     # below everything: every robot module raises through it

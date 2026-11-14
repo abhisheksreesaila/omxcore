@@ -731,8 +731,8 @@ Python plugins are found through the entry point group **`omxcore.plugins`**: an
 F-230 embedder without `kind` / `name` / `version` / `caps` gets kind embedder, the entry point's name and `text` in its
 caps. A Python plugin is adapted into the engine's registry when first made: an embedder gets a full `omx_embedder` table
 whose functions are ctypes callbacks into the object (so C code, and the engine's embed pipeline in F-239, call it like a
-native one; `tests/test_robot_plugin_registry.py` calls one from C), readers and decoders a header-only entry until their
-adapters (F-241, F-240).
+native one; `tests/test_robot_plugin_registry.py` calls one from C), a reader a full `omx_reader` table likewise (F-241,
+"Reader plugins" below), decoders a header-only entry until their adapter.
 
 ## Video decoders (F-240)
 
@@ -755,3 +755,56 @@ A plugin's statuses, picture layout, sizes and pitches (U and V of one pitch) ar
 ever or never is refused, and nothing it does wrong (short of handing out bad plane addresses: those are trusted) crashes the
 process, with or without a GPU
 (tests/test_robot_decoders.py, tests/c/decoder_misbehave.c).
+
+
+## Reader plugins: any source into the engine's three tables (F-241)
+
+A reader turns a source (a folder of HDF5 episodes, an MCAP bag, a TFRecord set) into the tables every verb works on:
+`episodes`, `frames`, `tasks`, plus an info JSON object. Its descriptor is `omx_reader` (the header has the table and,
+under "dataset readers (F-241)", the rules in full); tables cross as **Arrow C streams**, so a Python reader hands back
+pyarrow tables and a C reader uses nanoarrow or Arrow C++. The built-in `lerobot` reader fills the same `Dataset` itself
+and meets the same checks.
+
+```
+omx_dataset *d;
+omx_dataset_open_with("data/sim_insertion", "auto", &d);   /* or a reader's name; omx_dataset_open(path) is "auto" */
+puts(omx_dataset_reader(d));                                /* "lerobot", "aloha_hdf5", ... */
+puts(omx_dataset_info_json(d));                             /* {"fps": 50.0, "robot": "aloha_sim", "cameras": [...], ...} */
+omx_dataset_frames(d, "top", eps, ts, n, dst, dst_bytes);   /* an OWN_FRAMES reader's decode; else the video decoders */
+```
+
+| What a reader hands over | Checked (OMX_E_FORMAT names the reader, table and column) |
+| --- | --- |
+| info | a JSON object with `fps` > 0; `repo`, `robot`, `cameras`, `license`, `source_format` read, everything kept |
+| episodes | `episode_index` INT (unique), `length` INT, `task` TEXT optional (the engine adds `task`, `seconds`, `robot` when absent) |
+| frames | `episode_index`, `frame_index`, `index`, `task_index` INT, `timestamp` FLOAT; with `VIDEO_REFS` `<camera>.file` TEXT and `<camera>.ts` FLOAT |
+| tasks | `task_index` INT, `task` TEXT |
+
+Pixels come one of two ways. `OMX_CAP_VIDEO_REFS`: `<camera>.file` names a video the engine's decoders open (one file an
+episode and camera); the same trust rule as LeRobot's paths applies to every path a reader reports: no `..` part,
+backslash or NUL, and (links resolved) inside the dataset folder, or the open is refused. `OMX_CAP_OWN_FRAMES`: the reader
+keeps its source open and answers `frame_size` and `decode` (planar RGB into the engine's host buffer; the engine then
+copies to the GPU for `omx_dataset_frames_device`). Export refuses a dataset another reader filled (`OMX_E_UNSUPPORTED`:
+an OWN_FRAMES source has no video to keep, and export never re-encodes).
+
+**The import.** `omx_result_from_arrow_stream(stream, &result)` is the same import as a public call (any producer's stream
+into a result; the stream is released either way). It takes integers, floats, booleans, dates, decimal128 (scale 0 .. 18),
+utf8 / large_utf8 and dictionaries of them, and float32 / float64 fixed-size or constant-length lists (as VECTOR); the
+header lists them and the refusals. The C Data Interface carries no buffer sizes, so the engine trusts the buffer
+addresses and nothing else: lengths, offsets, null counts, buffer and child counts, offsets buffers, dictionary indices
+and UTF-8 are all checked before a value is read, and a struct that breaks the spec is refused (`OMX_E_FORMAT`), a
+failing or missing callback is `OMX_E_PLUGIN` with the producer's `get_last_error`. Values are copied into the engine's
+columns (they are its own Lists), so the producer's buffers are released as soon as each batch is read.
+
+**Trust.** A reader is a plugin: code in the process (section "Where plugins come from"). The checks above guard against
+mistakes, a reader that answers its probe outside 0 .. 100 is skipped by "auto", and every call into one (its stream's
+callbacks too) holds its call lock unless it declares `OMX_CAP_THREAD_SAFE`.
+
+From Python: `robot.open(path, reader="auto" | name)` registers the Python readers first (entry points `omxcore.plugins`,
+the checkout's `plugins/*/`), and `omxcore.robot._lib.result_from_arrow(table)` is the import. `plugins/aloha_hdf5` is the
+example reader (Python over h5py, ALOHA / ACT `episode_N.hdf5` folders, `OWN_FRAMES`, JPEG-compressed episodes through
+OpenCV or Pillow). `mx robot ... --reader NAME` picks a native reader (mx links no Python, so it sees no Python reader).
+Tests: `tests/test_robot_arrow_import.py` (every type, NULLs, batches, offsets, and the malformed streams),
+`tests/test_robot_reader_plugins.py` (the contract with readers made in the test: checks, probes, misbehaviour, trust, a
+VECTORS reader indexed with no model), `tests/test_robot_aloha_hdf5.py` (the example on generated ALOHA files: SQL, decode,
+search, export refused), `tests/test_mx_robot_reader.py`.
