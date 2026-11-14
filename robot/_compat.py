@@ -30,14 +30,17 @@ DIM = 768
 EMBEDDER_KEY = b"omxcore.embedder"
 
 
-_OPENED: dict = {}                 # root -> the native Dataset opened for an old reference dataset (F-243b: one per root)
+_OPENED: dict = {}                 # folder key -> the native Dataset opened for an old reference dataset (F-243b: one per root)
 _OPENED_LOCK = threading.Lock()
+_ATEXIT = False
 
 
 def _dataset(ds):
     """A `robot.open` Dataset for `ds`: itself, or the same folder opened natively (an object with `.root`, e.g. an old
     reference Dataset a caller still holds). The folder is opened once per root and kept (closed at exit), so a loop of
-    `frames(ref_ds, ...)` does not reopen it."""
+    `frames(ref_ds, ...)` does not reopen it. A folder counts as replaced when its meta/info.json changes identity (device,
+    inode, mtime, size); files under data/ or videos/ replaced with info.json untouched, or info.json rewritten with the same
+    bytes within one mtime tick, keep the cached handle (a deprecated shim: robot.open reads the folder afresh)."""
     from .dataset import Dataset, open
     if isinstance(ds, Dataset):
         return ds
@@ -48,15 +51,14 @@ def _dataset(ds):
     with _OPENED_LOCK:
         d = _OPENED.get(key)
         if d is None or d.closed:
+            for old in [k for k in _OPENED if k[0] == key[0] and k != key]:
+                del _OPENED[old]          # a replaced folder's entry: dropped, not closed (another thread may decode with it)
             d = _OPENED[key] = open(root)
             global _ATEXIT
             if not _ATEXIT:
                 atexit.register(_close_opened)
                 _ATEXIT = True
     return d
-
-
-_ATEXIT = False
 
 
 def _folder_key(root) -> tuple:
@@ -95,11 +97,18 @@ class LegacyDataset(Dataset):
     def data_files(self) -> list:
         return sorted((self.root / "data").rglob("*.parquet"))
 
-    def video_path(self, e=None, camera=None, chunk: int | None = None, file: int | None = None) -> Path:
+    def video_path(self, *args, e=None, camera=None, chunk: int | None = None, file: int | None = None) -> Path:
         """Both forms (F-243b re-review): the facade's `video_path(e, camera=None)` and the reference's
-        `video_path(camera, chunk, file)` (positional, or `camera=, chunk=, file=`)."""
-        if isinstance(e, str):                           # the reference's positional form: (camera, chunk, file)
-            e, camera, chunk, file = None, e, camera, chunk
+        `video_path(camera, chunk, file)`, each positional, keyword or mixed; a value given twice is a TypeError."""
+        names = ("camera", "chunk", "file") if args and isinstance(args[0], str) else ("e", "camera")
+        if len(args) > len(names):
+            raise TypeError(f"video_path takes at most {len(names)} positional arguments in this form ({len(args)} given)")
+        given = {"e": e, "camera": camera, "chunk": chunk, "file": file}
+        for name, v in zip(names, args):
+            if given[name] is not None:
+                raise TypeError(f"video_path: `{name}` given twice")
+            given[name] = v
+        e, camera, chunk, file = given["e"], given["camera"], given["chunk"], given["file"]
         if e is None:
             if camera is None or chunk is None or file is None:
                 raise TypeError("video_path: pass an episode (video_path(e, camera=None)) or the old form "

@@ -209,6 +209,11 @@ def test_legacy_video_path_takes_every_form(robot):
         want = old.video_path(cam, ch, fi)
         assert old.video_path(0, camera=cam) == want == old.video_path(0) == old.video_path(e=0, camera=cam)
         assert old.video_path(camera=cam, chunk=ch, file=fi) == want
+        assert old.video_path(cam, chunk=ch, file=fi) == want == old.video_path(cam, ch, file=fi)
+        with pytest.raises(TypeError, match="positional"):
+            old.video_path(cam, ch, fi, 99)
+        with pytest.raises(TypeError, match="twice"):
+            old.video_path(cam, ch, chunk=ch)
         with pytest.raises(TypeError, match="all three"):
             old.video_path(cam, ch)
         with pytest.raises(TypeError, match="old form"):
@@ -234,4 +239,5 @@ def test_a_replaced_folder_is_opened_afresh(robot, tmp_path):
         with robot.open(root) as d:                                 # a different dataset now lives at `a`
             d.export(a, episodes=[3, 7])
         assert robot.describe(ref)["episodes"] == 2
+    assert sum(1 for k in _compat._OPENED if k[0] == str(a.resolve())) == 1     # the replaced folder's entry is dropped
     _compat._close_opened()
