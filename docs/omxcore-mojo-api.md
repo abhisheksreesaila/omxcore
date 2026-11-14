@@ -1117,12 +1117,21 @@ as pyarrow does, and must agree in kind and dimension; a missing or extra column
 `meta/info.json`, malformed JSON (a `\u0000` too: C strings would end at it) or bad UTF-8, a `codebase_version` other than v3, no tasks /
 episodes / data files, missing columns, an episode listed twice.
 
-**The folder is untrusted.** `video_path` (filled in with every camera key) and `data_path` must be relative with no `..` part, backslash
-or NUL (`check_relpath`; open raises). A video file's folder, links resolved, must be the dataset's folder or inside it (`check_inside`,
-before a decoder opens it); the file itself may be a link, as every file of a Hugging Face snapshot is a link into `blobs/`, so a
-`videos/` folder that is itself a link to elsewhere is refused. The Parquet files are found without entering a folder that is a link (a
-link back up read the same file again and again; the reference's `rglob` does not follow them either), at most `PARQUET_MAX_DEPTH` (16)
-folders deep and `PARQUET_MAX_FILES` (100,000) files of one kind; `data/` and `meta/episodes/` themselves must resolve inside the folder.
+**The folder is untrusted** (`robot/trust.mojo`, `FileTrust`; F-227 S1). The trust model, plainly: anyone may have made the folder
+(an extracted tarball, a download), and the engine reads from it only files that belong to it. `video_path` (filled in with every camera
+key) and `data_path` must be relative with no `..` part, backslash or NUL (`check_relpath`; open raises). Every file the reader opens
+(`meta/info.json`, `meta/tasks.parquet`, each episodes and data file, each MP4 before its decoder opens) must, with every link resolved,
+be inside the dataset's folder or, when the folder is a Hugging Face snapshot `<hub>/datasets--<org>--<name>/snapshots/<rev>`, in that
+same repo's `<hub>/datasets--<org>--<name>/blobs/` (or in the hub-wide store `<hub>/blobs/<xx>/<xx...>` some installs keep, reached
+through the repo's own `blobs/`); anything else is refused ("... is outside the dataset folder ...: refused"; C `OMX_E_FORMAT`), so a
+link cannot hand the engine another dataset's MP4 or any Parquet the user can read. A link that stays inside the folder is fine. After
+the open, the file that was opened is checked again by its own path (Linux: the real path of `/proc/self/fd/N`) and the reader reads
+through that path, so a link swapped between the check and the open is caught (macOS: the check before the open only). A root that
+resolves to `/` is refused. The Parquet files are found without entering a folder that is a link (a link back up read the same file again
+and again; the reference's `rglob` does not follow them either), at most `PARQUET_MAX_DEPTH` (16) folders deep, `PARQUET_MAX_FILES`
+(100,000) files of one kind and `WALK_MAX_ENTRIES` (1,000,000) entries of any kind walked; `data/` and `meta/episodes/` themselves must
+resolve inside the folder. What it does not do: it does not check what the files hold beyond parsing them (a malformed file raises), and
+it trusts the user's own Hugging Face cache (a file reached through a snapshot's blobs is that download).
 
 **Frames.** Each row's file and time come from the episodes table: seconds from the episode's start, clamped to `[0, to - from - 1 ms]`
 (robot/decode.py's rule). A `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders` (`MAX_DECODERS`, 16) at
@@ -1140,8 +1149,8 @@ naming the byte.
 Numbers (Linux, RTX 3090, warm page cache): see `docs/plan.md` F-227. Tests: `mojo/tests/test_lerobot.mojo` (SO-100 and LIBERO from the
 Hugging Face cache, skipped when absent: totals, the reference columns, SQL, frames equal the decoder's own bytes), `tests/test_robot_dataset_native.py`
 (robotics env: equal to the reference and DuckDB), `tests/test_robot_dataset_paths.py` (broken folders built in tmp: paths out of the
-folder, link loops, the walk's caps, columns in another order, 16 decoders over 20 files), `tests/c/test_robot_capi.c` (the C interface,
-section 8e).
+folder, files linked outside it, a Hugging Face layout, a root of `/`, link loops, the walk's caps, columns in another order, 16 decoders over 20 files), `tests/c/test_robot_capi.c` (the C interface,
+section 8e), `mojo/tests/test_robot_trust.mojo` (the file rule, the opened-file check, the entries cap).
 
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column

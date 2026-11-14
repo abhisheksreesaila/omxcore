@@ -6,6 +6,7 @@
     video/convert.mojo    NV12 -> planar RGB on the GPU (nv12_to_rgb_kernel)
     video/decode.mojo     the decode verb: decode_frames
     json.mojo             private: the small JSON reader (parse_json, JsonDoc)
+    trust.mojo            private: which files a dataset may open (FileTrust, F-227 S1)
     errors.mojo           the error model (F-234)
 
 Dependencies point down docs/design/robot-api.md's diagram (scripts/check_robot_layers.py). The names below are the robot

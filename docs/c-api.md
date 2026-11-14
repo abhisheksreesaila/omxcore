@@ -181,17 +181,29 @@ rows (or rows * dim) values; a smaller one, or a reader of another kind, is `OMX
 `omxcore.robot.frames`), in your order, from any number of files; `omx_dataset_frame_size(d, camera, episode, hw)`
 gives H and W. An NVDEC decoder per MP4 file is opened on first use and kept, at most 16 at once (one more closes the
 least recently used; `omx_dataset_decoders_open(d)` says how many are open), all closed by `omx_dataset_free`. Every
-check comes before any file is opened or anything allocated: camera, episodes and NaN times (`OMX_E_ARG`), each file's
-folder inside the dataset's folder with links resolved (`OMX_E_FORMAT`; the file itself may be a link, as in a Hugging
-Face snapshot), files (`OMX_E_IO`), NVDEC (`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its
+check comes before any file is opened or anything allocated: camera, episodes and NaN times (`OMX_E_ARG`), each file
+inside the dataset's folder with links resolved, or in its Hugging Face repo's blobs (`OMX_E_FORMAT`, the trust model
+below), files (`OMX_E_IO`), NVDEC (`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its
 peak (the output, plus the largest file's batch when the rows span several files; the size from info.json's
 `video.height` / `video.width`) against 90% of the GPU's free memory.
 
 **An untrusted folder.** `omx_dataset_open` is `OMX_E_FORMAT` for a `video_path`, camera key or `data_path` that makes an
 absolute path or one with a `..` part, a backslash or a NUL, and for a `\u0000` in info.json (`omx_dataset_robot` and
 `omx_dataset_camera` hand out C strings, one copy per value). Folders that are links are not entered when the Parquet
-files are found (16 folders deep, 100,000 files of one kind at most); files that are links are read. `omx_dataset_frames_device` keeps the
-frames on the GPU as an `omx_frames` handle (the rules above).
+files are found (16 folders deep, 100,000 files of one kind and 1,000,000 entries walked at most).
+
+**The trust model.** A dataset folder is untrusted: anyone may have made it (an extracted tarball, a download), and the
+library reads from it only files that belong to it. Every file it opens (meta/info.json, meta/tasks.parquet, every
+episodes and data file, every MP4 before a decoder opens it) must, with every link resolved, be inside the dataset's
+folder, or, when the folder is a Hugging Face snapshot `<hub>/datasets--<org>--<name>/snapshots/<rev>`, in that same
+repo's `blobs/` (or the hub-wide `<hub>/blobs/<xx>/` store some installs keep, reached through the repo's own `blobs/`).
+Anything else is `OMX_E_FORMAT` ("... is outside the dataset folder ...: refused"): a link in the folder cannot hand the
+library another dataset's MP4 or any Parquet file the calling user can read. Links that stay inside the folder are read.
+On Linux the file that was opened is checked again by the real path of `/proc/self/fd/N` and read through it, so a link
+swapped between the check and the open is refused too (macOS: the check before the open only). A folder that resolves
+to `/` is refused. The library does not judge what a file holds beyond parsing it (a malformed one is `OMX_E_FORMAT`),
+and it trusts the caller's own Hugging Face cache. `omx_dataset_frames_device` keeps the frames on the GPU as an
+`omx_frames` handle (the rules above).
 
 From Python (`omxcore.robot.native.Dataset`):
 

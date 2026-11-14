@@ -20,11 +20,13 @@ Reading: each Parquet file is read by `read_parquet` (memory-mapped; F-228 for l
 columns matched by name (the first file's order; a missing or extra column raises naming the file); the rows are copied once into the joined
 columns (the reader's own decode is the only other copy). The folders are walked without following a folder that is a symbolic link (a link
 back up would read the same files again, or forever; the reference's `rglob` does not follow them either), at most PARQUET_MAX_DEPTH folders
-deep and PARQUET_MAX_FILES files of one kind; a file that is a link is read (Hugging Face's snapshot files are links into blobs/).
+deep, PARQUET_MAX_FILES files of one kind and WALK_MAX_ENTRIES entries (files and folders) below each of data/ and meta/episodes/.
 
-Paths from info.json: video_path (with each camera key filled in) and data_path must be relative paths without a `..` part, a backslash or a
-NUL (open raises otherwise); and a video file's folder, links resolved, must be the dataset's folder or inside it, checked before a decoder
-opens it (`check_inside`; the file itself may be a link, as in a Hugging Face snapshot).
+Trust (robot/trust.mojo, F-227 S1): the folder is untrusted. Paths from info.json (video_path with each camera key filled in, data_path) must
+be relative without a `..` part, a backslash or a NUL (open raises otherwise). Every file read (meta/info.json, meta/tasks.parquet, the
+episodes and data files, each MP4 before its decoder opens) must be, links resolved, inside the dataset's folder or, for a Hugging Face
+snapshot, in its own repo's blob store; the file that was opened is checked again by its /proc/self/fd path and read through it. A root
+that resolves to `/` is refused.
 
 Video is not touched until frames are asked for: a `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders`
 (MAX_DECODERS, 16) at once: opening one more first closes the least recently used (`decoders_open()`). Each call is checked against the
@@ -37,9 +39,10 @@ from std.time import perf_counter_ns
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
-from ...parquet import read_parquet, parquet_columns
+from ...parquet import read_parquet, parquet_columns, ParquetResult
 from ...bind import Catalog
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
+from ..trust import FileTrust, reword, close_quietly
 from ..video.nvdec import VideoDecoder
 from ...gpu import gpu_budget, human_bytes
 
@@ -48,6 +51,7 @@ comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
 comptime MAX_DECODERS = 16           # video decoders a dataset keeps open at once (~3 MB of GPU memory each at 256x256, more at 1080p)
 comptime PARQUET_MAX_DEPTH = 16      # folders below data/ or meta/episodes/ (LeRobot v3 uses 1: chunk-NNN/)
 comptime PARQUET_MAX_FILES = 100000  # Parquet files of one kind (LIBERO: 377 data files)
+comptime WALK_MAX_ENTRIES = 1000000  # entries (files and folders, any name) walked below data/ or meta/episodes/
 
 
 struct LeRobotDataset(Movable):
@@ -56,7 +60,8 @@ struct LeRobotDataset(Movable):
     var version: String              # info.json's codebase_version (v3.x)
     var fps: Float64
     var robot: String
-    var real_root: String            # `root` with links resolved: the folder every video file's folder must be in
+    var real_root: String            # `root` with links resolved (`trust.real_root`)
+    var trust: FileTrust             # which files the dataset may open (robot/trust.mojo)
     var cameras: List[String]        # the features whose dtype is "video", in info.json's order
     var cam_h: List[Int]             # each camera's frame height and width as info.json states them (0: not stated)
     var cam_w: List[Int]
@@ -75,13 +80,14 @@ struct LeRobotDataset(Movable):
     var _used: List[Int]             # ... and when each was last asked for (a tick of `_tick`)
     var _tick: Int
 
-    def __init__(out self, root: String):
+    def __init__(out self, root: String, var trust: FileTrust):
         self.root = root
-        self.repo = String()
+        self.repo = trust.repo
         self.version = String()
         self.fps = 0.0
         self.robot = String()
-        self.real_root = root
+        self.real_root = trust.real_root
+        self.trust = trust^
         self.cameras = List[String]()
         self.cam_h = List[Int]()
         self.cam_w = List[Int]()
@@ -191,21 +197,9 @@ struct LeRobotDataset(Movable):
         return _peak_of(self._files_of(episodes, camera), hw)
 
     def check_inside(self, path: String) raises:
-        """Raises unless `path`'s folder, links resolved, is the dataset's folder or inside it. The file itself may be a link (a Hugging Face
-        snapshot's files are links into its blobs/ folder); a folder that does not exist passes (opening the file then says it is missing)."""
-        var slash = path.rfind("/")
-        var dir = String(path[byte=:slash]) if slash > 0 else String("/")
-        var real = String()
-        var found = True
-        try:
-            real = realpath(dir)
-        except:
-            found = False
-        if not found or self.real_root == "/":
-            return
-        if real != self.real_root and not real.startswith(self.real_root + "/"):
-            raise Error("dataset `" + self.repo + "`: `" + path + "` is outside the dataset folder (its folder is `" + real +
-                        "` with links resolved, the dataset is `" + self.real_root + "`): refused")
+        """Raises unless `path`, links resolved, is a file the dataset may read (`FileTrust.check`: inside the dataset's folder, or its
+        Hugging Face repo's blobs). A path that does not resolve passes (opening the file then says it is missing)."""
+        self.trust.check(path)
 
     def _decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
         """The kept decoder of `path`, or a new one (closing the least recently used first when `max_decoders` are open)."""
@@ -217,12 +211,17 @@ struct LeRobotDataset(Movable):
         self.check_inside(path)
         while len(self._decoders) > 0 and len(self._decoders) >= max(self.max_decoders, 1):
             self._close_lru()
+        var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
+        var rp = self.trust.read_path(f, path)
         var mem = unsafe_alloc[VideoDecoder](1)
         try:
-            mem.unsafe_write(VideoDecoder(path, ctx))
+            mem.unsafe_write(VideoDecoder(rp, ctx))
         except e:
             mem.free()
-            raise e^
+            close_quietly(f)
+            raise reword(e, rp, path)
+        close_quietly(f)                                 # (the decoder keeps its own mapping of the file)
+        mem[].video.path = path
         self._paths.append(path)
         self._decoders.append(Int(mem))
         self._used.append(self._tick)
@@ -319,24 +318,30 @@ def video_relpath(template: String, camera: String, chunk: Int, file: Int) raise
     return out
 
 
-def _parquet_files(dir: String, real_root: String) raises -> List[String]:
+def _parquet_files(dir: String, real_root: String, max_entries: Int = WALK_MAX_ENTRIES) raises -> List[String]:
     """Every *.parquet under `dir`, recursively, sorted by path (the reference's `sorted(rglob)`). A folder that is a link is not entered (the
     reference's rglob does not follow one either: a link back up read the same file 41 times, two links grew as 2^depth); a file that is a
-    link is read. `dir` itself, links resolved, must be inside `real_root`. At most PARQUET_MAX_DEPTH folders deep, PARQUET_MAX_FILES files."""
+    link is listed (each is checked when it is opened, `FileTrust.open`). `dir` itself, links resolved, must be inside `real_root`. At most
+    PARQUET_MAX_DEPTH folders deep, PARQUET_MAX_FILES files, `max_entries` entries walked (files and folders of any name)."""
     var out = List[String]()
     if not isdir(dir):
         return out^
     var real = realpath(dir)
-    if real_root != "/" and real != real_root and not real.startswith(real_root + "/"):
+    if real != real_root and not real.startswith(real_root + "/"):
         raise Error("`" + dir + "` is outside the dataset folder (`" + real + "` with links resolved, the dataset is `" + real_root + "`): refused")
     var stack = List[String]()
     var depth = List[Int]()
     stack.append(dir)
     depth.append(0)
+    var walked = 0
     while len(stack) > 0:
         var d = stack.pop()
         var dd = depth.pop()
-        for name in listdir(d):
+        var names = listdir(d)
+        walked += len(names)
+        if walked > max_entries:
+            raise Error("`" + dir + "` holds more than " + String(max_entries) + " entries (files and folders, walked below it): refused")
+        for name in names:
             var p = d + "/" + name
             if isdir(p):
                 if islink(p):
@@ -395,15 +400,33 @@ def _dim_text(t: Table, c: Int) -> String:
     return "(" + String(t.dim(c)) + ")" if t.kind(c) == VECTOR else (" (float32)" if t.kind(c) == FLOAT and t.scale(c) != 0 else String())
 
 
-def _read_all(files: List[String], skip_stats: Bool) raises -> Table:
+def _read_one(path: String, skip_stats: Bool) raises -> ParquetResult:
+    if not skip_stats:
+        return read_parquet(path)
+    var keep = List[String]()
+    for name in parquet_columns(path):
+        if not name.startswith("stats/"):
+            keep.append(name)
+    return read_parquet(path, keep)
+
+
+def _read_checked(trust: FileTrust, path: String, skip_stats: Bool) raises -> ParquetResult:
+    """`path` read once `trust` allows it, through the file that was opened and checked (the message names `path`, not /proc)."""
+    var f = trust.open(path)
+    var rp = trust.read_path(f, path)
+    try:
+        var r = _read_one(rp, skip_stats)
+        close_quietly(f)
+        return r^
+    except e:
+        close_quietly(f)
+        raise reword(e, rp, path)
+
+
+def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool) raises -> Table:
     var t = Table.empty()
     for i in range(len(files)):
-        var keep = List[String]()
-        if skip_stats:
-            for name in parquet_columns(files[i]):
-                if not name.startswith("stats/"):
-                    keep.append(name)
-        var r = read_parquet(files[i], keep) if skip_stats else read_parquet(files[i])
+        var r = _read_checked(trust, files[i], skip_stats)
         if i == 0:
             t = r.take_table()
         else:
@@ -510,12 +533,14 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
         root = cut
     if not isdir(root):
         raise Error("`" + root + "` is not a folder (a LeRobot v3 dataset is a folder with meta/ and data/)")
+    var slash = root.rfind("/")
+    var trust = FileTrust(root, String(root[byte=slash + 1:]) if slash >= 0 else root)   # refuses a root of `/`
     var info_path = root + "/meta/info.json"
     if not isfile(info_path):
         raise Error("`" + root + "` has no meta/info.json: not a LeRobot dataset")
     var text = String()
     try:
-        var f = open(info_path, "r")
+        var f = trust.open(info_path)
         text = f.read()
         f.close()
     except e:
@@ -527,10 +552,7 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
         raise Error("`" + info_path + "`: " + String(e))
     if doc.kind(doc.root()) != J_OBJ:
         raise Error("`" + info_path + "` does not hold a JSON object")
-    var ds = LeRobotDataset(root)
-    ds.real_root = realpath(root)
-    var slash = root.rfind("/")
-    ds.repo = String(root[byte=slash + 1:]) if slash >= 0 else root
+    var ds = LeRobotDataset(root, trust^)
     ds.version = _info_text(doc, "codebase_version", "")
     if not ds.version.startswith("v3"):
         raise Error("`" + root + "`: LeRobot " + (ds.version if ds.version.byte_length() > 0 else "(no codebase_version)") + " is not v3")
@@ -568,7 +590,7 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
     var tasks_path = root + "/meta/tasks.parquet"
     if not isfile(tasks_path):
         raise Error("`" + root + "` has no meta/tasks.parquet")
-    var tr = read_parquet(tasks_path)
+    var tr = _read_checked(ds.trust, tasks_path, False)
     ref tt = tr.table
     var name_c = tt.index("task")
     if name_c < 0:
@@ -596,7 +618,7 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
     var ep_files = _parquet_files(root + "/meta/episodes", ds.real_root)
     if len(ep_files) == 0:
         raise Error("`" + root + "` has no meta/episodes/**/*.parquet")
-    var ep_raw = _read_all(ep_files, True).share()
+    var ep_raw = _read_all(ds.trust, ep_files, True).share()
     var ei_c = ep_raw.index("episode_index")
     var len_c = ep_raw.index("length")
     if ei_c < 0 or len_c < 0 or ep_raw.kind(ei_c) != INT or ep_raw.kind(len_c) != INT:
@@ -615,7 +637,7 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
     if len(data_files) == 0:
         raise Error("`" + root + "` has no data/**/*.parquet")
     ds.data_files = len(data_files)
-    var fr = _read_all(data_files, False)
+    var fr = _read_all(ds.trust, data_files, False)
     var fe_c = fr.index("episode_index")
     var fts_c = fr.index("timestamp")
     var fti_c = fr.index("task_index")

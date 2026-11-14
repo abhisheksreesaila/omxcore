@@ -298,6 +298,7 @@ stays where it is. `omxcore/__init__.mojo` keeps re-exporting today's names (`op
      export.mojo     LeRobot v3 writer (F-229)                                                                -> parquet, json, dataset
      plugins.mojo    the native registry: register, dlopen + omx_plugin_entry, OMXCORE_PLUGIN_PATH scan
      json.mojo       private: the small JSON reader (+ a writer for describe / info)   (today's json.mojo)
+     trust.mojo      private: which files a dataset may open (inside its folder or its HF repo's blobs; F-227 S1)
    -------------------------------------------------------------------------------------------------------------------
    core: table.mojo (VECTOR) | parquet.mojo (+ arbitrary key-value metadata) | arrowc.mojo (new: Arrow C Data Interface in and out)
          sqlquery / bind / vecsql (+ where_mask) / vgroups (private) | vector.mojo (VectorIndex, kernels) | gpu.mojo (budget)
