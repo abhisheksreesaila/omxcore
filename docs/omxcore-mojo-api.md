@@ -1080,7 +1080,7 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | `omx_vec_set_embedder / model_id / normalized` | the embedder metadata recorded with an index (the plugin contract) |
 | `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`video.mojo`, `mp4.mojo`) |
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
-| `omx_dataset_open / sql / table / frames / frames_device / frame_size / free`, `omx_result_*` | `LeRobotDataset` (`lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
+| `omx_dataset_open / sql / table / frames / frames_device / frame_size / decoders_open / free`, `omx_result_*` | `LeRobotDataset` (`lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
@@ -1112,23 +1112,36 @@ episode's frames' lowest `task_index`, as the reference: LIBERO's episodes have 
 column of `data/**/*.parquet` (files in path order; `observation.state` / `action` as VECTOR), then per camera (the `features` whose dtype
 is `video`, in info.json's order) `<camera>.file` (TEXT: root + `video_path` filled in) and `<camera>.ts` (FLOAT: the episode's
 `from_timestamp` + the frame's `timestamp`, both float64, the reference's sum bit for bit); NULL for a frame whose episode is not listed.
-`tasks`: task_index, task. Files of one kind are appended into one table (their rows copied once; columns must agree by name, kind and
-dimension, else the error names the file). Refused, naming the file: no `meta/info.json`, malformed JSON, a `codebase_version` other than v3,
-no tasks / episodes / data files, missing columns, an episode listed twice.
+`tasks`: task_index, task. Files of one kind are appended into one table (their rows copied once; columns matched by name, in any order,
+as pyarrow does, and must agree in kind and dimension; a missing or extra column raises naming the file). Refused, naming the file: no
+`meta/info.json`, malformed JSON (a `\u0000` too: C strings would end at it) or bad UTF-8, a `codebase_version` other than v3, no tasks /
+episodes / data files, missing columns, an episode listed twice.
+
+**The folder is untrusted.** `video_path` (filled in with every camera key) and `data_path` must be relative with no `..` part, backslash
+or NUL (`check_relpath`; open raises). A video file's folder, links resolved, must be the dataset's folder or inside it (`check_inside`,
+before a decoder opens it); the file itself may be a link, as every file of a Hugging Face snapshot is a link into `blobs/`, so a
+`videos/` folder that is itself a link to elsewhere is refused. The Parquet files are found without entering a folder that is a link (a
+link back up read the same file again and again; the reference's `rglob` does not follow them either), at most `PARQUET_MAX_DEPTH` (16)
+folders deep and `PARQUET_MAX_FILES` (100,000) files of one kind; `data/` and `meta/episodes/` themselves must resolve inside the folder.
 
 **Frames.** Each row's file and time come from the episodes table: seconds from the episode's start, clamped to `[0, to - from - 1 ms]`
-(robot/decode.py's rule). One `VideoDecoder` per MP4 file is opened on first use and kept for the dataset's life (`decoders_open()`).
+(robot/decode.py's rule). A `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders` (`MAX_DECODERS`, 16) at
+once: one more closes the least recently used first (`decoders_open()`).
 `frames_at` decodes each file's rows in one batch (GOP-aware, F-226) and copies them into one output buffer in the order given (one file:
-the decoder's buffer is returned as is). Before anything is decoded, the frames of every file must have one size (`frames_size`), and
-the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`
-(or the `budget` passed), else it raises naming the bytes. Unknown episodes or cameras and NaN times raise.
+the decoder's buffer is returned as is). The frame size (`frames_size`) is info.json's `video.height` / `video.width` of the camera (or
+its `shape`), the first file's decoder's only when info.json states neither, so before any file is opened the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`
+(or the `budget` passed), else it raises naming the bytes; a file whose pictures are another size raises when decoded (one call returns
+frames of one size). Unknown episodes or cameras and NaN times raise.
 
 **JSON** (`json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
-`child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, a malformed text raises naming the byte.
+`child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, `\u0000` refused, a malformed text raises
+naming the byte.
 
 Numbers (Linux, RTX 3090, warm page cache): see `docs/plan.md` F-227. Tests: `mojo/tests/test_lerobot.mojo` (SO-100 and LIBERO from the
 Hugging Face cache, skipped when absent: totals, the reference columns, SQL, frames equal the decoder's own bytes), `tests/test_robot_dataset_native.py`
-(robotics env: equal to the reference and DuckDB), `tests/c/test_robot_capi.c` (the C interface, section 8e).
+(robotics env: equal to the reference and DuckDB), `tests/test_robot_dataset_paths.py` (broken folders built in tmp: paths out of the
+folder, link loops, the walk's caps, columns in another order, 16 decoders over 20 files), `tests/c/test_robot_capi.c` (the C interface,
+section 8e).
 
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column

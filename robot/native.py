@@ -114,6 +114,7 @@ def lib() -> C.CDLL:
         "omx_dataset_episodes": (i64, [ptr]), "omx_dataset_frame_count": (i64, [ptr]), "omx_dataset_fps": (f64, [ptr]),
         "omx_dataset_robot": (C.c_char_p, [ptr]), "omx_dataset_camera_count": (i64, [ptr]),
         "omx_dataset_camera": (C.c_char_p, [ptr, i64]),
+        "omx_dataset_decoders_open": (i64, [ptr]),
         "omx_dataset_sql": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]), "omx_dataset_table": (i32, [ptr, C.c_char_p, ptr]),
         "omx_dataset_frames": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr, i64]),
         "omx_dataset_frames_device": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]),
@@ -486,7 +487,8 @@ class Result(_Handle):
 
 class Dataset(_Handle):
     """`omx_dataset`: a LeRobot v3 dataset opened where it sits; SQL over its tables ("episodes", "frames", "tasks") and frames
-    decoded on the GPU through its video reference columns. One decoder per MP4 file is kept until close()."""
+    decoded on the GPU through its video reference columns. One decoder per MP4 file is kept (at most 16 at once, the least
+    recently used closed first) until close()."""
 
     def __init__(self, path):
         h = C.c_void_p()
@@ -521,6 +523,11 @@ class Dataset(_Handle):
     def cameras(self) -> list:
         h = self._live()
         return [lib().omx_dataset_camera(h, i).decode() for i in range(lib().omx_dataset_camera_count(h))]
+
+    @property
+    def decoders_open(self) -> int:
+        """Video decoders held open now (at most 16: one more closes the least recently used)."""
+        return lib().omx_dataset_decoders_open(self._live())
 
     def result(self, query: str, params=None) -> Result:
         h = self._live()

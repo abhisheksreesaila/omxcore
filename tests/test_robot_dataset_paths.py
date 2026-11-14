@@ -1,0 +1,268 @@
+"""F-227 review: a LeRobot dataset folder is untrusted input. Broken folders are built at test time in tmp_path from the
+SO-100 pick-place snapshot (its files linked, as a Hugging Face snapshot links its files into blobs/; nothing is written to
+the cache), and opened through the C interface (omxcore.robot.native.Dataset):
+- paths from info.json (video_path with each camera key, data_path) that are absolute or have a `..` part, a backslash or
+  a NUL are OMX_E_FORMAT at open; a video file whose folder resolves outside the dataset folder is OMX_E_FORMAT at frames;
+- a folder that is a link is not entered when the Parquet files are found (a link back up read the same file 41 times);
+  the walk is capped in depth and in files;
+- a \\u0000 or bad UTF-8 in info.json is OMX_E_FORMAT naming the file;
+- data files with the same columns in another order are read (matched by name); a missing or an extra column raises;
+- at most 16 video decoders are kept open (one more closes the least recently used), and a call over more files than that
+  returns the same frames (needs NVDEC).
+"""
+import json
+import os
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from capi_common import build_lib, so100_root
+
+TOP = "observation.images.top"
+
+
+@pytest.fixture(scope="module")
+def native():
+    build_lib()
+    from omxcore.robot import native
+    return native
+
+
+@pytest.fixture(scope="module")
+def snap():
+    root = so100_root()
+    if root is None:
+        pytest.skip("LeRobot SO-100 pick-place is not in the Hugging Face cache")
+    return root
+
+
+def info_of(snap):
+    return json.loads((snap / "meta" / "info.json").read_text())
+
+
+def link(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(os.path.realpath(src), dst)
+
+
+def make(snap, root, info=None, videos=True, data=True):
+    """A copy of the snapshot in `root`: real folders, every file a link to the cached one, info.json written from `info`."""
+    (root / "meta").mkdir(parents=True)
+    text = info if isinstance(info, (str, bytes)) else json.dumps(info if info is not None else info_of(snap))
+    (root / "meta" / "info.json").write_bytes(text.encode() if isinstance(text, str) else text)
+    link(snap / "meta" / "tasks.parquet", root / "meta" / "tasks.parquet")
+    for f in (snap / "meta" / "episodes").rglob("*.parquet"):
+        link(f, root / f.relative_to(snap))
+    if data:
+        for f in (snap / "data").rglob("*.parquet"):
+            link(f, root / f.relative_to(snap))
+    if videos:
+        for f in (snap / "videos").rglob("*.mp4"):
+            link(f, root / f.relative_to(snap))
+    return root
+
+
+def refused(native, path, *words):
+    with pytest.raises(native.EngineError) as e:
+        native.Dataset(path)
+    for w in ("OMX_E_FORMAT",) + words:
+        assert w in str(e.value), (w, str(e.value))
+    return str(e.value)
+
+
+def test_the_linked_copy_opens(native, snap, tmp_path):
+    ds = native.Dataset(make(snap, tmp_path / "ok"))
+    assert (ds.frame_count, ds.episodes, ds.robot, ds.decoders_open) == (19631, 50, "so100", 0)
+    ds.close()
+
+
+@pytest.mark.parametrize("video_path, words", [
+    ("../../outside/{video_key}/x.mp4", ["`..` part", "../../outside/observation.images.top/x.mp4"]),
+    ("videos/../../{video_key}.mp4", ["`..` part"]),
+    ("/etc/{video_key}.mp4", ["is absolute"]),
+    ("videos\\..\\{video_key}.mp4", ["backslash"]),
+], ids=["dotdot", "inner-dotdot", "absolute", "backslash"])
+def test_video_path_must_stay_in_the_folder(native, snap, tmp_path, video_path, words):
+    info = info_of(snap)
+    info["video_path"] = video_path
+    msg = refused(native, make(snap, tmp_path / "d", info), "meta/info.json", *words)
+    assert "video_path" in msg
+
+
+def test_a_camera_key_must_stay_in_the_folder(native, snap, tmp_path):
+    info = info_of(snap)
+    info["features"]["../../../../tmp/evil"] = info["features"].pop(TOP)
+    refused(native, make(snap, tmp_path / "d", info), "camera `../../../../tmp/evil`", "`..` part")
+
+
+@pytest.mark.parametrize("data_path", ["/abs/file-{file_index:03d}.parquet", "../data/{chunk_index}.parquet"])
+def test_data_path_must_stay_in_the_folder(native, snap, tmp_path, data_path):
+    info = info_of(snap)
+    info["data_path"] = data_path
+    refused(native, make(snap, tmp_path / "d", info), "data_path")
+
+
+def test_a_video_folder_that_resolves_outside_is_refused(native, snap, tmp_path):
+    """videos/ a link to a folder outside the dataset: open reads no video, so it opens; frames are OMX_E_FORMAT before
+    NVDEC is looked at (the file itself being a link is fine: that is every file of a Hugging Face snapshot)."""
+    root = make(snap, tmp_path / "d", videos=False)
+    os.symlink(os.path.realpath(snap / "videos"), root / "videos")
+    ds = native.Dataset(root)
+    for call in (lambda: ds.frames(0, [0.0], TOP), lambda: ds.frame_size(TOP, 0)):
+        with pytest.raises(native.EngineError, match="OMX_E_FORMAT") as e:
+            call()
+        assert "is outside the dataset folder" in str(e.value)
+    assert ds.decoders_open == 0
+    ds.close()
+
+
+def test_a_data_folder_that_resolves_outside_is_refused(native, snap, tmp_path):
+    root = make(snap, tmp_path / "d", data=False)
+    os.symlink(os.path.realpath(snap / "data"), root / "data")
+    refused(native, root, "is outside the dataset folder")
+
+
+def test_linked_folders_are_not_entered(native, snap, tmp_path):
+    """data/chunk-000/loop -> data read the same file 41 times (804,871 frames); two links grew as 2^depth (a hang)."""
+    root = make(snap, tmp_path / "d")
+    os.symlink(root / "data", root / "data" / "chunk-000" / "loop")
+    os.symlink(root / "data", root / "data" / "chunk-000" / "loop2")
+    os.symlink(root / "meta" / "episodes", root / "meta" / "episodes" / "chunk-000" / "again")
+    ds = native.Dataset(root)
+    assert (ds.frame_count, ds.episodes) == (19631, 50)
+    ds.close()
+
+
+def test_the_walk_is_capped_in_depth(native, snap, tmp_path):
+    root = make(snap, tmp_path / "d")
+    deep = root / "data" / "chunk-000"
+    for i in range(17):
+        deep = deep / f"d{i}"
+    link(next((snap / "data").rglob("*.parquet")), deep / "file-000.parquet")
+    refused(native, root, "more than 16 folders below")
+
+
+def test_the_walk_is_capped_in_files(native, snap, tmp_path):
+    root = make(snap, tmp_path / "d")
+    target = os.path.realpath(next((snap / "data").rglob("*.parquet")))
+    many = root / "data" / "chunk-001"
+    many.mkdir()
+    for i in range(100_001):
+        os.symlink(target, many / f"f{i:06d}.parquet")
+    refused(native, root, "more than 100000 Parquet files")
+
+
+def test_a_nul_in_info_json_is_refused(native, snap, tmp_path):
+    info = info_of(snap)
+    info["robot_type"] = "so\u0000100"                   # json.dumps writes \u0000
+    msg = refused(native, make(snap, tmp_path / "d", info), "meta/info.json", "\\u0000")
+    assert "NUL" in msg
+
+
+def test_bad_utf8_in_info_json_names_the_file(native, snap, tmp_path):
+    text = json.dumps(info_of(snap)).replace('"so100"', '"so\xff100"').encode("latin-1")
+    refused(native, make(snap, tmp_path / "d", text), "meta/info.json", "UTF-8")
+
+
+def test_malformed_json_names_the_file(native, snap, tmp_path):
+    refused(native, make(snap, tmp_path / "d", '{"codebase_version": "v3.0", "fps": '), "meta/info.json", "JSON")
+
+
+def split_data(snap, root, second):
+    """The snapshot's one data file as two: the first 1,000 rows as they are, the rest as `second(table)` makes them."""
+    (src,) = sorted((snap / "data").rglob("*.parquet"))
+    t = pq.read_table(src)
+    out = root / "data" / "chunk-000"
+    out.mkdir(parents=True)
+    pq.write_table(t.slice(0, 1000), out / "file-000.parquet")
+    pq.write_table(second(t.slice(1000)), out / "file-001.parquet")
+    return t
+
+
+def test_data_files_with_columns_in_another_order(native, snap, tmp_path):
+    root = make(snap, tmp_path / "d", data=False)
+    t = split_data(snap, root, lambda s: s.select(list(reversed(s.column_names))))
+    ds = native.Dataset(root)
+    fr = ds.table("frames")
+    assert fr.num_rows == 19631 and fr.column_names[:len(t.column_names)] == t.column_names
+    for c in t.column_names:
+        want, got = t.column(c).combine_chunks(), fr.column(c).combine_chunks()
+        if pa.types.is_list(want.type) or pa.types.is_fixed_size_list(want.type):
+            d = got.type.list_size
+            assert np.array_equal(np.asarray(got.flatten()).reshape(-1, d), np.asarray(want.flatten(), np.float32).reshape(-1, d)), c
+        else:
+            assert got.to_pylist() == want.to_pylist(), c
+    ds.close()
+
+
+def test_a_missing_or_extra_data_column_is_refused(native, snap, tmp_path):
+    root = make(snap, tmp_path / "a", data=False)
+    split_data(snap, root, lambda s: s.drop_columns(["frame_index"]))
+    refused(native, root, "file-001.parquet", "has no column `frame_index`")
+    root = make(snap, tmp_path / "b", data=False)
+    split_data(snap, root, lambda s: s.append_column("extra", pa.array(np.zeros(s.num_rows))))
+    refused(native, root, "file-001.parquet", "has a column `extra`")
+    root = make(snap, tmp_path / "c", data=False)
+    split_data(snap, root, lambda s: s.set_column(s.column_names.index("frame_index"), "frame_index",
+                                                  pa.array(np.zeros(s.num_rows))))
+    refused(native, root, "file-001.parquet", "column `frame_index` is FLOAT")
+
+
+def test_strings_are_one_copy_each(native, snap, tmp_path):
+    import ctypes as C
+    ds = native.Dataset(make(snap, tmp_path / "d"))
+    lib, h = native.lib(), ds._live()
+    f = lib.omx_dataset_robot
+    old = f.restype
+    try:
+        f.restype = C.c_void_p
+        assert len({f(h) for _ in range(5)}) == 1
+        g = lib.omx_dataset_camera
+        g.restype = C.c_void_p
+        assert len({g(h, 1) for _ in range(5)}) == 1 and g(h, 0) != g(h, 1)
+    finally:
+        lib.omx_dataset_robot.restype = old
+        lib.omx_dataset_camera.restype = C.c_char_p
+    assert ds.robot == "so100" and ds.cameras == [TOP, "observation.images.wrist"]
+    ds.close()
+
+
+def test_sql_errors_say_whose_fault(native, snap, tmp_path):
+    ds = native.Dataset(make(snap, tmp_path / "d"))
+    for q in ("SELEC nonsense", "SELECT nope FROM frames"):
+        with pytest.raises(ValueError, match="OMX_E_ARG") as e:           # (the ctypes layer raises OMX_E_ARG as ValueError)
+            ds.sql(q)
+        assert "SQL error at line" in str(e.value)
+    ds.close()
+
+
+def test_at_most_16_decoders_and_more_files_than_that(native, snap, tmp_path):
+    """Episodes spread over 20 MP4 files (each a link to the one real file, so every episode's frames are the same as in
+    the snapshot): a call over all 20 files works, returns the snapshot's frames, and never holds more than 16 decoders."""
+    if not native.nvdec_available():
+        pytest.skip("no NVDEC")
+    root = make(snap, tmp_path / "d", videos=False)
+    (ep_file,) = sorted((snap / "meta" / "episodes").rglob("*.parquet"))
+    ep = pq.read_table(ep_file)
+    k = ep.column_names.index(f"videos/{TOP}/file_index")
+    files = pa.array([i % 20 for i in range(ep.num_rows)], ep.schema.field(k).type)
+    dst = root / ep_file.relative_to(snap)
+    os.unlink(dst)
+    pq.write_table(ep.set_column(k, ep.schema.field(k), files), dst)
+    (mp4,) = sorted((snap / "videos" / TOP).rglob("*.mp4"))
+    for i in range(20):
+        link(mp4, root / "videos" / TOP / "chunk-000" / f"file-{i:03d}.mp4")
+    for cam_mp4 in sorted((snap / "videos" / "observation.images.wrist").rglob("*.mp4")):
+        link(cam_mp4, root / cam_mp4.relative_to(snap))
+    many = native.Dataset(root)
+    one = native.Dataset(snap)
+    rows = [(e, 0.3 * (e % 4)) for e in range(40)]
+    got = many.frames_at(rows, TOP)
+    assert many.decoders_open == 16
+    assert np.array_equal(got, one.frames_at(rows, TOP))
+    got2 = many.frames_at(rows[::-1], TOP)
+    assert many.decoders_open == 16 and np.array_equal(got2, got[::-1])
+    many.close()
+    one.close()

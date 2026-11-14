@@ -163,7 +163,9 @@ size, and from then on the getters report it:
 
 **SQL.** `omx_dataset_sql(d, query, params, param_lens, n_params, &r)` runs one query of the engine's SQL over them
 (quote names with dots: `"observation.state"`); `params` are the `?` vectors of a nearest-k query, float32, one after
-another. A query the engine refuses is `OMX_E_ARG` with its message. `omx_dataset_table(d, "frames", &r)` hands one of
+another. A query the SQL front end refuses (syntax, an unknown name, a parameter of the wrong length; the message starts
+`SQL error at line L, column C`) is `OMX_E_ARG`; a feature it does not have yet `OMX_E_UNSUPPORTED`; anything the engine
+raises while running the query `OMX_E_FAILED`. `omx_dataset_table(d, "frames", &r)` hands one of
 the tables itself out as a result, shared, no copy.
 
 **Results** (`omx_result`) are read column by column into your buffers, nothing to parse. This was chosen over Arrow IPC
@@ -177,10 +179,18 @@ rows (or rows * dim) values; a smaller one, or a reader of another kind, is `OMX
 **Frames.** `omx_dataset_frames(d, camera, episodes, times, n, dst, dst_bytes)` returns uint8 `(n, 3, H, W)` for n
 (episode, seconds) rows, seconds from each episode's start clamped into it (`[0, to - from - 1 ms]`, as
 `omxcore.robot.frames`), in your order, from any number of files; `omx_dataset_frame_size(d, camera, episode, hw)`
-gives H and W. One NVDEC decoder per MP4 file is opened on first use and kept until `omx_dataset_free`. Every check
-comes before any decode or allocation: camera, episodes and NaN times (`OMX_E_ARG`), files (`OMX_E_IO`), NVDEC
-(`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its peak (the output, plus the largest file's
-batch when the rows span several files) against 90% of the GPU's free memory. `omx_dataset_frames_device` keeps the
+gives H and W. An NVDEC decoder per MP4 file is opened on first use and kept, at most 16 at once (one more closes the
+least recently used; `omx_dataset_decoders_open(d)` says how many are open), all closed by `omx_dataset_free`. Every
+check comes before any file is opened or anything allocated: camera, episodes and NaN times (`OMX_E_ARG`), each file's
+folder inside the dataset's folder with links resolved (`OMX_E_FORMAT`; the file itself may be a link, as in a Hugging
+Face snapshot), files (`OMX_E_IO`), NVDEC (`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its
+peak (the output, plus the largest file's batch when the rows span several files; the size from info.json's
+`video.height` / `video.width`) against 90% of the GPU's free memory.
+
+**An untrusted folder.** `omx_dataset_open` is `OMX_E_FORMAT` for a `video_path`, camera key or `data_path` that makes an
+absolute path or one with a `..` part, a backslash or a NUL, and for a `\u0000` in info.json (`omx_dataset_robot` and
+`omx_dataset_camera` hand out C strings, one copy per value). Folders that are links are not entered when the Parquet
+files are found (16 folders deep, 100,000 files of one kind at most); files that are links are read. `omx_dataset_frames_device` keeps the
 frames on the GPU as an `omx_frames` handle (the rules above).
 
 From Python (`omxcore.robot.native.Dataset`):

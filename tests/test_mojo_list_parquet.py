@@ -331,9 +331,15 @@ def test_lists_of_other_types_raise(tool, tmp_path):
         (pa.array([[1], [2]], pa.list_(pa.date32())), ["column `l`", "DATE"]),
         (pa.array([[[1.0]], [[2.0]]], pa.list_(pa.list_(pa.float32()))), ["column `l`", "list of lists"]),
         (pa.array([[{"a": 1}]], pa.list_(pa.struct([("a", pa.int64())]))), ["column `l`"]),
+        # F-227 review: these named the leaf (`element`) and called a timestamp "DATE values"
+        (pa.array([[b"x"], [b"y"]], pa.list_(pa.binary())), ["column `l`", "list of BINARY"]),
+        (pa.array([[np.float16(1.0)], [np.float16(2.0)]], pa.list_(pa.float16())), ["column `l`", "list of FLOAT16"]),
+        (pa.array([[1], [2]], pa.list_(pa.timestamp("us"))), ["column `l`", "list of TIMESTAMP"]),
+        (pa.array([[1], [2]], pa.list_(pa.time64("us"))), ["column `l`", "list of TIME"]),
     ]:
         pq.write_table(pa.table({"l": arr}), path)
-        refuses(tool, path, *words)
+        msg = refuses(tool, path, *words)
+        assert "`element`" not in msg and "DATE" not in msg.replace("list of DATE", ""), msg
 
 
 # ── lists of strings ─────────────────────────────────────────────────────────────────────────────────────
