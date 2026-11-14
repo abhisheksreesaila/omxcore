@@ -9,9 +9,11 @@
 # Every answer is a JSON object on stdout (an error too: {"error": {...}}); the exit status is 0, 1 for a query error and 2 for a usage error.
 # `--vector q.f32` / `--param v1,v2,...` (F-231) bind the query's `?`s in order, a float32 query vector each (`dot(vector, ?)`, sql_params).
 from std.sys import argv, exit, stderr
-from std.os import getenv, listdir
+from std.os import getenv, listdir, makedirs
 from std.time import perf_counter_ns
-from std.os.path import dirname, isdir, isfile
+from std.os.path import dirname, isdir, isfile, exists, islink
+from std.ffi import external_call
+from std.memory import Pointer
 from omxcore import (Catalog, PlannerOptions, CPU, GPU, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, GROUP_RUNS, BUILD_LEFT, BUILD_RIGHT, sql, SqlResult, Table, SharedTable, read_csv, CsvOptions,
                      read_parquet, scan_parquet, ParquetScan, write_parquet, sql_to_parquet, ZSTD, parse_query, query_files, TEXT, INT, DECIMAL, DATE, BOOL, FLOAT)
 from omxcore.output import (json_string, columns_json, rows_json, rows_json_one, row_jsonl, csv_header, csv_row, cell_json, kind_text)
@@ -21,8 +23,9 @@ from omxcore.robot import Dataset, open_lerobot, frames_at, export, export_momen
 from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
 from omxcore.robot.json import J_ARR, J_OBJ, J_STR, J_NUM
 from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
-from omxcore.robot.plugins import plugin_find, plugin_entry, KIND_EMBEDDER
-from omxcore.robot.index import MomentIndex, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
+from omxcore.robot.plugins import (plugin_find, plugin_entry, plugin_registry_json, plugin_call_begin, plugin_call_end, plugin_check, PluginEntry,
+                                   KIND_EMBEDDER, CAP_TEXT, PATH_VAR, _OFF_SELF, _OFF_EMBED_TEXT)
+from omxcore.robot.index import MomentIndex, EmbedderInfo, parse_embedder, EMBEDDER_KEY, NORM_TOLERANCE, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from omxcore.robot.video.nvdec import NO_NVDEC_MESSAGE
 from omxcore.robot.video.decoder import engine_context, on_gpu, decoder_possible
 from omxcore.robot.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
@@ -113,6 +116,7 @@ struct Args(Movable):
     var rows: Int
     var query_file: String
     var params: List[String]         # F-231: the `?` vectors in order: "file:<path>" (--vector) or "list:<v1,v2,...>" (--param)
+    var force: Bool                  # F-231b (mx robot sql): --out may replace an existing file
 
     def __init__(out self):
         self.positional = List[String]()
@@ -139,6 +143,7 @@ struct Args(Movable):
         self.rows = 5
         self.query_file = String()
         self.params = List[String]()
+        self.force = False
 
 
 def parse_int(what: String, text: String) raises -> Int:
@@ -245,7 +250,8 @@ def extension(path: String) -> String:
     return e^
 
 
-def load_file(mut cat: Catalog, name: String, path: String, stream: String, memory_bytes: Int, mut notes: List[String]) raises:
+def load_file(mut cat: Catalog, name: String, path: String, stream: String, memory_bytes: Int, mut notes: List[String]) raises -> Bool:
+    """Registers the file `path` as table `name`; True when it was read whole for its VECTOR column (an index)."""
     var t0 = perf_counter_ns()
     var ext = extension(path)
     if ext == "parquet" or ext == "pq":
@@ -260,7 +266,7 @@ def load_file(mut cat: Catalog, name: String, path: String, stream: String, memo
             var vt = rv.take_table().share()
             notes.append("file " + path + ": read into memory (" + String(vt.rows()) + " rows, " + String(Int(Float64(perf_counter_ns() - t0) / 1e6)) + " ms; it holds a VECTOR column)")
             cat.add_table(name, vt)
-            return
+            return True
         var scan = scan_or.take()
         var memory = memory_bytes if memory_bytes > 0 else physical_memory()
         var streamed = stream == "always" or (stream == "auto" and memory > 0 and scan.file_bytes() * 4 > memory)
@@ -279,18 +285,63 @@ def load_file(mut cat: Catalog, name: String, path: String, stream: String, memo
         cat.add_table(name, table)
     else:
         raise Error("cannot tell the format of `" + path + "`: use a .parquet, .csv or .tsv file")
+    return False
 
 
-def open_tables(mut cat: Catalog, args: Args, text: String, mut notes: List[String]) raises:
+def lower_word_before(b: Span[UInt8, _], at: Int) -> String:
+    """The word (or the single punctuation byte) that ends just before byte `at`, whitespace skipped, in lower case."""
+    var j = at - 1
+    while j >= 0 and (b[j] == UInt8(32) or b[j] == UInt8(9) or b[j] == UInt8(10) or b[j] == UInt8(13)):
+        j -= 1
+    if j < 0:
+        return String()
+    var end = j + 1
+    while j >= 0 and ((b[j] >= UInt8(65) and b[j] <= UInt8(90)) or (b[j] >= UInt8(97) and b[j] <= UInt8(122))):
+        j -= 1
+    if j + 1 == end:
+        return chr(Int(b[end - 1]))
+    var w = String()
+    for k in range(j + 1, end):
+        var c = b[k]
+        w += chr(Int(c + 32)) if c <= UInt8(90) else chr(Int(c))
+    return w^
+
+
+def file_as_name(text: String, path: String) -> String:
+    """F-231b: `text` with the file literal 'path' after FROM / JOIN / a comma written as the name "path" (the same length, so error
+    positions hold), for a file mx read whole and registered under its path: nearest-k (`dot(vector, ?)`) reads a registered table,
+    not a file named in FROM. Unchanged when the path holds a quote."""
+    if "'" in path or '"' in path:
+        return text
+    var lit = "'" + path + "'"
+    var out = String()
+    var rest = 0
+    var at = text.find(lit)
+    while at >= 0:
+        var w = lower_word_before(text.as_bytes(), at)
+        if w == "from" or w == "join" or w == ",":
+            out += String(text[byte=rest:at]) + '"' + path + '"'
+            rest = at + lit.byte_length()
+        at = text.find(lit, at + lit.byte_length())
+    if rest == 0:
+        return text
+    return out + String(text[byte=rest:])
+
+
+def open_tables(mut cat: Catalog, args: Args, text: String, mut notes: List[String]) raises -> String:
+    """Registers the -t tables and the files the query names; the query to run (files read whole as names: file_as_name)."""
     for spec in args.tables:
         var eq = spec.find("=")
-        load_file(cat, String(spec[byte=:eq]), String(spec[byte=eq + 1:]), args.stream, args.memory, notes)
+        _ = load_file(cat, String(spec[byte=:eq]), String(spec[byte=eq + 1:]), args.stream, args.memory, notes)
+    var run = text
     try:
         for f in query_files(parse_query(text)):
             if cat.find(f) < 0:
-                load_file(cat, f, f, args.stream, args.memory, notes)
+                if load_file(cat, f, f, args.stream, args.memory, notes):
+                    run = file_as_name(run, f)
     except e:
         _ = query_error(String(e))
+    return run^
 
 
 def options_of(args: Args) raises -> PlannerOptions:
@@ -338,8 +389,8 @@ def load_params(specs: List[String]) raises -> List[List[Float32]]:
             var v = List[Float32]()
             for part in String(s[byte=5:]).split(","):
                 var t = String(part).strip()
-                if t.byte_length() == 0:
-                    continue
+                if t.byte_length() == 0:          # (F-231b: `1,,2` and `1,2,` were read as two values)
+                    raise fail(OMX_E_ARG, "--param needs numbers separated by commas, found an empty value in `" + String(s[byte=5:]) + "`")
                 try:
                     v.append(Float32(atof(String(t))))
                 except:
@@ -350,6 +401,46 @@ def load_params(specs: List[String]) raises -> List[List[Float32]]:
         else:
             out.append(read_vector_file(String(s[byte=5:])))
     return out^
+
+
+def count_params(text: String) -> Int:
+    """The `?` placeholders of a SQL text: those outside '...' strings, "..." names and -- / /* */ comments."""
+    var b = text.as_bytes()
+    var n = len(b)
+    var i = 0
+    var count = 0
+    while i < n:
+        var c = b[i]
+        if c == UInt8(39) or c == UInt8(34):                       # ' or ": to the closing one (a doubled one is an escape)
+            i += 1
+            while i < n:
+                if b[i] == c:
+                    if i + 1 < n and b[i + 1] == c:
+                        i += 2
+                        continue
+                    break
+                i += 1
+        elif c == UInt8(45) and i + 1 < n and b[i + 1] == UInt8(45):     # -- comment
+            while i < n and b[i] != UInt8(10):
+                i += 1
+        elif c == UInt8(47) and i + 1 < n and b[i + 1] == UInt8(42):     # /* comment */
+            i += 2
+            while i + 1 < n and not (b[i] == UInt8(42) and b[i + 1] == UInt8(47)):
+                i += 1
+            i += 1
+        elif c == UInt8(63):
+            count += 1
+        i += 1
+    return count
+
+
+def extra_params(text: String, given: Int) -> String:
+    """F-231b: the refusal of more query vectors than the query has `?`s ("" when they match or fall short: the engine names a missing one)."""
+    var want = count_params(text)
+    if given <= want:
+        return String()
+    return (String(given) + " query vector" + ("s" if given != 1 else "") + " given (--vector / --param) but the query has " + String(want) +
+            " `?`" + ("s" if want != 1 else "") + ": each binds one `?`, in the order written")
 
 
 def read_vector_file(path: String) raises -> List[Float32]:
@@ -478,13 +569,22 @@ def cmd_sql(args: Args) raises:
     check_device(args)
     _ = sql_format(args)
     var text = query_text(args, "mx sql")
-    var cat = Catalog()
-    var notes = List[String]()
     try:
-        open_tables(cat, args, text, notes)
+        _ = load_params(args.params)                # each vector read and checked first (its own error), then counted
     except e:
         _ = query_error(String(e))
-    run_and_print(args, cat, text, notes, False, False)
+    var extra = extra_params(text, len(args.params))
+    if extra.byte_length() > 0:
+        print(error_json(extra, 0, 0, "drop the extra --vector / --param, or add a `?` for it"))
+        exit(1)
+    var cat = Catalog()
+    var notes = List[String]()
+    var run = text
+    try:
+        run = open_tables(cat, args, text, notes)
+    except e:
+        _ = query_error(String(e))
+    run_and_print(args, cat, run, notes, False, False)
 
 
 def sql_format(args: Args) -> String:
@@ -496,42 +596,61 @@ def sql_format(args: Args) -> String:
     return fmt
 
 
-def sql_fails(e: Error, robot: Bool, as_json: Bool) raises:
-    """A failed query: `mx sql`'s error object (line, column, hint), or for `mx robot sql` the robot error (code, message, hint)."""
+def sql_fails(e: Error, robot: Bool, as_json: Bool, tables: String = "") raises:
+    """A failed query: `mx sql`'s error object (line, column, hint), or for `mx robot sql` the robot error (code, message, hint); a name
+    the query does not find gets the tables and columns it can name as the hint (F-231b)."""
     if robot:
+        var f = failure(sql_failure(e), OMX_E_FAILED)
+        if tables.byte_length() > 0 and " not found" in f.message and f.hint.byte_length() == 0:
+            robot_exit(f.code, f.message, "the tables and columns sql sees: " + tables + " (`mx robot describe` lists them)", as_json, 1)
         robot_raise(sql_failure(e), OMX_E_FAILED, as_json)
     _ = query_error(String(e))
 
 
-def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[String], robot: Bool, as_json: Bool) raises:
+def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[String], robot: Bool, as_json: Bool, tables: String = "") raises:
     """Runs `text` over `cat` (the `?`s bound from --vector / --param) and prints the answer as `mx sql` does (json, jsonl, csv, or a file)."""
     check_device(args)
     var fmt = sql_format(args)
     var r = SqlResult()
+    var to_file = args.out.byte_length() > 0
+    var dest = args.out                         # mx robot (F-231b): a fresh name in --out's folder, renamed onto --out once written
+    if robot and to_file:
+        try:
+            out_ready(args.out, args.force)
+            dest = temp_name(args.out)
+        except e:
+            robot_raise(e, OMX_E_IO, as_json)
     try:
         if fmt == "parquet":                    # F-167: an ORDER BY bigger than the sort budget is merged straight into the file
-            check_out_directory(args.out)
-            r = sql_to_parquet(cat, text, args.out, options_of(args), "", ZSTD, args.row_group_rows if args.row_group_rows > 0 else DEFAULT_ROW_GROUP)
+            check_out_directory(dest)
+            r = sql_to_parquet(cat, text, dest, options_of(args), "", ZSTD, args.row_group_rows if args.row_group_rows > 0 else DEFAULT_ROW_GROUP)
         else:
             r = sql(cat, text, options_of(args))
     except e:
-        sql_fails(e, robot, as_json)
+        if robot and to_file:
+            drop_temp(dest)
+        sql_fails(e, robot, as_json, tables)
     for n in r.notes:
         notes.append(n)
     var total = r.rows_written if r.rows_written >= 0 else r.table.rows()
-    var to_file = args.out.byte_length() > 0
     var shown = total if (to_file or args.max_rows == 0) else min(total, args.max_rows)
     if to_file:
         try:
             if fmt != "parquet":                    # (a Parquet file was written by sql_to_parquet above)
-                write_rows(args.out, r.table, fmt)
-        except e:
-            var why = String(e)
-            var msg = why if args.out in why else "couldn't write `" + args.out + "`: " + why
+                write_rows(dest, r.table, fmt)
             if robot:
-                robot_exit(OMX_E_IO, msg, "", as_json, 1)
+                move_into_place(dest, args.out)
+        except e:
+            if robot:
+                drop_temp(dest)
+            var why = String(e)
+            if robot and why.startswith("OMX_E_"):
+                robot_raise(e, OMX_E_IO, as_json)
+            var msg = why if (args.out in why or dest in why) else "couldn't write `" + args.out + "`: " + why
+            if robot:
+                robot_exit(OMX_E_IO, msg.replace(dest, args.out), "", as_json, 1)
             _ = query_error(msg)
-        notes.append("wrote " + String(total) + " rows to " + args.out + " as " + fmt)
+        notes.append("wrote " + plural(total, "row") + " to " + args.out + " as " + fmt)
     if fmt == "jsonl" and not to_file:
         for i in range(shown):
             print(row_jsonl(r.table, i))
@@ -579,8 +698,8 @@ def cmd_explain(args: Args) raises:
     var notes = List[String]()
     var r = SqlResult()
     try:
-        open_tables(cat, args, body, notes)
-        r = sql(cat, ("EXPLAIN ANALYZE " if args.analyze else "EXPLAIN ") + body, options_of(args))
+        var run = open_tables(cat, args, body, notes)
+        r = sql(cat, ("EXPLAIN ANALYZE " if args.analyze else "EXPLAIN ") + run, options_of(args))
     except e:
         _ = query_error(String(e))
     for n in r.notes:
@@ -656,27 +775,108 @@ def cmd_schema(args: Args) raises:
     print(out)
 
 
-# ── mx robot (F-231): robot datasets on the command line (docs/design/robot-api.md 2.2) ─────────────────────────────────
+# ── mx robot (F-231, F-231b): robot datasets on the command line (docs/design/robot-api.md 2.2) ───────────────────────────
 #
 # The verbs of `python -m omxcore.robot` with the same JSON, natively (no Python linked). `<dataset>` is a folder or a Hugging Face repo id
 # already in the HF cache (HF_HUB_CACHE, HF_HOME/hub or ~/.cache/huggingface/hub): mx never downloads (D-W11). Errors: with --json,
 # {"error": {"code", "message", "hint"}} on stdout and nothing on stderr; otherwise one line on stderr, `mx robot: error: <message>
-# (hint: ...)`. Exit status 0; 1 an error; 2 a usage error (the command line, and a --vector of another width than the index, OMX_E_MISMATCH,
-# as the Python CLI). Answers are JSON on stdout whatever --json says (`sql --csv` / `--format` excepted).
+# (hint: ...)`. Exit status 0; 1 an error; 2 a usage error (the command line, and a --vector or --embedder of another model or width than
+# the index, OMX_E_MISMATCH, as the Python CLI). Answers are JSON on stdout whatever --json says (`sql --csv` / `--format` excepted).
+# `mx robot <verb> --help` prints the verb's options and an example (verb_help). The JSON keys of every answer are pinned by
+# tests/fixtures/robot_json_keys.json, which the Python CLI's tests read too.
 
 comptime ROBOT_USAGE = ("usage: mx robot describe <dataset> [--json]\n"
-                        "       mx robot sql <dataset> \"<SQL>\" [--vector q.f32 | --param v1,v2,...]... [--json | --csv | --format json|jsonl|csv|parquet] [--out f] [--max-rows N] [--device cpu|gpu|auto]\n"
-                        "       mx robot decode <dataset> --episode E --times t1,t2,... [--camera C] --out frames.npy|frames.raw [--gpu-budget 4G] [--json]\n"
-                        "       mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep[,ds:ep...] | --vector q.f32 | --param v1,v2,...) [--where SQL] [-k 10] [--unit episode|moment] [--device cpu|gpu|auto] [--json]\n"
+                        "       mx robot sql <dataset> \"<SQL>\" [--vector q.f32 | --param v1,v2,...]... [--index idx.parquet] [--json | --csv | --format json|jsonl|csv|parquet] [--out f [--force]] [--max-rows N] [--device cpu|gpu|auto]\n"
+                        "       mx robot decode <dataset> (--episode E --times t1,t2,... | --rows e:t,e:t,...) [--camera C] --out frames.npy|frames.raw [--force] [--decoder auto|nvdec|dav1d] [--device auto|gpu|cpu] [--gpu-budget 4G] [--json]\n"
+                        "       mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep[,ds:ep...] | --vector q.f32 | --param v1,v2,... | --phrase \"...\") [--embedder NAME] [--where SQL] [-k 10] [--unit episode|moment] [--device cpu|gpu|auto] [--json]\n"
                         "       mx robot export <dataset> (--episodes 1,2,3 | --from-search hits.json | --ranges ep:t0:t1,...) --out DIR [--repo-id ID] [--json]\n"
-                        "       mx robot embed <dataset>... --embedder NAME --out idx.parquet [--fps 1] [--camera C] [--episodes 1,2 | --per-task N] [--batch 256] [--device auto|cpu|gpu] [--gpu-budget 4G] [--json]   (native embedder plugins: meancolor)\n"
-                        "       mx robot plugins [--json]\n"
+                        "       mx robot embed <dataset>... --embedder NAME --out idx.parquet [--force] [--fps 1] [--camera C] [--episodes 1,2 | --per-task N] [--batch 256] [--device auto|cpu|gpu] [--gpu-budget 4G] [--json]   (native embedder plugins: meancolor)\n"
+                        "       mx robot plugins [--kind embedder|reader|decoder] [--json]\n"
+                        "       mx robot <verb> --help   (the verb's options and an example)\n"
                         "<dataset>: a LeRobot v3 folder, or a Hugging Face repo id already in the HF cache (mx never downloads).\n"
                         "--reader NAME (describe, sql, decode, export): auto (default: the reader that claims the folder), lerobot, or a native reader plugin.\n"
+                        "--plugin-path DIR (every verb, repeatable): an absolute folder of native plugin libraries, searched before OMXCORE_PLUGIN_PATH.\n"
                         "Errors: {\"error\": {\"code\", \"message\", \"hint\"}} on stdout with --json, one line on stderr otherwise; exit 0 ok, 1 error, 2 usage.")
 
 comptime ROBOT_HELP_HINT = "`mx robot help`"
 comptime ROBOT_SEARCH_GPU_ROWS = 1000000    # `--device auto` searches on the GPU from this many moments (below, one CLI call is faster on the CPU)
+comptime DECODE_CHUNK_BYTES = 256 << 20     # F-231b: the host bytes of frames one decode step holds (the file is written a step at a time)
+comptime EPISODE_LIMIT = 1 << 40            # an episode number is 0 .. 2^40 - 1 (the moments index's rule)
+comptime _TextFn = def(Int, UnsafePointer[Int, MutAnyOrigin], Int64, UnsafePointer[Float32, MutAnyOrigin]) thin abi("C") -> Int32
+
+
+def verb_help(verb: String) -> String:
+    """`mx robot <verb> --help`: the verb's line, its options and one example."""
+    var common = ("\n  --json             an error as {\"error\": {...}} on stdout (answers are JSON either way)"
+                  "\n  --plugin-path DIR  an absolute folder of native plugin libraries (repeatable; before OMXCORE_PLUGIN_PATH)")
+    if verb == "describe":
+        return ("usage: mx robot describe <dataset> [--reader NAME] [--json]\n"
+                "What a dataset holds: robot, fps, episodes, frames, hours, cameras, tasks, license, and the tables and columns `mx robot sql` sees.\n"
+                "  <dataset>          a LeRobot v3 folder, or a Hugging Face repo id already in the HF cache\n"
+                "  --reader NAME      auto (default), lerobot, or a native reader plugin" + common +
+                "\nexample: mx robot describe lerobot/svla_so100_pickplace")
+    if verb == "sql":
+        return ("usage: mx robot sql <dataset> \"<SQL>\" [options]\n"
+                "SQL over the dataset's tables episodes, frames and tasks (`mx robot describe` lists their columns); `?` binds a query vector.\n"
+                "  --vector q.f32     a query vector for the next `?` (raw float32 or a 1-d float32 .npy; repeatable, in order)\n"
+                "  --param v1,v2,...  the same, written out\n"
+                "  --index idx.parquet  adds table `moments` (dataset, robot, episode, t, task, seconds, vector): this dataset's rows of the index\n"
+                "  --format json|jsonl|csv|parquet, --csv   the answer's format (parquet needs --out)\n"
+                "  --out FILE [--force]  write the rows to FILE (an existing FILE only with --force; folders are made)\n"
+                "  --max-rows N       rows printed (default 1000; 0: all)\n"
+                "  --device cpu|gpu|auto\n"
+                "  --reader NAME" + common +
+                "\nexample: mx robot sql lerobot/svla_so100_pickplace \"SELECT task, count(*) AS n FROM episodes GROUP BY task\"")
+    if verb == "decode":
+        return ("usage: mx robot decode <dataset> (--episode E --times t1,t2,... | --rows e:t,e:t,...) --out FILE [options]\n"
+                "Frames as uint8 (n, 3, h, w): FILE.npy for NumPy, any other name the raw bytes with FILE.json beside it.\n"
+                "  --episode E --times t1,t2,...   seconds from the episode's start\n"
+                "  --rows e:t,e:t,...  (episode, seconds) pairs, any episodes\n"
+                "  --camera C         the camera (default: the dataset's first)\n"
+                "  --out FILE [--force]  an existing FILE only with --force (written to a new name, then renamed); folders are made\n"
+                "  --decoder auto|nvdec|dav1d|NAME   --device auto|gpu|cpu   --gpu-budget 4G   --reader NAME" + common +
+                "\nexample: mx robot decode lerobot/svla_so100_pickplace --episode 3 --times 0,0.5,1 --out frames.npy")
+    if verb == "search":
+        return ("usage: mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep | --vector q.f32 | --param v1,... | --phrase \"...\") [options]\n"
+                "Ranks the index's episodes (or moments) by example, by vector, or by a phrase through the native embedder the index records.\n"
+                "  --like ds:ep[,ds:ep...]  examples (repeatable); with a dataset argument, a bare episode number\n"
+                "  --vector q.f32 | --param v1,v2,...   a query vector as wide as the index's\n"
+                "  --phrase \"...\"     embedded by the index's embedder (a native plugin with embed_text), or --embedder NAME\n"
+                "  --embedder NAME    a native embedder plugin; refused (OMX_E_MISMATCH) when it is not the model the index records\n"
+                "  --where SQL        over dataset, robot, episode, task, seconds (and t with --unit moment)\n"
+                "  -k 10   --unit episode|moment   --device cpu|gpu|auto" + common +
+                "\nexample: mx robot search build/robotics/index.parquet --like lerobot/svla_so100_pickplace:3 --where \"seconds > 10\" -k 5 > hits.json")
+    if verb == "export":
+        return ("usage: mx robot export <dataset> (--episodes 1,2,3 | --from-search hits.json | --ranges ep:t0:t1,...) --out DIR [options]\n"
+                "Writes the episodes (or ranges of them) as a new LeRobot v3 dataset; videos are hard-linked when they can be.\n"
+                "  --episodes 1,2,3   --from-search hits.json (a search answer: its hits of this dataset)   --ranges ep:t0:t1,...\n"
+                "  --out DIR          a new or empty folder (its parents are made)\n"
+                "  --repo-id ID   --reader NAME" + common +
+                "\nexample: mx robot export lerobot/svla_so100_pickplace --from-search hits.json --out out/picked")
+    if verb == "embed":
+        return ("usage: mx robot embed <dataset>... --embedder NAME --out idx.parquet [options]\n"
+                "Embeds the datasets' moments with a native embedder plugin into one index (`mx robot plugins --kind embedder` lists them).\n"
+                "  --out idx.parquet [--force]   --fps 1   --camera C   --episodes 1,2 | --per-task N   --batch 256\n"
+                "  --device auto|cpu|gpu   --gpu-budget 4G" + common +
+                "\nexample: mx robot embed lerobot/svla_so100_pickplace --embedder meancolor --out idx.parquet")
+    if verb == "plugins":
+        return ("usage: mx robot plugins [--kind embedder|reader|decoder] [--json]\n"
+                "The native plugin registry: every plugin, the libraries it refused and why, and the folders searched.\n"
+                "  --kind K           only this kind" + common +
+                "\nexample: mx robot plugins --kind embedder --plugin-path /opt/omx/plugins")
+    return ROBOT_USAGE
+
+
+def plural(n: Int, word: String) -> String:
+    return String(n) + " " + word + ("" if n == 1 else "s")
+
+
+def looks_like_option(v: String) -> Bool:
+    """A value that is an option (`--json`, `-k`), not a negative number (`-0.5,1`): argparse's rule for a missing value."""
+    var b = v.as_bytes()
+    if len(b) < 2 or b[0] != UInt8(45):
+        return False
+    return b[1] == UInt8(45) or (b[1] >= UInt8(65) and b[1] <= UInt8(90)) or (b[1] >= UInt8(97) and b[1] <= UInt8(122))
 
 
 def robot_takes(arg: String) -> Bool:
@@ -684,12 +884,13 @@ def robot_takes(arg: String) -> Bool:
     return (arg == "--vector" or arg == "--param" or arg == "--format" or arg == "--out" or arg == "--max-rows" or arg == "--device" or
             arg == "--episode" or arg == "--times" or arg == "--camera" or arg == "--like" or arg == "--where" or arg == "-k" or arg == "--unit" or
             arg == "--index" or arg == "--episodes" or arg == "--from-search" or arg == "--ranges" or arg == "--gpu-budget" or arg == "--embedder" or
-            arg == "--fps" or arg == "--phrase" or arg == "--repo-id" or arg == "--per-task" or arg == "--decoder" or arg == "--reader" or arg == "--kind" or arg == "--batch")
+            arg == "--fps" or arg == "--phrase" or arg == "--repo-id" or arg == "--per-task" or arg == "--decoder" or arg == "--reader" or arg == "--kind" or
+            arg == "--batch" or arg == "--rows" or arg == "--plugin-path")
 
 
 def robot_wants_json() -> Bool:
     """Whether --json is on the line as the option (before a `--`, not the value of an option that takes one): decided before parsing, so
-    a usage error is JSON too (the Python CLI's `_wants_json`)."""
+    a usage error is JSON too (the Python CLI's `_wants_json`). A value that looks like an option is none (`--max-rows --json`)."""
     var all = argv()
     var i = 2
     while i < len(all):
@@ -698,7 +899,10 @@ def robot_wants_json() -> Bool:
             return False
         if arg == "--json":
             return True
-        i += 2 if robot_takes(arg) else 1
+        if robot_takes(arg) and i + 1 < len(all) and not looks_like_option(String(all[i + 1])):
+            i += 2
+        else:
+            i += 1
     return False
 
 
@@ -728,6 +932,7 @@ struct RobotArgs(Movable):
     var values: List[String]         # ... and their values
     var json: Bool
     var csv: Bool
+    var force: Bool
 
     def __init__(out self, verb: String, as_json: Bool):
         self.verb = verb
@@ -736,6 +941,7 @@ struct RobotArgs(Movable):
         self.values = List[String]()
         self.json = as_json
         self.csv = False
+        self.force = False
 
     def has(self, name: String) -> Bool:
         for n in self.names:
@@ -759,11 +965,20 @@ struct RobotArgs(Movable):
         return out^
 
 
+def set_env(name: String, value: String):
+    var a = String(name)
+    var b = String(value)
+    _ = external_call["setenv", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr(), Int32(1))
+    _ = a^
+    _ = b^
+
+
 def parse_robot(verb: String, allowed: String, as_json: Bool) -> RobotArgs:
-    """`mx robot <verb> ...`'s arguments; `allowed` lists the verb's options (space-separated)."""
+    """`mx robot <verb> ...`'s arguments; `allowed` lists the verb's options (space-separated; --plugin-path, --help and -h are every
+    verb's). --help prints verb_help and exits 0; --plugin-path folders go before OMXCORE_PLUGIN_PATH (before the registry is read)."""
     var a = RobotArgs(verb, as_json)
     var all = argv()
-    var ok = " " + allowed + " "
+    var ok = " " + allowed + " --plugin-path "
     var i = 3
     var rest = False
     while i < len(all):
@@ -775,6 +990,9 @@ def parse_robot(verb: String, allowed: String, as_json: Bool) -> RobotArgs:
         if arg == "--":
             rest = True
             continue
+        if arg == "--help" or arg == "-h":
+            print(verb_help(verb))
+            exit(0)
         if arg.startswith("-") and arg.byte_length() > 1:
             if (" " + arg + " ") not in ok:
                 robot_usage("mx robot " + verb + ": unknown option `" + arg + "`", as_json)
@@ -782,15 +1000,75 @@ def parse_robot(verb: String, allowed: String, as_json: Bool) -> RobotArgs:
                 a.json = True
             elif arg == "--csv":
                 a.csv = True
+            elif arg == "--force":
+                a.force = True
             else:
-                if i >= len(all):
-                    robot_usage("mx robot " + verb + ": " + arg + " needs a value", as_json)
+                if i >= len(all) or looks_like_option(String(all[i])):     # (argparse's "expected one argument": `--max-rows --json`)
+                    robot_usage("mx robot " + verb + ": " + arg + " needs a value", a.json or (i < len(all) and String(all[i]) == "--json"))
                 a.names.append(arg)
                 a.values.append(String(all[i]))
                 i += 1
             continue
         a.positional.append(arg)
+    var dirs = a.all("--plugin-path")
+    if len(dirs) > 0:
+        var joined = String()
+        for d in dirs:
+            if not d.startswith("/"):
+                robot_usage("--plugin-path needs an absolute folder (the plugin registry refuses relative ones), found `" + d + "`", a.json)
+            if not isdir(d):
+                robot_exit(OMX_E_IO, "--plugin-path `" + d + "` is not a folder", "", a.json, 1)
+            joined += (":" if joined.byte_length() > 0 else "") + d
+        var old = getenv(PATH_VAR)
+        set_env(PATH_VAR, joined + ((":" + old) if old.byte_length() > 0 else ""))
     return a^
+
+
+# ---- output files (F-231b: export's rules for every --out) ---------------------------------------------------------
+
+def lexists(path: String) -> Bool:
+    return exists(path) or islink(path)
+
+
+def out_ready(path: String, force: Bool) raises:
+    """An --out of mx robot: an existing path (a file, a link, even one to nothing) is refused unless --force, a folder always; the
+    parent folders are made, as export makes its own (D-W231b-3). The file is then written under temp_name and renamed onto `path`, so
+    a link at `path` is replaced, never written through."""
+    if isdir(path) and not islink(path):
+        raise fail(OMX_E_ARG, "--out `" + path + "` is a folder: name a file (in it)")
+    if lexists(path) and not force:
+        raise fail(OMX_E_ARG, "--out `" + path + "` already exists",
+                   "pass --force to replace it (mx writes a new file and renames it into place: it never writes through a link)")
+    var parent = dirname(path)
+    if parent.byte_length() > 0 and not isdir(parent):
+        try:
+            makedirs(parent, exist_ok=True)
+        except e:
+            raise fail(OMX_E_IO, "couldn't make the folder `" + parent + "` for `" + path + "`: " + String(e))
+
+
+def temp_name(path: String) -> String:
+    """A fresh name beside `path` (same folder, so the rename is atomic): `.<name>.mx-<pid>-<ns>.tmp`."""
+    var slash = path.rfind("/")
+    var dir = String(path[byte=:slash + 1]) if slash >= 0 else String()
+    var base = String(path[byte=slash + 1:]) if slash >= 0 else path
+    return dir + "." + base + ".mx-" + String(external_call["getpid", Int32]()) + "-" + String(perf_counter_ns()) + ".tmp"
+
+
+def move_into_place(tmp: String, path: String) raises:
+    var a = String(tmp)
+    var b = String(path)
+    var rc = external_call["rename", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr())
+    _ = a^
+    _ = b^
+    if rc != 0:
+        raise fail(OMX_E_IO, "couldn't move the new file onto `" + path + "` (rename failed)")
+
+
+def drop_temp(tmp: String):
+    var a = String(tmp)
+    _ = external_call["unlink", Int32](a.as_c_string_slice().unsafe_ptr())
+    _ = a^
 
 
 def robot_int(what: String, text: String, as_json: Bool) -> Int:
@@ -832,7 +1110,7 @@ def robot_ints(what: String, text: String, as_json: Bool) -> List[Int]:
 
 
 def robot_bytes(what: String, text: String, as_json: Bool) -> Int:
-    """`4G`, `512M`, `64KB`, `1000` (K / M / G / T 1024-based, as MXFRAME_GPU_MEM_BUDGET)."""
+    """`4G`, `512M`, `64KB`, `1000` (K / M / G / T 1024-based, as MXFRAME_GPU_MEM_BUDGET); at most 2^62 bytes."""
     var t = String(text.strip()).upper()
     if t.endswith("B") and t.byte_length() > 1:
         var cut = String(t[byte=:t.byte_length() - 1])
@@ -852,6 +1130,8 @@ def robot_bytes(what: String, text: String, as_json: Bool) -> Int:
     var n = robot_int(what, t, as_json)
     if n < 0:
         robot_usage(what + " needs a size in bytes (4G, 512M, 1000), found `" + text + "`", as_json)
+    if n > (1 << 62) // mult:                         # (F-231b: 99999999999999T wrapped around to a small or negative budget)
+        robot_usage(what + " `" + text + "` is too big (at most 4096P, 2^62 bytes)", as_json)
     return n * mult
 
 
@@ -905,18 +1185,42 @@ def is_repo_id(s: String) -> Bool:
 
 
 def download_hint(repo: String) -> String:
-    return ("download it first: `huggingface-cli download --repo-type dataset " + repo + "` (or `python -c 'import omxcore.robot as r; r.open_lerobot(\"" +
-            repo + "\")'`), then run mx again")
+    return ("download it first: `hf download --repo-type dataset " + repo + "` (older huggingface_hub: `huggingface-cli download --repo-type dataset " +
+            repo + "`; or `python -c 'import omxcore.robot as r; r.open_lerobot(\"" + repo + "\")'`), then run mx again")
+
+
+def snapshot_repo(root: String) -> String:
+    """F-231b: the repo id of a Hugging Face cache snapshot folder (`.../datasets--org--name/snapshots/<rev>` -> `org/name`), "" for any
+    other folder (D-W231b-4)."""
+    var parts = List[String]()
+    for p in root.split("/"):
+        parts.append(String(p))
+    var n = len(parts)
+    if n < 3 or parts[n - 2] != "snapshots" or not parts[n - 3].startswith("datasets--") or parts[n - 1].byte_length() == 0:
+        return String()
+    var rest = String(parts[n - 3][byte=10:])
+    var cut = rest.find("--")
+    if cut <= 0 or cut + 2 >= rest.byte_length():
+        return String()
+    var org = String(rest[byte=:cut])
+    var name = String(rest[byte=cut + 2:])
+    if "--" in name or "/" in name:
+        return String()
+    return org + "/" + name
 
 
 def resolve_dataset(arg: String) raises -> Tuple[String, String]:
-    """The dataset's folder and its name: a folder as given (named after its last part, as the Python CLI names it), or a repo id's snapshot
-    in the Hugging Face cache (refs/main's, else the last by name), named by the repo id. Raises OMX_E_IO with the download hint otherwise."""
+    """The dataset's folder and its name: a folder as given (named by its repo id when it is a Hugging Face cache snapshot, else after its
+    last part, as the Python CLI names it), or a repo id's snapshot in the Hugging Face cache (refs/main's, else the last by name), named
+    by the repo id. Raises OMX_E_IO with the download hint otherwise."""
     if isdir(arg):
         var root = arg
         while root.byte_length() > 1 and root.endswith("/"):
             var cut = String(root[byte=:root.byte_length() - 1])
             root = cut^
+        var repo = snapshot_repo(root)
+        if repo.byte_length() > 0:
+            return (root, repo)
         var slash = root.rfind("/")
         return (root, String(root[byte=slash + 1:]) if slash >= 0 else root)
     if not is_repo_id(arg):
@@ -969,8 +1273,61 @@ def one_dataset(a: RobotArgs, what: String) -> String:
 
 # ---- describe -----------------------------------------------------------------------------------------------------
 
+def table_names(ds: Dataset) -> List[String]:
+    return ["episodes", "frames", "tasks"]
+
+
+def table_of(ds: Dataset, name: String) -> SharedTable:
+    if name == "episodes":
+        return ds.episodes
+    if name == "frames":
+        return ds.frames
+    return ds.tasks
+
+
+def table_columns_json(t: SharedTable) -> String:
+    var out = String("[")
+    for c in range(t.columns()):
+        var k = t.kind(c).value
+        out += (("," if c > 0 else "") + '{"name":' + json_string(t.name(c)) + ',"kind":"' + kind_text(k) + '"' +
+                (',"dim":' + String(t.dim(c)) if k == VECTOR.value else "") + "}")
+    return out + "]"
+
+
+def tables_json(ds: Dataset) -> String:
+    """F-231b: the tables `mx robot sql` sees, with their columns: {"episodes": {"rows", "columns": [{"name", "kind"[, "dim"]}]}, ...}."""
+    var out = String("{")
+    var names = table_names(ds)
+    for i in range(len(names)):
+        var t = table_of(ds, names[i])
+        out += ("," if i > 0 else "") + json_string(names[i]) + ':{"rows":' + String(t.rows()) + ',"columns":' + table_columns_json(t) + "}"
+    return out + "}"
+
+
+def columns_text(t: SharedTable) -> String:
+    var out = String()
+    for c in range(t.columns()):
+        var n = t.name(c)
+        var plain = True
+        for b in n.as_bytes():
+            if not ((b >= UInt8(97) and b <= UInt8(122)) or (b >= UInt8(48) and b <= UInt8(57)) or b == UInt8(95)):
+                plain = False
+        out += (", " if c > 0 else "") + (n if plain else '"' + n + '"')
+    return out^
+
+
+def tables_text(ds: Dataset) -> String:
+    """`episodes (a, b, ...); frames (...); tasks (...)`: what a "column not found" error lists (names that need quotes are quoted)."""
+    var out = String()
+    var names = table_names(ds)
+    for i in range(len(names)):
+        out += ("; " if i > 0 else "") + names[i] + " (" + columns_text(table_of(ds, names[i])) + ")"
+    return out^
+
+
 def describe_json(ds: Dataset) raises -> String:
-    """The Python CLI's describe object (repo, robot, fps, episodes, frames, hours, cameras, tasks, license), then root and reader."""
+    """The Python CLI's describe object (repo, robot, fps, episodes, frames, hours, cameras, tasks, license), then root, reader and the
+    tables sql sees (F-231b)."""
     var tc = ds.episodes.index("task")
     var sc = ds.episodes.index("seconds")
     var names = List[String]()
@@ -999,7 +1356,8 @@ def describe_json(ds: Dataset) raises -> String:
         pass
     return ('{"repo":' + json_string(ds.repo) + ',"robot":' + json_string(ds.robot) + ',"fps":' + jfloat(ds.fps) + ',"episodes":' + String(ds.episodes.rows()) +
             ',"frames":' + String(ds.total_frames) + ',"hours":' + jfloat(rounded(secs / 3600.0, 3)) + ',"cameras":' + json_strings(ds.cameras) +
-            ',"tasks":' + tasks + ',"license":' + lic + ',"root":' + json_string(ds.root) + ',"reader":' + json_string(ds.reader) + '}')
+            ',"tasks":' + tasks + ',"license":' + lic + ',"root":' + json_string(ds.root) + ',"reader":' + json_string(ds.reader) +
+            ',"tables":' + tables_json(ds) + '}')
 
 
 def cmd_robot_describe() raises:
@@ -1014,11 +1372,12 @@ def cmd_robot_describe() raises:
 # ---- sql ----------------------------------------------------------------------------------------------------------
 
 def cmd_robot_sql() raises:
-    var a = parse_robot("sql", "--json --csv --vector --param --format --out --max-rows --device --reader", robot_wants_json())
+    var a = parse_robot("sql", "--json --csv --vector --param --format --out --force --max-rows --device --reader --index", robot_wants_json())
     if len(a.positional) != 2:
         robot_usage("mx robot sql takes a dataset and one SQL string, found " + String(len(a.positional)) + " arguments", a.json)
     var args = Args()
     args.format = a.get("--format")
+    args.force = a.force
     if a.csv:
         if args.format.byte_length() > 0 and args.format != "csv":
             robot_usage("--csv and --format " + args.format + " ask for two formats", a.json)
@@ -1026,11 +1385,13 @@ def cmd_robot_sql() raises:
     var fmt = args.format if args.format.byte_length() > 0 else "json"
     if fmt != "json" and fmt != "jsonl" and fmt != "csv" and fmt != "parquet":
         robot_usage("--format is json, jsonl, csv or parquet, found `" + fmt + "`", a.json)
-    if a.json and fmt != "json":
-        robot_usage("--json and --format " + fmt + " ask for two formats", a.json)
     args.out = a.get("--out")
+    if a.json and fmt != "json" and args.out.byte_length() == 0:     # (with --out the format is the file's; stdout is the JSON summary)
+        robot_usage("--json and --format " + fmt + " ask for two formats", a.json)
     if fmt == "parquet" and args.out.byte_length() == 0:
         robot_usage("--format parquet needs --out file.parquet", a.json)
+    if a.force and args.out.byte_length() == 0:
+        robot_usage("--force goes with --out (it lets --out replace an existing file)", a.json)
     if a.has("--max-rows"):
         args.max_rows = robot_int("--max-rows", a.get("--max-rows"), a.json)
         if args.max_rows < 0:
@@ -1039,17 +1400,36 @@ def cmd_robot_sql() raises:
         args.device = a.get("--device")
         if args.device != "cpu" and args.device != "gpu" and args.device != "auto":
             robot_usage("--device is cpu, gpu or auto, found `" + args.device + "`", a.json)
+    if args.device == "gpu" and not gpu_available():                 # (F-231b: it ran on the CPU and said device "cpu")
+        robot_exit(OMX_E_NO_GPU, "--device gpu: no GPU on this machine (or build)", "use --device cpu (or auto)", a.json, 1)
     for i in range(len(a.names)):
         if a.names[i] == "--vector":
             args.params.append("file:" + a.values[i])
         elif a.names[i] == "--param":
             args.params.append("list:" + a.values[i])
+    try:
+        _ = load_params(args.params)                    # each vector read and checked first (its own error), then counted
+    except e:
+        robot_raise(e, OMX_E_ARG, a.json)
+    var extra = extra_params(a.positional[1], len(args.params))
+    if extra.byte_length() > 0:
+        robot_exit(OMX_E_ARG, extra, "drop the extra --vector / --param, or add a `?` for it", a.json, 1)
     var ds = open_dataset(a.positional[0], a.json, a.get("--reader"))
     var cat = ds.catalog()
     var notes = List[String]()
-    notes.append("dataset " + ds.repo + ": tables episodes (" + String(ds.episodes.rows()) + " rows), frames (" + String(ds.frames.rows()) +
-                 " rows), tasks (" + String(ds.tasks.rows()) + " rows)")
-    run_and_print(args, cat, a.positional[1], notes, True, a.json)
+    notes.append("dataset " + ds.repo + ": tables episodes (" + plural(ds.episodes.rows(), "row") + "), frames (" + plural(ds.frames.rows(), "row") +
+                 "), tasks (" + plural(ds.tasks.rows(), "row") + ")")
+    var tables = tables_text(ds)
+    if a.has("--index"):                                 # F-231b: the index's rows of this dataset as table `moments` (omx_dataset_attach_index)
+        try:
+            var idx = MomentIndex.open(a.get("--index"))
+            var m = idx.rows_of(ds.repo)
+            notes.append("index " + a.get("--index") + ": table moments (" + plural(m.rows(), "row") + " of dataset " + ds.repo + ")")
+            tables += "; moments (" + columns_text(m) + ")"
+            cat.add_table("moments", m^)
+        except e:
+            robot_raise(e, OMX_E_FORMAT, a.json)
+    run_and_print(args, cat, a.positional[1], notes, True, a.json, tables)
 
 
 # ---- decode -------------------------------------------------------------------------------------------------------
@@ -1080,12 +1460,22 @@ def npy_header(shape: List[Int]) -> List[UInt8]:
     return out^
 
 
+def ints_json(xs: List[Int]) -> String:
+    var out = String("[")
+    for i in range(len(xs)):
+        out += ("," if i > 0 else "") + String(xs[i])
+    return out + "]"
+
+
 def cmd_robot_decode() raises:
     var t0 = perf_counter_ns()
-    var a = parse_robot("decode", "--json --episode --times --camera --out --gpu-budget --decoder --device --reader", robot_wants_json())
+    var a = parse_robot("decode", "--json --episode --times --rows --camera --out --force --gpu-budget --decoder --device --reader", robot_wants_json())
     var name = one_dataset(a, "decode")
-    if not a.has("--episode") or not a.has("--times"):
-        robot_usage("mx robot decode needs --episode E and --times t1,t2,... (seconds from the episode's start)", a.json)
+    var by_rows = a.has("--rows")
+    if by_rows and (a.has("--episode") or a.has("--times")):
+        robot_usage("mx robot decode takes --episode E --times t1,t2,... or --rows e:t,e:t,..., not both", a.json)
+    if not by_rows and (not a.has("--episode") or not a.has("--times")):
+        robot_usage("mx robot decode needs --episode E and --times t1,t2,... (seconds from the episode's start), or --rows e:t,e:t,...", a.json)
     var out = a.get("--out")
     if out.byte_length() == 0:
         robot_usage("mx robot decode needs --out frames.npy (or frames.raw: the raw bytes, with a .json sidecar)", a.json)
@@ -1097,14 +1487,30 @@ def cmd_robot_decode() raises:
         robot_usage("--device is auto, gpu or cpu, found `" + dev + "`", a.json)
     if dev == "gpu" and not gpu_available():
         robot_exit(OMX_E_NO_GPU, "--device gpu: this machine (or build) has no GPU the engine can use", "use --device cpu (a CPU decoder plugin, plugins/dav1d)", a.json, 1)
-    var episode = robot_int("--episode", a.get("--episode"), a.json)
+    var eps = List[Int]()
     var times = List[Float64]()
-    for part in a.get("--times").split(","):
-        var p = String(String(part).strip())
-        if p.byte_length() > 0:
-            times.append(robot_float("--times", p, a.json))
+    if by_rows:                                             # F-231b: (episode, seconds) pairs, any episodes
+        for spec in a.all("--rows"):
+            for part in spec.split(","):
+                var p = String(String(part).strip())
+                if p.byte_length() == 0:
+                    continue
+                var bits = List[String]()
+                for x in p.split(":"):
+                    bits.append(String(x))
+                if len(bits) != 2:
+                    robot_usage("--rows needs episode:seconds pairs (3:0.5,7:2.0), found `" + p + "`", a.json)
+                eps.append(robot_int("--rows", bits[0], a.json))
+                times.append(robot_float("--rows", bits[1], a.json))
+    else:
+        var episode = robot_int("--episode", a.get("--episode"), a.json)
+        for part in a.get("--times").split(","):
+            var p = String(String(part).strip())
+            if p.byte_length() > 0:
+                times.append(robot_float("--times", p, a.json))
+                eps.append(episode)
     if len(times) == 0 or len(times) > 1 << 20:
-        robot_usage("--times needs 1 .. 1,048,576 times (seconds, comma-separated), found " + String(len(times)), a.json)
+        robot_usage(("--rows" if by_rows else "--times") + " needs 1 .. 1,048,576 frames, found " + String(len(times)), a.json)
     var budget = robot_bytes("--gpu-budget", a.get("--gpu-budget"), a.json) if a.has("--gpu-budget") else -1
     var ds = open_dataset(name, a.json, a.get("--reader"))
     var cam = a.get("--camera")
@@ -1112,12 +1518,19 @@ def cmd_robot_decode() raises:
         if len(ds.cameras) == 0:
             robot_exit(OMX_E_ARG, "dataset `" + ds.repo + "` has no cameras", "", a.json, 1)
         cam = ds.cameras[0]
+    var distinct = List[Int]()                              # the episodes named, each once, in order
+    var seen = Dict[Int, Int]()
+    for e in eps:
+        if e not in seen:
+            seen[e] = 1
+            distinct.append(e)
     try:
-        if ds.own_frames():                              # F-241: a reader plugin that decodes its own pixels (no video files)
-            _ = ds.camera_index(cam)
-            _ = ds.episode_row(episode)
-        else:
-            _ = ds.video_file(cam, episode)              # the camera and the episode exist, before any decoding work
+        for e in distinct:
+            if ds.own_frames():                          # F-241: a reader plugin that decodes its own pixels (no video files)
+                _ = ds.camera_index(cam)
+                _ = ds.episode_row(e)
+            else:
+                _ = ds.video_file(cam, e)                # the camera and the episodes exist, before any decoding work
     except e:
         robot_raise(e, OMX_E_ARG, a.json)
     try:
@@ -1132,48 +1545,69 @@ def cmd_robot_decode() raises:
     except e:
         robot_raise(e, OMX_E_NO_GPU, a.json)
         return
+    var raw = extension(out) != "npy"
+    var sidecar = out + ".json" if raw else String()
     try:
-        check_out_directory(out)
+        out_ready(out, a.force)
+        if raw:
+            out_ready(sidecar, a.force)
     except e:
-        robot_exit(OMX_E_IO, String(e), "", a.json, 1)
+        robot_raise(e, OMX_E_IO, a.json)
     var n = len(times)
-    var eps = List[Int](length=n, fill=episode)
     var shape = List[Int]()
-    var sidecar = String()
     var used = String()
+    var tmp = temp_name(out)
+    var tmp_side = temp_name(sidecar) if raw else String()
+    var steps = 0
     try:
-        var buf = frames_at(ds, eps, times, cam, ctx, budget)     # checked against the budget before anything is decoded (OMX_E_BUDGET)
         var hw = ds.frames_size(eps, cam, ctx)
-        used = ds.decoder_name(cam, episode, ctx)
+        used = ds.decoder_name(cam, eps[0], ctx)
         shape = [n, 3, hw[0], hw[1]]
-        var host = List[UInt8](length=n * 3 * hw[0] * hw[1], fill=0)
-        ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host.unsafe_ptr())), src_buf=buf)
-        ctx.synchronize()
-        _ = buf^
-        try:
-            var fh = open_for_write(out)
-            if extension(out) == "npy":
-                fh.write_bytes(Span(npy_header(shape)))
-            fh.write_bytes(Span(host))
-            fh.close()
-            if extension(out) != "npy":
-                sidecar = out + ".json"
-                var sh = open_for_write(sidecar)
-                sh.write('{"shape":[' + String(n) + ",3," + String(hw[0]) + "," + String(hw[1]) + '],"dtype":"uint8","layout":"NCHW","dataset":' +
-                         json_string(ds.repo) + ',"episode":' + String(episode) + ',"camera":' + json_string(cam) + "}\n")
-                sh.close()
-        except e:
-            raise fail(OMX_E_IO, String(e))
+        var frame_bytes = 3 * hw[0] * hw[1]
+        var per = max(1, DECODE_CHUNK_BYTES // max(1, frame_bytes))   # F-231b: frames a step decodes and writes (host memory stays bounded)
+        var host = List[UInt8](length=min(n, per) * frame_bytes, fill=0)
+        var fh = open(tmp, "w")
+        if not raw:
+            fh.write_bytes(Span(npy_header(shape)))
+        var at = 0
+        while at < n:
+            var m = min(per, n - at)
+            var ce = List[Int](capacity=m)
+            var ct = List[Float64](capacity=m)
+            for j in range(at, at + m):
+                ce.append(eps[j])
+                ct.append(times[j])
+            var buf = frames_at(ds, ce, ct, cam, ctx, budget)     # each step checked against the budget before it is decoded (OMX_E_BUDGET)
+            ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host.unsafe_ptr())), src_buf=buf)
+            ctx.synchronize()
+            _ = buf^
+            fh.write_bytes(Span(host)[0:m * frame_bytes])
+            at += m
+            steps += 1
+        fh.close()
+        _ = host^
+        if raw:
+            var sh = open(tmp_side, "w")
+            sh.write('{"shape":[' + String(n) + ",3," + String(hw[0]) + "," + String(hw[1]) + '],"dtype":"uint8","layout":"NCHW","dataset":' +
+                     json_string(ds.repo) + ',"episode":' + (String(distinct[0]) if len(distinct) == 1 else "null") + ',"episodes":' + ints_json(eps) +
+                     ',"camera":' + json_string(cam) + "}\n")
+            sh.close()
+            move_into_place(tmp_side, sidecar)
+        move_into_place(tmp, out)
     except e:
-        robot_raise(e, OMX_E_FAILED, a.json)
+        drop_temp(tmp)
+        if raw:
+            drop_temp(tmp_side)
+        var m = String(e)
+        robot_raise(e if m.startswith("OMX_E_") else fail(OMX_E_IO, m.replace(tmp, out)), OMX_E_FAILED, a.json)
     var ts = String("[")
     for i in range(n):
         ts += ("," if i > 0 else "") + jfloat(times[i])
     print('{"shape":[' + String(shape[0]) + "," + String(shape[1]) + "," + String(shape[2]) + "," + String(shape[3]) + '],"dtype":"uint8","layout":"NCHW","out":' +
-          json_string(out) + ',"sidecar":' + (json_string(sidecar) if sidecar.byte_length() > 0 else "null") + ',"dataset":' + json_string(ds.repo) +
-          ',"episode":' + String(episode) + ',"camera":' + json_string(cam) + ',"times":' + ts + '],"decoder":' + json_string(used) + ',"device":' +
-          (String('"gpu"') if on_gpu(ctx) else String('"cpu"')) + ',"ms":' +
-          String(Float64(perf_counter_ns() - t0) / 1e6) + "}")
+          json_string(out) + ',"sidecar":' + (json_string(sidecar) if raw else "null") + ',"dataset":' + json_string(ds.repo) +
+          ',"episode":' + (String(distinct[0]) if len(distinct) == 1 else "null") + ',"episodes":' + ints_json(eps) + ',"camera":' + json_string(cam) +
+          ',"times":' + ts + '],"decoder":' + json_string(used) + ',"device":' + (String('"gpu"') if on_gpu(ctx) else String('"cpu"')) +
+          ',"steps":' + String(steps) + ',"ms":' + String(Float64(perf_counter_ns() - t0) / 1e6) + "}")
 
 
 # ---- search -------------------------------------------------------------------------------------------------------
@@ -1182,13 +1616,34 @@ def index_column(t: SharedTable, name: String, kind: Int, path: String) raises -
     var c = t.index(name)
     if c < 0 or t.kind(c).value != kind:
         raise fail(OMX_E_FORMAT, "the index `" + path + "` has no " + kind_text(kind) + " column `" + name +
-                   "` (an index holds dataset, robot, episode, t, task, seconds and vector: `python -m omxcore.robot embed` writes one)")
+                   "` (an index holds dataset, robot, episode, t, task, seconds and vector: `mx robot embed` or `python -m omxcore.robot embed` writes one)")
     return c
+
+
+comptime WHERE_PREFIX = "SELECT _row FROM moments WHERE "
+
+
+def where_error(m: String, columns: String) -> Error:
+    """F-231b: a --where SQL error at the user's text: `--where: SQL error at line 1, column C: ...`, C counted in --where's value (the
+    hidden `SELECT _row FROM moments WHERE ` taken off), with the columns --where may name as the hint."""
+    var hint = "--where may name " + columns
+    var head = String("SQL error at line 1, column ")
+    if m.startswith(head):
+        var colon = m.find(": ", head.byte_length())
+        if colon > head.byte_length():
+            try:
+                var col = Int(String(m[byte=head.byte_length():colon])) - WHERE_PREFIX.byte_length()
+                return fail(OMX_E_ARG, "--where: SQL error at line 1, column " + String(max(col, 1)) + String(m[byte=colon:]), hint)
+            except:
+                pass
+    if m.startswith("SQL error at line "):
+        return fail(OMX_E_ARG, "--where: " + m, hint)        # (a later line: its columns are the user's already)
+    return sql_failure(Error("--where: " + m))
 
 
 def where_flags(t: SharedTable, rows: List[Int], with_t: Bool, where: String) raises -> List[UInt8]:
     """1 for each id (rows[id] is its row of `t`) where the SQL boolean `where` holds over dataset, robot, episode[, t], task, seconds: the engine
-    runs `SELECT _row FROM m WHERE <where>` (the Python CLI runs the same query in DuckDB)."""
+    runs `SELECT _row FROM moments WHERE <where>` (the Python CLI runs the same query in DuckDB)."""
     var names = List[String]()
     names.append("dataset")
     names.append("robot")
@@ -1216,12 +1671,15 @@ def where_flags(t: SharedTable, rows: List[Int], with_t: Bool, where: String) ra
     for id in range(len(rows)):
         m.append(rc, Int64(id))
     var cat = Catalog()
-    cat.add_table("m", m^.share())
+    cat.add_table("moments", m^.share())
     var r = SqlResult()
     try:
-        r = sql(cat, "SELECT _row FROM m WHERE " + where)
+        r = sql(cat, WHERE_PREFIX + where)
     except e:
-        raise sql_failure(Error("--where: " + String(e)) if not String(e).startswith("SQL error") else e)
+        var cols = String()
+        for i in range(len(names)):
+            cols += (", " if i > 0 else "") + names[i]
+        raise where_error(String(e), cols + ("" if with_t else " (and t with --unit moment)"))
     var flags = List[UInt8](length=len(rows), fill=0)
     for i in range(r.table.rows()):
         flags[Int(r.table.get(0, i))] = 1
@@ -1234,6 +1692,71 @@ def bits_of(flags: List[UInt8]) -> List[UInt8]:
         if flags[i] != 0:
             b[i >> 3] |= UInt8(1) << UInt8(i & 7)
     return b^
+
+
+def python_search_hint(index_path: String, name: String) -> String:
+    return ("run `python -m omxcore.robot search --index " + index_path + " --phrase \"...\"" + ((" --embedder " + name) if name.byte_length() > 0 else "") +
+            "` (a Python plugin), or pass --vector q.f32 (the phrase embedded by your model)")
+
+
+def native_embedder(name: String, index_path: String, as_json: Bool) raises -> PluginEntry:
+    """The registered native embedder `name` (OMX_E_PLUGIN with the Python command as the hint when there is none)."""
+    try:
+        return plugin_entry(plugin_find(KIND_EMBEDDER, name), KIND_EMBEDDER)
+    except e:
+        var f = failure(e, OMX_E_PLUGIN)
+        robot_exit(OMX_E_PLUGIN, f.message + "; mx runs native embedder plugins only (it links no Python)", python_search_hint(index_path, name), as_json, 1)
+    raise Error("unreachable")
+
+
+def check_model(info: EmbedderInfo, dim: Int, e: PluginEntry, as_json: Bool):
+    """MomentIndex.check_embedder's rule: another model than the index records, or another width, is OMX_E_MISMATCH (exit 2)."""
+    var got = embedder_info(e)
+    if info.recorded and not info.same_model(got):
+        robot_exit(OMX_E_MISMATCH, "the index was embedded by " + info.describe() + "; the embedder " + got.describe() + " makes vectors it cannot be searched with",
+                   "use the plugin of " + info.model_id + " (--embedder), or embed the datasets again with this one", as_json, 2)
+    if got.dim != dim:
+        robot_exit(OMX_E_MISMATCH, "the embedder " + got.describe() + " makes vectors the index cannot be searched with: the index holds " + String(dim) +
+                   "-wide vectors", "", as_json, 2)
+
+
+def embed_phrase(e: PluginEntry, phrase: String) raises -> List[Float32]:
+    """The phrase through the plugin's embed_text (one row of e.dim floats), under the registry's per-plugin guard; the row checked
+    as the embed pipeline checks a batch: nothing written past it, finite, unit length when the plugin declares normalized."""
+    var dim = e.dim
+    comptime GUARD: Float32 = 1.2345678e30
+    var out = List[Float32](length=2 * dim, fill=GUARD)
+    var who = "embedder plugin `" + e.name + "`: embed_text"
+    var self_ = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=e.addr + _OFF_SELF)[])
+    var fn_addr = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=e.addr + _OFF_EMBED_TEXT)[])
+    if fn_addr == 0:
+        raise fail(OMX_E_PLUGIN, who + " is NULL")
+    var f = UnsafePointer(to=fn_addr).bitcast[_TextFn]()[]   # lifetime: ok (read at once)
+    var text = String(phrase)
+    var ptrs = List[Int](length=1, fill=Int(text.as_c_string_slice().unsafe_ptr()))
+    var token = plugin_call_begin(e.addr)
+    try:
+        var st = f(self_, UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(ptrs.unsafe_ptr())), Int64(1),
+                   UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr())))
+        plugin_check(e.addr, st, who)                    # inside the guard: the message is this call's
+    except err:
+        plugin_call_end(token)
+        raise err^
+    plugin_call_end(token)
+    _ = ptrs^
+    _ = text^
+    for i in range(dim, 2 * dim):
+        if out[i] != GUARD:
+            raise fail(OMX_E_PLUGIN, who + " wrote past the " + String(dim) + " floats of its row (it declares dim " + String(dim) + ")")
+    var s = Float64(0)
+    for i in range(dim):
+        s += Float64(out[i]) * Float64(out[i])
+    if s != s or s - s != s - s:
+        raise fail(OMX_E_PLUGIN, who + " gave a row with a NaN or an infinity (or did not write it)")
+    if e.normalized == 1 and not (abs(s - 1.0) <= NORM_TOLERANCE):
+        raise fail(OMX_E_PLUGIN, who + " gave a row of length^2 " + String(s) + "; the plugin declares normalized vectors")
+    out.resize(dim, 0.0)
+    return out^
 
 
 def cmd_robot_search() raises:
@@ -1254,7 +1777,7 @@ def cmd_robot_search() raises:
                 robot_raise(e, OMX_E_IO, a.json)
     if index_path.byte_length() == 0:
         robot_exit(OMX_E_STATE, "no index to search" + (" for dataset `" + only + "`" if only.byte_length() > 0 else ""),
-                   "pass the index file: `mx robot search idx.parquet ...` or `--index idx.parquet` (`python -m omxcore.robot embed` writes one)", a.json, 1)
+                   "pass the index file: `mx robot search idx.parquet ...` or `--index idx.parquet` (`mx robot embed` writes one)", a.json, 1)
     var kinds = (1 if a.has("--like") else 0) + (1 if a.has("--phrase") else 0) + (1 if (a.has("--vector") or a.has("--param")) else 0)
     if kinds != 1:
         robot_usage("mx robot search needs exactly one of --like ds:ep, --vector q.f32 (or --param v1,v2,...) and --phrase", a.json)
@@ -1269,18 +1792,15 @@ def cmd_robot_search() raises:
     var dev = a.get("--device") if a.has("--device") else "auto"
     if dev != "auto" and dev != "cpu" and dev != "gpu":
         robot_usage("--device is cpu, gpu or auto, found `" + dev + "`", a.json)
-    if a.has("--phrase"):
-        robot_exit(OMX_E_PLUGIN, "mx robot search --phrase needs an embedder with embed_text, and mx runs native embedder plugins only (none is registered yet: F-238 / F-239)",
-                   "run `python -m omxcore.robot search --index " + index_path + " --phrase \"...\"` (a Python plugin), or pass --vector q.f32 (the phrase embedded by your model)",
-                   a.json, 1)
-    if a.has("--embedder"):
-        robot_exit(OMX_E_PLUGIN, "--embedder `" + a.get("--embedder") + "`: mx runs native embedder plugins only, and none is registered yet (F-238 / F-239)",
-                   "embed a phrase with `python -m omxcore.robot search --phrase`, or pass --vector", a.json, 1)
     if not isfile(index_path):
         robot_exit(OMX_E_IO, "the index `" + index_path + "` is not a file this process can read", "", a.json, 1)
     var t = Table.empty().share()
+    var info = EmbedderInfo(1)                          # F-231b: the embedder the index records (its Parquet key omxcore.embedder), natively
     try:
         var rp = read_parquet(index_path)
+        var raw = rp.value(EMBEDDER_KEY)
+        if raw:
+            info = parse_embedder(raw.value(), "`" + index_path + "`")
         t = rp.take_table().share()
     except e:
         robot_raise(e, OMX_E_FORMAT, a.json)
@@ -1302,6 +1822,29 @@ def cmd_robot_search() raises:
         robot_raise(e, OMX_E_FORMAT, a.json)
     var n = t.rows()
     var dim = t.dim(vc)
+    if info.recorded and info.dim != dim:
+        robot_exit(OMX_E_FORMAT, "`" + index_path + "`: the index records " + info.describe() + " but holds " + String(dim) + "-wide vectors", "", a.json, 1)
+    # the embedder: --embedder must be the model the index records (OMX_E_MISMATCH); --phrase runs it (or the recorded plugin)
+    var emb_name = a.get("--embedder")
+    if a.has("--phrase") and emb_name.byte_length() == 0:
+        if not info.recorded or info.plugin.byte_length() == 0:
+            robot_exit(OMX_E_PLUGIN, "mx robot search --phrase needs the embedder that made the index, and `" + index_path + "` records " +
+                       ("no plugin name (its embedder: " + info.describe() + ")" if info.recorded else "none (no omxcore.embedder key)"),
+                       "pass --embedder NAME (a native embedder plugin with embed_text: `mx robot plugins --kind embedder`), or " + python_search_hint(index_path, ""),
+                       a.json, 1)
+        emb_name = info.plugin
+    var q = List[Float32]()
+    if emb_name.byte_length() > 0:
+        var entry = native_embedder(emb_name, index_path, a.json)
+        check_model(info, dim, entry, a.json)
+        if a.has("--phrase"):
+            if entry.caps & CAP_TEXT == 0:
+                robot_exit(OMX_E_PLUGIN, "embedder plugin `" + entry.name + "` has no text side (it does not declare OMX_CAP_TEXT: no embed_text), so it cannot embed a phrase",
+                           "search this index by example (--like dataset:episode) or by a vector (--vector q.f32)", a.json, 1)
+            try:
+                q = embed_phrase(entry, a.get("--phrase"))
+            except e:
+                robot_raise(e, OMX_E_PLUGIN, a.json)
     # episodes: one each, in first-seen order (the reference's ep_keys); ep_of[i] is moment i's episode, first[g] episode g's first moment
     var ep_pos = Dict[String, Int]()
     var ep_of = List[Int](capacity=n)
@@ -1325,7 +1868,6 @@ def cmd_robot_search() raises:
     except e:
         robot_raise(e, OMX_E_FAILED, a.json)
     # the query
-    var q = List[Float32]()
     var groups = List[Int]()
     var how = VEC_GROUP_MAX
     if a.has("--like"):
@@ -1354,7 +1896,7 @@ def cmd_robot_search() raises:
             q = idx.group_vector(groups)
         except e:
             robot_raise(e, OMX_E_ARG, a.json)
-    else:
+    elif not a.has("--phrase"):
         var specs = List[String]()
         if a.has("--vector"):
             specs.append("file:" + a.get("--vector"))
@@ -1409,17 +1951,20 @@ def cmd_robot_search() raises:
                 ',"robot":' + (json_string(t.text_of(rc, Int(t.get(rc, r)))) if not t.is_null(rc, r) else "null") + ',"score":' +
                 jfloat(rounded(Float64(hits[j].score), 4)) + ',"row":' + String(i) + (',"t":' + jfloat(t.get_float(tcol, r)) if unit == "moment" else "") + "}")
     out += "]"
-    notes.append("the recorded embedder (Parquet key omxcore.embedder) is not read natively yet")
+    if a.has("--phrase"):
+        notes.append("phrase embedded by native plugin " + emb_name)
+    if not info.recorded:
+        notes.append("the index records no embedder (Parquet key omxcore.embedder): --phrase needs --embedder NAME")
     print('{"hits":' + out + ',"index":{"path":' + json_string(index_path) + ',"moments":' + String(n) + ',"episodes":' + String(n_eps) + ',"dim":' + String(dim) +
-          ',"embedder":null},"unit":"' + unit + '","k":' + String(k) + ',"device":"' + ("gpu" if use_gpu else "cpu") + '","ms":' +
-          String(Float64(perf_counter_ns() - t0) / 1e6) + ',"notes":' + notes_json(notes) + "}")
+          ',"embedder":' + (info.json() if info.recorded else String("null")) + '},"unit":"' + unit + '","k":' + String(k) + ',"device":"' +
+          ("gpu" if use_gpu else "cpu") + '","ms":' + String(Float64(perf_counter_ns() - t0) / 1e6) + ',"notes":' + notes_json(notes) + "}")
 
 
 # ---- export -------------------------------------------------------------------------------------------------------
 
 def episodes_from_search(path: String, repo: String) raises -> List[Int]:
     """The episodes of dataset `repo` in a search answer (`{"hits": [...]}` or the bare list `python -m omxcore.robot search --json`
-    printed before D-W13), in order, each once."""
+    printed before D-W13), in order, each once. An episode must be a whole number 0 .. 2^40 - 1."""
     if not isfile(path):
         raise fail(OMX_E_IO, "--from-search: `" + path + "` is not a file this process can read")
     var text = String()
@@ -1428,7 +1973,12 @@ def episodes_from_search(path: String, repo: String) raises -> List[Int]:
             text = fh.read()
     except:
         raise fail(OMX_E_IO, "--from-search: couldn't read `" + path + "`")
-    var doc = parse_json(text)
+    var doc: JsonDoc
+    try:
+        doc = parse_json(text)
+    except e:
+        raise fail(OMX_E_FORMAT, "--from-search: `" + path + "` is not JSON: " + failure(e, OMX_E_FORMAT).message,
+                   "pass the answer of `mx robot search ... > hits.json` (or of `python -m omxcore.robot search --json`)")
     var list = doc.root()
     if doc.kind(list) == J_OBJ:
         list = doc.get(list, "hits")
@@ -1442,9 +1992,13 @@ def episodes_from_search(path: String, repo: String) raises -> List[Int]:
         var en = doc.get(h, "episode") if doc.kind(h) == J_OBJ else -1
         if dn < 0 or en < 0 or doc.kind(dn) != J_STR or doc.kind(en) != J_NUM:
             raise fail(OMX_E_FORMAT, "--from-search: hit " + String(i) + " of `" + path + "` has no \"dataset\" text and \"episode\" number")
+        var x = doc.number(en)
+        if not (x >= 0.0 and x < Float64(EPISODE_LIMIT) and Float64(Int(x)) == x):     # (F-231b: 2.7 was read as 2, 1e300 overflowed)
+            raise fail(OMX_E_FORMAT, "--from-search: hit " + String(i) + " of `" + path + "` names episode " + doc.raw(en) +
+                       ": an episode is a whole number 0 .. 2^40 - 1")
         if doc.string(dn) != repo:
             continue
-        var e = Int(doc.number(en))
+        var e = Int(x)
         if e not in seen:
             seen[e] = 1
             out.append(e)
@@ -1502,7 +2056,7 @@ def cmd_robot_export() raises:
 
 def cmd_robot_embed() raises:
     """F-239: the engine's embed pipeline (omxcore.robot.embed) through a native embedder plugin, into one index over the datasets."""
-    var a = parse_robot("embed", "--json --out --fps --per-task --embedder --camera --episodes --device --batch --gpu-budget", robot_wants_json())
+    var a = parse_robot("embed", "--json --out --force --fps --per-task --embedder --camera --episodes --device --batch --gpu-budget", robot_wants_json())
     if len(a.positional) < 1:
         robot_usage("mx robot embed takes one or more datasets (folders or cached Hugging Face repo ids)", a.json)
     if not a.has("--embedder"):
@@ -1533,6 +2087,21 @@ def cmd_robot_embed() raises:
             opts.device = DEVICE_GPU
         else:
             robot_usage("--device is auto, cpu (host frames for the plugin) or gpu (device frames), not `" + d + "`", a.json)
+    var named = List[String]()                              # a dataset named twice is a usage error before --out is looked at
+    for p in a.positional:
+        try:
+            var r = resolve_dataset(p)[1]
+            for x in named:
+                if x == r:
+                    robot_usage("mx robot embed: dataset `" + r + "` is named twice (its moments would be added twice)", a.json)
+            named.append(r)
+        except:
+            pass                                            # (opening it below reports what is wrong with it)
+    var out = a.get("--out")
+    try:
+        out_ready(out, a.force)
+    except e:
+        robot_raise(e, OMX_E_IO, a.json)
     var name = a.get("--embedder")
     var plugin = 0
     try:
@@ -1543,6 +2112,7 @@ def cmd_robot_embed() raises:
                    f.hint + ", or embed with a Python plugin through the Python CLI: `python -m omxcore.robot embed <dataset> --out idx.parquet " +
                    "--embedder " + name + "` (then search the index here: `mx robot search idx.parquet --like ds:ep`)", a.json, 1)
     var t0 = perf_counter_ns()                              # no NVDEC check: the decode's own decoder choice (NVDEC, or plugins/dav1d) reports
+    var tmp = temp_name(out)
     try:
         var entry = plugin_entry(plugin, KIND_EMBEDDER)
         var idx = MomentIndex(embedder_info(entry))
@@ -1559,19 +2129,62 @@ def cmd_robot_embed() raises:
             per += ("," if i > 0 else "") + json_string(ds.repo) + ':{"frames":' + String(st.frames) + ',"decode_s":' + jfloat(rounded(st.decode_s, 3)) +
                    ',"embed_s":' + jfloat(rounded(st.embed_s, 3)) + ',"wall_s":' + jfloat(rounded(st.wall_s, 3)) + "}"
         per += "}"
-        var out = a.get("--out")
-        idx.save(out)
+        idx.save(tmp)
+        move_into_place(tmp, out)
         print('{"index":' + json_string(out) + ',"moments":' + String(idx.rows()) + ',"per_dataset":' + per + ',"embedder":{"plugin":' +
               json_string(entry.name) + ',"model_id":' + json_string(entry.model_id) + ',"dim":' + String(entry.dim) + ',"normalized":' +
               ("true" if entry.normalized == 1 else "false") + '},"ms":' + String(Float64(perf_counter_ns() - t0) / 1e6) + "}")
     except e:
-        robot_raise(e, OMX_E_FAILED, a.json)
+        drop_temp(tmp)
+        var m = String(e)
+        robot_raise(Error(m.replace(tmp, out)), OMX_E_FAILED, a.json)
+
+
+def c_text(p: Int) -> String:
+    """A NUL-terminated C string the engine owns, copied."""
+    var n = external_call["strlen", Int](p)
+    var b = List[UInt8](capacity=n)
+    var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    for i in range(n):
+        b.append(src[i])
+    return String(unsafe_from_utf8=Span(b))
 
 
 def cmd_robot_plugins() raises:
+    """F-231b: the native plugin registry (omx_plugin_registry_json): every plugin, every refusal with its reason, the folders searched."""
     var a = parse_robot("plugins", "--json --kind", robot_wants_json())
-    _ = a.json
-    print('{"plugins":[],"notes":["mx sees native plugins only (it links no Python); the native plugin registry comes with F-238, so none is listed yet"]}')
+    var kind = a.get("--kind")
+    if a.has("--kind") and kind != "embedder" and kind != "reader" and kind != "decoder":
+        robot_usage("--kind is embedder, reader or decoder, found `" + kind + "`", a.json)
+    if len(a.positional) > 0:
+        robot_usage("mx robot plugins takes no arguments, found `" + a.positional[0] + "`", a.json)
+    try:
+        var doc = parse_json(c_text(plugin_registry_json()))
+        var root = doc.root()
+        var lists = ["plugins", "refused"]
+        var parts = List[String]()
+        for which in lists:
+            var arr = doc.get(root, which)
+            var s = String("[")
+            var first = True
+            if arr >= 0 and doc.kind(arr) == J_ARR:
+                for i in range(doc.size(arr)):
+                    var item = doc.child(arr, i)
+                    var kn = doc.get(item, "kind")
+                    if kind.byte_length() > 0 and not (kn >= 0 and doc.kind(kn) == J_STR and doc.string(kn) == kind):
+                        continue
+                    s += ("" if first else ",") + doc.raw(item)
+                    first = False
+            parts.append(s + "]")
+        var sp = doc.get(root, "search_path")
+        var ab = doc.get(root, "abi")
+        var notes = List[String]()
+        notes.append("mx sees native plugins only (it links no Python): Python plugins (entry point group omxcore.plugins) are listed by " +
+                     "`python -c 'import omxcore.robot.plugins as p; print(p.list())'`")
+        print('{"plugins":' + parts[0] + ',"refused":' + parts[1] + ',"search_path":' + (doc.raw(sp) if sp >= 0 else String("[]")) + ',"abi":' +
+              (doc.raw(ab) if ab >= 0 else String("null")) + ',"notes":' + notes_json(notes) + "}")
+    except e:
+        robot_raise(e, OMX_E_PLUGIN, a.json)
 
 
 def cmd_robot() raises:
@@ -1581,7 +2194,7 @@ def cmd_robot() raises:
         robot_usage("mx robot needs a verb: describe, sql, decode, search, export, embed or plugins", as_json)
     var verb = String(all[2])
     if verb == "help" or verb == "--help" or verb == "-h":
-        print(ROBOT_USAGE)
+        print(verb_help(String(all[3])) if len(all) > 3 else ROBOT_USAGE)
         return
     if verb == "describe":
         cmd_robot_describe()

@@ -1,0 +1,22 @@
+{
+  "_doc": "F-231b: the JSON keys of `mx robot` and `python -m omxcore.robot`, in order. `<verb>` lists the keys both CLIs print, `<verb>_mx` the keys only mx adds after them; tests/test_mx_robot.py asserts both CLIs against this file (some checks need no dataset: errors, search over a synthetic index, plugins).",
+  "error": ["error"],
+  "error_object": ["code", "message", "hint"],
+  "describe": ["repo", "robot", "fps", "episodes", "frames", "hours", "cameras", "tasks", "license"],
+  "describe_mx": ["root", "reader", "tables"],
+  "describe_table": ["rows", "columns"],
+  "sql": ["columns", "rows", "row_count", "truncated", "ms", "device", "notes"],
+  "decode": ["shape", "dtype", "layout", "out", "sidecar", "dataset", "episode", "episodes", "camera", "times", "decoder", "device", "steps", "ms"],
+  "search": ["hits", "index", "unit", "k", "device", "ms", "notes"],
+  "search_index": ["path", "moments", "episodes", "dim", "embedder"],
+  "search_hit": ["dataset", "episode", "task", "robot", "score", "row"],
+  "search_hit_moment": ["dataset", "episode", "task", "robot", "score", "row", "t"],
+  "export": ["out", "episodes"],
+  "export_mx": ["frames", "videos_linked", "videos_copied", "ms"],
+  "embed": ["index", "moments", "per_dataset", "embedder", "ms"],
+  "embed_per_dataset": ["frames", "decode_s", "embed_s", "wall_s"],
+  "embed_embedder": ["plugin", "model_id", "dim", "normalized"],
+  "plugins": ["plugins", "refused", "search_path", "abi", "notes"],
+  "plugin": ["kind", "name", "version", "abi", "size", "caps", "caps_bits", "source", "path", "table"],
+  "refusal": ["path", "kind", "name", "reason"]
+}

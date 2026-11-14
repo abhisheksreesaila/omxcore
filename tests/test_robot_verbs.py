@@ -36,13 +36,17 @@ def test_python_verbs():
 def test_cli_describe_search_export(tmp_path):
     d = cli("describe", "lerobot/libero", "--json")
     assert d["episodes"] == 1693 and len(d["tasks"]) == 40
-    hits = cli("search", "--index", str(INDEX), "--like", "lerobot/libero:7", "-k", "8", "--where", "robot = 'panda'", "--json")
+    answer = cli("search", "--index", str(INDEX), "--like", "lerobot/libero:7", "-k", "8", "--where", "robot = 'panda'", "--json")
+    hits = answer["hits"]                                   # F-231b (D-W13): mx robot search's object, not a bare list
     assert len(hits) == 8 and all(h["robot"] == "panda" for h in hits)
-    (tmp_path / "hits.json").write_text(json.dumps(hits))
+    (tmp_path / "hits.json").write_text(json.dumps(answer))
     out = cli("export", "lerobot/libero", "--from-search", str(tmp_path / "hits.json"), "--out", str(tmp_path / "set"), "--json")
     assert out["episodes"] == 8
+    (tmp_path / "bare.json").write_text(json.dumps(hits))   # --from-search still reads the bare list
+    out2 = cli("export", "lerobot/libero", "--from-search", str(tmp_path / "bare.json"), "--out", str(tmp_path / "set2"), "--json")
+    assert out2["episodes"] == 8
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     got = LeRobotDataset("local/set", root=tmp_path / "set")
     assert got.num_episodes == 8
-    moments = cli("search", "--index", str(INDEX), "--phrase", "a robot puts a mug in the microwave", "--unit", "moment", "-k", "3", "--json")
+    moments = cli("search", "--index", str(INDEX), "--phrase", "a robot puts a mug in the microwave", "--unit", "moment", "-k", "3", "--json")["hits"]
     assert len(moments) == 3 and all("t" in m for m in moments)

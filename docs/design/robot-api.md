@@ -237,24 +237,28 @@ object on stdout, exit 0 / 1 query error / 2 usage error). `<dataset>` is a fold
 
 ```
 mx robot describe <dataset>                                               -> the describe object
-mx robot sql <dataset> "<SQL>" [--param v1,v2,...]... [--index idx.parquet] [--format json|jsonl|csv|parquet] [--out f] [--max-rows N] [--device ...]
-mx robot decode <dataset> (--episode E --times t1,t2,... | --rows rows.parquet) [--camera C] [--out frames.npy] [--decoder auto|nvdec|dav1d]
+mx robot sql <dataset> "<SQL>" [--vector q.f32 | --param v1,v2,...]... [--index idx.parquet] [--format json|jsonl|csv|parquet] [--out f [--force]] [--max-rows N] [--device ...]
+mx robot decode <dataset> (--episode E --times t1,t2,... | --rows e:t,e:t,...) [--camera C] [--out frames.npy [--force]] [--decoder auto|nvdec|dav1d]
 mx robot embed <dataset>... --embedder NAME --out idx.parquet [--fps 1] [--camera C] [--episodes 1,2 | --per-task N]
-mx robot search --index idx.parquet (--like ds:ep [--like ...] | --vector v.npy | --phrase "..." ) [--where SQL] [-k 10] [--unit episode|moment]
+mx robot search --index idx.parquet (--like ds:ep [--like ...] | --vector v.npy | --phrase "..." ) [--embedder NAME] [--where SQL] [-k 10] [--unit episode|moment]
 mx robot export <dataset> (--episodes 1,2 | --from-search hits.json | --ranges 3:1.5:4.0,...) --out DIR [--repo-id ID]
 mx robot plugins [--kind embedder|reader|decoder]
 ```
-Common flags: `--device auto|cpu|gpu`, `--gpu-budget 4G`, `--reader NAME`, `--plugin-path DIR` (adds to `OMXCORE_PLUGIN_PATH`).
+Common flags: `--device auto|cpu|gpu`, `--gpu-budget 4G`, `--reader NAME`, `--plugin-path DIR` (absolute; searched before
+`OMXCORE_PLUGIN_PATH`), `--help` (the verb's options and an example). `sql --index` adds table `moments` (the index's rows of this dataset, as
+`omx_dataset_attach_index`); `decode --rows` takes (episode, seconds) pairs (F-231b: pairs on the line rather than a rows.parquet).
 
 JSON shapes (the Python facade's `describe()` dict and the `python -m omxcore.robot` output are the same objects, one test asserts it):
 - describe: `{"repo","root","reader","robot","fps","episodes","frames","hours","cameras":[...],"tasks":{"text":count},"license"}`
 - sql: `mx sql`'s object (`columns`, `rows`, `row_count`, `truncated`, `ms`, `device`, `notes`).
-- decode: `{"shape":[n,3,h,w],"out":"frames.npy","decoder":"nvdec","device":"gpu","ms"}` (`.npy` is written natively; no image encoder in the engine).
+- decode: `{"shape":[n,3,h,w],"out":"frames.npy","decoder":"nvdec","device":"gpu","ms"}` (`.npy` is written natively; no image encoder in the engine;
+  the full key list of every verb is tests/fixtures/robot_json_keys.json).
 - embed: `{"index","moments","per_dataset":{repo:{frames,decode_s,embed_s,wall_s}},"embedder":{"plugin","model_id","dim","normalized"},"ms"}`
 - search: `{"hits":[{"dataset","episode","task","robot","score","row"[, "t"]}],"index":{...embedder},"unit","k","ms","notes"}` (D-W13:
   an object, not the bare list `python -m omxcore.robot search --json` prints today; `--from-search` reads both).
 - export: `{"out","episodes","frames","videos_linked","ms"}`
-- plugins: `{"plugins":[{"kind","name","version","abi","caps":[...],"source":"builtin|native:<path>|python:<entry point>"}]}`
+- plugins: `{"plugins":[{"kind","name","version","abi","caps":[...],"source":"builtin|library|registered","path",...}],"refused":[...],"search_path":[...]}`
+  (F-231b: `omx_plugin_registry_json` as the engine writes it; Python plugins are listed by the Python side, not by mx)
 - error: `{"error":{"code":"OMX_E_FORMAT","message":"...","hint":"..."}}`, exit 1 (2 for usage).
 
 `--phrase` needs an embedder with `embed_text`: native embedders only in `mx` (it links no Python, section 4.3). With an index made by
