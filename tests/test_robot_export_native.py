@@ -323,3 +323,31 @@ def test_export_reads_stats_json_through_the_trust_rule(native, tmp_path):
     with pytest.raises(native.EngineError, match="outside the dataset folder"):
         ds.export(tmp_path / "out", episodes=[0])
     assert not (tmp_path / "out").exists()
+
+
+_EXPORT_SMALL = r'''
+import sys
+from omxcore.robot import _lib as native
+ds = native.Dataset(sys.argv[1])
+try:
+    ds.export(sys.argv[2], episodes=[0])
+except Exception as e:
+    print(type(e).__name__, e)
+    sys.exit(3)
+print("exported")
+'''
+
+
+def test_export_on_a_full_disk_raises_and_leaves_nothing(native, tmp_path):
+    """F-231e: ds.export (omx_dataset_export underneath, the C call) copied a video with FileHandle.write_bytes, which aborted the
+    process on a full disk (SIGILL) and left out/.omx-export-tmp/.../file-000.mp4.omx-part. Now an OmxError (OMX_E_IO naming the file
+    in `out`, no space left) and nothing in the folder. Run in a 512 KB tmpfs (tests/small_fs.py), as a subprocess: an abort is a signal."""
+    import sys
+    from small_fs import run_small
+    ref, _ = _open(native, SO100)
+    small = tmp_path / "small"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    p, left = run_small([sys.executable, "-c", _EXPORT_SMALL, ref.root, small / "o"], small, size="512k", env=env)
+    assert p.returncode == 3, (p.returncode, p.stdout[-600:], p.stderr[-600:])
+    assert "OMX_E_IO" in p.stdout and f"`{small / 'o'}/" in p.stdout and "no space left" in p.stdout, p.stdout
+    assert left == [], left

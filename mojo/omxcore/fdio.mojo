@@ -57,7 +57,12 @@ def write_all(fd: Int, addr: Int, count: Int) -> Int:
 
 
 def sync_fd(fd: Int) -> Int:
-    """fsync(fd): 0, or its errno (EINVAL, a file that cannot be synced, such as a pipe, counts as done)."""
+    """fsync(fd): 0, or its errno (EINVAL, a file that cannot be synced, such as a pipe, counts as done). On macOS fsync only hands the
+    data to the drive, which may hold it in its cache: F_FULLFSYNC (fcntl 51) asks the drive to write it out, plain fsync where the
+    file system refuses it (F-231e)."""
+    comptime if CompilationTarget.is_macos():
+        if external_call["fcntl", Int32](Int32(fd), Int32(51), Int32(0)) == 0:
+            return 0
     while True:
         if external_call["fsync", Int32](Int32(fd)) == 0:
             return 0

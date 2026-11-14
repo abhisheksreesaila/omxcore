@@ -1198,6 +1198,23 @@ def test_robot_sql_out_on_a_full_disk_is_an_io_error_and_leaves_nothing(mx, tmp_
     assert p.stderr == "" and left == [], (p.stderr, left)
 
 
+def test_export_on_a_full_disk_is_an_io_error_and_leaves_nothing(mx, tmp_path):
+    """F-231e: `mx robot export --out` copied a video with FileHandle.write_bytes, which aborted on a full disk (ABORT, SIGILL, exit
+    132) and left o/.omx-export-tmp/.../file-000.mp4.omx-part. Now OMX_E_IO naming the file in --out, exit 1, and nothing left: not
+    the staging folder, not --out (which the export made)."""
+    from small_fs import run_small
+    snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    small = tmp_path / "small"
+    out = small / "o"
+    p, left = run_small([mx, "robot", "export", SO100, "--episodes", "0", "--out", out, "--json"], small, size="512k")
+    assert p.returncode == 1 and "ABORT" not in p.stderr, (p.returncode, p.stdout[-400:], p.stderr[-600:])
+    e = json.loads(p.stdout)["error"]
+    assert e["code"] == "OMX_E_IO" and f"`{out}/" in e["message"] and "no space left" in e["message"] and ".omx-export-tmp" not in e["message"], e
+    assert p.stderr == "" and left == [], (p.stderr, left)
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("ext", ["npy", "raw"])
 def test_decode_out_on_a_full_disk_is_an_io_error_and_leaves_nothing(mx, native, tmp_path, ext, mode):
@@ -1259,3 +1276,76 @@ def test_a_file_after_a_joins_on_condition_is_a_from_item(mx, tmp_path):
     p = subprocess.run([str(mx), "sql", q], capture_output=True, text=True, cwd=tmp_path)
     assert p.returncode == 0, p.stdout + p.stderr
     assert json.loads(p.stdout)["rows"] == [[4 * 3 * 3 * 3]]                 # 4 episodes of 3 moments, joined three ways
+
+
+def test_robot_out_refuses_a_pipe_or_a_device_and_keeps_a_replaced_files_mode(mx, tmp_path):
+    """F-231e: `mx robot --out` is a new file or, with --force, a replaced one: a pipe, a device or a socket at --out (through a link
+    too: /dev/stdout) is refused even with --force (it was replaced by a regular file; as root, /dev/null would be), and a regular file
+    replaced with --force keeps its mode (a mode-600 result became 644). A link is still replaced, its target left alone."""
+    import threading
+    snapshot(SO100)
+    q = "SELECT episode_index FROM episodes ORDER BY episode_index LIMIT 3"
+    fifo = tmp_path / "pipe.json"
+    os.mkfifo(fifo)
+    for extra in ([], ["--force"]):
+        e = error(mx, ["robot", "sql", SO100, q, "--out", fifo] + extra, "OMX_E_ARG")
+        assert "not a regular file" in e["message"] and "stdout" in e["hint"], e
+        e = error(mx, ["robot", "sql", SO100, q, "--out", "/dev/stdout"] + extra, "OMX_E_ARG")
+        assert "not a regular file" in e["message"], e
+    assert fifo.is_fifo()
+    got = []
+    def drain():                                         # (a reader, so a write into the FIFO would not block the test)
+        with open(fifo, "rb") as f:
+            got.append(f.read())
+    t = threading.Thread(target=drain, daemon=True)
+    t.start()
+    error(mx, ["robot", "sql", SO100, q, "--out", fifo, "--force"], "OMX_E_ARG")
+    with open(fifo, "wb"):
+        pass
+    t.join(timeout=30)
+    assert got == [b""] and fifo.is_fifo()
+    for fmt in ("json", "parquet"):
+        out = tmp_path / f"private.{fmt}"
+        out.write_text("old")
+        out.chmod(0o600)
+        run(mx, ["robot", "sql", SO100, q, "--format", fmt, "--out", out, "--force"])
+        assert out.stat().st_mode & 0o7777 == 0o600 and out.read_bytes() != b"old", oct(out.stat().st_mode)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    victim.chmod(0o600)
+    link = tmp_path / "link.json"
+    link.symlink_to(victim)
+    run(mx, ["robot", "sql", SO100, q, "--out", link, "--force"])
+    assert victim.read_text() == "keep me" and not link.is_symlink() and link.stat().st_mode & 0o7777 == 0o600
+    assert _no_temp_left(tmp_path) == []
+
+
+def test_cleanup_lists_from_the_environment_are_ignored(mx, tmp_path):
+    """F-231e: robot_exit unlinked the files named by OMXCORE_MX_TMP_0/1 and removed the empty folders in OMXCORE_MX_MADE as it found
+    them in the environment, so `OMXCORE_MX_TMP_0=precious.txt mx robot sql <ds> "SELECT nope ..."` deleted the file. mx unsets them
+    at startup: they only ever hold what this process made."""
+    snapshot(SO100)
+    precious = tmp_path / "precious.txt"
+    precious.write_text("keep me")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    env = dict(os.environ, OMXCORE_MX_TMP_0=str(precious), OMXCORE_MX_TMP_1=str(precious), OMXCORE_MX_MADE=str(empty) + "\n")
+    got, _, _ = run(mx, ["robot", "sql", SO100, "SELECT nope FROM episodes", "--json"], 1, env=env)
+    assert got["error"]["code"] == "OMX_E_ARG"
+    got, _, _ = run(mx, ["robot", "sql", SO100, "SELECT nope FROM episodes", "--out", tmp_path / "a" / "o.json", "--json"], 1, env=env)
+    assert got["error"]["code"] == "OMX_E_ARG"
+    assert precious.read_text() == "keep me" and empty.is_dir() and not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_ctrl_c_removes_the_folders_mx_made(mx, tmp_path, mode):
+    """F-231e: a Ctrl-C (SIGINT) after --out's folders were made left them behind (the handler only unlinked a fallback temp name,
+    and was not set at all on the O_TMPFILE path). OMXCORE_MX_TEST_HOOK=sigint-before-commit raises SIGINT with the file written:
+    the process dies of the signal and nothing is left, folders included; a folder that was there stays."""
+    snapshot(SO100)
+    (tmp_path / "kept").mkdir()
+    env = dict(os.environ, OMXCORE_MX_TEST_HOOK="sigint-before-commit" + ("," + mode if mode else ""))
+    p = subprocess.run([str(mx), "robot", "sql", SO100, "SELECT 1 AS a", "--out", tmp_path / "kept" / "a" / "b" / "o.json", "--json"],
+                       capture_output=True, text=True, env=env)
+    assert p.returncode == -2, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    assert sorted(x.name for x in tmp_path.rglob("*")) == ["kept"]
