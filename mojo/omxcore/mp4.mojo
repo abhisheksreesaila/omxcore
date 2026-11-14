@@ -25,6 +25,9 @@ from std.collections import List
 comptime CODEC_AV1 = "av01"
 
 
+comptime MP4_MAX_SAMPLES = 1 << 22     # samples a track may hold (19 h at 60 fps; LeRobot files hold 10-20 thousand)
+comptime MP4_MAX_SIDE = 8192            # NVDEC's largest AV1 picture on Ampere (cuvidGetDecoderCaps)
+
 struct Mp4Video(Movable):
     """One video track's sample table, in decode order (the order of the bytes)."""
     var path: String
@@ -317,6 +320,9 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
     v.codec = entry.kind
     v.width = _u16(b, entry.start + 32)
     v.height = _u16(b, entry.start + 34)
+    if v.width > MP4_MAX_SIDE or v.height > MP4_MAX_SIDE:
+        raise Error("mp4: the sample description says " + String(v.width) + "x" + String(v.height) +
+                    ", past the decoder's " + String(MP4_MAX_SIDE) + "x" + String(MP4_MAX_SIDE) + " (corrupt file)")
     if v.codec == CODEC_AV1:
         var kids = _boxes(b, entry.start + 86, entry.end)
         for k in range(len(kids)):
@@ -331,6 +337,9 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
     _need(stsz, stsz.body, 12)
     var uniform = _u32(b, stsz.body + 4)
     var n = _u32(b, stsz.body + 8)
+    if n > MP4_MAX_SAMPLES:              # before any per-sample list: a few hundred bytes must not ask for gigabytes
+        raise Error("mp4: the `stsz` box says " + String(n) + " samples, more than this reader takes (" +
+                    String(MP4_MAX_SAMPLES) + ", ~19 hours at 60 fps): corrupt file, or split it")
     if uniform == 0:
         _table(stsz, stsz.body + 12, n, 4)
     elif n > file_size // uniform:

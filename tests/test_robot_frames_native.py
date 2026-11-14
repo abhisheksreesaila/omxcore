@@ -268,8 +268,8 @@ def _malformed(tmp_path):
     assert boxes[b"moov"][0] > boxes[b"mdat"][0], "the SO-100 file keeps moov after mdat (the cases assume it)"
     cases = {
         "stss_count": (_patch_u32(moov, _STBL + [b"stss"], 12, 50_000_000), "`stss` box says it holds 50000000 entries"),
-        "stsz_count": (_patch_u32(moov, _STBL + [b"stsz"], 16, 50_000_000), "`stsz` box says it holds 50000000 entries"),
-        "stsz_uniform": (_patch_u32(_patch_u32(moov, _STBL + [b"stsz"], 12, 1), _STBL + [b"stsz"], 16, 2**31),
+        "stsz_count": (_patch_u32(moov, _STBL + [b"stsz"], 16, 4_000_000), "`stsz` box says it holds 4000000 entries"),
+        "stsz_uniform": (_patch_u32(_patch_u32(moov, _STBL + [b"stsz"], 12, 100_000), _STBL + [b"stsz"], 16, 4_000_000),
                          "more than the file holds"),
         "stco_count": (_patch_u32(moov, _STBL + [b"stco"], 12, 2**32 - 1), "`stco` box says it holds"),
         "stts_count": (_patch_u32(moov, _STBL + [b"stts"], 12, 2**32 - 1), "`stts` box says it holds"),
@@ -289,6 +289,9 @@ def _malformed(tmp_path):
     offs = [int.from_bytes(moov[s + 16 + 4 * k:s + 20 + 4 * k], "big") for k in range(count)]
     offs[0] = 2**63 - 1
     co64 = (16 + 8 * count).to_bytes(4, "big") + b"co64" + bytes(4) + count.to_bytes(4, "big") + b"".join(o.to_bytes(8, "big") for o in offs)
+    cases["stsz_uniform_huge"] = (_patch_u32(_patch_u32(moov, _STBL + [b"stsz"], 12, 1), _STBL + [b"stsz"], 16, 2**30),
+                                  "more than this reader takes")
+    cases["stsd_65535"] = (_patch_u32(moov, _STBL + [b"stsd"], 16 + 32, (65535 << 16) | 65535), "past the decoder's 8192x8192")
     cases["co64_offset_2^63"] = (_replace(moov, _STBL + [b"stco"], co64), "lies past the end of the file")
     out = {}
     for name, (m, msg) in cases.items():
