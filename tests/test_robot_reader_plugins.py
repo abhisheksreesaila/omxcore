@@ -17,6 +17,8 @@
 - F-241c: an OmxError whose status is not a failure (0, positive, unknown) is PluginError; KeyboardInterrupt / SystemExit in
   a callback (open, decode, probe) is raised in Python once the C call returns; a reader's own `seconds` must be FLOAT,
   present, finite and 0 or more.
+- F-241d: an interrupt is held for the thread whose C call ran the callback (another thread's calls never see it); a reader's
+  close() interrupted is raised by Dataset.close.
 Runs in both environments (no h5py: plugins/aloha_hdf5 is tests/test_robot_aloha_hdf5.py).
 """
 import ctypes as C
@@ -466,6 +468,62 @@ def test_an_interrupt_inside_a_probe_is_raised_once_auto_returns(robot, tmp_path
     robot.plugins.register(Reader(uniq("ctrl_c_probe"), score=score))
     with pytest.raises(KeyboardInterrupt):
         robot.open(str(d), reader="auto")
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_is_held_for_the_thread_whose_call_ran_the_callback(robot, folder, exc):
+    """F-241d (the F-241c re-review's repro): thread A's reader raises while thread B loops on unrelated imports. A gets the
+    exception from its own call; B never sees it (F-241c held it process-wide, and B's next _check raised A's Ctrl-C)."""
+    import threading
+    import time
+    from omxcore.robot import _lib
+
+    def make(name):
+        time.sleep(0.3)                              # B is mid-loop when A's callback raises
+        raise exc("from reader A")
+    r = Reader(uniq("thread_a"), make=make)
+    robot.plugins.register(r)
+    got, stop = {}, threading.Event()
+
+    def b_loop():
+        n = 0
+        try:
+            while not stop.is_set():
+                with _lib.result_from_arrow(pa.table({"i": [1]})):
+                    n += 1
+            got["B"] = n
+        except BaseException as e:                   # (a SystemExit would end the thread silently: caught to be seen)
+            got["B"] = e
+    tb = threading.Thread(target=b_loop)
+    tb.start()
+    try:
+        with pytest.raises(exc, match="from reader A"):
+            robot.open(str(folder), reader=r.name)
+        time.sleep(0.2)                              # B keeps calling after A's interrupt
+    finally:
+        stop.set()
+        tb.join()
+    assert isinstance(got["B"], int) and got["B"] > 0, got["B"]
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_inside_a_readers_close_is_raised_by_close(robot, folder, exc):
+    """F-241d nit: the reader's close (void in C) swallowed Ctrl-C; it is held and raised by Dataset.close, never by a later call."""
+    r = Reader(uniq("ctrl_c_close"))
+    ds = open_with(robot, r, folder)
+
+    def boom():
+        raise exc()
+    src_close = Source.close
+    try:
+        Source.close = lambda self: boom()
+        with pytest.raises(exc):
+            ds.close()
+    finally:
+        Source.close = src_close
+    ds = open_with(robot, Reader(uniq("after_close")), folder)               # nothing left held
+    assert ds.decode(0, [0.0], device="cpu").numpy().shape == (1, 3, 4, 6)
+    ds.close()
 
 
 @pytest.mark.parametrize("seconds, word", [([float("nan"), 0.5], "has seconds nan"), ([0.5, -0.5], "episode 1 has seconds -0.5"),

@@ -19,11 +19,14 @@ plugins' path into the engine.
   stream that needed 18.4 GB and aborted the process, both in one batch and with the width arriving in a later batch), run
   under an address-space limit in a subprocess so a regression fails the test instead of the machine; text, vector and row
   bytes of every batch add up against one budget (OMXCORE_IMPORT_BUDGET lowers it for the test), repeated words count once.
+- F-241d: a new word counts its real cost (2 x its bytes + 192: distinct short words under an address-space limit are refused,
+  never an abort); each column is allocated once for the stream's rows (the batches are held until the stream ends).
 Runs in both environments.
 """
 import ctypes as C
 import datetime
 import decimal
+import os
 
 import numpy as np
 import pyarrow as pa
@@ -522,13 +525,86 @@ def test_rows_vectors_and_text_share_the_one_budget(lib, monkeypatch):
     n = 20_000
     t = pa.table({"i": pa.array(np.arange(n)),                                                      # 9 bytes a row: 180 KB
                   "v": pa.FixedSizeListArray.from_arrays(pa.array(np.zeros(n * 8, np.float32)), 8),  # 32 + 9 a row: 820 KB
-                  "w": pa.array([f"{i:08d}" for i in range(n)])})                                   # 9 + 2 * 8 + 16 a row: 820 KB
+                  "w": pa.array([f"{i:08d}" for i in range(n)])})                                   # 9 + 2 * 8 + 192 a row: 4.34 MB
     assert roundtrip(lib, t).num_rows == n
-    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(1_200_000))
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(5_000_000))                                # F-241d: a word's real cost
     for col in ("i", "v", "w"):
         assert roundtrip(lib, t.select([col])).num_rows == n, col           # each alone fits
     with pytest.raises(Exception, match="more than the import's budget"):
         roundtrip(lib, t)
+
+
+_WORDS_UNDER_LIMIT = r"""
+import resource, sys
+import numpy as np, pyarrow as pa
+from omxcore.robot import _lib
+n, room = int(sys.argv[1]), int(sys.argv[2])
+per = n // 16
+batches = [pa.record_batch([pa.array(np.char.zfill(np.arange(b * per, (b + 1) * per).astype(str), 8).astype(object), pa.string())],
+                           names=["w"]) for b in range(16)]
+with _lib.result_from_arrow(pa.table({"w": ["warm"]})):           # the runtime up before the limit is measured
+    pass
+vm = int([l for l in open("/proc/self/status") if l.startswith("VmSize")][0].split()[1]) * 1024
+resource.setrlimit(resource.RLIMIT_AS, (vm + room, vm + room))    # `room` more than now: a regression aborts this child only
+try:
+    with _lib.result_from_arrow(pa.RecordBatchReader.from_batches(batches[0].schema, iter(batches))) as r:
+        print("IMPORTED", r.to_arrow().num_rows)
+except Exception as e:
+    print("REFUSED", type(e).__name__, str(e))
+"""
+
+
+def test_unique_short_words_are_counted_at_their_real_cost(lib):
+    """The F-241c re-review's repro, scaled down: 6M distinct 8-byte words were counted 41 bytes each (246 MB, inside a 256 MiB
+    budget) but take ~200 in the engine (1.2 GB), so under an address-space limit of 768 MB more the import aborted the process
+    (`alloc failed`, SIGILL). Each word now counts 2 x 8 + 192 bytes: refused cleanly, before the limit is reached."""
+    import os
+    import subprocess
+    import sys
+    p = subprocess.run([sys.executable, "-c", _WORDS_UNDER_LIMIT, "6000000", str(768 << 20)], capture_output=True, text=True,
+                       timeout=300, env=dict(os.environ, PYTHONPATH=_shim(), OMXCORE_IMPORT_BUDGET=str(256 << 20)))
+    assert p.returncode == 0, (p.returncode, p.stdout[-2000:], p.stderr[-3000:])
+    out = p.stdout.strip().splitlines()[-1]
+    assert out.startswith("REFUSED FormatError"), out
+    assert "new word of 8 bytes" in out and "more than the import's budget" in out, out
+
+
+_PEAK = r"""
+import gc, sys
+import numpy as np, pyarrow as pa
+from omxcore.robot import _lib
+kind, per = sys.argv[1], int(sys.argv[2])
+def st(k):
+    return int([l for l in open("/proc/self/status") if l.startswith(k)][0].split()[1]) * 1024
+if kind == "int":
+    batches = [pa.record_batch([pa.array(np.arange(b * per, (b + 1) * per, dtype=np.int64))], names=["i"]) for b in range(16)]
+else:
+    batches = [pa.record_batch([pa.FixedSizeListArray.from_arrays(pa.array(np.ones(per * 768, np.float32)), 768)], names=["v"])
+               for b in range(16)]
+with _lib.result_from_arrow(pa.table({"w": [1]})):
+    pass
+gc.collect()
+base = st("VmRSS")
+open("/proc/self/clear_refs", "w").write("5")                     # VmHWM from here
+r = _lib.result_from_arrow(pa.RecordBatchReader.from_batches(batches[0].schema, iter(batches)))
+print(st("VmHWM") - base)
+"""
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="Linux: the peak is read from /proc")
+@pytest.mark.parametrize("kind, per, counted", [("int", 2_000_000, 16 * 2_000_000 * 9),
+                                                ("vector", 10_000, 16 * 10_000 * (9 + 768 * 4))])
+def test_a_stream_of_batches_peaks_at_what_it_counts(lib, kind, per, counted):
+    """F-241d (the re-review's item 2): 16 batches grew each column by doubling, and the allocator keeps every freed buffer, so
+    50M int64 rows peaked at 1.4x what was counted (768-float vectors 1.65x). The batches are now held until the stream ends
+    and each column allocated once: the peak (this child's RSS high-water during the import) is within 5% of the count."""
+    import subprocess
+    import sys
+    p = subprocess.run([sys.executable, "-c", _PEAK, kind, str(per)], capture_output=True, text=True, timeout=300,
+                       env=dict(os.environ, PYTHONPATH=_shim()))
+    assert p.returncode == 0, (p.returncode, p.stdout[-2000:], p.stderr[-3000:])
+    peak = int(p.stdout.strip().splitlines()[-1])
+    assert peak <= counted * 1.05, (kind, peak, counted, peak / counted)
 
 
 @pytest.mark.parametrize("value", ["garbage", "-5", str(1 << 62)])
