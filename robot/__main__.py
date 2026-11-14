@@ -101,13 +101,13 @@ def _main(argv=None):
     a = p.parse_args(argv)
     _Parser.json_errors = a.json                         # what argparse read decides from here on
 
-    from . import open_lerobot, describe
+    from ._ref.dataset import open_lerobot, describe      # the CLI keeps the reference until F-231 (no deprecation noise)
     if a.cmd == "describe":
         r = describe(open_lerobot(a.dataset, videos=False))
     elif a.cmd == "embed":
         import pyarrow as pa
         from .plugins import load_embedder
-        from .search import Index
+        from ._ref.search import Index
         plugin, parts, stats = load_embedder(a.embedder), [], {}      # the model lives in the plugin (F-230)
         for name in a.datasets:
             ds = open_lerobot(name)
@@ -125,7 +125,7 @@ def _main(argv=None):
         r = {"index": a.out, "moments": sum(len(t) for t in parts), "per_dataset": stats,
              "embedder": {"model_id": plugin.model_id, "dim": plugin.dim, "normalized": plugin.normalized}}
     elif a.cmd == "search":
-        from .search import Index
+        from ._ref.search import Index
         plugin = None
         if a.embedder:
             from .plugins import load_embedder
@@ -134,7 +134,7 @@ def _main(argv=None):
         q = a.phrase if a.phrase else (a.like[0] if len(a.like) == 1 else a.like)
         r = idx.search(q, k=a.k, where=a.where, unit=a.unit)
     else:
-        from .exporter import export
+        from ._ref.exporter import export
         ds = open_lerobot(a.dataset)
         if a.from_search:
             rows = json.loads(open(a.from_search).read())

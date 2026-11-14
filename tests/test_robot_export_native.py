@@ -1,7 +1,7 @@
 """F-229: a LeRobot v3 dataset exported by the engine (robot/export.mojo through the C interface: omxcore.robot.native.Dataset.export)
 - loads in lerobot 0.7's LeRobotDataset, and every checked frame, action, state, timestamp and task equals what lerobot reads from the
   source dataset (frames bit for bit: the video is linked, not re-encoded, D-R11);
-- equals the Python reference's export (robot/exporter.py) of the same episodes: the data file table for table (types and values), the
+- equals the Python reference's export (robot/_ref/exporter.py) of the same episodes: the data file table for table (types and values), the
   episodes file's non-stats columns, info.json but `exported_from`, tasks.parquet byte for byte, stats.json and the per-episode stats
   (their Arrow types, list<double> / list<int64> / the cameras' (C, 1, 1) lists, and their values in float64);
 - F-229 review: info.json paths that would write through a link into the source are refused with the source unchanged; a failed

@@ -1,6 +1,6 @@
 """F-230: the engine through its C interface from Python (omxcore.robot.native over libomxcore_robot.so) gives the
 reference's answers on real data:
-- search: the torch reference (robot/search.py `Index`, the oracle) on build/robotics/index.parquet (29k moments), every
+- search: the torch reference (robot/_ref/search.py `Index`, the oracle) on build/robotics/index.parquet (29k moments), every
   unit, with filters and exclusions, CPU and GPU, compared as tests/test_robot_search_native.py compares the probe;
 - frames: PyAV (FFmpeg + libdav1d on the CPU) on LeRobot files, as tests/test_robot_frames_native.py does, and the
   zero-copy device frames read by torch through __cuda_array_interface__ equal the host copy.

@@ -15,7 +15,7 @@ cache is warm after the warm-up run):
             engine: VectorIndex(add_rows, build on the GPU, group_vector, search group_mean, exclude the example)
             stack: torch index_add group means on the GPU + faiss GpuIndexFlatIP over torch tensors (torch_utils);
             its StandardGpuResources made once a process (the engine's GPU context is also kept)
-  export    the k episodes + the example as a LeRobot v3 dataset: robot/exporter.py (Python) in BOTH stacks, with its
+  export    the k episodes + the example as a LeRobot v3 dataset: robot/_ref/exporter.py (Python) in BOTH stacks, with its
             own Python open of the dataset: F-229 (the engine's native export) is not merged yet, so this stage is
             the same code on both sides and marked "python export"
 Answers checked equal before any time counts: the same selected episodes; frames within 3/255 MAD; the same k episodes
@@ -243,7 +243,7 @@ def main():
         payload["datasets"].append({"dataset": ds, "plan": cfg, "check": check, "results": res})
     payload["state_after"] = C.machine_state()
     notes += ["every run opens the dataset afresh; ms = median (min-max) over repeats after one warm-up run",
-              "export is robot/exporter.py in both stacks (F-229 native export not merged): equal by construction",
+              "export is robot/_ref/exporter.py in both stacks (F-229 native export not merged): equal by construction",
               "engine search includes a host round trip of the vectors (VectorIndex takes host rows only)"]
     C.write_report("fused", payload, rows, ["dataset", "stack", "stage", "ms median (min-max)", "check"], notes, a.quick)
 

@@ -1,5 +1,5 @@
 """F-225: the engine's native search (mojo/omxcore/vector.mojo, through mojo/tools/vector_probe.mojo) equals the Python
-reference (robot/search.py, torch) on the real pool, every mode, CPU and GPU; and it is at least as fast warm."""
+reference (robot/_ref/search.py, torch) on the real pool, every mode, CPU and GPU; and it is at least as fast warm."""
 import json
 import subprocess
 import time

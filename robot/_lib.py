@@ -1,0 +1,670 @@
+"""The engine's robot primitives through their C interface (F-230): a thin ctypes layer over libomxcore_robot.so.
+
+The C library (include/omxcore_robot.h, built by `pixi run bash scripts/build_robot_capi.sh`) is the engine's public
+API; this module is one client of it, with the same rules as any other (docs/c-api.md). No torch is imported here.
+
+    from omxcore.robot.native import VectorIndex, Video, UNIT_GROUP_MEAN
+    idx = VectorIndex(768, model_id="google/embeddinggemma-2", normalized=True)
+    idx.add_rows(vectors, groups)                    # float32 (n, 768), int64 (n,) or None
+    idx.build(gpu=True)
+    ids, scores = idx.search(q, k=10, unit=UNIT_GROUP_MEAN, keep=bool_mask, exclude=[3, 9])
+    with Video(path) as v:
+        frames = v.frames([0.0, 1.5])                # uint8 (2, 3, H, W) on the host (NumPy)
+    with Dataset(lerobot_folder) as ds:              # F-227: a LeRobot v3 dataset opened where it sits
+        ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")     # a pyarrow Table
+        ds.frames(3, [0.0, 0.5])                     # uint8 (2, 3, H, W): episode 3's first camera
+        with v.frames_device([0.0, 1.5]) as dev:     # on the GPU: torch.as_tensor(dev, device="cuda") is zero copy
+            ...                                      # leaving the block waits for torch's work on it, then frees it
+
+The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of this checkout. Errors raise the
+`omxcore.robot.errors` class of the C status (F-234: `ArgError` a ValueError, `FileError` a FileNotFoundError,
+`BudgetError` a MemoryError with `.needed` / `.available` / `.max_frames`, ...; all `OmxError` with `.status`, `.code`,
+`.message`, `.hint`). Every method of a closed object raises `ClosedError` (a ValueError), as a closed file does.
+`EngineError` and `NoGPUError` stay importable from here (EngineError is OmxError).
+"""
+from __future__ import annotations
+
+import ctypes as C
+import os
+from pathlib import Path
+
+import numpy as np
+
+from .errors import (STATUS, OmxError, EngineError, NoGPUError, ClosedError, ArgError, FileError, from_status)
+
+UNIT_ROWS, UNIT_GROUP_MAX, UNIT_GROUP_MEAN = 0, 1, 2
+DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU = -1, 0, 1
+MAX_K = 512
+ABI_VERSION = 2
+_UNITS = {"rows": UNIT_ROWS, "moment": UNIT_ROWS, "group_max": UNIT_GROUP_MAX, "max": UNIT_GROUP_MAX,
+          "group_mean": UNIT_GROUP_MEAN, "mean": UNIT_GROUP_MEAN}
+_DEVICES = {"auto": DEVICE_AUTO, "cpu": DEVICE_CPU, "gpu": DEVICE_GPU, "cuda": DEVICE_GPU}
+
+
+class _Handle:
+    """An owned C handle: `_live()` is it, or ClosedError once closed."""
+    _h = None
+
+    def _live(self) -> C.c_void_p:
+        h = getattr(self, "_h", None)
+        if h is None or not h.value:
+            raise ClosedError(f"this {type(self).__name__} is closed")
+        return h
+
+    @property
+    def closed(self) -> bool:
+        h = getattr(self, "_h", None)
+        return h is None or not h.value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def library_path() -> Path:
+    env = os.environ.get("OMXCORE_ROBOT_LIB")
+    return Path(env) if env else Path(__file__).resolve().parent.parent / "build" / "libomxcore_robot.so"
+
+
+_lib = None
+_ARROW_SIG = {
+    "omx_result_arrow": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_void_p]),
+    "omx_result_arrow_stream": (C.c_int32, [C.c_void_p, C.c_int64, C.c_void_p]),
+    "omx_dataset_table_arrow": (C.c_int32, [C.c_void_p, C.c_char_p, C.c_void_p, C.c_void_p]),
+    "omx_dataset_table_arrow_stream": (C.c_int32, [C.c_void_p, C.c_char_p, C.c_int64, C.c_void_p]),
+    "omx_result_column_data": (C.c_void_p, [C.c_void_p, C.c_int64]),
+}
+_STREAM_BYTES = 40                                     # sizeof(struct ArrowArrayStream)
+
+
+def has_arrow() -> bool:
+    """Whether the library exports tables through the Arrow C Data Interface (F-235); else Result copies column by column."""
+    return hasattr(lib(), "omx_result_arrow_stream")
+
+
+def _import_stream(export):
+    """A pyarrow RecordBatchReader over the ArrowArrayStream that `export(address)` fills (pyarrow moves the struct out, so this
+    buffer may go at once; the stream and every batch keep the engine's columns alive until pyarrow releases them)."""
+    import pyarrow as pa
+    st = (C.c_byte * _STREAM_BYTES)()
+    _check(export(C.addressof(st)))
+    return pa.RecordBatchReader._import_from_c(C.addressof(st))
+
+
+def lib() -> C.CDLL:
+    """The loaded C library, its signatures declared once."""
+    global _lib
+    if _lib is not None:
+        return _lib
+    p = library_path()
+    if not p.exists():
+        raise FileError(f"{p} is not built", hint="run `pixi run bash scripts/build_robot_capi.sh` (or point "
+                        "OMXCORE_ROBOT_LIB at the library)")
+    L = C.CDLL(str(p))
+    i32, i64, ptr, f64 = C.c_int32, C.c_int64, C.c_void_p, C.c_double
+    sig = {
+        "omx_robot_abi_version": (i32, []), "omx_last_error": (C.c_char_p, []),
+        "omx_last_error_hint": (C.c_char_p, []), "omx_last_error_budget": (i32, [ptr]), "omx_status_name": (C.c_char_p, [i32]),
+        "omx_gpu_available": (i32, []), "omx_nvdec_available": (i32, []),
+        "omx_vec_create": (i32, [i64, ptr]), "omx_vec_free": (None, [ptr]),
+        "omx_vec_add_rows": (i32, [ptr, ptr, i64, ptr]), "omx_vec_build": (i32, [ptr, i64]),
+        "omx_vec_dim": (i64, [ptr]), "omx_vec_rows": (i64, [ptr]), "omx_vec_groups": (i64, [ptr]),
+        "omx_vec_on_gpu": (i32, [ptr]), "omx_vec_group_vector": (i32, [ptr, ptr, i64, ptr]),
+        "omx_vec_search": (i32, [ptr, ptr, i64, i64, i64, ptr, i64, ptr, i64, i64, ptr, ptr, ptr]),
+        "omx_vec_set_embedder": (i32, [ptr, C.c_char_p, i64, i64]), "omx_vec_model_id": (C.c_char_p, [ptr]),
+        "omx_vec_normalized": (i32, [ptr]),
+        "omx_video_open": (i32, [C.c_char_p, ptr]), "omx_video_free": (None, [ptr]),
+        "omx_video_width": (i64, [ptr]), "omx_video_height": (i64, [ptr]), "omx_video_frame_count": (i64, [ptr]),
+        "omx_video_duration": (f64, [ptr]), "omx_video_frames": (i32, [ptr, ptr, i64, ptr, i64]),
+        "omx_video_frames_device": (i32, [ptr, ptr, i64, ptr]), "omx_frames_device_ptr": (C.c_size_t, [ptr]),
+        "omx_frames_shape": (i32, [ptr, ptr]), "omx_frames_device_id": (i64, [ptr]),
+        "omx_frames_copy_to_host": (i32, [ptr, ptr, i64]), "omx_frames_free": (None, [ptr]),
+        "omx_dataset_open": (i32, [C.c_char_p, ptr]), "omx_dataset_free": (None, [ptr]),
+        "omx_dataset_episodes": (i64, [ptr]), "omx_dataset_frame_count": (i64, [ptr]), "omx_dataset_fps": (f64, [ptr]),
+        "omx_dataset_robot": (C.c_char_p, [ptr]), "omx_dataset_camera_count": (i64, [ptr]),
+        "omx_dataset_camera": (C.c_char_p, [ptr, i64]),
+        "omx_dataset_decoders_open": (i64, [ptr]),
+        "omx_dataset_sql": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]), "omx_dataset_table": (i32, [ptr, C.c_char_p, ptr]),
+        "omx_dataset_frames": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr, i64]),
+        "omx_dataset_frames_device": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]),
+        "omx_dataset_frame_size": (i32, [ptr, C.c_char_p, i64, ptr]),
+        "omx_result_free": (None, [ptr]), "omx_result_rows": (i64, [ptr]), "omx_result_columns": (i64, [ptr]),
+        "omx_result_column_name": (i64, [ptr, i64, ptr, i64]), "omx_result_column_kind": (i64, [ptr, i64]),
+        "omx_result_column_scale": (i64, [ptr, i64]), "omx_result_column_dim": (i64, [ptr, i64]),
+        "omx_result_valid": (i32, [ptr, i64, ptr, i64]), "omx_result_int64": (i32, [ptr, i64, ptr, i64]),
+        "omx_result_float64": (i32, [ptr, i64, ptr, i64]), "omx_result_vectors": (i32, [ptr, i64, ptr, i64]),
+        "omx_result_word_count": (i64, [ptr, i64]), "omx_result_word": (C.c_char_p, [ptr, i64, i64]),
+        "omx_dataset_export": (i32, [ptr, ptr, i64, C.c_char_p]),
+        "omx_dataset_export_moments": (i32, [ptr, ptr, ptr, ptr, i64, C.c_char_p]),
+    }
+    L.omx_robot_abi_version.restype, L.omx_robot_abi_version.argtypes = i32, []
+    if L.omx_robot_abi_version() != ABI_VERSION:       # before the other names: an older library lacks some of them
+        raise ImportError(f"{p}: ABI {L.omx_robot_abi_version()}, this module speaks {ABI_VERSION} (rebuild it: "
+                          "`pixi run bash scripts/build_robot_capi.sh`)")
+    for name, (res, args) in sig.items():
+        f = getattr(L, name)
+        f.restype, f.argtypes = res, args
+    for name, (res, args) in _ARROW_SIG.items():       # F-235; an ABI 2 library built before it lacks them: the copy path then
+        if hasattr(L, name):
+            f = getattr(L, name)
+            f.restype, f.argtypes = res, args
+    _lib = L
+    return L
+
+
+def _check(status: int):
+    """Raise the errors-module class of a failing status, with the library's message and hint (and a budget's numbers)."""
+    if status == 0:
+        return
+    L = lib()
+    msg = (L.omx_last_error() or b"").decode("utf-8", "replace")
+    hint = (L.omx_last_error_hint() or b"").decode("utf-8", "replace")
+    budget = {}
+    if status == -9:
+        b = (C.c_int64 * 3)()
+        if L.omx_last_error_budget(b):
+            budget = {"needed": b[0], "available": b[1], "max_frames": b[2]}
+    raise from_status(status, msg, hint, **budget)
+
+
+def _addr(a: np.ndarray) -> int:
+    return a.ctypes.data if a.size else 0
+
+
+def gpu_available() -> bool:
+    return bool(lib().omx_gpu_available())
+
+
+def nvdec_available() -> bool:
+    return bool(lib().omx_nvdec_available())
+
+
+def bitmap(mask) -> np.ndarray:
+    """A boolean mask as the engine's filter bitmap (Arrow layout: bit i of byte i // 8)."""
+    return np.packbits(np.asarray(mask, bool), bitorder="little")
+
+
+def _keep_bitmap(keep, packed, ids):
+    """`keep` (a boolean mask, one entry an id) or `packed` (a ready bitmap) as uint8 bytes, or None. Only a bool mask
+    is packed here: a uint8 array of 0 / 1 and a packed bitmap look alike, so any other dtype is refused. The length
+    must match the `ids` the unit has exactly (a mask one short packs into the same bytes and would drop the last id
+    silently): `ids` entries for keep=, ceil(ids / 8) bytes for bitmap= (exactly: stricter on purpose than the C
+    header's "must cover every id", so a bitmap built for another index is caught)."""
+    if keep is not None and packed is not None:
+        raise ArgError("pass keep= (a boolean mask) or bitmap= (packed bytes), not both")
+    if packed is not None:
+        b = np.asarray(packed)
+        if b.dtype != np.uint8 or b.ndim != 1:
+            raise TypeError(f"bitmap= is packed uint8 bytes (Arrow layout, see native.bitmap), got {b.dtype} {b.shape}")
+        if ids is not None and b.size != (ids + 7) // 8:
+            raise ArgError(f"bitmap= has {b.size} bytes, {(ids + 7) // 8} wanted for {ids} ids")
+        return np.ascontiguousarray(b)
+    if keep is None:
+        return None
+    m = np.asarray(keep)
+    if m.dtype != np.bool_:
+        raise TypeError(f"keep= is a boolean mask with one entry an id, got dtype {m.dtype}: for 0 / 1 values pass "
+                        "keep=mask.astype(bool); for a packed bitmap pass bitmap=")
+    m = m.reshape(-1)
+    if ids is not None and m.size != ids:
+        raise ArgError(f"keep= has {m.size} entries, {ids} wanted (one an id of the unit)")
+    return bitmap(m)
+
+
+class VectorIndex(_Handle):
+    """`omx_vec`: float32 rows, a group id per row (optional), exact top-k on the GPU or the CPU."""
+
+    def __init__(self, dim: int, model_id: str | None = None, normalized: bool = False):
+        h = C.c_void_p()
+        _check(lib().omx_vec_create(int(dim), C.byref(h)))
+        self._h = h
+        if model_id is not None:
+            self.set_embedder(model_id, dim, normalized)
+
+    @classmethod
+    def for_embedder(cls, embedder) -> "VectorIndex":
+        """An index that records an embedder plugin's metadata (`model_id`, `dim`, `normalized`: the plugin contract)."""
+        return cls(embedder.dim, model_id=embedder.model_id, normalized=embedder.normalized)
+
+    def close(self):
+        if not self.closed:
+            lib().omx_vec_free(self._h)
+            self._h = C.c_void_p()
+
+    __del__ = close
+
+    def set_embedder(self, model_id: str, dim: int, normalized: bool):
+        """Record the embedder (before any rows: the engine refuses it on an index that holds rows, OMX_E_STATE)."""
+        _check(lib().omx_vec_set_embedder(self._live(), model_id.encode(), int(dim), int(bool(normalized))))
+
+    @property
+    def model_id(self) -> str:
+        return lib().omx_vec_model_id(self._live()).decode()
+
+    @property
+    def normalized(self) -> bool:
+        return bool(lib().omx_vec_normalized(self._live()))
+
+    @property
+    def dim(self) -> int:
+        return lib().omx_vec_dim(self._live())
+
+    @property
+    def groups(self) -> int:
+        return lib().omx_vec_groups(self._live())
+
+    @property
+    def on_gpu(self) -> bool:
+        return bool(lib().omx_vec_on_gpu(self._live()))
+
+    def __len__(self):
+        return lib().omx_vec_rows(self._live())
+
+    def add_rows(self, vectors, groups=None):
+        v = np.ascontiguousarray(vectors, dtype=np.float32)
+        if v.ndim == 1:
+            v = v.reshape(1, -1)
+        if v.ndim != 2 or v.shape[1] != self.dim:
+            raise ArgError(f"rows of {self.dim} float32 wanted, got shape {v.shape}")
+        g = None if groups is None else np.ascontiguousarray(groups, dtype=np.int64)
+        if g is not None and g.shape != (len(v),):
+            raise ArgError(f"{len(v)} rows but {g.shape} group ids")
+        _check(lib().omx_vec_add_rows(self._live(), _addr(v), len(v), None if g is None else _addr(g)))
+
+    def build(self, gpu: bool = True):
+        _check(lib().omx_vec_build(self._live(), int(bool(gpu))))
+
+    def group_vector(self, groups) -> np.ndarray:
+        g = np.ascontiguousarray(groups, dtype=np.int64)
+        out = np.empty(self.dim, np.float32)
+        _check(lib().omx_vec_group_vector(self._live(), _addr(g), len(g), _addr(out)))
+        return out
+
+    def search(self, q, k: int = 10, unit=UNIT_ROWS, keep=None, exclude=None, device="auto", bitmap=None):
+        """(ids int64, scores float32), best first. `unit`: UNIT_* or "rows" / "group_max" / "group_mean"; `keep` a
+        boolean mask over the unit's ids (rows, or groups for group_mean), or `bitmap` the same filter already packed
+        (uint8, Arrow layout: `native.bitmap(mask)`); any non-bool `keep` raises TypeError, and a length other than
+        the unit's id count (rows for "rows" and "group_max", groups for "group_mean") ValueError. `exclude` group
+        ids."""
+        h = self._live()
+        unit = _UNITS[unit] if isinstance(unit, str) else int(unit)
+        device = _DEVICES[device] if isinstance(device, str) else int(device)
+        qv = np.ascontiguousarray(q, dtype=np.float32).reshape(-1)
+        kb = None
+        if keep is not None or bitmap is not None:
+            if unit not in (UNIT_ROWS, UNIT_GROUP_MAX, UNIT_GROUP_MEAN):
+                raise ArgError(f"unknown unit {unit} (0 rows, 1 group max, 2 group mean)")
+            ids_n = self.groups if unit == UNIT_GROUP_MEAN else len(self)
+            kb = _keep_bitmap(keep, bitmap, ids_n if ids_n > 0 else None)   # 0 groups: not built, the engine says so
+        ex = np.ascontiguousarray([] if exclude is None else exclude, dtype=np.int64)
+        ids = np.empty(max(int(k), 1), np.int64)
+        scores = np.empty(max(int(k), 1), np.float32)
+        n = C.c_int64(0)
+        _check(lib().omx_vec_search(h, _addr(qv), qv.size, int(k), unit, None if kb is None else _addr(kb),
+                                    0 if kb is None else kb.size, _addr(ex), ex.size, device, _addr(ids),
+                                    _addr(scores), C.byref(n)))
+        return ids[:n.value].copy(), scores[:n.value].copy()
+
+
+def _wait_for_consumers(device_id: int):
+    """Wait for the work torch and CuPy queued on this device, when either has started CUDA in this process (neither
+    is imported here). torch.cuda.synchronize waits for every stream of the device, so a kernel still reading the
+    frames on a side stream finishes before the memory goes back to the engine."""
+    import sys
+    t = sys.modules.get("torch")
+    if t is not None and t.cuda.is_initialized():
+        t.cuda.synchronize(device_id)
+    cp = sys.modules.get("cupy")
+    if cp is not None:
+        try:
+            cp.cuda.Device(device_id).synchronize()
+        except Exception:                     # CuPy imported but without a working CUDA: it queued nothing
+            pass
+
+
+class DeviceFrames(_Handle):
+    """`omx_frames`: uint8 (n, 3, H, W) in GPU memory, owned by this object. Exposes `__cuda_array_interface__`, so
+    `torch.as_tensor(f, device="cuda")` or `cupy.asarray(f)` reads it without a copy; keep this object alive while
+    such a view is used.
+
+    The memory belongs to the engine's caching allocator: once freed, the next `frames_device` call may decode into
+    the same block at once. So the release waits for consumers first (the C rule, docs/c-api.md): `release()` /
+    `close()` / leaving a `with` block / garbage collection synchronise every stream torch or CuPy used on the device;
+    `release(stream=s)` waits on just that stream (anything with `.synchronize()`: a torch.cuda.Stream, a CuPy
+    stream, an event), for a consumer that knows the one stream it read the frames on."""
+
+    def __init__(self, handle: C.c_void_p):
+        self._h = handle
+        s = (C.c_int64 * 4)()
+        _check(lib().omx_frames_shape(self._h, s))
+        self.shape = tuple(s)
+        self.device_id = lib().omx_frames_device_id(self._h)
+        self.ptr = lib().omx_frames_device_ptr(self._h)
+
+    @property
+    def __cuda_array_interface__(self):
+        self._live()
+        # the frames are complete when omx_video_frames_device returns: no stream to wait on before reading
+        return {"shape": self.shape, "typestr": "|u1", "data": (self.ptr, False), "version": 3, "strides": None,
+                "stream": None}
+
+    def numpy(self) -> np.ndarray:
+        out = np.empty(self.shape, np.uint8)
+        _check(lib().omx_frames_copy_to_host(self._live(), _addr(out), out.size))
+        return out
+
+    def release(self, stream=None):
+        """Wait until consumers are done with the frames (`stream`, or every torch / CuPy stream on the device), then
+        hand the memory back to the engine. A second call does nothing."""
+        if self.closed:
+            return
+        if stream is not None:
+            stream.synchronize()
+        else:
+            _wait_for_consumers(self.device_id)
+        lib().omx_frames_free(self._h)
+        self._h = C.c_void_p()
+
+    def close(self):
+        self.release()
+
+    def __del__(self):
+        try:
+            self.release()
+        except Exception:                     # interpreter shutdown: torch may be half torn down
+            pass
+
+
+class Video(_Handle):
+    """`omx_video`: one MP4 file, decoded on the GPU (NVDEC); the session is kept between calls."""
+
+    def __init__(self, path):
+        h = C.c_void_p()
+        _check(lib().omx_video_open(str(path).encode(), C.byref(h)))
+        self._h = h
+        self.path = str(path)
+
+    def close(self):
+        if not self.closed:
+            lib().omx_video_free(self._h)
+            self._h = C.c_void_p()
+
+    __del__ = close
+
+    @property
+    def width(self) -> int:
+        return lib().omx_video_width(self._live())
+
+    @property
+    def height(self) -> int:
+        return lib().omx_video_height(self._live())
+
+    @property
+    def frame_count(self) -> int:
+        return lib().omx_video_frame_count(self._live())
+
+    @property
+    def duration(self) -> float:
+        return lib().omx_video_duration(self._live())
+
+    def frames(self, times) -> np.ndarray:
+        """The frame played at each time (seconds in the file), uint8 (n, 3, H, W) on the host, in the order asked."""
+        t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
+        for _ in range(2):                    # a file whose header states another size: the first call learns it and
+                                              # is OMX_E_ARG ("picture size changed"); ask again at the real size
+            out = np.empty((t.size, 3, self.height, self.width), np.uint8)
+            try:
+                _check(lib().omx_video_frames(self._live(), _addr(t), t.size, _addr(out), out.size))
+                return out
+            except ArgError:
+                if out.shape[2:] == (self.height, self.width):
+                    raise
+        raise AssertionError("unreachable")
+
+    def frames_device(self, times) -> DeviceFrames:
+        t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
+        f = C.c_void_p()
+        _check(lib().omx_video_frames_device(self._live(), _addr(t), t.size, C.byref(f)))
+        return DeviceFrames(f)
+
+
+KIND_INT, KIND_DECIMAL, KIND_TEXT, KIND_DATE, KIND_BOOL, KIND_FLOAT, KIND_VECTOR = range(7)
+
+
+class Result(_Handle):
+    """`omx_result`: a result table. `to_arrow()` is a pyarrow Table through the Arrow C Data Interface (F-235: INT, FLOAT, VECTOR
+    and TEXT's codes are the engine's own buffers, zero copy, kept alive by the table after this result and its dataset are
+    closed; TEXT is a dictionary column, BOOL / DATE / DECIMAL converted once). `to_reader(chunk_rows)` streams it in batches,
+    and `__arrow_c_stream__` hands it to any Arrow consumer (Polars, DuckDB). `column(c)` / `to_arrow(copy=True)` are the
+    column-by-column copy of ABI 2 before F-235, kept for one release (and used by a library without the Arrow functions)."""
+
+    def __init__(self, handle: C.c_void_p):
+        self._h = handle
+
+    def close(self):
+        if not self.closed:
+            lib().omx_result_free(self._h)
+            self._h = C.c_void_p()
+
+    __del__ = close
+
+    @property
+    def num_rows(self) -> int:
+        return lib().omx_result_rows(self._live())
+
+    @property
+    def column_names(self) -> list:
+        h = self._live()
+        out = []
+        for c in range(lib().omx_result_columns(h)):
+            need = lib().omx_result_column_name(h, c, None, 0)
+            buf = C.create_string_buffer(need)
+            lib().omx_result_column_name(h, c, buf, need)
+            out.append(buf.value.decode())
+        return out
+
+    def column(self, c: int):
+        """Column c as a pyarrow Array (TEXT as strings, VECTOR as fixed_size_list<float32, dim>, DATE as date32, DECIMAL as decimal128)."""
+        import pyarrow as pa
+        h = self._live()
+        n = self.num_rows
+        kind = lib().omx_result_column_kind(h, c)
+        valid = np.empty(max(n, 1), np.uint8)
+        _check(lib().omx_result_valid(h, c, _addr(valid), valid.size))
+        mask = valid[:n] == 0
+        if kind == KIND_VECTOR:
+            dim = lib().omx_result_column_dim(h, c)
+            v = np.empty(max(n * dim, 1), np.float32)
+            _check(lib().omx_result_vectors(h, c, _addr(v), v.size))
+            flat = pa.array(v[:n * dim])
+            arr = pa.FixedSizeListArray.from_arrays(flat, dim)
+            if mask.any():
+                arr = pa.FixedSizeListArray.from_arrays(flat, dim, mask=pa.array(mask))
+            return arr
+        if kind == KIND_FLOAT:
+            v = np.empty(max(n, 1), np.float64)
+            _check(lib().omx_result_float64(h, c, _addr(v), v.size))
+            return pa.array(v[:n], mask=mask)
+        v = np.empty(max(n, 1), np.int64)
+        _check(lib().omx_result_int64(h, c, _addr(v), v.size))
+        v = v[:n]
+        if kind == KIND_TEXT:
+            words = [lib().omx_result_word(h, c, k).decode() for k in range(lib().omx_result_word_count(h, c))]
+            return pa.array([None if m else words[k] for k, m in zip(v.tolist(), mask.tolist())], pa.string())
+        if kind == KIND_BOOL:
+            return pa.array(v.astype(bool), mask=mask)
+        if kind == KIND_DATE:
+            return pa.array(v.astype(np.int32), mask=mask).cast(pa.date32())
+        if kind == KIND_DECIMAL:
+            import decimal
+            s = lib().omx_result_column_scale(h, c)
+            return pa.array([None if m else decimal.Decimal(int(x)).scaleb(-s) for x, m in zip(v.tolist(), mask.tolist())],
+                            pa.decimal128(18, s))
+        return pa.array(v, mask=mask)
+
+    def to_arrow(self, copy: bool = False):
+        """The result as a pyarrow Table (zero copy where the layouts match; `copy=True`: the old column-by-column copy)."""
+        if copy or not has_arrow():
+            return self.to_arrow_copy()
+        return self.to_reader().read_all()
+
+    def to_arrow_copy(self):
+        import pyarrow as pa
+        names = self.column_names
+        return pa.table({name: self.column(c) for c, name in enumerate(names)})
+
+    def to_reader(self, chunk_rows: int = 0):
+        """The result as a pyarrow RecordBatchReader of `chunk_rows` rows a batch (0: one batch), zero copy as `to_arrow`."""
+        h = self._live()
+        return _import_stream(lambda addr: lib().omx_result_arrow_stream(h, int(chunk_rows), addr))
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        """The Arrow PyCapsule stream interface: `polars.DataFrame(result)`, `duckdb.sql("FROM result")`, `pa.table(result)`."""
+        return self.to_reader().__arrow_c_stream__(requested_schema)
+
+    def column_data(self, c: int) -> int:
+        """The address of the engine's own storage of column c (`omx_result_column_data`): what a zero-copy Arrow buffer points at."""
+        return lib().omx_result_column_data(self._live(), int(c)) or 0
+
+
+class Dataset(_Handle):
+    """`omx_dataset`: a LeRobot v3 dataset opened where it sits; SQL over its tables ("episodes", "frames", "tasks") and frames
+    decoded on the GPU through its video reference columns. One decoder per MP4 file is kept (at most 16 at once, the least
+    recently used closed first) until close()."""
+
+    def __init__(self, path):
+        h = C.c_void_p()
+        _check(lib().omx_dataset_open(str(path).encode(), C.byref(h)))
+        self._h = h
+        self.path = str(path)
+
+    def close(self):
+        if not self.closed:
+            lib().omx_dataset_free(self._h)
+            self._h = C.c_void_p()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:                     # interpreter exit: ctypes or the library may already be torn down
+            pass
+
+    @property
+    def episodes(self) -> int:
+        return lib().omx_dataset_episodes(self._live())
+
+    @property
+    def frame_count(self) -> int:
+        return lib().omx_dataset_frame_count(self._live())
+
+    @property
+    def fps(self) -> float:
+        return lib().omx_dataset_fps(self._live())
+
+    @property
+    def robot(self) -> str:
+        return lib().omx_dataset_robot(self._live()).decode()
+
+    @property
+    def cameras(self) -> list:
+        h = self._live()
+        return [lib().omx_dataset_camera(h, i).decode() for i in range(lib().omx_dataset_camera_count(h))]
+
+    @property
+    def decoders_open(self) -> int:
+        """Video decoders held open now (at most 16: one more closes the least recently used)."""
+        return lib().omx_dataset_decoders_open(self._live())
+
+    def result(self, query: str, params=None) -> Result:
+        h = self._live()
+        ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
+        flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
+        lens = np.array([p.size for p in ps], np.int64)
+        r = C.c_void_p()
+        _check(lib().omx_dataset_sql(h, query.encode(), _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps),
+                                     C.byref(r)))
+        return Result(r)
+
+    def sql(self, query: str, params=None, copy: bool = False):
+        """The query's rows as a pyarrow Table (zero copy as `Result.to_arrow`); `params` the `?` vectors in order (float32)."""
+        with self.result(query, params) as r:
+            return r.to_arrow(copy=copy)
+
+    def table(self, name: str, copy: bool = False):
+        """The dataset's table `name` ("episodes", "frames", "tasks") as a pyarrow Table, zero copy as `Result.to_arrow` (it stays
+        valid after this dataset is closed); `copy=True` the old column-by-column copy."""
+        if not copy and has_arrow():
+            return self.table_reader(name).read_all()
+        with self.table_result(name) as res:
+            return res.to_arrow(copy=True)
+
+    def table_result(self, name: str) -> Result:
+        """The dataset's table `name` as a Result handle (shared with the dataset, no copy)."""
+        r = C.c_void_p()
+        _check(lib().omx_dataset_table(self._live(), name.encode(), C.byref(r)))
+        return Result(r)
+
+    def table_reader(self, name: str, chunk_rows: int = 0):
+        """The dataset's table `name` as a pyarrow RecordBatchReader of `chunk_rows` rows a batch (0: one batch)."""
+        h = self._live()
+        return _import_stream(lambda addr: lib().omx_dataset_table_arrow_stream(h, name.encode(), int(chunk_rows), addr))
+
+    def frame_size(self, camera: str | None = None, episode: int = 0) -> tuple:
+        out = (C.c_int64 * 2)()
+        _check(lib().omx_dataset_frame_size(self._live(), (camera or self.cameras[0]).encode(), int(episode), out))
+        return out[0], out[1]
+
+    def frames_at(self, rows, camera: str | None = None) -> np.ndarray:
+        """Frames for (episode, seconds) rows, uint8 (n, 3, H, W) on the host, in the order given."""
+        camera = camera or self.cameras[0]
+        e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
+        t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
+        if e.size == 0:
+            raise ArgError("no rows")
+        h, w = self.frame_size(camera, int(e[0]))
+        out = np.empty((e.size, 3, h, w), np.uint8)
+        _check(lib().omx_dataset_frames(self._live(), camera.encode(), _addr(e), _addr(t), e.size, _addr(out), out.size))
+        return out
+
+    def frames(self, episode: int, times, camera: str | None = None) -> np.ndarray:
+        """Episode `episode`'s frames at `times` (seconds from its start), uint8 (n, 3, H, W) on the host."""
+        return self.frames_at([(episode, float(t)) for t in times], camera)
+
+    def export(self, out, episodes=None, ranges=None) -> Path:
+        """Writes a LeRobot v3 dataset that `lerobot` loads unchanged into folder `out` (new or empty; not inside this dataset), from
+        exactly one of: `episodes`, episode_index values (a list, or a table with an `episode_index` column: a search result's rows),
+        whole and renumbered 0..n-1 in that order; or `ranges`, [(episode, t0, t1), ...]: the rows with t0 <= timestamp < t1 of each,
+        re-based as a new episode. Video is hard-linked (else copied) byte for byte, never re-encoded (F-229, docs/omxcore-mojo-api.md 8f).
+        Raises FileExistsError for a non-empty `out`, ValueError for any other refusal."""
+        if (episodes is None) == (ranges is None):
+            raise ValueError("OMX_E_ARG: export takes exactly one of episodes= and ranges=")
+        out = Path(out)
+        if out.exists() and out.is_dir() and any(out.iterdir()):
+            raise FileExistsError(f"{out} is not empty")
+        h = self._live()
+        if episodes is not None:
+            if hasattr(episodes, "column_names") and "episode_index" in episodes.column_names:
+                episodes = episodes.column("episode_index").to_pylist()
+            e = np.ascontiguousarray([int(x) for x in episodes], dtype=np.int64)
+            if e.size == 0:
+                raise ValueError("OMX_E_ARG: no episodes to export")
+            _check(lib().omx_dataset_export(h, _addr(e), e.size, str(out).encode()))
+        else:
+            rows = [tuple(r) for r in ranges]
+            if not rows:
+                raise ValueError("OMX_E_ARG: no ranges to export")
+            e = np.ascontiguousarray([int(r[0]) for r in rows], dtype=np.int64)
+            a = np.ascontiguousarray([float(r[1]) for r in rows], dtype=np.float64)
+            b = np.ascontiguousarray([float(r[2]) for r in rows], dtype=np.float64)
+            _check(lib().omx_dataset_export_moments(h, _addr(e), _addr(a), _addr(b), e.size, str(out).encode()))
+        return out
+
+    def frames_device(self, rows, camera: str | None = None) -> DeviceFrames:
+        camera = camera or self.cameras[0]
+        e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
+        t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
+        f = C.c_void_p()
+        _check(lib().omx_dataset_frames_device(self._live(), camera.encode(), _addr(e), _addr(t), e.size, C.byref(f)))
+        return DeviceFrames(f)

@@ -62,7 +62,7 @@ not read a dataset file, run a model, sort, filter or rank on its own. The refer
 `robot/_ref/` (private, F-236), then to `tests/reference/robot_ref/` (F-243), and every native verb has an "equals the oracle"
 test (most exist: `tests/test_robot_dataset_native.py`, `test_robot_search_native.py`, `test_robot_frames_native.py`).
 
-**Migration with no behaviour regressions** (F-236 .. F-243):
+**Migration with no behaviour regressions** (F-236 .. F-243; as built in F-236: `open_lerobot` returns the *reference* Dataset, its old type, and every alias runs the reference on a reference dataset and the native verb on a `robot.open` one, D-W236-2; the C functions F-236 lists in 2.1 are gaps worked around in Python, docs/plan.md F-236):
 1. The facade lands with new names (section 1.2). Old names stay as deprecated aliases for one release, with the *old* behaviour
    and return types: `open_lerobot` (returns the facade `Dataset`, whose `.episodes` / `.frames` / `.info` / `.cameras` / `.fps` /
    `.robot` / `.episode()` / `.episode_frames()` / `.video_path()` keep their meaning), `frames(ds, e, times, camera, device)` and
@@ -330,13 +330,15 @@ robot/                         (installed as omxcore.robot)
   _lib.py         the ctypes library: finding it, every signature, status -> exception, the handle base   (from native.py)
   errors.py       the hierarchy of section 1.4
   dataset.py      Dataset (native handle): tables, sql, describe, decode, embed, search, export
-  frames.py       Frames (host / device, DLPack, CUDA array interface)
+  pixels.py       Frames (host / device, DLPack, CUDA array interface)   (F-236: not frames.py, the deprecated `robot.frames` verb, docs/lessons.md)
+  moments.py      F-236's search bridge (native VectorIndex ranking, engine `where`) until index.py (F-237) replaces it
   index.py        Index
   hub.py          repo id -> folder (cached natively; download through huggingface_hub, imported only then)
   plugins.py      the Protocols, entry points (`omxcore.plugins`, `omxcore.embedders` kept), adapters into the native registry
   cli.py          python -m omxcore.robot: the verbs and JSON of `mx robot`
   __main__.py     calls cli.main
-  native.py       deprecated shim: re-exports the old native classes (one release)
+  native.py       deprecated shim: the same module object as _lib (one release; PendingDeprecationWarning, D-W236-3)
+  decode.py, search.py, exporter.py   the same module objects as _ref/'s (one release: the embeddinggemma plugin and tests import them)
   py.typed
   _ref/           the reference (dataset, decode, search, exporter), private, the oracle until F-243 moves it to tests/reference/robot_ref/
 examples/robot/   quickstart.py, quickstart.c, quickstart.sh (mx robot), search_by_example.py, custom_reader.py: each run by tests/test_robot_examples.py
