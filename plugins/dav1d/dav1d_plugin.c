@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <dav1d/dav1d.h>
 #include "omxcore_robot.h"
@@ -80,6 +81,21 @@ typedef struct {
 
 static const char *last_error(void *self) { (void)self; return message; }
 
+/* dav1d's threads a session: OMX_DAV1D_THREADS (1 .. 256; 0 = every core), else min(cores, 8). A dataset keeps up to 16
+ * decoders open and this plugin is thread-safe (no lock), so "every core a session" would put cores x 16 threads on the
+ * machine; 8 keeps one session near its best (dav1d's frame threads stop paying off past a few) while sessions share cores. */
+#define DEFAULT_THREADS 8
+static int threads(void) {
+    const char *th = getenv("OMX_DAV1D_THREADS");
+    if (th && *th) {
+        char *end = NULL;
+        long n = strtol(th, &end, 10);
+        if (end && *end == 0 && n >= 0 && n <= 256) return (int)n;
+    }
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    return cores < 1 ? 1 : cores < DEFAULT_THREADS ? (int)cores : DEFAULT_THREADS;
+}
+
 static omx_status dav1d_err(int rc, const char *what) {
     snprintf(message, sizeof message, "dav1d: %s failed: %s", what, strerror(rc < 0 ? -rc : rc));
     return rc == DAV1D_ERR(ENOMEM) ? OMX_E_FAILED : OMX_E_FORMAT;     /* anything else is the stream's fault */
@@ -104,8 +120,9 @@ static omx_status s_open(void *self, const char *codec, const uint8_t *config, i
     }
     Dav1dSettings st;
     A.default_settings(&st);
-    const char *th = getenv("OMX_DAV1D_THREADS");
-    st.n_threads = th && *th ? atoi(th) : 0;      /* 0: every core */
+    st.n_threads = threads();
+    st.logger.callback = NULL;                    /* dav1d's messages ("Unknown OBU type 12") went to stderr: nothing is printed;
+                                                     a corrupt stream is the failing call's status and message */
     st.all_layers = 0;                            /* one picture a temporal unit (the highest spatial layer) */
     int rc = A.open(&s->c, &st);
     if (rc < 0) { free(s->config); free(s); return dav1d_err(rc, "dav1d_open"); }

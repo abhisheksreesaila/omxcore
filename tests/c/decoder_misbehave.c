@@ -10,25 +10,34 @@
  *   bad_again      OMX_DECODER_AGAIN for ever                    -> frames missing: an error, no hang
  *   bad_flood      a picture on every receive, never AGAIN       -> refused after a few more pictures than packets
  *   bad_status     send returns 5                                -> refused (not a status of the contract)
- *   bad_fail       send fails with OMX_E_FORMAT and a message    -> that code and message
+ *   bad_fail       send fails with OMX_E_FORMAT and a message    -> that code and message (OMX_MISBEHAVE_STATUS=<code> sets
+ *                                                                   another: the engine's own BUDGET / MISMATCH -> OMX_E_PLUGIN)
  *   bad_open       open fails with OMX_E_UNSUPPORTED             -> that code and message
  *   garbage        right geometry, pseudo-random bytes, each pts -> frames come back (garbage in, garbage out), no crash
+ *   bad_vpitch     I420 pitches (w, w, w / 2): U's wider than V's,  -> refused before a byte is read (the converters read U and V
+ *                  V's plane the last bytes before an unreadable page   with one pitch: V read with U's ran into the page, F-240 review)
  * Built by the test: cc -shared -fPIC -I include tests/c/decoder_misbehave.c -o <dir>/libmisbehave.so
  */
+#define _DEFAULT_SOURCE                 /* MAP_ANONYMOUS */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "omxcore_robot.h"
 
-enum { BIG, RESIZE, NUL, PITCH, LAYOUT, DEVICE, AGAIN, FLOOD, STATUS, FAIL, OPEN, GARBAGE, N };
+enum { BIG, RESIZE, NUL, PITCH, LAYOUT, DEVICE, AGAIN, FLOOD, STATUS, FAIL, OPEN, GARBAGE, VPITCH, N };
 static const char *NAMES[N] = { "bad_big", "bad_resize", "bad_null", "bad_pitch", "bad_layout", "bad_device", "bad_again",
-                                "bad_flood", "bad_status", "bad_fail", "bad_open", "garbage" };
-static int KINDS[N] = { BIG, RESIZE, NUL, PITCH, LAYOUT, DEVICE, AGAIN, FLOOD, STATUS, FAIL, OPEN, GARBAGE };
+                                "bad_flood", "bad_status", "bad_fail", "bad_open", "garbage", "bad_vpitch" };
+static int KINDS[N] = { BIG, RESIZE, NUL, PITCH, LAYOUT, DEVICE, AGAIN, FLOOD, STATUS, FAIL, OPEN, GARBAGE, VPITCH };
 
 typedef struct {
     int kind;
     int64_t w, h;
     uint8_t *buf;                   /* Y, U, V of the largest picture it gives */
+    uint8_t *guard;                 /* bad_vpitch: a mapping whose last page is unreadable, V's plane just before it */
+    size_t guard_len;
+    uint8_t *v_end;                 /* bad_vpitch: V's plane */
     int64_t pending[64];            /* pts of packets not yet answered */
     int np;
     int given;
@@ -51,6 +60,16 @@ static omx_status m_open(void *self, const char *codec, const uint8_t *config, i
     s->h = height;
     s->buf = calloc(1, (size_t)(4 * width * height * 2));
     s->seed = 12345;
+    if (k == VPITCH) {
+        size_t pg = (size_t)sysconf(_SC_PAGESIZE), vbytes = (size_t)((width / 2) * (height / 2));
+        size_t len = (vbytes + pg - 1) / pg * pg;
+        s->guard_len = len + pg;
+        s->guard = mmap(NULL, s->guard_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (s->guard == MAP_FAILED) { free(s->buf); free(s); return OMX_E_FAILED; }
+        mprotect(s->guard + len, pg, PROT_NONE);
+        s->v_end = s->guard + len - vbytes;
+        memset(s->v_end, 128, vbytes);
+    }
     *out = s;
     return OMX_OK;
 }
@@ -59,7 +78,10 @@ static omx_status m_send(void *self, void *session, const uint8_t *packet, int64
     (void)self; (void)packet; (void)len; (void)keyframe;
     ses *s = session;
     if (s->kind == STATUS) return 5;
-    if (s->kind == FAIL) return OMX_E_FORMAT;
+    if (s->kind == FAIL) {                      /* OMX_MISBEHAVE_STATUS: another failing code (the engine's own ones) */
+        const char *st = getenv("OMX_MISBEHAVE_STATUS");
+        return st && *st ? (omx_status)atoi(st) : OMX_E_FORMAT;
+    }
     if (s->np < 64) s->pending[s->np++] = pts;
     return OMX_OK;
 }
@@ -92,6 +114,7 @@ static omx_status m_receive(void *self, void *session, omx_picture *out) {
     if (s->kind == PITCH) out->pitch[0] = 10;
     if (s->kind == LAYOUT) out->layout = 7;
     if (s->kind == DEVICE) out->on_device = 1;
+    if (s->kind == VPITCH) { out->pitch[1] = w; out->plane[2] = s->v_end; }   /* U: w bytes a row (it fits in buf), V: w / 2 */
     return OMX_OK;
 }
 
@@ -102,6 +125,7 @@ static void m_close(void *self, void *session) {
     ses *s = session;
     if (!s) return;
     free(s->buf);
+    if (s->guard) munmap(s->guard, s->guard_len);
     free(s);
 }
 

@@ -663,8 +663,9 @@ typedef struct omx_decoder {
 } omx_decoder;
 /* How the engine drives a decoder (F-240; the engine keeps the MP4 container, the seek plan, batching, order, budgets and
  * the YUV -> RGB conversion):
- *   - open once a file, on the first frames call (codec: the sample entry, e.g. "av01"; config: the av1C configOBUs, the
- *     sequence header; width / height: what the file states; device_id -1: host pictures are asked for);
+ *   - open once a file, on the first frames call, or when "auto" chooses it (codec: the sample entry, e.g. "av01"; config:
+ *     the av1C configOBUs, the sequence header; width / height: what the file states; device_id -1: host pictures are asked
+ *     for); "auto" skips a decoder whose open fails (a missing library) for the next one;
  *   - a run starts at a keyframe (keyframe = 1) and sends the following samples in decode order, pts the sample's
  *     presentation time in the file's timescale; after every send the engine calls receive until OMX_DECODER_AGAIN;
  *   - flush = end of the run: receive then hands out every picture the decoder still holds, then OMX_DECODER_AGAIN, and the
@@ -672,11 +673,13 @@ typedef struct omx_decoder {
  *   - each picture's pts is the pts of the packet that shows it (display order); the engine matches pictures to the frames
  *     asked for by pts alone and converts each one at once.
  * A picture is valid until the next receive or flush on that session. The engine checks what it reads: statuses outside
- * the contract, a layout other than I420 / NV12, NULL planes, pitches narrower than the picture, a picture size larger than
- * the stream's, a size that changes inside a file, more pictures than packets (beyond a few) and frames never produced
- * (a decoder that answers OMX_DECODER_AGAIN for ever) are refused with OMX_E_PLUGIN or OMX_E_UNSUPPORTED naming the
- * decoder; plane addresses themselves are trusted. Pictures in device memory (on_device = 1) are not read from a plugin
- * yet (OMX_E_PLUGIN); a decoder that offers only OMX_CAP_DEVICE_OUTPUT is not chosen. */
+ * the contract (the engine's own OMX_E_BUDGET / _MISMATCH / _HANDLE / _STATE from a decoder are OMX_E_PLUGIN), a layout
+ * other than I420 / NV12, NULL planes, pitches narrower than the picture, I420 U and V planes of different pitches, a
+ * picture size larger than the stream's, a size that changes inside a file, more pictures than packets (beyond a few)
+ * and frames never produced (a decoder that answers OMX_DECODER_AGAIN for ever) are refused with OMX_E_PLUGIN or
+ * OMX_E_UNSUPPORTED naming the decoder; plane addresses themselves are trusted (the engine cannot check them; it reads
+ * only the bytes the checked size and pitches cover). Pictures in device memory (on_device = 1) are not read from a
+ * plugin yet (OMX_E_PLUGIN); a decoder that offers only OMX_CAP_DEVICE_OUTPUT is not chosen. */
 
 /* ---- dataset readers: a source -> info JSON + the tables "episodes", "frames", "tasks" as Arrow C streams (112 bytes).
  * What the tables must hold: docs/design/robot-api.md 4.5 (the engine checks it when it opens the source). */
