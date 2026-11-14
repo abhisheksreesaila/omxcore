@@ -8,7 +8,7 @@
 # Files are read where the SQL names them (FROM 'orders.parquet', FROM 'sales.csv') or where `-t name=path` registers them (FROM name).
 # Every answer is a JSON object on stdout (an error too: {"error": {...}}); the exit status is 0, 1 for a query error and 2 for a usage error.
 # `--vector q.f32` / `--param v1,v2,...` (F-231) bind the query's `?`s in order, a float32 query vector each (`dot(vector, ?)`, sql_params).
-from std.sys import argv, exit, stderr
+from std.sys import argv, exit, stderr, CompilationTarget
 from std.os import getenv, listdir, makedirs
 from std.time import perf_counter_ns
 from std.os.path import dirname, isdir, isfile, exists, islink
@@ -16,6 +16,7 @@ from std.ffi import external_call
 from std.memory import Pointer
 from omxcore import (Catalog, PlannerOptions, CPU, GPU, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, GROUP_RUNS, BUILD_LEFT, BUILD_RIGHT, sql, SqlResult, Table, SharedTable, read_csv, CsvOptions,
                      read_parquet, scan_parquet, ParquetScan, write_parquet, sql_to_parquet, ZSTD, parse_query, query_files, TEXT, INT, DECIMAL, DATE, BOOL, FLOAT)
+from omxcore.sql import lex_sql, Token, T_STR, T_IDENT, T_SYM
 from omxcore.output import (json_string, columns_json, rows_json, rows_json_one, row_jsonl, csv_header, csv_row, cell_json, kind_text)
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
@@ -288,41 +289,59 @@ def load_file(mut cat: Catalog, name: String, path: String, stream: String, memo
     return False
 
 
-def lower_word_before(b: Span[UInt8, _], at: Int) -> String:
-    """The word (or the single punctuation byte) that ends just before byte `at`, whitespace skipped, in lower case."""
-    var j = at - 1
-    while j >= 0 and (b[j] == UInt8(32) or b[j] == UInt8(9) or b[j] == UInt8(10) or b[j] == UInt8(13)):
-        j -= 1
-    if j < 0:
-        return String()
-    var end = j + 1
-    while j >= 0 and ((b[j] >= UInt8(65) and b[j] <= UInt8(90)) or (b[j] >= UInt8(97) and b[j] <= UInt8(122))):
-        j -= 1
-    if j + 1 == end:
-        return chr(Int(b[end - 1]))
-    var w = String()
-    for k in range(j + 1, end):
-        var c = b[k]
-        w += chr(Int(c + 32)) if c <= UInt8(90) else chr(Int(c))
-    return w^
-
-
 def file_as_name(text: String, path: String) -> String:
-    """F-231b: `text` with the file literal 'path' after FROM / JOIN / a comma written as the name "path" (the same length, so error
-    positions hold), for a file mx read whole and registered under its path: nearest-k (`dot(vector, ?)`) reads a registered table,
-    not a file named in FROM. Unchanged when the path holds a quote."""
+    """F-231b: `text` with the file literal 'path' as a FROM / JOIN item (after FROM, JOIN, or a comma of a FROM list) written as the
+    name "path" (the same length, so error positions hold), for a file mx read whole and registered under its path: nearest-k
+    (`dot(vector, ?)`) reads a registered table, not a file named in FROM. F-231c: read from the SQL lexer's tokens, so the same
+    string elsewhere (an IN list, a comparison, a comment) is left alone. Unchanged when the path holds a quote."""
     if "'" in path or '"' in path:
         return text
+    var toks: List[Token]
+    try:
+        toks = lex_sql(text)
+    except:
+        return text                                  # (the parser reports what is wrong with it)
+    var b = text.as_bytes()
+    var line_at = List[Int]()                        # the byte each line starts at
+    line_at.append(0)
+    for i in range(len(b)):
+        if b[i] == UInt8(10):
+            line_at.append(i + 1)
     var lit = "'" + path + "'"
     var out = String()
     var rest = 0
-    var at = text.find(lit)
-    while at >= 0:
-        var w = lower_word_before(text.as_bytes(), at)
-        if w == "from" or w == "join" or w == ",":
-            out += String(text[byte=rest:at]) + '"' + path + '"'
-            rest = at + lit.byte_length()
-        at = text.find(lit, at + lit.byte_length())
+    var in_from = List[Bool]()                       # per level of parentheses: inside a FROM list now
+    in_from.append(False)
+    var ends: List[String] = ["WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "ON", "USING", "UNION", "EXCEPT", "INTERSECT",
+                              "SELECT", "QUALIFY", "WINDOW"]
+    for k in range(len(toks)):
+        ref t = toks[k]
+        if t.kind == T_SYM and t.text == "(":
+            in_from.append(False)
+        elif t.kind == T_SYM and t.text == ")":
+            if len(in_from) > 1:
+                _ = in_from.pop()
+        elif t.kind == T_IDENT:
+            if t.up == "FROM" or t.up == "JOIN":
+                in_from[len(in_from) - 1] = True
+            else:
+                for w in ends:
+                    if t.up == w:
+                        in_from[len(in_from) - 1] = False
+        elif t.kind == T_STR and t.text == path and k > 0:
+            ref p = toks[k - 1]
+            var item = (p.kind == T_IDENT and (p.up == "FROM" or p.up == "JOIN")) or (p.kind == T_SYM and p.text == "," and in_from[len(in_from) - 1])
+            if item and t.line - 1 < len(line_at):
+                var at = line_at[t.line - 1]
+                var col = 1
+                while at < len(b) and col < t.col:           # (a column counts characters: skip UTF-8 continuation bytes)
+                    at += 1
+                    while at < len(b) and (b[at] & UInt8(0xC0)) == UInt8(0x80):
+                        at += 1
+                    col += 1
+                if at >= rest and at + lit.byte_length() <= len(b) and String(text[byte=at:at + lit.byte_length()]) == lit:
+                    out += String(text[byte=rest:at]) + '"' + path + '"'
+                    rest = at + lit.byte_length()
     if rest == 0:
         return text
     return out + String(text[byte=rest:])
@@ -613,11 +632,12 @@ def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[St
     var fmt = sql_format(args)
     var r = SqlResult()
     var to_file = args.out.byte_length() > 0
-    var dest = args.out                         # mx robot (F-231b): a fresh name in --out's folder, renamed onto --out once written
+    var dest = args.out                         # mx robot (F-231c): a nameless file in --out's folder, put at --out once written
+    var fo = FreshOut(args.out, args.force, 0)
     if robot and to_file:
         try:
-            out_ready(args.out, args.force)
-            dest = temp_name(args.out)
+            fo = fresh_out(args.out, args.force)
+            dest = fo.write_path
         except e:
             robot_raise(e, OMX_E_IO, as_json)
     try:
@@ -628,7 +648,7 @@ def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[St
             r = sql(cat, text, options_of(args))
     except e:
         if robot and to_file:
-            drop_temp(dest)
+            discard(fo)
         sql_fails(e, robot, as_json, tables)
     for n in r.notes:
         notes.append(n)
@@ -639,10 +659,10 @@ def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[St
             if fmt != "parquet":                    # (a Parquet file was written by sql_to_parquet above)
                 write_rows(dest, r.table, fmt)
             if robot:
-                move_into_place(dest, args.out)
+                commit(fo)
         except e:
             if robot:
-                drop_temp(dest)
+                discard(fo)
             var why = String(e)
             if robot and why.startswith("OMX_E_"):
                 robot_raise(e, OMX_E_IO, as_json)
@@ -786,7 +806,7 @@ def cmd_schema(args: Args) raises:
 # tests/fixtures/robot_json_keys.json, which the Python CLI's tests read too.
 
 comptime ROBOT_USAGE = ("usage: mx robot describe <dataset> [--json]\n"
-                        "       mx robot sql <dataset> \"<SQL>\" [--vector q.f32 | --param v1,v2,...]... [--index idx.parquet] [--json | --csv | --format json|jsonl|csv|parquet] [--out f [--force]] [--max-rows N] [--device cpu|gpu|auto]\n"
+                        "       mx robot sql <dataset> \"<SQL>\" [--vector q.f32 | --param v1,v2,...]... [--index idx.parquet [--repo-id NAME]] [--json | --csv | --format json|jsonl|csv|parquet] [--out f [--force]] [--max-rows N] [--device cpu|gpu|auto]\n"
                         "       mx robot decode <dataset> (--episode E --times t1,t2,... | --rows e:t,e:t,...) [--camera C] --out frames.npy|frames.raw [--force] [--decoder auto|nvdec|dav1d] [--device auto|gpu|cpu] [--gpu-budget 4G] [--json]\n"
                         "       mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep[,ds:ep...] | --vector q.f32 | --param v1,v2,... | --phrase \"...\") [--embedder NAME] [--where SQL] [-k 10] [--unit episode|moment] [--device cpu|gpu|auto] [--json]\n"
                         "       mx robot export <dataset> (--episodes 1,2,3 | --from-search hits.json | --ranges ep:t0:t1,...) --out DIR [--repo-id ID] [--json]\n"
@@ -821,6 +841,7 @@ def verb_help(verb: String) -> String:
                 "  --vector q.f32     a query vector for the next `?` (raw float32 or a 1-d float32 .npy; repeatable, in order)\n"
                 "  --param v1,v2,...  the same, written out\n"
                 "  --index idx.parquet  adds table `moments` (dataset, robot, episode, t, task, seconds, vector): this dataset's rows of the index\n"
+                "  --repo-id NAME     with --index: the name the index holds this dataset under (default: the dataset's repo id)\n"
                 "  --format json|jsonl|csv|parquet, --csv   the answer's format (parquet needs --out)\n"
                 "  --out FILE [--force]  write the rows to FILE (an existing FILE only with --force; folders are made)\n"
                 "  --max-rows N       rows printed (default 1000; 0: all)\n"
@@ -874,7 +895,7 @@ def plural(n: Int, word: String) -> String:
 def looks_like_option(v: String) -> Bool:
     """A value that is an option (`--json`, `-k`), not a negative number (`-0.5,1`): argparse's rule for a missing value."""
     var b = v.as_bytes()
-    if len(b) < 2 or b[0] != UInt8(45):
+    if len(b) < 2 or b[0] != UInt8(45) or " " in v:     # (argparse: a value with a space is a value, `--phrase "-- a b"`)
         return False
     return b[1] == UInt8(45) or (b[1] >= UInt8(65) and b[1] <= UInt8(90)) or (b[1] >= UInt8(97) and b[1] <= UInt8(122))
 
@@ -912,6 +933,11 @@ def robot_exit(code: Int32, message: String, hint: String, as_json: Bool, status
         print('{"error":{"code":' + json_string(code_name(code)) + ',"message":' + json_string(message) + ',"hint":' + json_string(hint) + "}}")
     else:
         print("mx robot: error: " + message + ((" (hint: " + hint + ")") if hint.byte_length() > 0 else ""), file=stderr)
+    for slot in range(2):                       # F-231c: a fallback temp --out still named (an error raised past its discard)
+        var p = getenv(String(_tmp_var(slot)))
+        if p.byte_length() > 0:
+            drop_temp(p)
+            unguard_temp(slot)
     exit(status)
 
 
@@ -1016,6 +1042,9 @@ def parse_robot(verb: String, allowed: String, as_json: Bool) -> RobotArgs:
         for d in dirs:
             if not d.startswith("/"):
                 robot_usage("--plugin-path needs an absolute folder (the plugin registry refuses relative ones), found `" + d + "`", a.json)
+            if ":" in d:                                 # (F-231c: OMXCORE_PLUGIN_PATH is `:`-separated: it would be two folders)
+                robot_usage("--plugin-path `" + d + "` holds a `:`, which separates folders in OMXCORE_PLUGIN_PATH: name one folder per --plugin-path " +
+                            "(rename or link a folder whose name has one)", a.json)
             if not isdir(d):
                 robot_exit(OMX_E_IO, "--plugin-path `" + d + "` is not a folder", "", a.json, 1)
             joined += (":" if joined.byte_length() > 0 else "") + d
@@ -1032,9 +1061,9 @@ def lexists(path: String) -> Bool:
 
 def out_ready(path: String, force: Bool) raises:
     """An --out of mx robot: an existing path (a file, a link, even one to nothing) is refused unless --force, a folder always; the
-    parent folders are made, as export makes its own (D-W231b-3). The file is then written under temp_name and renamed onto `path`, so
-    a link at `path` is replaced, never written through."""
-    if isdir(path) and not islink(path):
+    parent folders are made, as export makes its own (D-W231b-3). The file is then written as a FreshOut and put in place by
+    `commit`, so a link at `path` is replaced, never written through."""
+    if path.endswith("/") or (isdir(path) and not islink(path)):
         raise fail(OMX_E_ARG, "--out `" + path + "` is a folder: name a file (in it)")
     if lexists(path) and not force:
         raise fail(OMX_E_ARG, "--out `" + path + "` already exists",
@@ -1044,7 +1073,9 @@ def out_ready(path: String, force: Bool) raises:
         try:
             makedirs(parent, exist_ok=True)
         except e:
-            raise fail(OMX_E_IO, "couldn't make the folder `" + parent + "` for `" + path + "`: " + String(e))
+            var why = String(String(e).strip())
+            raise fail(OMX_E_IO, "couldn't make the folder `" + parent + "` for --out" + ((": " + why) if (why.byte_length() > 0 and parent not in why) else
+                       " (a part of it is a file, or no permission to write there)"))
 
 
 def temp_name(path: String) -> String:
@@ -1069,6 +1100,158 @@ def drop_temp(tmp: String):
     var a = String(tmp)
     _ = external_call["unlink", Int32](a.as_c_string_slice().unsafe_ptr())
     _ = a^
+
+
+# F-231c: an --out is written with no name in its folder until it is complete. On Linux the file is open(folder, O_TMPFILE), written
+# through /proc/self/fd/N and linked in by `commit` (linkat refuses a name that appeared meanwhile; --force links a fresh name and
+# renames it over); a Ctrl-C leaves nothing, since the file has no name. Where O_TMPFILE is refused (a file system without it), it is a
+# hidden temp name that a SIGINT / SIGTERM handler unlinks (its path in TMP_VARS, read by the handler) and `commit` puts in place with
+# link (no replacing) or rename (--force).
+comptime _AT_FDCWD = Int32(-100)
+comptime _O_TMPFILE_WRONLY = Int32(0o20200000 | 1)     # Linux O_TMPFILE (it includes O_DIRECTORY) | O_WRONLY
+comptime _AT_SYMLINK_FOLLOW = Int32(0x400)
+comptime _SIG_DFL = 0
+comptime TEST_HOOK_VAR = "OMXCORE_MX_TEST_HOOK"         # tests only: `no-tmpfile` (the fallback), `out-appears` (a file at --out before commit)
+
+
+def test_hook(name: String) -> Bool:
+    for part in getenv(TEST_HOOK_VAR).split(","):
+        if String(part.strip()) == name:
+            return True
+    return False
+
+
+def _tmp_var(slot: Int) -> StaticString:
+    return "OMXCORE_MX_TMP_1" if slot == 1 else "OMXCORE_MX_TMP_0"
+
+
+def _on_stop(sig: Int32) abi("C"):
+    """SIGINT / SIGTERM while a fallback temp file exists: unlink it (and the second one, a decode's sidecar), then die of the signal."""
+    for name in ["OMXCORE_MX_TMP_0", "OMXCORE_MX_TMP_1"]:
+        var p = external_call["getenv", Int](name.unsafe_ptr())
+        if p != 0:
+            _ = external_call["unlink", Int32](UnsafePointer[Int8, MutAnyOrigin](unsafe_from_address=p))
+    _ = external_call["signal", Int](sig, _SIG_DFL)
+    _ = external_call["raise", Int32](sig)
+
+
+comptime _StopFn = def(Int32) thin abi("C") -> None
+
+
+def guard_temp(slot: Int, path: String):
+    set_env(String(_tmp_var(slot)), path)
+    var h: _StopFn = _on_stop
+    var addr = UnsafePointer(to=h).bitcast[Int]()[]    # lifetime: ok (read at once)
+    _ = external_call["signal", Int](Int32(2), addr)     # SIGINT
+    _ = external_call["signal", Int](Int32(15), addr)    # SIGTERM
+
+
+def unguard_temp(slot: Int):
+    var n = String(_tmp_var(slot))
+    _ = external_call["unsetenv", Int32](n.as_c_string_slice().unsafe_ptr())
+    _ = n^
+
+
+struct FreshOut(Movable):
+    """An --out being written: `write_path` is what the writer opens (/proc/self/fd/N of a nameless file, or a hidden temp name);
+    `commit` puts it at `path`, `discard` drops it."""
+    var path: String
+    var write_path: String
+    var fd: Int32           # the O_TMPFILE file, or -1 (a temp name)
+    var slot: Int           # the handler's TMP_VARS slot of a temp name
+    var force: Bool
+
+    def __init__(out self, path: String, force: Bool, slot: Int):
+        self.path = path
+        self.write_path = String()
+        self.fd = -1
+        self.slot = slot
+        self.force = force
+
+
+def fresh_out(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
+    """out_ready's checks, then the nameless file (or the guarded temp name) the writer writes."""
+    out_ready(path, force)
+    var f = FreshOut(path, force, slot)
+    comptime if CompilationTarget.is_linux():
+        if not test_hook("no-tmpfile"):
+            var dir = dirname(path)
+            if dir.byte_length() == 0:
+                dir = "."
+            var fd = external_call["openat", Int32](_AT_FDCWD, dir.as_c_string_slice().unsafe_ptr(), _O_TMPFILE_WRONLY, Int32(0o666))
+            _ = dir^
+            if fd >= 0:
+                f.fd = fd
+                f.write_path = "/proc/self/fd/" + String(fd)
+                return f^
+    f.write_path = temp_name(path)
+    guard_temp(slot, f.write_path)
+    return f^
+
+
+def discard(mut f: FreshOut):
+    if f.fd >= 0:
+        _ = external_call["close", Int32](f.fd)
+        f.fd = -1
+    elif f.write_path.byte_length() > 0:
+        drop_temp(f.write_path)
+        unguard_temp(f.slot)
+    f.write_path = String()
+
+
+def _link(a: String, b: String) -> Bool:
+    var x = String(a)
+    var y = String(b)
+    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_slice().unsafe_ptr(), _AT_FDCWD, y.as_c_string_slice().unsafe_ptr(), _AT_SYMLINK_FOLLOW)
+    _ = x^
+    _ = y^
+    return rc == 0
+
+
+def _appeared(path: String) -> Error:
+    return fail(OMX_E_ARG, "--out `" + path + "` already exists (it appeared while mx was writing; it was left as it is)",
+                "pass --force to replace it (mx writes a new file and renames it into place: it never writes through a link)")
+
+
+def commit(mut f: FreshOut) raises:
+    """Puts the written file at `f.path`: a name that exists by now is refused (OMX_E_ARG, nothing replaced) unless --force."""
+    if test_hook("out-appears") and not lexists(f.path):
+        with open(f.path, "w") as h:
+            h.write("appeared\n")
+    if f.fd >= 0:
+        if not f.force:
+            if not _link(f.write_path, f.path):
+                discard(f)
+                if lexists(f.path):
+                    raise _appeared(f.path)
+                raise fail(OMX_E_IO, "couldn't put the new file at `" + f.path + "` (link failed)")
+        else:
+            var t = temp_name(f.path)
+            if not _link(f.write_path, t):
+                discard(f)
+                raise fail(OMX_E_IO, "couldn't put the new file at `" + f.path + "` (link failed)")
+            try:
+                move_into_place(t, f.path)
+            except e:
+                drop_temp(t)
+                discard(f)
+                raise e^
+        discard(f)
+        return
+    if not f.force:
+        if _link(f.write_path, f.path):
+            discard(f)                                   # (the temp name goes; the file stays under f.path)
+            return
+        if lexists(f.path):
+            discard(f)
+            raise _appeared(f.path)
+    try:
+        move_into_place(f.write_path, f.path)            # --force, or a file system without hard links
+    except e:
+        discard(f)
+        raise e^
+    unguard_temp(f.slot)
+    f.write_path = String()
 
 
 def robot_int(what: String, text: String, as_json: Bool) -> Int:
@@ -1152,6 +1335,8 @@ def rounded(x: Float64, digits: Int) -> Float64:
     for _ in range(digits):
         m *= 10.0
     var y = x * m
+    if abs(y) >= 4503599627370496.0:                   # (F-231c: 2^52 and up is a whole number already; Int() saturated at 2^63)
+        return x
     var r = Float64(Int(y + 0.5)) if y >= 0.0 else -Float64(Int(-y + 0.5))
     return r / m
 
@@ -1372,7 +1557,7 @@ def cmd_robot_describe() raises:
 # ---- sql ----------------------------------------------------------------------------------------------------------
 
 def cmd_robot_sql() raises:
-    var a = parse_robot("sql", "--json --csv --vector --param --format --out --force --max-rows --device --reader --index", robot_wants_json())
+    var a = parse_robot("sql", "--json --csv --vector --param --format --out --force --max-rows --device --reader --index --repo-id", robot_wants_json())
     if len(a.positional) != 2:
         robot_usage("mx robot sql takes a dataset and one SQL string, found " + String(len(a.positional)) + " arguments", a.json)
     var args = Args()
@@ -1392,6 +1577,8 @@ def cmd_robot_sql() raises:
         robot_usage("--format parquet needs --out file.parquet", a.json)
     if a.force and args.out.byte_length() == 0:
         robot_usage("--force goes with --out (it lets --out replace an existing file)", a.json)
+    if a.has("--repo-id") and not a.has("--index"):
+        robot_usage("--repo-id goes with --index (the name the index holds this dataset's moments under)", a.json)
     if a.has("--max-rows"):
         args.max_rows = robot_int("--max-rows", a.get("--max-rows"), a.json)
         if args.max_rows < 0:
@@ -1423,11 +1610,15 @@ def cmd_robot_sql() raises:
     if a.has("--index"):                                 # F-231b: the index's rows of this dataset as table `moments` (omx_dataset_attach_index)
         try:
             var idx = MomentIndex.open(a.get("--index"))
-            var m = idx.rows_of(ds.repo)
-            notes.append("index " + a.get("--index") + ": table moments (" + plural(m.rows(), "row") + " of dataset " + ds.repo + ")")
+            var under = a.get("--repo-id") if a.has("--repo-id") else ds.repo     # F-231c: the name the index holds the dataset under
+            var m = idx.rows_of(under)
+            notes.append("index " + a.get("--index") + ": table moments (" + plural(m.rows(), "row") + " of dataset " + under + ")")
             tables += "; moments (" + columns_text(m) + ")"
             cat.add_table("moments", m^)
         except e:
+            var f = failure(e, OMX_E_FORMAT)
+            if "holds no moments of" in f.message:           # (the engine's hint names the C call's argument; here it is --repo-id)
+                robot_exit(f.code, f.message, "pass --repo-id NAME, one of the names it holds, when the index names this dataset otherwise", a.json, 1)
             robot_raise(e, OMX_E_FORMAT, a.json)
     run_and_print(args, cat, a.positional[1], notes, True, a.json, tables)
 
@@ -1547,17 +1738,23 @@ def cmd_robot_decode() raises:
         return
     var raw = extension(out) != "npy"
     var sidecar = out + ".json" if raw else String()
+    var fo = FreshOut(out, a.force, 0)
+    var fs = FreshOut(sidecar, a.force, 1)
     try:
         out_ready(out, a.force)
         if raw:
             out_ready(sidecar, a.force)
+        fo = fresh_out(out, a.force, 0)
+        if raw:
+            fs = fresh_out(sidecar, a.force, 1)
     except e:
+        discard(fo)
         robot_raise(e, OMX_E_IO, a.json)
+    var tmp = fo.write_path
+    var tmp_side = fs.write_path
     var n = len(times)
     var shape = List[Int]()
     var used = String()
-    var tmp = temp_name(out)
-    var tmp_side = temp_name(sidecar) if raw else String()
     var steps = 0
     try:
         var hw = ds.frames_size(eps, cam, ctx)
@@ -1592,12 +1789,12 @@ def cmd_robot_decode() raises:
                      json_string(ds.repo) + ',"episode":' + (String(distinct[0]) if len(distinct) == 1 else "null") + ',"episodes":' + ints_json(eps) +
                      ',"camera":' + json_string(cam) + "}\n")
             sh.close()
-            move_into_place(tmp_side, sidecar)
-        move_into_place(tmp, out)
-    except e:
-        drop_temp(tmp)
+        commit(fo)                                       # (the data before its sidecar: a sidecar never describes a missing file)
         if raw:
-            drop_temp(tmp_side)
+            commit(fs)
+    except e:
+        discard(fo)
+        discard(fs)
         var m = String(e)
         robot_raise(e if m.startswith("OMX_E_") else fail(OMX_E_IO, m.replace(tmp, out)), OMX_E_FAILED, a.json)
     var ts = String("[")
@@ -1726,6 +1923,10 @@ def embed_phrase(e: PluginEntry, phrase: String) raises -> List[Float32]:
     var dim = e.dim
     comptime GUARD: Float32 = 1.2345678e30
     var out = List[Float32](length=2 * dim, fill=GUARD)
+    var nan_bits = UInt32(0x7FC00000)
+    var not_written = UnsafePointer(to=nan_bits).bitcast[Float32]()[]   # lifetime: ok (read at once)
+    for i in range(dim):                                 # F-231c: NaN until written (embed.mojo's rule): a row left unwritten is refused
+        out[i] = not_written
     var who = "embedder plugin `" + e.name + "`: embed_text"
     var self_ = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=e.addr + _OFF_SELF)[])
     var fn_addr = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=e.addr + _OFF_EMBED_TEXT)[])
@@ -2102,6 +2303,7 @@ def cmd_robot_embed() raises:
         out_ready(out, a.force)
     except e:
         robot_raise(e, OMX_E_IO, a.json)
+    var fo = FreshOut(out, a.force, 0)
     var name = a.get("--embedder")
     var plugin = 0
     try:
@@ -2112,8 +2314,10 @@ def cmd_robot_embed() raises:
                    f.hint + ", or embed with a Python plugin through the Python CLI: `python -m omxcore.robot embed <dataset> --out idx.parquet " +
                    "--embedder " + name + "` (then search the index here: `mx robot search idx.parquet --like ds:ep`)", a.json, 1)
     var t0 = perf_counter_ns()                              # no NVDEC check: the decode's own decoder choice (NVDEC, or plugins/dav1d) reports
-    var tmp = temp_name(out)
+    var tmp = String()
     try:
+        fo = fresh_out(out, a.force)
+        tmp = fo.write_path
         var entry = plugin_entry(plugin, KIND_EMBEDDER)
         var idx = MomentIndex(embedder_info(entry))
         var ctx = engine_context()                          # the GPU, or MAX's CPU context when this process has none (F-240)
@@ -2130,14 +2334,14 @@ def cmd_robot_embed() raises:
                    ',"embed_s":' + jfloat(rounded(st.embed_s, 3)) + ',"wall_s":' + jfloat(rounded(st.wall_s, 3)) + "}"
         per += "}"
         idx.save(tmp)
-        move_into_place(tmp, out)
+        commit(fo)
         print('{"index":' + json_string(out) + ',"moments":' + String(idx.rows()) + ',"per_dataset":' + per + ',"embedder":{"plugin":' +
               json_string(entry.name) + ',"model_id":' + json_string(entry.model_id) + ',"dim":' + String(entry.dim) + ',"normalized":' +
               ("true" if entry.normalized == 1 else "false") + '},"ms":' + String(Float64(perf_counter_ns() - t0) / 1e6) + "}")
     except e:
-        drop_temp(tmp)
+        discard(fo)
         var m = String(e)
-        robot_raise(Error(m.replace(tmp, out)), OMX_E_FAILED, a.json)
+        robot_raise(Error(m.replace(tmp, out)) if tmp.byte_length() > 0 else Error(m), OMX_E_FAILED, a.json)
 
 
 def c_text(p: Int) -> String:
@@ -2171,7 +2375,8 @@ def cmd_robot_plugins() raises:
                 for i in range(doc.size(arr)):
                     var item = doc.child(arr, i)
                     var kn = doc.get(item, "kind")
-                    if kind.byte_length() > 0 and not (kn >= 0 and doc.kind(kn) == J_STR and doc.string(kn) == kind):
+                    var kindless = not (kn >= 0 and doc.kind(kn) == J_STR)       # (F-231c: a folder's refusal names no kind: kept under any --kind)
+                    if kind.byte_length() > 0 and not (which == "refused" and kindless) and not (not kindless and doc.string(kn) == kind):
                         continue
                     s += ("" if first else ",") + doc.raw(item)
                     first = False
@@ -2194,7 +2399,13 @@ def cmd_robot() raises:
         robot_usage("mx robot needs a verb: describe, sql, decode, search, export, embed or plugins", as_json)
     var verb = String(all[2])
     if verb == "help" or verb == "--help" or verb == "-h":
-        print(verb_help(String(all[3])) if len(all) > 3 else ROBOT_USAGE)
+        if len(all) > 3:
+            var v = String(all[3])
+            if v != "describe" and v != "sql" and v != "decode" and v != "search" and v != "export" and v != "embed" and v != "plugins":
+                robot_usage("mx robot help: unknown verb `" + v + "`: describe, sql, decode, search, export, embed or plugins", as_json)
+            print(verb_help(v))
+        else:
+            print(ROBOT_USAGE)
         return
     if verb == "describe":
         cmd_robot_describe()

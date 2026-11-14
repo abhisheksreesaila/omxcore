@@ -288,7 +288,8 @@ struct MomentIndex(Movable):
         except e:
             if code_of(e) != OMX_OK:
                 raise e^
-            raise fail(OMX_E_FORMAT, "`" + path + "`: " + String(e))
+            var why = String(e)                          # (F-231c: the reader's message names the file already: not twice)
+            raise fail(OMX_E_FORMAT, why if ("`" + path + "`") in why else "`" + path + "`: " + why)
         var info = EmbedderInfo(1)
         var raw = res.value(EMBEDDER_KEY)
         if raw:

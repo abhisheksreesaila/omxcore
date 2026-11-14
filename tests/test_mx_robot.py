@@ -233,6 +233,7 @@ def rows_of(arrow):
 def test_sql_equals_the_c_api(mx, native, query):
     root = snapshot(SO100)
     got, _, _ = run(mx, ["robot", "sql", SO100, query, "--json"])
+    assert list(got) == KEYS["sql"]                                         # F-231c: the keys fixture's sql object
     with native.Dataset(str(root)) as ds:
         want = ds.sql(query)
     assert [c["name"] for c in got["columns"]] == want.column_names
@@ -657,6 +658,7 @@ def test_export_equals_the_python_cli_and_the_c_api(mx, native, tmp_path):
         pytest.skip("no SO-100 videos in the cache")
     got, _, _ = run(mx, ["robot", "export", SO100, "--episodes", "3,1,7", "--out", tmp_path / "mx", "--json"])
     want = py_cli(["export", SO100, "--episodes", "3,1,7", "--out", tmp_path / "py", "--json"])
+    assert list(want) == KEYS["export"] and list(got) == KEYS["export"] + KEYS["export_mx"]      # F-231c: the keys fixture
     assert {k: got[k] for k in want} == want | {"out": str(tmp_path / "mx")}
     assert got["episodes"] == 3 and got["videos_linked"] + got["videos_copied"] == 2 and got["frames"] > 0
     assert files_of(tmp_path / "mx") == files_of(tmp_path / "py")
@@ -977,3 +979,190 @@ def test_embed_out_is_fresh_or_forced(mx, tmp_path):
     assert "already exists" in e["message"]
     run(mx, args + ["--force"])
     assert pq.read_table(out).num_rows == got["moments"]
+
+
+# ---- F-231c: the F-231b review's findings ----------------------------------------------------------------------------
+
+def _fixture_variant(tmp_path, define):
+    """tests/c/plugin_fixture.c built with -D<define>, alone in a folder (what --plugin-path names)."""
+    d = tmp_path / ("plugins_" + define.lower())
+    d.mkdir()
+    r = subprocess.run([_cc(), "-std=c11", "-O1", "-fPIC", "-shared", "-I", str(ROOT / "include"), "-D" + define,
+                        str(ROOT / "tests/c/plugin_fixture.c"), "-o", str(d / "libfixture.so"), "-lm"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return d
+
+
+def test_phrase_refuses_a_row_the_plugin_never_wrote(mx, tmp_path):
+    """F-231c: an embed_text that returns OMX_OK and writes nothing (a plugin not declaring normalized, so no length check) is refused:
+    the row starts as NaN, as the embed pipeline's does; it was a finite guard value, and the search ranked by scores of 1e15."""
+    plugins = _fixture_variant(tmp_path, "FIXTURE_SILENT_TEXT")
+    path = tmp_path / "silent.parquet"
+    synthetic_index(path, unit_rows(12, 4), {"model_id": "example/silent@1", "dim": 4, "normalized": False, "plugin": "silent_text"})
+    e = error(mx, ["robot", "search", path, "--phrase", "pick up the cube", "--plugin-path", plugins], "OMX_E_PLUGIN")
+    assert "gave a row with a NaN or an infinity (or did not write it)" in e["message"], e
+
+
+def _no_temp_left(folder):
+    return sorted(p.name for p in Path(folder).rglob("*") if ".mx-" in p.name)
+
+
+MODES = [None, "no-tmpfile"]      # Linux's O_TMPFILE, and the fallback (a hidden temp name, unlinked by a signal handler)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_out_that_appears_while_writing_is_never_replaced(mx, tmp_path, mode):
+    """F-231c: without --force, a file created at --out after the check and before the file is put in place is left alone (linkat /
+    link refuse a name that exists: OMX_E_ARG); with --force it is replaced. OMXCORE_MX_TEST_HOOK=out-appears makes that file."""
+    snapshot(SO100)
+    q = "SELECT episode_index FROM episodes ORDER BY episode_index LIMIT 2"
+    hook = "out-appears" + ("," + mode if mode else "")
+    env = dict(os.environ, OMXCORE_MX_TEST_HOOK=hook)
+    out = tmp_path / "rows.json"
+    got, _, err = run(mx, ["robot", "sql", SO100, q, "--out", out, "--json"], 1, env=env)
+    assert err == "" and got["error"]["code"] == "OMX_E_ARG" and "appeared while mx was writing" in got["error"]["message"], got
+    assert out.read_text() == "appeared\n" and _no_temp_left(tmp_path) == []
+    out.unlink()
+    run(mx, ["robot", "sql", SO100, q, "--out", out, "--force"], env=env)
+    assert len(json.loads(out.read_text())["rows"]) == 2 and _no_temp_left(tmp_path) == []
+    pqo = tmp_path / "p" / "r.parquet"                                        # a Parquet --out (the writer's own temp file is not used)
+    run(mx, ["robot", "sql", SO100, q, "--format", "parquet", "--out", pqo], env=dict(os.environ, OMXCORE_MX_TEST_HOOK=mode or ""))
+    assert pq.read_table(pqo).num_rows == 2 and _no_temp_left(tmp_path) == []
+
+
+def _writing(proc, folder, mode):
+    """Whether `proc` is writing its --out by now (some bytes written): an O_TMPFILE file of `folder` among its fds, or (fallback)
+    the temp file in it."""
+    try:
+        if mode:
+            return any(p.stat().st_size > 0 for p in Path(folder).iterdir() if ".mx-" in p.name)
+        for fd in os.listdir(f"/proc/{proc.pid}/fd"):
+            f = f"/proc/{proc.pid}/fd/{fd}"
+            if os.readlink(f).startswith(str(folder) + "/#") and os.stat(f).st_size > 0:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_ctrl_c_mid_decode_leaves_nothing(mx, native, tmp_path, mode):
+    """F-231c: SIGINT (and SIGTERM) during a long decode leave no file in --out's folder: the O_TMPFILE file has no name, the
+    fallback's temp name is unlinked by the handler. (F-231b left a hidden 536 MB `.X.mx-<pid>-<ns>.tmp`.)"""
+    import signal
+    import time
+    snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    if not native.nvdec_available():
+        pytest.skip("no NVDEC (dav1d: tests/test_robot_decoders.py)")
+    times = ",".join(str(round(i * 0.05, 2)) for i in range(2400))           # several 256 MB steps
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        folder = tmp_path / f"out_{sig.name}"
+        folder.mkdir()
+        env = dict(os.environ, OMXCORE_MX_TEST_HOOK=mode or "")
+        p = subprocess.Popen([str(mx), "robot", "decode", SO100, "--episode", "3", "--times", times, "--out", str(folder / "f.raw")],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        t0 = time.time()
+        while not _writing(p, folder, mode) and p.poll() is None and time.time() - t0 < 60:
+            time.sleep(0.01)
+        assert p.poll() is None, ("decode ended before the signal", p.returncode, p.stderr.read()[-400:])
+        p.send_signal(sig)
+        p.wait(timeout=60)
+        assert p.returncode == -sig, (p.returncode, p.stderr.read()[-400:])
+        assert sorted(x.name for x in folder.iterdir()) == [], sig
+
+
+def test_file_literal_in_a_string_is_not_rewritten(mx, tmp_path):
+    """F-231c: `FROM 'idx.parquet'` is read as the registered name (nearest-k needs one), and the same text in a string elsewhere (an
+    IN list, a comparison) stays a string: it was rewritten too, and the IN list was refused ("IN lists must hold literals")."""
+    synthetic_index(tmp_path / "n.parquet", unit_rows(12, 4))
+    q = "SELECT count(*) AS c FROM 'n.parquet' WHERE task IN ('task 0', 'n.parquet') OR robot = 'n.parquet'"
+    p = subprocess.run([str(mx), "sql", q], capture_output=True, text=True, cwd=tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert json.loads(p.stdout)["rows"] == [[6]]
+    q2 = "SELECT episode FROM 'n.parquet' WHERE task <> 'n.parquet' ORDER BY dot(vector, ?) DESC LIMIT 1"
+    p = subprocess.run([str(mx), "sql", q2, "--param", "1,0,0,0"], capture_output=True, text=True, cwd=tmp_path)
+    assert p.returncode == 0 and json.loads(p.stdout)["row_count"] == 1, p.stdout + p.stderr
+
+
+def test_plugins_kind_keeps_a_folders_refusal(mx, tmp_path):
+    """F-231c: a folder's refusal names no kind (a world-writable folder): it is listed under any --kind, not dropped."""
+    d = tmp_path / "open"
+    d.mkdir()
+    os.chmod(d, 0o777)
+    for kind in ("embedder", "reader", "decoder", None):
+        got, _, _ = run(mx, ["robot", "plugins", "--plugin-path", d] + (["--kind", kind] if kind else []))
+        mine = [r for r in got["refused"] if r["path"] == str(d)]
+        assert len(mine) == 1 and mine[0]["kind"] is None and "writable by group or others" in mine[0]["reason"], (kind, got["refused"])
+
+
+def test_plugin_path_with_a_colon_is_a_usage_error(mx, tmp_path):
+    """F-231c: OMXCORE_PLUGIN_PATH separates folders with `:`, so a --plugin-path holding one would be read as two folders."""
+    d = tmp_path / "a:b"
+    d.mkdir()
+    e = error(mx, ["robot", "plugins", "--plugin-path", d], "OMX_E_ARG", 2)
+    assert "holds a `:`" in e["message"]
+
+
+def test_robot_usage_nits(mx, tmp_path):
+    """F-231c: `help bogus` is a usage error; --out ending in `/` is refused before any folder is made; a folder that cannot be made
+    is one clean line naming it once; a value with a space is a value even when it starts with `-` (argparse's rule)."""
+    error(mx, ["robot", "help", "bogus"], "OMX_E_ARG", 2)
+    got, text, _ = run(mx, ["robot", "help", "sql"])
+    assert text.startswith("usage: mx robot sql") and "--repo-id" in text
+    snapshot(SO100)
+    e = error(mx, ["robot", "sql", SO100, "SELECT 1 AS a", "--out", str(tmp_path / "newdir") + "/"], "OMX_E_ARG")
+    assert "is a folder" in e["message"] and not (tmp_path / "newdir").exists()
+    (tmp_path / "afile").write_text("x")
+    e = error(mx, ["robot", "sql", SO100, "SELECT 1 AS a", "--out", tmp_path / "afile" / "x" / "y.json"], "OMX_E_IO")
+    assert "\n" not in e["message"] and e["message"].count(str(tmp_path / "afile")) == 1, e
+    path = tmp_path / "i.parquet"
+    synthetic_index(path, unit_rows(12, 4))
+    e = error(mx, ["robot", "search", path, "--phrase", "-- a b"], "OMX_E_PLUGIN")              # read as the phrase (no plugin)
+    assert "needs a value" not in e["message"]
+
+
+def test_robot_sql_index_names_and_errors(mx, pool, tmp_path):
+    """F-231c: `--repo-id` reads the index's rows of the dataset under another name (the engine's "attach it under the name the index
+    uses", actionable from mx); an index error names its file once."""
+    snapshot(SO100)
+    got, _, _ = run(mx, ["robot", "sql", SO100, "SELECT count(*) AS n FROM moments", "--index", INDEX, "--repo-id", "lerobot/libero"])
+    t, _ = pool
+    assert got["rows"] == [[sum(1 for d in t["dataset"].to_pylist() if d == "lerobot/libero")]]
+    e = error(mx, ["robot", "sql", SO100, "SELECT 1 AS a", "--index", INDEX, "--repo-id", "org/none"], "OMX_E_ARG")
+    assert "holds no moments of `org/none`" in e["message"] and "--repo-id" in e["hint"]
+    error(mx, ["robot", "sql", SO100, "SELECT 1 AS a", "--repo-id", "org/none"], "OMX_E_ARG", 2)       # --repo-id without --index
+    junk = tmp_path / "junk.parquet"
+    junk.write_text("not parquet")
+    e = error(mx, ["robot", "sql", SO100, "SELECT 1 AS a", "--index", junk], "OMX_E_FORMAT")
+    assert e["message"].count(str(junk)) == 1, e
+
+
+def test_huge_scores_print_as_they_are(mx, tmp_path):
+    """F-231c: a score past 2^63 / 10^4 printed rounded to 4 places as Python's round does (the value), not saturated at 9.2e14."""
+    v = np.zeros((6, 4), np.float32)
+    v[:, 0] = [1e10, 2e10, 3e10, 4e10, 5e10, 6e10]
+    path = tmp_path / "big.parquet"
+    synthetic_index(path, v)
+    got, _, _ = run(mx, ["robot", "search", path, "--param", "1e10,0,0,0", "--unit", "moment", "-k", "2"])
+    want = (v.astype(np.float32)[:, 0] * np.float32(1e10)).astype(np.float64)
+    assert [h["score"] for h in got["hits"]] == pytest.approx([want[5], want[4]], rel=1e-6)
+
+
+def test_python_cli_embed_keys_and_fresh_out(tmp_path):
+    """F-231c: the Python CLI's embed answer has the keys fixture's keys, and its --out, like mx's, refuses an existing file unless
+    --force."""
+    snapshot(SO100)
+    _meancolor()
+    out = tmp_path / "i.parquet"
+    args = ["embed", SO100, "--embedder", "meancolor", "--episodes", "0", "--fps", "0.5", "--out", out, "--json"]
+    got = py_cli(args)
+    assert list(got) == KEYS["embed"] and list(got["embedder"]) == KEYS["embed_embedder"]
+    assert all(list(v) == KEYS["embed_per_dataset"] for v in got["per_dataset"].values())
+    before = out.read_bytes()
+    e = py_cli(args, code=1)
+    assert e["error"]["code"] == "OMX_E_ARG" and "already exists" in e["error"]["message"] and "--force" in e["error"]["hint"]
+    assert out.read_bytes() == before
+    again = py_cli(args + ["--force"])
+    assert again["moments"] == got["moments"]

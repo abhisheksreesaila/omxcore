@@ -17,6 +17,7 @@
  *   -DFIXTURE_HELPER=N    one embedder "helper_N" from a library exporting `int fixture_helper(void)` (returns N), as every
  *                         FIXTURE_HELPER build does: its version is "own-helper" when its own call to fixture_helper() reached
  *                         its own copy, "interposed-helper-K" when another library's (loaded RTLD_GLOBAL) won
+ *   -DFIXTURE_SILENT_TEXT one embedder "silent_text" (not normalized) whose embed_text returns OMX_OK and writes nothing
  *   -DFIXTURE_OVERLAP     embedders "overlap_serial" (caps 0) and "overlap_safe" (OMX_CAP_THREAD_SAFE) whose embed_frames
  *                         sleeps 20 ms and counts the calls that overlapped another call into the same embedder: row 0,
  *                         column 0 of the output is that count so far; given 7 frames it fails with an 8 KB message (Python
@@ -77,6 +78,14 @@ static omx_status emb_text(void *self, const char *const *texts, int64_t n, floa
     }
     return OMX_OK;
 }
+
+#ifdef FIXTURE_SILENT_TEXT
+/* returns OMX_OK without writing its row: the host must not read what was there before as the phrase's vector (F-231c) */
+static omx_status silent_text(void *self, const char *const *texts, int64_t n, float *out) {
+    (void)self; (void)texts; (void)n; (void)out;
+    return OMX_OK;
+}
+#endif
 
 #ifndef FIXTURE_EMBEDDER_NAME
 #define FIXTURE_EMBEDDER_NAME "fixture_embedder"
@@ -355,6 +364,16 @@ const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) {
     else snprintf(helper_version, sizeof helper_version, "interposed-helper-%d", got);
     e.base.name = helper_name;
     e.base.version = helper_version;
+    static const omx_plugin *one[] = { &e.base };
+    *count = 1;
+    return one;
+#elif defined(FIXTURE_SILENT_TEXT)
+    static omx_embedder e;
+    e = embedder;
+    e.base.name = "silent_text";
+    e.info.model_id = "example/silent@1";
+    e.info.normalized = 0;
+    e.embed_text = silent_text;
     static const omx_plugin *one[] = { &e.base };
     *count = 1;
     return one;

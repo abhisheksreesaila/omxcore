@@ -847,7 +847,7 @@ names, else the last by name), named by the id. mx never downloads (D-W11); the 
 
 ```
 mx robot describe <dataset> [--reader NAME] [--json]
-mx robot sql <dataset> "<SQL>" [--vector q.f32 | --param v1,v2,...]... [--index idx.parquet] [--json | --csv | --format json|jsonl|csv|parquet] [--out f [--force]] [--max-rows N] [--device cpu|gpu|auto]
+mx robot sql <dataset> "<SQL>" [--vector q.f32 | --param v1,v2,...]... [--index idx.parquet [--repo-id NAME]] [--json | --csv | --format json|jsonl|csv|parquet] [--out f [--force]] [--max-rows N] [--device cpu|gpu|auto]
 mx robot decode <dataset> (--episode E --times t1,t2,... | --rows e:t,e:t,...) [--camera C] --out frames.npy|frames.raw [--force] [--gpu-budget 4G] [--decoder auto|nvdec|dav1d] [--device auto|gpu|cpu] [--json]
 mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep[,ds:ep...] | --vector q.f32 | --param v1,... | --phrase "...") [--embedder NAME] [--where SQL] [-k 10] [--unit episode|moment] [--device cpu|gpu|auto] [--json]
 mx robot export <dataset> (--episodes 1,2,3 | --from-search hits.json | --ranges ep:t0:t1,...) --out DIR [--repo-id ID] [--json]
