@@ -5,6 +5,9 @@ public name of omxcore.robot.
   cache, writing their export into tmp: what they print is checked (the dataset's facts, the SQL answer, the frames' shape, the
   hits), the three front ends find the same episodes like episode 3, and each export opens as a LeRobot v3 dataset holding
   those episodes with their source lengths. Skipped cleanly without the dataset or a GPU.
+- W9: what each example prints is recorded in examples/robot/output/<file>.txt (the docs site shows it under the file): a
+  fresh run must print the same, timings aside (`OMX_RECORD_EXAMPLES=1` rewrites the records). examples/robot/sql.py and
+  sql.sh, the SQL quick starts (vectors in SQL), run here too.
 - every docstring example (`>>>`) of the names in `omxcore.robot.__all__`, their public members and `robot.plugins`' functions
   runs as a doctest against the same dataset (`ds`), in tmp; examples that need torch run in the robotics env only.
 
@@ -62,6 +65,37 @@ def _run(cmd, **kw):
     return r.stdout
 
 
+# ---- recorded outputs (W9: the docs site shows them) ------------------------------------------------------------------
+
+OUTPUT = QUICK / "output"
+_TIMING = re.compile(r'("(?:ms|decode_s|embed_s|wall_s|seconds_taken)":\s*)-?\d+(?:\.\d+)?(?:e-?\d+)?|\b\d+(?:\.\d+)?( ms\b)')
+
+
+def _shown(stdout: str, outs: dict) -> str:
+    """stdout as the docs show it: each output folder (tmp) as the name the docs give it, the home folder as `~`."""
+    for path, name in sorted(outs.items(), key=lambda kv: -len(str(kv[0]))):
+        stdout = stdout.replace(str(path), name)
+    return stdout.replace(str(Path.home()), "~")
+
+
+def _untimed(text: str) -> str:
+    return _TIMING.sub(lambda m: (m.group(1) or "") + "T" + (m.group(2) or ""), text)
+
+
+def check_recorded(name: str, stdout: str, outs: dict):
+    """The example `name` printed what examples/robot/output/<name>.txt records, timings aside."""
+    path = OUTPUT / f"{name}.txt"
+    shown = _shown(stdout, outs)
+    if os.environ.get("OMX_RECORD_EXAMPLES") == "1":
+        path.write_text(shown)
+        return
+    assert path.is_file(), f"{path} is missing: run this test with OMX_RECORD_EXAMPLES=1 to record it"
+    want = path.read_text()
+    assert _untimed(shown) == _untimed(want), (f"examples/robot/{name} no longer prints what {path.relative_to(ROOT)} records "
+                                               f"(the docs site shows it; re-record with OMX_RECORD_EXAMPLES=1 if the change "
+                                               f"is meant):\n--- recorded\n{want}\n--- now\n{shown}")
+
+
 def _check_export(out: Path, episodes: list[int]):
     """The export opens as a LeRobot v3 dataset of exactly those episodes, renumbered 0..n-1, each its source's length."""
     import omxcore.robot as robot
@@ -95,6 +129,7 @@ def test_python_quick_start(py_run):
     assert len(hits) == 5 and 3 not in hits                   # the example is left out of the answer
     assert stdout.rstrip().splitlines()[-1] == str(out)       # export returns the folder
     _check_export(out, hits)
+    check_recorded("quickstart.py", stdout, {out: "out/picked"})
 
 
 def test_c_quick_start(built, py_run, tmp_path):
@@ -113,6 +148,7 @@ def test_c_quick_start(built, py_run, tmp_path):
     assert hits == _py_hits(py_run[0])                        # the same answer as Python's
     assert lines[11] == f"exported 5 episodes to {out}", stdout
     _check_export(out, hits)
+    check_recorded("quickstart.c", stdout, {out: "out/picked"})
 
 
 def test_c_quick_start_reports_a_failure(built, tmp_path):
@@ -137,6 +173,45 @@ def test_shell_quick_start(built, py_run, tmp_path):
     assert json.loads((out / "hits.json").read_text()) == search
     assert export["episodes"] == 5 and Path(export["out"]) == out / "picked"
     _check_export(out / "picked", hits)
+    check_recorded("quickstart.sh", stdout, {out: "out"})
+
+
+def test_sql_quick_start_in_python(built, py_run):
+    """examples/robot/sql.py: the tables, a VECTOR column ranked by dot(v, ?), and the moments table after an embed."""
+    stdout = _run([sys.executable, str(QUICK / "sql.py")])
+    lines = stdout.splitlines()
+    assert len(lines) == 4, stdout
+    import ast
+    import numpy as np
+    import omxcore.robot as robot
+    longest = ast.literal_eval(lines[0])                      # printed to_pylist() rows
+    with robot.open(SO100) as ds:
+        lengths = dict(zip(ds.episodes.column("episode_index").to_pylist(), ds.episodes.column("length").to_pylist()))
+        want = sorted(lengths, key=lambda e: (-lengths[e], e))[:3]
+        assert [r["episode_index"] for r in longest] == want and all(r["length"] == lengths[r["episode_index"]] for r in longest)
+        assert [r["frame_index"] for r in ast.literal_eval(lines[1])] == [0, 1, 2]
+        state = np.asarray(ds.frames.column("observation.state").to_pylist(), np.float32)
+        best = ast.literal_eval(lines[2])
+        assert [round(r["s"], 4) for r in best] == [round(float(v), 4) for v in np.sort(state[:, 5])[::-1][:3]]
+    like = ast.literal_eval(lines[3])
+    assert len(like) == 3 and 3 not in like, stdout
+    check_recorded("sql.py", stdout, {})
+
+
+def test_sql_quick_start_on_the_command_line(built, tmp_path):
+    """examples/robot/sql.sh: mx robot sql over the tables, with --param for a vector and --index for moments."""
+    out = tmp_path / "sql"
+    stdout = _run(["bash", str(QUICK / "sql.sh"), str(out), str(ROOT / "build/mx")])
+    longest, by_state, moments = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    assert [c["name"] for c in longest["columns"]] == ["episode_index", "length", "seconds"] and longest["row_count"] == 3
+    assert [c["name"] for c in by_state["columns"]] == ["episode_index", "frame_index", "s"] and by_state["row_count"] == 3
+    assert [c["name"] for c in moments["columns"]] == ["episode", "moments"] and moments["row_count"] == 3
+    import omxcore.robot as robot
+    with robot.open(SO100) as ds:                             # the same engine behind both front ends
+        want = ds.sql("SELECT episode_index, length, seconds FROM episodes ORDER BY length DESC LIMIT 3").to_pylist()
+        assert [list(r.values()) for r in want] == longest["rows"]
+        assert moments["rows"][0][1] == max(len(range(max(int(s), 1))) for s in ds.episodes.column("seconds").to_pylist())
+    check_recorded("sql.sh", stdout, {out: "out"})
 
 
 def test_frames_agree_across_front_ends(built, tmp_path):

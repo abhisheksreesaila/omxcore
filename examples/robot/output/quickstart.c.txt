@@ -1,0 +1,12 @@
+dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, camera observation.images.top (of 2)
+task	n
+Pick up the cube and place it in the box.	50
+frames (3, 3, 480, 640) uint8, mean 130.15
+index: 628 moments of 50 episodes, 48-d
+dataset	episode	task	robot	score	row
+lerobot/svla_so100_pickplace	1	Pick up the cube and place it in the box.	so100	1.0000	1
+lerobot/svla_so100_pickplace	5	Pick up the cube and place it in the box.	so100	0.9999	5
+lerobot/svla_so100_pickplace	2	Pick up the cube and place it in the box.	so100	0.9999	2
+lerobot/svla_so100_pickplace	0	Pick up the cube and place it in the box.	so100	0.9999	0
+lerobot/svla_so100_pickplace	4	Pick up the cube and place it in the box.	so100	0.9999	4
+exported 5 episodes to out/picked

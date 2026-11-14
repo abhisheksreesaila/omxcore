@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top oq-read" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot data quick starts: Python, C, mx and SQL</title>
+<meta name="description" content="Open a LeRobot dataset, run SQL, decode frames, find the episodes like one and export them, in Python, C and on the command line, plus SQL with vectors. Each program shown is the tested file, with its recorded output.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<main class="main" id="main">
+
+  <span class="kick">robotics · quick starts</span>
+  <h1>Ten lines, <span class="tone2">four front ends</span></h1>
+  <nav class="rnav" aria-label="Robotics pages">
+    <a class="chip" data-press href="robotics.html">Concepts</a>
+    <a class="chip on" data-press aria-current="page" href="robotics-quickstart.html">Quick starts</a>
+    <a class="chip" data-press href="robotics-plugins.html">Plugins</a>
+    <a class="chip" data-press href="robotics-c-api.html">C API</a>
+    <a class="chip" data-press href="robotics-limits.html">Limits and errors</a>
+  </nav>
+  <div class="read"><b>How to read this</b>Each program below is the file in <code>examples/robot/</code>, copied onto the page when the site is built (<code>scripts/build_robotics_docs.py</code>), and under it what that file printed on an RTX 3090 (home folder shown as <code>~</code>, the output folder as given). <code>tests/test_robot_examples.py</code> runs every one and fails when its output no longer matches, timings aside. The Python, C and shell versions must pick the same five episodes.</div>
+
+  <p class="lede">The same flow four ways: open <code>lerobot/svla_so100_pickplace</code>, ask SQL, decode three frames, embed one moment a second, find the five episodes most like episode 3, export them.</p>
+  <p>Get the dataset once (Python downloads it on first open; C and <code>mx</code> read the Hugging Face cache only): <code>huggingface-cli download --repo-type dataset lerobot/svla_so100_pickplace</code>. From a checkout, <code>pixi run robot-quickstart-build</code> builds the library, <code>mx</code>, the <code>meancolor</code> embedder and the C program; each <code>pixi run robot-quickstart-*</code> task below builds first. The examples decode with NVDEC, so they need an NVIDIA GPU (or the <a href="robotics-plugins.html#decoder">dav1d decoder plugin</a> and <code>device="cpu"</code>).</p>
+
+  <h2 id="python">Python</h2>
+  <p><code>omxcore.robot</code> is a thin facade over the C library: tables come back as pyarrow, pixels as <code>Frames</code> (DLPack, so <code>torch.from_dlpack(px)</code> costs no copy), search hits as a pyarrow table you can hand straight to <code>export</code>. Torch is never imported by the package.</p>
+  <div class="card codecard"><div class="card-h"><b>examples/robot/quickstart.py</b></div>
+    <pre class="code" data-src="examples/robot/quickstart.py">"""The omxcore robot quick start (docs/design/robot-api.md section 0): `pixi run robot-quickstart-py [OUT]`.
+
+Opens a LeRobot dataset from the Hugging Face cache (downloaded once when it is not there), prints it, runs SQL, decodes
+frames, finds the episodes most like episode 3 and exports them as a LeRobot v3 dataset into OUT (default
+out/picked; it must be new or empty). tests/test_robot_examples.py runs it and checks what it prints.
+"""
+import sys
+
+import omxcore.robot as robot
+
+out = sys.argv[1] if len(sys.argv) &gt; 1 else "out/picked"
+
+ds = robot.open("lerobot/svla_so100_pickplace")          <span class="c"># a folder, or a Hugging Face repo id (cached, else fetched once)</span>
+print(ds)                                                <span class="c"># &lt;Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, ...&gt;</span>
+print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))   <span class="c"># a pyarrow Table</span>
+px = ds.decode(3, [0.0, 0.5, 1.0])                       <span class="c"># Frames (3, 3, 480, 640) uint8: on the GPU when there is one</span>
+print(px)                                                <span class="c"># torch.from_dlpack(px): zero copy</span>
+index = ds.embed("meancolor", fps=1)                     <span class="c"># the embedder is a plugin (meancolor: native, no model; or "embeddinggemma")</span>
+hits = ds.search(like=3, where="seconds &gt; 10", k=5)      <span class="c"># episodes like episode 3 (by example), best first</span>
+print(hits.select(["episode", "task", "score"]))
+print(ds.export(out, episodes=hits))                     <span class="c"># a LeRobot v3 dataset `lerobot` trains on</span>
+</pre>
+    <pre class="code out" data-src="examples/robot/output/quickstart.py.txt">&lt;Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras observation.images.top, observation.images.wrist&gt;
+pyarrow.Table
+task: string
+n: int64
+----
+task: [["Pick up the cube and place it in the box."]]
+n: [[50]]
+&lt;Frames (3, 3, 480, 640) uint8 on cuda:0&gt;
+pyarrow.Table
+episode: int64
+task: string
+score: double
+----
+episode: [[1,5,2,0,4]]
+task: [["Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box."]]
+score: [[0.9999744892120361,0.9999381899833679,0.9999276399612427,0.9999101758003235,0.9999079704284668]]
+out/picked
+</pre>
+    <div class="src">pixi run robot-quickstart-py</div></div>
+
+  <h2 id="c">C</h2>
+  <p>One header, <code>include/omxcore_robot.h</code>, and one library, no Python. Every call returns a status; on failure <code>omx_last_error()</code> says what happened and <code>omx_last_error_hint()</code> what to do. Handles are yours until their <code>omx_*_free</code>; buffers are yours, sized by the call that fills them. The <a href="robotics-c-api.html">C reference</a> has every function.</p>
+  <div class="card codecard"><div class="card-h"><b>examples/robot/quickstart.c</b></div>
+    <pre class="code" data-src="examples/robot/quickstart.c"><span class="c">/* The omxcore robot quick start in C (docs/design/robot-api.md section 0), through include/omxcore_robot.h only:
+ * open a LeRobot v3 dataset, SQL over its tables, decode frames, find the episodes most like episode 3, export them.
+ *
+ *   pixi run robot-quickstart-c [OUT]           builds the library, meancolor and this program, then runs it on
+ *                                               lerobot/svla_so100_pickplace from the Hugging Face cache
+ *   cc -std=c11 examples/robot/quickstart.c -I include -L build -lomxcore_robot -Wl,-rpath,$PWD/build -o quickstart
+ *   ./quickstart &lt;dataset folder&gt; &lt;out folder&gt; [name]
+ *
+ * C opens folders (a Hugging Face snapshot folder is one); `name` is what the index calls the dataset (default its repo id
+ * lerobot/svla_so100_pickplace, as omxcore.robot and mx name it). The embedder is plugins/meancolor (no model), which the
+ * plugin registry finds in a checkout once built (bash plugins/meancolor/build.sh). Every call returns a status; a failure
+ * prints the call, the code's name, the message and the hint, and exits 1. tests/test_robot_examples.py runs it. */</span>
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include "omxcore_robot.h"
+
+#define CHECK(call) do { omx_status s_ = (call); if (s_ != OMX_OK) { \
+    fprintf(stderr, "%s: %s: %s (hint: %s)\n", #call, omx_status_name(s_), omx_last_error(), omx_last_error_hint()); \
+    exit(1); } } while (0)
+
+<span class="c">/* Print a small result: one line a row, TEXT through its dictionary, INT and FLOAT as numbers. */</span>
+static void print_result(omx_result *r) {
+    int64_t rows = omx_result_rows(r), cols = omx_result_columns(r);
+    char name[128];
+    for (int64_t c = 0; c &lt; cols; c++) {
+        omx_result_column_name(r, c, name, sizeof name);
+        printf("%s%s", c ? "\t" : "", name);
+    }
+    printf("\n");
+    int64_t *ints = malloc(sizeof(int64_t) * (rows ? rows : 1));
+    double *floats = malloc(sizeof(double) * (rows ? rows : 1));
+    for (int64_t i = 0; i &lt; rows; i++) {
+        for (int64_t c = 0; c &lt; cols; c++) {
+            int64_t kind = omx_result_column_kind(r, c);
+            if (kind == OMX_KIND_FLOAT) {
+                CHECK(omx_result_float64(r, c, floats, rows));
+                printf("%s%.4f", c ? "\t" : "", floats[i]);
+            } else {
+                CHECK(omx_result_int64(r, c, ints, rows));
+                if (kind == OMX_KIND_TEXT) printf("%s%s", c ? "\t" : "", omx_result_word(r, c, ints[i]));
+                else printf("%s%lld", c ? "\t" : "", (long long)ints[i]);
+            }
+        }
+        printf("\n");
+    }
+    free(ints);
+    free(floats);
+}
+
+static int64_t column_of(omx_result *r, const char *want) {
+    char name[128];
+    for (int64_t c = 0; c &lt; omx_result_columns(r); c++) {
+        omx_result_column_name(r, c, name, sizeof name);
+        if (strcmp(name, want) == 0) return c;
+    }
+    fprintf(stderr, "no column %s\n", want);
+    exit(1);
+}
+
+int main(int argc, char **argv) {
+    if (argc &lt; 3) {
+        fprintf(stderr, "usage: %s &lt;dataset folder&gt; &lt;out folder&gt; [name]\n", argv[0]);
+        return 2;
+    }
+    const char *name = argc &gt; 3 ? argv[3] : "lerobot/svla_so100_pickplace";
+
+    <span class="c">/* 1. open, and what it holds */</span>
+    omx_dataset *d = NULL;
+    CHECK(omx_dataset_open(argv[1], &amp;d));
+    printf("dataset %s: %s, %g fps, %lld episodes, %lld frames, camera %s (of %lld)\n", name, omx_dataset_robot(d),
+           omx_dataset_fps(d), (long long)omx_dataset_episodes(d), (long long)omx_dataset_frame_count(d),
+           omx_dataset_camera(d, 0), (long long)omx_dataset_camera_count(d));
+
+    <span class="c">/* 2. SQL over the tables episodes, frames and tasks (omx_result_arrow_stream hands the same result to Arrow) */</span>
+    omx_result *r = NULL;
+    CHECK(omx_dataset_sql(d, "SELECT task, count(*) AS n FROM episodes GROUP BY task", NULL, NULL, 0, &amp;r));
+    print_result(r);
+    omx_result_free(r);
+
+    <span class="c">/* 3. decode: episode 3 at 0, 0.5 and 1 s, uint8 planar RGB (3, 3, h, w) into a buffer of ours */</span>
+    const char *camera = omx_dataset_camera(d, 0);
+    int64_t hw[2];
+    CHECK(omx_dataset_frame_size(d, camera, 3, hw));
+    int64_t episodes[3] = {3, 3, 3};
+    double times[3] = {0.0, 0.5, 1.0};
+    int64_t bytes = 3 * 3 * hw[0] * hw[1];
+    uint8_t *px = malloc(bytes);
+    CHECK(omx_dataset_frames(d, camera, episodes, times, 3, px, bytes));
+    double sum = 0;
+    for (int64_t i = 0; i &lt; bytes; i++) sum += px[i];
+    printf("frames (3, 3, %lld, %lld) uint8, mean %.2f\n", (long long)hw[0], (long long)hw[1], sum / bytes);
+    free(px);
+
+    <span class="c">/* 4. embed every second of every episode with meancolor, then search like episode 3 (left out of the answer) */</span>
+    const omx_embedder *mc = (const omx_embedder *)omx_plugin_find(OMX_PLUGIN_EMBEDDER, "meancolor");
+    if (mc == NULL) {
+        fprintf(stderr, "no meancolor plugin: %s (build it: bash plugins/meancolor/build.sh)\n", omx_last_error());
+        return 1;
+    }
+    omx_embed_options o;
+    memset(&amp;o, 0, sizeof o);
+    o.size = sizeof o;
+    o.fps = 1.0;
+    o.dataset = name;
+    omx_index *idx = NULL;
+    omx_embed_stats st;
+    CHECK(omx_dataset_embed(d, mc, &amp;o, &amp;idx, &amp;st));
+    printf("index: %lld moments of %lld episodes, %lld-d\n", (long long)omx_index_rows(idx),
+           (long long)omx_index_episodes(idx), (long long)omx_index_dim(idx));
+    const char *like_ds[1] = {name};
+    int64_t like_ep[1] = {3};
+    omx_search_query q;
+    memset(&amp;q, 0, sizeof q);
+    q.size = sizeof q;
+    q.kind = OMX_QUERY_LIKE;
+    q.n_like = 1;
+    q.like_datasets = like_ds;
+    q.like_episodes = like_ep;
+    q.where = "seconds &gt; 10";
+    q.k = 5;
+    q.unit = OMX_UNIT_EPISODE;
+    q.exclude_examples = 1;
+    q.device = OMX_DEVICE_AUTO;
+    omx_result *hits = NULL;
+    CHECK(omx_index_search(idx, &amp;q, &amp;hits));
+    print_result(hits);
+
+    <span class="c">/* 5. export the hits as a LeRobot v3 dataset (video hard-linked, never re-encoded) */</span>
+    int64_t n = omx_result_rows(hits);
+    int64_t *picked = malloc(sizeof(int64_t) * (n ? n : 1));
+    CHECK(omx_result_int64(hits, column_of(hits, "episode"), picked, n));
+    CHECK(omx_dataset_export(d, picked, n, argv[2]));
+    printf("exported %lld episodes to %s\n", (long long)n, argv[2]);
+    free(picked);
+    omx_result_free(hits);
+    omx_index_free(idx);
+    omx_dataset_free(d);
+    return 0;
+}
+</pre>
+    <pre class="code out" data-src="examples/robot/output/quickstart.c.txt">dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, camera observation.images.top (of 2)
+task	n
+Pick up the cube and place it in the box.	50
+frames (3, 3, 480, 640) uint8, mean 130.15
+index: 628 moments of 50 episodes, 48-d
+dataset	episode	task	robot	score	row
+lerobot/svla_so100_pickplace	1	Pick up the cube and place it in the box.	so100	1.0000	1
+lerobot/svla_so100_pickplace	5	Pick up the cube and place it in the box.	so100	0.9999	5
+lerobot/svla_so100_pickplace	2	Pick up the cube and place it in the box.	so100	0.9999	2
+lerobot/svla_so100_pickplace	0	Pick up the cube and place it in the box.	so100	0.9999	0
+lerobot/svla_so100_pickplace	4	Pick up the cube and place it in the box.	so100	0.9999	4
+exported 5 episodes to out/picked
+</pre>
+    <div class="src">pixi run robot-quickstart-c</div></div>
+  <p>Built by <code>examples/robot/build.sh</code>: <code>cc -std=c11 examples/robot/quickstart.c -I include -L build -lomxcore_robot -Wl,-rpath,$PWD/build</code>. A failing call prints its name, the code, the message and the hint, and exits 1; the test checks that too.</p>
+
+  <h2 id="shell">The command line: mx robot</h2>
+  <p><code>mx robot</code> is a native subcommand of <code>mx</code> (no Python linked). Every verb prints one JSON object on stdout; exit 0, 1 for an error (<code>{"error": {"code", "message", "hint"}}</code>), 2 for a usage error. <code>--from-search</code> reads a search's hits straight into export. <code>mx</code> sees native plugins only, so it embeds with <code>meancolor</code> here; a Python embedder runs through <code>python -m omxcore.robot</code>, which takes the same verbs and flags.</p>
+  <div class="card codecard"><div class="card-h"><b>examples/robot/quickstart.sh</b></div>
+    <pre class="code" data-src="examples/robot/quickstart.sh"><span class="c">#!/usr/bin/env bash</span>
+<span class="c"># The omxcore robot quick start on the command line (docs/design/robot-api.md section 0), through `mx robot` only:</span>
+<span class="c"># describe a LeRobot v3 dataset, SQL over its tables, decode frames, embed, find the episodes most like episode 3, export them.</span>
+<span class="c">#</span>
+<span class="c">#   pixi run robot-quickstart-sh [OUT]          builds mx, the library and meancolor, then runs this</span>
+<span class="c">#   bash examples/robot/quickstart.sh OUT [MX]  OUT a new folder (frames.npy, idx.parquet, hits.json, picked/); MX the binary</span>
+<span class="c">#</span>
+<span class="c"># The dataset is a cached Hugging Face repo id (mx resolves the cache; it never downloads: `huggingface-cli download</span>
+<span class="c"># --repo-type dataset lerobot/svla_so100_pickplace` or `python -c 'import omxcore.robot as r; r.open("lerobot/svla_so100_pickplace")'`).</span>
+<span class="c"># Every answer is one JSON object on stdout. tests/test_robot_examples.py runs it.</span>
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" &amp;&amp; pwd)"
+out="${1:?usage: quickstart.sh OUT [MX]}"
+mx="${2:-$here/../../build/mx}"
+ds=lerobot/svla_so100_pickplace
+mkdir -p "$out"
+
+"$mx" robot describe "$ds"
+"$mx" robot sql "$ds" "SELECT task, count(*) AS n FROM episodes GROUP BY task"
+"$mx" robot decode "$ds" --episode 3 --times 0,0.5,1 --out "$out/frames.npy"
+"$mx" robot embed "$ds" --embedder meancolor --fps 1 --out "$out/idx.parquet"     <span class="c"># mx runs native embedders only</span>
+"$mx" robot search "$out/idx.parquet" --like "$ds:3" --where "seconds &gt; 10" -k 5 &gt; "$out/hits.json"
+cat "$out/hits.json"
+"$mx" robot export "$ds" --from-search "$out/hits.json" --out "$out/picked"
+</pre>
+    <pre class="code out" data-src="examples/robot/output/quickstart.sh.txt">{"repo":"lerobot/svla_so100_pickplace","robot":"so100","fps":30.0,"episodes":50,"frames":19631,"hours":0.182,"cameras":["observation.images.top","observation.images.wrist"],"tasks":{"Pick up the cube and place it in the box.":50},"license":null,"root":"~/.cache/huggingface/hub/datasets--lerobot--svla_so100_pickplace/snapshots/728583b5eaf9e739a7f119e2def466fa1d552402","reader":"lerobot","tables":{"episodes":{"rows":50,"columns":[{"name":"episode_index","kind":"INT"},{"name":"data/chunk_index","kind":"INT"},{"name":"data/file_index","kind":"INT"},{"name":"dataset_from_index","kind":"INT"},{"name":"dataset_to_index","kind":"INT"},{"name":"videos/observation.images.top/chunk_index","kind":"INT"},{"name":"videos/observation.images.top/file_index","kind":"INT"},{"name":"videos/observation.images.top/from_timestamp","kind":"FLOAT"},{"name":"videos/observation.images.top/to_timestamp","kind":"FLOAT"},{"name":"videos/observation.images.wrist/chunk_index","kind":"INT"},{"name":"videos/observation.images.wrist/file_index","kind":"INT"},{"name":"videos/observation.images.wrist/from_timestamp","kind":"FLOAT"},{"name":"videos/observation.images.wrist/to_timestamp","kind":"FLOAT"},{"name":"tasks","kind":"TEXT"},{"name":"length","kind":"INT"},{"name":"meta/episodes/chunk_index","kind":"INT"},{"name":"meta/episodes/file_index","kind":"INT"},{"name":"task","kind":"TEXT"},{"name":"seconds","kind":"FLOAT"},{"name":"robot","kind":"TEXT"}]},"frames":{"rows":19631,"columns":[{"name":"action","kind":"VECTOR","dim":6},{"name":"observation.state","kind":"VECTOR","dim":6},{"name":"timestamp","kind":"FLOAT"},{"name":"frame_index","kind":"INT"},{"name":"episode_index","kind":"INT"},{"name":"index","kind":"INT"},{"name":"task_index","kind":"INT"},{"name":"observation.images.top.file","kind":"TEXT"},{"name":"observation.images.top.ts","kind":"FLOAT"},{"name":"observation.images.wrist.file","kind":"TEXT"},{"name":"observation.images.wrist.ts","kind":"FLOAT"}]},"tasks":{"rows":1,"columns":[{"name":"task_index","kind":"INT"},{"name":"task","kind":"TEXT"}]}}}
+{"columns":[{"name":"task","kind":"TEXT","scale":0},{"name":"n","kind":"INT","scale":0}],"rows":[["Pick up the cube and place it in the box.",50]],"row_count":1,"truncated":false,"ms":0.256759,"device":"cpu","notes":["dataset lerobot/svla_so100_pickplace: tables episodes (50 rows), frames (19631 rows), tasks (1 row)","source: episodes (table), 50 rows","group: dense, 1 key task 1 = 1 slots: the domain of 1 slots is small","columns read: task (1 of 20)","kernel: 5 instructions a row (1 slot)","ran: table episodes: 1 chunk of 50 rows","finish: groups 0.0 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.13 ms","time: kernel 0.04 ms, holistic states 0.0 ms, finish 0.14 ms","device: CPU (AUTO: the table has 50 rows, under the 1000000 AUTO runs on the GPU)"]}
+{"shape":[3,3,480,640],"dtype":"uint8","layout":"NCHW","out":"out/frames.npy","sidecar":null,"dataset":"lerobot/svla_so100_pickplace","episode":3,"episodes":[3,3,3],"camera":"observation.images.top","times":[0.0,0.5,1.0],"decoder":"nvdec","device":"gpu","steps":1,"ms":268.587176}
+{"index":"out/idx.parquet","moments":628,"per_dataset":{"lerobot/svla_so100_pickplace":{"frames":628,"decode_s":0.421,"embed_s":0.159,"wall_s":0.581}},"embedder":{"plugin":"meancolor","model_id":"omxcore/meancolor-grid4@1","dim":48,"normalized":true},"ms":813.568429}
+{"hits":[{"dataset":"lerobot/svla_so100_pickplace","episode":1,"task":"Pick up the cube and place it in the box.","robot":"so100","score":1.0,"row":1},{"dataset":"lerobot/svla_so100_pickplace","episode":5,"task":"Pick up the cube and place it in the box.","robot":"so100","score":0.9999,"row":5},{"dataset":"lerobot/svla_so100_pickplace","episode":2,"task":"Pick up the cube and place it in the box.","robot":"so100","score":0.9999,"row":2},{"dataset":"lerobot/svla_so100_pickplace","episode":0,"task":"Pick up the cube and place it in the box.","robot":"so100","score":0.9999,"row":0},{"dataset":"lerobot/svla_so100_pickplace","episode":4,"task":"Pick up the cube and place it in the box.","robot":"so100","score":0.9999,"row":4}],"index":{"path":"out/idx.parquet","moments":628,"episodes":50,"dim":48,"embedder":{"model_id": "omxcore/meancolor-grid4@1", "dim": 48, "normalized": true, "plugin": "meancolor", "plugin_version": "1.0.0"}},"unit":"episode","k":5,"device":"cpu","ms":1.823553,"notes":[]}
+{"out":"out/picked","episodes":5,"frames":2097,"videos_linked":2,"videos_copied":0,"ms":27.624473}
+</pre>
+    <div class="src">pixi run robot-quickstart-sh</div></div>
+
+  <h2 id="sql">SQL, vectors included</h2>
+  <p>The tables are SQL tables: <code>episodes</code>, <code>frames</code>, <code>tasks</code>, and <code>moments</code> once an index is attached. A <code>?</code> takes a float32 vector, so nearest-k is plain SQL: <code>ORDER BY dot(v, ?) DESC LIMIT k</code>, over any VECTOR column (a frame's <code>observation.state</code>, a moment's <code>vector</code>), with any <code>WHERE</code> beside it. The engine runs it on the GPU or the CPU, the same answer either way.</p>
+  <h3>From Python: <code>ds.sql(query, *vectors)</code></h3>
+  <div class="card codecard"><div class="card-h"><b>examples/robot/sql.py</b></div>
+    <pre class="code" data-src="examples/robot/sql.py">"""SQL over a robot dataset, vectors included (the robotics docs' SQL quick start): `pixi run robot-sql-py`.
+
+The tables are `episodes`, `frames` and `tasks`, plus `moments` once an index is attached. A `?` binds a float32 vector, so
+nearest-k is `ORDER BY dot(v, ?) DESC LIMIT k`. tests/test_robot_examples.py runs it and checks what it prints against
+examples/robot/output/sql.py.txt.
+"""
+import numpy as np
+import pyarrow.compute as pc
+
+import omxcore.robot as robot
+
+ds = robot.open("lerobot/svla_so100_pickplace")
+
+<span class="c"># the tables: the three longest episodes, and a few frames of one</span>
+print(ds.sql("SELECT episode_index, length, seconds FROM episodes ORDER BY length DESC LIMIT 3").to_pylist())
+print(ds.sql("SELECT frame_index, timestamp FROM frames WHERE episode_index = 3 AND frame_index &lt; 3").to_pylist())
+
+<span class="c"># a vector column: observation.state is the arm's 6 joint positions a frame; rank the frames by dot with q</span>
+q = np.array([0, 0, 0, 0, 0, 1], np.float32)
+print(ds.sql('SELECT episode_index, frame_index, dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 3', q).to_pylist())
+
+<span class="c"># moments: embed one moment a second (meancolor, no model); the index is then the table `moments`. A VECTOR is read in SQL</span>
+<span class="c"># only through dot(v, ?): take the query, episode 3's moment at 2 s, from the index's pyarrow table</span>
+m = ds.embed("meancolor", fps=1).table
+like = m.filter(pc.and_(pc.equal(m["episode"], 3), pc.equal(m["t"], 2.0)))["vector"][0].values.to_numpy()
+print(ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE episode &lt;&gt; 3 GROUP BY episode ORDER BY s DESC LIMIT 3",
+             like).column("episode").to_pylist())
+</pre>
+    <pre class="code out" data-src="examples/robot/output/sql.py.txt">[{'episode_index': 31, 'length': 575, 'seconds': 19.166666666666668}, {'episode_index': 41, 'length': 475, 'seconds': 15.833333333333334}, {'episode_index': 40, 'length': 473, 'seconds': 15.766666666666667}]
+[{'frame_index': 0, 'timestamp': 0.0}, {'frame_index': 1, 'timestamp': 0.03333333507180214}, {'frame_index': 2, 'timestamp': 0.06666667014360428}]
+[{'episode_index': 25, 'frame_index': 137, 's': 34.66850662231445}, {'episode_index': 25, 'frame_index': 138, 's': 34.66850662231445}, {'episode_index': 25, 'frame_index': 139, 's': 34.66850662231445}]
+[1, 4, 5]
+</pre>
+    <div class="src">pixi run robot-sql-py</div></div>
+  <h3>From the command line: <code>mx robot sql</code></h3>
+  <p><code>--param v1,v2,...</code> or <code>--vector q.f32</code> (raw float32 or a 1-d <code>.npy</code>) binds the next <code>?</code>; <code>--index idx.parquet</code> adds <code>moments</code>; <code>--format csv|jsonl|parquet --out f</code> writes a file instead.</p>
+  <div class="card codecard"><div class="card-h"><b>examples/robot/sql.sh</b></div>
+    <pre class="code" data-src="examples/robot/sql.sh"><span class="c">#!/usr/bin/env bash</span>
+<span class="c"># SQL over a robot dataset on the command line, vectors included (the robotics docs' SQL quick start): `pixi run robot-sql-sh`.</span>
+<span class="c">#</span>
+<span class="c">#   bash examples/robot/sql.sh OUT [MX]          OUT a new folder (idx.parquet); MX the binary (default build/mx)</span>
+<span class="c">#</span>
+<span class="c"># `--param v1,v2,...` (or `--vector q.f32`) binds the next `?` to a float32 vector; `--index idx.parquet` adds the table</span>
+<span class="c"># `moments`. Every answer is one JSON object on stdout. tests/test_robot_examples.py runs it and checks what it prints</span>
+<span class="c"># against examples/robot/output/sql.sh.txt.</span>
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" &amp;&amp; pwd)"
+out="${1:?usage: sql.sh OUT [MX]}"
+mx="${2:-$here/../../build/mx}"
+ds=lerobot/svla_so100_pickplace
+mkdir -p "$out"
+
+"$mx" robot sql "$ds" "SELECT episode_index, length, seconds FROM episodes ORDER BY length DESC LIMIT 3"
+"$mx" robot sql "$ds" 'SELECT episode_index, frame_index, dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 3' \
+  --param 0,0,0,0,0,1
+"$mx" robot embed "$ds" --embedder meancolor --fps 1 --out "$out/idx.parquet" &gt; /dev/null
+"$mx" robot sql "$ds" "SELECT episode, count(*) AS moments FROM moments GROUP BY episode ORDER BY moments DESC LIMIT 3" \
+  --index "$out/idx.parquet"
+</pre>
+    <pre class="code out" data-src="examples/robot/output/sql.sh.txt">{"columns":[{"name":"episode_index","kind":"INT","scale":0},{"name":"length","kind":"INT","scale":0},{"name":"seconds","kind":"FLOAT","scale":0}],"rows":[[31,575,19.166666666666668],[41,475,15.833333333333334],[40,473,15.766666666666667]],"row_count":3,"truncated":false,"ms":0.344488,"device":"cpu","notes":["dataset lerobot/svla_so100_pickplace: tables episodes (50 rows), frames (19631 rows), tasks (1 row)","source: episodes (table), 50 rows","sink: rows (the kernel's block hook writes the selected rows; text keeps its words)","order: top-3 by per-worker heaps in the hook (50 rows, 3 wanted)","columns read: episode_index, length, seconds (3 of 20)","kernel: 8 instructions a row, 1 computed value, 2 plain columns gathered","ran: table episodes: 1 chunk of 50 rows","rows: the best 3 of 50 rows kept in per-worker heaps, 1 key","top-N front: 1 of 1 chunk read the first sort key alone and dropped the rows the heap's worst beats, before the filter's columns and the other keys were read","time: kernel and merge 0.26 ms, output 0.0 ms","device: CPU (AUTO: the table has 50 rows, under the 1000000 AUTO runs on the GPU)"]}
+{"columns":[{"name":"episode_index","kind":"INT","scale":0},{"name":"frame_index","kind":"INT","scale":0},{"name":"s","kind":"FLOAT","scale":0}],"rows":[[25,137,34.66850662231445],[25,138,34.66850662231445],[25,139,34.66850662231445]],"row_count":3,"truncated":false,"ms":23.07469,"device":"cpu","notes":["dataset lerobot/svla_so100_pickplace: tables episodes (50 rows), frames (19631 rows), tasks (1 row)","source: frames (table), 3 rows","sink: rows (the kernel's block hook writes the selected rows; text keeps its words)","order: all rows sorted","columns read: frame_index, episode_index, __vec_score, __vec_rank (4 of 13)","kernel: 6 instructions a row, 0 computed values, 4 plain columns gathered","ran: table frames: 1 chunk of 3 rows","rows: 3 rows selected","order: sorted 3 rows by 1 key (stable radix passes)","time: kernel 0.03 ms, order and output 0.04 ms","device: CPU (device CPU was asked for)","vector: nearest-k on the CPU (AUTO: 19,631 rows (the GPU is used from 1,000,000 rows, or with a DeviceTable attached)): 19,631 of 19,631 rows searchable, 3 found, search 0.09573 ms"]}
+{"columns":[{"name":"episode","kind":"INT","scale":0},{"name":"moments","kind":"INT","scale":0}],"rows":[[31,19],[0,15],[1,15]],"row_count":3,"truncated":false,"ms":0.240679,"device":"cpu","notes":["dataset lerobot/svla_so100_pickplace: tables episodes (50 rows), frames (19631 rows), tasks (1 row)","index out/idx.parquet: table moments (628 rows of dataset lerobot/svla_so100_pickplace)","source: moments (table), 628 rows","group: dense, 1 key episode 50 = 50 slots: the domain of 50 slots is small","columns read: episode (1 of 7)","kernel: 7 instructions a row (1 slot)","ran: table moments: 1 chunk of 628 rows","order: top-3 by per-worker heaps over 50 groups","finish: groups 0.0 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.12 ms","time: kernel 0.04 ms, holistic states 0.0 ms, finish 0.12 ms","device: CPU (AUTO: the table has 628 rows, under the 1000000 AUTO runs on the GPU)"]}
+</pre>
+    <div class="src">pixi run robot-sql-sh</div></div>
+  <p>From C the same query is <a href="robotics-c-api.html#omx_dataset_sql"><code>omx_dataset_sql(d, query, params, param_lens, n_params, &amp;result)</code></a>, and <a href="robotics-c-api.html#omx_result_arrow_stream"><code>omx_result_arrow_stream</code></a> hands the answer to any Arrow consumer.</p>
+
+  <h2 id="next">Next</h2>
+  <div class="btns cta"><a data-press class="btn fill" href="robotics-plugins.html">Write a plugin</a><a data-press class="btn tonal" href="robotics-limits.html">Limits and errors</a></div>
+</main>
+</div>
+</body>
+</html>

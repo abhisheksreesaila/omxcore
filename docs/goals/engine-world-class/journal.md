@@ -81,3 +81,4 @@
 - Main full Mojo suite after F-231c: 60/60.
 - F-242 merged (feeb56b): 640 default + 158 robotics tests pass on main; quick starts run; review started.
 - F-242 review PASS; readable quick-start output, README robot row, surface-check limits stated; F-242 done.
+- 2026-11-14 · W9 (t3/4ddc0538): robotics docs section, docs/site/robotics*.html (concepts, quick starts in Python / C / mx / SQL with recorded outputs, plugin guide, C reference generated from the header, limits and errors); new examples/robot/sql.py|sh; tests/test_site_robotics.py; site + examples tests 346 pass default, 120 robotics. [review]

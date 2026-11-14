@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top oq-read" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Writing an omxcore plugin: embedders, decoders, readers</title>
+<meta name="description" content="The plugin guide: the descriptor ABI, writing an embedder in C (meancolor), a video decoder in C (dav1d) and a dataset reader in Python (aloha_hdf5), the trust rules for plugin folders, the error codes, and how to test one.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<main class="main" id="main">
+
+  <span class="kick">robotics · plugin guide</span>
+  <h1>Write a plugin, <span class="tone2">any of three kinds</span></h1>
+  <nav class="rnav" aria-label="Robotics pages">
+    <a class="chip" data-press href="robotics.html">Concepts</a>
+    <a class="chip" data-press href="robotics-quickstart.html">Quick starts</a>
+    <a class="chip on" data-press aria-current="page" href="robotics-plugins.html">Plugins</a>
+    <a class="chip" data-press href="robotics-c-api.html">C API</a>
+    <a class="chip" data-press href="robotics-limits.html">Limits and errors</a>
+  </nav>
+  <div class="read"><b>How to read this</b>First the contract every plugin shares (the descriptor, where the engine finds plugins and which folders it trusts), then one worked example of each kind: an embedder in C, a decoder in C, a reader in Python. Every snippet is cut from a file in the repository that the test suite builds and runs (named above each one), so it compiles as shown. The full rules are in the header (<a href="robotics-c-api.html#h-plugins-f-238">plugins section</a>) and <code>docs/c-api.md</code>.</div>
+
+  <p class="lede">A plugin hands the engine a small C struct of function pointers. The engine finds it, checks it, and calls it from its own pipelines: decode batching, the embed loop, opening a dataset.</p>
+  <div class="tablewrap"><table class="tbl">
+    <tr><th>kind</th><th>in → out</th><th>built in</th><th>worked example</th></tr>
+    <tr><td class="mono">embedder</td><td>frames (or text) → float32 rows</td><td>none: models stay outside</td><td><a href="#embedder">meancolor</a>, C, 79 lines</td></tr>
+    <tr><td class="mono">decoder</td><td>packets → YUV 4:2:0 pictures</td><td><code>nvdec</code></td><td><a href="#decoder">dav1d</a>, C, AV1 on the CPU</td></tr>
+    <tr><td class="mono">reader</td><td>a source → episodes / frames / tasks</td><td><code>lerobot</code></td><td><a href="#reader">aloha_hdf5</a>, Python over h5py</td></tr>
+  </table></div>
+
+  <h2 id="descriptor">The descriptor</h2>
+  <p>Every plugin is a <b>descriptor</b>: a struct that starts with the common header <code>omx_plugin</code>, followed by its kind's function table. <code>size</code> says how much of the struct the plugin was built with, and the engine reads nothing past it, so later versions can append optional functions without breaking old plugins; only a change to an existing field bumps <code>OMX_PLUGIN_ABI_VERSION</code> (1 today), and a descriptor of another ABI is refused.</p>
+  <div class="card codecard"><div class="card-h"><b>include/omxcore_robot.h</b>&nbsp;· the common header</div>
+    <pre class="code" data-src="include/omxcore_robot.h" data-from="typedef struct omx_plugin {" data-to="} omx_plugin;">typedef struct omx_plugin {
+    int64_t     size;          <span class="c">/* sizeof the kind's struct as the plugin was built: the engine reads only fields inside it */</span>
+    int32_t     abi;           <span class="c">/* OMX_PLUGIN_ABI_VERSION the plugin was built against */</span>
+    int32_t     kind;          <span class="c">/* OMX_PLUGIN_* */</span>
+    const char *name;          <span class="c">/* registry name: 1 .. 64 of [a-z0-9_], e.g. "dav1d" */</span>
+    const char *version;       <span class="c">/* the plugin's own version, free text, recorded (an index's embedder info) */</span>
+    uint64_t    caps;          <span class="c">/* OMX_CAP_* flags */</span>
+    void       *self;          <span class="c">/* passed back to every function */</span>
+    const char *(*last_error)(void *self);   <span class="c">/* the plugin's message after a failing call (copied by the engine); may be NULL */</span>
+} omx_plugin;
+</pre></div>
+  <p>A native plugin is a shared library exporting one function, <code>omx_plugin_entry(host_abi, &amp;count)</code>, that returns its descriptors (one library may hold several). The rules for its functions: return an <code>omx_status</code>, never abort and never print, leave the reason for <code>last_error(self)</code> (the engine copies at most 4,096 bytes of it at once), and expect to be called from one thread at a time unless you set <code>OMX_CAP_THREAD_SAFE</code>; the engine holds a per-plugin mutex otherwise.</p>
+  <p>The engine checks each descriptor when it registers it, and refuses it with <code>OMX_E_PLUGIN</code> naming the plugin, the library and the rule: <code>size</code> at least the header (56 bytes) and, for a library, the kind's whole struct; <code>abi</code> 1; a known <code>kind</code>; a <code>name</code> of 1 to 64 characters <code>[a-z0-9_]</code>; a <code>version</code> of 1 to 256 bytes; the kind's functions not NULL; an embedder's <code>info</code> sane (<code>dim</code> 1 to 65,536, <code>normalized</code> 0 or 1); no plugin of the same kind and name already registered. A library is all or nothing: one bad descriptor refuses it whole.</p>
+
+  <h3 id="where">Where plugins come from, and which folders are trusted</h3>
+  <p>On the registry's first use in a process the engine scans, in order: the folders of <code>OMXCORE_PLUGIN_PATH</code> (colon-separated), <code>&lt;the folder of libomxcore_robot.so&gt;/omxcore/plugins/</code>, and in a source checkout <code>plugins/&lt;name&gt;/build/</code>. Built-ins come first, then libraries, then in-process registrations (<code>omx_plugin_register</code>, and every Python plugin, which Python adapts into a native descriptor of ctypes callbacks). A later plugin whose kind and name are taken is refused and listed. <code>mx robot plugins</code> prints everything registered and everything refused, with the reason.</p>
+  <div class="callout"><b class="t">Trust</b><p>A plugin is code in your process with your rights; there is no sandbox. Loading a library runs its constructors before the engine reads a single field, so the descriptor checks catch mistakes, not malice. What the engine controls is which files it opens. The scan refuses, and lists:</p>
+    <ul>
+      <li>a relative folder in <code>OMXCORE_PLUGIN_PATH</code> (it would depend on the current directory); empty entries are skipped, never read as ".";</li>
+      <li>a folder owned by neither you nor root, or writable by group or others unless it is sticky (a <code>/tmp</code>-like folder, where each file is then judged by its owner);</li>
+      <li>a library file owned by neither you nor root, writable by group or others, or reached through a link someone else owns.</li>
+    </ul>
+    <p>Libraries open <code>RTLD_NOW | RTLD_LOCAL</code>, so one plugin's symbols never bind another's, are read once by real path and never unloaded. Keep your plugin folder yours and <code>go-w</code>.</p></div>
+
+  <h2 id="embedder">An embedder in C: meancolor</h2>
+  <p>An embedder gets frames as an <code>omx_frames_view</code> (uint8 planar RGB, <code>n × 3 × H × W</code>, on the host or the GPU) and writes <code>n × dim</code> floats. <code>meancolor</code> needs no model: each frame becomes its mean colour over a 4 × 4 grid, 48 values, normalised to unit length. It is the whole library, and the embedder every example and C test uses.</p>
+  <div class="card codecard"><div class="card-h"><b>include/omxcore_robot.h</b>&nbsp;· what an embedder fills in</div>
+    <pre class="code" data-src="include/omxcore_robot.h" data-from="typedef struct omx_frames_view {" data-to="} omx_embedder;">typedef struct omx_frames_view {
+    int64_t        n, channels, height, width;   <span class="c">/* uint8 planar RGB (n, channels = 3, height, width), C order */</span>
+    int32_t        on_device;                    <span class="c">/* 1: data is a CUDA device address on device_id; 0: host memory */</span>
+    int64_t        device_id;
+    const uint8_t *data;
+} omx_frames_view;
+
+typedef struct omx_embedder {
+    omx_plugin        base;          <span class="c">/* kind OMX_PLUGIN_EMBEDDER */</span>
+    omx_embedder_info info;          <span class="c">/* model_id, dim, normalized (each output row of unit length when 1) */</span>
+    omx_status (*embed_frames)(void *self, const omx_frames_view *frames, float *out <span class="c">/* n * dim, row-major */</span>);
+    omx_status (*embed_text)(void *self, const char *const *texts, int64_t n, float *out <span class="c">/* n * dim */</span>);  <span class="c">/* NULL without OMX_CAP_TEXT */</span>
+} omx_embedder;
+</pre></div>
+  <div class="card codecard"><div class="card-h"><b>plugins/meancolor/meancolor.c</b>&nbsp;· built by <code>plugins/meancolor/build.sh</code>, run by <code>tests/test_robot_embed.py</code> and every quick start</div>
+    <pre class="code" data-src="plugins/meancolor/meancolor.c"><span class="c">/* meancolor: an example native embedder plugin for omxcore (F-239; docs/c-api.md, "Plugins").
+ *
+ * No model, no GPU: each frame becomes the mean colour of a 4 x 4 grid of cells, so tests, C programs and `mx robot embed` can
+ * run the engine's whole embed pipeline (sample, decode, batch, embed, check, index) anywhere NVDEC decodes.
+ *
+ * The vector (dim 48, unit length), for a frame of uint8 planar RGB (3, H, W):
+ *     cell (gy, gx), gy, gx in 0..3, covers rows [gy*H/4, (gy+1)*H/4) and columns [gx*W/4, (gx+1)*W/4) (integer division);
+ *     v[c*16 + gy*4 + gx] = mean of channel c over the cell / 255                (c: 0 red, 1 green, 2 blue)
+ *     out = v / |v|  (|v| computed in double; an all-black frame, |v| &lt; 1e-12, gives every value 1/sqrt(48))
+ * Sums are exact (uint64), the rest in double, the output rounded to float32 once.
+ *
+ * Host frames only (OMX_CAP_HOST_INPUT), no text (embed_text NULL), stateless and so OMX_CAP_THREAD_SAFE.
+ * Build: plugins/meancolor/build.sh (-&gt; plugins/meancolor/build/libomx_meancolor.so, found by the registry in a checkout).
+ */</span>
+#include &lt;math.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdint.h&gt;
+#include "omxcore_robot.h"
+
+#define GRID 4
+#define DIM (3 * GRID * GRID)
+
+static _Thread_local char err[256];
+
+static const char *last_error(void *self) { (void)self; return err; }
+
+#define REFUSE(...) do { snprintf(err, sizeof err, __VA_ARGS__); return OMX_E_ARG; } while (0)
+
+static omx_status embed_frames(void *self, const omx_frames_view *f, float *out) {
+    (void)self;
+    if (f == NULL || out == NULL) REFUSE("frames or out is NULL");
+    if (f-&gt;on_device) REFUSE("frames on the GPU (device %lld): meancolor reads host frames only", (long long)f-&gt;device_id);
+    if (f-&gt;channels != 3) REFUSE("frames have %lld channels, not 3 (planar RGB)", (long long)f-&gt;channels);
+    if (f-&gt;height &lt; GRID || f-&gt;width &lt; GRID)
+        REFUSE("frames of %lld x %lld are smaller than the 4 x 4 grid", (long long)f-&gt;height, (long long)f-&gt;width);
+    if (f-&gt;n &lt; 0 || (f-&gt;n &gt; 0 &amp;&amp; f-&gt;data == NULL)) REFUSE("n is %lld and data is NULL", (long long)f-&gt;n);
+    const int64_t h = f-&gt;height, w = f-&gt;width, plane = h * w;
+    for (int64_t i = 0; i &lt; f-&gt;n; i++) {
+        double v[DIM], norm = 0;
+        for (int c = 0; c &lt; 3; c++) {
+            const uint8_t *p = f-&gt;data + (i * 3 + c) * plane;
+            for (int gy = 0; gy &lt; GRID; gy++) {
+                int64_t y0 = gy * h / GRID, y1 = (gy + 1) * h / GRID;
+                for (int gx = 0; gx &lt; GRID; gx++) {
+                    int64_t x0 = gx * w / GRID, x1 = (gx + 1) * w / GRID;
+                    uint64_t sum = 0;
+                    for (int64_t y = y0; y &lt; y1; y++)
+                        for (int64_t x = x0; x &lt; x1; x++) sum += p[y * w + x];
+                    double mean = (double)sum / (double)((y1 - y0) * (x1 - x0));
+                    double x = mean / 255.0;
+                    v[c * GRID * GRID + gy * GRID + gx] = x;
+                    norm += x * x;
+                }
+            }
+        }
+        norm = sqrt(norm);
+        for (int j = 0; j &lt; DIM; j++)
+            out[i * DIM + j] = (float)(norm &lt; 1e-12 ? 1.0 / sqrt((double)DIM) : v[j] / norm);
+    }
+    return OMX_OK;
+}
+
+static const omx_embedder meancolor = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER,
+              .name = "meancolor", .version = "1.0.0", .caps = OMX_CAP_HOST_INPUT | OMX_CAP_THREAD_SAFE,
+              .self = NULL, .last_error = last_error },
+    .info = { .model_id = "omxcore/meancolor-grid4@1", .dim = DIM, .normalized = 1,
+              .plugin = "meancolor", .plugin_version = "1.0.0" },
+    .embed_frames = embed_frames,
+    .embed_text = NULL,                       <span class="c">/* no OMX_CAP_TEXT: a colour grid has no text side */</span>
+};
+
+const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) {
+    static const omx_plugin *entries[] = { &amp;meancolor.base };
+    if (count == NULL) return NULL;
+    if (host_abi != OMX_PLUGIN_ABI_VERSION) { *count = 0; return NULL; }
+    *count = 1;
+    return entries;
+}
+</pre>
+    <div class="src">bash plugins/meancolor/build.sh</div></div>
+  <p>What to notice: the reason for a refusal goes in a thread-local buffer that <code>last_error</code> returns; the caps say what it takes (<code>OMX_CAP_HOST_INPUT</code>: host frames; add <code>OMX_CAP_DEVICE_INPUT</code> to be handed GPU frames, <code>OMX_CAP_TEXT</code> with an <code>embed_text</code> to answer phrase searches); and <code>info</code> is what every index made with it records. The engine checks each batch it writes before keeping any row: its status, a write past <code>n × dim</code> (a guard region after the output), NaN or infinity (the output starts as NaN, so an unwritten row shows), and unit length when <code>normalized</code> is 1. Each failure is <code>OMX_E_PLUGIN</code> naming the plugin and the row; nothing is added.</p>
+  <details class="more-code"><summary>The build script</summary>
+    <div class="card codecard"><div class="card-h"><b>plugins/meancolor/build.sh</b></div>
+    <pre class="code" data-src="plugins/meancolor/build.sh"><span class="c">#!/usr/bin/env bash</span>
+<span class="c"># Build the meancolor embedder plugin: plugins/meancolor/build/libomx_meancolor.so (.dylib on macOS), where the engine's</span>
+<span class="c"># registry finds it in a source checkout (plugins/*/build/). Elsewhere, copy the library into a folder of OMXCORE_PLUGIN_PATH.</span>
+<span class="c">#</span>
+<span class="c"># Usage: bash plugins/meancolor/build.sh [output]      (needs a C compiler: cc, gcc or clang; no other dependency)</span>
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" &amp;&amp; pwd)"
+root="$(cd "$here/../.." &amp;&amp; pwd)"
+ext=so; [ "$(uname)" = "Darwin" ] &amp;&amp; ext=dylib
+out="${1:-$here/build/libomx_meancolor.$ext}"
+cc="${CC:-$(command -v cc || command -v gcc || command -v clang)}"
+mkdir -p "$(dirname "$out")"
+tmp="$(mktemp "$(dirname "$out")/.meancolor.XXXXXX")"     <span class="c"># built aside, published by rename: a scan never sees half a file</span>
+trap 'rm -f "$tmp"' EXIT
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC -I "$root/include" "$here/meancolor.c" -o "$tmp" -lm
+mv -f "$tmp" "$out"
+echo "built $out"
+</pre></div></details>
+
+  <h2 id="decoder">A decoder in C: dav1d</h2>
+  <p>A decoder is <b>codec-level</b>: the engine keeps the MP4 file, the seek plan, batching, budgets and the YUV → RGB conversion, and the plugin only turns packets into 8-bit 4:2:0 pictures. So every decoder's frames are the same bytes for the same stream (AV1 is bit-exact), and a decoder is small. <code>plugins/dav1d</code> decodes AV1 on the CPU through libdav1d, so a machine without NVDEC can open and embed the same datasets; the tests check its frames equal NVDEC's bit for bit.</p>
+  <div class="card codecard"><div class="card-h"><b>include/omxcore_robot.h</b>&nbsp;· the decoder's table</div>
+    <pre class="code" data-src="include/omxcore_robot.h" data-from="typedef struct omx_picture {" data-to="} omx_decoder;">typedef struct omx_picture {
+    int64_t        width, height;
+    int32_t        on_device;         <span class="c">/* 1: the planes are CUDA device addresses on device_id */</span>
+    int64_t        device_id;
+    const uint8_t *plane[3];          <span class="c">/* plane[2] NULL for NV12 */</span>
+    int64_t        pitch[3];          <span class="c">/* bytes a row of each plane */</span>
+    int32_t        layout;            <span class="c">/* OMX_YUV_I420 | OMX_YUV_NV12 */</span>
+    int64_t        pts;               <span class="c">/* the pts of the packet it came from (as given to send) */</span>
+} omx_picture;
+
+typedef struct omx_decoder {
+    omx_plugin  base;                 <span class="c">/* kind OMX_PLUGIN_DECODER */</span>
+    const char *codecs;               <span class="c">/* the MP4 sample entries it decodes, comma-separated: "av01", "avc1,hvc1" */</span>
+    <span class="c">/* a session for one stream: config is the codec configuration box's payload (av1C / avcC / hvcC), device_id -1 for the host */</span>
+    omx_status (*open)(void *self, const char *codec, const uint8_t *config, int64_t config_len,
+                       int64_t width, int64_t height, int64_t device_id, void **session);
+    omx_status (*send)(void *self, void *session, const uint8_t *packet, int64_t len, int64_t pts, int32_t keyframe);
+    omx_status (*receive)(void *self, void *session, omx_picture *out);   <span class="c">/* OMX_OK with a picture, OMX_DECODER_AGAIN for none */</span>
+    omx_status (*flush)(void *self, void *session);                       <span class="c">/* end of stream, or before the engine seeks */</span>
+    void       (*close)(void *self, void *session);
+} omx_decoder;
+</pre></div>
+  <p>The engine drives a session: <code>open</code> with the codec's configuration box (<code>av1C</code>), <code>send</code> each packet, <code>receive</code> until it answers <code>OMX_DECODER_AGAIN</code> ("send more"), <code>flush</code> at the end or before a seek, <code>close</code>. A picture stays valid until the next <code>receive</code> or <code>flush</code>; the engine converts it at once. Here is dav1d's <code>receive</code> and its descriptor:</p>
+  <div class="card codecard"><div class="card-h"><b>plugins/dav1d/dav1d_plugin.c</b>&nbsp;· built by <code>plugins/dav1d/build.sh</code>, run by <code>tests/test_robot_decoders.py</code></div>
+    <pre class="code" data-src="plugins/dav1d/dav1d_plugin.c" data-from="static omx_status s_receive(" data-to="    return OMX_OK;">static omx_status s_receive(void *self, void *ses, omx_picture *out) {
+    (void)self;
+    session *s = ses;
+    if (!s || !out) return fail(OMX_E_ARG, "dav1d: NULL session or picture%s", "", 0);
+    release_cur(s);
+    if (s-&gt;qn &gt; 0) {
+        s-&gt;cur = s-&gt;q[s-&gt;qh];
+        s-&gt;qh = (s-&gt;qh + 1) % QUEUE;
+        s-&gt;qn--;
+    } else {
+        int rc = A.get_picture(s-&gt;c, &amp;s-&gt;cur);
+        if (rc == DAV1D_ERR(EAGAIN) &amp;&amp; s-&gt;eos &amp;&amp; !s-&gt;retried) {   <span class="c">/* the first call after the last send does not drain */</span>
+            s-&gt;retried = 1;
+            rc = A.get_picture(s-&gt;c, &amp;s-&gt;cur);
+        }
+        if (rc == DAV1D_ERR(EAGAIN)) return OMX_DECODER_AGAIN;
+        if (rc &lt; 0) return dav1d_err(rc, "dav1d_get_picture");
+    }
+    s-&gt;have_cur = 1;
+    const Dav1dPicture *p = &amp;s-&gt;cur;
+    if (p-&gt;p.bpc != 8 || p-&gt;p.layout != DAV1D_PIXEL_LAYOUT_I420) {
+        int bpc = p-&gt;p.bpc;
+        release_cur(s);
+        return fail(OMX_E_UNSUPPORTED, "dav1d: only 8-bit 4:2:0 video is supported (%s%d-bit)", "", bpc);
+    }
+    memset(out, 0, sizeof *out);
+    out-&gt;width = p-&gt;p.w;
+    out-&gt;height = p-&gt;p.h;
+    out-&gt;device_id = -1;
+    out-&gt;plane[0] = p-&gt;data[0];
+    out-&gt;plane[1] = p-&gt;data[1];
+    out-&gt;plane[2] = p-&gt;data[2];
+    out-&gt;pitch[0] = p-&gt;stride[0];
+    out-&gt;pitch[1] = out-&gt;pitch[2] = p-&gt;stride[1];
+    out-&gt;layout = OMX_YUV_I420;
+    out-&gt;pts = p-&gt;m.timestamp;
+    return OMX_OK;
+</pre>
+    <pre class="code" data-src="plugins/dav1d/dav1d_plugin.c" data-from="static const omx_decoder DAV1D = {" data-to="    return host_abi == OMX_PLUGIN_ABI_VERSION ? ENTRIES : NULL;">static const omx_decoder DAV1D = {
+    .base = { .size = sizeof(omx_decoder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_DECODER, .name = "dav1d",
+              .version = "1.0 (libdav1d API " STR(DAV1D_API_VERSION_MAJOR) ", CPU)", .caps = OMX_CAP_HOST_OUTPUT | OMX_CAP_THREAD_SAFE,
+              .self = NULL, .last_error = last_error },
+    .codecs = "av01",
+    .open = s_open, .send = s_send, .receive = s_receive, .flush = s_flush, .close = s_close,
+};
+static const omx_plugin *const ENTRIES[] = { &amp;DAV1D.base };
+
+__attribute__((visibility("default"))) const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) {
+    if (!count) return NULL;
+    *count = host_abi == OMX_PLUGIN_ABI_VERSION ? 1 : 0;
+    return host_abi == OMX_PLUGIN_ABI_VERSION ? ENTRIES : NULL;
+</pre>
+    <div class="src">bash plugins/dav1d/build.sh</div></div>
+  <p>The plugin opens libdav1d with <code>dlopen(RTLD_LOCAL)</code> rather than linking it, so another copy in the process (FFmpeg's) cannot capture its symbols, and a machine without libdav1d still lists the plugin (opening a session says what is missing; <code>decoder="auto"</code> then skips it). The engine checks every picture's layout, size and pitches, and refuses a decoder that yields pictures forever or never. Choose one with <code>ds.decode(..., decoder="dav1d")</code>, <code>omx_dataset_set_decoder(d, "dav1d")</code> or <code>mx robot decode --decoder dav1d</code>.</p>
+
+  <h2 id="reader">A reader in Python: aloha_hdf5</h2>
+  <p>A reader turns a source into the engine's three tables plus an info object; after that SQL, decode, embed and search work unchanged. Tables cross as Arrow C streams, so a Python reader simply returns pyarrow tables. The engine checks them at open and names the reader, table and column on any miss (<code>OMX_E_FORMAT</code>): <code>episodes</code> needs <code>episode_index</code> (unique) and <code>length</code>; <code>frames</code> needs <code>episode_index</code>, <code>frame_index</code>, <code>timestamp</code>, <code>index</code>, <code>task_index</code>; <code>tasks</code> needs <code>task_index</code> and <code>task</code>; and the tables must agree (each frame's episode listed, each episode's length its frame count). Pixels come either from video files the frames reference (<code>OMX_CAP_VIDEO_REFS</code>, paths checked to stay inside the folder) or from the reader's own <code>decode</code> (<code>OMX_CAP_OWN_FRAMES</code>).</p>
+  <p><code>plugins/aloha_hdf5</code> reads ALOHA / ACT folders of <code>episode_N.hdf5</code> files with h5py. The plugin object declares its kind, name, ABI and caps, answers <code>probe</code> cheaply (0 to 100: how sure it can open a path) and opens a source:</p>
+  <div class="card codecard"><div class="card-h"><b>plugins/aloha_hdf5/omx_aloha_hdf5/__init__.py</b>&nbsp;· the plugin, run by <code>tests/test_robot_aloha_hdf5.py</code></div>
+    <pre class="code" data-src="plugins/aloha_hdf5/omx_aloha_hdf5/__init__.py" data-from="class AlohaReader:" data-to="    return AlohaReader(**options)">class AlohaReader:
+    """The reader plugin (kind "reader", caps own_frames): probe a folder, open it as an AlohaSource."""
+    kind = "reader"
+    name = NAME
+    version = VERSION
+    abi = 1
+    caps = {"own_frames"}
+
+    def __init__(self, fps: float = FPS, task: str | None = None, robot: str | None = None):
+        self.fps, self.task, self.robot = float(fps), task, robot
+
+    def probe(self, path: str) -&gt; int:
+        """90 for a folder whose first episode_&lt;N&gt;.hdf5 starts with HDF5's signature, else 0 (names and 8 bytes read)."""
+        p = Path(path)
+        if not p.is_dir():
+            return 0
+        try:
+            files = episode_files(p)
+            if not files:
+                return 0
+            with open(files[0][1], "rb") as fh:
+                return 90 if fh.read(8) == _MAGIC else 0
+        except OSError:
+            return 0
+
+    def open(self, path: str, options: dict | None = None) -&gt; AlohaSource:
+        o = dict(options or {})
+        return AlohaSource(Path(path), float(o.get("fps", self.fps)), o.get("task", self.task), o.get("robot", self.robot))
+
+
+def plugin(**options) -&gt; AlohaReader:
+    """The `omxcore.plugins` entry point's factory (cheap: h5py is imported when a folder is opened)."""
+    return AlohaReader(**options)
+</pre></div>
+  <p>The source it opens answers <code>info()</code>, <code>table(name)</code>, and for an <code>own_frames</code> reader <code>frame_size</code> and <code>decode</code> (planar RGB, <code>(n, 3, H, W)</code> uint8):</p>
+  <div class="card codecard"><div class="card-h"><b>plugins/aloha_hdf5/omx_aloha_hdf5/__init__.py</b>&nbsp;· the source's table and decode</div>
+    <pre class="code" data-src="plugins/aloha_hdf5/omx_aloha_hdf5/__init__.py" data-from="    def info(self) -&gt; dict:" data-to="&quot;source_format&quot;: &quot;aloha-hdf5&quot;">    def info(self) -&gt; dict:
+        return {"repo": self.root.name, "fps": self.fps, "robot": self.robot, "cameras": list(self.cameras), "license": None,
+                "source_format": "aloha-hdf5", "sim": self.sim, "compress": self.compress, "episodes": len(self.files)}
+</pre>
+    <pre class="code" data-src="plugins/aloha_hdf5/omx_aloha_hdf5/__init__.py" data-from="    def decode(self, camera: str, episodes, times)" data-to="        return out">    def decode(self, camera: str, episodes, times) -&gt; np.ndarray:
+        n = len(times)
+        h, w = self.frame_size(camera, int(episodes[0])) if n else (0, 0)
+        out = np.empty((n, 3, h, w), np.uint8)
+        for i, (e, t) in enumerate(zip(episodes, times)):
+            e = int(e)
+            ds = self._images(camera, e)
+            k = int(min(max(round(float(t) * self.fps), 0), self.lengths[e] - 1))
+            img = self._frame(ds, k)
+            if img.shape[:2] != (h, w):
+                raise ValueError(f"episode {e} of {camera} is {img.shape[1]}x{img.shape[0]}, not {w}x{h}: one call, one size")
+            out[i] = img.transpose(2, 0, 1)
+        return out
+</pre></div>
+  <p>Python finds it through one entry point group, <code>omxcore.plugins</code>, whose factory must be cheap (<code>robot.plugins.list()</code> makes one of each; load a model or a heavy import on first use). In a checkout <code>plugins/&lt;name&gt;/omx_&lt;name&gt;</code> is found without installing.</p>
+  <div class="card codecard"><div class="card-h"><b>plugins/aloha_hdf5/pyproject.toml</b></div>
+    <pre class="code" data-src="plugins/aloha_hdf5/pyproject.toml" data-from="[project.entry-points." data-to="aloha_hdf5 =">[project.entry-points."omxcore.plugins"]
+aloha_hdf5 = "omx_aloha_hdf5:plugin"
+</pre></div>
+  <p>A Python plugin's exceptions become statuses (<code>robot/plugins.py</code>): an <code>OmxError</code> keeps its code (raise <code>FormatError</code> for a malformed file, <code>ArgError</code> for a bad option), <code>ValueError</code> is <code>OMX_E_ARG</code>, <code>NotImplementedError</code> <code>OMX_E_UNSUPPORTED</code>, <code>MemoryError</code> <code>OMX_E_BUDGET</code>, <code>FileNotFoundError</code> <code>OMX_E_IO</code>, <code>TypeError</code> <code>OMX_E_PLUGIN</code>; anything else is <code>OMX_E_FAILED</code> from an embedder and <code>OMX_E_PLUGIN</code> from a reader. <code>mx</code> links no Python, so it never sees Python plugins; <code>python -m omxcore.robot</code> takes the same verbs and does.</p>
+
+  <h2 id="errors">Error codes a plugin meets</h2>
+  <div class="tablewrap"><table class="tbl">
+    <tr><th>code</th><th>when</th></tr>
+    <tr><td class="mono"><a href="robotics-limits.html#OMX_E_PLUGIN">OMX_E_PLUGIN</a></td><td>the plugin is not found (the message names what is there and the folders searched), is of another ABI, fails a registration check, or breaks the contract at a call: a failing status with its <code>last_error</code>, a bad row, a misbehaving decoder or stream</td></tr>
+    <tr><td class="mono"><a href="robotics-limits.html#OMX_E_ARG">OMX_E_ARG</a></td><td>what a plugin returns for input it refuses (meancolor: device frames, a frame smaller than its grid)</td></tr>
+    <tr><td class="mono"><a href="robotics-limits.html#OMX_E_UNSUPPORTED">OMX_E_UNSUPPORTED</a></td><td>valid input the plugin does not handle (dav1d: video that is not 8-bit 4:2:0)</td></tr>
+    <tr><td class="mono"><a href="robotics-limits.html#OMX_E_FORMAT">OMX_E_FORMAT</a></td><td>a reader's tables that miss a column or disagree, a malformed source file</td></tr>
+    <tr><td class="mono"><a href="robotics-limits.html#OMX_E_MISMATCH">OMX_E_MISMATCH</a></td><td>an embedder whose <code>model_id</code> or <code>dim</code> differs from the index it is adding to</td></tr>
+  </table></div>
+
+  <h2 id="testing">How to test one</h2>
+  <p>Test a plugin through the engine, the way users will reach it: build it, open a real dataset or one the test writes, run the verb, and compare with an answer computed another way. The suite does exactly this for each example: meancolor's vectors equal a NumPy version of the same formula over the same decoded frames; dav1d's frames equal NVDEC's bit for bit; aloha_hdf5 is opened over files the test writes with h5py, so no download is needed.</p>
+  <div class="card codecard"><div class="card-h"><b>tests/test_robot_embed.py</b>&nbsp;· an embedder checked against NumPy</div>
+    <pre class="code" data-src="tests/test_robot_embed.py" data-from="def test_vectors_equal_numpy_over_the_decoded_frames(" data-to="    assert np.array_equal(native.embed_frames(frames), got)">def test_vectors_equal_numpy_over_the_decoded_frames(robot):
+    ds = robot.open(SO100)
+    idx = ds.embed("meancolor", episodes=[4, 9, 17], batch=5)
+    t = _plain(idx.table)
+    eps, ts = t["episode"].to_pylist(), t["t"].to_pylist()
+    assert sorted(set(eps)) == [4, 9, 17] and eps == sorted(eps, key=[4, 9, 17].index)
+    secs = {e: ds.episode(e)["seconds"] for e in (4, 9, 17)}
+    assert ts == [i / 1.0 for e in (4, 9, 17) for i in range(max(int(secs[e] * 1.0), 1))]     <span class="c"># the reference's sample_times</span>
+    frames = ds.decode(eps, ts, device="cpu").numpy()
+    want = meancolor_numpy(frames)
+    got = _vectors(t)
+    assert got.shape == (len(t), 48) and np.abs(got - want).max() &lt;= 2e-7, np.abs(got - want).max()
+    native = robot.plugins.get("embedder", "meancolor")
+    assert np.array_equal(native.embed_frames(frames), got)
+</pre></div>
+  <div class="card codecard"><div class="card-h"><b>tests/test_robot_aloha_hdf5.py</b>&nbsp;· a reader found by its probe and by name</div>
+    <pre class="code" data-src="tests/test_robot_aloha_hdf5.py" data-from="def test_open_by_probe_and_by_name(" data-to="    assert d2[&quot;episodes&quot;] == 2">def test_open_by_probe_and_by_name(robot, aloha):
+    d, _, _ = aloha
+    ds = robot.open(str(d))
+    assert ds.reader == "aloha_hdf5" and ds.fps == 50.0 and ds.robot == "aloha_sim" and ds.cameras == list(CAMS)
+    assert ds.info["source_format"] == "aloha-hdf5" and ds.info["sim"] is True and ds.info["compress"] is False
+    ds.close()
+    ds = robot.open(str(d), reader="aloha_hdf5")
+    assert ds.reader == "aloha_hdf5"
+    d2 = ds.describe()
+    assert d2["episodes"] == 2 and d2["frames"] == 45 and d2["tasks"] == {"sim_insertion_scripted": 2} and d2["reader"] == "aloha_hdf5"
+</pre></div>
+  <p>Then test misbehaviour, because the engine promises not to crash on it: a status with no message, a row of NaN, a decoder that never yields, a reader whose tables disagree. Run the misbehaving cases in a subprocess so a crash shows as a signal, and assert nothing was printed. The suite's models for this are <code>tests/c/decoder_misbehave.c</code> and the misbehaving Python plugins in <code>tests/test_robot_embed.py</code> and <code>tests/test_robot_reader_plugins.py</code>.</p>
+
+  <h2 id="next">Next</h2>
+  <div class="btns cta"><a data-press class="btn fill" href="robotics-c-api.html">The C reference</a><a data-press class="btn tonal" href="robotics-limits.html">Limits and errors</a></div>
+</main>
+</div>
+</body>
+</html>

@@ -11,7 +11,7 @@ if [ -z "${BASE:-}" ]; then
     sleep 4
     BASE="http://127.0.0.1:$PORT"
 fi
-for page in benchmarks auto-mode internals how-it-got-fast; do
+for page in robotics benchmarks auto-mode internals how-it-got-fast; do
     chromium --headless=new --no-sandbox --disable-gpu --hide-scrollbars --window-size=1280,720 \
         --virtual-time-budget=20000 --screenshot="docs/site/img/$page.png" \
         "$BASE/$page.html" 2>/dev/null
