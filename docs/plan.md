@@ -196,16 +196,17 @@ Design: 1.1, 1.2, 3.2 · Needs: F-234 · Touches: robot/ (new dataset.py, frames
 - [x] (2026-11-14) `import omxcore.robot` with torch, torchcodec and duckdb blocked works, and `robot.open(...).sql(...)` runs (a test); the package docstring's 10-line quick start (open SO-100, SQL, decode 4 frames, export 2 episodes) runs from a fresh interpreter (a test)
 - [x] (2026-11-14) `ds.search` is a bridge until F-237 (robot/moments.py): ranking by `VectorIndex`, the SQL `where` run by the engine over the episodes (episode-level columns only; `t` needs F-237's moments table), the index Parquet read by pyarrow; equals the reference `Index.search` limited to the dataset (like one / several, vector, where SQL and Expression, both units)
 
-## F-236c the facade's first five minutes (from the F-236 review, PASS) [todo]
+## F-236c the facade's first five minutes (from the F-236 review, PASS) [done 2026-11-14]
 Needs: F-237, F-238 merged (they edit the same Python files)
-- [ ] no traceback at interpreter exit when a tensor outlives closed Frames (pixels.py _deleter: try/except or skip when sys.is_finalizing())
-- [ ] ds.export(episodes=[3, 3]) refused like the native verb (dedupe only a search table)
-- [ ] `where` on `t` before F-237's native filter: a clear ArgError naming the Expression form (after F-237: works)
-- [ ] repr and errors name `org/name`, never the snapshot hash (hub.py: take the repo from datasets--org--name; prefix engine messages with the facade's repo)
-- [ ] dir(robot) lists the lazy names (__dir__ from __all__); PluginNotFoundError exported
-- [ ] close() during a C call in another thread: a lock or refcount on the handle (no use after free)
-- [ ] nits: export(episodes=[]) raises ArgError; decode(3.7, ...) an ArgError naming the accepted forms
-- [ ] usability: sql() results print like DuckDB / Polars (dictionary columns as strings, or a .show()); the quick start runs in the robotics env too (install the package there, or a pixi activation path); ds.decode(episode) without times decodes the whole episode (or at a given fps)
+- [x] (2026-11-14) no traceback at interpreter exit when a tensor outlives closed Frames (pixels.py _deleter: try/except or skip when sys.is_finalizing())
+- [x] (2026-11-14) ds.export(episodes=[3, 3]) refused like the native verb (dedupe only a search table)
+- [x] (2026-11-14) `where` on `t` before F-237's native filter: a clear ArgError naming the Expression form (after F-237: works; `ds.search(like=3, unit="moment", where="t > 5")` equals the reference, test_search_equals_the_reference)
+- [x] (2026-11-14) repr and errors name `org/name`, never the snapshot hash (hub.py: take the repo from datasets--org--name; prefix engine messages with the facade's repo)
+- [x] (2026-11-14) dir(robot) lists the lazy names (__dir__ from __all__); PluginNotFoundError exported
+- [x] (2026-11-14) close() during a C call in another thread: a lock or refcount on the handle (no use after free) — done by F-239b's per-Dataset RLock in robot/_lib.py (every C call and close() under it; test_robot_embed.py::test_threads_share_one_dataset closes mid-call from 8 threads)
+- [x] (2026-11-14) nits: export(episodes=[]) raises ArgError; decode(3.7, ...) an ArgError naming the accepted forms
+- [x] (2026-11-14) usability: sql() results print like DuckDB / Polars (dictionary columns as strings, or a .show()); the quick start runs in the robotics env too (install the package there, or a pixi activation path); ds.decode(episode) without times decodes the whole episode (or at a given fps)
+- Done (F-236c): the DLPack deleter / capsule destructor skip while the interpreter finalizes (a subprocess test: stderr empty; it failed on the old code); export refuses [3, 3] and [] (and ranges=[]) as the engine does, a search table still deduped; hub.repo_of_folder names a snapshot `org/name`, `_lib.Dataset.name` re-words engine errors (no C call takes a name, D-W236c-3); `__dir__` and PluginNotFoundError / PluginContractError exported; decode(3.7) / [3.7] / "3" ArgError with the forms in the hint; sql() TEXT as plain strings, `dictionary=True` zero copy (D-W236c-1); scripts/activate_shim.sh as pixi activation in both envs (D-W236c-2), the quick start run through `pixi run [-e robotics]` with no PYTHONPATH (a test per env); decode(e) every frame, decode(e, fps=f), host budget (D-W236c-4); docs: package docstring, docs/omxcore-mojo-api.md "The Python facade", docs/design/robot-api.md rows.
 
 ## F-231b mx robot: what F-237 / F-238 now make possible [todo] (from F-231's gap list)
 Needs: F-231, F-237, F-238 merged

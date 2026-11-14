@@ -1160,7 +1160,8 @@ robot/; the C binding codes its errors. The rules for C callers: docs/c-api.md, 
 ## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `robot/json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
-Python. The Python `omxcore.robot.open_lerobot` (robot/dataset.py) is the reference whose tables these equal.
+Python. The Python reference `omxcore.robot._ref.dataset.open_lerobot` (robot/_ref/dataset.py) is the oracle whose tables these equal; the
+Python entry point over this reader is `omxcore.robot.open` (section "The Python facade" below).
 
 The reader fills a `Dataset` (`robot/dataset.mojo`, F-233b: the tables, cameras, fps, robot, the video refs, the files it may open, the
 decoders and budget; reader-agnostic, it imports no reader); `LeRobotDataset` is kept as an alias of `Dataset`, and `frames` / `frames_at`
@@ -1328,6 +1329,46 @@ video files; moments' frames on the GPU equal the source's at the same times; ev
 `tests/test_robot_export_native.py` (robotics env: lerobot 0.7 loads the export, frames / actions / states / timestamps / tasks equal the
 source's through lerobot bit for bit, on SO-100 and LIBERO; equal to the reference's export file by file; the moments form; refusals;
 timings), `tests/c/test_robot_capi.c` (`omx_dataset_export*` and their error codes).
+
+### The Python facade (F-236, F-236c: `robot/__init__.py`, `robot/dataset.py`, `robot/pixels.py`, `robot/hub.py`)
+
+`omxcore.robot` is a thin facade over the C interface (D-W03): every verb is one or a few `omx_*` calls through ctypes, Python adds
+types (pyarrow, NumPy, `Frames`), defaults and docstrings. The quick start (the package docstring; a test runs it from a fresh
+interpreter in both pixi environments):
+
+```python
+import omxcore.robot as robot
+
+ds = robot.open("lerobot/svla_so100_pickplace")    # a folder, or a Hugging Face repo id (cached, else fetched once)
+print(ds)                                          # <Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, ...>
+print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))   # a pyarrow Table (TEXT as plain strings)
+px = ds.decode(3, [0.0, 0.5, 1.0, 1.5])            # Frames (4, 3, 480, 640) uint8, on the GPU when there is one
+print(px.shape, px.device)                         # torch.from_dlpack(px), cupy.from_dlpack(px): zero copy
+clip = ds.decode(3, fps=5).numpy()                 # all of episode 3 at 5 fps as NumPy (ds.decode(3): every frame)
+print(clip.shape)                                  # (n, 3, 480, 640)
+print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `lerobot` trains on
+```
+
+`pixi run python` and `pixi run -e robotics python` both import this checkout's package: `scripts/activate_shim.sh` (pixi activation,
+both environments) puts a folder holding an `omxcore` link to the checkout first on PYTHONPATH (the robotics environment installs no
+omxcore; the folder is `mxframe` or a worktree's name, not `omxcore`). The rules a first session meets (F-236c):
+- `sql()` returns TEXT as plain `string` columns, so a result prints, compares and converts as text; numbers and vectors stay the engine's
+  buffers (zero copy), and `sql(q, dictionary=True)` keeps TEXT as the engine's zero-copy dictionary columns. `ds.episodes` / `frames` /
+  `tasks` / `table(name)` stay zero copy (dictionary TEXT).
+- `decode(e)` with no times is every frame of episode `e` (the frames table's timestamps, as LeRobotDataset / torchcodec give them);
+  `decode(e, fps=f)` samples it at k / f seconds while inside the episode (f at most the dataset's fps). A host decode larger than 90% of
+  the memory available now, or a device decode over `gpu_budget`, is a `BudgetError` before any work (`.max_frames`). An episode that is
+  not an int (`decode(3.7, ...)`) is an `ArgError` whose hint lists the accepted forms.
+- A Hugging Face snapshot goes by `org/name` (from `datasets--org--name/snapshots/<commit>`), opened by repo id or by folder; engine
+  errors that name the dataset by its folder (the commit hash) are re-worded with it (`_lib.Dataset.name`; no `omx_dataset_*` call takes
+  a name to report).
+- `export(episodes=[3, 3])` and `export(episodes=[])` are `ArgError`, as in the engine; only a search result (column `episode`, one row a
+  moment) is reduced to each episode once.
+- `dir(robot)` lists the lazy names (`plugins`, `VectorIndex`, `Video`, `load_embedder`); every error class is `robot.<Name>`.
+- A torch tensor made from device `Frames` may outlive them to interpreter exit: its DLPack deleter then does nothing (the process frees
+  the memory) and prints nothing. `close()` on a Dataset waits for a call in flight in another thread (one lock per handle, F-239b).
+
+Tests: `tests/test_robot_facade.py`.
 
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column

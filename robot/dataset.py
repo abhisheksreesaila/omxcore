@@ -6,6 +6,7 @@ copy for INT, FLOAT, VECTOR and TEXT codes). The torch / DuckDB reference this r
 """
 from __future__ import annotations
 
+import builtins
 import ctypes as C
 import json
 import os
@@ -95,6 +96,7 @@ def open(source, *, reader: str = "auto", revision: str | None = None, download:
         from . import plugins
         plugins._scan_python()                     # the Python readers registered, so the engine's probe sees them
     h = _lib.Dataset(root, reader=None if reader == "auto" and not _lib.has_readers() else reader)
+    h.name = repo                                  # the engine's errors name the dataset `org/name`, not the snapshot's hash
     return Dataset(h, root=root, repo=repo, reader=h.reader, device=dev, gpu_budget=budget)
 
 
@@ -216,13 +218,19 @@ class Dataset:
         """`task_index`, `task`."""
         return self.table("tasks")
 
-    def sql(self, query: str, *vectors) -> pa.Table:
-        """Run SQL over the dataset's tables (`episodes`, `frames`, `tasks`) in the engine; a pyarrow Table, zero copy.
-        Each `?` takes the next of `vectors` (float32 array-likes), e.g. nearest-k by `dot`:
+    def sql(self, query: str, *vectors, dictionary: bool = False) -> pa.Table:
+        """Run SQL over the dataset's tables (`episodes`, `frames`, `tasks`; `moments` with an index) in the engine; a pyarrow
+        Table. Each `?` takes the next of `vectors` (float32 array-likes), e.g. nearest-k by `dot`:
 
             ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 5', q)
+            print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))    # TEXT as plain strings
+
+        Numbers and vectors are the engine's own buffers (zero copy). TEXT comes back as plain `string` columns, so the
+        table prints, compares and converts (`to_pylist`, `to_pandas`, `polars.from_arrow`) as text; `dictionary=True` keeps
+        the engine's zero-copy dictionary columns (codes + words) instead.
         """
-        return self._live().sql(query, list(vectors) if vectors else None)
+        t = self._live().sql(query, list(vectors) if vectors else None)
+        return t if dictionary else _plain_text(t)
 
     def episode(self, e: int) -> dict:
         """One row of `episodes` as a dict (KeyError for an episode the dataset does not have)."""
@@ -247,10 +255,12 @@ class Dataset:
                 "license": self.info.get("license")}
 
     # --- pixels ----------------------------------------------------------------------------------------------------
-    def decode(self, episodes, times: Sequence[float] | None = None, *, camera: str | None = None, device: str | None = None,
-               decoder: str = "auto") -> Frames:
+    def decode(self, episodes, times: Sequence[float] | None = None, *, fps: float | None = None, camera: str | None = None,
+               device: str | None = None, decoder: str = "auto") -> Frames:
         """Frames at moments of the dataset, uint8 (n, 3, H, W), in the order asked.
 
+            ds.decode(3)                                   # every frame of episode 3 (as LeRobotDataset / torchcodec give it)
+            ds.decode(3, fps=5)                            # episode 3 sampled at 5 frames a second: 0, 0.2, 0.4, ... s
             ds.decode(3, [0.0, 0.5])                       # episode 3 at 0 s and 0.5 s from its start
             ds.decode([3, 3, 7], [0.0, 0.5, 2.0])          # one episode per time
             ds.decode(ds.sql("SELECT episode_index, timestamp FROM frames WHERE frame_index % 100 = 0"))
@@ -262,10 +272,16 @@ class Dataset:
         plugins/dav1d decodes AV1 on the CPU), "nvdec", or a plugin's name ("dav1d"); every decoder gives the same frames. With
         no decoder that can run, NoGPUError (the hint names plugins/dav1d); an unknown name, PluginNotFoundError. Without a GPU the
         frames are decoded and converted on the CPU and returned on the host (`device="cuda"` then raises NoGPUError). Device
-        frames larger than `gpu_budget` raise BudgetError before any work.
+        frames larger than `gpu_budget`, or host frames larger than the memory available now, raise BudgetError before any
+        work (`.max_frames` says how many fit: decode the episode in slices of times then).
         """
         h = self._live()
-        rows = _decode_rows(episodes, times)
+        if times is None and isinstance(episodes, (int, np.integer)) and not isinstance(episodes, bool):
+            rows = self._episode_rows(int(episodes), fps)
+        else:
+            if fps is not None:
+                raise ArgError("decode: fps= samples a whole episode: pass one episode and no times (decode(3, fps=5))")
+            rows = _decode_rows(episodes, times)
         cam = h._camera(camera)                       # ArgError for a dataset without a camera
         if cam not in h.cameras:
             raise ArgError(f"no camera `{cam}`: the dataset has {h.cameras}")
@@ -276,6 +292,8 @@ class Dataset:
                 raise NoGPUError(f"device `{dev}`: this machine has no GPU the engine can use", hint="decode with device=\"cpu\" "
                                  "(a CPU decoder plugin such as plugins/dav1d decodes there)")
             if dev == "cpu":
+                hh, ww = h.frame_size(cam, rows[0][0])
+                _check_host_budget(len(rows), 3 * hh * ww, ww, hh)
                 return Frames(h.frames_at(rows, cam))
             if self.gpu_budget is not None:
                 hh, ww = h.frame_size(cam, rows[0][0])
@@ -287,6 +305,21 @@ class Dataset:
                                       needed=per * len(rows), available=self.gpu_budget, max_frames=self.gpu_budget // per)
             return Frames(h.frames_device(rows, cam))
 
+
+    def _episode_rows(self, e: int, fps: float | None) -> list[tuple[int, float]]:
+        """(episode, seconds) rows for a whole episode: every frame's `timestamp` (the frames table), or every `1 / fps` s."""
+        fr = self.frames
+        ep = fr.filter(pc.equal(fr.column("episode_index"), e))
+        if ep.num_rows == 0:
+            raise ArgError(f"decode: dataset `{self.repo}` has no episode {e}")
+        ts = pc.cast(ep.column("timestamp"), pa.float64()).to_numpy()
+        if fps is None:
+            return [(e, float(t)) for t in ts]
+        if isinstance(fps, bool) or not isinstance(fps, (int, float, np.integer, np.floating)) or not (0 < float(fps) <= self.fps):
+            raise ArgError(f"decode: fps={fps!r}: a number above 0 and at most the dataset's {self.fps:g}",
+                           hint="leave fps out for every frame")
+        n = max(1, int(np.ceil((ep.num_rows / self.fps) * float(fps) - 1e-9)))     # every k / fps inside the episode
+        return [(e, k / float(fps)) for k in range(n)]
 
     # --- embed (F-239: the pipeline in the engine) ------------------------------------------------------------------------
     def embed(self, embedder, *, fps: float = 1.0, camera: str | None = None, episodes=None, per_task: int = 0,
@@ -442,6 +475,9 @@ class Dataset:
         0..n-1, or `ranges` [(episode, t0, t1), ...], each a new episode. Video is hard-linked or copied, never re-encoded.
 
             ds.export("out/picked", episodes=[3, 7])
+
+        An episode listed twice is an ArgError, as in the engine; only a search result (a table with `episode`, one row a
+        moment) is reduced to each episode once, in order.
         """
         h = self._live()
         if (episodes is None) == (ranges is None):
@@ -452,9 +488,16 @@ class Dataset:
                 if other:
                     raise ArgError(f"the episodes table holds rows of other datasets ({sorted(other)}); export them from "
                                    "their own dataset")
-            eps = list(dict.fromkeys(_episode_list(episodes)))     # a moments search names an episode once per moment
+            eps = _episode_list(episodes)
+            if _is_search_table(episodes):
+                eps = list(dict.fromkeys(eps))                     # a moments search names an episode once per moment
+            if not eps:
+                raise ArgError("export: no episodes to export (episodes= is empty)")
             return h.export(out, episodes=eps)
-        return h.export(out, ranges=list(ranges))
+        ranges = list(ranges)
+        if not ranges:
+            raise ArgError("export: no ranges to export (ranges= is empty)")
+        return h.export(out, ranges=ranges)
 
 
 # ---- the embed pipeline (F-239: omx_dataset_embed) ----------------------------------------------------------------------
@@ -504,7 +547,63 @@ def _stats(st: _EmbedStats) -> dict:
             "on_device": bool(st.on_device)}
 
 
+_DECODE_FORMS = ("decode(3) (every frame of episode 3), decode(3, fps=5), decode(3, [0.0, 0.5]) (an episode and seconds from "
+                 "its start), decode([3, 3, 7], [0.0, 0.5, 2.0]) (one episode a time), decode([(3, 0.0), (7, 2.0)]) "
+                 "((episode, seconds) pairs), or decode(table) (a table with episode_index and timestamp: an SQL result)")
+
+
+def _episode_number(x) -> int:
+    """An episode index: an int (or a NumPy integer), never a float or a bool (3.7 is not truncated to 3)."""
+    if isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_)):
+        return int(x)
+    raise ArgError(f"decode: episode {x!r} ({type(x).__name__}) is not an episode index (an int)", hint=_DECODE_FORMS)
+
+
+def _plain_text(t: pa.Table) -> pa.Table:
+    """`t` with its dictionary (TEXT) columns as plain strings; the other columns untouched (still the engine's buffers)."""
+    for i, f in enumerate(t.schema):
+        if pa.types.is_dictionary(f.type):
+            t = t.set_column(i, pa.field(f.name, f.type.value_type, f.nullable, f.metadata),
+                             t.column(i).cast(f.type.value_type))
+    return t
+
+
+def _is_search_table(episodes) -> bool:
+    """A search result (one row a moment or an episode, column `episode`), not an SQL result (`episode_index`)."""
+    return isinstance(episodes, (pa.Table, pa.RecordBatch)) and "episode_index" not in episodes.column_names
+
+
+def _host_available() -> int | None:
+    """Bytes of memory available now (Linux: MemAvailable; else free pages), None when the OS does not say."""
+    try:
+        with builtins.open("/proc/meminfo") as f:              # (`open` in this module is robot.open)
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _check_host_budget(n: int, per: int, w: int, h: int):
+    """BudgetError before decoding `n` host frames of `per` bytes that would take more than 90% of the memory available."""
+    avail = _host_available()
+    if avail is None:
+        return
+    cap = int(avail * 0.9)
+    if n * per > cap:
+        raise BudgetError(f"{n} frames of {w}x{h} need {n * per} bytes of host memory, over the {cap} that can be used now",
+                          hint=f"decode at most {cap // per} frames a call (slices of times), or sample with fps=",
+                          needed=n * per, available=cap, max_frames=cap // per)
+
+
 def _decode_rows(episodes, times) -> list[tuple[int, float]]:
+    if isinstance(episodes, (float, np.floating, bool, np.bool_, str, bytes)) or episodes is None:
+        raise ArgError(f"decode: episodes={episodes!r} ({type(episodes).__name__}) is not one of the accepted forms",
+                       hint=_DECODE_FORMS)
     if times is None:
         if isinstance(episodes, (pa.Table, pa.RecordBatch)):
             missing = {"episode_index", "timestamp"} - set(episodes.column_names)
@@ -513,14 +612,19 @@ def _decode_rows(episodes, times) -> list[tuple[int, float]]:
             e = episodes.column("episode_index").to_pylist()
             t = pc.cast(episodes.column("timestamp"), pa.float64()).to_pylist()
             rows = list(zip(e, t))
-        elif isinstance(episodes, (int, np.integer)):
-            raise ArgError("decode(episode, times): the times (seconds from the episode's start) are missing")
         else:
-            rows = [(r[0], r[1]) for r in episodes]
+            try:
+                rows = [(r[0], r[1]) for r in episodes]
+            except (TypeError, IndexError, KeyError):
+                raise ArgError(f"decode: without times, episodes is an episode, (episode, seconds) pairs or a table; got "
+                               f"{episodes!r:.80}", hint=_DECODE_FORMS) from None
     elif isinstance(episodes, (int, np.integer)):
         rows = [(int(episodes), t) for t in np.asarray(times, np.float64).reshape(-1).tolist()]
     else:
-        e = list(episodes)
+        try:
+            e = list(episodes)
+        except TypeError:
+            raise ArgError(f"decode: episodes={episodes!r:.80} is not one of the accepted forms", hint=_DECODE_FORMS) from None
         t = np.asarray(times, np.float64).reshape(-1).tolist()
         if len(e) != len(t):
             raise ArgError(f"{len(e)} episodes but {len(t)} times: one episode per time (or one episode for all)")
@@ -529,4 +633,4 @@ def _decode_rows(episodes, times) -> list[tuple[int, float]]:
         raise ArgError("no frames asked for")
     if any(r[0] is None or r[1] is None for r in rows):
         raise ArgError("a row without an episode or a time (NULL)")
-    return [(int(e), float(t)) for e, t in rows]
+    return [(_episode_number(e), float(t)) for e, t in rows]

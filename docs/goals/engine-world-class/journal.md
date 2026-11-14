@@ -53,3 +53,4 @@
 - F-239b merged (13e19c0) with F-241: _lib.Dataset combines reader= and the lock (reader / info_json under it); 98 symbols; 244 default + 106 robotics tests and the embed / plugin / lerobot Mojo tests pass.
 - F-241 review PASS (F-241 done; the plugin model complete: embedders, decoders, readers). F-241b started; F-236c and F-231b running.
 - Main full Mojo suite after F-239b merge: 60/60 pass.
+- 2026-11-14 · F-236c (t3/dbc3cca0): the facade's first five minutes, Python only: no traceback at exit, export [3, 3] / [] refused, `t` in where = reference, `org/name` in repr and errors, dir(robot) + every error class, sql() TEXT as strings, decode(e) whole episode / fps=, quick start through `pixi run` in both envs (activation shim, no lock change); 301 default + 75 robotics robot tests and check_robotics pass; D-W236c-1..5.

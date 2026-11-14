@@ -1,23 +1,25 @@
 """omxcore.robot: robot-learning data in the engine. One entry point, `robot.open`; every verb runs in the engine's C library.
 
-Quick start (run by tests/test_robot_facade.py from a fresh interpreter):
+Quick start (`pixi run python` or `pixi run -e robotics python`; tests/test_robot_facade.py runs it from a fresh interpreter in
+both environments):
 
 ```python
 import omxcore.robot as robot
 
 ds = robot.open("lerobot/svla_so100_pickplace")    # a folder, or a Hugging Face repo id (cached, else fetched once)
 print(ds)                                          # <Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, ...>
-print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))   # a pyarrow Table
+print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))   # a pyarrow Table (TEXT as plain strings)
 px = ds.decode(3, [0.0, 0.5, 1.0, 1.5])            # Frames (4, 3, 480, 640) uint8, on the GPU when there is one
 print(px.shape, px.device)                         # torch.from_dlpack(px), cupy.from_dlpack(px): zero copy
-host = px.numpy()                                  # a NumPy copy on the host
+clip = ds.decode(3, fps=5).numpy()                 # all of episode 3 at 5 fps as NumPy (ds.decode(3): every frame)
+print(clip.shape)                                  # (n, 3, 480, 640)
 print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `lerobot` trains on
 ```
 
 The verbs (docs/design/robot-api.md 1.2):
 - `robot.open(source, *, reader="auto", revision=None, download=True, device="auto", gpu_budget=None) -> Dataset`
 - `Dataset`: `episodes` / `frames` / `tasks` / `table(name)` (pyarrow, zero copy), `sql(query, *vectors)`, `describe()`,
-  `episode(e)`, `decode(episodes, times=None, *, camera, device, decoder) -> Frames`, `use_index(path | index)` / `index` +
+  `episode(e)`, `decode(episodes, times=None, *, fps, camera, device, decoder) -> Frames` (no times: the whole episode), `use_index(path | index)` / `index` +
   `search(*, like | phrase | vector, where, k, unit) -> pyarrow.Table`, `export(out, *, episodes | ranges) -> Path`, `close()`.
 - `embed(datasets, embedder, *, fps, camera, episodes, per_task, batch, device) -> MomentIndex` (F-239): the engine's
   embed pipeline over one or several datasets (also `ds.embed(embedder, ...)`); the model stays in the plugin.
@@ -27,8 +29,9 @@ The verbs (docs/design/robot-api.md 1.2):
 - `Frames`: uint8 (n, 3, H, W) on the host or the GPU; `__dlpack__`, `__cuda_array_interface__`, `numpy()`, `torch()`, `to()`.
 - `VectorIndex`, `Video`: the engine's primitives (docs/c-api.md). `plugins`: the plugin registry (embedders, readers,
   decoders; F-238): `plugins.list()`, `plugins.get(kind, name)`, `plugins.register(obj)`, `plugins.load_library(path)`.
-- errors (`omxcore.robot.errors`): `OmxError` and one subclass per C status (`ArgError`, `FileError`, `BudgetError`,
-  `NoGPUError`, `EmbedderMismatch`, ...), each also the builtin it was before (ValueError, FileNotFoundError, ...).
+- errors (`omxcore.robot.errors`, every class also here: `robot.ArgError`): `OmxError` and one subclass per C status
+  (`ArgError`, `FileError`, `BudgetError`, `NoGPUError`, `EmbedderMismatch`, `PluginError` / `PluginNotFoundError`, ...), each
+  also the builtin it was before (ValueError, FileNotFoundError, ...). Messages name a dataset by its repo id (`org/name`).
 
 Deprecated, kept for one release with their old behaviour and return types (each warns `DeprecationWarning`): `open_lerobot`
 (the reference Dataset), `describe(ds)`, `frames(ds, ...)` / `frames_at(ds, ...)` (torch tensors), `Index` (the torch
@@ -45,7 +48,8 @@ from .dataset import Dataset, open
 from .index import Index as MomentIndex, load_index
 from .pixels import Frames
 from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, NoGPUError, FileError, FormatError,
-                     UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError)
+                     UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError,
+                     PluginNotFoundError, PluginContractError)
 
 
 def _deprecated(old: str, new: str):
@@ -174,10 +178,16 @@ def __getattr__(name):
     raise AttributeError(f"module 'omxcore.robot' has no attribute '{name}'")
 
 
+def __dir__():
+    """The loaded names and the lazy ones (`plugins`, `VectorIndex`, ...): what tab completion and `dir(robot)` show."""
+    return sorted(set(globals()) | set(__all__))
+
+
 __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorIndex", "Video", "load_embedder",
            "plugins",                                                                      # F-238
            "embed",                                                                        # F-239
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
+           "PluginNotFoundError", "PluginContractError",                                   # F-236c
            # deprecated (one release)
            "open_lerobot", "describe", "frames", "frames_at", "export", "Index", "moments_table"]

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ctypes as C
 import itertools
+import sys
 import threading
 
 import numpy as np
@@ -59,8 +60,13 @@ _keys = itertools.count(1)
 
 
 @_DELETER
-def _deleter(addr):
-    """The consumer is done with one DLPack export: drop its hold on the frames (and free them if they were closed)."""
+def _deleter(addr, _finalizing=sys.is_finalizing):
+    """The consumer is done with one DLPack export: drop its hold on the frames (and free them if they were closed).
+
+    At interpreter exit (a tensor outliving its closed Frames to the end) nothing is done: the process gives the memory back,
+    and torch, the engine and this module's globals may already be torn down (F-236c: a traceback was printed there)."""
+    if _finalizing():
+        return
     key = _DLManagedTensor.from_address(addr).manager_ctx
     with _exports_lock:
         held = _exports.pop(key, None)
@@ -69,8 +75,10 @@ def _deleter(addr):
 
 
 @_CAPSULE_DESTRUCTOR
-def _capsule_destructor(capsule):
+def _capsule_destructor(capsule, _finalizing=sys.is_finalizing):
     """A capsule nobody consumed (still named "dltensor") is the producer's to delete, as the DLPack spec says."""
+    if _finalizing():
+        return
     if _api.PyCapsule_IsValid(capsule, _NAME):
         _deleter(_api.PyCapsule_GetPointer(capsule, _NAME))
 
