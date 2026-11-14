@@ -574,7 +574,8 @@ def _is_search_table(episodes) -> bool:
 
 
 def _host_available() -> int | None:
-    """Bytes of memory available now (Linux: MemAvailable; else free pages), None when the OS does not say."""
+    """Bytes of memory available now (Linux: MemAvailable), None when the OS does not say. Free pages alone (SC_AVPHYS_PAGES)
+    leave out reclaimable cache and gave false BudgetErrors (F-236c review): no check rather than a wrong one."""
     try:
         with builtins.open("/proc/meminfo") as f:              # (`open` in this module is robot.open)
             for line in f:
@@ -582,10 +583,7 @@ def _host_available() -> int | None:
                     return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         pass
-    try:
-        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    except (ValueError, OSError, AttributeError):
-        return None
+    return None
 
 
 def _check_host_budget(n: int, per: int, w: int, h: int):

@@ -646,12 +646,14 @@ class Dataset(_Handle):
         folder = Path(self.path).name
         if not self.name or self.name == folder:
             return
+        changed = False
         for attr in ("message", "hint"):
             text = getattr(e, attr, "")
-            if text and f"`{folder}`" in text:
-                text = text.replace(f"dataset `{folder}`", f"dataset `{self.name}`")
-                setattr(e, attr, text)
-        e.args = (e.message,)
+            if text and f"dataset `{folder}`" in text:
+                setattr(e, attr, text.replace(f"dataset `{folder}`", f"dataset `{self.name}`"))
+                changed = True
+        if changed:                           # args untouched when nothing was re-worded (F-236c review)
+            e.args = (e.message,)
 
     def close(self):
         with self._mutex:                     # waits for a call in another thread (F-236c: close during a C call)

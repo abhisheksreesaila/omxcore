@@ -197,6 +197,7 @@ Design: 1.1, 1.2, 3.2 · Needs: F-234 · Touches: robot/ (new dataset.py, frames
 - [x] (2026-11-14) `ds.search` is a bridge until F-237 (robot/moments.py): ranking by `VectorIndex`, the SQL `where` run by the engine over the episodes (episode-level columns only; `t` needs F-237's moments table), the index Parquet read by pyarrow; equals the reference `Index.search` limited to the dataset (like one / several, vector, where SQL and Expression, both units)
 
 ## F-236c the facade's first five minutes (from the F-236 review, PASS) [done 2026-11-14]
+- Review (2026-11-14) of 28633d8: FAIL, one must-fix: a DLPack export held in a reference cycle crashed the process at exit (exit 139). Fixed in main: an atexit pin of the managed-tensor structs, callbacks and capsule name; test fails 3/3 before, passes after. Should-fixes done: _rename keeps args when nothing changed, no free-pages fallback for the host budget, device Frames .numpy() checks the host budget. Nits left: decode(2**70) OverflowError, decode(3, ['a']) ValueError, 0-d array episode refused, open-time errors still name the hash, robot-api.md:101 sql(device=). Re-review started.
 Needs: F-237, F-238 merged (they edit the same Python files)
 - [x] (2026-11-14) no traceback at interpreter exit when a tensor outlives closed Frames (pixels.py _deleter: try/except or skip when sys.is_finalizing())
 - [x] (2026-11-14) ds.export(episodes=[3, 3]) refused like the native verb (dedupe only a search table)

@@ -13,6 +13,7 @@ open while it is used. Host frames own a NumPy array the decoder wrote into. Not
 """
 from __future__ import annotations
 
+import atexit
 import ctypes as C
 import itertools
 import sys
@@ -81,6 +82,18 @@ def _capsule_destructor(capsule, _finalizing=sys.is_finalizing):
         return
     if _api.PyCapsule_IsValid(capsule, _NAME):
         _deleter(_api.PyCapsule_GetPointer(capsule, _NAME))
+
+
+def _pin_for_exit():
+    """At exit, keep what a live DLPack consumer still points at (F-236c review): the managed tensor structs (in `_exports`), the
+    two C callbacks and the capsule name. A tensor held in a reference cycle is freed by the last collection, after the module's
+    globals are cleared; without this pin torch read `m->deleter` from freed memory and the process crashed (exit 139). atexit runs
+    before `sys.is_finalizing()` turns True, so the guards above still see their globals. The process gives the memory back."""
+    _api.Py_IncRef(C.py_object((_exports, _deleter, _capsule_destructor, _NAME, _api)))
+
+
+_api.Py_IncRef.restype, _api.Py_IncRef.argtypes = None, [C.py_object]
+atexit.register(_pin_for_exit)
 
 
 def _parse_device(device: str) -> tuple[str, int]:
@@ -161,7 +174,12 @@ class Frames:
         """The frames as a NumPy array on the host: device frames are copied (one device-to-host copy); host frames return
         their own array (no copy)."""
         self._check()
-        return self._dev.numpy() if self._dev is not None else self._host
+        if self._dev is None:
+            return self._host
+        from .dataset import _check_host_budget         # device -> host copy: the same 90%-of-available check as decode
+        n, c, hh, ww = self.shape
+        _check_host_budget(n, c * hh * ww, ww, hh)
+        return self._dev.numpy()
 
     def __array__(self, dtype=None, copy=None):
         if self._dev is not None and copy is False:

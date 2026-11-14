@@ -367,6 +367,37 @@ def test_decode_over_the_host_budget(robot, ds, monkeypatch):
         assert len(f) == 1
 
 
+def test_device_frames_to_numpy_checks_the_host_budget(robot, ds, monkeypatch):
+    """F-236c review: `decode(..., device="cuda").numpy()` copies to the host and had no host-memory check."""
+    _nvdec(robot)
+    from omxcore.robot import _lib, dataset
+    if not _lib.gpu_available():
+        pytest.skip("no GPU")
+    per = 3 * 480 * 640
+    with ds.decode(3, [0.0, 0.5, 1.0], device="cuda") as px:
+        monkeypatch.setattr(dataset, "_host_available", lambda: int(2 * per / 0.9) + 10)
+        with pytest.raises(robot.BudgetError, match="host memory") as e:
+            px.numpy()
+        assert (e.value.needed, e.value.max_frames) == (3 * per, 2)
+        monkeypatch.setattr(dataset, "_host_available", lambda: None)
+        assert px.numpy().shape == (3, 3, 480, 640)
+
+
+def test_rename_leaves_unrelated_errors_alone(robot):
+    """F-236c review: an error that names no snapshot folder keeps its own args."""
+    from omxcore.robot import _lib
+    from omxcore.robot.errors import ArgError
+    d = _lib.Dataset.__new__(_lib.Dataset)
+    d.path, d.name = "/x/datasets--org--name/snapshots/abc123", "org/name"
+    e = ArgError("something else", hint="h")
+    before = e.args
+    d._rename(e)
+    assert e.args is before
+    e2 = ArgError("dataset `abc123`: no such episode", hint="h")
+    d._rename(e2)
+    assert e2.message == "dataset `org/name`: no such episode" and e2.args == (e2.message,)
+
+
 def test_decode_over_the_gpu_budget(robot, ds):
     _nvdec(robot)
     from omxcore.robot import _lib
@@ -604,6 +635,30 @@ unconsumed = q.__dlpack__()                      # a capsule nobody consumed, al
 print(int(keep.sum() > 0))
 """)
     assert r.returncode == 0 and r.stdout.strip() == "1", r.stderr[-3000:]
+    assert r.stderr == "", r.stderr
+
+
+@pytest.mark.parametrize("mode", ["tensor", "tensor_open", "capsule"])
+def test_no_crash_at_exit_when_an_export_sits_in_a_reference_cycle(robot, mode):
+    """F-236c review: a tensor or capsule held by an object in a reference cycle is freed by the last collection, after the
+    module globals are gone; it crashed the process (exit 139) reading the freed managed-tensor struct."""
+    pytest.importorskip("torch")
+    _nvdec(robot)
+    from omxcore.robot import _lib
+    if not _lib.gpu_available():
+        pytest.skip("needs the GPU")
+    hold = {"tensor": "px = ds.decode(3, [0.0], device='cuda'); b.t = torch.from_dlpack(px); px.close()",
+            "tensor_open": "px = ds.decode(3, [0.0], device='cuda'); b.t = torch.from_dlpack(px)",
+            "capsule": "b.cap = ds.decode(3, [0.5], device='cuda').__dlpack__()"}[mode]
+    r = _run(f"""
+import torch, omxcore.robot as robot
+ds = robot.open({SO100!r})
+class Box: pass
+b = Box(); b.self = b
+{hold}
+print("ok")                                       # b, in a cycle, lives to the last collection
+""")
+    assert r.returncode == 0 and r.stdout.strip() == "ok", (r.returncode, r.stderr[-3000:])
     assert r.stderr == "", r.stderr
 
 
