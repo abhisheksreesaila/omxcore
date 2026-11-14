@@ -1,0 +1,1103 @@
+{
+ "area": "decode",
+ "quick": true,
+ "started": "2026-11-14 01:10:06",
+ "hardware": {
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "cores": 24,
+  "ram_gb": 62.7,
+  "gpu": "NVIDIA GeForce RTX 3090, 24576 MiB, 615.78.08, 4, 16",
+  "kernel": "7.2.15-1-omarchy",
+  "python": "3.12.16"
+ },
+ "versions": {
+  "numpy": "2.2.6",
+  "pyarrow": "26.0.1",
+  "torch": "2.15.0+cu132",
+  "torchcodec": "0.17.0+cu130",
+  "av": "15.1.0",
+  "nvidia.dali": "2.4.0",
+  "faiss": "1.14.1",
+  "lancedb": "0.41.0",
+  "duckdb": "1.5.6",
+  "polars": "1.34.0",
+  "lerobot": "0.7.0",
+  "torch.cuda": "13.2"
+ },
+ "engine": {
+  "commit": "ec196a6",
+  "engine_sources_dirty": false,
+  "lib": "/home/abhisheksreesaila/.abode/home/worktrees/mxframe/t3-53bedfde-c2a271d2815a14f5/build/libomxcore_robot.so",
+  "lib_sha1": "39e2efc0f939"
+ },
+ "state_before": {
+  "time": "2026-11-14 01:10:06",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "0, 1071, 24576, 53, 1785, 121.14",
+  "gpu_compute_processes": [
+   "3163, voxtype-osd-gtk4, 6 MiB",
+   "3517, 1password, 6 MiB",
+   "13476, chromium, 6 MiB",
+   "246198, python, 1011 MiB"
+  ],
+  "loadavg": [
+   7.17,
+   7.3,
+   8.46
+  ],
+  "top_cpu": [
+   "1241 python",
+   "267 python",
+   "29.9 python",
+   "18.1 pixi",
+   "14.0 chrome-headless",
+   "9.8 localsearch-3",
+   "9.5 python",
+   "8.3 python"
+  ]
+ },
+ "quiet_before": "1 other compute process(es) on GPU 0: ['246198, python, 1011 MiB']; load average 7.17 > 2.0",
+ "cases": [
+  {
+   "case": "sparse_libero",
+   "dataset": "lerobot/libero",
+   "camera": "observation.images.image",
+   "frames": 194,
+   "files": 6,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 653.05,
+     "time": {
+      "median_ms": 37.8614,
+      "min_ms": 37.763,
+      "max_ms": 39.2036,
+      "iqr_ms": 1.4406,
+      "runs": 3,
+      "all_ms": [
+       37.763,
+       37.8614,
+       39.2036
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_libero/engine_device.npy",
+     "shape": [
+      194,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 2.42,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 654.7,
+     "time": {
+      "median_ms": 47.1544,
+      "min_ms": 46.8374,
+      "max_ms": 48.3266,
+      "iqr_ms": 1.4892,
+      "runs": 3,
+      "all_ms": [
+       46.8374,
+       47.1544,
+       48.3266
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_libero/engine_host.npy",
+     "shape": [
+      194,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 2.49,
+     "check": {
+      "equal": true,
+      "frames_checked": 194,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "dali": {
+     "first_call_ms": 3484.85,
+     "time": {
+      "median_ms": 165.1253,
+      "min_ms": 164.1725,
+      "max_ms": 165.4008,
+      "iqr_ms": 1.2283,
+      "runs": 3,
+      "all_ms": [
+       164.1725,
+       165.1253,
+       165.4008
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_libero/dali.npy",
+     "shape": [
+      194,
+      3,
+      256,
+      256
+     ],
+     "setup": "fn.experimental.readers.video(device='gpu', file_list of 194 frame ranges (1 frames each: a run of consecutive rows is one sequence, else one line a row), file_list_format=frames, end excluded, random_shuffle off), batch = all ranges, num_threads=8, prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)",
+     "tool": "dali",
+     "worker_wall_s": 6.24,
+     "check": {
+      "equal": true,
+      "frames_checked": 194,
+      "max_mad": 1.055,
+      "mean_mad": 1.035,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec": {
+     "first_call_ms": 420.82,
+     "time": {
+      "median_ms": 42.8035,
+      "min_ms": 41.3741,
+      "max_ms": 44.526,
+      "iqr_ms": 3.152,
+      "runs": 3,
+      "all_ms": [
+       41.3741,
+       42.8035,
+       44.526
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_libero/torchcodec.npy",
+     "shape": [
+      194,
+      3,
+      256,
+      256
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='exact'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec",
+     "worker_wall_s": 3.21,
+     "check": {
+      "equal": true,
+      "frames_checked": 194,
+      "max_mad": 0.007,
+      "mean_mad": 0.001,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec_approx": {
+     "first_call_ms": 363.09,
+     "time": {
+      "median_ms": 41.3562,
+      "min_ms": 41.1239,
+      "max_ms": 45.4324,
+      "iqr_ms": 4.3085,
+      "runs": 3,
+      "all_ms": [
+       41.1239,
+       41.3562,
+       45.4324
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_libero/torchcodec_approx.npy",
+     "shape": [
+      194,
+      3,
+      256,
+      256
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='approximate'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec_approx",
+     "worker_wall_s": 3.16,
+     "check": {
+      "equal": true,
+      "frames_checked": 194,
+      "max_mad": 0.007,
+      "mean_mad": 0.001,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 111.59,
+     "time": {
+      "median_ms": 92.6237,
+      "min_ms": 91.793,
+      "max_ms": 97.3161,
+      "iqr_ms": 5.5231,
+      "runs": 3,
+      "all_ms": [
+       91.793,
+       92.6237,
+       97.3161
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_libero/pyav.npy",
+     "shape": [
+      194,
+      3,
+      256,
+      256
+     ],
+     "setup": "PyAV 15.1.0 libdav1d, containers kept open, 6 files in parallel threads x 4 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 1.08,
+     "check": {
+      "equal": true,
+      "frames_checked": 194,
+      "max_mad": 0.809,
+      "mean_mad": 0.707,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "dense_libero",
+   "dataset": "lerobot/libero",
+   "camera": "observation.images.image",
+   "frames": 120,
+   "files": 2,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 518.98,
+     "time": {
+      "median_ms": 11.0907,
+      "min_ms": 11.0735,
+      "max_ms": 11.1174,
+      "iqr_ms": 0.0439,
+      "runs": 3,
+      "all_ms": [
+       11.0735,
+       11.0907,
+       11.1174
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_libero/engine_device.npy",
+     "shape": [
+      120,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 2.0,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 528.03,
+     "time": {
+      "median_ms": 13.5375,
+      "min_ms": 13.504,
+      "max_ms": 15.7954,
+      "iqr_ms": 2.2913,
+      "runs": 3,
+      "all_ms": [
+       13.504,
+       13.5375,
+       15.7954
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_libero/engine_host.npy",
+     "shape": [
+      120,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 1.99,
+     "check": {
+      "equal": true,
+      "frames_checked": 120,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "dali": {
+     "first_call_ms": 354.37,
+     "time": {
+      "median_ms": 40.5617,
+      "min_ms": 39.5196,
+      "max_ms": 40.6171,
+      "iqr_ms": 1.0974,
+      "runs": 3,
+      "all_ms": [
+       39.5196,
+       40.5617,
+       40.6171
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_libero/dali.npy",
+     "shape": [
+      120,
+      3,
+      256,
+      256
+     ],
+     "setup": "fn.experimental.readers.video(device='gpu', file_list of 2 frame ranges (60 frames each: a run of consecutive rows is one sequence, else one line a row), file_list_format=frames, end excluded, random_shuffle off), batch = all ranges, num_threads=8, prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)",
+     "tool": "dali",
+     "worker_wall_s": 2.34,
+     "check": {
+      "equal": true,
+      "frames_checked": 120,
+      "max_mad": 1.053,
+      "mean_mad": 1.038,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec": {
+     "first_call_ms": 288.88,
+     "time": {
+      "median_ms": 15.7069,
+      "min_ms": 15.6907,
+      "max_ms": 17.1846,
+      "iqr_ms": 1.4939,
+      "runs": 3,
+      "all_ms": [
+       15.6907,
+       15.7069,
+       17.1846
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_libero/torchcodec.npy",
+     "shape": [
+      120,
+      3,
+      256,
+      256
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='exact'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec",
+     "worker_wall_s": 2.8,
+     "check": {
+      "equal": true,
+      "frames_checked": 120,
+      "max_mad": 0.001,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec_approx": {
+     "first_call_ms": 262.12,
+     "time": {
+      "median_ms": 15.8767,
+      "min_ms": 15.7437,
+      "max_ms": 16.1819,
+      "iqr_ms": 0.4382,
+      "runs": 3,
+      "all_ms": [
+       15.7437,
+       15.8767,
+       16.1819
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_libero/torchcodec_approx.npy",
+     "shape": [
+      120,
+      3,
+      256,
+      256
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='approximate'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec_approx",
+     "worker_wall_s": 2.91,
+     "check": {
+      "equal": true,
+      "frames_checked": 120,
+      "max_mad": 0.001,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 27.48,
+     "time": {
+      "median_ms": 18.249,
+      "min_ms": 17.3815,
+      "max_ms": 19.9577,
+      "iqr_ms": 2.5763,
+      "runs": 3,
+      "all_ms": [
+       17.3815,
+       18.249,
+       19.9577
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_libero/pyav.npy",
+     "shape": [
+      120,
+      3,
+      256,
+      256
+     ],
+     "setup": "PyAV 15.1.0 libdav1d, containers kept open, 2 files in parallel threads x 12 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 0.56,
+     "check": {
+      "equal": true,
+      "frames_checked": 120,
+      "max_mad": 0.797,
+      "mean_mad": 0.721,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "manyfiles_libero",
+   "dataset": "lerobot/libero",
+   "camera": "observation.images.image",
+   "frames": 16,
+   "files": 4,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 516.6,
+     "time": {
+      "median_ms": 2.9906,
+      "min_ms": 2.9894,
+      "max_ms": 2.9981,
+      "iqr_ms": 0.0087,
+      "runs": 3,
+      "all_ms": [
+       2.9894,
+       2.9906,
+       2.9981
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/manyfiles_libero/engine_device.npy",
+     "shape": [
+      16,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 1.91,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 540.02,
+     "time": {
+      "median_ms": 3.3348,
+      "min_ms": 3.3054,
+      "max_ms": 4.5283,
+      "iqr_ms": 1.2229,
+      "runs": 3,
+      "all_ms": [
+       3.3054,
+       3.3348,
+       4.5283
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/manyfiles_libero/engine_host.npy",
+     "shape": [
+      16,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 1.92,
+     "check": {
+      "equal": true,
+      "frames_checked": 16,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "dali": {
+     "first_call_ms": 661.83,
+     "time": {
+      "median_ms": 68.3704,
+      "min_ms": 68.0232,
+      "max_ms": 74.7853,
+      "iqr_ms": 6.7622,
+      "runs": 3,
+      "all_ms": [
+       68.0232,
+       68.3704,
+       74.7853
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/manyfiles_libero/dali.npy",
+     "shape": [
+      16,
+      3,
+      256,
+      256
+     ],
+     "setup": "fn.experimental.readers.video(device='gpu', file_list of 16 frame ranges (1 frames each: a run of consecutive rows is one sequence, else one line a row), file_list_format=frames, end excluded, random_shuffle off), batch = all ranges, num_threads=8, prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)",
+     "tool": "dali",
+     "worker_wall_s": 2.61,
+     "check": {
+      "equal": true,
+      "frames_checked": 16,
+      "max_mad": 1.085,
+      "mean_mad": 1.053,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec": {
+     "first_call_ms": 341.07,
+     "time": {
+      "median_ms": 3.8038,
+      "min_ms": 3.7739,
+      "max_ms": 4.1003,
+      "iqr_ms": 0.3264,
+      "runs": 3,
+      "all_ms": [
+       3.7739,
+       3.8038,
+       4.1003
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/manyfiles_libero/torchcodec.npy",
+     "shape": [
+      16,
+      3,
+      256,
+      256
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='exact'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec",
+     "worker_wall_s": 2.89,
+     "check": {
+      "equal": true,
+      "frames_checked": 16,
+      "max_mad": 0.001,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec_approx": {
+     "first_call_ms": 328.67,
+     "time": {
+      "median_ms": 3.6601,
+      "min_ms": 3.6556,
+      "max_ms": 3.8039,
+      "iqr_ms": 0.1483,
+      "runs": 3,
+      "all_ms": [
+       3.6556,
+       3.6601,
+       3.8039
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/manyfiles_libero/torchcodec_approx.npy",
+     "shape": [
+      16,
+      3,
+      256,
+      256
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='approximate'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec_approx",
+     "worker_wall_s": 2.68,
+     "check": {
+      "equal": true,
+      "frames_checked": 16,
+      "max_mad": 0.001,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 15.8,
+     "time": {
+      "median_ms": 6.642,
+      "min_ms": 6.1431,
+      "max_ms": 6.8961,
+      "iqr_ms": 0.753,
+      "runs": 3,
+      "all_ms": [
+       6.1431,
+       6.642,
+       6.8961
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/manyfiles_libero/pyav.npy",
+     "shape": [
+      16,
+      3,
+      256,
+      256
+     ],
+     "setup": "PyAV 15.1.0 libdav1d, containers kept open, 4 files in parallel threads x 6 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 0.25,
+     "check": {
+      "equal": true,
+      "frames_checked": 16,
+      "max_mad": 0.723,
+      "mean_mad": 0.682,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "sparse_so100",
+   "dataset": "lerobot/svla_so100_pickplace",
+   "camera": "observation.images.top",
+   "frames": 84,
+   "files": 1,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 321.43,
+     "time": {
+      "median_ms": 41.3389,
+      "min_ms": 41.3246,
+      "max_ms": 42.2091,
+      "iqr_ms": 0.8845,
+      "runs": 3,
+      "all_ms": [
+       41.3246,
+       41.3389,
+       42.2091
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_so100/engine_device.npy",
+     "shape": [
+      84,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 1.96,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 245.76,
+     "time": {
+      "median_ms": 51.4227,
+      "min_ms": 51.1278,
+      "max_ms": 51.4399,
+      "iqr_ms": 0.3121,
+      "runs": 3,
+      "all_ms": [
+       51.1278,
+       51.4227,
+       51.4399
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_so100/engine_host.npy",
+     "shape": [
+      84,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 1.83,
+     "check": {
+      "equal": true,
+      "frames_checked": 84,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "dali": {
+     "first_call_ms": 1253.27,
+     "time": {
+      "median_ms": 43.6619,
+      "min_ms": 40.793,
+      "max_ms": 44.1043,
+      "iqr_ms": 3.3113,
+      "runs": 3,
+      "all_ms": [
+       40.793,
+       43.6619,
+       44.1043
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_so100/dali.npy",
+     "shape": [
+      84,
+      3,
+      480,
+      640
+     ],
+     "setup": "fn.experimental.readers.video(device='gpu', file_list of 84 frame ranges (1 frames each: a run of consecutive rows is one sequence, else one line a row), file_list_format=frames, end excluded, random_shuffle off), batch = all ranges, num_threads=8, prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)",
+     "tool": "dali",
+     "worker_wall_s": 3.89,
+     "check": {
+      "equal": true,
+      "frames_checked": 84,
+      "max_mad": 1.097,
+      "mean_mad": 1.063,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec": {
+     "first_call_ms": 367.44,
+     "time": {
+      "median_ms": 48.9191,
+      "min_ms": 47.9185,
+      "max_ms": 53.9015,
+      "iqr_ms": 5.983,
+      "runs": 3,
+      "all_ms": [
+       47.9185,
+       48.9191,
+       53.9015
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_so100/torchcodec.npy",
+     "shape": [
+      84,
+      3,
+      480,
+      640
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='exact'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec",
+     "worker_wall_s": 3.26,
+     "check": {
+      "equal": true,
+      "frames_checked": 84,
+      "max_mad": 0.006,
+      "mean_mad": 0.003,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec_approx": {
+     "first_call_ms": 316.0,
+     "time": {
+      "median_ms": 47.851,
+      "min_ms": 44.3776,
+      "max_ms": 48.4777,
+      "iqr_ms": 4.1001,
+      "runs": 3,
+      "all_ms": [
+       44.3776,
+       47.851,
+       48.4777
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_so100/torchcodec_approx.npy",
+     "shape": [
+      84,
+      3,
+      480,
+      640
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='approximate'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec_approx",
+     "worker_wall_s": 3.18,
+     "check": {
+      "equal": true,
+      "frames_checked": 84,
+      "max_mad": 0.006,
+      "mean_mad": 0.003,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 741.62,
+     "time": {
+      "median_ms": 663.82,
+      "min_ms": 657.855,
+      "max_ms": 674.5507,
+      "iqr_ms": 16.6957,
+      "runs": 3,
+      "all_ms": [
+       657.855,
+       663.82,
+       674.5507
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/sparse_so100/pyav.npy",
+     "shape": [
+      84,
+      3,
+      480,
+      640
+     ],
+     "setup": "PyAV 15.1.0 libdav1d, containers kept open, 1 files in parallel threads x 24 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 4.5,
+     "check": {
+      "equal": true,
+      "frames_checked": 84,
+      "max_mad": 0.54,
+      "mean_mad": 0.478,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "dense_so100",
+   "dataset": "lerobot/svla_so100_pickplace",
+   "camera": "observation.images.top",
+   "frames": 180,
+   "files": 1,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 338.54,
+     "time": {
+      "median_ms": 47.8557,
+      "min_ms": 47.7003,
+      "max_ms": 47.8635,
+      "iqr_ms": 0.1632,
+      "runs": 3,
+      "all_ms": [
+       47.7003,
+       47.8557,
+       47.8635
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_so100/engine_device.npy",
+     "shape": [
+      180,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 2.05,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 261.79,
+     "time": {
+      "median_ms": 82.356,
+      "min_ms": 77.8425,
+      "max_ms": 96.2548,
+      "iqr_ms": 18.4123,
+      "runs": 3,
+      "all_ms": [
+       77.8425,
+       82.356,
+       96.2548
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_so100/engine_host.npy",
+     "shape": [
+      180,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 2.06,
+     "check": {
+      "equal": true,
+      "frames_checked": 180,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "dali": {
+     "first_call_ms": 374.83,
+     "time": {
+      "median_ms": 66.8992,
+      "min_ms": 66.8352,
+      "max_ms": 69.0879,
+      "iqr_ms": 2.2527,
+      "runs": 3,
+      "all_ms": [
+       66.8352,
+       66.8992,
+       69.0879
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_so100/dali.npy",
+     "shape": [
+      180,
+      3,
+      480,
+      640
+     ],
+     "setup": "fn.experimental.readers.video(device='gpu', file_list of 2 frame ranges (90 frames each: a run of consecutive rows is one sequence, else one line a row), file_list_format=frames, end excluded, random_shuffle off), batch = all ranges, num_threads=8, prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)",
+     "tool": "dali",
+     "worker_wall_s": 4.37,
+     "check": {
+      "equal": true,
+      "frames_checked": 180,
+      "max_mad": 1.078,
+      "mean_mad": 1.065,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec": {
+     "first_call_ms": 347.68,
+     "time": {
+      "median_ms": 62.3046,
+      "min_ms": 60.9076,
+      "max_ms": 62.3058,
+      "iqr_ms": 1.3981,
+      "runs": 3,
+      "all_ms": [
+       60.9076,
+       62.3046,
+       62.3058
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_so100/torchcodec.npy",
+     "shape": [
+      180,
+      3,
+      480,
+      640
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='exact'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec",
+     "worker_wall_s": 3.78,
+     "check": {
+      "equal": true,
+      "frames_checked": 180,
+      "max_mad": 0.006,
+      "mean_mad": 0.003,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "torchcodec_approx": {
+     "first_call_ms": 261.82,
+     "time": {
+      "median_ms": 58.0168,
+      "min_ms": 57.5589,
+      "max_ms": 58.2031,
+      "iqr_ms": 0.6442,
+      "runs": 3,
+      "all_ms": [
+       57.5589,
+       58.0168,
+       58.2031
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_so100/torchcodec_approx.npy",
+     "shape": [
+      180,
+      3,
+      480,
+      640
+     ],
+     "setup": "VideoDecoder(device='cuda', seek_mode='approximate'), NVDEC backend, one decoder a file kept, get_frames_played_at per file, one (N,3,H,W) tensor in row order",
+     "tool": "torchcodec_approx",
+     "worker_wall_s": 3.24,
+     "check": {
+      "equal": true,
+      "frames_checked": 180,
+      "max_mad": 0.006,
+      "mean_mad": 0.003,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 152.81,
+     "time": {
+      "median_ms": 150.5261,
+      "min_ms": 146.7799,
+      "max_ms": 154.9154,
+      "iqr_ms": 8.1355,
+      "runs": 3,
+      "all_ms": [
+       146.7799,
+       150.5261,
+       154.9154
+      ]
+     },
+     "answer": "/home/abhisheksreesaila/.cache/f232-bench/answers/decode/dense_so100/pyav.npy",
+     "shape": [
+      180,
+      3,
+      480,
+      640
+     ],
+     "setup": "PyAV 15.1.0 libdav1d, containers kept open, 1 files in parallel threads x 24 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 3.87,
+     "check": {
+      "equal": true,
+      "frames_checked": 180,
+      "max_mad": 0.535,
+      "mean_mad": 0.481,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  }
+ ],
+ "state_after": {
+  "time": "2026-11-14 01:11:34",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "1, 584, 24576, 52, 1785, 36.93",
+  "gpu_compute_processes": [
+   "3163, voxtype-osd-gtk4, 6 MiB",
+   "3517, 1password, 6 MiB",
+   "13476, chromium, 6 MiB",
+   "258263, python, 524 MiB"
+  ],
+  "loadavg": [
+   6.24,
+   6.86,
+   8.19
+  ],
+  "top_cpu": [
+   "148 python",
+   "78.4 python",
+   "9.3 python",
+   "8.9 localsearch-3",
+   "7.5 chromium",
+   "6.9 chromium",
+   "6.9 chromium",
+   "6.0 chromium"
+  ]
+ }
+}

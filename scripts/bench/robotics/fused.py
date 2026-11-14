@@ -1,0 +1,255 @@
+"""F-232 area 4: the whole flow, the engine end to end vs the best assembled stack (LeRobot + Polars + torchcodec + FAISS).
+
+    pixi run -e robotics python scripts/bench/robotics/fused.py [--quick]
+
+The flow, timed stage by stage, from nothing open to an exported dataset (every run opens the dataset afresh; the page
+cache is warm after the warm-up run):
+  open      engine: omxcore.robot.native.Dataset(path)        stack: lerobot LeRobotDatasetMetadata(repo, root)
+  select    engine: SQL over its episodes table                stack: Polars over the metadata's episodes table
+            (episodes longer than the median, a slice of the dataset by episode_index)
+  decode    1 frame every 0.5 s (mid-frame) of every selected episode, uint8 (N,3,H,W) left on the GPU
+            engine: Dataset.frames_device (torch reads it zero copy)   stack: torchcodec VideoDecoder(cuda), per file
+  embed     the plugin's, the same code in both (timed separately, not in `total`): a stand-in embedder on the GPU,
+            8x8 average pool of each frame -> 192-d, L2-normalised (a real model's time belongs to its plugin)
+  search    nearest-k by example: rank the selected episodes by their normalised mean vector against the first one's, k 5
+            engine: VectorIndex(add_rows, build on the GPU, group_vector, search group_mean, exclude the example)
+            stack: torch index_add group means on the GPU + faiss GpuIndexFlatIP over torch tensors (torch_utils);
+            its StandardGpuResources made once a process (the engine's GPU context is also kept)
+  export    the k episodes + the example as a LeRobot v3 dataset: robot/exporter.py (Python) in BOTH stacks, with its
+            own Python open of the dataset: F-229 (the engine's native export) is not merged yet, so this stage is
+            the same code on both sides and marked "python export"
+Answers checked equal before any time counts: the same selected episodes; frames within 3/255 MAD; the same k episodes
+(from each stack's own frames and vectors); the exported data Parquet byte for byte.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common as C  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+K = 5
+
+
+def _robot_module(name):
+    spec = importlib.util.spec_from_file_location(f"omx_robot_{name}", C.ROOT / "robot" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod              # dataclasses look their module up there
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def plan(dataset: str, quick: bool) -> dict:
+    import pyarrow.parquet as pq
+    root = C.dataset_root(dataset)
+    lengths = pq.read_table(sorted(str(p) for p in (root / "meta/episodes").rglob("*.parquet")),
+                            columns=["length"])["length"].to_numpy()
+    med = int(np.median(lengths))
+    upto = (10 if quick else 50) if dataset == C.SO100 else (60 if quick else 400)
+    return {"dataset": dataset, "root": str(root), "min_length": med, "max_episode": upto, "k": K}
+
+
+def embed(frames):
+    """The stand-in embedder plugin: (N,3,H,W) uint8 on the GPU -> (N,192) float32 unit rows."""
+    import torch
+    x = torch.nn.functional.adaptive_avg_pool2d(frames.float(), (8, 8)).reshape(frames.shape[0], -1)
+    return torch.nn.functional.normalize(x, dim=-1)
+
+
+def sample_rows(episodes, fps):
+    rows, groups = [], []
+    half = 0.5 / fps
+    for e, length in episodes:
+        n = length / fps - 1.0 / fps
+        ts = [k * 0.5 + half for k in range(int(n / 0.5) + 1) if k * 0.5 + half < n]
+        rows += [(int(e), float(t)) for t in ts]
+        groups += [int(e)] * len(ts)
+    return rows, groups
+
+
+def _export(cfg, episodes, out: Path):
+    dsmod = _robot_module("dataset")
+    exp = _robot_module("exporter")
+    if out.exists():
+        shutil.rmtree(out)                    # the harness's own scratch output under ~/.cache/f232-bench/fused
+    ref = dsmod.open_lerobot(cfg["root"])
+    exp.export(ref, episodes, out)
+    return out
+
+
+def _stage(times, name, t0):
+    import torch
+    torch.cuda.synchronize()
+    t1 = time.perf_counter()
+    times.setdefault(name, []).append((t1 - t0) * 1e3)
+    return t1
+
+
+def flow_engine(cfg, out: Path, times: dict, keep: dict | None):
+    import torch
+    native = C.import_native()
+    t = time.perf_counter()
+    ds = native.Dataset(cfg["root"])
+    t = _stage(times, "open", t)
+    r = ds.sql(f"SELECT episode_index, length FROM episodes WHERE length > {cfg['min_length']} AND episode_index < "
+               f"{cfg['max_episode']} ORDER BY episode_index")
+    eps = list(zip(r["episode_index"].to_pylist(), r["length"].to_pylist()))
+    t = _stage(times, "select", t)
+    rows, groups = sample_rows(eps, ds.fps)
+    f = ds.frames_device(rows)
+    frames = torch.as_tensor(f, device="cuda")
+    t = _stage(times, "decode", t)
+    vec = embed(frames)
+    t = _stage(times, "embed (plugin)", t)
+    if keep is not None:
+        keep["frames"] = frames.cpu().numpy()
+    del frames
+    f.release()
+    idx = native.VectorIndex(vec.shape[1])
+    idx.add_rows(vec.cpu().numpy(), np.asarray(groups, np.int64))     # finding: no device-pointer ingestion: a host round trip
+    idx.build(gpu=True)
+    ex = eps[0][0]
+    ids, _ = idx.search(idx.group_vector([ex]), k=cfg["k"], unit="group_mean", exclude=[ex], device="gpu")
+    t = _stage(times, "search", t)
+    _export(cfg, [ex] + ids.tolist(), out)
+    t = _stage(times, "export (python, both stacks)", t)
+    ds.close()
+    idx.close()
+    return {"episodes": [e for e, _ in eps], "frames": len(rows), "topk": ids.tolist(), "example": ex}
+
+
+_FAISS_RES = None
+
+
+def flow_stack(cfg, out: Path, times: dict, keep: dict | None):
+    import torch
+    import polars as pl
+    import faiss
+    import faiss.contrib.torch_utils  # noqa: F401  (GPU indexes take torch CUDA tensors)
+    from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
+    from torchcodec.decoders import VideoDecoder, set_cuda_backend
+    t = time.perf_counter()
+    meta = LeRobotDatasetMetadata(cfg["dataset"], root=cfg["root"])
+    t = _stage(times, "open", t)
+    cam = meta.video_keys[0]
+    cols = ["episode_index", "length", f"videos/{cam}/chunk_index", f"videos/{cam}/file_index",
+            f"videos/{cam}/from_timestamp", f"videos/{cam}/to_timestamp"]
+    epdf = pl.from_arrow(meta.episodes.data.table.select(cols)) \
+        .filter((pl.col("length") > cfg["min_length"]) & (pl.col("episode_index") < cfg["max_episode"])) \
+        .sort("episode_index")
+    eps = list(zip(epdf["episode_index"].to_list(), epdf["length"].to_list()))
+    t = _stage(times, "select", t)
+    rows, groups = sample_rows(eps, meta.fps)
+    by = {r[0]: r for r in epdf.iter_rows()}
+    by_file = {}
+    for i, (e, s) in enumerate(rows):
+        _, _, ch, fi, t0, _ = by[e]
+        path = str(Path(cfg["root"]) / meta.video_path.format(video_key=cam, chunk_index=ch, file_index=fi))
+        by_file.setdefault(path, []).append((i, t0 + s))
+    frames = None
+    with set_cuda_backend("nvdec"):
+        for path, items in by_file.items():
+            got = VideoDecoder(path, device="cuda", seek_mode="exact").get_frames_played_at([s for _, s in items]).data
+            if frames is None:
+                frames = torch.empty((len(rows),) + tuple(got.shape[1:]), dtype=torch.uint8, device="cuda")
+            frames[torch.tensor([i for i, _ in items], device="cuda")] = got
+    t = _stage(times, "decode", t)
+    vec = embed(frames)
+    t = _stage(times, "embed (plugin)", t)
+    if keep is not None:
+        keep["frames"] = frames.cpu().numpy()
+    del frames
+    ep_ids = torch.tensor([e for e, _ in eps], device="cuda")
+    g = torch.searchsorted(ep_ids, torch.tensor(groups, device="cuda"))
+    gm = torch.nn.functional.normalize(torch.zeros(len(eps), vec.shape[1], device="cuda").index_add_(0, g, vec), dim=-1)
+    global _FAISS_RES
+    if _FAISS_RES is None:                     # kept for the process, as the engine keeps its GPU context
+        _FAISS_RES = faiss.StandardGpuResources()
+    gi = faiss.GpuIndexFlatIP(_FAISS_RES, vec.shape[1])
+    gi.add(gm)
+    _, I = gi.search(gm[0:1], cfg["k"] + 1)
+    topk = [eps[i][0] for i in I[0].tolist() if i != 0][:cfg["k"]]
+    t = _stage(times, "search", t)
+    _export(cfg, [eps[0][0]] + topk, out)
+    t = _stage(times, "export (python, both stacks)", t)
+    return {"episodes": [e for e, _ in eps], "frames": len(rows), "topk": topk, "example": eps[0][0]}
+
+
+def _worker(flow, name):
+    def run(cfg):
+        out = C.CACHE / "fused" / name / cfg["dataset"].replace("/", "_")
+        keep = {}
+        ans = flow(cfg, out, {}, keep)                       # the answer run (also the first, cold-ish run)
+        d = C.CACHE / "answers" / "fused" / cfg["dataset"].replace("/", "_")
+        d.mkdir(parents=True, exist_ok=True)
+        np.save(d / f"{name}.npy", keep["frames"])
+        data = sorted((out / "data").rglob("*.parquet"))
+        ans["export_sha1"] = hashlib.sha1(b"".join(p.read_bytes() for p in data)).hexdigest()
+        ans["frames_path"] = str(d / f"{name}.npy")
+        times = {}
+        flow(cfg, out, times, None)                          # warm-up
+        times = {}
+        for _ in range(cfg["repeats"]):
+            flow(cfg, out, times, None)
+        stages = {k: C.summarize(v) for k, v in times.items()}
+        total = [sum(v[i] for k, v in times.items() if not k.startswith("embed")) for i in range(cfg["repeats"])]
+        return {"answer": ans, "stages": stages, "total_ms": C.summarize(total)}
+    return run
+
+
+TOOLS = {"engine": _worker(flow_engine, "engine"), "stack": _worker(flow_stack, "stack")}
+
+
+def main():
+    a = C.parse_args()
+    payload = C.start_payload("fused", a.quick, a.require_quiet)
+    payload["datasets"], rows, notes = [], [], []
+    for ds in (C.SO100, C.LIBERO):
+        cfg = dict(plan(ds, a.quick), repeats=a.repeats)
+        res = {t: C.run_worker(Path(__file__), t, cfg) for t in TOOLS}
+        for t, r in res.items():
+            print(f"[fused] {ds} {t}: {r.get('error', 'ok')[:400]}", flush=True)
+        check = {"equal": False, "why": "a stack failed"}
+        if all("error" not in r for r in res.values()):
+            e, s = res["engine"]["answer"], res["stack"]["answer"]
+            why = []
+            if e["episodes"] != s["episodes"]:
+                why.append("selected episodes differ")
+            fa, fb = np.load(e["frames_path"]), np.load(s["frames_path"])
+            mad = np.abs(fa.astype(np.int16) - fb.astype(np.int16)).reshape(len(fa), -1).mean(1) if fa.shape == fb.shape else None
+            if mad is None or (mad > 3).any():
+                why.append("frames differ" if mad is None else f"{int((mad > 3).sum())} frames past 3/255")
+            if e["topk"] != s["topk"]:
+                why.append(f"top-k {e['topk']} vs {s['topk']}")
+            if e["export_sha1"] != s["export_sha1"]:
+                why.append("exported data differ")
+            check = {"equal": not why, "why": "; ".join(why) or "equal", "max_mad": None if mad is None else float(mad.max()),
+                     "topk": e["topk"], "selected": len(e["episodes"]), "frames": e["frames"]}
+        for t, r in res.items():
+            if "error" in r:
+                rows.append([ds, t, "-", "-", "error: " + r["error"][:200]])
+                continue
+            for st, v in r["stages"].items():
+                rows.append([ds, t, st, C.fmt_time(v) if check["equal"] else "-", ""])
+            rows.append([ds, t, "**total (without embed)**", C.fmt_time(r["total_ms"]) if check["equal"] else "-",
+                         check["why"]])
+        payload["datasets"].append({"dataset": ds, "plan": cfg, "check": check, "results": res})
+    payload["state_after"] = C.machine_state()
+    notes += ["every run opens the dataset afresh; ms = median (min-max) over repeats after one warm-up run",
+              "export is robot/exporter.py in both stacks (F-229 native export not merged): equal by construction",
+              "engine search includes a host round trip of the vectors (VectorIndex takes host rows only)"]
+    C.write_report("fused", payload, rows, ["dataset", "stack", "stage", "ms median (min-max)", "check"], notes, a.quick)
+
+
+if __name__ == "__main__":
+    if "--worker" in sys.argv:
+        C.worker_main(TOOLS)
+    else:
+        main()

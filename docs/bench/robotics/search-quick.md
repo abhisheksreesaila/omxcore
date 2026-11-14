@@ -1,0 +1,179 @@
+# F-232 search (quick: small sizes, correctness first; times are not for publication)
+
+Run 2026-11-14 01:11:35 on NVIDIA GeForce RTX 3090, 24576 MiB, 615.78.08, 4, 16; engine ec196a6 (lib 39e2efc0f939).
+
+Machine before: load [6.24, 6.86, 8.19], GPU 0, 622, 24576, 53, 1785, 121.26, GPU processes ['3163, voxtype-osd-gtk4, 6 MiB', '3517, 1password, 6 MiB', '13476, chromium, 6 MiB', '258263, python, 562 MiB']; quiet: 1 other compute process(es) on GPU 0: ['258263, python, 562 MiB']; load average 6.24 > 2.0.
+Machine after: load [8.43, 7.86, 8.45], GPU 0, 53, 24576, 45, 210, 20.98.
+
+Versions: numpy 2.2.6, pyarrow 26.0.1, torch 2.15.0+cu132, torchcodec 0.17.0+cu130, av 15.1.0, nvidia.dali 2.4.0, faiss 1.14.1, lancedb 0.41.0, duckdb 1.5.6, polars 1.34.0, lerobot 0.7.0, torch.cuda 13.2
+
+| pool | case | tool | ms/query median (min-max) | build ms | check |
+|---|---|---|---|---|---|
+| pool30k | k10_none | engine_gpu | 0.248 (0.244-0.258) | 261.9 | equal |
+| pool30k | k10_none | engine_cpu | 3.069 (2.858-3.521) | 86.5 | equal |
+| pool30k | k10_none | engine_sql_gpu | 0.324 (0.317-0.342) | - | equal |
+| pool30k | k10_none | engine_sql_cpu | 3.690 (3.354-4.198) | - | equal |
+| pool30k | k10_none | faiss_gpu | 0.211 (0.199-0.237) | 584.6 | equal |
+| pool30k | k10_none | faiss_cpu | 5.050 (4.724-5.380) | 231.3 | equal |
+| pool30k | k10_none | torch_gpu | 0.221 (0.213-0.228) | 203.3 | equal |
+| pool30k | k10_none | lancedb_flat | 49.280 (47.661-51.733) | 728.1 | equal |
+| pool30k | k10_f10 | engine_gpu | 0.259 (0.254-0.265) | 261.9 | equal |
+| pool30k | k10_f10 | engine_cpu | 0.186 (0.182-0.197) | 86.5 | equal |
+| pool30k | k10_f10 | engine_sql_gpu | 0.404 (0.400-0.411) | - | equal |
+| pool30k | k10_f10 | engine_sql_cpu | 0.725 (0.465-0.980) | - | equal |
+| pool30k | k10_f10 | faiss_gpu | 0.082 (0.069-0.091) | 584.6 | equal |
+| pool30k | k10_f10 | faiss_cpu | 0.499 (0.467-0.564) | 231.3 | equal |
+| pool30k | k10_f10 | torch_gpu | 0.223 (0.218-0.232) | 203.3 | equal |
+| pool30k | k10_f10 | lancedb_flat | 49.716 (46.873-51.811) | 728.1 | equal |
+| pool30k | k10_f50 | engine_gpu | 0.258 (0.254-0.264) | 261.9 | equal |
+| pool30k | k10_f50 | engine_cpu | 2.208 (1.971-2.444) | 86.5 | equal |
+| pool30k | k10_f50 | engine_sql_gpu | 0.435 (0.426-0.439) | - | equal |
+| pool30k | k10_f50 | engine_sql_cpu | 2.317 (2.245-2.401) | - | equal |
+| pool30k | k10_f50 | faiss_gpu | 0.144 (0.128-0.160) | 584.6 | equal |
+| pool30k | k10_f50 | faiss_cpu | 3.740 (3.366-4.408) | 231.3 | equal |
+| pool30k | k10_f50 | torch_gpu | 0.223 (0.219-0.233) | 203.3 | equal |
+| pool30k | k10_f50 | lancedb_flat | 65.144 (54.250-74.193) | 728.1 | equal |
+| pool30k | k100_none | engine_gpu | 0.252 (0.247-0.256) | 261.9 | equal |
+| pool30k | k100_none | engine_cpu | 3.533 (3.202-3.896) | 86.5 | equal |
+| pool30k | k100_none | engine_sql_gpu | 0.390 (0.382-0.400) | - | equal |
+| pool30k | k100_none | engine_sql_cpu | 3.401 (3.072-3.733) | - | equal |
+| pool30k | k100_none | faiss_gpu | 0.247 (0.225-0.264) | 584.6 | equal |
+| pool30k | k100_none | faiss_cpu | 4.076 (3.768-4.880) | 231.3 | equal |
+| pool30k | k100_none | torch_gpu | 0.222 (0.219-0.230) | 203.3 | equal |
+| pool30k | k100_none | lancedb_flat | 49.598 (45.017-69.055) | 728.1 | equal |
+| pool30k | k100_f10 | engine_gpu | 0.263 (0.257-0.268) | 261.9 | equal |
+| pool30k | k100_f10 | engine_cpu | 0.211 (0.202-0.221) | 86.5 | equal |
+| pool30k | k100_f10 | engine_sql_gpu | 0.475 (0.457-0.479) | - | equal |
+| pool30k | k100_f10 | engine_sql_cpu | 0.600 (0.463-0.907) | - | equal |
+| pool30k | k100_f10 | faiss_gpu | 0.087 (0.076-0.101) | 584.6 | equal |
+| pool30k | k100_f10 | faiss_cpu | 0.456 (0.438-0.567) | 231.3 | equal |
+| pool30k | k100_f10 | torch_gpu | 0.223 (0.221-0.238) | 203.3 | equal |
+| pool30k | k100_f10 | lancedb_flat | 52.289 (48.936-58.781) | 728.1 | equal |
+| pool30k | k100_f50 | engine_gpu | 0.264 (0.258-0.281) | 261.9 | equal |
+| pool30k | k100_f50 | engine_cpu | 2.270 (1.979-3.615) | 86.5 | equal |
+| pool30k | k100_f50 | engine_sql_gpu | 0.540 (0.522-0.597) | - | equal |
+| pool30k | k100_f50 | engine_sql_cpu | 4.211 (2.832-5.465) | - | equal |
+| pool30k | k100_f50 | faiss_gpu | 0.171 (0.159-0.183) | 584.6 | equal |
+| pool30k | k100_f50 | faiss_cpu | 3.179 (3.110-3.761) | 231.3 | equal |
+| pool30k | k100_f50 | torch_gpu | 0.223 (0.219-0.232) | 203.3 | equal |
+| pool30k | k100_f50 | lancedb_flat | 65.515 (59.373-83.709) | 728.1 | equal |
+| pool30k | by_example_k10 | engine_gpu | 0.103 (0.102-0.105) | 261.9 | equal |
+| pool30k | by_example_k10 | engine_cpu | 0.093 (0.084-0.099) | 86.5 | equal |
+| pool30k | by_example_k10 | faiss_gpu | 0.063 (0.061-0.083) | 584.6 | equal |
+| pool30k | by_example_k10 | faiss_cpu | 0.219 (0.215-0.225) | 231.3 | equal |
+| pool30k | by_example_k10 | torch_gpu | 0.098 (0.096-0.107) | 203.3 | equal |
+| pool30k | by_example_k10 | lancedb_flat | 3.631 (3.049-7.489) | 728.1 | equal |
+| rand100k_64 | k10_none | engine_gpu | 0.183 (0.180-0.194) | 247.5 | equal |
+| rand100k_64 | k10_none | engine_cpu | 0.224 (0.155-0.393) | 42.5 | equal |
+| rand100k_64 | k10_none | engine_sql_gpu | 0.250 (0.246-0.445) | - | equal |
+| rand100k_64 | k10_none | engine_sql_cpu | 0.651 (0.363-0.898) | - | equal |
+| rand100k_64 | k10_none | faiss_gpu | 0.248 (0.239-0.256) | 362.2 | equal |
+| rand100k_64 | k10_none | faiss_cpu | 0.837 (0.781-1.141) | 57.6 | equal |
+| rand100k_64 | k10_none | torch_gpu | 0.159 (0.151-0.218) | 213.7 | equal |
+| rand100k_64 | k10_none | lancedb_flat | 12.379 (11.184-15.040) | 763.0 | equal |
+| rand100k_64 | k10_f10 | engine_gpu | 0.213 (0.209-0.219) | 247.5 | equal |
+| rand100k_64 | k10_f10 | engine_cpu | 0.109 (0.099-0.219) | 42.5 | equal |
+| rand100k_64 | k10_f10 | engine_sql_gpu | 0.754 (0.627-1.263) | - | equal |
+| rand100k_64 | k10_f10 | engine_sql_cpu | 0.891 (0.844-1.129) | - | equal |
+| rand100k_64 | k10_f10 | faiss_gpu | 0.075 (0.067-0.081) | 362.2 | equal |
+| rand100k_64 | k10_f10 | faiss_cpu | 0.321 (0.318-0.329) | 57.6 | equal |
+| rand100k_64 | k10_f10 | torch_gpu | 0.159 (0.154-0.184) | 213.7 | equal |
+| rand100k_64 | k10_f10 | lancedb_flat | 13.705 (12.769-18.516) | 763.0 | equal |
+| rand100k_64 | k10_f50 | engine_gpu | 0.212 (0.208-0.217) | 247.5 | equal |
+| rand100k_64 | k10_f50 | engine_cpu | 0.184 (0.155-0.204) | 42.5 | equal |
+| rand100k_64 | k10_f50 | engine_sql_gpu | 0.822 (0.716-0.856) | - | equal |
+| rand100k_64 | k10_f50 | engine_sql_cpu | 2.899 (1.190-6.655) | - | equal |
+| rand100k_64 | k10_f50 | faiss_gpu | 0.150 (0.149-0.160) | 362.2 | equal |
+| rand100k_64 | k10_f50 | faiss_cpu | 0.817 (0.799-0.905) | 57.6 | equal |
+| rand100k_64 | k10_f50 | torch_gpu | 0.157 (0.154-0.164) | 213.7 | equal |
+| rand100k_64 | k10_f50 | lancedb_flat | 18.375 (16.194-22.399) | 763.0 | equal |
+| rand100k_64 | k100_none | engine_gpu | 0.238 (0.235-0.244) | 247.5 | equal |
+| rand100k_64 | k100_none | engine_cpu | 0.219 (0.208-0.237) | 42.5 | equal |
+| rand100k_64 | k100_none | engine_sql_gpu | 0.314 (0.311-0.364) | - | equal |
+| rand100k_64 | k100_none | engine_sql_cpu | 0.800 (0.537-1.207) | - | equal |
+| rand100k_64 | k100_none | faiss_gpu | 0.292 (0.283-0.301) | 362.2 | equal |
+| rand100k_64 | k100_none | faiss_cpu | 0.887 (0.840-1.006) | 57.6 | equal |
+| rand100k_64 | k100_none | torch_gpu | 0.159 (0.155-0.167) | 213.7 | equal |
+| rand100k_64 | k100_none | lancedb_flat | 13.767 (12.591-19.029) | 763.0 | equal |
+| rand100k_64 | k100_f10 | engine_gpu | 0.268 (0.265-0.275) | 247.5 | equal |
+| rand100k_64 | k100_f10 | engine_cpu | 0.150 (0.133-0.182) | 42.5 | equal |
+| rand100k_64 | k100_f10 | engine_sql_gpu | 0.786 (0.731-1.040) | - | equal |
+| rand100k_64 | k100_f10 | engine_sql_cpu | 0.810 (0.722-0.860) | - | equal |
+| rand100k_64 | k100_f10 | faiss_gpu | 0.093 (0.091-0.097) | 362.2 | equal |
+| rand100k_64 | k100_f10 | faiss_cpu | 0.347 (0.340-0.355) | 57.6 | equal |
+| rand100k_64 | k100_f10 | torch_gpu | 0.162 (0.159-0.165) | 213.7 | equal |
+| rand100k_64 | k100_f10 | lancedb_flat | 14.818 (13.732-17.957) | 763.0 | equal |
+| rand100k_64 | k100_f50 | engine_gpu | 0.267 (0.264-0.275) | 247.5 | equal |
+| rand100k_64 | k100_f50 | engine_cpu | 0.231 (0.224-0.245) | 42.5 | equal |
+| rand100k_64 | k100_f50 | engine_sql_gpu | 0.940 (0.852-1.195) | - | equal |
+| rand100k_64 | k100_f50 | engine_sql_cpu | 1.171 (0.900-1.491) | - | equal |
+| rand100k_64 | k100_f50 | faiss_gpu | 0.192 (0.184-0.202) | 362.2 | equal |
+| rand100k_64 | k100_f50 | faiss_cpu | 0.858 (0.831-0.933) | 57.6 | equal |
+| rand100k_64 | k100_f50 | torch_gpu | 0.164 (0.161-0.167) | 213.7 | equal |
+| rand100k_64 | k100_f50 | lancedb_flat | 18.877 (15.905-20.958) | 763.0 | equal |
+| rand100k_64 | by_example_k10 | engine_gpu | 0.091 (0.091-0.097) | 247.5 | equal |
+| rand100k_64 | by_example_k10 | engine_cpu | 0.019 (0.015-0.068) | 42.5 | equal |
+| rand100k_64 | by_example_k10 | faiss_gpu | 0.054 (0.052-0.058) | 362.2 | equal |
+| rand100k_64 | by_example_k10 | faiss_cpu | 0.013 (0.013-0.015) | 57.6 | equal |
+| rand100k_64 | by_example_k10 | torch_gpu | 0.097 (0.095-0.105) | 213.7 | equal |
+| rand100k_64 | by_example_k10 | lancedb_flat | 2.152 (2.022-2.593) | 763.0 | equal |
+| rand50k_768 | k10_none | engine_gpu | 0.321 (0.317-0.334) | 342.4 | equal |
+| rand50k_768 | k10_none | engine_cpu | 5.007 (4.162-5.321) | 149.6 | equal |
+| rand50k_768 | k10_none | engine_sql_gpu | 0.408 (0.397-0.588) | - | equal |
+| rand50k_768 | k10_none | engine_sql_cpu | 6.109 (4.531-6.861) | - | equal |
+| rand50k_768 | k10_none | faiss_gpu | 0.363 (0.357-0.368) | 686.4 | equal |
+| rand50k_768 | k10_none | faiss_cpu | 6.551 (6.369-7.374) | 341.2 | equal |
+| rand50k_768 | k10_none | torch_gpu | 0.299 (0.292-0.304) | 250.9 | equal |
+| rand50k_768 | k10_none | lancedb_flat | 87.757 (81.764-99.809) | 764.1 | equal |
+| rand50k_768 | k10_f10 | engine_gpu | 0.335 (0.330-0.341) | 342.4 | equal |
+| rand50k_768 | k10_f10 | engine_cpu | 0.292 (0.249-0.358) | 149.6 | equal |
+| rand50k_768 | k10_f10 | engine_sql_gpu | 0.527 (0.514-0.559) | - | equal |
+| rand50k_768 | k10_f10 | engine_sql_cpu | 0.739 (0.475-0.899) | - | equal |
+| rand50k_768 | k10_f10 | faiss_gpu | 0.081 (0.080-0.084) | 686.4 | equal |
+| rand50k_768 | k10_f10 | faiss_cpu | 1.094 (0.969-1.294) | 341.2 | equal |
+| rand50k_768 | k10_f10 | torch_gpu | 0.301 (0.295-0.314) | 250.9 | equal |
+| rand50k_768 | k10_f10 | lancedb_flat | 85.079 (82.475-92.967) | 764.1 | equal |
+| rand50k_768 | k10_f50 | engine_gpu | 0.336 (0.329-0.346) | 342.4 | equal |
+| rand50k_768 | k10_f50 | engine_cpu | 3.459 (3.121-4.088) | 149.6 | equal |
+| rand50k_768 | k10_f50 | engine_sql_gpu | 0.591 (0.576-0.618) | - | equal |
+| rand50k_768 | k10_f50 | engine_sql_cpu | 3.721 (2.941-4.688) | - | equal |
+| rand50k_768 | k10_f50 | faiss_gpu | 0.182 (0.179-0.185) | 686.4 | equal |
+| rand50k_768 | k10_f50 | faiss_cpu | 5.446 (5.356-5.729) | 341.2 | equal |
+| rand50k_768 | k10_f50 | torch_gpu | 0.301 (0.295-0.327) | 250.9 | equal |
+| rand50k_768 | k10_f50 | lancedb_flat | 111.876 (100.250-125.548) | 764.1 | equal |
+| rand50k_768 | k100_none | engine_gpu | 0.377 (0.374-0.381) | 342.4 | equal |
+| rand50k_768 | k100_none | engine_cpu | 4.982 (4.746-5.355) | 149.6 | equal |
+| rand50k_768 | k100_none | engine_sql_gpu | 0.562 (0.498-0.600) | - | equal |
+| rand50k_768 | k100_none | engine_sql_cpu | 5.374 (5.215-5.527) | - | equal |
+| rand50k_768 | k100_none | faiss_gpu | 0.402 (0.396-0.412) | 686.4 | equal |
+| rand50k_768 | k100_none | faiss_cpu | 6.700 (6.489-7.914) | 341.2 | equal |
+| rand50k_768 | k100_none | torch_gpu | 0.299 (0.295-0.308) | 250.9 | equal |
+| rand50k_768 | k100_none | lancedb_flat | 87.354 (79.105-94.098) | 764.1 | equal |
+| rand50k_768 | k100_f10 | engine_gpu | 0.391 (0.389-0.609) | 342.4 | equal |
+| rand50k_768 | k100_f10 | engine_cpu | 0.284 (0.257-0.382) | 149.6 | equal |
+| rand50k_768 | k100_f10 | engine_sql_gpu | 0.660 (0.623-0.722) | - | equal |
+| rand50k_768 | k100_f10 | engine_sql_cpu | 1.165 (0.818-1.308) | - | equal |
+| rand50k_768 | k100_f10 | faiss_gpu | 0.098 (0.089-0.104) | 686.4 | equal |
+| rand50k_768 | k100_f10 | faiss_cpu | 1.003 (0.925-1.165) | 341.2 | equal |
+| rand50k_768 | k100_f10 | torch_gpu | 0.304 (0.298-0.320) | 250.9 | equal |
+| rand50k_768 | k100_f10 | lancedb_flat | 89.651 (78.837-373.548) | 764.1 | equal |
+| rand50k_768 | k100_f50 | engine_gpu | 0.391 (0.388-0.400) | 342.4 | equal |
+| rand50k_768 | k100_f50 | engine_cpu | 3.684 (3.191-5.416) | 149.6 | equal |
+| rand50k_768 | k100_f50 | engine_sql_gpu | 0.747 (0.717-0.789) | - | equal |
+| rand50k_768 | k100_f50 | engine_sql_cpu | 4.398 (3.649-5.448) | - | equal |
+| rand50k_768 | k100_f50 | faiss_gpu | 0.215 (0.207-0.224) | 686.4 | equal |
+| rand50k_768 | k100_f50 | faiss_cpu | 5.842 (5.524-6.766) | 341.2 | equal |
+| rand50k_768 | k100_f50 | torch_gpu | 0.302 (0.296-0.311) | 250.9 | equal |
+| rand50k_768 | k100_f50 | lancedb_flat | 117.133 (103.112-129.865) | 764.1 | equal |
+| rand50k_768 | by_example_k10 | engine_gpu | 0.095 (0.094-0.100) | 342.4 | equal |
+| rand50k_768 | by_example_k10 | engine_cpu | 0.034 (0.033-0.044) | 149.6 | equal |
+| rand50k_768 | by_example_k10 | faiss_gpu | 0.053 (0.052-0.056) | 686.4 | equal |
+| rand50k_768 | by_example_k10 | faiss_cpu | 0.070 (0.066-0.083) | 341.2 | equal |
+| rand50k_768 | by_example_k10 | torch_gpu | 0.090 (0.089-0.103) | 250.9 | equal |
+| rand50k_768 | by_example_k10 | lancedb_flat | 2.461 (2.284-2.817) | 764.1 | equal |
+
+Notes:
+- time = per-query latency (batch 1), median (min-max) over repeats x queries; build = load + index + upload, outside the query times
+- equal = k distinct ids passing the filter whose exact float64 scores equal the exact top-k within 2e-05
+- 10M x 768 (30.7 GB float32) is not run: no exact index of it fits the 3090's 24 GB
+- engine_sql_* runs rows only: SQL has no group-mean unit (VEC_GROUP_MAX only); its time includes parse and plan

@@ -1,0 +1,5184 @@
+{
+ "area": "sql",
+ "quick": true,
+ "started": "2026-11-14 01:13:11",
+ "hardware": {
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "cores": 24,
+  "ram_gb": 62.7,
+  "gpu": "NVIDIA GeForce RTX 3090, 24576 MiB, 615.78.08, 4, 16",
+  "kernel": "7.2.15-1-omarchy",
+  "python": "3.12.16"
+ },
+ "versions": {
+  "numpy": "2.2.6",
+  "pyarrow": "26.0.1",
+  "torch": "2.15.0+cu132",
+  "torchcodec": "0.17.0+cu130",
+  "av": "15.1.0",
+  "nvidia.dali": "2.4.0",
+  "faiss": "1.14.1",
+  "lancedb": "0.41.0",
+  "duckdb": "1.5.6",
+  "polars": "1.34.0",
+  "lerobot": "0.7.0",
+  "torch.cuda": "13.2"
+ },
+ "engine": {
+  "commit": "ec196a6",
+  "engine_sources_dirty": false,
+  "lib": "/home/abhisheksreesaila/.abode/home/worktrees/mxframe/t3-53bedfde-c2a271d2815a14f5/build/libomxcore_robot.so",
+  "lib_sha1": "39e2efc0f939"
+ },
+ "state_before": {
+  "time": "2026-11-14 01:13:11",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "0, 53, 24576, 45, 210, 21.21",
+  "gpu_compute_processes": [
+   "3163, voxtype-osd-gtk4, 6 MiB",
+   "3517, 1password, 6 MiB",
+   "13476, chromium, 6 MiB"
+  ],
+  "loadavg": [
+   8.43,
+   7.86,
+   8.45
+  ],
+  "top_cpu": [
+   "1066 python",
+   "108 mojo",
+   "97.4 pytest",
+   "82.0 python",
+   "13.9 pixi",
+   "8.1 localsearch-3",
+   "7.0 chromium",
+   "6.9 chromium"
+  ]
+ },
+ "quiet_before": "load average 8.43 > 2.0",
+ "datasets": [
+  {
+   "dataset": "lerobot/svla_so100_pickplace",
+   "queries": {
+    "episodes_per_task": {
+     "engine": "SELECT task, count(*) AS n FROM episodes GROUP BY task ORDER BY task",
+     "duckdb": "SELECT task, count(*) AS n FROM episodes GROUP BY task ORDER BY task"
+    },
+    "frames_in_window": {
+     "engine": "SELECT episode_index, count(*) AS n, min(timestamp) AS t0, max(timestamp) AS t1 FROM frames WHERE timestamp BETWEEN 2.0 AND 10.0 GROUP BY episode_index ORDER BY episode_index",
+     "duckdb": "SELECT episode_index, count(*) AS n, min(timestamp) AS t0, max(timestamp) AS t1 FROM frames WHERE timestamp BETWEEN 2.0 AND 10.0 GROUP BY episode_index ORDER BY episode_index"
+    },
+    "second_half_by_task": {
+     "engine": "SELECT e.task, count(*) AS n FROM frames f JOIN episodes e ON f.episode_index = e.episode_index WHERE f.frame_index * 2 >= e.length GROUP BY e.task ORDER BY e.task",
+     "duckdb": "SELECT e.task, count(*) AS n FROM frames f JOIN episodes e ON f.episode_index = e.episode_index WHERE f.frame_index * 2 >= e.length GROUP BY e.task ORDER BY e.task"
+    },
+    "per_task_aggregates": {
+     "engine": "SELECT task_index, avg(timestamp) AS a, max(frame_index) AS m, count(*) AS n FROM frames GROUP BY task_index ORDER BY task_index",
+     "duckdb": "SELECT task_index, avg(timestamp) AS a, max(frame_index) AS m, count(*) AS n FROM frames GROUP BY task_index ORDER BY task_index"
+    },
+    "long_episodes": {
+     "engine": "SELECT episode_index, length, seconds FROM episodes WHERE length > 380 ORDER BY length DESC, episode_index LIMIT 20",
+     "duckdb": "SELECT episode_index, length, seconds FROM episodes WHERE length > 380 ORDER BY length DESC, episode_index LIMIT 20"
+    },
+    "frames_join_tasks": {
+     "engine": "SELECT t.task, count(*) AS n FROM frames f JOIN tasks t ON f.task_index = t.task_index GROUP BY t.task ORDER BY t.task",
+     "duckdb": "SELECT t.task, count(*) AS n FROM frames f JOIN tasks t ON f.task_index = t.task_index GROUP BY t.task ORDER BY t.task"
+    },
+    "moment_lookup": {
+     "engine": "SELECT \"index\", frame_index FROM frames WHERE episode_index = 7 AND timestamp >= 1.0 AND timestamp < 1.5 ORDER BY frame_index",
+     "duckdb": "SELECT \"index\", frame_index FROM frames WHERE episode_index = 7 AND timestamp >= 1.0 AND timestamp < 1.5 ORDER BY frame_index"
+    },
+    "nearest_action_k10": {
+     "engine": "SELECT \"index\", dot(action, ?) AS s FROM frames ORDER BY s DESC LIMIT 10",
+     "duckdb": "SELECT \"index\", list_dot_product(action, ?::FLOAT[]) AS s FROM frames ORDER BY s DESC LIMIT 10"
+    },
+    "nearest_action_filtered": {
+     "engine": "SELECT \"index\", dot(action, ?) AS s FROM frames WHERE episode_index <= 24 ORDER BY s DESC LIMIT 10",
+     "duckdb": "SELECT \"index\", list_dot_product(action, ?::FLOAT[]) AS s FROM frames WHERE episode_index <= 24 ORDER BY s DESC LIMIT 10"
+    },
+    "best_moment_per_episode": {
+     "engine": "SELECT episode_index, max(dot(action, ?)) AS s FROM frames GROUP BY episode_index ORDER BY s DESC LIMIT 5",
+     "duckdb": "SELECT episode_index, max(list_dot_product(action, ?::FLOAT[])) AS s FROM frames GROUP BY episode_index ORDER BY s DESC LIMIT 5"
+    }
+   },
+   "results": {
+    "engine": {
+     "open_ms": 23.9,
+     "queries": {
+      "episodes_per_task": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         50
+        ]
+       ],
+       "time": {
+        "median_ms": 0.1255,
+        "min_ms": 0.1181,
+        "max_ms": 0.1278,
+        "iqr_ms": 0.0097,
+        "runs": 3,
+        "all_ms": [
+         0.1181,
+         0.1255,
+         0.1278
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_in_window": {
+       "answer": [
+        [
+         0,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         1,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         2,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         3,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         4,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         5,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         6,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         7,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         8,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         9,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         10,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         11,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         12,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         13,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         14,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         15,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         16,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         17,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         18,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         19,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         20,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         21,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         22,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         23,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         24,
+         241,
+         2.0,
+         10.0
+        ]
+       ],
+       "time": {
+        "median_ms": 0.2726,
+        "min_ms": 0.268,
+        "max_ms": 0.2812,
+        "iqr_ms": 0.0132,
+        "runs": 3,
+        "all_ms": [
+         0.268,
+         0.2726,
+         0.2812
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "second_half_by_task": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         9802
+        ]
+       ],
+       "time": {
+        "median_ms": 0.3609,
+        "min_ms": 0.3556,
+        "max_ms": 0.3731,
+        "iqr_ms": 0.0175,
+        "runs": 3,
+        "all_ms": [
+         0.3556,
+         0.3609,
+         0.3731
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "per_task_aggregates": {
+       "answer": [
+        [
+         0,
+         6.6051211536669205,
+         574,
+         19631
+        ]
+       ],
+       "time": {
+        "median_ms": 0.2063,
+        "min_ms": 0.2022,
+        "max_ms": 0.2072,
+        "iqr_ms": 0.0049,
+        "runs": 3,
+        "all_ms": [
+         0.2022,
+         0.2063,
+         0.2072
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "long_episodes": {
+       "answer": [
+        [
+         31,
+         575,
+         19.166666666666668
+        ],
+        [
+         41,
+         475,
+         15.833333333333334
+        ],
+        [
+         40,
+         473,
+         15.766666666666667
+        ],
+        [
+         1,
+         468,
+         15.6
+        ],
+        [
+         0,
+         454,
+         15.133333333333333
+        ],
+        [
+         36,
+         440,
+         14.666666666666666
+        ],
+        [
+         33,
+         425,
+         14.166666666666666
+        ],
+        [
+         43,
+         423,
+         14.1
+        ],
+        [
+         2,
+         420,
+         14.0
+        ],
+        [
+         30,
+         418,
+         13.933333333333334
+        ],
+        [
+         47,
+         418,
+         13.933333333333334
+        ],
+        [
+         42,
+         417,
+         13.9
+        ],
+        [
+         3,
+         416,
+         13.866666666666667
+        ],
+        [
+         32,
+         416,
+         13.866666666666667
+        ],
+        [
+         17,
+         409,
+         13.633333333333333
+        ],
+        [
+         25,
+         408,
+         13.6
+        ],
+        [
+         38,
+         402,
+         13.4
+        ],
+        [
+         4,
+         401,
+         13.366666666666667
+        ],
+        [
+         49,
+         401,
+         13.366666666666667
+        ],
+        [
+         35,
+         393,
+         13.1
+        ]
+       ],
+       "time": {
+        "median_ms": 0.152,
+        "min_ms": 0.1498,
+        "max_ms": 0.1558,
+        "iqr_ms": 0.006,
+        "runs": 3,
+        "all_ms": [
+         0.1498,
+         0.152,
+         0.1558
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_join_tasks": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         19631
+        ]
+       ],
+       "time": {
+        "median_ms": 0.283,
+        "min_ms": 0.2791,
+        "max_ms": 0.2885,
+        "iqr_ms": 0.0094,
+        "runs": 3,
+        "all_ms": [
+         0.2791,
+         0.283,
+         0.2885
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "moment_lookup": {
+       "answer": [
+        [
+         2900,
+         30
+        ],
+        [
+         2901,
+         31
+        ],
+        [
+         2902,
+         32
+        ],
+        [
+         2903,
+         33
+        ],
+        [
+         2904,
+         34
+        ],
+        [
+         2905,
+         35
+        ],
+        [
+         2906,
+         36
+        ],
+        [
+         2907,
+         37
+        ],
+        [
+         2908,
+         38
+        ],
+        [
+         2909,
+         39
+        ],
+        [
+         2910,
+         40
+        ],
+        [
+         2911,
+         41
+        ],
+        [
+         2912,
+         42
+        ],
+        [
+         2913,
+         43
+        ],
+        [
+         2914,
+         44
+        ]
+       ],
+       "time": {
+        "median_ms": 0.1308,
+        "min_ms": 0.1271,
+        "max_ms": 0.1395,
+        "iqr_ms": 0.0124,
+        "runs": 3,
+        "all_ms": [
+         0.1271,
+         0.1308,
+         0.1395
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_k10": {
+       "answer": [
+        [
+         11380,
+         127.9424819946289
+        ],
+        [
+         11379,
+         127.61478424072266
+        ],
+        [
+         831,
+         127.4475326538086
+        ],
+        [
+         832,
+         127.41622161865234
+        ],
+        [
+         11378,
+         127.1497573852539
+        ],
+        [
+         833,
+         127.14053344726562
+        ],
+        [
+         11381,
+         127.10696411132812
+        ],
+        [
+         830,
+         127.0406265258789
+        ],
+        [
+         835,
+         126.9903793334961
+        ],
+        [
+         834,
+         126.961669921875
+        ]
+       ],
+       "time": {
+        "median_ms": 0.2119,
+        "min_ms": 0.2002,
+        "max_ms": 0.213,
+        "iqr_ms": 0.0129,
+        "runs": 3,
+        "all_ms": [
+         0.2002,
+         0.2119,
+         0.213
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_filtered": {
+       "answer": [
+        [
+         831,
+         127.4475326538086
+        ],
+        [
+         832,
+         127.41622161865234
+        ],
+        [
+         833,
+         127.14053344726562
+        ],
+        [
+         830,
+         127.0406265258789
+        ],
+        [
+         835,
+         126.9903793334961
+        ],
+        [
+         834,
+         126.961669921875
+        ],
+        [
+         836,
+         126.869873046875
+        ],
+        [
+         837,
+         126.61528778076172
+        ],
+        [
+         842,
+         126.3794937133789
+        ],
+        [
+         838,
+         126.36997985839844
+        ]
+       ],
+       "time": {
+        "median_ms": 0.2756,
+        "min_ms": 0.2585,
+        "max_ms": 0.2988,
+        "iqr_ms": 0.0403,
+        "runs": 3,
+        "all_ms": [
+         0.2585,
+         0.2756,
+         0.2988
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "best_moment_per_episode": {
+       "answer": [
+        [
+         29,
+         127.9424819946289
+        ],
+        [
+         1,
+         127.4475326538086
+        ],
+        [
+         15,
+         124.96269226074219
+        ],
+        [
+         30,
+         124.79714965820312
+        ],
+        [
+         31,
+         123.8062744140625
+        ]
+       ],
+       "time": {
+        "median_ms": 0.1892,
+        "min_ms": 0.179,
+        "max_ms": 0.1932,
+        "iqr_ms": 0.0143,
+        "runs": 3,
+        "all_ms": [
+         0.179,
+         0.1892,
+         0.1932
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      }
+     },
+     "gaps": {
+      "mean_state_element": "OMX_E_ARG: SQL error at line 1, column 46: unexpected character `[`",
+      "vector_aggregate": "OMX_E_ARG: SQL error at line 1, column 27: column `action` is a VECTOR: SQL reads it only as nearest-k, `ORDER BY dot(action, ?) DESC LIMIT k` with the query vector as a parameter (docs/omxcore-mojo-api.md, Vectors); name the other columns instead of `*`"
+     },
+     "setup": "omxcore.robot.native.Dataset(path) (C omx_dataset_open); time = Dataset.result(sql) (omx_dataset_sql)",
+     "tool": "engine",
+     "worker_wall_s": 0.61
+    },
+    "duckdb": {
+     "open_ms": 23.5,
+     "queries": {
+      "episodes_per_task": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         50
+        ]
+       ],
+       "time": {
+        "median_ms": 1.1904,
+        "min_ms": 0.7866,
+        "max_ms": 1.2649,
+        "iqr_ms": 0.4782,
+        "runs": 3,
+        "all_ms": [
+         0.7866,
+         1.1904,
+         1.2649
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "frames_in_window": {
+       "answer": [
+        [
+         0,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         1,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         2,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         3,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         4,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         5,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         6,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         7,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         8,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         9,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         10,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         11,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         12,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         13,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         14,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         15,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         16,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         17,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         18,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         19,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         20,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         21,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         22,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         23,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         24,
+         241,
+         2.0,
+         10.0
+        ]
+       ],
+       "time": {
+        "median_ms": 0.9316,
+        "min_ms": 0.9008,
+        "max_ms": 0.9957,
+        "iqr_ms": 0.0949,
+        "runs": 3,
+        "all_ms": [
+         0.9008,
+         0.9316,
+         0.9957
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "second_half_by_task": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         9802
+        ]
+       ],
+       "time": {
+        "median_ms": 2.1461,
+        "min_ms": 1.6049,
+        "max_ms": 2.2696,
+        "iqr_ms": 0.6646,
+        "runs": 3,
+        "all_ms": [
+         1.6049,
+         2.1461,
+         2.2696
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "per_task_aggregates": {
+       "answer": [
+        [
+         0,
+         6.6051211536669205,
+         574,
+         19631
+        ]
+       ],
+       "time": {
+        "median_ms": 0.729,
+        "min_ms": 0.6914,
+        "max_ms": 0.7478,
+        "iqr_ms": 0.0564,
+        "runs": 3,
+        "all_ms": [
+         0.6914,
+         0.729,
+         0.7478
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "long_episodes": {
+       "answer": [
+        [
+         31,
+         575,
+         19.166666666666668
+        ],
+        [
+         41,
+         475,
+         15.833333333333334
+        ],
+        [
+         40,
+         473,
+         15.766666666666667
+        ],
+        [
+         1,
+         468,
+         15.6
+        ],
+        [
+         0,
+         454,
+         15.133333333333333
+        ],
+        [
+         36,
+         440,
+         14.666666666666666
+        ],
+        [
+         33,
+         425,
+         14.166666666666666
+        ],
+        [
+         43,
+         423,
+         14.1
+        ],
+        [
+         2,
+         420,
+         14.0
+        ],
+        [
+         30,
+         418,
+         13.933333333333334
+        ],
+        [
+         47,
+         418,
+         13.933333333333334
+        ],
+        [
+         42,
+         417,
+         13.9
+        ],
+        [
+         3,
+         416,
+         13.866666666666667
+        ],
+        [
+         32,
+         416,
+         13.866666666666667
+        ],
+        [
+         17,
+         409,
+         13.633333333333333
+        ],
+        [
+         25,
+         408,
+         13.6
+        ],
+        [
+         38,
+         402,
+         13.4
+        ],
+        [
+         4,
+         401,
+         13.366666666666667
+        ],
+        [
+         49,
+         401,
+         13.366666666666667
+        ],
+        [
+         35,
+         393,
+         13.1
+        ]
+       ],
+       "time": {
+        "median_ms": 0.8579,
+        "min_ms": 0.7898,
+        "max_ms": 0.907,
+        "iqr_ms": 0.1172,
+        "runs": 3,
+        "all_ms": [
+         0.7898,
+         0.8579,
+         0.907
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "frames_join_tasks": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         19631
+        ]
+       ],
+       "time": {
+        "median_ms": 0.9933,
+        "min_ms": 0.946,
+        "max_ms": 1.0577,
+        "iqr_ms": 0.1117,
+        "runs": 3,
+        "all_ms": [
+         0.946,
+         0.9933,
+         1.0577
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "moment_lookup": {
+       "answer": [
+        [
+         2900,
+         30
+        ],
+        [
+         2901,
+         31
+        ],
+        [
+         2902,
+         32
+        ],
+        [
+         2903,
+         33
+        ],
+        [
+         2904,
+         34
+        ],
+        [
+         2905,
+         35
+        ],
+        [
+         2906,
+         36
+        ],
+        [
+         2907,
+         37
+        ],
+        [
+         2908,
+         38
+        ],
+        [
+         2909,
+         39
+        ],
+        [
+         2910,
+         40
+        ],
+        [
+         2911,
+         41
+        ],
+        [
+         2912,
+         42
+        ],
+        [
+         2913,
+         43
+        ],
+        [
+         2914,
+         44
+        ]
+       ],
+       "time": {
+        "median_ms": 0.511,
+        "min_ms": 0.4473,
+        "max_ms": 0.5314,
+        "iqr_ms": 0.0841,
+        "runs": 3,
+        "all_ms": [
+         0.4473,
+         0.511,
+         0.5314
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "nearest_action_k10": {
+       "answer": [
+        [
+         11380,
+         127.94248962402344
+        ],
+        [
+         11379,
+         127.61479187011719
+        ],
+        [
+         831,
+         127.44752502441406
+        ],
+        [
+         832,
+         127.41622924804688
+        ],
+        [
+         11378,
+         127.14976501464844
+        ],
+        [
+         833,
+         127.14053344726562
+        ],
+        [
+         11381,
+         127.10696411132812
+        ],
+        [
+         830,
+         127.0406265258789
+        ],
+        [
+         835,
+         126.99039459228516
+        ],
+        [
+         834,
+         126.961669921875
+        ]
+       ],
+       "time": {
+        "median_ms": 1.3752,
+        "min_ms": 1.2829,
+        "max_ms": 1.3985,
+        "iqr_ms": 0.1156,
+        "runs": 3,
+        "all_ms": [
+         1.2829,
+         1.3752,
+         1.3985
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "nearest_action_filtered": {
+       "answer": [
+        [
+         831,
+         127.44752502441406
+        ],
+        [
+         832,
+         127.41622924804688
+        ],
+        [
+         833,
+         127.14053344726562
+        ],
+        [
+         830,
+         127.0406265258789
+        ],
+        [
+         835,
+         126.99039459228516
+        ],
+        [
+         834,
+         126.961669921875
+        ],
+        [
+         836,
+         126.869873046875
+        ],
+        [
+         837,
+         126.61528778076172
+        ],
+        [
+         842,
+         126.37947845458984
+        ],
+        [
+         838,
+         126.36998748779297
+        ]
+       ],
+       "time": {
+        "median_ms": 1.136,
+        "min_ms": 1.0512,
+        "max_ms": 1.2747,
+        "iqr_ms": 0.2235,
+        "runs": 3,
+        "all_ms": [
+         1.0512,
+         1.136,
+         1.2747
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "best_moment_per_episode": {
+       "answer": [
+        [
+         29,
+         127.94248962402344
+        ],
+        [
+         1,
+         127.44752502441406
+        ],
+        [
+         15,
+         124.96269226074219
+        ],
+        [
+         30,
+         124.79714965820312
+        ],
+        [
+         31,
+         123.8062744140625
+        ]
+       ],
+       "time": {
+        "median_ms": 0.8728,
+        "min_ms": 0.8373,
+        "max_ms": 0.9403,
+        "iqr_ms": 0.103,
+        "runs": 3,
+        "all_ms": [
+         0.8373,
+         0.8728,
+         0.9403
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      }
+     },
+     "threads": 24,
+     "setup": "duckdb 1.5.6, in-memory tables (CREATE TABLE AS read_parquet), default threads; time = execute(sql).fetch_arrow_table()",
+     "tool": "duckdb",
+     "worker_wall_s": 0.56
+    },
+    "polars": {
+     "open_ms": 28.2,
+     "queries": {
+      "episodes_per_task": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         50
+        ]
+       ],
+       "time": {
+        "median_ms": 0.0802,
+        "min_ms": 0.0691,
+        "max_ms": 0.0907,
+        "iqr_ms": 0.0216,
+        "runs": 3,
+        "all_ms": [
+         0.0691,
+         0.0802,
+         0.0907
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_in_window": {
+       "answer": [
+        [
+         0,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         1,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         2,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         3,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         4,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         5,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         6,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         7,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         8,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         9,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         10,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         11,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         12,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         13,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         14,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         15,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         16,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         17,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         18,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         19,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         20,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         21,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         22,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         23,
+         241,
+         2.0,
+         10.0
+        ],
+        [
+         24,
+         241,
+         2.0,
+         10.0
+        ]
+       ],
+       "time": {
+        "median_ms": 0.8375,
+        "min_ms": 0.7993,
+        "max_ms": 0.9277,
+        "iqr_ms": 0.1284,
+        "runs": 3,
+        "all_ms": [
+         0.7993,
+         0.8375,
+         0.9277
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "second_half_by_task": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         9802
+        ]
+       ],
+       "time": {
+        "median_ms": 0.7204,
+        "min_ms": 0.7158,
+        "max_ms": 0.8225,
+        "iqr_ms": 0.1067,
+        "runs": 3,
+        "all_ms": [
+         0.7158,
+         0.7204,
+         0.8225
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "per_task_aggregates": {
+       "answer": [
+        [
+         0,
+         6.6051211536669205,
+         574,
+         19631
+        ]
+       ],
+       "time": {
+        "median_ms": 0.5747,
+        "min_ms": 0.5348,
+        "max_ms": 0.6067,
+        "iqr_ms": 0.072,
+        "runs": 3,
+        "all_ms": [
+         0.5348,
+         0.5747,
+         0.6067
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "long_episodes": {
+       "answer": [
+        [
+         31,
+         575,
+         19.166666666666668
+        ],
+        [
+         41,
+         475,
+         15.833333333333334
+        ],
+        [
+         40,
+         473,
+         15.766666666666666
+        ],
+        [
+         1,
+         468,
+         15.6
+        ],
+        [
+         0,
+         454,
+         15.133333333333333
+        ],
+        [
+         36,
+         440,
+         14.666666666666666
+        ],
+        [
+         33,
+         425,
+         14.166666666666666
+        ],
+        [
+         43,
+         423,
+         14.1
+        ],
+        [
+         2,
+         420,
+         14.0
+        ],
+        [
+         30,
+         418,
+         13.933333333333334
+        ],
+        [
+         47,
+         418,
+         13.933333333333334
+        ],
+        [
+         42,
+         417,
+         13.9
+        ],
+        [
+         3,
+         416,
+         13.866666666666667
+        ],
+        [
+         32,
+         416,
+         13.866666666666667
+        ],
+        [
+         17,
+         409,
+         13.633333333333333
+        ],
+        [
+         25,
+         408,
+         13.6
+        ],
+        [
+         38,
+         402,
+         13.4
+        ],
+        [
+         4,
+         401,
+         13.366666666666667
+        ],
+        [
+         49,
+         401,
+         13.366666666666667
+        ],
+        [
+         35,
+         393,
+         13.1
+        ]
+       ],
+       "time": {
+        "median_ms": 0.1884,
+        "min_ms": 0.1812,
+        "max_ms": 0.2118,
+        "iqr_ms": 0.0306,
+        "runs": 3,
+        "all_ms": [
+         0.1812,
+         0.1884,
+         0.2118
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_join_tasks": {
+       "answer": [
+        [
+         "Pick up the cube and place it in the box.",
+         19631
+        ]
+       ],
+       "time": {
+        "median_ms": 0.7441,
+        "min_ms": 0.6706,
+        "max_ms": 0.7706,
+        "iqr_ms": 0.0999,
+        "runs": 3,
+        "all_ms": [
+         0.6706,
+         0.7441,
+         0.7706
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "moment_lookup": {
+       "answer": [
+        [
+         2900,
+         30
+        ],
+        [
+         2901,
+         31
+        ],
+        [
+         2902,
+         32
+        ],
+        [
+         2903,
+         33
+        ],
+        [
+         2904,
+         34
+        ],
+        [
+         2905,
+         35
+        ],
+        [
+         2906,
+         36
+        ],
+        [
+         2907,
+         37
+        ],
+        [
+         2908,
+         38
+        ],
+        [
+         2909,
+         39
+        ],
+        [
+         2910,
+         40
+        ],
+        [
+         2911,
+         41
+        ],
+        [
+         2912,
+         42
+        ],
+        [
+         2913,
+         43
+        ],
+        [
+         2914,
+         44
+        ]
+       ],
+       "time": {
+        "median_ms": 0.4225,
+        "min_ms": 0.3938,
+        "max_ms": 0.4294,
+        "iqr_ms": 0.0356,
+        "runs": 3,
+        "all_ms": [
+         0.3938,
+         0.4225,
+         0.4294
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_k10": {
+       "answer": [
+        [
+         11380,
+         127.94248392863665
+        ],
+        [
+         11379,
+         127.61479033331852
+        ],
+        [
+         831,
+         127.4475241438633
+        ],
+        [
+         832,
+         127.41622481822579
+        ],
+        [
+         11378,
+         127.1497601660667
+        ],
+        [
+         833,
+         127.14052850591561
+        ],
+        [
+         11381,
+         127.10696801485028
+        ],
+        [
+         830,
+         127.04061747739634
+        ],
+        [
+         835,
+         126.99038973500173
+        ],
+        [
+         834,
+         126.96166353278404
+        ]
+       ],
+       "time": {
+        "median_ms": 1.3087,
+        "min_ms": 1.075,
+        "max_ms": 1.3982,
+        "iqr_ms": 0.3231,
+        "runs": 3,
+        "all_ms": [
+         1.075,
+         1.3087,
+         1.3982
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_filtered": {
+       "answer": [
+        [
+         831,
+         127.4475241438633
+        ],
+        [
+         832,
+         127.41622481822579
+        ],
+        [
+         833,
+         127.14052850591561
+        ],
+        [
+         830,
+         127.04061747739634
+        ],
+        [
+         835,
+         126.99038973500173
+        ],
+        [
+         834,
+         126.96166353278404
+        ],
+        [
+         836,
+         126.8698805251919
+        ],
+        [
+         837,
+         126.61529756689596
+        ],
+        [
+         842,
+         126.37948701230961
+        ],
+        [
+         838,
+         126.36998889109272
+        ]
+       ],
+       "time": {
+        "median_ms": 1.5278,
+        "min_ms": 1.1128,
+        "max_ms": 1.6639,
+        "iqr_ms": 0.5511,
+        "runs": 3,
+        "all_ms": [
+         1.1128,
+         1.5278,
+         1.6639
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "best_moment_per_episode": {
+       "answer": [
+        [
+         29,
+         127.94248392863665
+        ],
+        [
+         1,
+         127.4475241438633
+        ],
+        [
+         15,
+         124.96269072849846
+        ],
+        [
+         30,
+         124.79715111083351
+        ],
+        [
+         31,
+         123.80627197540908
+        ]
+       ],
+       "time": {
+        "median_ms": 1.0363,
+        "min_ms": 0.9853,
+        "max_ms": 1.1998,
+        "iqr_ms": 0.2145,
+        "runs": 3,
+        "all_ms": [
+         0.9853,
+         1.0363,
+         1.1998
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      }
+     },
+     "threads": 24,
+     "setup": "polars 1.34.0, eager read_parquet into DataFrames, queries as LazyFrame expressions, collect()",
+     "tool": "polars",
+     "worker_wall_s": 0.55
+    }
+   }
+  },
+  {
+   "dataset": "lerobot/libero",
+   "queries": {
+    "episodes_per_task": {
+     "engine": "SELECT task, count(*) AS n FROM episodes GROUP BY task ORDER BY task",
+     "duckdb": "SELECT task, count(*) AS n FROM episodes GROUP BY task ORDER BY task"
+    },
+    "frames_in_window": {
+     "engine": "SELECT episode_index, count(*) AS n, min(timestamp) AS t0, max(timestamp) AS t1 FROM frames WHERE timestamp BETWEEN 2.0 AND 10.0 GROUP BY episode_index ORDER BY episode_index",
+     "duckdb": "SELECT episode_index, count(*) AS n, min(timestamp) AS t0, max(timestamp) AS t1 FROM frames WHERE timestamp BETWEEN 2.0 AND 10.0 GROUP BY episode_index ORDER BY episode_index"
+    },
+    "second_half_by_task": {
+     "engine": "SELECT e.task, count(*) AS n FROM frames f JOIN episodes e ON f.episode_index = e.episode_index WHERE f.frame_index * 2 >= e.length GROUP BY e.task ORDER BY e.task",
+     "duckdb": "SELECT e.task, count(*) AS n FROM frames f JOIN episodes e ON f.episode_index = e.episode_index WHERE f.frame_index * 2 >= e.length GROUP BY e.task ORDER BY e.task"
+    },
+    "per_task_aggregates": {
+     "engine": "SELECT task_index, avg(timestamp) AS a, max(frame_index) AS m, count(*) AS n FROM frames GROUP BY task_index ORDER BY task_index",
+     "duckdb": "SELECT task_index, avg(timestamp) AS a, max(frame_index) AS m, count(*) AS n FROM frames GROUP BY task_index ORDER BY task_index"
+    },
+    "long_episodes": {
+     "engine": "SELECT episode_index, length, seconds FROM episodes WHERE length > 140 ORDER BY length DESC, episode_index LIMIT 20",
+     "duckdb": "SELECT episode_index, length, seconds FROM episodes WHERE length > 140 ORDER BY length DESC, episode_index LIMIT 20"
+    },
+    "frames_join_tasks": {
+     "engine": "SELECT t.task, count(*) AS n FROM frames f JOIN tasks t ON f.task_index = t.task_index GROUP BY t.task ORDER BY t.task",
+     "duckdb": "SELECT t.task, count(*) AS n FROM frames f JOIN tasks t ON f.task_index = t.task_index GROUP BY t.task ORDER BY t.task"
+    },
+    "moment_lookup": {
+     "engine": "SELECT \"index\", frame_index FROM frames WHERE episode_index = 7 AND timestamp >= 1.0 AND timestamp < 1.5 ORDER BY frame_index",
+     "duckdb": "SELECT \"index\", frame_index FROM frames WHERE episode_index = 7 AND timestamp >= 1.0 AND timestamp < 1.5 ORDER BY frame_index"
+    },
+    "nearest_action_k10": {
+     "engine": "SELECT \"index\", dot(action, ?) AS s FROM frames ORDER BY s DESC LIMIT 10",
+     "duckdb": "SELECT \"index\", list_dot_product(action, ?::FLOAT[]) AS s FROM frames ORDER BY s DESC LIMIT 10"
+    },
+    "nearest_action_filtered": {
+     "engine": "SELECT \"index\", dot(action, ?) AS s FROM frames WHERE episode_index <= 846 ORDER BY s DESC LIMIT 10",
+     "duckdb": "SELECT \"index\", list_dot_product(action, ?::FLOAT[]) AS s FROM frames WHERE episode_index <= 846 ORDER BY s DESC LIMIT 10"
+    },
+    "best_moment_per_episode": {
+     "engine": "SELECT episode_index, max(dot(action, ?)) AS s FROM frames GROUP BY episode_index ORDER BY s DESC LIMIT 5",
+     "duckdb": "SELECT episode_index, max(list_dot_product(action, ?::FLOAT[])) AS s FROM frames GROUP BY episode_index ORDER BY s DESC LIMIT 5"
+    }
+   },
+   "results": {
+    "engine": {
+     "open_ms": 337.8,
+     "queries": {
+      "episodes_per_task": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         43
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         36
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         44
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         46
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         45
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         46
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         42
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         46
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         47
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         45
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         43
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         39
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         35
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         44
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         41
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         45
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         50
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         45
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         45
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         45
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         45
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         47
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         42
+        ],
+        [
+         "push the plate to the front of the stove",
+         33
+        ],
+        [
+         "put both moka pots on the stove",
+         29
+        ]
+       ],
+       "time": {
+        "median_ms": 0.1722,
+        "min_ms": 0.1708,
+        "max_ms": 0.1793,
+        "iqr_ms": 0.0085,
+        "runs": 3,
+        "all_ms": [
+         0.1708,
+         0.1722,
+         0.1793
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_in_window": {
+       "answer": [
+        [
+         0,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         1,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         2,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         3,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         4,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         5,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         6,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         7,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         8,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         9,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         10,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         11,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         12,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         13,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         14,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         15,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         16,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         17,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         18,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         19,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         20,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         21,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         22,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         23,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         24,
+         81,
+         2.0,
+         10.0
+        ]
+       ],
+       "time": {
+        "median_ms": 1.3757,
+        "min_ms": 1.3003,
+        "max_ms": 1.4972,
+        "iqr_ms": 0.1968,
+        "runs": 3,
+        "all_ms": [
+         1.3003,
+         1.3757,
+         1.4972
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "second_half_by_task": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         3001
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         3570
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         3422
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         3351
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         2234
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         2658
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         3118
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         2875
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         2772
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         2957
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         2131
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         2227
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         2367
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         3035
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         3807
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         3540
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         3969
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         3175
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         3448
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         3208
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         3133
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         3090
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         3037
+        ],
+        [
+         "push the plate to the front of the stove",
+         2486
+        ],
+        [
+         "put both moka pots on the stove",
+         5897
+        ]
+       ],
+       "time": {
+        "median_ms": 1.3132,
+        "min_ms": 1.245,
+        "max_ms": 1.8176,
+        "iqr_ms": 0.5726,
+        "runs": 3,
+        "all_ms": [
+         1.245,
+         1.3132,
+         1.8176
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "per_task_aggregates": {
+       "answer": [
+        [
+         0,
+         12.96387274548422,
+         329,
+         9807
+        ],
+        [
+         1,
+         12.645055433476712,
+         341,
+         9020
+        ],
+        [
+         2,
+         15.033703704428923,
+         448,
+         9990
+        ],
+        [
+         3,
+         13.335762931870153,
+         322,
+         10866
+        ],
+        [
+         4,
+         13.417069776713905,
+         322,
+         11494
+        ],
+        [
+         5,
+         14.606760004774497,
+         366,
+         9571
+        ],
+        [
+         6,
+         20.472925133876338,
+         504,
+         11808
+        ],
+        [
+         7,
+         12.99611872295893,
+         321,
+         12702
+        ],
+        [
+         8,
+         12.291931912305577,
+         305,
+         8577
+        ],
+        [
+         9,
+         9.389874248809571,
+         258,
+         7634
+        ],
+        [
+         10,
+         4.651413545967677,
+         125,
+         4563
+        ],
+        [
+         11,
+         8.733836762525696,
+         253,
+         6224
+        ],
+        [
+         12,
+         10.017381586653903,
+         269,
+         7157
+        ],
+        [
+         13,
+         5.285201048626946,
+         146,
+         4203
+        ],
+        [
+         14,
+         5.352557955714736,
+         145,
+         5004
+        ],
+        [
+         15,
+         7.714228459163933,
+         219,
+         4990
+        ],
+        [
+         16,
+         4.439155816533371,
+         118,
+         4454
+        ],
+        [
+         17,
+         5.037721469488761,
+         122,
+         4854
+        ],
+        [
+         18,
+         4.95198950771231,
+         122,
+         4574
+        ],
+        [
+         19,
+         7.049393588116615,
+         195,
+         6019
+        ],
+        [
+         20,
+         7.1581783517602995,
+         253,
+         6291
+        ],
+        [
+         21,
+         7.721636076100964,
+         218,
+         6919
+        ],
+        [
+         22,
+         7.1286767027832925,
+         186,
+         6378
+        ],
+        [
+         23,
+         7.391060539936444,
+         220,
+         6723
+        ],
+        [
+         24,
+         7.804892967587321,
+         194,
+         6867
+        ]
+       ],
+       "time": {
+        "median_ms": 1.1516,
+        "min_ms": 0.9753,
+        "max_ms": 1.1912,
+        "iqr_ms": 0.2159,
+        "runs": 3,
+        "all_ms": [
+         0.9753,
+         1.1516,
+         1.1912
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "long_episodes": {
+       "answer": [
+        [
+         306,
+         505,
+         50.5
+        ],
+        [
+         194,
+         466,
+         46.6
+        ],
+        [
+         376,
+         458,
+         45.8
+        ],
+        [
+         270,
+         457,
+         45.7
+        ],
+        [
+         23,
+         455,
+         45.5
+        ],
+        [
+         73,
+         450,
+         45.0
+        ],
+        [
+         34,
+         449,
+         44.9
+        ],
+        [
+         106,
+         436,
+         43.6
+        ],
+        [
+         86,
+         421,
+         42.1
+        ],
+        [
+         143,
+         419,
+         41.9
+        ],
+        [
+         70,
+         416,
+         41.6
+        ],
+        [
+         342,
+         415,
+         41.5
+        ],
+        [
+         179,
+         410,
+         41.0
+        ],
+        [
+         46,
+         409,
+         40.9
+        ],
+        [
+         283,
+         408,
+         40.8
+        ],
+        [
+         51,
+         404,
+         40.4
+        ],
+        [
+         54,
+         401,
+         40.1
+        ],
+        [
+         204,
+         398,
+         39.8
+        ],
+        [
+         316,
+         396,
+         39.6
+        ],
+        [
+         100,
+         392,
+         39.2
+        ]
+       ],
+       "time": {
+        "median_ms": 0.3325,
+        "min_ms": 0.27,
+        "max_ms": 0.3481,
+        "iqr_ms": 0.0781,
+        "runs": 3,
+        "all_ms": [
+         0.27,
+         0.3325,
+         0.3481
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_join_tasks": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         6019
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         7157
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         6867
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         6723
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         4487
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         5343
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         6257
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         5775
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         5570
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         5940
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         4287
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         4472
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         4747
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         6092
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         7634
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         7102
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         7964
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         6378
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         6919
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         6443
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         6291
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         6200
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         6097
+        ],
+        [
+         "push the plate to the front of the stove",
+         4990
+        ],
+        [
+         "put both moka pots on the stove",
+         11808
+        ]
+       ],
+       "time": {
+        "median_ms": 1.4308,
+        "min_ms": 1.4192,
+        "max_ms": 1.7926,
+        "iqr_ms": 0.3734,
+        "runs": 3,
+        "all_ms": [
+         1.4192,
+         1.4308,
+         1.7926
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "moment_lookup": {
+       "answer": [
+        [
+         1935,
+         10
+        ],
+        [
+         1936,
+         11
+        ],
+        [
+         1937,
+         12
+        ],
+        [
+         1938,
+         13
+        ],
+        [
+         1939,
+         14
+        ]
+       ],
+       "time": {
+        "median_ms": 0.7323,
+        "min_ms": 0.6889,
+        "max_ms": 0.8196,
+        "iqr_ms": 0.1308,
+        "runs": 3,
+        "all_ms": [
+         0.6889,
+         0.7323,
+         0.8196
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_k10": {
+       "answer": [
+        [
+         105876,
+         1.0522100925445557
+        ],
+        [
+         56577,
+         1.0407297611236572
+        ],
+        [
+         105877,
+         1.038437008857727
+        ],
+        [
+         232115,
+         1.0380315780639648
+        ],
+        [
+         56576,
+         1.0374280214309692
+        ],
+        [
+         237901,
+         1.0343732833862305
+        ],
+        [
+         237866,
+         1.0325332880020142
+        ],
+        [
+         56575,
+         1.0292741060256958
+        ],
+        [
+         232116,
+         1.027410626411438
+        ],
+        [
+         56578,
+         1.0273966789245605
+        ]
+       ],
+       "time": {
+        "median_ms": 0.9434,
+        "min_ms": 0.8774,
+        "max_ms": 1.1313,
+        "iqr_ms": 0.2539,
+        "runs": 3,
+        "all_ms": [
+         0.8774,
+         0.9434,
+         1.1313
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_filtered": {
+       "answer": [
+        [
+         105876,
+         1.0522100925445557
+        ],
+        [
+         56577,
+         1.0407297611236572
+        ],
+        [
+         105877,
+         1.038437008857727
+        ],
+        [
+         56576,
+         1.0374280214309692
+        ],
+        [
+         56575,
+         1.0292741060256958
+        ],
+        [
+         56578,
+         1.0273966789245605
+        ],
+        [
+         34287,
+         1.0270246267318726
+        ],
+        [
+         34286,
+         1.0267964601516724
+        ],
+        [
+         56574,
+         1.0233346223831177
+        ],
+        [
+         56579,
+         1.0219601392745972
+        ]
+       ],
+       "time": {
+        "median_ms": 1.6888,
+        "min_ms": 1.4908,
+        "max_ms": 1.922,
+        "iqr_ms": 0.4312,
+        "runs": 3,
+        "all_ms": [
+         1.4908,
+         1.6888,
+         1.922
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "best_moment_per_episode": {
+       "answer": [
+        [
+         411,
+         1.0522100925445557
+        ],
+        [
+         208,
+         1.0407297611236572
+        ],
+        [
+         1355,
+         1.0380315780639648
+        ],
+        [
+         1402,
+         1.0343732833862305
+        ],
+        [
+         124,
+         1.0270246267318726
+        ]
+       ],
+       "time": {
+        "median_ms": 1.191,
+        "min_ms": 1.1115,
+        "max_ms": 1.484,
+        "iqr_ms": 0.3725,
+        "runs": 3,
+        "all_ms": [
+         1.1115,
+         1.191,
+         1.484
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      }
+     },
+     "gaps": {
+      "mean_state_element": "OMX_E_ARG: SQL error at line 1, column 46: unexpected character `[`",
+      "vector_aggregate": "OMX_E_ARG: SQL error at line 1, column 27: column `action` is a VECTOR: SQL reads it only as nearest-k, `ORDER BY dot(action, ?) DESC LIMIT k` with the query vector as a parameter (docs/omxcore-mojo-api.md, Vectors); name the other columns instead of `*`"
+     },
+     "setup": "omxcore.robot.native.Dataset(path) (C omx_dataset_open); time = Dataset.result(sql) (omx_dataset_sql)",
+     "tool": "engine",
+     "worker_wall_s": 1.04
+    },
+    "duckdb": {
+     "open_ms": 131.5,
+     "queries": {
+      "episodes_per_task": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         43
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         36
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         44
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         46
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         45
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         46
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         42
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         46
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         47
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         45
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         43
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         39
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         35
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         44
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         41
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         45
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         50
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         45
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         45
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         45
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         45
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         47
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         42
+        ],
+        [
+         "push the plate to the front of the stove",
+         33
+        ],
+        [
+         "put both moka pots on the stove",
+         29
+        ]
+       ],
+       "time": {
+        "median_ms": 1.9008,
+        "min_ms": 1.5279,
+        "max_ms": 2.774,
+        "iqr_ms": 1.2461,
+        "runs": 3,
+        "all_ms": [
+         1.5279,
+         1.9008,
+         2.774
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "frames_in_window": {
+       "answer": [
+        [
+         0,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         1,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         2,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         3,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         4,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         5,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         6,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         7,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         8,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         9,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         10,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         11,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         12,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         13,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         14,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         15,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         16,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         17,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         18,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         19,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         20,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         21,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         22,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         23,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         24,
+         81,
+         2.0,
+         10.0
+        ]
+       ],
+       "time": {
+        "median_ms": 3.0544,
+        "min_ms": 3.0135,
+        "max_ms": 3.176,
+        "iqr_ms": 0.1625,
+        "runs": 3,
+        "all_ms": [
+         3.0135,
+         3.0544,
+         3.176
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "second_half_by_task": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         3001
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         3570
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         3422
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         3351
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         2234
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         2658
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         3118
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         2875
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         2772
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         2957
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         2131
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         2227
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         2367
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         3035
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         3807
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         3540
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         3969
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         3175
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         3448
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         3208
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         3133
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         3090
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         3037
+        ],
+        [
+         "push the plate to the front of the stove",
+         2486
+        ],
+        [
+         "put both moka pots on the stove",
+         5897
+        ]
+       ],
+       "time": {
+        "median_ms": 4.9019,
+        "min_ms": 4.8914,
+        "max_ms": 5.5181,
+        "iqr_ms": 0.6267,
+        "runs": 3,
+        "all_ms": [
+         4.8914,
+         4.9019,
+         5.5181
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "per_task_aggregates": {
+       "answer": [
+        [
+         0,
+         12.96387274548422,
+         329,
+         9807
+        ],
+        [
+         1,
+         12.645055433476712,
+         341,
+         9020
+        ],
+        [
+         2,
+         15.033703704428923,
+         448,
+         9990
+        ],
+        [
+         3,
+         13.335762931870153,
+         322,
+         10866
+        ],
+        [
+         4,
+         13.417069776713905,
+         322,
+         11494
+        ],
+        [
+         5,
+         14.606760004774497,
+         366,
+         9571
+        ],
+        [
+         6,
+         20.472925133876338,
+         504,
+         11808
+        ],
+        [
+         7,
+         12.99611872295893,
+         321,
+         12702
+        ],
+        [
+         8,
+         12.291931912305577,
+         305,
+         8577
+        ],
+        [
+         9,
+         9.389874248809571,
+         258,
+         7634
+        ],
+        [
+         10,
+         4.651413545967677,
+         125,
+         4563
+        ],
+        [
+         11,
+         8.733836762525696,
+         253,
+         6224
+        ],
+        [
+         12,
+         10.017381586653903,
+         269,
+         7157
+        ],
+        [
+         13,
+         5.285201048626946,
+         146,
+         4203
+        ],
+        [
+         14,
+         5.352557955714736,
+         145,
+         5004
+        ],
+        [
+         15,
+         7.714228459163933,
+         219,
+         4990
+        ],
+        [
+         16,
+         4.439155816533371,
+         118,
+         4454
+        ],
+        [
+         17,
+         5.037721469488761,
+         122,
+         4854
+        ],
+        [
+         18,
+         4.95198950771231,
+         122,
+         4574
+        ],
+        [
+         19,
+         7.049393588116615,
+         195,
+         6019
+        ],
+        [
+         20,
+         7.1581783517602995,
+         253,
+         6291
+        ],
+        [
+         21,
+         7.721636076100964,
+         218,
+         6919
+        ],
+        [
+         22,
+         7.1286767027832925,
+         186,
+         6378
+        ],
+        [
+         23,
+         7.391060539936444,
+         220,
+         6723
+        ],
+        [
+         24,
+         7.804892967587321,
+         194,
+         6867
+        ]
+       ],
+       "time": {
+        "median_ms": 2.6182,
+        "min_ms": 2.5822,
+        "max_ms": 2.6268,
+        "iqr_ms": 0.0446,
+        "runs": 3,
+        "all_ms": [
+         2.5822,
+         2.6182,
+         2.6268
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "long_episodes": {
+       "answer": [
+        [
+         306,
+         505,
+         50.5
+        ],
+        [
+         194,
+         466,
+         46.6
+        ],
+        [
+         376,
+         458,
+         45.8
+        ],
+        [
+         270,
+         457,
+         45.7
+        ],
+        [
+         23,
+         455,
+         45.5
+        ],
+        [
+         73,
+         450,
+         45.0
+        ],
+        [
+         34,
+         449,
+         44.9
+        ],
+        [
+         106,
+         436,
+         43.6
+        ],
+        [
+         86,
+         421,
+         42.1
+        ],
+        [
+         143,
+         419,
+         41.9
+        ],
+        [
+         70,
+         416,
+         41.6
+        ],
+        [
+         342,
+         415,
+         41.5
+        ],
+        [
+         179,
+         410,
+         41.0
+        ],
+        [
+         46,
+         409,
+         40.9
+        ],
+        [
+         283,
+         408,
+         40.8
+        ],
+        [
+         51,
+         404,
+         40.4
+        ],
+        [
+         54,
+         401,
+         40.1
+        ],
+        [
+         204,
+         398,
+         39.8
+        ],
+        [
+         316,
+         396,
+         39.6
+        ],
+        [
+         100,
+         392,
+         39.2
+        ]
+       ],
+       "time": {
+        "median_ms": 1.7675,
+        "min_ms": 1.6888,
+        "max_ms": 1.8849,
+        "iqr_ms": 0.1961,
+        "runs": 3,
+        "all_ms": [
+         1.6888,
+         1.7675,
+         1.8849
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "frames_join_tasks": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         6019
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         7157
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         6867
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         6723
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         4487
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         5343
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         6257
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         5775
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         5570
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         5940
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         4287
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         4472
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         4747
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         6092
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         7634
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         7102
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         7964
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         6378
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         6919
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         6443
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         6291
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         6200
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         6097
+        ],
+        [
+         "push the plate to the front of the stove",
+         4990
+        ],
+        [
+         "put both moka pots on the stove",
+         11808
+        ]
+       ],
+       "time": {
+        "median_ms": 2.8115,
+        "min_ms": 2.8004,
+        "max_ms": 3.8668,
+        "iqr_ms": 1.0664,
+        "runs": 3,
+        "all_ms": [
+         2.8004,
+         2.8115,
+         3.8668
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "moment_lookup": {
+       "answer": [
+        [
+         1935,
+         10
+        ],
+        [
+         1936,
+         11
+        ],
+        [
+         1937,
+         12
+        ],
+        [
+         1938,
+         13
+        ],
+        [
+         1939,
+         14
+        ]
+       ],
+       "time": {
+        "median_ms": 0.8817,
+        "min_ms": 0.8548,
+        "max_ms": 0.8831,
+        "iqr_ms": 0.0283,
+        "runs": 3,
+        "all_ms": [
+         0.8548,
+         0.8817,
+         0.8831
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "nearest_action_k10": {
+       "answer": [
+        [
+         105876,
+         1.0522100925445557
+        ],
+        [
+         56577,
+         1.0407297611236572
+        ],
+        [
+         105877,
+         1.0384368896484375
+        ],
+        [
+         232115,
+         1.0380315780639648
+        ],
+        [
+         56576,
+         1.0374280214309692
+        ],
+        [
+         237901,
+         1.0343732833862305
+        ],
+        [
+         237866,
+         1.0325332880020142
+        ],
+        [
+         56575,
+         1.0292741060256958
+        ],
+        [
+         232116,
+         1.027410626411438
+        ],
+        [
+         56578,
+         1.0273966789245605
+        ]
+       ],
+       "time": {
+        "median_ms": 3.0641,
+        "min_ms": 2.9434,
+        "max_ms": 4.0459,
+        "iqr_ms": 1.1025,
+        "runs": 3,
+        "all_ms": [
+         2.9434,
+         3.0641,
+         4.0459
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "nearest_action_filtered": {
+       "answer": [
+        [
+         105876,
+         1.0522100925445557
+        ],
+        [
+         56577,
+         1.0407297611236572
+        ],
+        [
+         105877,
+         1.0384368896484375
+        ],
+        [
+         56576,
+         1.0374280214309692
+        ],
+        [
+         56575,
+         1.0292741060256958
+        ],
+        [
+         56578,
+         1.0273966789245605
+        ],
+        [
+         34287,
+         1.027024745941162
+        ],
+        [
+         34286,
+         1.0267964601516724
+        ],
+        [
+         56574,
+         1.0233346223831177
+        ],
+        [
+         56579,
+         1.0219601392745972
+        ]
+       ],
+       "time": {
+        "median_ms": 2.7933,
+        "min_ms": 2.6715,
+        "max_ms": 3.077,
+        "iqr_ms": 0.4055,
+        "runs": 3,
+        "all_ms": [
+         2.6715,
+         2.7933,
+         3.077
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      },
+      "best_moment_per_episode": {
+       "answer": [
+        [
+         411,
+         1.0522100925445557
+        ],
+        [
+         208,
+         1.0407297611236572
+        ],
+        [
+         1355,
+         1.0380315780639648
+        ],
+        [
+         1402,
+         1.0343732833862305
+        ],
+        [
+         124,
+         1.027024745941162
+        ]
+       ],
+       "time": {
+        "median_ms": 2.3798,
+        "min_ms": 2.3296,
+        "max_ms": 2.565,
+        "iqr_ms": 0.2354,
+        "runs": 3,
+        "all_ms": [
+         2.3296,
+         2.3798,
+         2.565
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "reference"
+       }
+      }
+     },
+     "threads": 24,
+     "setup": "duckdb 1.5.6, in-memory tables (CREATE TABLE AS read_parquet), default threads; time = execute(sql).fetch_arrow_table()",
+     "tool": "duckdb",
+     "worker_wall_s": 0.8
+    },
+    "polars": {
+     "open_ms": 176.8,
+     "queries": {
+      "episodes_per_task": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         43
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         36
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         44
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         46
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         45
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         46
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         42
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         46
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         47
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         45
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         43
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         39
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         35
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         44
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         41
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         45
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         50
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         45
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         45
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         45
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         45
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         47
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         42
+        ],
+        [
+         "push the plate to the front of the stove",
+         33
+        ],
+        [
+         "put both moka pots on the stove",
+         29
+        ]
+       ],
+       "time": {
+        "median_ms": 0.7055,
+        "min_ms": 0.6563,
+        "max_ms": 0.7067,
+        "iqr_ms": 0.0503,
+        "runs": 3,
+        "all_ms": [
+         0.6563,
+         0.7055,
+         0.7067
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_in_window": {
+       "answer": [
+        [
+         0,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         1,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         2,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         3,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         4,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         5,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         6,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         7,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         8,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         9,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         10,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         11,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         12,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         13,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         14,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         15,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         16,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         17,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         18,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         19,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         20,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         21,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         22,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         23,
+         81,
+         2.0,
+         10.0
+        ],
+        [
+         24,
+         81,
+         2.0,
+         10.0
+        ]
+       ],
+       "time": {
+        "median_ms": 23.6421,
+        "min_ms": 15.2544,
+        "max_ms": 24.3157,
+        "iqr_ms": 9.0613,
+        "runs": 3,
+        "all_ms": [
+         15.2544,
+         23.6421,
+         24.3157
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "second_half_by_task": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         3001
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         3570
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         3422
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         3351
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         2234
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         2658
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         3118
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         2875
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         2772
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         2957
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         2131
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         2227
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         2367
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         3035
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         3807
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         3540
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         3969
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         3175
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         3448
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         3208
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         3133
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         3090
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         3037
+        ],
+        [
+         "push the plate to the front of the stove",
+         2486
+        ],
+        [
+         "put both moka pots on the stove",
+         5897
+        ]
+       ],
+       "time": {
+        "median_ms": 22.7649,
+        "min_ms": 19.2566,
+        "max_ms": 23.2483,
+        "iqr_ms": 3.9917,
+        "runs": 3,
+        "all_ms": [
+         19.2566,
+         22.7649,
+         23.2483
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "per_task_aggregates": {
+       "answer": [
+        [
+         0,
+         12.96387274548422,
+         329,
+         9807
+        ],
+        [
+         1,
+         12.645055433476712,
+         341,
+         9020
+        ],
+        [
+         2,
+         15.033703704428923,
+         448,
+         9990
+        ],
+        [
+         3,
+         13.335762931870153,
+         322,
+         10866
+        ],
+        [
+         4,
+         13.417069776713905,
+         322,
+         11494
+        ],
+        [
+         5,
+         14.606760004774497,
+         366,
+         9571
+        ],
+        [
+         6,
+         20.472925133876338,
+         504,
+         11808
+        ],
+        [
+         7,
+         12.99611872295893,
+         321,
+         12702
+        ],
+        [
+         8,
+         12.291931912305577,
+         305,
+         8577
+        ],
+        [
+         9,
+         9.389874248809571,
+         258,
+         7634
+        ],
+        [
+         10,
+         4.651413545967677,
+         125,
+         4563
+        ],
+        [
+         11,
+         8.733836762525696,
+         253,
+         6224
+        ],
+        [
+         12,
+         10.017381586653903,
+         269,
+         7157
+        ],
+        [
+         13,
+         5.285201048626946,
+         146,
+         4203
+        ],
+        [
+         14,
+         5.352557955714736,
+         145,
+         5004
+        ],
+        [
+         15,
+         7.714228459163933,
+         219,
+         4990
+        ],
+        [
+         16,
+         4.439155816533371,
+         118,
+         4454
+        ],
+        [
+         17,
+         5.037721469488761,
+         122,
+         4854
+        ],
+        [
+         18,
+         4.95198950771231,
+         122,
+         4574
+        ],
+        [
+         19,
+         7.049393588116615,
+         195,
+         6019
+        ],
+        [
+         20,
+         7.1581783517602995,
+         253,
+         6291
+        ],
+        [
+         21,
+         7.721636076100964,
+         218,
+         6919
+        ],
+        [
+         22,
+         7.1286767027832925,
+         186,
+         6378
+        ],
+        [
+         23,
+         7.391060539936444,
+         220,
+         6723
+        ],
+        [
+         24,
+         7.804892967587321,
+         194,
+         6867
+        ]
+       ],
+       "time": {
+        "median_ms": 27.4151,
+        "min_ms": 26.2279,
+        "max_ms": 30.9324,
+        "iqr_ms": 4.7045,
+        "runs": 3,
+        "all_ms": [
+         26.2279,
+         27.4151,
+         30.9324
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "long_episodes": {
+       "answer": [
+        [
+         306,
+         505,
+         50.5
+        ],
+        [
+         194,
+         466,
+         46.6
+        ],
+        [
+         376,
+         458,
+         45.800000000000004
+        ],
+        [
+         270,
+         457,
+         45.7
+        ],
+        [
+         23,
+         455,
+         45.5
+        ],
+        [
+         73,
+         450,
+         45.0
+        ],
+        [
+         34,
+         449,
+         44.900000000000006
+        ],
+        [
+         106,
+         436,
+         43.6
+        ],
+        [
+         86,
+         421,
+         42.1
+        ],
+        [
+         143,
+         419,
+         41.900000000000006
+        ],
+        [
+         70,
+         416,
+         41.6
+        ],
+        [
+         342,
+         415,
+         41.5
+        ],
+        [
+         179,
+         410,
+         41.0
+        ],
+        [
+         46,
+         409,
+         40.900000000000006
+        ],
+        [
+         283,
+         408,
+         40.800000000000004
+        ],
+        [
+         51,
+         404,
+         40.400000000000006
+        ],
+        [
+         54,
+         401,
+         40.1
+        ],
+        [
+         204,
+         398,
+         39.800000000000004
+        ],
+        [
+         316,
+         396,
+         39.6
+        ],
+        [
+         100,
+         392,
+         39.2
+        ]
+       ],
+       "time": {
+        "median_ms": 0.4952,
+        "min_ms": 0.2559,
+        "max_ms": 1.6878,
+        "iqr_ms": 1.4319,
+        "runs": 3,
+        "all_ms": [
+         0.2559,
+         0.4952,
+         1.6878
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "frames_join_tasks": {
+       "answer": [
+        [
+         "open the middle drawer of the cabinet",
+         6019
+        ],
+        [
+         "open the top drawer and put the bowl inside",
+         7157
+        ],
+        [
+         "pick up the alphabet soup and place it in the basket",
+         6867
+        ],
+        [
+         "pick up the bbq sauce and place it in the basket",
+         6723
+        ],
+        [
+         "pick up the black bowl between the plate and the ramekin and place it on the plate",
+         4487
+        ],
+        [
+         "pick up the black bowl from table center and place it on the plate",
+         5343
+        ],
+        [
+         "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+         6257
+        ],
+        [
+         "pick up the black bowl next to the cookie box and place it on the plate",
+         5775
+        ],
+        [
+         "pick up the black bowl next to the plate and place it on the plate",
+         5570
+        ],
+        [
+         "pick up the black bowl next to the ramekin and place it on the plate",
+         5940
+        ],
+        [
+         "pick up the black bowl on the cookie box and place it on the plate",
+         4287
+        ],
+        [
+         "pick up the black bowl on the ramekin and place it on the plate",
+         4472
+        ],
+        [
+         "pick up the black bowl on the stove and place it on the plate",
+         4747
+        ],
+        [
+         "pick up the black bowl on the wooden cabinet and place it on the plate",
+         6092
+        ],
+        [
+         "pick up the book and place it in the back compartment of the caddy",
+         7634
+        ],
+        [
+         "pick up the butter and place it in the basket",
+         7102
+        ],
+        [
+         "pick up the chocolate pudding and place it in the basket",
+         7964
+        ],
+        [
+         "pick up the cream cheese and place it in the basket",
+         6378
+        ],
+        [
+         "pick up the ketchup and place it in the basket",
+         6919
+        ],
+        [
+         "pick up the milk and place it in the basket",
+         6443
+        ],
+        [
+         "pick up the orange juice and place it in the basket",
+         6291
+        ],
+        [
+         "pick up the salad dressing and place it in the basket",
+         6200
+        ],
+        [
+         "pick up the tomato sauce and place it in the basket",
+         6097
+        ],
+        [
+         "push the plate to the front of the stove",
+         4990
+        ],
+        [
+         "put both moka pots on the stove",
+         11808
+        ]
+       ],
+       "time": {
+        "median_ms": 15.3361,
+        "min_ms": 14.1684,
+        "max_ms": 18.7969,
+        "iqr_ms": 4.6285,
+        "runs": 3,
+        "all_ms": [
+         14.1684,
+         15.3361,
+         18.7969
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "moment_lookup": {
+       "answer": [
+        [
+         1935,
+         10
+        ],
+        [
+         1936,
+         11
+        ],
+        [
+         1937,
+         12
+        ],
+        [
+         1938,
+         13
+        ],
+        [
+         1939,
+         14
+        ]
+       ],
+       "time": {
+        "median_ms": 21.1392,
+        "min_ms": 18.4001,
+        "max_ms": 26.4978,
+        "iqr_ms": 8.0977,
+        "runs": 3,
+        "all_ms": [
+         18.4001,
+         21.1392,
+         26.4978
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_k10": {
+       "answer": [
+        [
+         105876,
+         1.0522101334373561
+        ],
+        [
+         56577,
+         1.0407297370292055
+        ],
+        [
+         105877,
+         1.0384369702396716
+        ],
+        [
+         232115,
+         1.0380315499009765
+        ],
+        [
+         56576,
+         1.0374280889307745
+        ],
+        [
+         237901,
+         1.0343732702605715
+        ],
+        [
+         237866,
+         1.0325332662782216
+        ],
+        [
+         56575,
+         1.029274153911439
+        ],
+        [
+         232116,
+         1.0274105945155694
+        ],
+        [
+         56578,
+         1.0273967453941428
+        ]
+       ],
+       "time": {
+        "median_ms": 75.1433,
+        "min_ms": 73.9943,
+        "max_ms": 80.0654,
+        "iqr_ms": 6.0711,
+        "runs": 3,
+        "all_ms": [
+         73.9943,
+         75.1433,
+         80.0654
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "nearest_action_filtered": {
+       "answer": [
+        [
+         105876,
+         1.0522101334373561
+        ],
+        [
+         56577,
+         1.0407297370292055
+        ],
+        [
+         105877,
+         1.0384369702396716
+        ],
+        [
+         56576,
+         1.0374280889307745
+        ],
+        [
+         56575,
+         1.029274153911439
+        ],
+        [
+         56578,
+         1.0273967453941428
+        ],
+        [
+         34287,
+         1.02702466728186
+        ],
+        [
+         34286,
+         1.0267965023123509
+        ],
+        [
+         56574,
+         1.023334634582917
+        ],
+        [
+         56579,
+         1.0219600982447223
+        ]
+       ],
+       "time": {
+        "median_ms": 58.6315,
+        "min_ms": 46.5656,
+        "max_ms": 68.621,
+        "iqr_ms": 22.0553,
+        "runs": 3,
+        "all_ms": [
+         46.5656,
+         58.6315,
+         68.621
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      },
+      "best_moment_per_episode": {
+       "answer": [
+        [
+         411,
+         1.0522101334373561
+        ],
+        [
+         208,
+         1.0407297370292055
+        ],
+        [
+         1355,
+         1.0380315499009765
+        ],
+        [
+         1402,
+         1.0343732702605715
+        ],
+        [
+         124,
+         1.02702466728186
+        ]
+       ],
+       "time": {
+        "median_ms": 68.0775,
+        "min_ms": 36.798,
+        "max_ms": 79.4497,
+        "iqr_ms": 42.6517,
+        "runs": 3,
+        "all_ms": [
+         36.798,
+         68.0775,
+         79.4497
+        ]
+       },
+       "check": {
+        "equal": true,
+        "why": "equal"
+       }
+      }
+     },
+     "threads": 24,
+     "setup": "polars 1.34.0, eager read_parquet into DataFrames, queries as LazyFrame expressions, collect()",
+     "tool": "polars",
+     "worker_wall_s": 2.22
+    }
+   }
+  }
+ ],
+ "state_after": {
+  "time": "2026-11-14 01:13:20",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "0, 53, 24576, 44, 210, 20.53",
+  "gpu_compute_processes": [
+   "3163, voxtype-osd-gtk4, 6 MiB",
+   "3517, 1password, 6 MiB",
+   "13476, chromium, 6 MiB"
+  ],
+  "loadavg": [
+   9.76,
+   8.15,
+   8.54
+  ],
+  "top_cpu": [
+   "250 mojo",
+   "97.6 pytest",
+   "62.7 python",
+   "51.8 python",
+   "12.4 pixi",
+   "8.0 localsearch-3",
+   "7.0 chromium",
+   "6.8 chromium"
+  ]
+ }
+}

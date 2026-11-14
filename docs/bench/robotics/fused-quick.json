@@ -1,0 +1,692 @@
+{
+ "area": "fused",
+ "quick": true,
+ "started": "2026-11-14 01:13:21",
+ "hardware": {
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "cores": 24,
+  "ram_gb": 62.7,
+  "gpu": "NVIDIA GeForce RTX 3090, 24576 MiB, 615.78.08, 4, 16",
+  "kernel": "7.2.15-1-omarchy",
+  "python": "3.12.16"
+ },
+ "versions": {
+  "numpy": "2.2.6",
+  "pyarrow": "26.0.1",
+  "torch": "2.15.0+cu132",
+  "torchcodec": "0.17.0+cu130",
+  "av": "15.1.0",
+  "nvidia.dali": "2.4.0",
+  "faiss": "1.14.1",
+  "lancedb": "0.41.0",
+  "duckdb": "1.5.6",
+  "polars": "1.34.0",
+  "lerobot": "0.7.0",
+  "torch.cuda": "13.2"
+ },
+ "engine": {
+  "commit": "ec196a6",
+  "engine_sources_dirty": false,
+  "lib": "/home/abhisheksreesaila/.abode/home/worktrees/mxframe/t3-53bedfde-c2a271d2815a14f5/build/libomxcore_robot.so",
+  "lib_sha1": "39e2efc0f939"
+ },
+ "state_before": {
+  "time": "2026-11-14 01:13:21",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "0, 53, 24576, 45, 210, 27.51",
+  "gpu_compute_processes": [
+   "3163, voxtype-osd-gtk4, 6 MiB",
+   "3517, 1password, 6 MiB",
+   "13476, chromium, 6 MiB"
+  ],
+  "loadavg": [
+   9.76,
+   8.15,
+   8.54
+  ],
+  "top_cpu": [
+   "652 python",
+   "307 mojo",
+   "97.5 pytest",
+   "43.4 python",
+   "25.0 pixi",
+   "12.2 pixi",
+   "8.0 localsearch-3",
+   "7.0 chromium"
+  ]
+ },
+ "quiet_before": "load average 9.76 > 2.0",
+ "datasets": [
+  {
+   "dataset": "lerobot/svla_so100_pickplace",
+   "plan": {
+    "dataset": "lerobot/svla_so100_pickplace",
+    "root": "/home/abhisheksreesaila/.cache/huggingface/hub/datasets--lerobot--svla_so100_pickplace/snapshots/728583b5eaf9e739a7f119e2def466fa1d552402",
+    "min_length": 380,
+    "max_episode": 10,
+    "k": 5,
+    "repeats": 3
+   },
+   "check": {
+    "equal": true,
+    "why": "equal",
+    "max_mad": 0.006398654513888889,
+    "topk": [
+     2,
+     3,
+     1,
+     4,
+     9
+    ],
+    "selected": 6,
+    "frames": 172
+   },
+   "results": {
+    "engine": {
+     "answer": {
+      "episodes": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       9
+      ],
+      "frames": 172,
+      "topk": [
+       2,
+       3,
+       1,
+       4,
+       9
+      ],
+      "example": 0,
+      "export_sha1": "12e43b10617c13be1727dd003168810690bb6c5a",
+      "frames_path": "/home/abhisheksreesaila/.cache/f232-bench/answers/fused/lerobot_svla_so100_pickplace/engine.npy"
+     },
+     "stages": {
+      "open": {
+       "median_ms": 14.0387,
+       "min_ms": 13.8511,
+       "max_ms": 27.659,
+       "iqr_ms": 13.8079,
+       "runs": 3,
+       "all_ms": [
+        13.8511,
+        14.0387,
+        27.659
+       ]
+      },
+      "select": {
+       "median_ms": 0.6164,
+       "min_ms": 0.4694,
+       "max_ms": 0.8217,
+       "iqr_ms": 0.3522,
+       "runs": 3,
+       "all_ms": [
+        0.4694,
+        0.6164,
+        0.8217
+       ]
+      },
+      "decode": {
+       "median_ms": 126.3803,
+       "min_ms": 110.2721,
+       "max_ms": 128.2096,
+       "iqr_ms": 17.9375,
+       "runs": 3,
+       "all_ms": [
+        110.2721,
+        126.3803,
+        128.2096
+       ]
+      },
+      "embed (plugin)": {
+       "median_ms": 3.1234,
+       "min_ms": 3.0829,
+       "max_ms": 3.1437,
+       "iqr_ms": 0.0608,
+       "runs": 3,
+       "all_ms": [
+        3.0829,
+        3.1234,
+        3.1437
+       ]
+      },
+      "search": {
+       "median_ms": 0.6953,
+       "min_ms": 0.4902,
+       "max_ms": 0.9504,
+       "iqr_ms": 0.4602,
+       "runs": 3,
+       "all_ms": [
+        0.4902,
+        0.6953,
+        0.9504
+       ]
+      },
+      "export (python, both stacks)": {
+       "median_ms": 42.3375,
+       "min_ms": 26.9898,
+       "max_ms": 47.438,
+       "iqr_ms": 20.4482,
+       "runs": 3,
+       "all_ms": [
+        26.9898,
+        42.3375,
+        47.438
+       ]
+      }
+     },
+     "total_ms": {
+      "median_ms": 189.1688,
+      "min_ms": 152.0726,
+      "max_ms": 199.9781,
+      "iqr_ms": 47.9055,
+      "runs": 3,
+      "all_ms": [
+       152.0726,
+       189.1688,
+       199.9781
+      ]
+     },
+     "tool": "engine",
+     "worker_wall_s": 3.27
+    },
+    "stack": {
+     "answer": {
+      "episodes": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       9
+      ],
+      "frames": 172,
+      "topk": [
+       2,
+       3,
+       1,
+       4,
+       9
+      ],
+      "example": 0,
+      "export_sha1": "12e43b10617c13be1727dd003168810690bb6c5a",
+      "frames_path": "/home/abhisheksreesaila/.cache/f232-bench/answers/fused/lerobot_svla_so100_pickplace/stack.npy"
+     },
+     "stages": {
+      "open": {
+       "median_ms": 11.966,
+       "min_ms": 11.7423,
+       "max_ms": 13.3183,
+       "iqr_ms": 1.5759,
+       "runs": 3,
+       "all_ms": [
+        11.7423,
+        11.966,
+        13.3183
+       ]
+      },
+      "select": {
+       "median_ms": 0.8711,
+       "min_ms": 0.6688,
+       "max_ms": 0.8803,
+       "iqr_ms": 0.2115,
+       "runs": 3,
+       "all_ms": [
+        0.6688,
+        0.8711,
+        0.8803
+       ]
+      },
+      "decode": {
+       "median_ms": 160.7704,
+       "min_ms": 158.5417,
+       "max_ms": 165.3697,
+       "iqr_ms": 6.8279,
+       "runs": 3,
+       "all_ms": [
+        158.5417,
+        160.7704,
+        165.3697
+       ]
+      },
+      "embed (plugin)": {
+       "median_ms": 3.0397,
+       "min_ms": 3.034,
+       "max_ms": 3.044,
+       "iqr_ms": 0.01,
+       "runs": 3,
+       "all_ms": [
+        3.034,
+        3.0397,
+        3.044
+       ]
+      },
+      "search": {
+       "median_ms": 0.5615,
+       "min_ms": 0.5095,
+       "max_ms": 0.6016,
+       "iqr_ms": 0.0922,
+       "runs": 3,
+       "all_ms": [
+        0.5095,
+        0.5615,
+        0.6016
+       ]
+      },
+      "export (python, both stacks)": {
+       "median_ms": 25.9373,
+       "min_ms": 25.4974,
+       "max_ms": 26.1683,
+       "iqr_ms": 0.6709,
+       "runs": 3,
+       "all_ms": [
+        25.4974,
+        25.9373,
+        26.1683
+       ]
+      }
+     },
+     "total_ms": {
+      "median_ms": 200.163,
+      "min_ms": 197.6754,
+      "max_ms": 205.5659,
+      "iqr_ms": 7.8905,
+      "runs": 3,
+      "all_ms": [
+       197.6754,
+       200.163,
+       205.5659
+      ]
+     },
+     "tool": "stack",
+     "worker_wall_s": 6.78
+    }
+   }
+  },
+  {
+   "dataset": "lerobot/libero",
+   "plan": {
+    "dataset": "lerobot/libero",
+    "root": "/home/abhisheksreesaila/.cache/huggingface/hub/datasets--lerobot--libero/snapshots/a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4",
+    "min_length": 140,
+    "max_episode": 60,
+    "k": 5,
+    "repeats": 3
+   },
+   "check": {
+    "equal": true,
+    "why": "equal",
+    "max_mad": 0.009969075520833334,
+    "topk": [
+     33,
+     58,
+     22,
+     18,
+     17
+    ],
+    "selected": 60,
+    "frames": 3362
+   },
+   "results": {
+    "engine": {
+     "answer": {
+      "episodes": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16,
+       17,
+       18,
+       19,
+       20,
+       21,
+       22,
+       23,
+       24,
+       25,
+       26,
+       27,
+       28,
+       29,
+       30,
+       31,
+       32,
+       33,
+       34,
+       35,
+       36,
+       37,
+       38,
+       39,
+       40,
+       41,
+       42,
+       43,
+       44,
+       45,
+       46,
+       47,
+       48,
+       49,
+       50,
+       51,
+       52,
+       53,
+       54,
+       55,
+       56,
+       57,
+       58,
+       59
+      ],
+      "frames": 3362,
+      "topk": [
+       33,
+       58,
+       22,
+       18,
+       17
+      ],
+      "example": 0,
+      "export_sha1": "05819b5d5376fcef51f94b99929a044daa221b04",
+      "frames_path": "/home/abhisheksreesaila/.cache/f232-bench/answers/fused/lerobot_libero/engine.npy"
+     },
+     "stages": {
+      "open": {
+       "median_ms": 272.0517,
+       "min_ms": 267.0009,
+       "max_ms": 273.2456,
+       "iqr_ms": 6.2447,
+       "runs": 3,
+       "all_ms": [
+        267.0009,
+        272.0517,
+        273.2456
+       ]
+      },
+      "select": {
+       "median_ms": 0.5858,
+       "min_ms": 0.5526,
+       "max_ms": 0.6501,
+       "iqr_ms": 0.0975,
+       "runs": 3,
+       "all_ms": [
+        0.5526,
+        0.5858,
+        0.6501
+       ]
+      },
+      "decode": {
+       "median_ms": 710.2158,
+       "min_ms": 686.6043,
+       "max_ms": 890.2649,
+       "iqr_ms": 203.6605,
+       "runs": 3,
+       "all_ms": [
+        686.6043,
+        710.2158,
+        890.2649
+       ]
+      },
+      "embed (plugin)": {
+       "median_ms": 8.4239,
+       "min_ms": 8.3812,
+       "max_ms": 8.4517,
+       "iqr_ms": 0.0705,
+       "runs": 3,
+       "all_ms": [
+        8.3812,
+        8.4239,
+        8.4517
+       ]
+      },
+      "search": {
+       "median_ms": 3.7331,
+       "min_ms": 3.3753,
+       "max_ms": 4.4408,
+       "iqr_ms": 1.0654,
+       "runs": 3,
+       "all_ms": [
+        3.3753,
+        3.7331,
+        4.4408
+       ]
+      },
+      "export (python, both stacks)": {
+       "median_ms": 173.8048,
+       "min_ms": 171.9378,
+       "max_ms": 232.8767,
+       "iqr_ms": 60.9388,
+       "runs": 3,
+       "all_ms": [
+        171.9378,
+        173.8048,
+        232.8767
+       ]
+      }
+     },
+     "total_ms": {
+      "median_ms": 1158.1665,
+      "min_ms": 1138.0379,
+      "max_ms": 1395.1359,
+      "iqr_ms": 257.0979,
+      "runs": 3,
+      "all_ms": [
+       1138.0379,
+       1158.1665,
+       1395.1359
+      ]
+     },
+     "tool": "engine",
+     "worker_wall_s": 8.67
+    },
+    "stack": {
+     "answer": {
+      "episodes": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16,
+       17,
+       18,
+       19,
+       20,
+       21,
+       22,
+       23,
+       24,
+       25,
+       26,
+       27,
+       28,
+       29,
+       30,
+       31,
+       32,
+       33,
+       34,
+       35,
+       36,
+       37,
+       38,
+       39,
+       40,
+       41,
+       42,
+       43,
+       44,
+       45,
+       46,
+       47,
+       48,
+       49,
+       50,
+       51,
+       52,
+       53,
+       54,
+       55,
+       56,
+       57,
+       58,
+       59
+      ],
+      "frames": 3362,
+      "topk": [
+       33,
+       58,
+       22,
+       18,
+       17
+      ],
+      "example": 0,
+      "export_sha1": "05819b5d5376fcef51f94b99929a044daa221b04",
+      "frames_path": "/home/abhisheksreesaila/.cache/f232-bench/answers/fused/lerobot_libero/stack.npy"
+     },
+     "stages": {
+      "open": {
+       "median_ms": 6.3459,
+       "min_ms": 6.3196,
+       "max_ms": 6.7384,
+       "iqr_ms": 0.4188,
+       "runs": 3,
+       "all_ms": [
+        6.3196,
+        6.3459,
+        6.7384
+       ]
+      },
+      "select": {
+       "median_ms": 0.8836,
+       "min_ms": 0.759,
+       "max_ms": 0.9762,
+       "iqr_ms": 0.2172,
+       "runs": 3,
+       "all_ms": [
+        0.759,
+        0.8836,
+        0.9762
+       ]
+      },
+      "decode": {
+       "median_ms": 841.7983,
+       "min_ms": 840.8523,
+       "max_ms": 921.144,
+       "iqr_ms": 80.2917,
+       "runs": 3,
+       "all_ms": [
+        840.8523,
+        841.7983,
+        921.144
+       ]
+      },
+      "embed (plugin)": {
+       "median_ms": 8.8499,
+       "min_ms": 8.8447,
+       "max_ms": 8.8614,
+       "iqr_ms": 0.0167,
+       "runs": 3,
+       "all_ms": [
+        8.8447,
+        8.8499,
+        8.8614
+       ]
+      },
+      "search": {
+       "median_ms": 0.8683,
+       "min_ms": 0.8573,
+       "max_ms": 1.1018,
+       "iqr_ms": 0.2445,
+       "runs": 3,
+       "all_ms": [
+        0.8573,
+        0.8683,
+        1.1018
+       ]
+      },
+      "export (python, both stacks)": {
+       "median_ms": 163.3029,
+       "min_ms": 162.3879,
+       "max_ms": 164.72,
+       "iqr_ms": 2.3321,
+       "runs": 3,
+       "all_ms": [
+        162.3879,
+        163.3029,
+        164.72
+       ]
+      }
+     },
+     "total_ms": {
+      "median_ms": 1012.4602,
+      "min_ms": 1012.1594,
+      "max_ms": 1094.4358,
+      "iqr_ms": 82.2764,
+      "runs": 3,
+      "all_ms": [
+       1012.1594,
+       1012.4602,
+       1094.4358
+      ]
+     },
+     "tool": "stack",
+     "worker_wall_s": 12.08
+    }
+   }
+  }
+ ],
+ "state_after": {
+  "time": "2026-11-14 01:14:00",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "0, 53, 24576, 49, 390, 36.73",
+  "gpu_compute_processes": [
+   "3163, voxtype-osd-gtk4, 6 MiB",
+   "3517, 1password, 6 MiB",
+   "13476, chromium, 6 MiB"
+  ],
+  "loadavg": [
+   9.95,
+   8.57,
+   8.67
+  ],
+  "top_cpu": [
+   "306 mojo",
+   "120 pytest",
+   "120 node-MainThread",
+   "114 node-MainThread",
+   "111 node-MainThread",
+   "100 node-MainThread",
+   "100 node-MainThread",
+   "100 node-MainThread"
+  ]
+ }
+}
