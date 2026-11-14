@@ -92,7 +92,7 @@ ds = robot.open({str(root)!r}) if {root is not None} else None
 if ds is not None:
     t = ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")
     print(t.num_rows, t.column("n").to_pylist(), ds.episodes.num_rows)
-import omxcore.robot.errors, omxcore.robot.hub, omxcore.robot.pixels, omxcore.robot.moments, omxcore.robot._lib
+import omxcore.robot.errors, omxcore.robot.hub, omxcore.robot.pixels, omxcore.robot.index, omxcore.robot._lib
 assert not {{"torch", "torchcodec", "duckdb"}} & set(sys.modules)
 print("ok")
 """

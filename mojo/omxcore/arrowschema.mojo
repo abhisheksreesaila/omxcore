@@ -352,9 +352,11 @@ def _field(mut w: _FbWriter, name: String, nullable: Bool, kind: Int, scale: Int
     return me
 
 
-def arrow_schema_of(t: Table, nullable: List[Bool], has_nulls: List[Bool]) -> String:
+def arrow_schema_of(t: Table, nullable: List[Bool], has_nulls: List[Bool], metadata: List[String] = List[String]()) -> String:
     """The `ARROW:schema` value for a table written by the engine: base64 of an IPC message (continuation marker,
-    length, then the Message flatbuffer whose header is the Schema)."""
+    length, then the Message flatbuffer whose header is the Schema). `metadata` (F-237): key, value, key, value... stored as the
+    Schema's custom_metadata, where pyarrow looks for a file's schema metadata when ARROW:schema is present (it writes them in
+    both places itself), so `pq.read_schema(path).metadata` sees the file's key-value metadata."""
     var w = _FbWriter()
     w.put(0, 4)                                             # the root offset, patched below
     var ms = List[_Slot]()
@@ -366,6 +368,9 @@ def arrow_schema_of(t: Table, nullable: List[Bool], has_nulls: List[Bool]) -> St
     var ss = List[_Slot]()
     ss.append(_Slot(0, 2, 0))                               # endianness Little
     ss.append(_Slot(1, 4, 0, True))                         # fields
+    var pairs = len(metadata) // 2
+    if pairs > 0:
+        ss.append(_Slot(2, 4, 0, True))                     # custom_metadata: [KeyValue]
     var soffs = w.table(ss)
     w.point(moffs[0], w.last)
     w.patch(soffs[0])
@@ -376,6 +381,20 @@ def arrow_schema_of(t: Table, nullable: List[Bool], has_nulls: List[Bool]) -> St
             kind = _LIST_OF_F32                             # pyarrow (22) can neither write nor read NULL rows of a fixed_size_list in Parquet
         var f = _field(w, t.cols[c].name, nullable[c], kind, t.cols[c].scale, t.cols[c].dim)
         w.point(first + 4 * c, f)
+    if pairs > 0:
+        w.patch(soffs[1])
+        var kv0 = w.vector_header(pairs)
+        for i in range(pairs):
+            var ks = List[_Slot]()
+            ks.append(_Slot(0, 4, 0, True))                 # key
+            ks.append(_Slot(1, 4, 0, True))                 # value
+            var ko = w.table(ks)
+            var me = w.last
+            w.patch(ko[0])
+            w.string(metadata[2 * i])
+            w.patch(ko[1])
+            w.string(metadata[2 * i + 1])
+            w.point(kv0 + 4 * i, me)
     w.pad(8)
     var msg = List[UInt8]()
     for k in range(4):

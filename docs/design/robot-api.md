@@ -216,6 +216,9 @@ first (`omx_search_query`, `omx_export_options`), so fields can be added without
   `moments`), `omx_index_free`. `omx_search_query` = { size, kind (`OMX_QUERY_LIKE` / `OMX_QUERY_VECTOR`), vector + dim, like:
   n examples of (dataset name, episode), where (SQL text or NULL), keep bitmap (or NULL), k, unit (`OMX_UNIT_EPISODE` /
   `OMX_UNIT_MOMENT`), exclude_examples }. A phrase in C is a vector: the caller embeds the text (`omx_embedder.embed_text`).
+  As built (F-237, D-W237-3..5): `omx_index_add` also takes the dataset's name (NULL: its folder name); `omx_search_query` ends with
+  `device`; also `omx_index_episodes`, `_dim`, `_embedder_json`, `_check_embedder`; `omx_embedder_info` gains `plugin`, `plugin_version`.
+  Python: `robot.MomentIndex` (the native class) until F-243 frees the name `robot.Index` (D-W237-1).
 - F-229: `omx_dataset_export(d, const char *out, const omx_export_options *)` with episodes, or ranges (episode, t0, t1), and repo_id.
 - F-238: the plugin registry (section 4.2): `OMX_PLUGIN_ABI_VERSION`, `omx_plugin` header struct, `omx_plugin_register`,
   `omx_plugin_load(path)`, `omx_plugin_count(kind)`, `omx_plugin_at(kind, i)`, `omx_plugin_find(kind, name)`, `omx_plugin_info_json(p)`.

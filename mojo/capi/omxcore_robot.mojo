@@ -1409,3 +1409,322 @@ def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
     if rc != OMX_OK:
         return 0
     return _arrow_column_data(_ResP(unsafe_from_address=r)[].t, c)
+
+
+# ---- the moments index (F-237): its own block (omxcore/robot/index.mojo does the work; this block checks and codes) ----
+#
+# omx_index  a `MomentIndex`: the moments table (dataset, robot, episode, t, task, seconds, vector), the embedder it records and the
+#            VectorIndex that ranks it (built on the first search), plus one C copy of each embedder string, made on first use.
+#            One handle is not for two threads at once (a search may build the ranking); two handles are independent.
+
+from omxcore.robot.index import (MomentIndex, EmbedderInfo, SearchQuery, MOMENTS_TABLE, QUERY_VECTOR, QUERY_LIKE, UNIT_EPISODE,
+                                 UNIT_MOMENT)
+
+comptime _QUERY_BYTES = 112             # sizeof(omx_search_query) in ABI 2 (the header's layout; tests/c checks offsetof)
+comptime _INDEX_ADD_MAX = 1 << 31       # moments one omx_index_add takes (row ids are int32 in the kernels)
+comptime _LIKE_MAX = 1 << 16            # examples one search takes
+
+
+struct _Index(Movable):
+    var idx: MomentIndex
+    var strings: List[Int]              # C copies: [0] model_id, [1] plugin, [2] plugin_version, [3] the embedder JSON (0 until asked)
+
+    def __init__(out self, var idx: MomentIndex):
+        self.idx = idx^
+        self.strings = List[Int](length=4, fill=0)
+
+    def c_string(mut self, slot: Int, s: String) -> Int:
+        if self.strings[slot] != 0:
+            return self.strings[slot]
+        var p = _c_string(s)
+        if _owned(p):
+            self.strings[slot] = p
+        return p
+
+    def __del__(deinit self):
+        for p in self.strings:
+            if p != 0:
+                external_call["free", NoneType](p)
+
+
+comptime _IdxP = UnsafePointer[_Index, MutAnyOrigin]
+
+
+def _info_from_c(info: Int, what: String, mut out: EmbedderInfo) -> Int32:
+    """An omx_embedder_info (model_id, dim, normalized, plugin, plugin_version) read into `out`; a NULL or empty model_id records none."""
+    if info == 0:
+        return _set_error(OMX_E_ARG, what + ": info is NULL")
+    var w = _I64(unsafe_from_address=info)
+    var model = Int(w[0])
+    var dim = Int(_I64(unsafe_from_address=info + 8)[])
+    var nz = Int(_I64(unsafe_from_address=info + 16)[])
+    var plugin = Int(_I64(unsafe_from_address=info + 24)[])
+    var pver = Int(_I64(unsafe_from_address=info + 32)[])
+    if dim < 1 or dim > 65536:
+        return _set_error(OMX_E_ARG, what + ": dim must be 1 .. 65536, not " + String(dim))
+    if nz != 0 and nz != 1:
+        return _set_error(OMX_E_ARG, what + ": normalized is 0 or 1, not " + String(nz))
+    var m = _c_text(model) if model != 0 else String()
+    if m.byte_length() > 4096:
+        return _set_error(OMX_E_ARG, what + ": model_id is " + String(m.byte_length()) + " bytes (at most 4096)")
+    if m.byte_length() == 0:
+        out = EmbedderInfo(dim)
+        return OMX_OK
+    out = EmbedderInfo(m, dim, nz == 1, _c_text(plugin) if plugin != 0 else String(), _c_text(pver) if pver != 0 else String())
+    return OMX_OK
+
+
+@export
+def omx_index_create(info: Int, out_handle: Int) abi("C") -> Int32:
+    """An empty index for vectors of info->dim, recording info's embedder (none when model_id is NULL or "")."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_index_create: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    var e = EmbedderInfo(1)
+    var rc = _info_from_c(info, "omx_index_create", e)
+    if rc != OMX_OK:
+        return rc
+    _runtime()
+    try:
+        _put_box(_Index(MomentIndex(e)), out_handle)
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FAILED, "omx_index_create")
+
+
+@export
+def omx_index_open(path: Int, out_handle: Int) abi("C") -> Int32:
+    """A saved pool (Parquet: dataset, robot, episode, t, task, seconds, vector; the embedder under `omxcore.embedder`)."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_index_open: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if path == 0:
+        return _set_error(OMX_E_ARG, "omx_index_open: path is NULL")
+    _runtime()
+    try:
+        _put_box(_Index(MomentIndex.open(_c_text(path))), out_handle)
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FORMAT, "omx_index_open")
+
+
+@export
+def omx_index_free(h: Int) abi("C"):
+    _free_box[_Index](h)
+
+
+@export
+def omx_index_save(h: Int, path: Int) abi("C") -> Int32:
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_save: NULL handle")
+    if path == 0:
+        return _set_error(OMX_E_ARG, "omx_index_save: path is NULL")
+    _runtime()
+    try:
+        _IdxP(unsafe_from_address=h)[].idx.save(_c_text(path))
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_IO, "omx_index_save")
+
+
+@export
+def omx_index_rows(h: Int) abi("C") -> Int:
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_index_rows: NULL handle"))
+    return _IdxP(unsafe_from_address=h)[].idx.rows()
+
+
+@export
+def omx_index_episodes(h: Int) abi("C") -> Int:
+    """The episodes (dataset, episode pairs) the moments name: the ids of an episode search's `row`."""
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_index_episodes: NULL handle"))
+    return _IdxP(unsafe_from_address=h)[].idx.episodes()
+
+
+@export
+def omx_index_dim(h: Int) abi("C") -> Int:
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_index_dim: NULL handle"))
+    return _IdxP(unsafe_from_address=h)[].idx.dim
+
+
+@export
+def omx_index_embedder(h: Int, out_info: Int) abi("C") -> Int32:
+    """The recorded embedder into *out (strings owned by the handle); model_id "" (and plugin, plugin_version "") when none is recorded,
+    dim the vectors' width either way."""
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_embedder: NULL handle")
+    if out_info == 0:
+        return _set_error(OMX_E_ARG, "omx_index_embedder: out is NULL")
+    var x = _IdxP(unsafe_from_address=h)
+    ref info = x[].idx.info
+    var model = info.model_id if info.recorded else String()
+    var plugin = info.plugin if info.recorded else String()
+    var pver = info.plugin_version if info.recorded else String()
+    _I64(unsafe_from_address=out_info)[] = Int64(x[].c_string(0, model))
+    _I64(unsafe_from_address=out_info + 8)[] = Int64(x[].idx.dim)
+    _I64(unsafe_from_address=out_info + 16)[] = Int64(1 if (info.recorded and info.normalized) else 0)
+    _I64(unsafe_from_address=out_info + 24)[] = Int64(x[].c_string(1, plugin))
+    _I64(unsafe_from_address=out_info + 32)[] = Int64(x[].c_string(2, pver))
+    return OMX_OK
+
+
+@export
+def omx_index_embedder_json(h: Int) abi("C") -> Int:
+    """The `omxcore.embedder` JSON the index records (as the file held it), "" when none; owned by the handle. NULL for NULL."""
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_index_embedder_json: NULL handle")
+        return 0
+    var x = _IdxP(unsafe_from_address=h)
+    return x[].c_string(3, x[].idx.info.json() if x[].idx.info.recorded else String())
+
+
+@export
+def omx_index_check_embedder(h: Int, info: Int) abi("C") -> Int32:
+    """OMX_OK when vectors of `info`'s embedder can search this index; OMX_E_MISMATCH for another model (when one is recorded) or width."""
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_check_embedder: NULL handle")
+    var e = EmbedderInfo(1)
+    var rc = _info_from_c(info, "omx_index_check_embedder", e)
+    if rc != OMX_OK:
+        return rc
+    if not e.recorded:
+        return _set_error(OMX_E_ARG, "omx_index_check_embedder: info names no model (model_id NULL or \"\")")
+    try:
+        _IdxP(unsafe_from_address=h)[].idx.check_embedder(e)
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FAILED)
+
+
+@export
+def omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, vectors: Int) abi("C") -> Int32:
+    """Appends n moments of dataset d (named `dataset`, NULL: the dataset's folder name): episodes[i] at t[i] seconds, vector i
+    (dim float32, row-major; all copied)."""
+    if h == 0 or d == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_add: NULL handle")
+    var x = _IdxP(unsafe_from_address=h)
+    if n < 0 or x[].idx.rows() + n >= _INDEX_ADD_MAX:
+        return _set_error(OMX_E_ARG, "omx_index_add: n must be 0 .. 2^31 - 1 moments in all, not " + String(n))
+    if n > 0 and (episodes == 0 or t == 0 or vectors == 0):
+        return _set_error(OMX_E_ARG, "omx_index_add: episodes, t and vectors must not be NULL")
+    var ds = _DsP(unsafe_from_address=d)
+    var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
+    var e = _I64(unsafe_from_address=episodes)
+    var tt = _F64(unsafe_from_address=t)
+    var eps = List[Int](capacity=n)
+    var ts = List[Float64](capacity=n)
+    for i in range(n):
+        eps.append(Int(e[i]))
+        ts.append(tt[i])
+    _runtime()
+    try:
+        x[].idx.add(ds[].ds, name, eps, ts, UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=vectors))
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FAILED, "omx_index_add")
+
+
+@export
+def omx_index_table(h: Int, out_handle: Int) abi("C") -> Int32:
+    """The moments table as a result (shared, no copy; it outlives the index)."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_index_table: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_table: NULL handle")
+    _new_result(_IdxP(unsafe_from_address=h)[].idx.table, out_handle)
+    return OMX_OK
+
+
+@export
+def omx_index_search(h: Int, query: Int, out_handle: Int) abi("C") -> Int32:
+    """The top k as a result: dataset, episode, task, robot, score, row (+ t for OMX_UNIT_MOMENT), best first."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_index_search: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_search: NULL handle")
+    if query == 0:
+        return _set_error(OMX_E_ARG, "omx_index_search: query is NULL")
+    var w = _I64(unsafe_from_address=query)
+    if Int(w[0]) < _QUERY_BYTES:
+        return _set_error(OMX_E_ARG, "omx_index_search: query->size is " + String(w[0]) + "; set it to sizeof(omx_search_query) (" +
+                          String(_QUERY_BYTES) + " or more)")
+    var f = List[Int](length=14, fill=0)
+    for i in range(14):
+        f[i] = Int(_I64(unsafe_from_address=query + 8 * i)[])
+    var x = _IdxP(unsafe_from_address=h)
+    var q = SearchQuery()
+    q.kind = f[1]
+    q.k = f[10]
+    q.unit = f[11]
+    q.exclude_examples = f[12] != 0
+    q.device = f[13]
+    if q.kind == QUERY_VECTOR:
+        var dim = f[3]
+        if f[2] == 0 or dim < 1 or dim > 65536:
+            return _set_error(OMX_E_ARG, "omx_index_search: a vector query needs vector and dim 1 .. 65536 (dim " + String(dim) + ")")
+        var src = _F32(unsafe_from_address=f[2])
+        q.vector = List[Float32](capacity=dim)
+        for i in range(dim):
+            q.vector.append(src[i])
+    elif q.kind == QUERY_LIKE:
+        var nl = f[4]
+        if nl < 1 or nl > _LIKE_MAX or f[5] == 0 or f[6] == 0:
+            return _set_error(OMX_E_ARG, "omx_index_search: a like query needs 1 .. " + String(_LIKE_MAX) + " examples (like_datasets, " +
+                              "like_episodes), not " + String(nl))
+        var names = _I64(unsafe_from_address=f[5])
+        var eps = _I64(unsafe_from_address=f[6])
+        for i in range(nl):
+            if names[i] == 0:
+                return _set_error(OMX_E_ARG, "omx_index_search: like_datasets[" + String(i) + "] is NULL")
+            q.like_datasets.append(_c_text(Int(names[i])))
+            q.like_episodes.append(Int(eps[i]))
+    else:
+        return _set_error(OMX_E_ARG, "omx_index_search: kind is OMX_QUERY_VECTOR (0) or OMX_QUERY_LIKE (1), not " + String(q.kind))
+    if f[7] != 0:
+        q.where = _c_text(f[7])
+        q.has_where = True
+    if f[8] != 0:
+        var nb = f[9]
+        var need = ceildiv(x[].idx.rows(), 8)
+        if nb < need:
+            return _set_error(OMX_E_ARG, "omx_index_search: the keep bitmap has " + String(nb) + " bytes, " + String(need) +
+                              " needed for " + String(x[].idx.rows()) + " moments")
+        var kb = _U8(unsafe_from_address=f[8])
+        q.keep = List[UInt8](length=max(need, 1), fill=0)
+        for i in range(need):
+            q.keep[i] = kb[i]
+        if need == 0:
+            q.keep = List[UInt8]()
+    _runtime()
+    try:
+        var r = x[].idx.search(q)
+        _new_result(r, out_handle)
+        return OMX_OK
+    except err:
+        return _fail(sql_failure(err), OMX_E_FAILED, "omx_index_search")
+
+
+@export
+def omx_dataset_attach_index(d: Int, h: Int, dataset: Int) abi("C") -> Int32:
+    """Registers the index's moments of this dataset (named `dataset` in the index; NULL: the dataset's folder name) as SQL table
+    `moments` of d (a copy of those rows: the index may be freed after). h NULL detaches (drops the table)."""
+    if d == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_attach_index: NULL dataset")
+    var ds = _DsP(unsafe_from_address=d)
+    if h == 0:
+        ds[].cat = ds[].ds.catalog()
+        return OMX_OK
+    var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
+    _runtime()
+    try:
+        var rows = _IdxP(unsafe_from_address=h)[].idx.rows_of(name)
+        var cat = ds[].ds.catalog()
+        cat.add_table(MOMENTS_TABLE, rows)
+        ds[].cat = cat^
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FAILED, "omx_dataset_attach_index")

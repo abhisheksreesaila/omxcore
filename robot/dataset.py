@@ -171,11 +171,16 @@ class Dataset:
 
     # --- tables ----------------------------------------------------------------------------------------------------
     def table(self, name: str) -> pa.Table:
-        """The engine's table `name` ("episodes", "frames", "tasks") as a pyarrow Table, zero copy (TEXT as dictionary
+        """The engine's table `name` ("episodes", "frames", "tasks"; "moments" once an index is attached) as a pyarrow Table, zero copy (TEXT as dictionary
         columns: `.cast(pa.string())` for plain strings). Cached per dataset."""
         h = self._live()
         if name not in self._tables:
-            self._tables[name] = h.table(name)
+            if name == "moments":
+                if self._index is None:
+                    raise NoIndexError(f"{self.repo}: no index attached: no table `moments`", hint="ds.use_index(path)")
+                self._tables[name] = self._index.table.filter(pa.array(self._index_mine))     # what the engine registered
+            else:
+                self._tables[name] = h.table(name)
         return self._tables[name]
 
     @property
@@ -262,34 +267,89 @@ class Dataset:
                                   needed=per * len(rows), available=self.gpu_budget, max_frames=self.gpu_budget // per)
         return Frames(h.frames_device(rows, cam))
 
-    # --- search over an attached index (a bridge until the native Index, F-237) --------------------------------------
-    def use_index(self, index, *, dataset: str | None = None) -> "Dataset":
-        """Attach a moments index (a Parquet file saved by `Index.save` / `python -m omxcore.robot embed`, or its pyarrow
-        table) for `search`: its rows whose `dataset` is `dataset` (default: this dataset's repo). Returns self."""
-        from .moments import Moments
+    # --- search over an attached index (the native Index, F-237) -----------------------------------------------------
+    @property
+    def index(self):
+        """The attached moments index (`robot.MomentIndex`), or None."""
         self._live()
-        self._index = Moments.load(index, dataset or self.repo, gpu=self.device != "cpu")
+        return self._index
+
+    def use_index(self, index, *, dataset: str | None = None) -> "Dataset":
+        """Attach a moments index for `search` and SQL: a path (Parquet saved by `MomentIndex.save` / the reference `Index.save`
+        / `python -m omxcore.robot embed`), a `MomentIndex`, or the moments as a pyarrow Table. Its moments whose `dataset` is
+        `dataset` (default: this dataset's repo id) are the ones this dataset searches, and become SQL table `moments`
+        (`omx_dataset_attach_index`). Returns self.
+
+            ds.use_index("build/robotics/index.parquet")
+            ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode ORDER BY s DESC LIMIT 5", q)
+        """
+        from .index import Index, _L
+        h = self._live()
+        if isinstance(index, Index):
+            idx = index
+        elif isinstance(index, pa.Table):
+            import pyarrow.parquet as pq
+            import tempfile
+            with tempfile.TemporaryDirectory() as d:
+                pq.write_table(index, Path(d) / "index.parquet")
+                idx = Index.open(Path(d) / "index.parquet")
+        else:
+            idx = Index.open(index)
+        name = dataset or self.repo
+        _lib._check(_L().omx_dataset_attach_index(h._live(), idx._live(), name.encode()))
+        moments, group = idx._moments()
+        mine = np.asarray(pc.equal(moments.column("dataset"), name).fill_null(False))
+        eps, first = np.unique(group[mine], return_index=True)
+        self._index, self._index_name, self._index_mine = idx, name, mine
+        self._index_groups = group[mine][np.sort(first)]          # this dataset's episodes, by their first moment
+        self._tables.pop("moments", None)
         return self
 
     def search(self, *, like=None, phrase: str | None = None, vector=None, where=None, k: int = 10, unit: str = "episode",
                embedder=None, exclude_examples: bool = True) -> pa.Table:
         """Rank this dataset's episodes (or moments, `unit="moment"`) in the attached index, best first, as a pyarrow Table
-        (dataset, episode, task, robot, score, row[, t]).
+        (dataset, episode, task, robot, score, row[, t]): `ds.index.search(...)` limited to this dataset.
 
             ds.use_index("build/robotics/index.parquet")
-            ds.search(like=3, where="seconds > 10", k=5)       # episodes like episode 3 (its examples left out)
+            ds.search(like=3, where="seconds > 10 AND t < 4", k=5)       # episodes like episode 3 (its examples left out)
 
         Exactly one of `like` (an episode, or a list: their mean vector), `phrase` (text, embedded by `embedder` or the
-        plugin the index records) or `vector`. `where`: SQL over the episodes' columns (episode, task, seconds, robot,
-        dataset), run by the engine; or a pyarrow Expression / boolean mask over the unit's rows. Ranking runs in the
-        engine (`VectorIndex`). NoIndexError when no index is attached.
+        plugin the index records) or `vector`. `where`: SQL over the moments' columns (dataset, robot, episode, t, task,
+        seconds), run by the engine's filter; or a pyarrow Expression, or a boolean mask (one a moment or one an episode of
+        this dataset in the index). Ranking runs in the engine, on this dataset's device. NoIndexError when no index is
+        attached.
         """
         self._live()
         if self._index is None:
             raise NoIndexError(f"{self.repo}: no index attached", hint="ds.use_index(path) (an index saved by "
                                "`python -m omxcore.robot embed`)")
-        return self._index.search(self, like=like, phrase=phrase, vector=vector, where=where, k=k, unit=unit,
-                                  embedder=embedder, exclude_examples=exclude_examples)
+        if like is not None:
+            items = like if isinstance(like, list) else [like]
+            pairs = []
+            for x in items:
+                if isinstance(x, tuple):
+                    if x[0] != self._index_name:
+                        raise ArgError(f"example {x}: this dataset's search takes episodes of `{self._index_name}`")
+                    x = x[1]
+                pairs.append((self._index_name, int(x)))
+            like = pairs
+        keep = self._index_mine
+        if where is not None and not isinstance(where, (str, pc.Expression)):
+            m = np.asarray(where)
+            n_mom, n_ep = int(keep.sum()), len(self._index_groups)
+            if m.dtype != np.bool_ or m.ndim != 1 or m.size not in (n_mom, n_ep):
+                raise ArgError(f"where= as a mask is booleans, one a moment ({n_mom}) or an episode ({n_ep}) of "
+                               f"`{self._index_name}`; got {m.dtype} {m.shape}")
+            full = np.zeros(len(keep), bool)
+            if m.size == n_mom:
+                full[np.flatnonzero(keep)] = m
+            else:
+                _, group = self._index._moments()
+                full = keep & np.isin(group, self._index_groups[m])
+            keep, where = full, None
+        return self._index.search(like=like, phrase=phrase, vector=vector, where=where, k=k, unit=unit, embedder=embedder,
+                                  exclude_examples=exclude_examples, device="cpu" if self.device == "cpu" else "auto",
+                                  keep=keep)
 
     # --- export ----------------------------------------------------------------------------------------------------
     def export(self, out, *, episodes=None, ranges: Iterable[tuple[int, float, float]] | None = None) -> Path:

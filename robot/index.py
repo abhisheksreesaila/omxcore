@@ -1,0 +1,329 @@
+"""The moments index, native (F-237): `omx_index` through ctypes (docs/design/robot-api.md 1.2 `Index`, docs/c-api.md).
+
+    import omxcore.robot as robot
+    idx = robot.load_index("build/robotics/index.parquet")          # the reference's pool format; the embedder it records
+    idx.search(like=("lerobot/svla_so100_pickplace", 3), where="t > 2 AND task LIKE '%cube%'", k=5)    # a pyarrow Table
+    ds = robot.open("lerobot/svla_so100_pickplace").use_index(idx)  # its moments become SQL table `moments`
+    ds.search(like=3, k=5)                                          # limited to this dataset
+
+Everything that ranks or filters runs in the engine: the ranking (CPU SIMD or the GPU), the SQL `where` (the engine's filter over
+the moments table, `t` included), the Parquet read and write with the `omxcore.embedder` key-value metadata. Python adds the
+types (pyarrow, NumPy), embeds a phrase with the plugin (a phrase in C is a vector: F-239 brings native embedders), and turns a
+pyarrow Expression or a boolean mask (the caller's own filter) into the keep bitmap the C call takes.
+"""
+from __future__ import annotations
+
+import ctypes as C
+import json
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from . import _lib
+from .errors import ArgError, ClosedError, EmbedderMismatch
+
+UNITS = {"episode": 0, "moment": 1}
+QUERY_VECTOR, QUERY_LIKE = 0, 1
+EMBEDDER_KEY = b"omxcore.embedder"
+
+
+class EmbedderInfo(C.Structure):
+    _fields_ = [("model_id", C.c_char_p), ("dim", C.c_int64), ("normalized", C.c_int64),
+                ("plugin", C.c_char_p), ("plugin_version", C.c_char_p)]
+
+
+class SearchQuery(C.Structure):
+    _fields_ = [("size", C.c_int64), ("kind", C.c_int64), ("vector", C.c_void_p), ("dim", C.c_int64),
+                ("n_like", C.c_int64), ("like_datasets", C.c_void_p), ("like_episodes", C.c_void_p),
+                ("where", C.c_char_p), ("keep", C.c_void_p), ("keep_bytes", C.c_int64), ("k", C.c_int64),
+                ("unit", C.c_int64), ("exclude_examples", C.c_int64), ("device", C.c_int64)]
+
+
+_SIG = None
+
+
+def _L():
+    """The library with the index functions' signatures declared (once)."""
+    global _SIG
+    L = _lib.lib()
+    if _SIG is None:
+        i32, i64, ptr, s = C.c_int32, C.c_int64, C.c_void_p, C.c_char_p
+        sig = {"omx_index_create": (i32, [ptr, ptr]), "omx_index_open": (i32, [s, ptr]), "omx_index_free": (None, [ptr]),
+               "omx_index_save": (i32, [ptr, s]), "omx_index_add": (i32, [ptr, ptr, s, ptr, ptr, i64, ptr]),
+               "omx_index_rows": (i64, [ptr]), "omx_index_episodes": (i64, [ptr]), "omx_index_dim": (i64, [ptr]),
+               "omx_index_embedder": (i32, [ptr, ptr]), "omx_index_embedder_json": (s, [ptr]),
+               "omx_index_check_embedder": (i32, [ptr, ptr]), "omx_index_table": (i32, [ptr, ptr]),
+               "omx_index_search": (i32, [ptr, ptr, ptr]), "omx_dataset_attach_index": (i32, [ptr, ptr, s])}
+        if not hasattr(L, "omx_index_search"):
+            raise ImportError(f"{_lib.library_path()} has no omx_index_* functions (built before F-237): rebuild it with "
+                              "`pixi run bash scripts/build_robot_capi.sh`")
+        for name, (res, args) in sig.items():
+            f = getattr(L, name)
+            f.restype, f.argtypes = res, args
+        _SIG = sig
+    return L
+
+
+def _info_struct(e) -> tuple[EmbedderInfo, list]:
+    """An embedder plugin (model_id, dim, normalized[, name, version]) or a dict of the same as the C struct (and the bytes it points at)."""
+    if isinstance(e, dict):
+        d = e
+    else:
+        d = {"model_id": e.model_id, "dim": e.dim, "normalized": e.normalized, "plugin": getattr(e, "name", None),
+             "plugin_version": getattr(e, "version", None)}
+    keep = [str(d["model_id"]).encode(), (d.get("plugin") or "").encode(), str(d.get("plugin_version") or "").encode()]
+    return EmbedderInfo(keep[0], int(d["dim"]), 1 if d["normalized"] else 0, keep[1], keep[2]), keep
+
+
+def _plain(t: pa.Table) -> pa.Table:
+    """A small result with its TEXT (dictionary) columns as plain strings."""
+    cols = {}
+    for name in t.column_names:
+        c = t.column(name)
+        cols[name] = c.cast(pa.string()) if pa.types.is_dictionary(c.type) else c
+    return pa.table(cols)
+
+
+class Index(_lib._Handle):
+    """A moments index (`omx_index`): the moments table (dataset, robot, episode, t, task, seconds, vector), the embedder that
+    made the vectors, and the engine's ranking over them.
+
+        idx = robot.Index(embedder=plugin)                    # or Index(dim=768): no embedder recorded
+        idx.add(ds, episodes, times, vectors)                 # vectors made outside: float32 (n, dim)
+        idx.save("pool.parquet"); robot.load_index("pool.parquet").search(vector=q, k=5)
+    """
+
+    def __init__(self, dim: int | None = None, *, embedder=None, _handle: C.c_void_p | None = None):
+        if _handle is not None:
+            self._h = _handle
+            return
+        if embedder is None and dim is None:
+            raise ArgError("Index(dim=...) or Index(embedder=...): the vectors' width is needed")
+        if embedder is not None:
+            info, keep = _info_struct(embedder)
+            if dim is not None and int(dim) != info.dim:
+                raise EmbedderMismatch(f"dim {dim} but the embedder makes {info.dim}-wide vectors")
+        else:
+            info, keep = EmbedderInfo(None, int(dim), 0, None, None), []
+        h = C.c_void_p()
+        _lib._check(_L().omx_index_create(C.byref(info), C.byref(h)))
+        self._h = h
+
+    @classmethod
+    def open(cls, path) -> "Index":
+        """A saved pool (the reference's Parquet or one `save` wrote)."""
+        h = C.c_void_p()
+        _lib._check(_L().omx_index_open(str(path).encode(), C.byref(h)))
+        return cls(_handle=h)
+
+    load = open
+
+    def close(self):
+        if not self.closed:
+            _L().omx_index_free(self._h)
+            self._h = C.c_void_p()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def __len__(self) -> int:
+        return _L().omx_index_rows(self._live())
+
+    def __repr__(self) -> str:
+        if self.closed:
+            return "<Index closed>"
+        e = self.embedder
+        return f"<Index {len(self)} moments, {self.episode_count} episodes, {self.dim}-d, {e['model_id'] if e else 'no embedder'}>"
+
+    @property
+    def dim(self) -> int:
+        return _L().omx_index_dim(self._live())
+
+    @property
+    def episode_count(self) -> int:
+        """The (dataset, episode) groups the moments name: an episode search's `row` is one of 0 .. episode_count - 1."""
+        return _L().omx_index_episodes(self._live())
+
+    @property
+    def embedder(self) -> dict | None:
+        """The embedder the index records (`{"model_id", "dim", "normalized"[, "plugin", "plugin_version"]}`, as the file holds
+        it), or None for a pool that records none."""
+        raw = _L().omx_index_embedder_json(self._live())
+        return json.loads(raw) if raw else None
+
+    @property
+    def embedder_json(self) -> str:
+        """The `omxcore.embedder` metadata exactly as recorded ("" when none)."""
+        return (_L().omx_index_embedder_json(self._live()) or b"").decode()
+
+    def check_embedder(self, embedder) -> None:
+        """EmbedderMismatch unless `embedder`'s vectors can search this index (its model, when one is recorded, and its width)."""
+        info, keep = _info_struct(embedder)
+        _lib._check(_L().omx_index_check_embedder(self._live(), C.byref(info)))
+
+    @property
+    def table(self) -> pa.Table:
+        """The moments table (zero copy: the engine's buffers)."""
+        h = C.c_void_p()
+        _lib._check(_L().omx_index_table(self._live(), C.byref(h)))
+        with _lib.Result(h) as r:
+            return r.to_arrow()
+
+    def save(self, path) -> Path:
+        """Parquet, the embedder under `omxcore.embedder` (byte for byte as it was read). Returns the path."""
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        _lib._check(_L().omx_index_save(self._live(), str(p).encode()))
+        return p
+
+    def add(self, ds, episodes, t, vectors, *, dataset: str | None = None) -> "Index":
+        """Append moments of `ds` (a `robot.open` Dataset, or a native one): episodes[i] at t[i] seconds with vectors[i]. The
+        `dataset` column is `dataset` (default: the repo id `robot.open` resolved). Returns self."""
+        native = getattr(ds, "native", ds)
+        name = dataset or getattr(ds, "repo", None)
+        e = np.ascontiguousarray(episodes, np.int64).reshape(-1)
+        ts = np.ascontiguousarray(t, np.float64).reshape(-1)
+        v = np.ascontiguousarray(vectors, np.float32)
+        if v.ndim != 2 or v.shape[0] != e.size or ts.size != e.size:
+            raise ArgError(f"add: {e.size} episodes, {ts.size} times and vectors of shape {v.shape} (want ({e.size}, {self.dim}))")
+        if v.shape[1] != self.dim:
+            raise EmbedderMismatch(f"add: {v.shape[1]}-wide vectors; the index holds {self.dim}-wide vectors")
+        _lib._check(_L().omx_index_add(self._live(), native._live(), name.encode() if name else None, _lib._addr(e),
+                                        _lib._addr(ts), e.size, _lib._addr(v)))
+        self._meta = None
+        return self
+
+    # --- search --------------------------------------------------------------------------------------------------------
+    def _moments(self) -> tuple[pa.Table, np.ndarray]:
+        """The moments without their vectors, and each moment's episode group (first-seen order, the engine's numbering)."""
+        meta = getattr(self, "_meta", None)
+        if meta is None:
+            t = self.table.drop_columns(["vector"])
+            ds_codes = pc.dictionary_encode(t.column("dataset")).combine_chunks().indices.to_numpy().astype(np.int64)
+            key = ds_codes * (1 << 40) + t.column("episode").to_numpy()
+            uniq, first, inv = np.unique(key, return_index=True, return_inverse=True)
+            rank = np.empty(len(uniq), np.int64)
+            rank[np.argsort(first, kind="stable")] = np.arange(len(uniq))
+            meta = self._meta = (_plain(t), rank[inv].reshape(-1))
+        return meta
+
+    def _mask(self, where) -> np.ndarray:
+        """A pyarrow Expression or a boolean mask (one entry a moment, or an episode) as a mask over the moments."""
+        t, group = self._moments()
+        if isinstance(where, pc.Expression):
+            import pyarrow.dataset as pads
+            rows = pads.dataset(t.append_column("_row", pa.array(np.arange(len(t))))).to_table(filter=where)
+            m = np.zeros(len(t), bool)
+            m[rows.column("_row").to_numpy()] = True
+            return m
+        m = np.asarray(where)
+        if m.dtype != np.bool_ or m.ndim != 1 or m.size not in (len(t), self.episode_count):
+            raise ArgError(f"where= as a mask is booleans, one a moment ({len(t)}) or an episode ({self.episode_count}); "
+                           f"got {m.dtype} {m.shape}")
+        return m if m.size == len(t) else m[group]
+
+    def _vector(self, phrase, vector, embedder) -> np.ndarray:
+        if phrase is not None:
+            from .plugins import load_embedder
+            rec = self.embedder
+            if embedder is None:
+                embedder = load_embedder((rec or {}).get("plugin", "embeddinggemma"))
+            elif isinstance(embedder, str):
+                embedder = load_embedder(embedder)
+            self.check_embedder(embedder)
+            return np.asarray(embedder.embed_text([phrase])[0], np.float32)
+        q = np.asarray(vector, np.float32)
+        if q.ndim != 1 or q.shape[0] != self.dim:
+            raise EmbedderMismatch(f"a query vector of shape {q.shape}; the index holds {self.dim}-wide vectors")
+        return np.ascontiguousarray(q)
+
+    def search(self, *, like=None, phrase: str | None = None, vector=None, where=None, k: int = 10, unit: str = "episode",
+               embedder=None, exclude_examples: bool = True, device: str = "auto", keep=None) -> pa.Table:
+        """The top k, best first, as a pyarrow Table: dataset, episode, task, robot, score, row (+ t for unit="moment").
+
+            idx.search(like=("lerobot/libero", 7), k=24)                  # episodes like that one (it is left out)
+            idx.search(vector=q, where="robot = 'panda' AND t < 5", unit="moment")
+
+        Exactly one of `like` (a (dataset, episode) pair, or a list of them; a bare episode when the index holds one dataset),
+        `phrase` (embedded by `embedder`, default the plugin the index records; another model is EmbedderMismatch) or
+        `vector`. `where`: SQL over the moments' columns (dataset, robot, episode, t, task, seconds), run by the engine; or a
+        pyarrow Expression or boolean mask (one a moment, or one an episode). `unit`: "episode" (by vector: each episode's best
+        kept moment; by example: each episode's mean vector) or "moment". `device`: "auto", "cpu" or "cuda"."""
+        h = self._live()
+        if sum(x is not None for x in (like, phrase, vector)) != 1:
+            raise ArgError("search takes exactly one of like=, phrase= and vector=")
+        if unit not in UNITS:
+            raise ArgError(f"unit `{unit}`: \"episode\" or \"moment\"")
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or not 1 <= int(k) <= _lib.MAX_K:
+            raise ArgError(f"k {k}: 1 .. {_lib.MAX_K}")
+        dev = _lib._DEVICES.get(str(device).split(":")[0].lower())
+        if dev is None:
+            raise ArgError(f"device `{device}`: \"auto\", \"cpu\" or \"cuda\"")
+        q = SearchQuery(size=C.sizeof(SearchQuery), k=int(k), unit=UNITS[unit], exclude_examples=1 if exclude_examples else 0,
+                        device=dev)
+        hold = []
+        if like is not None:
+            pairs = self._examples(like)
+            names = (C.c_char_p * len(pairs))(*[d.encode() for d, _ in pairs])
+            eps = np.array([e for _, e in pairs], np.int64)
+            hold += [names, eps]
+            q.kind, q.n_like, q.like_datasets, q.like_episodes = QUERY_LIKE, len(pairs), C.cast(names, C.c_void_p), _lib._addr(eps)
+        else:
+            v = self._vector(phrase, vector, embedder)
+            hold.append(v)
+            q.kind, q.vector, q.dim = QUERY_VECTOR, _lib._addr(v), v.size
+        mask = None if keep is None else np.asarray(keep, bool)
+        if where is not None and not isinstance(where, str):
+            m = self._mask(where)
+            mask = m if mask is None else (mask & m)
+        elif isinstance(where, str):
+            q.where = where.encode()
+        if mask is not None:
+            if mask.size != len(self):
+                raise ArgError(f"keep= is {mask.size} booleans, one a moment ({len(self)})")
+            bits = _lib.bitmap(mask)
+            hold.append(bits)
+            q.keep, q.keep_bytes = (_lib._addr(bits), bits.size) if bits.size else (None, 0)
+            if not mask.any():
+                return self._empty(unit)
+        out = C.c_void_p()
+        _lib._check(_L().omx_index_search(h, C.byref(q), C.byref(out)))
+        with _lib.Result(out) as r:
+            return _plain(r.to_arrow())
+
+    def _empty(self, unit: str) -> pa.Table:
+        cols = {"dataset": pa.array([], pa.string()), "episode": pa.array([], pa.int64()), "task": pa.array([], pa.string()),
+                "robot": pa.array([], pa.string()), "score": pa.array([], pa.float64()), "row": pa.array([], pa.int64())}
+        if unit == "moment":
+            cols["t"] = pa.array([], pa.float64())
+        return pa.table(cols)
+
+    def _examples(self, like) -> list[tuple[str, int]]:
+        items = like if isinstance(like, list) else [like]
+        out = []
+        for x in items:
+            if isinstance(x, tuple):
+                d, e = x
+                out.append((str(d), int(e)))
+            else:
+                held = self._datasets()
+                if len(held) != 1:
+                    raise ArgError(f"like={x!r}: the index holds {len(held)} datasets; name one: like=(dataset, episode)")
+                out.append((held[0], int(x)))
+        if not out:
+            raise ArgError("like= names no episode")
+        return out
+
+    def _datasets(self) -> list[str]:
+        t, _ = self._moments()
+        return sorted(set(pc.unique(t.column("dataset")).to_pylist()))
+
+
+def load_index(path) -> Index:
+    """A saved moments index (`Index.open`): the reference's pool format, the embedder it records checked on phrase queries."""
+    return Index.open(path)

@@ -1187,6 +1187,32 @@ Hugging Face cache, skipped when absent: totals, the reference columns, SQL, fra
 folder, files linked outside it, a Hugging Face layout, a root of `/`, link loops, the walk's caps, columns in another order, 16 decoders over 20 files), `tests/c/test_robot_capi.c` (the C interface,
 section 8e), `mojo/tests/test_robot_trust.mojo` (the file rule, the opened-file check, the entries cap).
 
+### The moments index (F-237: `robot/index.mojo`)
+
+`MomentIndex` holds a moments table (dataset, robot, episode, t, task, seconds, vector), the `EmbedderInfo` that made the vectors and a
+`VectorIndex` over them grouped by episode (first-seen (dataset, episode) order), built on the first `search` and rebuilt after `add`
+or when a GPU search finds it on the CPU.
+
+```mojo
+from omxcore.robot.index import MomentIndex, SearchQuery, QUERY_LIKE, UNIT_MOMENT
+
+var idx = MomentIndex.open("build/robotics/index.parquet")      # read_parquet; the `omxcore.embedder` key-value metadata
+var q = SearchQuery()
+q.kind = QUERY_LIKE
+q.like_datasets = ["lerobot/libero"]
+q.like_episodes = [7]
+q.where = "t < 3"                                               # vecsql.where_mask: the engine's filter over the moments
+q.has_where = True
+q.unit = UNIT_MOMENT
+var hits = idx.search(q)            # SharedTable: dataset, episode, task, robot, score, row, t
+idx.save("pool.parquet")            # write_parquet(..., extra=["omxcore.embedder", json])
+```
+
+Core additions it uses: `write_parquet(..., extra=[key, value, ...])` stores any key-value metadata (also in the `ARROW:schema`
+custom metadata, where pyarrow reads it) and `ParquetResult.extra` / `.value(key)` reads it back; `where_mask(catalog, table,
+where)` (vecsql.mojo) is the row bitmap of one SQL boolean over a catalog table, by the F-205 flags path (a subquery, a second
+statement or a clause after the condition is refused). The C binding is `omx_index_*` (docs/c-api.md).
+
 ### Export (F-229: `robot/export.mojo`)
 
 Chosen episodes, or time ranges of them, written as a LeRobot v3 dataset that `lerobot` (0.7) loads unchanged. The Python

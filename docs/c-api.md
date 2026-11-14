@@ -356,6 +356,46 @@ both frees, a moved child, a stream in 5,000-row batches, BOOL / DATE / DECIMAL 
 `tests/test_robot_arrow.py` (pyarrow, Polars and DuckDB: equal to the copy path on the four cached datasets and to
 pyarrow reading the Parquet; the buffer addresses; many tables alive at once).
 
+## The moments index and search (F-237)
+
+An `omx_index` is a moments table (`dataset`, `robot`, `episode`, `t`, `task`, `seconds`, `vector`: the format
+`omxcore.robot` saves, so pools made by either side load in the other), the embedder that made its vectors, and the engine's
+ranking over them (CPU SIMD or the GPU kernels of `omx_vec`, built on the first search). Make one from a saved pool
+(`omx_index_open`) or from a dataset plus vectors you computed (`omx_index_create`, then `omx_index_add` per dataset); save it
+with `omx_index_save` (Parquet; the embedder's JSON under the key-value key `omxcore.embedder`, written back byte for byte as it
+was read).
+
+```
+omx_index *idx;
+omx_status s = omx_index_open("build/robotics/index.parquet", &idx);
+const char *names[1] = {"lerobot/svla_so100_pickplace"};
+int64_t eps[1] = {3};
+omx_search_query q = {0};
+q.size = sizeof q;                                   /* fields added later go after `device` */
+q.kind = OMX_QUERY_LIKE;                             /* or OMX_QUERY_VECTOR with q.vector / q.dim */
+q.n_like = 1; q.like_datasets = names; q.like_episodes = eps;
+q.where = "t > 2 AND task LIKE '%cube%'";           /* SQL over the moments' columns, run by the engine's filter */
+q.k = 5; q.unit = OMX_UNIT_EPISODE; q.exclude_examples = 1; q.device = OMX_DEVICE_AUTO;
+omx_result *hits;
+s = omx_index_search(idx, &q, &hits);                /* dataset, episode, task, robot, score, row: best first */
+```
+
+The rules (the torch reference's, which the tests compare in every unit on the 29,124-moment pool, CPU and GPU): by a vector, unit
+episode ranks each episode by its best moment and unit moment every moment; by example, the query is the mean of the examples'
+episodes' normalised mean vectors, normalised, unit episode ranks the episodes' own mean vectors, and the examples are left out
+unless `exclude_examples` is 0. `where` selects moments (so `t` works in both units: an episode answers with its best kept moment,
+or, by example, when one of its moments is kept); `keep` is your own bitmap over the moments, ANDed with it. Ties go to the lower
+row. A phrase is a vector in C: embed it with the index's embedder, and ask `omx_index_check_embedder` first (`OMX_E_MISMATCH` for
+another model or width). `omx_dataset_attach_index(d, idx, name)` registers the index's moments of that dataset as SQL table
+`moments` of `d`, so `SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE ... GROUP BY episode ORDER BY s DESC LIMIT k`
+ranks as the search does. In Python: `robot.load_index(path)` (`robot.MomentIndex`), `index.search(like= | phrase= | vector=,
+where=, k=, unit=)` (a pyarrow table), `ds.use_index(path_or_index)` + `ds.search(...)` (limited to the dataset), `index.add(ds,
+episodes, t, vectors)`, `index.save(path)`.
+
+Tests: `tests/c/test_robot_capi.c` (`test_index`: every function and refusal against a brute force, CPU and GPU, save / open,
+the SQL table), `tests/test_robot_index_native.py` (equal to the reference on the real pool; where masks equal DuckDB's; the
+embedder metadata byte-stable; two datasets added equal the reference's concatenated pool).
+
 ## A worked example in Python
 
 `omxcore.robot.native` is a thin ctypes layer over the same library (no torch needed):

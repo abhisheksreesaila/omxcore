@@ -1249,6 +1249,321 @@ static void test_arrow(const char *root) {
     printf("ok arrow: zero-copy state and index, a dictionary TEXT, alive after the frees, a moved child, streams in chunks, converted kinds\n");
 }
 
+/* ---- the moments index (F-237) ---------------------------------------------------------------------------------------
+ * 10 episodes x 3 moments of the SO-100 dataset with 4-wide unit vectors made here; every answer is checked against a brute
+ * force (the reference's rules: best moment per episode, the examples' mean of normalised means, examples left out). */
+#define IX_EP 10
+#define IX_T 3
+#define IX_N (IX_EP * IX_T)
+#define IX_D 4
+
+static float ix_vec[IX_N * IX_D];
+static int64_t ix_ep[IX_N];
+static double ix_t[IX_N];
+
+static void ix_make(void) {
+    for (int i = 0; i < IX_N; i++) {
+        int e = i / IX_T, t = i % IX_T;
+        double v[IX_D] = {e + 1.0, t + 1.0, (e * t) % 3 + 1.0, (e % 4) * 0.5 + 0.25}, n = 0;
+        for (int d = 0; d < IX_D; d++) n += v[d] * v[d];
+        for (int d = 0; d < IX_D; d++) ix_vec[i * IX_D + d] = (float)(v[d] / sqrt(n));
+        ix_ep[i] = 2 * e + 1;                   /* episodes 1, 3, ..., 19 */
+        ix_t[i] = 0.5 * t;
+    }
+}
+
+static double ix_dot(const float *a, const double *q) {
+    double s = 0;
+    for (int d = 0; d < IX_D; d++) s += a[d] * q[d];
+    return s;
+}
+
+/* the brute force: unit 0 episode, 1 moment; like >= 0: by the example episode group `like` (left out), else by q */
+static int ix_brute(const double *q0, int like, int unit, const uint8_t *keep, int k, hit *want) {
+    double q[IX_D], gm[IX_EP][IX_D];
+    for (int g = 0; g < IX_EP; g++) {
+        double n = 0;
+        for (int d = 0; d < IX_D; d++) {
+            gm[g][d] = 0;
+            for (int t = 0; t < IX_T; t++) gm[g][d] += ix_vec[(g * IX_T + t) * IX_D + d];
+            n += gm[g][d] * gm[g][d];
+        }
+        for (int d = 0; d < IX_D; d++) gm[g][d] /= sqrt(n);
+    }
+    if (like >= 0) {
+        double n = 0;
+        for (int d = 0; d < IX_D; d++) n += gm[like][d] * gm[like][d];
+        for (int d = 0; d < IX_D; d++) q[d] = gm[like][d] / sqrt(n);
+    } else {
+        for (int d = 0; d < IX_D; d++) q[d] = q0[d];
+    }
+    int n = 0;
+    if (unit == OMX_UNIT_MOMENT) {
+        for (int i = 0; i < IX_N; i++)
+            if (bit(keep, i) && i / IX_T != like) want[n++] = (hit){i, ix_dot(ix_vec + i * IX_D, q)};
+    } else {
+        for (int g = 0; g < IX_EP; g++) {
+            if (g == like) continue;
+            int any = 0;
+            double best = -1e300, s;
+            for (int t = 0; t < IX_T; t++) {
+                int i = g * IX_T + t;
+                if (!bit(keep, i)) continue;
+                any = 1;
+                s = ix_dot(ix_vec + i * IX_D, q);
+                if (s > best) best = s;
+            }
+            if (!any) continue;
+            if (like >= 0) {
+                best = 0;
+                for (int d = 0; d < IX_D; d++) best += (float)gm[g][d] * q[d];
+            }
+            want[n++] = (hit){g, best};
+        }
+    }
+    qsort(want, n, sizeof(hit), by_score);
+    return n < k ? n : k;
+}
+
+static void ix_same(omx_index *x, omx_search_query *q, const double *q0, int like, const uint8_t *keep, const char *label) {
+    hit want[IX_N];
+    int n = ix_brute(q0, like, (int)q->unit, keep, (int)q->k, want);
+    omx_result *r = NULL;
+    OK(omx_index_search(x, q, &r));
+    int64_t rows = omx_result_rows(r);
+    CHECK(rows == n, "%s: %lld answers, wanted %d", label, (long long)rows, n);
+    CHECK(omx_result_columns(r) == (q->unit == OMX_UNIT_MOMENT ? 7 : 6), "%s: columns", label);
+    int64_t ids[IX_N], eps[IX_N];
+    double sc[IX_N], ts[IX_N];
+    OK(omx_result_int64(r, 5, ids, IX_N));
+    OK(omx_result_int64(r, 1, eps, IX_N));
+    OK(omx_result_float64(r, 4, sc, IX_N));
+    for (int i = 0; i < n; i++) {
+        CHECK(fabs(sc[i] - want[i].score) <= 1e-5, "%s: score %d is %g, wanted %g", label, i, sc[i], want[i].score);
+        int tie = (i > 0 && fabs(want[i - 1].score - want[i].score) < 1e-5) ||
+                  (i + 1 < n && fabs(want[i + 1].score - want[i].score) < 1e-5);
+        CHECK(tie || ids[i] == want[i].id, "%s: row %d is %lld, wanted %lld", label, i, (long long)ids[i], (long long)want[i].id);
+        int64_t g = q->unit == OMX_UNIT_MOMENT ? ids[i] / IX_T : ids[i];
+        CHECK(eps[i] == ix_ep[g * (q->unit == OMX_UNIT_MOMENT ? 1 : IX_T)] || q->unit == OMX_UNIT_MOMENT, "%s: episode", label);
+    }
+    if (q->unit == OMX_UNIT_MOMENT && n > 0) {
+        OK(omx_result_float64(r, 6, ts, IX_N));
+        for (int i = 0; i < n; i++) CHECK(ts[i] == ix_t[ids[i]] && eps[i] == ix_ep[ids[i]], "%s: t and episode of row %d", label, i);
+    }
+    char name[16];
+    CHECK(omx_result_column_name(r, 5, name, sizeof name) == 4 && strcmp(name, "row") == 0, "column 5 is row");
+    omx_result_free(r);
+}
+
+static void test_index(const char *root, const char *scratch) {
+    CHECK(sizeof(omx_search_query) == 112 && offsetof(omx_search_query, where) == 56 &&
+          offsetof(omx_search_query, device) == 104, "omx_search_query layout (the binding reads these offsets)");
+    CHECK(sizeof(omx_embedder_info) == 40 && offsetof(omx_embedder_info, plugin) == 24 &&
+          offsetof(omx_embedder_info, plugin_version) == 32, "omx_embedder_info layout");
+    omx_index *x = (omx_index *)1;
+    omx_embedder_info info = {"unit/model@1", IX_D, 1, "unitplug", "0.1"};
+    FAILS(omx_index_create(NULL, &x), OMX_E_ARG, "info is NULL");
+    CHECK(x == NULL, "out cleared on failure");
+    omx_embedder_info bad = {"m", 0, 1, NULL, NULL};
+    FAILS(omx_index_create(&bad, &x), OMX_E_ARG, "dim must be");
+    FAILS(omx_index_create(&info, NULL), OMX_E_ARG, "out is NULL");
+    CHECK(omx_index_rows(NULL) == OMX_E_HANDLE && omx_index_episodes(NULL) == OMX_E_HANDLE && omx_index_dim(NULL) == OMX_E_HANDLE,
+          "NULL handles");
+    CHECK(omx_index_embedder_json(NULL) == NULL, "json of NULL");
+    FAILS(omx_index_save(NULL, "x"), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_index_search(NULL, NULL, &(omx_result *){NULL}), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_index_open(NULL, &x), OMX_E_ARG, "path is NULL");
+    char path[4096];
+    snprintf(path, sizeof path, "%s/no-such-index.parquet", scratch);
+    FAILS(omx_index_open(path, &x), OMX_E_IO, "not a file");
+    snprintf(path, sizeof path, "%s/not-parquet.parquet", scratch);
+    FILE *f = fopen(path, "wb");
+    fputs("this is not a parquet file at all", f);
+    fclose(f);
+    FAILS(omx_index_open(path, &x), OMX_E_FORMAT, "Parquet");
+    omx_index_free(NULL);
+
+    OK(omx_index_create(&info, &x));
+    CHECK(omx_index_rows(x) == 0 && omx_index_dim(x) == IX_D && omx_index_episodes(x) == 0, "an empty index");
+    omx_embedder_info got;
+    OK(omx_index_embedder(x, &got));
+    CHECK(strcmp(got.model_id, "unit/model@1") == 0 && got.dim == IX_D && got.normalized == 1 && strcmp(got.plugin, "unitplug") == 0 &&
+          strcmp(got.plugin_version, "0.1") == 0, "the embedder recorded");
+    CHECK(strcmp(omx_index_embedder_json(x),
+                 "{\"model_id\": \"unit/model@1\", \"dim\": 4, \"normalized\": true, \"plugin\": \"unitplug\", \"plugin_version\": \"0.1\"}") == 0,
+          "json %s", omx_index_embedder_json(x));
+    omx_embedder_info other = {"another/model", IX_D, 1, NULL, NULL};
+    FAILS(omx_index_check_embedder(x, &other), OMX_E_MISMATCH, "embedded by unit/model@1");
+    omx_embedder_info wide = {"unit/model@1", 8, 1, NULL, NULL};
+    FAILS(omx_index_check_embedder(x, &wide), OMX_E_MISMATCH, "(8-d, normalised)");
+    OK(omx_index_check_embedder(x, &info));
+    double q0[IX_D] = {0.1, 0.7, 0.2, 0.68};
+    float qf[IX_D];
+    for (int d = 0; d < IX_D; d++) qf[d] = (float)q0[d];
+    omx_search_query q;
+    memset(&q, 0, sizeof q);
+    q.size = sizeof q;
+    q.kind = OMX_QUERY_VECTOR;
+    q.vector = qf;
+    q.dim = IX_D;
+    q.k = 5;
+    q.unit = OMX_UNIT_EPISODE;
+    q.exclude_examples = 1;
+    q.device = OMX_DEVICE_CPU;
+    omx_result *r = NULL;
+    OK(omx_index_search(x, &q, &r));
+    CHECK(omx_result_rows(r) == 0, "an empty index answers nothing");
+    omx_result_free(r);
+    if (strcmp(root, "-") == 0) {
+        omx_index_free(x);
+        printf("ok index: create, the embedder, refusals (no dataset to add moments from)\n");
+        return;
+    }
+    omx_dataset *d = NULL;
+    OK(omx_dataset_open(root, &d));
+    ix_make();
+    int64_t no_ep[1] = {4000};
+    FAILS(omx_index_add(x, d, "so100test", no_ep, ix_t, 1, ix_vec), OMX_E_ARG, "no episode 4000");
+    float off[IX_D] = {1, 1, 1, 1};
+    FAILS(omx_index_add(x, d, "so100test", ix_ep, ix_t, 1, off), OMX_E_ARG, "normalised");
+    double nan_t[1] = {NAN};
+    FAILS(omx_index_add(x, d, "so100test", ix_ep, nan_t, 1, ix_vec), OMX_E_ARG, "not finite");
+    FAILS(omx_index_add(x, NULL, "so100test", ix_ep, ix_t, 1, ix_vec), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_index_add(x, d, "so100test", NULL, ix_t, 1, ix_vec), OMX_E_ARG, "must not be NULL");
+    CHECK(omx_index_rows(x) == 0, "a refused add adds nothing");
+    OK(omx_index_add(x, d, "so100test", ix_ep, ix_t, IX_N / 2, ix_vec));                       /* in two calls */
+    OK(omx_index_add(x, d, "so100test", ix_ep + IX_N / 2, ix_t + IX_N / 2, IX_N - IX_N / 2, ix_vec + (IX_N / 2) * IX_D));
+    CHECK(omx_index_rows(x) == IX_N && omx_index_episodes(x) == IX_EP, "%lld moments", (long long)omx_index_rows(x));
+
+    for (int dev = 0; dev < 2; dev++) {
+        if (dev == 1 && !omx_gpu_available()) {
+            q.device = OMX_DEVICE_GPU;
+            FAILS(omx_index_search(x, &q, &r), OMX_E_NO_GPU, "has none");
+            break;
+        }
+        q.device = dev ? OMX_DEVICE_GPU : OMX_DEVICE_CPU;
+        q.kind = OMX_QUERY_VECTOR;
+        q.where = NULL;
+        q.keep = NULL;
+        q.unit = OMX_UNIT_EPISODE;
+        q.k = 5;
+        ix_same(x, &q, q0, -1, NULL, "vector, episodes");
+        q.unit = OMX_UNIT_MOMENT;
+        q.k = 12;
+        ix_same(x, &q, q0, -1, NULL, "vector, moments");
+        uint8_t keep[(IX_N + 7) / 8];
+        memset(keep, 0, sizeof keep);
+        for (int i = 0; i < IX_N; i++)
+            if (ix_t[i] >= 0.5 && ix_ep[i] < 12) keep[i >> 3] |= (uint8_t)(1 << (i & 7));
+        q.where = "t >= 0.5 AND episode < 12";
+        ix_same(x, &q, q0, -1, keep, "vector, moments, where");
+        q.unit = OMX_UNIT_EPISODE;
+        ix_same(x, &q, q0, -1, keep, "vector, episodes, where on t");
+        q.where = NULL;
+        q.keep = keep;
+        q.keep_bytes = sizeof keep;
+        ix_same(x, &q, q0, -1, keep, "vector, episodes, keep");
+        q.keep = NULL;
+        const char *names[1] = {"so100test"};
+        int64_t like[1] = {7};                     /* group 3 */
+        q.kind = OMX_QUERY_LIKE;
+        q.n_like = 1;
+        q.like_datasets = names;
+        q.like_episodes = like;
+        q.k = 9;
+        ix_same(x, &q, NULL, 3, NULL, "like, episodes");
+        q.unit = OMX_UNIT_MOMENT;
+        q.k = 30;
+        ix_same(x, &q, NULL, 3, NULL, "like, moments");
+        q.unit = OMX_UNIT_EPISODE;
+        q.where = "seconds > 0";
+        ix_same(x, &q, NULL, 3, NULL, "like, where on every moment");
+        q.where = NULL;
+    }
+    q.device = OMX_DEVICE_AUTO;
+    /* refusals */
+    omx_search_query b = q;
+    b.size = 64;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "query->size");
+    b = q;
+    b.kind = 7;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "kind is");
+    b = q;
+    b.k = 0;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "k is 1 .. 512");
+    b.k = 513;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "k is 1 .. 512");
+    b = q;
+    b.unit = 5;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "unit is");
+    b = q;
+    int64_t far[1] = {9999};
+    b.like_episodes = far;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "holds no moments");
+    b = q;
+    b.kind = OMX_QUERY_VECTOR;
+    b.dim = 3;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_MISMATCH, "4-wide");
+    b.dim = IX_D;
+    b.where = "t >>= 1";
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "SQL error");
+    b.where = "t > 1 ORDER BY t";
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "one boolean");
+    b.where = "episode IN (SELECT episode FROM moments)";
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "one boolean");
+    b.where = NULL;
+    uint8_t small[1] = {0xFF};
+    b.keep = small;
+    b.keep_bytes = 1;
+    FAILS(omx_index_search(x, &b, &r), OMX_E_ARG, "keep bitmap");
+    CHECK(r == NULL, "out cleared on failure");
+
+    /* the table, save / open, attach */
+    OK(omx_index_table(x, &r));
+    CHECK(omx_result_rows(r) == IX_N && omx_result_columns(r) == 7 && omx_result_column_kind(r, 6) == OMX_KIND_VECTOR &&
+          omx_result_column_dim(r, 6) == IX_D, "the moments table");
+    omx_result_free(r);
+    snprintf(path, sizeof path, "%s/f237-index.parquet", scratch);
+    OK(omx_index_save(x, path));
+    omx_index *y = NULL;
+    OK(omx_index_open(path, &y));
+    CHECK(omx_index_rows(y) == IX_N && omx_index_episodes(y) == IX_EP && omx_index_dim(y) == IX_D, "the saved index");
+    CHECK(strcmp(omx_index_embedder_json(y), omx_index_embedder_json(x)) == 0, "the embedder kept: %s", omx_index_embedder_json(y));
+    q.kind = OMX_QUERY_VECTOR;
+    q.unit = OMX_UNIT_MOMENT;
+    q.k = 12;
+    ix_same(y, &q, q0, -1, NULL, "the saved index, vector, moments");
+    snprintf(path, sizeof path, "%s/no-such-folder/x.parquet", scratch);
+    FAILS(omx_index_save(x, path), OMX_E_IO, "does not exist");
+    FAILS(omx_dataset_attach_index(d, x, "another"), OMX_E_ARG, "holds no moments of `another`");
+    OK(omx_dataset_attach_index(d, x, "so100test"));
+    omx_index_free(x);                             /* the dataset holds a copy of its moments */
+    int64_t qlen = IX_D;
+    OK(omx_dataset_sql(d, "SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode ORDER BY s DESC LIMIT 4", qf, &qlen, 1, &r));
+    q.unit = OMX_UNIT_EPISODE;
+    q.k = 4;
+    omx_result *s = NULL;
+    OK(omx_index_search(y, &q, &s));
+    int64_t e1[4], e2[4];
+    double s1[4], s2[4];
+    CHECK(omx_result_rows(r) == 4 && omx_result_rows(s) == 4, "4 and 4");
+    OK(omx_result_int64(r, 0, e1, 4));
+    OK(omx_result_int64(s, 1, e2, 4));
+    OK(omx_result_float64(r, 1, s1, 4));
+    OK(omx_result_float64(s, 4, s2, 4));
+    for (int i = 0; i < 4; i++)
+        CHECK(e1[i] == e2[i] && fabs(s1[i] - s2[i]) < 1e-6, "SQL over moments = search: %d: %lld %g / %lld %g", i, (long long)e1[i], s1[i],
+              (long long)e2[i], s2[i]);
+    omx_result_free(r);
+    omx_result_free(s);
+    OK(omx_dataset_attach_index(d, NULL, NULL));
+    FAILS(omx_dataset_sql(d, "SELECT count(*) FROM moments", NULL, NULL, 0, &r), OMX_E_ARG, "moments");
+    omx_index_free(y);
+    omx_dataset_free(d);
+    printf("ok index: add, search (vector / like, both units, where with t, keep) equals the brute force on the cpu%s, "
+           "save / open, attach as SQL table moments, refusals\n", omx_gpu_available() ? " and the gpu" : "");
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4) {
         fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir> [<LeRobot SO-100 pick-place folder or ->]\n", argv[0]);
@@ -1260,6 +1575,7 @@ int main(int argc, char **argv) {
     test_dataset(argc == 4 ? argv[3] : "-", argv[2], argv[1]);
     test_export(argc == 4 ? argv[3] : "-", argv[2]);
     test_arrow(argc == 4 ? argv[3] : "-");
+    test_index(argc == 4 ? argv[3] : "-", argv[2]);
     printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
     return 0;
 }

@@ -185,6 +185,8 @@ typedef struct omx_embedder_info {
     const char *model_id;   /* stable model name and revision, e.g. "google/embeddinggemma-2" */
     int64_t     dim;        /* the width of every vector it makes */
     int64_t     normalized; /* 1: every vector has unit length (dot = cosine); the engine then checks each row */
+    const char *plugin;         /* F-237: the plugin's name, e.g. "embeddinggemma" (NULL or "": unknown) */
+    const char *plugin_version; /* F-237: the plugin's own version, free text (NULL or "": unknown) */
 } omx_embedder_info;
 
 /* Record the embedder that makes this index's rows. dim must equal the index's (OMX_E_MISMATCH otherwise); normalized is
@@ -458,6 +460,85 @@ omx_status omx_dataset_table_arrow_stream(omx_dataset *d, const char *name, int6
  * kind's stored integer, a FLOAT's bits, a TEXT's codes) or rows * dim float32 values (VECTOR). Valid while the result or an
  * export of it is alive; read only. NULL on an error or for a column with no rows. */
 const void *omx_result_column_data(const omx_result *r, int64_t c);
+
+
+/* ---- the moments index and search (F-237) -----------------------------------------------------------------------------
+ * omx_index: one moments table, the reference's format (omxcore.robot's Index):
+ *   dataset TEXT (the repo id), robot TEXT, episode INT, t FLOAT (seconds from the episode's start), task TEXT,
+ *   seconds FLOAT (the episode's length), vector VECTOR (dim float32)
+ * plus the embedder that made the vectors and a ranking over them (built on the first search, on the GPU when the search runs
+ * there). Moments are grouped by episode, an episode a (dataset, episode) pair in the order the moments first name it.
+ * Saved as Parquet with the embedder's JSON under the key-value key "omxcore.embedder" ({"model_id", "dim", "normalized",
+ * "plugin", "plugin_version"}); a pool that records none (saved before F-230) loads and is searched without the check. One
+ * handle is not for two threads at once; separate handles are independent.
+ *
+ * Search (omx_index_search): by a vector (OMX_QUERY_VECTOR: unit episode ranks each episode by its best moment, unit moment
+ * every moment), or by example (OMX_QUERY_LIKE: one or several (dataset, episode); the query is the mean of their episodes'
+ * normalised mean vectors, normalised; unit episode ranks each episode's own mean vector, unit moment every moment; the
+ * examples' episodes are left out unless exclude_examples is 0). A phrase is a vector: embed it with the index's embedder
+ * (omx_index_check_embedder first). `where` is one SQL boolean over the moments table's columns (t included), run by the
+ * engine's filter: it selects moments; an episode answers with its best kept moment (by vector) or when one of its moments is
+ * kept (by example). `keep` is your own bitmap over the moments (bit i of byte i / 8; ANDed with where). Ties go to the lower
+ * row; fewer than k come back when fewer pass. The result's columns: dataset, episode, task, robot, score (FLOAT), row (INT:
+ * the moment's row, or the episode's number for unit episode), and t for unit moment, best first.
+ * Errors: OMX_E_ARG (a bad field, k outside 1 .. OMX_VEC_MAX_K, an example the index does not hold, a where the SQL front end
+ * refuses: the message starts "SQL error"), OMX_E_MISMATCH (a vector of another width, another model than the index records),
+ * OMX_E_IO (a file that cannot be read or written), OMX_E_FORMAT (a file that is not a moments index, an embedder record
+ * that is malformed or of another width than the vectors), OMX_E_NO_GPU (OMX_DEVICE_GPU without one). */
+typedef struct omx_index omx_index;
+
+#define OMX_QUERY_VECTOR  0
+#define OMX_QUERY_LIKE    1
+#define OMX_UNIT_EPISODE  0
+#define OMX_UNIT_MOMENT   1
+
+typedef struct omx_search_query {
+    int64_t            size;             /* sizeof(omx_search_query): fields added later go after `device` */
+    int64_t            kind;             /* OMX_QUERY_VECTOR / OMX_QUERY_LIKE */
+    const float       *vector;           /* OMX_QUERY_VECTOR: dim values (copied) */
+    int64_t            dim;
+    int64_t            n_like;           /* OMX_QUERY_LIKE: 1 .. 65,536 examples */
+    const char *const *like_datasets;    /*   their dataset names, as the index's `dataset` column holds them */
+    const int64_t     *like_episodes;    /*   and episodes */
+    const char        *where;            /* SQL over the moments' columns, or NULL */
+    const uint8_t     *keep;             /* a bitmap over the moments (ceil(rows / 8) bytes), or NULL */
+    int64_t            keep_bytes;
+    int64_t            k;                /* 1 .. OMX_VEC_MAX_K */
+    int64_t            unit;             /* OMX_UNIT_EPISODE / OMX_UNIT_MOMENT */
+    int64_t            exclude_examples; /* 1: leave the examples' episodes out of the answer (the default to use) */
+    int64_t            device;           /* OMX_DEVICE_AUTO (the GPU when there is one) / _CPU / _GPU */
+} omx_search_query;
+
+/* An empty index for vectors of info->dim recording info's embedder (model_id NULL or "": none, the width only). */
+omx_status  omx_index_create(const omx_embedder_info *info, omx_index **out);
+/* A saved pool (OMX_E_IO when it cannot be read, OMX_E_FORMAT when it is not one). */
+omx_status  omx_index_open(const char *path, omx_index **out);
+void        omx_index_free(omx_index *idx);
+/* Parquet at path (written to a temporary name, then renamed into place); the embedder's JSON exactly as it was read. */
+omx_status  omx_index_save(omx_index *idx, const char *path);
+/* Append n moments of dataset d under the name `dataset` (NULL: the dataset's folder name; use the repo id to match pools made
+ * by omxcore.robot): episodes[i] at t[i] seconds, row i of `vectors` (n * dim float32; copied). robot, task and seconds come
+ * from d's episodes table. Every row is checked first (an episode d lacks, a time or a vector not finite, a vector off unit
+ * length when the embedder is normalised: OMX_E_ARG) and nothing is added on a refusal. */
+omx_status  omx_index_add(omx_index *idx, omx_dataset *d, const char *dataset, const int64_t *episodes, const double *t,
+                          int64_t n, const float *vectors);
+int64_t     omx_index_rows(const omx_index *idx);       /* moments */
+int64_t     omx_index_episodes(const omx_index *idx);   /* (dataset, episode) groups */
+int64_t     omx_index_dim(const omx_index *idx);        /* the vectors' width */
+/* The recorded embedder into *out (its strings owned by the handle); model_id, plugin and plugin_version "" and normalized 0
+ * when none is recorded (dim is the width either way). */
+omx_status  omx_index_embedder(omx_index *idx, omx_embedder_info *out);
+const char *omx_index_embedder_json(omx_index *idx);    /* the omxcore.embedder JSON, "" when none; owned by the handle */
+/* OMX_OK when vectors of `info`'s model can search the index; OMX_E_MISMATCH for another model (when one is recorded:
+ * model_id, dim and normalized must all equal) or another width. */
+omx_status  omx_index_check_embedder(const omx_index *idx, const omx_embedder_info *info);
+/* The moments table as a result (shared, no copy). */
+omx_status  omx_index_table(omx_index *idx, omx_result **out);
+omx_status  omx_index_search(omx_index *idx, const omx_search_query *query, omx_result **out);
+/* The index's moments of this dataset (named `dataset` in the index; NULL: d's folder name) become SQL table "moments" of d
+ * (a copy: free the index whenever you like): SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode ORDER BY
+ * s DESC LIMIT k ranks as omx_index_search by that vector. idx NULL drops the table. OMX_E_ARG when the index holds none. */
+omx_status  omx_dataset_attach_index(omx_dataset *d, omx_index *idx, const char *dataset);
 
 #ifdef __cplusplus
 }
