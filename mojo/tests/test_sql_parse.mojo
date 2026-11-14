@@ -122,4 +122,7 @@ def main() raises:
     fails("select sum(a) over (order by b range between 1 preceding and current row) from t",
           "SQL error at line 1, column 46: `RANGE` with an offset (1) is not supported yet (use ROWS, or UNBOUNDED / CURRENT ROW bounds)")
     fails("select sum(a) over (order by b groups between 1 preceding and current row) from t", "SQL error at line 1, column 32: a `GROUPS` frame is not supported yet (use ROWS or RANGE)")
+    # F-231c: a `?`'s `a` is its number, not an operand: read as one, `select ? as a` (no expression before it) died with SIGILL
+    check_eq(String(len(parse_query("select ? as a").stmts)), "1", "a lone ? parses")
+    renders("select ? as a, b + ?, ? from t", "? AS a, b + ?, ? FROM t")
     print("ok")

@@ -83,6 +83,7 @@ def _main(argv=None):
                    "native one, e.g. meancolor")
     m.add_argument("--camera", help="the video feature to embed (default: the dataset's first camera)")
     m.add_argument("--episodes", help="comma-separated episode indexes (default: all)")
+    m.add_argument("--force", action="store_true", help="replace an existing --out (F-231c: refused otherwise, as mx does)")
     m.add_argument("--json", action="store_true")
     s = sub.add_parser("search", help="rank episodes (or moments) by example or by phrase")
     s.add_argument("--index", required=True)
@@ -112,6 +113,12 @@ def _main(argv=None):
         import time
         from . import embed, open as open_dataset
         t0 = time.perf_counter()
+        import os
+        from .errors import ArgError
+        if os.path.isdir(a.out) and not os.path.islink(a.out):
+            raise ArgError(f"--out `{a.out}` is a folder: name a file (in it)")
+        if os.path.lexists(a.out) and not a.force:
+            raise ArgError(f"--out `{a.out}` already exists", hint="pass --force to replace it")
         eps = [int(e) for e in a.episodes.split(",") if e.strip()] if a.episodes else None
         idx = None
         for name in a.datasets:

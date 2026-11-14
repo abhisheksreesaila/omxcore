@@ -478,3 +478,11 @@ def test_a_csv_of_money_with_many_places_answers_like_duckdb(mx, con, tmp_path):
     want = con.execute(sql).fetchone()
     for got, w in zip(typed_rows(out)[0], want):
         assert abs(float(got) - float(w)) <= 1e-9 * abs(float(w)), (got, w)
+
+
+def test_a_lone_parameter_is_a_clean_error_never_a_crash(mx):
+    """F-231c: `SELECT ? AS a` (no expression before the `?`) died with SIGILL: the parser read a `?`'s number as an operand when it
+    measured the expression's depth. With or without --param it is now the binder's error, exit 1."""
+    for extra in (["--param", "5"], []):
+        got = run_mx(mx, ["sql", "SELECT ? AS a"] + extra, expect_exit=1)
+        assert "query vector of nearest-k" in got["error"]["message"], got

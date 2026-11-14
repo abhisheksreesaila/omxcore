@@ -826,9 +826,14 @@ struct ParquetWriter(Movable):
         # The temp name carries the process id, so two processes saving the same path never share a temp file.
         # (F-175) and the address of a fresh allocation and the clock: two saves to one path in one process (a cancelled save that is
         # still unwinding beside the one that replaced it, two jobs at once) must never share a temporary file.
-        var uniq = unsafe_alloc[Int64](1)
-        self.tmp = path + "." + String(external_call["getpid", Int32]()) + "." + String(Int(uniq)) + "." + String(perf_counter_ns()) + ".tmp"
-        uniq.free()
+        # F-231c: a path under /proc/self/fd/ is a file the caller already holds open with no name (mx's O_TMPFILE --out) and links into
+        # place itself: written in place, never renamed.
+        if path.startswith("/proc/self/fd/"):
+            self.tmp = path
+        else:
+            var uniq = unsafe_alloc[Int64](1)
+            self.tmp = path + "." + String(external_call["getpid", Int32]()) + "." + String(Int(uniq)) + "." + String(perf_counter_ns()) + ".tmp"
+            uniq.free()
         self.offset = 0
         self.schema = Table()
         for c in range(shape.columns()):
@@ -928,7 +933,8 @@ struct ParquetWriter(Movable):
             self.file.close()
         except:
             pass
-        _ = external_call["unlink", Int32](self.tmp.as_c_string_span().ptr())
+        if self.tmp != self.path:
+            _ = external_call["unlink", Int32](self.tmp.as_c_string_span().ptr())
 
     def finish(mut self, metadata: String, extra: List[String] = List[String]()) raises:
         """Writes the footer and moves the file into place. `extra`: other key-value metadata to keep, key then value,
@@ -942,7 +948,7 @@ struct ParquetWriter(Movable):
         self.file.write_bytes(Span(tail))
         self.file.close()
         var dest = self.path
-        if external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:
+        if self.tmp != self.path and external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:
             _ = external_call["unlink", Int32](self.tmp.as_c_string_span().ptr())
             raise Error("could not move `" + self.tmp + "` to `" + self.path + "`")
 

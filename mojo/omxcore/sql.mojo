@@ -745,7 +745,7 @@ struct _Parser(Movable):
     def node(mut self, kind: Int, text: String, a: Int, b: Int, c: Int, t: Token, flag: Bool = False) raises -> Int:
         var d = 0
         for k in [a, b, c]:
-            if k >= 0 and kind != X_CALL:                   # (a call's `a` is a flag, its arguments are items)
+            if k >= 0 and kind != X_CALL and kind != X_PARAM:   # (a call's `a` is a flag, its arguments are items; a `?`'s `a` is its number)
                 d = max(d, self.depths[k])
         if d + 1 > MAX_DEPTH:
             raise _tok_error(t, "this expression is " + String(d + 1) + " levels deep, more than the " + String(MAX_DEPTH) +
