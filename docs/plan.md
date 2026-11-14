@@ -172,12 +172,12 @@ Design: 1.4 · Needs: F-233 · Touches: header, capi (every function's error pat
 - [x] (2026-11-14) Python: `robot/errors.py`, the hierarchy of the design's table, each also its builtin; `EmbedderMismatch` moved there (search re-exports it), plugin errors keep ModuleNotFoundError / TypeError; `EngineError` / `native.NoGPUError` aliases kept; `tests/test_robot_errors.py`: one real failing call per status reachable (all but PLUGIN from C; NO_GPU with the GPU hidden), stderr empty; CLI `{"error": {code, message, hint}}` with --json, one line otherwise, exit 1 / 2 (D-W234-7)
 - [x] (2026-11-14) existing tests that expect `ValueError` / `FileNotFoundError` / `EngineError` pass unchanged; changed only where the ticket changes the code (budget and width refusals in tests/c/test_robot_capi.c, the symbol count)
 
-## F-235 the Arrow C Data Interface in and out; zero-copy tables in Python [todo] (wave 2, parallel-safe with F-236)
+## F-235 the Arrow C Data Interface in and out; zero-copy tables in Python [out: done 2026-11-14, review pending; in: open] (wave 2, parallel-safe with F-236)
 Design: 1.3, 4.5 · Needs: F-234 · Touches: new mojo/omxcore/arrowc.mojo, header + capi (own section), robot/_lib.py Result
-- [ ] `omx_result_arrow_stream` / `omx_result_arrow` export every kind (INT, FLOAT, VECTOR, TEXT as dictionary zero copy; BOOL, DATE, DECIMAL converted); the release callback keeps the SharedTable alive (a test frees the dataset and the result, then reads the arrays)
-- [ ] `omx_result_from_arrow_stream` imports a stream into a SharedTable (the reader plugins' path), every kind, nulls, chunked
-- [ ] `ds.episodes` / `ds.frames` / `ds.sql(...)` come back through it: equal to today's copies on the four cached datasets; the frames table's `observation.state` buffer address equals the engine's (zero copy proven)
-- [ ] `nanoarrow`-free: the C test builds the structs from the header alone
+- [x] (2026-11-14) `omx_result_arrow_stream` / `omx_result_arrow` (+ `omx_dataset_table_arrow[_stream]`, `omx_result_column_data`) export every kind (INT, FLOAT, VECTOR, TEXT as dictionary zero copy; BOOL, DATE, DECIMAL, wide totals converted); the release callback keeps the SharedTable alive (the C test and tests/test_robot_arrow.py free the dataset and the result, then read the arrays; a moved child outlives its parent); 67 symbols (D-W235-1..4)
+- [ ] `omx_result_from_arrow_stream` imports a stream into a SharedTable (the reader plugins' path), every kind, nulls, chunked (D-W235-5: left for F-241, its first caller)
+- [x] (2026-11-14) `ds.episodes` / `ds.frames` / `ds.sql(...)` come back through it (native.Dataset.table / sql, Result.to_arrow / to_reader / `__arrow_c_stream__`; the copy path kept as `copy=True`): equal to today's copies on the four cached datasets (SO-100 x3, LIBERO) and to pyarrow reading the Parquet; the frames table's `observation.state`, `index`, `timestamp` and a TEXT column's index buffer addresses equal the engine's; Polars and DuckDB read a Result directly
+- [x] (2026-11-14) `nanoarrow`-free: the C test builds the structs from the header alone (offsets checked with `_Static_assert`)
 
 ## F-236 the Python entry point: `robot.open` over the native library; the reference becomes the oracle [todo] (wave 2, parallel-safe with F-235)
 Design: 1.1, 1.2, 3.2 · Needs: F-234 · Touches: robot/ (new dataset.py, frames.py, hub.py, __init__.py), robot/_ref/ (the reference moved), tests that import the reference, header + capi (own section)

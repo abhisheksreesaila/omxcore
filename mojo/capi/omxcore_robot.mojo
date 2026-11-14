@@ -1304,3 +1304,115 @@ def omx_dataset_export_moments(h: Int, episodes: Int, t0: Int, t1: Int, n: Int, 
         return OMX_OK
     except err:
         return _export_error(err)
+
+
+# ---- the Arrow C Data Interface (F-235): its own block (omxcore/arrowc.mojo does the work; this block checks and codes) ----
+#
+# A result or a dataset table goes out as ArrowSchema + ArrowArray (a struct array of the columns) or as an ArrowArrayStream of
+# batches; the buffers of INT, FLOAT, TEXT codes and VECTOR rows are the engine's own, kept alive by the exported structs until
+# the consumer releases them, so the result and the dataset may be freed first (docs/c-api.md, "Arrow").
+
+from omxcore.arrowc import (export_schema as _arrow_schema, export_array as _arrow_array, export_stream as _arrow_stream,
+                            release_schema as _arrow_release_schema, mark_schema_released as _arrow_mark_schema,
+                            mark_array_released as _arrow_mark_array, mark_stream_released as _arrow_mark_stream,
+                            column_data as _arrow_column_data)
+from omxcore.table import Table as _ArrowTable
+
+
+def _arrow_table(t: SharedTable, schema: Int, array: Int, what: String) -> Int32:
+    try:
+        if schema != 0:
+            _arrow_schema(t, schema)
+        if array != 0:
+            try:
+                _arrow_array(t, array, 0, t.rows())
+            except e:
+                if schema != 0:
+                    _arrow_release_schema(schema)
+                raise e^
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FAILED, what)
+
+
+def _arrow_dataset_table(h: Int, name: Int, what: String, mut into: SharedTable) -> Int32:
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, what + ": NULL handle")
+    if name == 0:
+        return _set_error(OMX_E_ARG, what + ": name is NULL")
+    var d = _DsP(unsafe_from_address=h)
+    var n = _c_text(name)
+    if n == "episodes":
+        into = d[].ds.episodes
+    elif n == "frames":
+        into = d[].ds.frames
+    elif n == "tasks":
+        into = d[].ds.tasks
+    else:
+        return _set_error(OMX_E_ARG, what + ": no table `" + n + "` (episodes, frames, tasks)")
+    return OMX_OK
+
+
+@export
+def omx_result_arrow(r: Int, schema: Int, array: Int) abi("C") -> Int32:
+    """The result as an Arrow struct array of its columns: its schema into *schema, its data into *array (either may be NULL, not both)."""
+    _arrow_mark_schema(schema)
+    _arrow_mark_array(array)
+    if schema == 0 and array == 0:
+        return _set_error(OMX_E_ARG, "omx_result_arrow: schema and array are both NULL")
+    if r == 0:
+        return _set_error(OMX_E_HANDLE, "omx_result_arrow: NULL handle")
+    return _arrow_table(_ResP(unsafe_from_address=r)[].t, schema, array, "omx_result_arrow")
+
+
+@export
+def omx_result_arrow_stream(r: Int, chunk_rows: Int, dst: Int) abi("C") -> Int32:
+    """The result as an ArrowArrayStream of batches of chunk_rows rows (0: one batch of every row)."""
+    _arrow_mark_stream(dst)
+    if dst == 0:
+        return _set_error(OMX_E_ARG, "omx_result_arrow_stream: out is NULL")
+    if r == 0:
+        return _set_error(OMX_E_HANDLE, "omx_result_arrow_stream: NULL handle")
+    if chunk_rows < 0:
+        return _set_error(OMX_E_ARG, "omx_result_arrow_stream: chunk_rows is " + String(chunk_rows) + " (0: one batch, or rows a batch)")
+    _arrow_stream(_ResP(unsafe_from_address=r)[].t, chunk_rows, dst)
+    return OMX_OK
+
+
+@export
+def omx_dataset_table_arrow(h: Int, name: Int, schema: Int, array: Int) abi("C") -> Int32:
+    """omx_result_arrow of the dataset's table `name` ("episodes", "frames", "tasks"), without a result handle."""
+    _arrow_mark_schema(schema)
+    _arrow_mark_array(array)
+    if schema == 0 and array == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_table_arrow: schema and array are both NULL")
+    var t = _ArrowTable().share()
+    var rc = _arrow_dataset_table(h, name, "omx_dataset_table_arrow", t)
+    if rc != OMX_OK:
+        return rc
+    return _arrow_table(t, schema, array, "omx_dataset_table_arrow")
+
+
+@export
+def omx_dataset_table_arrow_stream(h: Int, name: Int, chunk_rows: Int, dst: Int) abi("C") -> Int32:
+    """omx_result_arrow_stream of the dataset's table `name`, without a result handle."""
+    _arrow_mark_stream(dst)
+    if dst == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_table_arrow_stream: out is NULL")
+    if chunk_rows < 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_table_arrow_stream: chunk_rows is " + String(chunk_rows) + " (0: one batch, or rows a batch)")
+    var t = _ArrowTable().share()
+    var rc = _arrow_dataset_table(h, name, "omx_dataset_table_arrow_stream", t)
+    if rc != OMX_OK:
+        return rc
+    _arrow_stream(t, chunk_rows, dst)
+    return OMX_OK
+
+
+@export
+def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
+    """The engine's own storage of column c (int64 slots, or a VECTOR's float32 rows); NULL on an error or for an empty column."""
+    var rc = _col(r, c, "omx_result_column_data")
+    if rc != OMX_OK:
+        return 0
+    return _arrow_column_data(_ResP(unsafe_from_address=r)[].t, c)

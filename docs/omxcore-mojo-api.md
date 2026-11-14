@@ -1082,6 +1082,7 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
 | `omx_dataset_open / sql / table / frames / frames_device / frame_size / decoders_open / free`, `omx_result_*` | `LeRobotDataset` (`robot/readers/lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
 | `omx_dataset_export / export_moments` | `export` / `export_moments` (`robot/export.mojo`, section 8f, "Export") |
+| `omx_result_arrow / arrow_stream`, `omx_dataset_table_arrow / table_arrow_stream`, `omx_result_column_data` | `export_schema` / `export_array` / `export_stream` (`arrowc.mojo`, F-235): a `SharedTable` as Arrow C structs |
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
@@ -1097,6 +1098,16 @@ context)` adds context and keeps the code in front, and `failure(e, default)` ta
 prefix). The C binding maps by that prefix only (`tests/test_robot_errors.py` checks no message words are tested there);
 `sql_failure` gives the SQL front end's shared messages their code in one place. The constants `OMX_E_ARG` ..
 `OMX_E_PLUGIN` (-1 .. -11) are the header's; `code_name(status)` their names.
+
+**Arrow out (F-235, `arrowc.mojo`).** `export_schema(t, addr)`, `export_array(t, addr, start, n)` and `export_stream(t, chunk_rows, addr)`
+write a `SharedTable` into caller-owned `ArrowSchema` / `ArrowArray` / `ArrowArrayStream` structs (the Arrow C Data Interface; offsets in
+the module's docstring): a struct array whose children are the columns. INT (int64), FLOAT (float64), TEXT's codes (the int64 indices of
+a dictionary over utf8 words, the words copied) and VECTOR (fixed_size_list<float32, d>) point at the table's own `values` / `vecs` and
+validity bitmaps; BOOL (bits), DATE (date32) and DECIMAL (decimal128(18, s); a wide column decimal128(38, s)) are converted for the rows
+exported. Every exported node's `private_data` holds the blocks it allocated and, when its buffers point into the engine, a copy of the
+`SharedTable` (an atomic reference), so the arrays outlive every engine handle and a moved child outlives its parent; `release_schema` /
+`release_array` free a node and its unreleased children and set `release` to NULL (again: nothing). The core module imports nothing of
+robot/; the C binding codes its errors. The rules for C callers: docs/c-api.md, "Tables through the Arrow C Data Interface".
 ## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `robot/json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
@@ -1146,6 +1157,10 @@ and again; the reference's `rglob` does not follow them either), at most `PARQUE
 (100,000) files of one kind and `WALK_MAX_ENTRIES` (1,000,000) entries of any kind walked; `data/` and `meta/episodes/` themselves must
 resolve inside the folder. What it does not do: it does not check what the files hold beyond parsing them (a malformed file raises), and
 it trusts the user's own Hugging Face cache (a file reached through a snapshot's blobs is that download).
+
+**The tables in Python and C** go out through the Arrow C Data Interface (F-235, section 8e): `native.Dataset.table("frames")` is a
+pyarrow table whose `observation.state` floats, INT / FLOAT slots and TEXT codes are the dataset's own buffers (zero copy), alive after
+the dataset is closed.
 
 **Frames.** Each row's file and time come from the episodes table: seconds from the episode's start, clamped to `[0, to - from - 1 ms]`
 (robot/decode.py's rule). A `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders` (`MAX_DECODERS`, 16) at

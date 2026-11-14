@@ -190,6 +190,7 @@ then per column: `omx_result_valid` (1 a value, 0 NULL), `omx_result_int64` (INT
 days since 1970; BOOL 0 / 1; TEXT as dictionary codes, with `omx_result_word_count` / `omx_result_word(code)` for the
 words), `omx_result_float64` (FLOAT), `omx_result_vectors` (VECTOR: rows * dim float32, row-major). A buffer is at least
 rows (or rows * dim) values; a smaller one, or a reader of another kind, is `OMX_E_ARG`. A result outlives its dataset.
+For Arrow consumers the same tables also go out zero copy through the Arrow C Data Interface (F-235, the next section).
 
 **Frames.** `omx_dataset_frames(d, camera, episodes, times, n, dst, dst_bytes)` returns uint8 `(n, 3, H, W)` for n
 (episode, seconds) rows, seconds from each episode's start clamped into it (`[0, to - from - 1 ms]`, as
@@ -229,7 +230,7 @@ From Python (`omxcore.robot.native.Dataset`):
 with native.Dataset(folder) as ds:
     ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")           # a pyarrow Table
     ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 10', [q])
-    ds.table("frames")                                                         # the whole table (VECTOR as fixed_size_list)
+    ds.table("frames")                                                         # the whole table, zero copy (F-235; VECTOR as fixed_size_list)
     ds.frames(17, [0.0, 0.5])                                                  # uint8 (2, 3, H, W), first camera
     ds.frames_at([(0, 1.0), (49, 2.5)], "observation.images.wrist")
 ```
@@ -259,6 +260,72 @@ other refusals `ValueError`.
 Tests: `tests/c/test_robot_capi.c` (every function and its error paths on SO-100 pick-place),
 `tests/test_robot_export_native.py` (lerobot loads the export), `tests/test_robot_dataset_native.py` (robotics env: the tables equal `omxcore.robot.open_lerobot` column by column on
 SO-100 and LIBERO, SQL equals DuckDB over the reference's tables, frames within 3/255 of `robot/decode.py`).
+
+## Tables through the Arrow C Data Interface (F-235)
+
+A result, or a dataset's table, also goes out as the Arrow project's C structs, so pyarrow, Polars, DuckDB, arrow-rs or
+nanoarrow read it with no copy of its big columns and no Arrow library on the engine's side. The structs
+(`struct ArrowSchema`, `struct ArrowArray`, `struct ArrowArrayStream`) are declared in `omxcore_robot.h` under the spec's
+own guards (`ARROW_C_DATA_INTERFACE`, `ARROW_C_STREAM_INTERFACE`), so they come from the header alone, or from Arrow's own
+header when a program includes that first. The spec: <https://arrow.apache.org/docs/format/CDataInterface.html>.
+
+| Call | What it writes |
+| --- | --- |
+| `omx_result_arrow(r, &schema, &array)` | the result as one struct array (`"+s"`, a child a column); either pointer may be NULL |
+| `omx_result_arrow_stream(r, chunk_rows, &stream)` | an `ArrowArrayStream` of batches of `chunk_rows` rows (0: one batch; no rows: no batch) |
+| `omx_dataset_table_arrow(d, "frames", &schema, &array)` | the same for a dataset's table, without a result handle |
+| `omx_dataset_table_arrow_stream(d, "frames", chunk_rows, &stream)` | the stream form |
+| `omx_result_column_data(r, c)` | the engine's own buffer of column c (what the zero-copy buffers point at) |
+
+| Engine kind | Arrow type (format) | Crosses |
+| --- | --- | --- |
+| INT | int64 (`l`) | **zero copy**: the engine's value slots |
+| FLOAT | float64 (`g`) | **zero copy**: the slots hold the float64's bits |
+| TEXT | dictionary: int64 indices (`l`) over utf8 words (`u`; large_utf8 `U` past 2^31 - 1 bytes) | indices **zero copy** (the codes); the words copied once a call |
+| VECTOR | fixed_size_list<float32, d> (`+w:d`, child `item` `f`) | **zero copy**: the row-major float32 rows |
+| BOOL | boolean (`b`) | converted: bits from the 0 / 1 slots |
+| DATE | date32 (`tdD`) | converted: int32 days |
+| DECIMAL | decimal128(18, scale) (`d:18,s`) | converted: 16-byte little-endian integers (18 digits: the old copy path's type) |
+| a total past int64 (wide SUM) | decimal128(38, scale) (`d:38,s`) | converted from the lower and upper words |
+
+Validity bitmaps are the engine's own (Arrow's layout already) for zero-copy columns; a column with no NULL in the rows
+exported has no bitmap. In a batch that does not start at row 0 the zero-copy columns carry `offset` = its first row; the
+converted ones start at 0 (their bitmap shifted when the batch does not start on a byte).
+
+**Ownership, the spec's release rules.** What these calls write is yours to release, once, through its own `release`
+callback; a released struct has `release == NULL` (this library's callbacks do nothing when called again). Each exported
+array holds a reference to the engine's columns itself, so `omx_result_free` and `omx_dataset_free` may come first: the
+arrays stay valid until released. A child may be moved out of an array (the spec's "moving child arrays") and released
+after its parent; release may run on any thread. On a failure the outputs are left released. Errors: `OMX_E_HANDLE`,
+`OMX_E_ARG` (NULL outputs, a negative `chunk_rows`, an unknown table), `OMX_E_FAILED` (out of memory for the dictionaries
+or converted buffers); a stream's `get_schema` / `get_next` return 0 or `ENOMEM` with `get_last_error` saying why.
+
+```
+struct ArrowArrayStream st;
+if (omx_dataset_table_arrow_stream(d, "frames", 65536, &st) != OMX_OK) fprintf(stderr, "%s\n", omx_last_error());
+omx_dataset_free(d);                                   /* the stream keeps the table */
+struct ArrowSchema sch;
+struct ArrowArray batch;
+st.get_schema(&st, &sch);
+while (st.get_next(&st, &batch) == 0 && batch.release != NULL) {
+    /* batch.children[c]->buffers[1] is the engine's int64 / float64 / float32 data, from batch.children[c]->offset */
+    batch.release(&batch);
+}
+sch.release(&sch);
+st.release(&st);
+```
+
+From Python, `native.Dataset.table(name)`, `.sql(query)` and `Result.to_arrow()` come back through the stream
+(`pa.RecordBatchReader._import_from_c`): pyarrow tables whose buffers are the engine's, alive after the dataset is
+closed; `Result.to_reader(chunk_rows)` / `Dataset.table_reader(name, chunk_rows)` give the batches, and a `Result` has
+`__arrow_c_stream__`, so `polars.DataFrame(result)` and DuckDB's `FROM result` read it directly. TEXT columns are
+dictionary columns (`.cast(pa.string())` decodes them). The column-by-column copy stays for one release:
+`to_arrow(copy=True)`, `table(name, copy=True)`, and it is used by a library built before F-235.
+Tests: `tests/c/test_robot_capi.c` (`test_arrow`: struct offsets from the header alone, zero-copy addresses, reads after
+both frees, a moved child, a stream in 5,000-row batches, BOOL / DATE / DECIMAL and NULLs in 13-row batches),
+`mojo/tests/test_arrowc.mojo` (every kind with NULLs, a NULL vector row, a wide column, chunks off a byte boundary),
+`tests/test_robot_arrow.py` (pyarrow, Polars and DuckDB: equal to the copy path on the four cached datasets and to
+pyarrow reading the Parquet; the buffer addresses; many tables alive at once).
 
 ## A worked example in Python
 
