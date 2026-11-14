@@ -10,11 +10,12 @@ API; this module is one client of it, with the same rules as any other (docs/c-a
     ids, scores = idx.search(q, k=10, unit=UNIT_GROUP_MEAN, keep=bool_mask, exclude=[3, 9])
     with Video(path) as v:
         frames = v.frames([0.0, 1.5])                # uint8 (2, 3, H, W) on the host (NumPy)
-        dev = v.frames_device([0.0, 1.5])            # on the GPU: torch.as_tensor(dev, device="cuda") is zero copy
+        with v.frames_device([0.0, 1.5]) as dev:     # on the GPU: torch.as_tensor(dev, device="cuda") is zero copy
+            ...                                      # leaving the block waits for torch's work on it, then frees it
 
 The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of this checkout. Errors raise
 `EngineError` (a RuntimeError) with the C status and the library's message; FileNotFoundError for OMX_E_IO,
-ValueError for OMX_E_ARG.
+ValueError for OMX_E_ARG. Every method of a closed object raises `ClosedError` (a ValueError), as a closed file does.
 """
 from __future__ import annotations
 
@@ -43,6 +44,32 @@ class EngineError(RuntimeError):
 
 class NoGPUError(EngineError):
     pass
+
+
+class ClosedError(ValueError):
+    """A method was called on a VectorIndex, Video or DeviceFrames after close()."""
+
+
+class _Handle:
+    """An owned C handle: `_live()` is it, or ClosedError once closed."""
+    _h = None
+
+    def _live(self) -> C.c_void_p:
+        h = getattr(self, "_h", None)
+        if h is None or not h.value:
+            raise ClosedError(f"this {type(self).__name__} is closed")
+        return h
+
+    @property
+    def closed(self) -> bool:
+        h = getattr(self, "_h", None)
+        return h is None or not h.value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
 
 def library_path() -> Path:
@@ -120,7 +147,26 @@ def bitmap(mask) -> np.ndarray:
     return np.packbits(np.asarray(mask, bool), bitorder="little")
 
 
-class VectorIndex:
+def _keep_bitmap(keep, packed):
+    """`keep` (a boolean mask, one entry an id) or `packed` (a ready bitmap) as uint8 bytes, or None. Only a bool mask
+    is packed here: a uint8 array of 0 / 1 and a packed bitmap look alike, so any other dtype is refused."""
+    if keep is not None and packed is not None:
+        raise ValueError("pass keep= (a boolean mask) or bitmap= (packed bytes), not both")
+    if packed is not None:
+        b = np.asarray(packed)
+        if b.dtype != np.uint8 or b.ndim != 1:
+            raise TypeError(f"bitmap= is packed uint8 bytes (Arrow layout, see native.bitmap), got {b.dtype} {b.shape}")
+        return np.ascontiguousarray(b)
+    if keep is None:
+        return None
+    m = np.asarray(keep)
+    if m.dtype != np.bool_:
+        raise TypeError(f"keep= is a boolean mask with one entry an id, got dtype {m.dtype}: for 0 / 1 values pass "
+                        "keep=mask.astype(bool); for a packed bitmap pass bitmap=")
+    return bitmap(m.reshape(-1))
+
+
+class VectorIndex(_Handle):
     """`omx_vec`: float32 rows, a group id per row (optional), exact top-k on the GPU or the CPU."""
 
     def __init__(self, dim: int, model_id: str | None = None, normalized: bool = False):
@@ -136,43 +182,38 @@ class VectorIndex:
         return cls(embedder.dim, model_id=embedder.model_id, normalized=embedder.normalized)
 
     def close(self):
-        if getattr(self, "_h", None) and self._h.value:
+        if not self.closed:
             lib().omx_vec_free(self._h)
             self._h = C.c_void_p()
 
     __del__ = close
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-
     def set_embedder(self, model_id: str, dim: int, normalized: bool):
-        _check(lib().omx_vec_set_embedder(self._h, model_id.encode(), int(dim), int(bool(normalized))))
+        """Record the embedder (before any rows: the engine refuses it on an index that holds rows, OMX_E_STATE)."""
+        _check(lib().omx_vec_set_embedder(self._live(), model_id.encode(), int(dim), int(bool(normalized))))
 
     @property
     def model_id(self) -> str:
-        return lib().omx_vec_model_id(self._h).decode()
+        return lib().omx_vec_model_id(self._live()).decode()
 
     @property
     def normalized(self) -> bool:
-        return bool(lib().omx_vec_normalized(self._h))
+        return bool(lib().omx_vec_normalized(self._live()))
 
     @property
     def dim(self) -> int:
-        return lib().omx_vec_dim(self._h)
+        return lib().omx_vec_dim(self._live())
 
     @property
     def groups(self) -> int:
-        return lib().omx_vec_groups(self._h)
+        return lib().omx_vec_groups(self._live())
 
     @property
     def on_gpu(self) -> bool:
-        return bool(lib().omx_vec_on_gpu(self._h))
+        return bool(lib().omx_vec_on_gpu(self._live()))
 
     def __len__(self):
-        return lib().omx_vec_rows(self._h)
+        return lib().omx_vec_rows(self._live())
 
     def add_rows(self, vectors, groups=None):
         v = np.ascontiguousarray(vectors, dtype=np.float32)
@@ -183,41 +224,62 @@ class VectorIndex:
         g = None if groups is None else np.ascontiguousarray(groups, dtype=np.int64)
         if g is not None and g.shape != (len(v),):
             raise ValueError(f"OMX_E_ARG: {len(v)} rows but {g.shape} group ids")
-        _check(lib().omx_vec_add_rows(self._h, _addr(v), len(v), None if g is None else _addr(g)))
+        _check(lib().omx_vec_add_rows(self._live(), _addr(v), len(v), None if g is None else _addr(g)))
 
     def build(self, gpu: bool = True):
-        _check(lib().omx_vec_build(self._h, int(bool(gpu))))
+        _check(lib().omx_vec_build(self._live(), int(bool(gpu))))
 
     def group_vector(self, groups) -> np.ndarray:
         g = np.ascontiguousarray(groups, dtype=np.int64)
         out = np.empty(self.dim, np.float32)
-        _check(lib().omx_vec_group_vector(self._h, _addr(g), len(g), _addr(out)))
+        _check(lib().omx_vec_group_vector(self._live(), _addr(g), len(g), _addr(out)))
         return out
 
-    def search(self, q, k: int = 10, unit=UNIT_ROWS, keep=None, exclude=None, device="auto"):
+    def search(self, q, k: int = 10, unit=UNIT_ROWS, keep=None, exclude=None, device="auto", bitmap=None):
         """(ids int64, scores float32), best first. `unit`: UNIT_* or "rows" / "group_max" / "group_mean"; `keep` a
-        boolean mask over the unit's ids (rows, or groups for group_mean) or a ready bitmap (uint8); `exclude` group ids."""
+        boolean mask over the unit's ids (rows, or groups for group_mean), or `bitmap` the same filter already packed
+        (uint8, Arrow layout: `native.bitmap(mask)`); any non-bool `keep` raises TypeError. `exclude` group ids."""
+        h = self._live()
         unit = _UNITS[unit] if isinstance(unit, str) else int(unit)
         device = _DEVICES[device] if isinstance(device, str) else int(device)
         qv = np.ascontiguousarray(q, dtype=np.float32).reshape(-1)
-        kb = None
-        if keep is not None:
-            keep = np.asarray(keep)
-            kb = np.ascontiguousarray(keep if keep.dtype == np.uint8 else bitmap(keep))
+        kb = _keep_bitmap(keep, bitmap)
         ex = np.ascontiguousarray([] if exclude is None else exclude, dtype=np.int64)
         ids = np.empty(max(int(k), 1), np.int64)
         scores = np.empty(max(int(k), 1), np.float32)
         n = C.c_int64(0)
-        _check(lib().omx_vec_search(self._h, _addr(qv), qv.size, int(k), unit, None if kb is None else _addr(kb),
+        _check(lib().omx_vec_search(h, _addr(qv), qv.size, int(k), unit, None if kb is None else _addr(kb),
                                     0 if kb is None else kb.size, _addr(ex), ex.size, device, _addr(ids),
                                     _addr(scores), C.byref(n)))
         return ids[:n.value].copy(), scores[:n.value].copy()
 
 
-class DeviceFrames:
-    """`omx_frames`: uint8 (n, 3, H, W) in GPU memory, owned by this object (freed with it). Exposes
-    `__cuda_array_interface__`, so `torch.as_tensor(f, device="cuda")` or `cupy.asarray(f)` reads it without a copy;
-    keep this object alive while such a view is used."""
+def _wait_for_consumers(device_id: int):
+    """Wait for the work torch and CuPy queued on this device, when either has started CUDA in this process (neither
+    is imported here). torch.cuda.synchronize waits for every stream of the device, so a kernel still reading the
+    frames on a side stream finishes before the memory goes back to the engine."""
+    import sys
+    t = sys.modules.get("torch")
+    if t is not None and t.cuda.is_initialized():
+        t.cuda.synchronize(device_id)
+    cp = sys.modules.get("cupy")
+    if cp is not None:
+        try:
+            cp.cuda.Device(device_id).synchronize()
+        except Exception:                     # CuPy imported but without a working CUDA: it queued nothing
+            pass
+
+
+class DeviceFrames(_Handle):
+    """`omx_frames`: uint8 (n, 3, H, W) in GPU memory, owned by this object. Exposes `__cuda_array_interface__`, so
+    `torch.as_tensor(f, device="cuda")` or `cupy.asarray(f)` reads it without a copy; keep this object alive while
+    such a view is used.
+
+    The memory belongs to the engine's caching allocator: once freed, the next `frames_device` call may decode into
+    the same block at once. So the release waits for consumers first (the C rule, docs/c-api.md): `release()` /
+    `close()` / leaving a `with` block / garbage collection synchronise every stream torch or CuPy used on the device;
+    `release(stream=s)` waits on just that stream (anything with `.synchronize()`: a torch.cuda.Stream, a CuPy
+    stream, an event), for a consumer that knows the one stream it read the frames on."""
 
     def __init__(self, handle: C.c_void_p):
         self._h = handle
@@ -229,24 +291,39 @@ class DeviceFrames:
 
     @property
     def __cuda_array_interface__(self):
-        # the frames are complete when omx_video_frames_device returns: no stream to wait on
+        self._live()
+        # the frames are complete when omx_video_frames_device returns: no stream to wait on before reading
         return {"shape": self.shape, "typestr": "|u1", "data": (self.ptr, False), "version": 3, "strides": None,
                 "stream": None}
 
     def numpy(self) -> np.ndarray:
         out = np.empty(self.shape, np.uint8)
-        _check(lib().omx_frames_copy_to_host(self._h, _addr(out), out.size))
+        _check(lib().omx_frames_copy_to_host(self._live(), _addr(out), out.size))
         return out
 
+    def release(self, stream=None):
+        """Wait until consumers are done with the frames (`stream`, or every torch / CuPy stream on the device), then
+        hand the memory back to the engine. A second call does nothing."""
+        if self.closed:
+            return
+        if stream is not None:
+            stream.synchronize()
+        else:
+            _wait_for_consumers(self.device_id)
+        lib().omx_frames_free(self._h)
+        self._h = C.c_void_p()
+
     def close(self):
-        if getattr(self, "_h", None) and self._h.value:
-            lib().omx_frames_free(self._h)
-            self._h = C.c_void_p()
+        self.release()
 
-    __del__ = close
+    def __del__(self):
+        try:
+            self.release()
+        except Exception:                     # interpreter shutdown: torch may be half torn down
+            pass
 
 
-class Video:
+class Video(_Handle):
     """`omx_video`: one MP4 file, decoded on the GPU (NVDEC); the session is kept between calls."""
 
     def __init__(self, path):
@@ -256,33 +333,27 @@ class Video:
         self.path = str(path)
 
     def close(self):
-        if getattr(self, "_h", None) and self._h.value:
+        if not self.closed:
             lib().omx_video_free(self._h)
             self._h = C.c_void_p()
 
     __del__ = close
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-
     @property
     def width(self) -> int:
-        return lib().omx_video_width(self._h)
+        return lib().omx_video_width(self._live())
 
     @property
     def height(self) -> int:
-        return lib().omx_video_height(self._h)
+        return lib().omx_video_height(self._live())
 
     @property
     def frame_count(self) -> int:
-        return lib().omx_video_frame_count(self._h)
+        return lib().omx_video_frame_count(self._live())
 
     @property
     def duration(self) -> float:
-        return lib().omx_video_duration(self._h)
+        return lib().omx_video_duration(self._live())
 
     def frames(self, times) -> np.ndarray:
         """The frame played at each time (seconds in the file), uint8 (n, 3, H, W) on the host, in the order asked."""
@@ -290,7 +361,7 @@ class Video:
         for _ in range(2):                    # a file whose header states another size: the first call learns it
             out = np.empty((t.size, 3, self.height, self.width), np.uint8)
             try:
-                _check(lib().omx_video_frames(self._h, _addr(t), t.size, _addr(out), out.size))
+                _check(lib().omx_video_frames(self._live(), _addr(t), t.size, _addr(out), out.size))
                 return out
             except ValueError:
                 if out.shape[2:] == (self.height, self.width):
@@ -300,5 +371,5 @@ class Video:
     def frames_device(self, times) -> DeviceFrames:
         t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
         f = C.c_void_p()
-        _check(lib().omx_video_frames_device(self._h, _addr(t), t.size, C.byref(f)))
+        _check(lib().omx_video_frames_device(self._live(), _addr(t), t.size, C.byref(f)))
         return DeviceFrames(f)

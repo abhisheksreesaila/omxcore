@@ -65,6 +65,9 @@ def test_c_program_exercises_every_function(c_test, tmp_path):
     print(r.stdout)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert r.stdout.strip().splitlines()[-1].startswith("PASS")
+    # the header: "Nothing is printed". The program calls every error path (bad sizes, a 1M-frame request past the
+    # device's memory, a directory, truncated files), so anything the library or MAX wrote to stderr shows here
+    assert r.stderr == "", r.stderr[-3000:]
     if mp4 is not None and "nvdec 1" in r.stdout:
         assert "device frames equal the host frames" in r.stdout and "truncated to" in r.stdout
 
@@ -156,6 +159,8 @@ def test_ctypes_embedder_metadata_and_errors(lib, tmp_path):
     assert len(idx) == 2
     with pytest.raises(FileNotFoundError, match="cannot be opened"):
         native.Video(tmp_path / "missing.mp4")
+    with pytest.raises(FileNotFoundError, match="not a regular file"):
+        native.Video(tmp_path)                                         # a directory is OMX_E_IO, not a format error
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"\0\0\0\x08free" + b"x" * 50)
     if native.nvdec_available():
@@ -182,3 +187,62 @@ def test_the_worked_c_example_in_the_docs_runs(lib, tmp_path):
     lines = r.stdout.strip().splitlines()
     assert lines[0].startswith("episode 9 ") and [ln.split()[1] for ln in lines] == ["9", "5", "8"], r.stdout
     assert "cannot be opened" in r.stderr
+
+
+def test_ctypes_keep_is_a_bool_mask_and_bitmap_is_explicit(lib):
+    """A 0 / 1 uint8 mask and a packed bitmap look alike: only bool masks are packed, packed bytes go in bitmap=."""
+    from omxcore.robot import native
+    v = np.eye(8, dtype=np.float32)
+    with native.VectorIndex(8) as idx:
+        idx.add_rows(v)
+        idx.build(gpu=False)
+        q = np.arange(8, dtype=np.float32)                             # row r scores r
+        mask = np.zeros(8, bool)
+        mask[[1, 2]] = True
+        ids, _ = idx.search(q, 8, keep=mask, device="cpu")
+        assert list(ids) == [2, 1]
+        ids, _ = idx.search(q, 8, bitmap=native.bitmap(mask), device="cpu")
+        assert list(ids) == [2, 1]
+        ids, _ = idx.search(q, 8, keep=[False, True, True, False, False, False, False, False], device="cpu")
+        assert list(ids) == [2, 1]                                     # a list of bools is a bool mask
+        with pytest.raises(TypeError, match="boolean mask"):
+            idx.search(q, 8, keep=mask.astype(np.uint8), device="cpu")  # the ambiguous case
+        with pytest.raises(TypeError, match="boolean mask"):
+            idx.search(q, 8, keep=[0, 1, 1, 0, 0, 0, 0, 0], device="cpu")
+        with pytest.raises(TypeError, match="packed uint8"):
+            idx.search(q, 8, bitmap=mask, device="cpu")
+        with pytest.raises(ValueError, match="not both"):
+            idx.search(q, 8, keep=mask, bitmap=native.bitmap(mask), device="cpu")
+
+
+def test_ctypes_closed_objects_say_so(lib, tmp_path):
+    from omxcore.robot import native
+    idx = native.VectorIndex(4, model_id="example/m@1", normalized=False)
+    idx.close()
+    assert idx.closed
+    for get in (lambda: idx.model_id, lambda: idx.dim, lambda: idx.groups, lambda: idx.normalized,
+                lambda: idx.on_gpu, lambda: len(idx), lambda: idx.build(), lambda: idx.add_rows(np.ones((1, 4))),
+                lambda: idx.search(np.ones(4), 1), lambda: idx.set_embedder("m", 4, False)):
+        with pytest.raises(native.ClosedError, match="this VectorIndex is closed"):
+            get()
+    idx.close()                                                        # twice is fine
+
+
+def test_ctypes_embedder_only_on_an_empty_index(lib):
+    from omxcore.robot import native
+    with native.VectorIndex(2) as idx:
+        idx.add_rows(np.array([[3, 4]], np.float32))                   # length 5: never checked as unit length
+        with pytest.raises(native.EngineError, match="OMX_E_STATE: .*already holds 1 rows"):
+            idx.set_embedder("example/unit@1", 2, True)
+        assert (idx.model_id, idx.normalized) == ("", False)
+
+
+def test_c_getters_on_null_follow_one_rule(lib):
+    """Counts give OMX_E_HANDLE, flags 0 (false in C), pointers NULL; each sets the last error."""
+    from omxcore.robot import native
+    L = native.lib()
+    assert L.omx_vec_on_gpu(None) == 0 and b"omx_vec_on_gpu: NULL handle" in L.omx_last_error()
+    assert L.omx_vec_normalized(None) == 0 and b"omx_vec_normalized: NULL handle" in L.omx_last_error()
+    assert L.omx_vec_model_id(None) is None and b"omx_vec_model_id: NULL handle" in L.omx_last_error()
+    assert L.omx_vec_dim(None) == -2 and L.omx_vec_rows(None) == -2 and L.omx_vec_groups(None) == -2
+    assert L.omx_video_duration(None) == -1.0

@@ -6,8 +6,13 @@
 #
 # Skipped when the library is newer than its sources and the package (the stamp holds their hash). The library is
 # built in a private temporary file and published by rename, so a test or a program loading it never sees half a
-# file. Then the relocatable RUNPATH (scripts/set_runpath.sh: $ORIGIN/../.pixi/envs/default/lib first, so
-# build/ in a checkout finds the Mojo runtime of its own pixi env). Not committed: build/ is a build output.
+# file. Then a relocatable RUNPATH of two entries, nothing looser (the kernels_aot/ layouts of scripts/set_runpath.sh
+# reach four directories up, which a system install must not):
+#   $ORIGIN/../.pixi/envs/default/lib   build/ in a checkout finds the Mojo runtime of its own pixi env;
+#   $ORIGIN                             an install: the library sits in one directory with the two Mojo runtime
+#                                       libraries it needs (libKGENCompilerRTShared.so, libAsyncRTMojoBindings.so, and
+#                                       what they need from the same lib/), e.g. /opt/omxcore/lib (docs/c-api.md).
+# Not committed: build/ is a build output.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${1:-$root/build/libomxcore_robot.so}"
@@ -25,7 +30,7 @@ tmp="$(mktemp "$(dirname "$out")/.libomxcore_robot.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 mojo build --disable-warnings "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
 if [ "$(uname)" = "Linux" ]; then
-  bash "$root/scripts/set_runpath.sh" "$tmp" > /dev/null
+  patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
 fi
 chmod 755 "$tmp"
 mv -f "$tmp" "$out"

@@ -153,3 +153,59 @@ def test_frames_equal_pyav_and_device_frames_are_zero_copy(native, repo):
     assert (dev.numpy() == got).all()
     with pytest.raises(ValueError, match="past the end"):
         native.Video(path).frames([1e9])
+
+
+class _NoWait:
+    """A stream that does not wait: release(stream=_NoWait()) frees at once (the unsafe order, for the control)."""
+
+    def synchronize(self):
+        pass
+
+
+def test_release_waits_for_torch_before_the_engine_reuses_the_block(native):
+    """omx_frames_free hands the block back to MAX's caching allocator at once and the next frames_device decodes into
+    it on the engine's stream. A torch kernel still queued on its own stream must therefore finish first: DeviceFrames
+    .release() (and close / `with` / GC) synchronises torch's streams on the device, release(stream=s) waits on s.
+    The control frees without waiting and shows the hazard is real whenever the allocator hands back the same block."""
+    if not native.nvdec_available():
+        pytest.skip("no NVDEC")
+    from capi_common import libero_mp4
+    path = libero_mp4()
+    if path is None:
+        pytest.skip("no LIBERO video in the Hugging Face cache")
+    with native.Video(path) as v:
+        a_times, b_times = [0.0] * 8, [v.duration / 2] * 8
+        want_a, want_b = v.frames(a_times), v.frames(b_times)
+        assert not (want_a == want_b).all()
+        outcome = {}
+        for how in ("release()", "release(stream=s)", "with block", "no wait (control)"):
+            dev = v.frames_device(a_times)
+            ptr = dev.ptr
+            s = torch.cuda.Stream()
+            with torch.cuda.stream(s):
+                t = torch.as_tensor(dev, device="cuda")
+                torch.cuda._sleep(int(1e9))                            # the consumer is still busy on its stream
+                out = t.clone()                                        # ... and reads the frames after that
+            del t
+            if how == "release()":
+                dev.release()
+            elif how == "release(stream=s)":
+                dev.release(stream=s)
+            elif how == "with block":
+                with dev:
+                    pass
+            else:
+                dev.release(stream=_NoWait())
+            assert dev.closed
+            nxt = v.frames_device(b_times)                             # may decode into the block just freed
+            reused = nxt.ptr == ptr
+            s.synchronize()
+            got = out.cpu().numpy()
+            outcome[how] = (reused, bool((got == want_a).all()))
+            nxt.release()
+        print("(block reused, consumer read the right frames):", outcome)
+        for how in ("release()", "release(stream=s)", "with block"):
+            assert outcome[how][1], (how, outcome)
+        reused, right = outcome["no wait (control)"]
+        if reused:
+            assert not right, "the control should have read the next call's frames"

@@ -11,12 +11,17 @@
  * text into float32 rows and hands them in with omx_vec_add_rows; see "Embedder plugins" below and docs/c-api.md.
  *
  * Linking: cc app.c -I include -L build -lomxcore_robot -Wl,-rpath,<dir of the library>. The library needs the Mojo
- * runtime libraries (libKGENCompilerRTShared.so and friends), found through its RUNPATH in the pixi environment or a
- * pip / conda install (scripts/set_runpath.sh). No Python is linked.
+ * runtime libraries (libKGENCompilerRTShared.so, libAsyncRTMojoBindings.so and what they load), found through its
+ * RUNPATH: $ORIGIN/../.pixi/envs/default/lib (build/ in a checkout) and $ORIGIN (an install: put the library in one
+ * directory with those runtime libraries, see docs/c-api.md). No Python is linked.
+ * Unloading: the per-thread error message is freed by a destructor that lives in the library, so do not dlclose it
+ * while any thread that called it is still alive.
  *
  * Conventions, for every function:
- *   - Status: functions return omx_status, 0 (OMX_OK) on success and a negative OMX_E_* code on failure. Getters that
- *     return a count return it (>= 0), or a negative OMX_E_* code for a NULL handle.
+ *   - Status: functions return omx_status, 0 (OMX_OK) on success and a negative OMX_E_* code on failure.
+ *   - Getters (one rule): given a NULL handle a getter sets the last error and returns a value no real answer has
+ *     that is false in C where the getter is a flag: counts and sizes OMX_E_HANDLE (negative), flags
+ *     (omx_vec_normalized, omx_vec_on_gpu) 0, pointers NULL / 0, omx_video_duration -1.0.
  *   - Errors: a failing call sets the calling thread's last error, read with omx_last_error(). A successful call
  *     leaves it unchanged, so read it right after the failing call. Nothing is printed and nothing aborts the
  *     process: bad arguments, missing files and malformed or truncated MP4 files come back as codes.
@@ -53,8 +58,9 @@ typedef int32_t omx_status;
 
 int32_t omx_robot_abi_version(void);
 
-/* The calling thread's last error message (UTF-8, NUL-terminated); "" when no call on this thread has failed. The
- * string is owned by the library and valid until the next failing call on the same thread. */
+/* The calling thread's last error message (UTF-8, NUL-terminated); "" when no call on this thread has failed. Never
+ * NULL (if the message could not be copied it reads "out of memory ..."). The string is owned by the library and
+ * valid until the next failing call on the same thread, or until the thread ends. */
 const char *omx_last_error(void);
 
 int32_t omx_gpu_available(void);         /* 1 when the engine can use a GPU here, else 0 */
@@ -81,7 +87,9 @@ void       omx_vec_free(omx_vec *h);
  * the index has no groups. Every row has a group id or none does. Both arrays are copied. Group ids need not be
  * dense: an id with no rows is simply never an answer. If the index records a normalised embedder
  * (omx_vec_set_embedder), a row whose squared length is off 1 by more than 2e-3 is refused (OMX_E_ARG) and nothing
- * is added. Adding rows unbuilds the index: call omx_vec_build again before searching. */
+ * is added. Without a normalised embedder the values are not checked: a row holding a NaN or an infinity is
+ * accepted, its scores are NaN and it is never an answer (nor is a group whose mean it makes NaN). Adding rows
+ * unbuilds the index: call omx_vec_build again before searching. */
 omx_status omx_vec_add_rows(omx_vec *h, const float *vectors, int64_t n, const int64_t *groups);
 
 /* Group order and per-group mean vectors; with use_gpu = 1 and a GPU present, one upload of everything a search
@@ -91,7 +99,7 @@ omx_status omx_vec_build(omx_vec *h, int64_t use_gpu);
 int64_t omx_vec_dim(const omx_vec *h);
 int64_t omx_vec_rows(const omx_vec *h);
 int64_t omx_vec_groups(const omx_vec *h);   /* after build: max group id + 1; 0 without groups or before build */
-int32_t omx_vec_on_gpu(const omx_vec *h);   /* 1 when the last build uploaded the index to the GPU */
+int32_t omx_vec_on_gpu(const omx_vec *h);   /* 1 when the last build uploaded the index to the GPU; 0 for NULL */
 
 /* The query for "like these groups": the mean of the groups' (normalised) mean vectors, normalised, written into
  * out_q[dim]. n >= 1 group ids, each 0 .. omx_vec_groups(h) - 1. Needs omx_vec_build. */
@@ -129,10 +137,11 @@ typedef struct omx_embedder_info {
 } omx_embedder_info;
 
 /* Record the embedder that makes this index's rows. dim must equal the index's (OMX_E_ARG otherwise); normalized is
- * 0 or 1; model_id (1 .. 4096 bytes, copied). Call it before adding rows so the normalisation check covers them all. */
+ * 0 or 1; model_id (1 .. 4096 bytes, copied). Only on an empty index: once rows were added it is OMX_E_STATE (they
+ * were never checked against it), so the normalisation check covers every row. */
 omx_status  omx_vec_set_embedder(omx_vec *h, const char *model_id, int64_t dim, int64_t normalized);
 const char *omx_vec_model_id(const omx_vec *h);   /* owned by the handle; "" before omx_vec_set_embedder; NULL for NULL */
-int32_t     omx_vec_normalized(const omx_vec *h); /* 1 / 0 as recorded */
+int32_t     omx_vec_normalized(const omx_vec *h); /* 1 / 0 as recorded; 0 for NULL */
 
 /* ---- video ----------------------------------------------------------------------------------------------------- */
 
@@ -140,7 +149,8 @@ typedef struct omx_video omx_video;
 typedef struct omx_frames omx_frames;
 
 /* Open an MP4 file for decoding on the GPU (device 0): reads and checks its sample table and starts an NVDEC session
- * that is kept between omx_video_frames calls. Errors: OMX_E_IO (cannot open), OMX_E_NO_GPU (no NVDEC),
+ * that is kept between omx_video_frames calls. Errors: OMX_E_IO (missing, not a regular file such as a directory, no
+ * permission), OMX_E_NO_GPU (no NVDEC),
  * OMX_E_FORMAT (malformed or truncated file: every table and byte range is checked here, before any decode),
  * OMX_E_UNSUPPORTED (a codec other than AV1). *out = the handle (NULL on failure). */
 omx_status omx_video_open(const char *path, omx_video **out);
@@ -154,9 +164,12 @@ double  omx_video_duration(const omx_video *h);     /* seconds: the latest time 
 /* The frame played at each of n times (seconds in the file, 0 .. duration; 1 <= n <= 1,048,576), uint8 planar RGB
  * (n, 3, height, width) in C order, copied into your host buffer `dst` of dst_bytes >= n * 3 * height * width.
  * Times may come in any order and repeat; the output keeps your order. A NaN or a time past the end is OMX_E_ARG.
- * The size: read omx_video_width / omx_video_height before the call; in the rare file whose header states another
- * size than its pictures, the first call learns the real one and returns OMX_E_ARG if dst is then too small:
- * read the size again and retry. */
+ * The size: read omx_video_width / omx_video_height before the call; dst_bytes is checked against them before
+ * anything is decoded. In the rare file whose header states another size than its pictures, the first call learns
+ * the real one and returns OMX_E_ARG if dst is then too small: read the size again and retry.
+ * Device memory: the frames are decoded into one device buffer of the output's size, so a call whose output does
+ * not fit what the GPU can give now (90% of its free memory) is OMX_E_ARG before any allocation; ask for fewer
+ * frames a call. */
 omx_status omx_video_frames(omx_video *h, const double *times, int64_t n, uint8_t *dst, int64_t dst_bytes);
 
 /* As omx_video_frames, but the frames stay in device memory: *out = an omx_frames handle you free with
@@ -167,7 +180,13 @@ omx_status omx_video_frames(omx_video *h, const double *times, int64_t n, uint8_
  *   - The frames are complete when this call returns (the engine synchronises its stream), so no stream ordering is
  *     needed before reading them.
  *   - The memory is valid until omx_frames_free, independent of the omx_video it came from (the video may be freed
- *     first). Do not free it with cudaFree; do not write past its size. Writing into it is allowed (it is yours). */
+ *     first). Do not free it with cudaFree; do not write past its size. Writing into it is allowed (it is yours).
+ *   - Before omx_frames_free, finish every read: synchronise the stream your kernels read it on (cudaStreamSynchronize,
+ *     or record an event after the last kernel and cudaEventSynchronize it). The memory belongs to the engine's
+ *     caching allocator: omx_frames_free hands it back at once and the next omx_video_frames_device may decode into
+ *     the same block on the engine's own stream, which knows nothing of yours, so a kernel still queued on your
+ *     stream would read other frames. The same holds for writes.
+ *   - One call's frames must fit the GPU's free memory, as for omx_video_frames (OMX_E_ARG before any allocation). */
 omx_status omx_video_frames_device(omx_video *h, const double *times, int64_t n, omx_frames **out);
 uintptr_t  omx_frames_device_ptr(const omx_frames *f);          /* 0 for NULL */
 omx_status omx_frames_shape(const omx_frames *f, int64_t out4[4]);   /* n, 3, height, width */
