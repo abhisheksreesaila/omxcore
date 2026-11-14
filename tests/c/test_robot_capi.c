@@ -42,6 +42,19 @@ static int checks = 0;
         CHECK(strstr(omx_last_error(), (word)) != NULL, "message '%s' lacks '%s'", omx_last_error(), (word)); \
     } while (0)
 
+/* an OMX_E_BUDGET refusal (F-234): the status, the message, the numbers (needed > usable, fewer frames fit than were asked
+ * for) and the hint naming how many fit */
+#define BUDGET(call, asked, word)                                                                            \
+    do {                                                                                                     \
+        FAILS(call, OMX_E_BUDGET, word);                                                                     \
+        int64_t b_[3] = {0, 0, 0};                                                                           \
+        CHECK(omx_last_error_budget(b_) == 1, "a budget refusal carries its numbers");                       \
+        CHECK(b_[0] > b_[1] && b_[1] >= 0 && b_[2] >= 0 && b_[2] < (asked), "needed %lld usable %lld fit %lld", \
+              (long long)b_[0], (long long)b_[1], (long long)b_[2]);                                         \
+        CHECK(strstr(omx_last_error_hint(), b_[2] > 0 ? "ask for at most" : "not even one frame") != NULL,     \
+              "hint '%s'", omx_last_error_hint());                                                           \
+    } while (0)
+
 #define OK(call)                                                                                             \
     do {                                                                                                     \
         omx_status rc_ = (call);                                                                             \
@@ -186,6 +199,41 @@ static omx_vec *make_index(int use_gpu) {
     return h;
 }
 
+/* F-234: the error model. Every code has a name; the message carries no code prefix; a hint where the fix is obvious, ""
+ * otherwise; budget numbers only after a budget refusal; reading them sets no error. */
+static void test_error_model(void) {
+    CHECK(OMX_ROBOT_ABI_VERSION == 2 && omx_robot_abi_version() == 2, "ABI 2");
+    static const struct { omx_status s; const char *name; } names[] = {
+        {OMX_OK, "OMX_OK"}, {OMX_E_ARG, "OMX_E_ARG"}, {OMX_E_HANDLE, "OMX_E_HANDLE"}, {OMX_E_STATE, "OMX_E_STATE"},
+        {OMX_E_NO_GPU, "OMX_E_NO_GPU"}, {OMX_E_IO, "OMX_E_IO"}, {OMX_E_FORMAT, "OMX_E_FORMAT"},
+        {OMX_E_UNSUPPORTED, "OMX_E_UNSUPPORTED"}, {OMX_E_FAILED, "OMX_E_FAILED"}, {OMX_E_BUDGET, "OMX_E_BUDGET"},
+        {OMX_E_MISMATCH, "OMX_E_MISMATCH"}, {OMX_E_PLUGIN, "OMX_E_PLUGIN"}};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        CHECK(strcmp(omx_status_name(names[i].s), names[i].name) == 0, "name of %d: %s", names[i].s, omx_status_name(names[i].s));
+    CHECK(OMX_E_ARG == -1 && OMX_E_FAILED == -8 && OMX_E_BUDGET == -9 && OMX_E_MISMATCH == -10 && OMX_E_PLUGIN == -11,
+          "existing codes keep their values, new ones follow");
+    CHECK(strcmp(omx_status_name(-12), "OMX_E_UNKNOWN") == 0 && strcmp(omx_status_name(3), "OMX_E_UNKNOWN") == 0, "unknown");
+    CHECK(omx_last_error() != NULL && omx_last_error_hint() != NULL, "never NULL");
+    int64_t b[3] = {7, 7, 7};
+    CHECK(omx_last_error_budget(b) == 0 && b[0] == -1 && b[1] == -1 && b[2] == -1, "no budget refusal yet");
+    omx_vec *v = NULL;
+    FAILS(omx_vec_create(0, &v), OMX_E_ARG, "dim");
+    CHECK(strncmp(omx_last_error(), "OMX_E_", 6) != 0, "the message has no code prefix: %s", omx_last_error());
+    CHECK(strcmp(omx_last_error_hint(), "") == 0, "no hint for a plain bad argument: '%s'", omx_last_error_hint());
+    CHECK(omx_last_error_budget(NULL) == 0, "not a budget refusal");
+    FAILS(omx_vec_dim(NULL), OMX_E_HANDLE, "NULL handle");
+    OK(omx_vec_create(4, &v));
+    FAILS(omx_vec_set_embedder(v, "m", 8, 0), OMX_E_MISMATCH, "8-wide vectors, the index holds 4");
+    CHECK(strlen(omx_last_error_hint()) > 0, "a hint for another width");
+    CHECK(omx_last_error_budget(b) == 0 && strstr(omx_last_error(), "8-wide") != NULL, "reading the numbers sets no error");
+    float q[4] = {1, 0, 0, 0};
+    int64_t ids[1], count = 0;
+    float scores[1];
+    FAILS(omx_vec_search(v, q, 4, 1, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_CPU, ids, scores, &count), OMX_E_STATE, "build");
+    omx_vec_free(v);
+    printf("ok error model: names, no prefix, hints, budget numbers\n");
+}
+
 static void test_vectors(void) {
     for (int r = 0; r < ROWS; r++) {
         int64_t g = rnd(0, GROUPS - 1);
@@ -242,7 +290,8 @@ static void test_vectors(void) {
     /* the embedder metadata and the normalisation check */
     OK(omx_vec_create(2, &h));
     CHECK(strcmp(omx_vec_model_id(h), "") == 0 && omx_vec_normalized(h) == 0, "no embedder yet");
-    FAILS(omx_vec_set_embedder(h, "m", 3, 1), OMX_E_ARG, "3-wide");
+    FAILS(omx_vec_set_embedder(h, "m", 3, 1), OMX_E_MISMATCH, "3-wide");          /* another width: ABI 2's code */
+    CHECK(strstr(omx_last_error_hint(), "omx_vec_create(3") != NULL, "hint '%s'", omx_last_error_hint());
     FAILS(omx_vec_set_embedder(h, NULL, 2, 1), OMX_E_ARG, "NULL");
     FAILS(omx_vec_set_embedder(h, "", 2, 1), OMX_E_ARG, "bytes");
     FAILS(omx_vec_set_embedder(h, "m", 2, 7), OMX_E_ARG, "0 or 1");
@@ -429,7 +478,7 @@ static void test_resized(const uint8_t *bytes, long size, const char *scratch, c
     int64_t shape[4];
 
     /* A: stated smaller. The first allocation fits at the stated size, the output at the real size does not:
-     * OMX_E_ARG from the budget check at the new size, no device allocation tried (MAX would print its OOM report) */
+     * OMX_E_BUDGET from the budget check at the new size, no device allocation tried (MAX would print its OOM report) */
     int64_t many = 20000;                     /* 245 MB at 64x64, 3.9 GB at 256x256 */
     double *zeros = calloc((size_t)((int64_t)1 << 20), sizeof(double));
     CHECK(zeros != NULL, "calloc");
@@ -437,7 +486,7 @@ static void test_resized(const uint8_t *bytes, long size, const char *scratch, c
     CHECK(omx_video_width(v) == 64 && omx_video_height(v) == 64, "the stated size before decoding");
     setenv("MXFRAME_GPU_MEM_BUDGET", "1G", 1);
     fr = (omx_frames *)1;
-    FAILS(omx_video_frames_device(v, zeros, many, &fr), OMX_E_ARG, "ask for fewer frames");
+    BUDGET(omx_video_frames_device(v, zeros, many, &fr), many, "ask for fewer frames");
     CHECK(strstr(omx_last_error(), "3 x 256 x 256") != NULL, "the refusal is at the real size: %s", omx_last_error());
     CHECK(fr == NULL, "out cleared");
     unsetenv("MXFRAME_GPU_MEM_BUDGET");
@@ -446,13 +495,15 @@ static void test_resized(const uint8_t *bytes, long size, const char *scratch, c
     /* the reviewer's case: 2^20 frames, 12 GB at the stated size (fits a 24 GB GPU), 192 GB at the real one */
     int64_t huge = (int64_t)1 << 20;
     OK(omx_video_open(small, &v));
-    FAILS(omx_video_frames_device(v, zeros, huge, &fr), OMX_E_ARG, "ask for fewer frames");
+    BUDGET(omx_video_frames_device(v, zeros, huge, &fr), huge, "ask for fewer frames");
     CHECK(fr == NULL, "out cleared");
     omx_video_free(v);
     OK(omx_video_open(small, &v));
-    FAILS(omx_video_frames(v, zeros, huge, got, INT64_MAX), OMX_E_ARG, "");   /* nothing is copied into `got` */
-    CHECK(strstr(omx_last_error(), "picture size changed") || strstr(omx_last_error(), "of device memory"),
-          "refused for the size change or the budget: %s", omx_last_error());
+    omx_status rc_huge = omx_video_frames(v, zeros, huge, got, INT64_MAX);  /* nothing is copied into `got` */
+    /* the size change (OMX_E_ARG) when 12 GB fit the GPU now, else the budget (OMX_E_BUDGET, a busy or smaller GPU) */
+    CHECK((rc_huge == OMX_E_ARG && strstr(omx_last_error(), "picture size changed")) ||
+          (rc_huge == OMX_E_BUDGET && strstr(omx_last_error(), "of device memory")),
+          "refused for the size change or the budget: %d %s", rc_huge, omx_last_error());
     omx_video_free(v);
     free(zeros);
     /* within the budget the device path retries by itself and its shape is the real one */
@@ -592,8 +643,8 @@ static void test_video(const char *mp4, const char *scratch) {
     double *zeros = calloc((size_t)huge, sizeof(double));
     CHECK(zeros != NULL, "calloc");
     FAILS(omx_video_frames(v, zeros, huge, host, 16), OMX_E_ARG, "16 bytes");
-    FAILS(omx_video_frames(v, zeros, huge, host, INT64_MAX), OMX_E_ARG, "of device memory");
-    FAILS(omx_video_frames_device(v, zeros, huge, &fr), OMX_E_ARG, "ask for fewer frames");
+    BUDGET(omx_video_frames(v, zeros, huge, host, INT64_MAX), huge, "of device memory");
+    BUDGET(omx_video_frames_device(v, zeros, huge, &fr), huge, "ask for fewer frames");
     CHECK(fr == NULL, "out cleared");
     free(zeros);
     OK(omx_video_frames(v, &neg, 1, back, (int64_t)need));            /* before the first frame: the first */
@@ -915,7 +966,7 @@ static void test_dataset(const char *root, const char *scratch, const char *othe
     CHECK(memcmp(back, host, 3 * fb) == 0, "device frames equal the host frames");
     omx_frames_free(fr);
     setenv("MXFRAME_GPU_MEM_BUDGET", "1000000", 1);              /* a 1 MB device: 3 frames of 640x480 do not fit */
-    FAILS(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, host, (int64_t)(3 * fb)), OMX_E_ARG, "ask for fewer frames");
+    BUDGET(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, host, (int64_t)(3 * fb)), 3, "ask for fewer frames");
     unsetenv("MXFRAME_GPU_MEM_BUDGET");
     omx_dataset_free(d);                                          /* the decoders it kept go with it */
     free(state); free(valid); free(codes); free(host); free(back);
@@ -980,6 +1031,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir> [<LeRobot SO-100 pick-place folder or ->]\n", argv[0]);
         return 2;
     }
+    test_error_model();
     test_vectors();
     test_video(argv[1], argv[2]);
     test_dataset(argc == 4 ? argv[3] : "-", argv[2], argv[1]);

@@ -9,10 +9,14 @@ Verbs, for people and agents:
 - `export(ds, episodes, out)`: a LeRobot v3 dataset `lerobot` trains on.
 - `native`: the engine's C interface (libomxcore_robot.so, include/omxcore_robot.h) from Python:
   `VectorIndex`, `Video` (docs/c-api.md). `Index` (torch) stays the reference the native answers are tested against.
-CLI: `python -m omxcore.robot --help`.
+- errors (F-234, `omxcore.robot.errors`): `OmxError` and one subclass per C status (`ArgError`, `FileError`,
+  `BudgetError`, `EmbedderMismatch`, ...), each also the builtin it was before (ValueError, FileNotFoundError ...).
+CLI: `python -m omxcore.robot --help` (errors: one line on stderr, or `{"error": {code, message, hint}}` with --json).
 Heavy modules (torch, the model) load on first use, so `describe` stays light.
 """
 from .dataset import Dataset, open_lerobot
+from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, NoGPUError, FileError, FormatError,
+                     UnsupportedError, InternalError, BudgetError, EmbedderMismatch, PluginError)
 
 
 def describe(ds) -> dict:
@@ -39,4 +43,5 @@ def __getattr__(name):
 
 
 __all__ = ["Dataset", "open_lerobot", "describe", "frames", "frames_at", "embed", "load_embedder", "Index", "moments_table",
-           "export", "VectorIndex", "Video"]
+           "export", "VectorIndex", "Video", "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError",
+           "FileError", "FormatError", "UnsupportedError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError"]

@@ -16,6 +16,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .errors import ArgError
+
 
 def _link(src: Path, dst: Path):
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -43,9 +45,9 @@ def export(ds, episodes, out, repo_id: str | None = None) -> Path:
         raise FileExistsError(f"{out} is not empty")
     episodes = [int(e) for e in episodes]
     if not episodes:
-        raise ValueError("no episodes to export")
+        raise ArgError("no episodes to export")
     if len(set(episodes)) != len(episodes):
-        raise ValueError("an episode is listed twice")
+        raise ArgError("an episode is listed twice")
     (out / "meta/episodes/chunk-000").mkdir(parents=True, exist_ok=True)
     (out / "data/chunk-000").mkdir(parents=True, exist_ok=True)
 

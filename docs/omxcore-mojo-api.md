@@ -1088,6 +1088,15 @@ turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGe
 `plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
 with `omxcore.robot.plugins.load_embedder(name)`.
 
+
+**Errors (F-234, `omxcore/robot/errors.mojo`).** Robot code raises through `fail(code, message, hint="")`, which writes the
+status name in front (`"OMX_E_FORMAT: ..."`, then `"\nhint: ..."`); `budget_fail(message, needed, available, max_frames)`
+also carries a budget refusal's numbers. `code_of(e)` reads the code back (OMX_OK for an error without one), `within(e,
+context)` adds context and keeps the code in front, and `failure(e, default)` takes an error apart for the C boundary
+(status, message without the code, hint, budget numbers; `default` for an error of the shared engine, which has no
+prefix). The C binding maps by that prefix only (`tests/test_robot_errors.py` checks no message words are tested there);
+`sql_failure` gives the SQL front end's shared messages their code in one place. The constants `OMX_E_ARG` ..
+`OMX_E_PLUGIN` (-1 .. -11) are the header's; `code_name(status)` their names.
 ## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `robot/json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
@@ -1146,6 +1155,12 @@ the decoder's buffer is returned as is). The frame size (`frames_size`) is info.
 its `shape`), the first file's decoder's only when info.json states neither, so before any file is opened the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`
 (or the `budget` passed), else it raises naming the bytes; a file whose pictures are another size raises when decoded (one call returns
 frames of one size). Unknown episodes or cameras and NaN times raise.
+
+Every error names its status in front (F-234, `fail` in section 8e): a missing folder or file `OMX_E_IO`, LeRobot before v3
+`OMX_E_UNSUPPORTED` (with the hint naming LeRobot's v2.1 -> v3.0 conversion), a malformed or inconsistent dataset, a file outside
+the folder and malformed JSON `OMX_E_FORMAT`, unknown episodes or cameras and NaN times `OMX_E_ARG`, a call past the device budget
+`OMX_E_BUDGET` (with its numbers), a codec other than AV1 `OMX_E_UNSUPPORTED`, no NVDEC `OMX_E_NO_GPU`
+(`mojo/tests/test_robot_errors.mojo`).
 
 **JSON** (`robot/json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
 `child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, `\u0000` refused, a malformed text raises

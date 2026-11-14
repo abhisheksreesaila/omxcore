@@ -22,9 +22,11 @@
  *   - Getters (one rule): given a NULL handle a getter sets the last error and returns a value no real answer has
  *     that is false in C where the getter is a flag: counts and sizes OMX_E_HANDLE (negative), flags
  *     (omx_vec_normalized, omx_vec_on_gpu) 0, pointers NULL / 0, omx_video_duration -1.0.
- *   - Errors: a failing call sets the calling thread's last error, read with omx_last_error(). A successful call
- *     leaves it unchanged, so read it right after the failing call. Nothing is printed and nothing aborts the
- *     process: bad arguments, missing files and malformed or truncated MP4 files come back as codes.
+ *   - Errors: a failing call sets the calling thread's last error: omx_last_error() the message, omx_last_error_hint()
+ *     the fix when it is obvious ("" otherwise), omx_last_error_budget() the numbers of an OMX_E_BUDGET refusal, and
+ *     omx_status_name(status) names the code. A successful call leaves them unchanged, so read them right after the
+ *     failing call. Nothing is printed and nothing aborts the process: bad arguments, missing files and malformed or
+ *     truncated MP4 files come back as codes.
  *   - Ownership: every array you pass in is borrowed for the call and copied when it must outlive it (omx_vec_add_rows
  *     copies the rows). Every output buffer is yours, sized as each function says. A handle you get from
  *     omx_*_create / omx_*_open / omx_video_frames_device is yours until you pass it to its omx_*_free, exactly once.
@@ -43,25 +45,50 @@
 extern "C" {
 #endif
 
-#define OMX_ROBOT_ABI_VERSION 1          /* omx_robot_abi_version() returns this; a change that breaks callers bumps it */
+/* omx_robot_abi_version() returns this; a change that breaks callers bumps it.
+ * ABI 2 (F-234): three new status codes (OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN) and omx_status_name,
+ * omx_last_error_hint, omx_last_error_budget. What changed for ABI 1 callers: a call refused because its frames do not
+ * fit the GPU memory that can be used now (omx_video_frames, omx_video_frames_device, omx_dataset_frames,
+ * omx_dataset_frames_device) returns OMX_E_BUDGET, not OMX_E_ARG; omx_vec_set_embedder with another width than the
+ * index returns OMX_E_MISMATCH, not OMX_E_ARG; a dataset episode that names no video file for a camera is OMX_E_FORMAT,
+ * not OMX_E_ARG; video in a form the decoder does not handle (not 8-bit 4:2:0, a picture size that changes inside the
+ * file, an MP4 edit list or sample table it does not read) is OMX_E_UNSUPPORTED, frames of one call from files of
+ * different sizes OMX_E_FORMAT, where ABI 1 said OMX_E_FAILED or OMX_E_FORMAT. Every existing code keeps its value and
+ * every message its text (without the code: omx_status_name gives it). */
+#define OMX_ROBOT_ABI_VERSION 2
 
 typedef int32_t omx_status;
 #define OMX_OK              0
-#define OMX_E_ARG          -1   /* a bad argument: a range (k, unit, device, ids), a size (dimension, buffer), NULL data */
+#define OMX_E_ARG          -1   /* a bad argument: a range (k, unit, device, ids), a size (buffer), NULL data, a NaN, SQL refused */
 #define OMX_E_HANDLE       -2   /* a NULL handle */
 #define OMX_E_STATE        -3   /* the handle is not ready: an index searched before omx_vec_build, or not on the GPU */
 #define OMX_E_NO_GPU       -4   /* a GPU or NVDEC was asked for and this machine (or build) has none */
-#define OMX_E_IO           -5   /* a file could not be opened for reading (missing, no permission) */
-#define OMX_E_FORMAT       -6   /* a file is not a usable MP4: malformed, truncated, no video track, no frames */
-#define OMX_E_UNSUPPORTED  -7   /* a valid file the engine does not decode yet (a codec other than AV1) */
+#define OMX_E_IO           -5   /* a file or folder could not be opened for reading (missing, no permission) */
+#define OMX_E_FORMAT       -6   /* a file is malformed or truncated (MP4, JSON, Parquet), or a dataset is inconsistent */
+#define OMX_E_UNSUPPORTED  -7   /* valid input the engine does not handle yet (a codec other than AV1, LeRobot before v3) */
 #define OMX_E_FAILED       -8   /* the engine raised past the argument checks; omx_last_error() says why */
+#define OMX_E_BUDGET       -9   /* the call does not fit the GPU memory that can be used now (omx_last_error_budget); ABI 2 */
+#define OMX_E_MISMATCH    -10   /* another model or another vector width than the index records; ABI 2 */
+#define OMX_E_PLUGIN      -11   /* a plugin not found, of another ABI, or breaking its contract; ABI 2 (no C call returns it yet) */
 
 int32_t omx_robot_abi_version(void);
+
+/* The code's name ("OMX_E_BUDGET"; "OMX_OK" for 0), a static string; "OMX_E_UNKNOWN" for a value that is no status. */
+const char *omx_status_name(omx_status status);
 
 /* The calling thread's last error message (UTF-8, NUL-terminated); "" when no call on this thread has failed. Never
  * NULL (if the message could not be copied it reads "out of memory ..."). The string is owned by the library and
  * valid until the next failing call on the same thread, or until the thread ends. */
 const char *omx_last_error(void);
+
+/* The fix for the calling thread's last error when it is obvious ("ask for at most 812 frames a call ..."), else "".
+ * Never NULL; valid as long as omx_last_error()'s string. */
+const char *omx_last_error_hint(void);
+
+/* When the calling thread's last error is an OMX_E_BUDGET refusal, returns 1 and writes out3 = { bytes the call needs,
+ * bytes it could use now, frames of that size one call can surely ask for (0 when not even one fits) }; otherwise
+ * returns 0 and writes -1, -1, -1 (out3 NULL: only the answer). Sets no error. */
+int32_t omx_last_error_budget(int64_t out3[3]);
 
 int32_t omx_gpu_available(void);         /* 1 when the engine can use a GPU here, else 0 */
 int32_t omx_nvdec_available(void);       /* 1 when NVDEC video decode works here (NVIDIA driver + GPU), else 0 */
@@ -136,7 +163,7 @@ typedef struct omx_embedder_info {
     int64_t     normalized; /* 1: every vector has unit length (dot = cosine); the engine then checks each row */
 } omx_embedder_info;
 
-/* Record the embedder that makes this index's rows. dim must equal the index's (OMX_E_ARG otherwise); normalized is
+/* Record the embedder that makes this index's rows. dim must equal the index's (OMX_E_MISMATCH otherwise); normalized is
  * 0 or 1; model_id (1 .. 4096 bytes, copied). Only on an empty index: once rows were added it is OMX_E_STATE (they
  * were never checked against it), so the normalisation check covers every row. */
 omx_status  omx_vec_set_embedder(omx_vec *h, const char *model_id, int64_t dim, int64_t normalized);
@@ -170,7 +197,8 @@ double  omx_video_duration(const omx_video *h);     /* seconds: the latest time 
  * (whatever dst_bytes is: the frames would not have the layout you sized for); omx_video_width / omx_video_height
  * then give the real size, so read them again, size dst again and repeat the call.
  * Device memory: the frames are decoded into one device buffer of the output's size, so a call whose output does
- * not fit what the GPU can give now is OMX_E_ARG before any allocation; ask for fewer frames a call. What it can
+ * not fit what the GPU can give now is OMX_E_BUDGET before any allocation (OMX_E_ARG in ABI 1); ask for fewer frames a
+ * call (omx_last_error_budget says how many fit). What it can
  * give: 90% of the free memory the CUDA runtime reports; if the runtime cannot report it, 90% of 1 GiB (refusing
  * larger calls rather than risking an out-of-memory report). */
 omx_status omx_video_frames(omx_video *h, const double *times, int64_t n, uint8_t *dst, int64_t dst_bytes);
@@ -189,9 +217,9 @@ omx_status omx_video_frames(omx_video *h, const double *times, int64_t n, uint8_
  *     caching allocator: omx_frames_free hands it back at once and the next omx_video_frames_device may decode into
  *     the same block on the engine's own stream, which knows nothing of yours, so a kernel still queued on your
  *     stream would read other frames. The same holds for writes.
- *   - One call's frames must fit the GPU's free memory, as for omx_video_frames (OMX_E_ARG before any allocation).
+ *   - One call's frames must fit the GPU's free memory, as for omx_video_frames (OMX_E_BUDGET before any allocation).
  *   - A file whose header states another size than its pictures needs no retry here: the call learns the real size,
- *     checks the output at that size against the GPU's free memory again (OMX_E_ARG, nothing allocated or printed,
+ *     checks the output at that size against the GPU's free memory again (OMX_E_BUDGET, nothing allocated or printed,
  *     when it no longer fits) and decodes once more. omx_frames_shape gives the real size. */
 omx_status omx_video_frames_device(omx_video *h, const double *times, int64_t n, omx_frames **out);
 uintptr_t  omx_frames_device_ptr(const omx_frames *f);          /* 0 for NULL */
@@ -257,12 +285,13 @@ omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out)
  * the episode as omxcore.robot.frames does ([0, to - from - 1 ms]); each row's file and time come from the episodes table.
  * uint8 planar RGB (n, 3, height, width) in your order, copied into `dst` of dst_bytes >= n * 3 * height * width (height
  * and width: omx_dataset_frame_size, or info.json's video.height / video.width; every file of one call must have one size,
- * else OMX_E_FAILED). Decoded per file on the GPU (NVDEC), the decoders kept with the dataset (at most 16). Checked before
+ * else OMX_E_FORMAT). Decoded per file on the GPU (NVDEC), the decoders kept with the dataset (at most 16). Checked before
  * any file is opened or anything allocated: the camera, every episode, NaN times (OMX_E_ARG), each file's folder inside
  * the dataset's folder with links resolved (OMX_E_FORMAT; the file itself may be a link), the files readable (OMX_E_IO),
  * NVDEC (OMX_E_NO_GPU), dst_bytes, and the device memory the call holds at its peak (the output, plus the largest file's
  * batch when the rows span several files; sized from info.json, or the first file when it states no size) against 90% of
- * the GPU's free memory, as omx_video_frames does (OMX_E_ARG: ask for fewer frames a call). */
+ * the GPU's free memory, as omx_video_frames does (OMX_E_BUDGET: ask for fewer frames a call). An episode or camera the
+ * dataset does not have is OMX_E_ARG; an episode row that names no video file for the camera OMX_E_FORMAT. */
 omx_status omx_dataset_frames(omx_dataset *d, const char *camera, const int64_t *episodes, const double *times, int64_t n,
                               uint8_t *dst, int64_t dst_bytes);
 /* As omx_dataset_frames, the frames left in device memory: an omx_frames handle (the rules of omx_video_frames_device). */

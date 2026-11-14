@@ -23,12 +23,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
+from .errors import EmbedderMismatch, FormatError   # EmbedderMismatch lives in errors (F-234); importable from here too
+
 DIM = 768
 EMBEDDER_KEY = b"omxcore.embedder"
-
-
-class EmbedderMismatch(ValueError):
-    """An embedder other than the one a pool records (or of another width than its vectors)."""
 
 
 def embedder_info(e) -> dict:
@@ -81,7 +79,7 @@ class Index:
         _, idx = np.unique(self.ep_of, return_index=True)   # each episode's first moment
         self.episodes = table.drop_columns(["vector", "t"]).take(pa.array(idx))
         if self.embedder_info is not None and self.embedder_info["dim"] != self.np.shape[1]:
-            raise ValueError(f"the pool records {self.embedder_info['model_id']} ({self.embedder_info['dim']}-d) but "
+            raise FormatError(f"the pool records {self.embedder_info['model_id']} ({self.embedder_info['dim']}-d) but "
                              f"holds {self.np.shape[1]}-wide vectors")
         # the plugin last: its check compares it with the vectors, which exist only now (re-review nit)
         self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
@@ -108,7 +106,8 @@ class Index:
         fmt = lambda x: f"{x['model_id']} ({x['dim']}-d, {'normalised' if x['normalized'] else 'not normalised'})"
         if want is not None and want != got:
             raise EmbedderMismatch(f"the pool was embedded by {fmt(want)}; the embedder {fmt(got)} makes vectors it cannot "
-                             "be searched with")
+                                   "be searched with", hint=f"use the plugin of {want['model_id']} (--embedder), or embed "
+                                   "the datasets again with this one")
         held = getattr(self, "np", None)
         if held is not None and got["dim"] != held.shape[1]:
             raise EmbedderMismatch(f"the embedder {fmt(got)} makes vectors the pool cannot be searched with: the pool holds "
@@ -174,7 +173,7 @@ class Index:
         else:
             q, how = np.asarray(query, np.float32), "max"
             if q.ndim != 1 or q.shape[0] != self.np.shape[1]:
-                raise ValueError(f"a query vector of shape {q.shape}; the pool holds {self.np.shape[1]}-wide vectors"
+                raise EmbedderMismatch(f"a query vector of shape {q.shape}; the pool holds {self.np.shape[1]}-wide vectors"
                                  + (f" ({self.embedder_info['model_id']})" if self.embedder_info else ""))
         qt = torch.from_numpy(np.asarray(q, np.float32)).to(self.device)
         if unit == "moment":

@@ -45,6 +45,7 @@ from ..parquet import write_parquet, ParquetStyle
 from ..floatfmt import float_text
 from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
 from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath
+from .errors import fail, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
 comptime EXPORTED_BY = "omxcore.robot.export"
@@ -81,11 +82,11 @@ struct _Piece(Copyable, Movable):
 def export(ds: LeRobotDataset, episodes: List[Int], dest: String, repo_id: String = "") raises -> ExportResult:
     """Writes `episodes` (whole, renumbered 0..n-1 in this order) as a LeRobot v3 dataset in folder `out` (module doc)."""
     if len(episodes) == 0:
-        raise Error("export: no episodes to export")
+        raise fail(OMX_E_ARG, "export: no episodes to export")
     var seen = Dict[Int, Int]()
     for e in episodes:
         if e in seen:
-            raise Error("export: episode " + String(e) + " is listed twice")
+            raise fail(OMX_E_ARG, "export: episode " + String(e) + " is listed twice")
         seen[e] = 1
     var rows = _rows_of(ds, episodes)
     var pieces = List[_Piece]()
@@ -99,13 +100,13 @@ def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t
     """Writes each (episodes[i], t0[i], t1[i]) as a new episode i: the rows with t0 <= timestamp < t1, re-based (module doc)."""
     var n = len(episodes)
     if n == 0:
-        raise Error("export: no ranges to export")
+        raise fail(OMX_E_ARG, "export: no ranges to export")
     if len(t0) != n or len(t1) != n:
-        raise Error("export: " + String(n) + " episodes, " + String(len(t0)) + " t0 and " + String(len(t1)) + " t1")
+        raise fail(OMX_E_ARG, "export: " + String(n) + " episodes, " + String(len(t0)) + " t0 and " + String(len(t1)) + " t1")
     var ts_c = ds.frames.index("timestamp")
     var fi_c = ds.frames.index("frame_index")
     if ts_c < 0 or ds.frames.kind(ts_c) != FLOAT:
-        raise Error("export: the dataset's frames have no FLOAT timestamp column: ranges cannot be cut")
+        raise fail(OMX_E_FORMAT, "export: the dataset's frames have no FLOAT timestamp column: ranges cannot be cut")
     var rows = _rows_of(ds, episodes)
     var pieces = List[_Piece]()
     for i in range(n):
@@ -113,9 +114,9 @@ def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t
         var b = t1[i]
         var what = "export: range " + String(i) + " (episode " + String(episodes[i]) + ", " + _num(a) + ", " + _num(b) + ")"
         if a != a or b != b:
-            raise Error(what + ": a time is NaN")
+            raise fail(OMX_E_ARG, what + ": a time is NaN")
         if not (b > a):
-            raise Error(what + ": t1 must be after t0")
+            raise fail(OMX_E_ARG, what + ": t1 must be after t0")
         var keep = List[Int]()
         for r in rows[i]:
             if ds.frames.is_null(ts_c, r):
@@ -124,7 +125,7 @@ def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t
             if t >= a and t < b:
                 keep.append(r)
         if len(keep) == 0:
-            raise Error(what + " holds no frames (the episode's timestamps run from " + _span_text(ds, rows[i], ts_c) + ")")
+            raise fail(OMX_E_ARG, what + " holds no frames (the episode's timestamps run from " + _span_text(ds, rows[i], ts_c) + ")")
         var first = keep[0]
         var sfi = ds.frames.get(fi_c, first) if not ds.frames.is_null(fi_c, first) else Int64(0)
         pieces.append(_Piece(episodes[i], keep^, sfi, ds.frames.get_float(ts_c, first), a, b))
@@ -139,7 +140,7 @@ def _rows_of(ds: LeRobotDataset, episodes: List[Int]) raises -> List[List[Int]]:
     var ei_c = fr.index("episode_index")
     var fi_c = fr.index("frame_index")
     if ei_c < 0 or fr.kind(ei_c) != INT or fi_c < 0 or fr.kind(fi_c) != INT:
-        raise Error("export: the dataset's frames have no episode_index and frame_index (INT) columns")
+        raise fail(OMX_E_FORMAT, "export: the dataset's frames have no episode_index and frame_index (INT) columns")
     var slot = Dict[Int, Int]()                          # episode -> its slot in `got`
     var got = List[List[Int]]()
     for e in episodes:
@@ -160,7 +161,7 @@ def _rows_of(ds: LeRobotDataset, episodes: List[Int]) raises -> List[List[Int]]:
     for e in episodes:
         var k = slot[e]
         if len(got[k]) == 0:
-            raise Error("export: episode " + String(e) + " has no rows in the dataset's data files")
+            raise fail(OMX_E_FORMAT, "export: episode " + String(e) + " has no rows in the dataset's data files")
         out.append(got[k].copy())
     return out^
 
@@ -231,19 +232,19 @@ def check_out_folder(ds: LeRobotDataset, dest: String) raises -> String:
     folder, links resolved."""
     var o = _strip_slashes(dest)
     if o.byte_length() == 0:
-        raise Error("export: the output folder is empty text")
+        raise fail(OMX_E_ARG, "export: the output folder is empty text")
     if exists(o):
         if not isdir(o):
-            raise Error("export: `" + o + "` exists and is not a folder")
+            raise fail(OMX_E_ARG, "export: `" + o + "` exists and is not a folder")
         if len(listdir(o)) > 0:
-            raise Error("export: `" + o + "` is not empty (export writes only into a new or empty folder)")
+            raise fail(OMX_E_ARG, "export: `" + o + "` is not empty (export writes only into a new or empty folder)")
     var probe = o                                        # the deepest folder of `o` that exists, and what is below it
     var tail = String()
     while not exists(probe):
         var slash = probe.rfind("/")
         var part = String(probe[byte=slash + 1:]) if slash >= 0 else probe
         if part == "..":
-            raise Error("export: `" + o + "` has a `..` part below a folder that does not exist: refused")
+            raise fail(OMX_E_ARG, "export: `" + o + "` has a `..` part below a folder that does not exist: refused")
         tail = "/" + part + tail
         if slash < 0:
             probe = "."
@@ -258,7 +259,7 @@ def check_out_folder(ds: LeRobotDataset, dest: String) raises -> String:
         full = (real if real != "/" else String()) + tail
     var root = ds.real_root
     if full == root or (root != "/" and full.startswith(root + "/")) or root == "/":
-        raise Error("export: `" + o + "` is inside the dataset `" + ds.repo + "` (`" + root + "`): write the export somewhere else")
+        raise fail(OMX_E_ARG, "export: `" + o + "` is inside the dataset `" + ds.repo + "` (`" + root + "`): write the export somewhere else")
     return o
 
 
@@ -300,11 +301,11 @@ def _copy_file(src: String, dst: String) raises:
         fout.close()
     except e:
         _ = external_call["unlink", Int32](tmp.as_c_string_span().ptr())
-        raise Error("export: copying `" + src + "` to `" + dst + "`: " + String(e))
+        raise fail(OMX_E_IO, "export: copying `" + src + "` to `" + dst + "`: " + String(e))
     var d = dst
     if external_call["rename", Int32](tmp.as_c_string_span().ptr(), d.as_c_string_span().ptr()) != 0:
         _ = external_call["unlink", Int32](tmp.as_c_string_span().ptr())
-        raise Error("export: could not move `" + tmp + "` to `" + dst + "`")
+        raise fail(OMX_E_IO, "export: could not move `" + tmp + "` to `" + dst + "`")
 
 
 def _parent(path: String) -> String:
@@ -318,7 +319,7 @@ def _write_text(path: String, text: String) raises:
         f.write(text)
         f.close()
     except e:
-        raise Error("export: writing `" + path + "`: " + String(e))
+        raise fail(OMX_E_IO, "export: writing `" + path + "`: " + String(e))
 
 
 def _read_text(path: String) raises -> String:
@@ -328,7 +329,7 @@ def _read_text(path: String) raises -> String:
         f.close()
         return t^
     except e:
-        raise Error("export: reading `" + path + "`: " + String(e))
+        raise fail(OMX_E_IO, "export: reading `" + path + "`: " + String(e))
 
 
 # ── numbers ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -455,14 +456,14 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
             var cc = ep.column("videos/" + cam + "/chunk_index")
             var fc = ep.column("videos/" + cam + "/file_index")
             if ep.is_null(cc, r) or ep.is_null(fc, r):
-                raise Error("export: episode " + String(p.episode) + " names no video file for `" + cam + "`")
+                raise fail(OMX_E_FORMAT, "export: episode " + String(p.episode) + " names no video file for `" + cam + "`")
             var rel = video_relpath(ds.video_path, cam, Int(ep.get(cc, r)), Int(ep.get(fc, r)))
             if rel in seen_rel:
                 continue
             var src = ds.root + "/" + rel
             ds.check_inside(src)
             if not isfile(src):
-                raise Error("export: the video file `" + src + "` is missing")
+                raise fail(OMX_E_IO, "export: the video file `" + src + "` is missing")
             seen_rel[rel] = 1
             vid_src.append(src)
             vid_rel.append(rel)

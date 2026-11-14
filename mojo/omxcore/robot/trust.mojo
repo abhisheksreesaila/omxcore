@@ -24,6 +24,7 @@ before the open is the only one (a later ticket can use fcntl F_GETPATH there).
 from std.os.path import realpath, isdir, islink, exists
 from std.os import getenv
 from std.ffi import external_call
+from .errors import fail, OMX_E_IO, OMX_E_FORMAT
 
 
 def _dirname(p: String) -> String:
@@ -69,7 +70,7 @@ struct FileTrust(Copyable, Movable):
         self.repo = repo
         self.real_root = realpath(root)
         if self.real_root == "/":
-            raise Error("`" + root + "` is the filesystem's root folder (`/`, links resolved): refused as a dataset folder")
+            raise fail(OMX_E_FORMAT, "`" + root + "` is the filesystem's root folder (`/`, links resolved): refused as a dataset folder")
         self.repo_blobs = String()
         self.hub_blobs = String()
         var snaps = _dirname(self.real_root)
@@ -101,7 +102,7 @@ struct FileTrust(Copyable, Movable):
         return self._inside(real) or self._repo_blob(real) or self._hub_blob(real)
 
     def _refuse(self, path: String, real: String) raises:
-        raise Error("dataset `" + self.repo + "`: `" + path + "` is outside the dataset folder (it is `" + real +
+        raise fail(OMX_E_FORMAT, "dataset `" + self.repo + "`: `" + path + "` is outside the dataset folder (it is `" + real +
                     "` with links resolved, the dataset is `" + self.real_root + "`" +
                     (String(" or its Hugging Face blobs") if self.repo_blobs.byte_length() > 0 else String()) + "): refused")
 
@@ -138,7 +139,7 @@ struct FileTrust(Copyable, Movable):
         try:
             f = open(path, "r")
         except:
-            raise Error("couldn't open `" + path + "`: no such file, or no permission to read it")
+            raise fail(OMX_E_IO, "couldn't open `" + path + "`: no such file, or no permission to read it")
         var fd_path = _fd_path(f)
         if fd_path.byte_length() > 0:
             var real = String()
