@@ -14,8 +14,13 @@ How omxcore's kinds are stored (any Parquet reader understands them):
            pyarrow reads it back as a fixed-size list (a column with NULL rows as list<float32>: pyarrow cannot read NULL rows of a
            fixed-size list from Parquet). Reading takes such a list of float32 (any LIST of FLOAT whose rows all hold d
            values, d from Arrow's schema or the first row) as VECTOR(d); a NULL row is a NULL vector, a NULL value inside one is
-           refused. Other lists and structs raise, naming the column (F-228 adds lists of other numbers). `scan_parquet` refuses a
-           file with a VECTOR column (read it with `read_parquet`).
+           refused. F-228: a one-level LIST / LARGE_LIST / FIXED_SIZE_LIST of float64, int32 or int64 (signed or unsigned) whose rows
+           all hold d values reads as VECTOR(d) too, each value rounded to the nearest float32 (integers are exact up to 2^24; a
+           finite float64 past float32's range raises, naming the row); rows of varying length or an empty list raise naming the
+           column and the first row that differs. A list of strings reads as TEXT when every row holds exactly one string
+           (LeRobot's episodes `tasks`), else raises naming the row. Lists of lists, structs and maps raise, naming the column;
+           `read_parquet(path, columns)` reads the other columns of such a file. `scan_parquet` refuses a file with a nested
+           column (read it with `read_parquet`).
 A column with nulls is OPTIONAL: its definition levels are the validity bitmap's bits (Parquet packs them the same
 way, least significant first), written as bit-packed runs. Pages are compressed with zstd (default), snappy or not
 at all; a column of a row group is cut into data pages of about 1 MB (PAGE_RAW_BYTES). `write_parquet` writes to `path + ".tmp"` and renames it into place,
@@ -1250,6 +1255,41 @@ def _to_stored(leaf: _Leaf, raw: Int64) raises -> Int64:
 def read_parquet(path: String, job: JobCtl = JobCtl()) raises -> ParquetResult:
     """Reads a Parquet file (written by omxcore, pyarrow, DuckDB, ...) into a Table, plus its "omx" metadata. `job` (F-175): the
     background job it runs for; a cancel is seen between row groups."""
+    return _read_parquet(path, List[String](), False, job)
+
+
+def read_parquet(path: String, columns: List[String], job: JobCtl = JobCtl()) raises -> ParquetResult:
+    """F-228: reads only the top-level `columns` named (in the file's order, whatever the order given); the others are skipped
+    unread, so a file with a column the engine has no kind for (a list of lists, a struct) still gives the rest. A name the file
+    does not have raises."""
+    return _read_parquet(path, columns, True, job)
+
+
+def parquet_columns(path: String) raises -> List[String]:
+    """F-227: the top-level column names of a Parquet file, in order, from its footer (no page is read; nested columns included)."""
+    var file = _open_file(path)
+    var n = _file_size(file, path)
+    if n < 12:
+        raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
+    var map = _Mapped(file._get_raw_fd(), 0, n, path)
+    var data = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=map.data)
+    if data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:
+        raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
+    var flen = Int(data[n - 8]) | (Int(data[n - 7]) << 8) | (Int(data[n - 6]) << 16) | (Int(data[n - 5]) << 24)
+    if flen <= 0 or flen > n - 12:
+        raise Error("`" + path + "`: the Parquet footer length is wrong (corrupt file)")
+    var r = ThriftReader(map.data + n - 8 - flen, flen)
+    var footer = _read_footer(r)
+    var names = List[String]()
+    var i = 1
+    while i < len(footer.leaves):
+        names.append(footer.leaves[i].name)
+        i = _subtree_end(path, footer.leaves, i, 0)
+    map.release()
+    return names^
+
+
+def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl) raises -> ParquetResult:
     var file = _open_file(path)
     var n = _file_size(file, path)
     if n < 12:
@@ -1278,7 +1318,7 @@ def read_parquet(path: String, job: JobCtl = JobCtl()) raises -> ParquetResult:
             fixed_sizes = fx[1].copy()
         except:
             pass                                                # (a schema we cannot read only loses the stated sizes)
-    var plan = _plan_columns(path, leaves, fixed_names, fixed_sizes)
+    var plan = _plan_columns(path, leaves, fixed_names, fixed_sizes, columns, projected)
     var t = Table.empty()
     swap(t, plan.table)
     ref cols = plan.flat
@@ -1347,7 +1387,14 @@ def read_parquet(path: String, job: JobCtl = JobCtl()) raises -> ParquetResult:
     return ParquetResult(t^, footer.omx.copy())
 
 
-# ── F-224: nested columns (a list of float32 read as VECTOR) ───────────────────────────────────────────
+# ── F-224 / F-228: nested columns (one-level lists of numbers read as VECTOR, lists of one string as TEXT) ──────────
+
+comptime LV_F32 = 0                  # a list's leaf: how its values become a VECTOR's float32 (or TEXT)
+comptime LV_F64 = 1
+comptime LV_I32 = 2
+comptime LV_I64 = 3
+comptime LV_TEXT = 4
+
 
 @fieldwise_init
 struct _Nested(Copyable, Movable):
@@ -1359,6 +1406,7 @@ struct _Nested(Copyable, Movable):
     var def_at_rep: Int              # the definition level once the repeated node is there: below it minus one, the row is NULL; at it minus one, an empty list
     var leaf: _Leaf
     var dim: Int                     # from Arrow's schema, 0 when the file does not state it
+    var vtype: Int                   # LV_*: the leaf's values
 
 
 struct _Plan(Movable):
@@ -1392,16 +1440,45 @@ def _subtree_end(path: String, leaves: List[_Leaf], i: Int, depth: Int) raises -
     return end
 
 
-def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], fixed_sizes: List[Int]) raises -> _Plan:
-    """The table's columns from the schema: flat columns, and one-level lists of float32 as VECTOR columns."""
+def _list_leaf_type(name: String, leaf: _Leaf) raises -> Int:
+    """F-228: what a list's leaf becomes: float32 / float64 / int32 / int64 values (a VECTOR), or strings (TEXT); anything else raises."""
+    var k = _kind_of(leaf)                               # (raises for types no column takes)
+    if k[0] == TEXT:
+        return LV_TEXT
+    if k[0] == FLOAT:
+        return LV_F32 if leaf.ptype == PT_FLOAT else LV_F64
+    if k[0] == INT:
+        return LV_I32 if leaf.ptype == PT_INT32 else LV_I64
+    var what = _ptype_name(leaf.ptype) if k[0] == BOOL else String(k[0])
+    raise Error("column `" + name + "` is a list of " + what + " values: lists of float32, float64, int32 and int64 are read (as VECTOR), " +
+                "and lists of one string a row (as TEXT)")
+
+
+def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], fixed_sizes: List[Int],
+                  keep: List[String] = List[String](), projected: Bool = False) raises -> _Plan:
+    """The table's columns from the schema: flat columns, one-level lists of numbers as VECTOR columns and lists of strings as TEXT.
+    `projected` (F-228): only the top-level columns named in `keep` (in the file's order); the others are skipped unread, whatever their type."""
     if len(leaves) == 0:
         raise Error("`" + path + "`: the Parquet schema is empty")
     var p = _Plan()
+    var found = List[Bool](length=len(keep), fill=False)
     var i = 1
     var chunk = 0
     while i < len(leaves):
         var end = _subtree_end(path, leaves, i, 0)
         var name = leaves[i].name
+        if projected:
+            var wanted = False
+            for k in range(len(keep)):
+                if keep[k] == name:
+                    wanted = True
+                    found[k] = True
+            if not wanted:
+                for e in range(i, end):                       # (a skipped column takes one chunk a leaf)
+                    if leaves[e].children == 0:
+                        chunk += 1
+                i = end
+                continue
         if leaves[i].children == 0 and leaves[i].repetition != REPEATED:
             var k = _kind_of(leaves[i])
             p.flat_out.append(p.table.add_column(name, k[0], scale=k[1]))
@@ -1410,13 +1487,18 @@ def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], 
             chunk += 1
             i = end
             continue
-        # nested: one path down to one leaf, exactly one REPEATED node on it
+        # nested: one path down to one leaf. A list is [the column's group,] one REPEATED node[, its element leaf]: no node
+        # between the group and the repeated node, at most the leaf after it (a struct, a map or a list of lists is more)
         var def_ = 0
         var rep_ = 0
         var def_at_rep = -1
         var j = i
         var linear = True
+        var after_rep = 0                                    # nodes after the first repeated one
+        var before_rep = 0                                   # nodes before it
         while True:
+            if rep_ > 0 and leaves[j].repetition != REPEATED:
+                after_rep += 1
             if leaves[j].repetition == OPTIONAL:
                 def_ += 1
             elif leaves[j].repetition == REPEATED:
@@ -1424,51 +1506,85 @@ def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], 
                 rep_ += 1
                 if def_at_rep < 0:
                     def_at_rep = def_
+            if rep_ == 0:
+                before_rep += 1
             if leaves[j].children == 0:
                 break
             if leaves[j].children != 1:
                 linear = False
                 break
             j += 1
-        if not linear or rep_ == 0:
-            raise Error("column `" + name + "` is nested (a struct or a map): not supported yet")
         if rep_ > 1:
-            raise Error("column `" + name + "` is a list of lists: not supported yet (F-228 reads one-level lists of numbers)")
-        if leaves[j].ptype != PT_FLOAT:
-            raise Error("column `" + name + "` is a list of " + _ptype_name(leaves[j].ptype) + " values: only lists of float32 are read (as VECTOR) so far; " +
-                        "F-228 adds lists of other numbers")
+            raise Error("column `" + name + "` is a list of lists: one level of nesting is read (lists of numbers as VECTOR, of one string as TEXT)")
+        if not linear or rep_ == 0 or before_rep > 1 or after_rep > 1:
+            raise Error("column `" + name + "` is nested (a struct, a map or a list of structs): not supported yet")
+        var vtype = _list_leaf_type(name, leaves[j])
         var dim = 0
         for f in range(len(fixed_names)):
             if fixed_names[f] == name:
                 dim = fixed_sizes[f]
-        var out = p.table.add_vector_column(name, max(dim, 1))
-        p.nested.append(_Nested(name, out, chunk, def_, rep_, def_at_rep, leaves[j].copy(), dim))
+        var out: Int
+        if vtype == LV_TEXT:
+            out = p.table.add_column(name, TEXT)
+        else:
+            out = p.table.add_vector_column(name, max(dim, 1))
+        p.nested.append(_Nested(name, out, chunk, def_, rep_, def_at_rep, leaves[j].copy(), dim, vtype))
         chunk += 1                                           # (one leaf in the subtree)
         i = end
+    for k in range(len(keep)):
+        if not found[k]:
+            raise Error("column `" + keep[k] + "` not found in `" + path + "`")
     p.n_leaves = chunk
     return p^
 
 
 struct _VecState(Movable):
-    """A VECTOR column being read, across pages and row groups."""
+    """A list column being read, across pages and row groups."""
     var dim: Int                     # 0 until known
     var pending_nulls: Int           # NULL rows read before the dimension was known (their zeros come first)
     var cur: List[Float32]           # the values of the row being read
+    var words: List[String]          # (a list of strings: the row's strings)
     var open: Bool
     var cur_null: Bool
+    var row: Int                     # the open row's number in the file (rows started so far, minus one)
 
     def __init__(out self):
         self.dim = 0
         self.pending_nulls = 0
         self.cur = List[Float32]()
+        self.words = List[String]()
         self.open = False
         self.cur_null = False
+        self.row = -1
+
+
+def _close_text_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
+    """F-228: a list of strings is TEXT when every row holds exactly one string (LeRobot's episodes `tasks`)."""
+    if st.cur_null:
+        col.push(0, False)
+        return
+    var n = len(st.words)
+    if n != 1:
+        if n == 0:
+            raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds an empty list: a list of strings is read as TEXT only when every row holds exactly one")
+        raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds " + String(n) +
+                    " strings: a list of strings is read as TEXT only when every row holds exactly one")
+    var code = col.dict[].codes.get(st.words[0], -1)
+    if code < 0:
+        code = len(col.dict[].words)                         # (the reader's own column: its dictionary is not shared)
+        col.dict[].words.append(st.words[0])
+        col.dict[].codes[st.words[0]] = code
+    st.words.clear()
+    col.push(Int64(code), True)
 
 
 def _close_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
     if not st.open:
         return
     st.open = False
+    if nd.vtype == LV_TEXT:
+        _close_text_row(col, nd, st)
+        return
     if st.cur_null:
         if st.dim == 0:
             st.pending_nulls += 1
@@ -1479,19 +1595,20 @@ def _close_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
         col.push(0, False)
         return
     var n = len(st.cur)
+    var at = "column `" + nd.name + "`: row " + String(st.row)
     if n > VECTOR_MAX_DIM:                                   # (a fixed_size_list this wide is refused when the schema is read: so is a list)
-        raise Error("column `" + nd.name + "`: a row holds " + String(n) + " values, more than a VECTOR takes (" + String(VECTOR_MAX_DIM) + ")")
+        raise Error(at + " holds " + String(n) + " values, more than a VECTOR takes (" + String(VECTOR_MAX_DIM) + ")")
+    if n == 0:
+        raise Error(at + " holds an empty list: a VECTOR's rows hold 1 .. " + String(VECTOR_MAX_DIM) + " values, every row the same number")
     if st.dim == 0:
-        if n == 0:
-            raise Error("column `" + nd.name + "` holds an empty list: only fixed-size lists of float32 are read (as VECTOR) so far; F-228 adds the rest")
         if nd.dim > 0 and n != nd.dim:
-            raise Error("column `" + nd.name + "`: a row holds " + String(n) + " values, its Arrow schema says " + String(nd.dim) + " (corrupt file)")
+            raise Error(at + " holds " + String(n) + " values, its Arrow schema says " + String(nd.dim) + " (corrupt file)")
         st.dim = n
         for _ in range(st.pending_nulls * n):               # the NULL rows before the first value come first
             col.vecs.append(0)
     elif n != st.dim:
-        raise Error("column `" + nd.name + "` is a list of float32 of varying length (rows of " + String(st.dim) + " and " + String(n) +
-                    " values): only fixed-size lists are read (as VECTOR) so far; F-228 adds the rest")
+        raise Error(at + " holds " + String(n) + " values, the rows before it " + String(st.dim) +
+                    ": lists of varying length are not read (a VECTOR's rows all hold the same number of values)")
     col.vecs.extend(st.cur.copy())
     st.cur.clear()
     col.push(0, True)
@@ -1499,6 +1616,8 @@ def _close_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
 
 def _finish_vector(mut col: Column, nd: _Nested, mut st: _VecState) raises:
     _close_row(col, nd, st)
+    if nd.vtype == LV_TEXT:
+        return
     var dim = st.dim if st.dim > 0 else nd.dim
     if dim == 0:
         if len(col.values) == 0 and nd.dim == 0:
@@ -1511,16 +1630,41 @@ def _finish_vector(mut col: Column, nd: _Nested, mut st: _VecState) raises:
     col.dim = dim
 
 
+def _list_value(nd: _Nested, raw: Int64, row: Int) raises -> Float32:
+    """F-228: one list value as a VECTOR holds it. float32 keeps its bits; float64 rounds to the nearest float32 (NaN and infinities
+    stay, a finite value past float32's range raises); integers round to the nearest float32 (exact up to 2^24 in magnitude)."""
+    if nd.vtype == LV_F32:
+        return Float32(from_bits=UInt32(Int(raw) & 0xFFFFFFFF))
+    if nd.vtype == LV_F64:
+        var x = Float64(from_bits=UInt64(raw))
+        var f = x.cast[DType.float32]()
+        if f - f != 0.0 and x - x == 0.0:                    # finite in, infinite out
+            raise Error("column `" + nd.name + "`: row " + String(row) + " holds " + String(x) +
+                        ", past float32's range (a VECTOR holds float32 values)")
+        return f
+    if nd.vtype == LV_I32:
+        if _is_unsigned(nd.leaf):
+            return (raw & 0xFFFFFFFF).cast[DType.float32]()
+        return _wrap32(raw).cast[DType.float32]()
+    if _is_unsigned(nd.leaf):
+        return UInt64(raw).cast[DType.float32]()
+    return raw.cast[DType.float32]()
+
+
 def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col: Column, mut st: _VecState) raises -> Int:
-    """Decodes one column chunk of a VECTOR column into `col` (rows appended); returns the rows it held."""
+    """Decodes one column chunk of a list column (VECTOR, or TEXT for strings) into `col` (rows appended); returns the rows it held."""
     var pos = meta.dict_off if meta.dict_off > 0 and meta.dict_off < meta.data_off else meta.data_off
     var done = 0
     var rows = 0
-    var dict = List[Float32]()
+    var dict = List[Int64]()                                 # the dictionary's raw values (numbers) ...
+    var dict_words = List[String]()                          # ... or its strings
+    var text = nd.vtype == LV_TEXT
+    var width = 4 if nd.vtype == LV_F32 or nd.vtype == LV_I32 else 8
     var rw = _bit_width(nd.max_rep)
     var dw = _bit_width(nd.max_def)
     if meta.values < 0:
         raise Error("column `" + nd.name + "`: a column chunk has a negative value count (corrupt file)")
+    _check_claim("column `" + nd.name + "`", meta.values, 2)     # (its levels are decoded a page at a time, sized by the page's count)
     while done < meta.values:
         if pos <= 0 or pos >= n:
             raise Error("column `" + nd.name + "`: a page offset is outside the file (corrupt file)")
@@ -1581,14 +1725,19 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
             raise Error("column `" + nd.name + "`: a page runs past the end of the file (corrupt file)")
         pos = body_at + csize
         if ptype == PAGE_DICTIONARY:
-            if nvals > usize // 4:
+            if nvals > usize // (4 if text else width):
                 raise Error("column `" + nd.name + "`: a dictionary page holds more values than its bytes can (corrupt file)")
             var page = List[UInt8]()
             var c = _Bytes(_page_bytes(meta.codec, base + body_at, csize, usize, page), usize)
-            c.need(4 * nvals)
-            dict = List[Float32](length=nvals, fill=0)
-            for i in range(nvals):
-                dict[i] = Float32(from_bits=UInt32(Int(c.le(4)) & 0xFFFFFFFF))
+            if text:
+                dict_words = List[String](capacity=nvals)
+                for _ in range(nvals):
+                    dict_words.append(_plain_word(c, nd))
+            else:
+                c.need(width * nvals)
+                dict = List[Int64](length=nvals, fill=0)
+                for i in range(nvals):
+                    dict[i] = c.le(width)
             _ = page^
             continue
         if ptype != PAGE_DATA and ptype != PAGE_DATA_V2:
@@ -1634,53 +1783,103 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
         for i in range(nvals):
             if nd.max_def == 0 or Int(defs[i]) == nd.max_def:
                 present += 1
-        var vals = List[Float32](length=present, fill=0)
-        if encoding == ENC_PLAIN:
-            c.need(4 * present)
+        var vals = List[Int64]()                             # the present values, raw (numbers) ...
+        var words = List[String]()                           # ... or as strings
+        if text:
+            if encoding == ENC_PLAIN:
+                words = List[String](capacity=present)
+                for _ in range(present):
+                    words.append(_plain_word(c, nd))
+            elif encoding == ENC_RLE_DICTIONARY or encoding == ENC_PLAIN_DICTIONARY:
+                if present > 0:
+                    var w = c.byte()
+                    var idx = List[Int64]()
+                    _rle_hybrid(c, w, present, idx)
+                    words = List[String](capacity=present)
+                    for i in range(present):
+                        var k = Int(idx[i])
+                        if k < 0 or k >= len(dict_words):
+                            raise Error("column `" + nd.name + "`: a dictionary index past its dictionary (corrupt file)")
+                        words.append(dict_words[k])
+            else:
+                raise Error("column `" + nd.name + "`: strings use encoding " + String(encoding) + ", not supported")
+        elif encoding == ENC_PLAIN:
+            c.need(width * present)
+            vals = List[Int64](length=present, fill=0)
             for i in range(present):
-                vals[i] = Float32(from_bits=UInt32(Int(c.le(4)) & 0xFFFFFFFF))
+                vals[i] = c.le(width)
         elif encoding == ENC_RLE_DICTIONARY or encoding == ENC_PLAIN_DICTIONARY:
             if present > 0:
                 var w = c.byte()
                 var idx = List[Int64]()
                 _rle_hybrid(c, w, present, idx)
+                vals = List[Int64](length=present, fill=0)
                 for i in range(present):
                     var k = Int(idx[i])
                     if k < 0 or k >= len(dict):
                         raise Error("column `" + nd.name + "`: a dictionary index past its dictionary (corrupt file)")
                     vals[i] = dict[k]
         elif encoding == ENC_BYTE_STREAM_SPLIT:
-            c.need(4 * present)
+            c.need(width * present)
+            vals = List[Int64](length=present, fill=0)
             for i in range(present):
-                var u = UInt32(0)
-                for b in range(4):
-                    u |= UInt32(c.at(c.pos + b * present + i)) << UInt32(8 * b)
-                vals[i] = Float32(from_bits=u)
-            c.pos += 4 * present
+                var u = UInt64(0)
+                for b in range(width):
+                    u |= UInt64(c.at(c.pos + b * present + i)) << UInt64(8 * b)
+                vals[i] = Int64(u)
+            c.pos += width * present
+        elif encoding == ENC_DELTA_BINARY_PACKED and (nd.vtype == LV_I32 or nd.vtype == LV_I64):
+            if present > 0:
+                var got = _delta_binary_packed(c, nd.vtype == LV_I32, present, vals)
+                if got != present:
+                    raise Error("column `" + nd.name + "`: a page holds " + String(got) + " delta values, its levels say " + String(present) + " (corrupt file)")
         else:
             raise Error("column `" + nd.name + "`: values use encoding " + String(encoding) + ", not supported")
         var vi = 0
         for i in range(nvals):
             var r = Int(reps[i]) if nd.max_rep > 0 else 0
             var d = Int(defs[i]) if nd.max_def > 0 else nd.max_def
+            if r < 0 or r > nd.max_rep or d < 0 or d > nd.max_def:
+                raise Error("column `" + nd.name + "`: a level past the schema's (corrupt file)")
             if r == 0:                                       # a new row
                 _close_row(col, nd, st)
                 st.open = True
+                st.row += 1
                 st.cur_null = d < nd.def_at_rep - 1
                 rows += 1
             elif not st.open:
                 raise Error("column `" + nd.name + "`: a page starts inside a row (corrupt file)")
+            elif d < nd.def_at_rep:
+                raise Error("column `" + nd.name + "`: a NULL or empty list goes on past its first entry (corrupt file)")
             if d == nd.max_def:
-                if len(st.cur) == VECTOR_MAX_DIM:            # (stop before holding a row no VECTOR takes)
-                    raise Error("column `" + nd.name + "`: a row holds more than " + String(VECTOR_MAX_DIM) + " values, more than a VECTOR takes (" +
-                                String(VECTOR_MAX_DIM) + ")")
-                st.cur.append(vals[vi])
+                if text:
+                    st.words.append(words[vi])
+                else:
+                    if len(st.cur) == VECTOR_MAX_DIM:        # (stop before holding a row no VECTOR takes)
+                        raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds more than " + String(VECTOR_MAX_DIM) +
+                                    " values, more than a VECTOR takes (" + String(VECTOR_MAX_DIM) + ")")
+                    st.cur.append(_list_value(nd, vals[vi], st.row))
                 vi += 1
             elif d >= nd.def_at_rep:
-                raise Error("column `" + nd.name + "` holds a NULL value inside a vector: a VECTOR's values are never NULL")
+                if text:
+                    raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds a NULL string inside its list")
+                raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds a NULL value inside a vector: a VECTOR's values are never NULL")
         _ = owner^
         done += nvals
     return rows
+
+
+def _plain_word(mut c: _Bytes, nd: _Nested) raises -> String:
+    """One PLAIN BYTE_ARRAY value (a 4-byte length, then the bytes) as a string; it must be UTF-8."""
+    var ln = Int(c.le(4)) & 0xFFFFFFFF
+    c.need(ln)
+    if not _valid_utf8(c.base + c.pos, ln):
+        raise Error("column `" + nd.name + "` holds a string that is not UTF-8")
+    var b = List[UInt8](capacity=ln)
+    for k in range(ln):
+        b.append(UInt8(c.at(c.pos + k)))
+    c.pos += ln
+    return String(unsafe_from_utf8=Span(b))
 
 
 def _schema_table(path: String, leaves: List[_Leaf], mut cols: List[_Leaf]) raises -> Table:
@@ -1692,7 +1891,7 @@ def _schema_table(path: String, leaves: List[_Leaf], mut cols: List[_Leaf]) rais
     for i in range(1, len(leaves)):
         if leaves[i].children > 0 or leaves[i].repetition == REPEATED:
             var plan = _plan_columns(path, leaves, List[String](), List[Int]())       # (raises for what read_parquet refuses too)
-            raise Error("column `" + leaves[i].name + "` is a VECTOR (a list of float32): scan_parquet does not stream VECTOR columns yet; read the file with read_parquet")
+            raise Error("column `" + leaves[i].name + "` is a list (read as VECTOR, or TEXT for one string a row): scan_parquet does not stream VECTOR columns or lists yet; read the file with read_parquet")
         var k = _kind_of(leaves[i])
         _ = t.add_column(leaves[i].name, k[0], scale=k[1])
         cols.append(leaves[i].copy())

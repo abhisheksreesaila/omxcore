@@ -34,3 +34,13 @@ struct _Mapped(Movable):
     def __del__(deinit self):
         if self.span > 0:
             _ = external_call["munmap", Int32](self.addr, self.span)
+
+
+def file_seek(fd: Int, offset: Int, whence: Int) raises -> Int:
+    """lseek with the engine's one declaration of it (fd and offset as Int, whence Int32): the stdlib's FileHandle.seek declares
+    lseek another way, and one binary holding both fails to link ("existing function with conflicting signature"), so the
+    package calls this, never `FileHandle.seek` (F-227: video and Parquet scans in one program)."""
+    var r = external_call["lseek", Int](fd, offset, Int32(whence))
+    if r < 0:
+        raise Error("lseek failed")
+    return r

@@ -14,7 +14,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from capi_common import HEADER, ROOT, build_lib, libero_mp4
+from capi_common import HEADER, ROOT, build_lib, libero_mp4, so100_root
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +34,7 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 30, names
+    assert len(names) == 56, names           # 30 (F-230) + 26 datasets and results (F-227)
     assert exported(lib) == names
 
 
@@ -61,7 +61,9 @@ def c_test(lib, tmp_path_factory):
 
 def test_c_program_exercises_every_function(c_test, tmp_path):
     mp4 = libero_mp4()
-    r = subprocess.run([str(c_test), str(mp4) if mp4 else "-", str(tmp_path)], capture_output=True, text=True, timeout=600)
+    so = so100_root()
+    r = subprocess.run([str(c_test), str(mp4) if mp4 else "-", str(tmp_path), str(so) if so else "-"], capture_output=True, text=True,
+                       timeout=600)
     print(r.stdout)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert r.stdout.strip().splitlines()[-1].startswith("PASS")
@@ -70,6 +72,8 @@ def test_c_program_exercises_every_function(c_test, tmp_path):
     assert r.stderr == "", r.stderr[-3000:]
     if mp4 is not None and "nvdec 1" in r.stdout:
         assert "device frames equal the host frames" in r.stdout and "truncated to" in r.stdout
+    if so is not None:
+        assert "ok dataset: SQL per task" in r.stdout
 
 
 def test_header_compiles_as_cpp(lib, tmp_path):

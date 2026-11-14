@@ -10,6 +10,9 @@ API; this module is one client of it, with the same rules as any other (docs/c-a
     ids, scores = idx.search(q, k=10, unit=UNIT_GROUP_MEAN, keep=bool_mask, exclude=[3, 9])
     with Video(path) as v:
         frames = v.frames([0.0, 1.5])                # uint8 (2, 3, H, W) on the host (NumPy)
+    with Dataset(lerobot_folder) as ds:              # F-227: a LeRobot v3 dataset opened where it sits
+        ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")     # a pyarrow Table
+        ds.frames(3, [0.0, 0.5])                     # uint8 (2, 3, H, W): episode 3's first camera
         with v.frames_device([0.0, 1.5]) as dev:     # on the GPU: torch.as_tensor(dev, device="cuda") is zero copy
             ...                                      # leaving the block waits for torch's work on it, then frees it
 
@@ -107,6 +110,20 @@ def lib() -> C.CDLL:
         "omx_video_frames_device": (i32, [ptr, ptr, i64, ptr]), "omx_frames_device_ptr": (C.c_size_t, [ptr]),
         "omx_frames_shape": (i32, [ptr, ptr]), "omx_frames_device_id": (i64, [ptr]),
         "omx_frames_copy_to_host": (i32, [ptr, ptr, i64]), "omx_frames_free": (None, [ptr]),
+        "omx_dataset_open": (i32, [C.c_char_p, ptr]), "omx_dataset_free": (None, [ptr]),
+        "omx_dataset_episodes": (i64, [ptr]), "omx_dataset_frame_count": (i64, [ptr]), "omx_dataset_fps": (f64, [ptr]),
+        "omx_dataset_robot": (C.c_char_p, [ptr]), "omx_dataset_camera_count": (i64, [ptr]),
+        "omx_dataset_camera": (C.c_char_p, [ptr, i64]),
+        "omx_dataset_sql": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]), "omx_dataset_table": (i32, [ptr, C.c_char_p, ptr]),
+        "omx_dataset_frames": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr, i64]),
+        "omx_dataset_frames_device": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]),
+        "omx_dataset_frame_size": (i32, [ptr, C.c_char_p, i64, ptr]),
+        "omx_result_free": (None, [ptr]), "omx_result_rows": (i64, [ptr]), "omx_result_columns": (i64, [ptr]),
+        "omx_result_column_name": (i64, [ptr, i64, ptr, i64]), "omx_result_column_kind": (i64, [ptr, i64]),
+        "omx_result_column_scale": (i64, [ptr, i64]), "omx_result_column_dim": (i64, [ptr, i64]),
+        "omx_result_valid": (i32, [ptr, i64, ptr, i64]), "omx_result_int64": (i32, [ptr, i64, ptr, i64]),
+        "omx_result_float64": (i32, [ptr, i64, ptr, i64]), "omx_result_vectors": (i32, [ptr, i64, ptr, i64]),
+        "omx_result_word_count": (i64, [ptr, i64]), "omx_result_word": (C.c_char_p, [ptr, i64, i64]),
     }
     for name, (res, args) in sig.items():
         f = getattr(L, name)
@@ -388,4 +405,170 @@ class Video(_Handle):
         t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
         f = C.c_void_p()
         _check(lib().omx_video_frames_device(self._live(), _addr(t), t.size, C.byref(f)))
+        return DeviceFrames(f)
+
+
+KIND_INT, KIND_DECIMAL, KIND_TEXT, KIND_DATE, KIND_BOOL, KIND_FLOAT, KIND_VECTOR = range(7)
+
+
+class Result(_Handle):
+    """`omx_result`: a result table read column by column (to_arrow / column)."""
+
+    def __init__(self, handle: C.c_void_p):
+        self._h = handle
+
+    def close(self):
+        if not self.closed:
+            lib().omx_result_free(self._h)
+            self._h = C.c_void_p()
+
+    __del__ = close
+
+    @property
+    def num_rows(self) -> int:
+        return lib().omx_result_rows(self._live())
+
+    @property
+    def column_names(self) -> list:
+        h = self._live()
+        out = []
+        for c in range(lib().omx_result_columns(h)):
+            need = lib().omx_result_column_name(h, c, None, 0)
+            buf = C.create_string_buffer(need)
+            lib().omx_result_column_name(h, c, buf, need)
+            out.append(buf.value.decode())
+        return out
+
+    def column(self, c: int):
+        """Column c as a pyarrow Array (TEXT as strings, VECTOR as fixed_size_list<float32, dim>, DATE as date32, DECIMAL as decimal128)."""
+        import pyarrow as pa
+        h = self._live()
+        n = self.num_rows
+        kind = lib().omx_result_column_kind(h, c)
+        valid = np.empty(max(n, 1), np.uint8)
+        _check(lib().omx_result_valid(h, c, _addr(valid), valid.size))
+        mask = valid[:n] == 0
+        if kind == KIND_VECTOR:
+            dim = lib().omx_result_column_dim(h, c)
+            v = np.empty(max(n * dim, 1), np.float32)
+            _check(lib().omx_result_vectors(h, c, _addr(v), v.size))
+            flat = pa.array(v[:n * dim])
+            arr = pa.FixedSizeListArray.from_arrays(flat, dim)
+            if mask.any():
+                arr = pa.FixedSizeListArray.from_arrays(flat, dim, mask=pa.array(mask))
+            return arr
+        if kind == KIND_FLOAT:
+            v = np.empty(max(n, 1), np.float64)
+            _check(lib().omx_result_float64(h, c, _addr(v), v.size))
+            return pa.array(v[:n], mask=mask)
+        v = np.empty(max(n, 1), np.int64)
+        _check(lib().omx_result_int64(h, c, _addr(v), v.size))
+        v = v[:n]
+        if kind == KIND_TEXT:
+            words = [lib().omx_result_word(h, c, k).decode() for k in range(lib().omx_result_word_count(h, c))]
+            return pa.array([None if m else words[k] for k, m in zip(v.tolist(), mask.tolist())], pa.string())
+        if kind == KIND_BOOL:
+            return pa.array(v.astype(bool), mask=mask)
+        if kind == KIND_DATE:
+            return pa.array(v.astype(np.int32), mask=mask).cast(pa.date32())
+        if kind == KIND_DECIMAL:
+            import decimal
+            s = lib().omx_result_column_scale(h, c)
+            return pa.array([None if m else decimal.Decimal(int(x)).scaleb(-s) for x, m in zip(v.tolist(), mask.tolist())],
+                            pa.decimal128(18, s))
+        return pa.array(v, mask=mask)
+
+    def to_arrow(self):
+        import pyarrow as pa
+        names = self.column_names
+        return pa.table({name: self.column(c) for c, name in enumerate(names)})
+
+
+class Dataset(_Handle):
+    """`omx_dataset`: a LeRobot v3 dataset opened where it sits; SQL over its tables ("episodes", "frames", "tasks") and frames
+    decoded on the GPU through its video reference columns. One decoder per MP4 file is kept until close()."""
+
+    def __init__(self, path):
+        h = C.c_void_p()
+        _check(lib().omx_dataset_open(str(path).encode(), C.byref(h)))
+        self._h = h
+        self.path = str(path)
+
+    def close(self):
+        if not self.closed:
+            lib().omx_dataset_free(self._h)
+            self._h = C.c_void_p()
+
+    __del__ = close
+
+    @property
+    def episodes(self) -> int:
+        return lib().omx_dataset_episodes(self._live())
+
+    @property
+    def frame_count(self) -> int:
+        return lib().omx_dataset_frame_count(self._live())
+
+    @property
+    def fps(self) -> float:
+        return lib().omx_dataset_fps(self._live())
+
+    @property
+    def robot(self) -> str:
+        return lib().omx_dataset_robot(self._live()).decode()
+
+    @property
+    def cameras(self) -> list:
+        h = self._live()
+        return [lib().omx_dataset_camera(h, i).decode() for i in range(lib().omx_dataset_camera_count(h))]
+
+    def result(self, query: str, params=None) -> Result:
+        h = self._live()
+        ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
+        flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
+        lens = np.array([p.size for p in ps], np.int64)
+        r = C.c_void_p()
+        _check(lib().omx_dataset_sql(h, query.encode(), _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps),
+                                     C.byref(r)))
+        return Result(r)
+
+    def sql(self, query: str, params=None):
+        """The query's rows as a pyarrow Table; `params` the `?` vectors in order (float32)."""
+        with self.result(query, params) as r:
+            return r.to_arrow()
+
+    def table(self, name: str):
+        """The dataset's table `name` ("episodes", "frames", "tasks") as a pyarrow Table."""
+        r = C.c_void_p()
+        _check(lib().omx_dataset_table(self._live(), name.encode(), C.byref(r)))
+        with Result(r) as res:
+            return res.to_arrow()
+
+    def frame_size(self, camera: str | None = None, episode: int = 0) -> tuple:
+        out = (C.c_int64 * 2)()
+        _check(lib().omx_dataset_frame_size(self._live(), (camera or self.cameras[0]).encode(), int(episode), out))
+        return out[0], out[1]
+
+    def frames_at(self, rows, camera: str | None = None) -> np.ndarray:
+        """Frames for (episode, seconds) rows, uint8 (n, 3, H, W) on the host, in the order given."""
+        camera = camera or self.cameras[0]
+        e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
+        t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
+        if e.size == 0:
+            raise ValueError("OMX_E_ARG: no rows")
+        h, w = self.frame_size(camera, int(e[0]))
+        out = np.empty((e.size, 3, h, w), np.uint8)
+        _check(lib().omx_dataset_frames(self._live(), camera.encode(), _addr(e), _addr(t), e.size, _addr(out), out.size))
+        return out
+
+    def frames(self, episode: int, times, camera: str | None = None) -> np.ndarray:
+        """Episode `episode`'s frames at `times` (seconds from its start), uint8 (n, 3, H, W) on the host."""
+        return self.frames_at([(episode, float(t)) for t in times], camera)
+
+    def frames_device(self, rows, camera: str | None = None) -> DeviceFrames:
+        camera = camera or self.cameras[0]
+        e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
+        t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
+        f = C.c_void_p()
+        _check(lib().omx_dataset_frames_device(self._live(), camera.encode(), _addr(e), _addr(t), e.size, C.byref(f)))
         return DeviceFrames(f)

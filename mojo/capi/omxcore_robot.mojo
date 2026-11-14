@@ -7,6 +7,7 @@ types behind handles and turns every raised error into a status code plus a mess
     omx_vec    a `VectorIndex` (vector.mojo) and the embedder metadata recorded with it (model id, normalisation)
     omx_video  a `VideoDecoder` (video.mojo over mp4.mojo) on its own `DeviceContext`
     omx_frames decoded frames kept in device memory (`omx_video_frames_device`), for zero-copy consumers
+    omx_dataset a `LeRobotDataset` (lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
 
 Where it lives and how it is built: the kernels_aot/ libraries compile flat sources with `-I kernels_aot`; this one
 needs the package (`build/omxcore.mojoc`, vector / video / mp4), so it sits in mojo/capi/ and is built by
@@ -28,7 +29,12 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query
 from omxcore.video import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
-from std.os.path import isfile
+from std.os.path import isfile, isdir
+from omxcore.lerobot import LeRobotDataset, open_lerobot, frames_at
+from omxcore.bind import Catalog
+from omxcore.sqlquery import sql, sql_params
+from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
+from omxcore.gpu import gpu_budget_override
 
 comptime ABI_VERSION: Int32 = 1
 
@@ -747,3 +753,548 @@ def omx_frames_free(f: Int) abi("C"):
     var p = _FramesP(unsafe_from_address=f)
     _ = p.take_pointee()
     p.free()
+
+
+# ---- LeRobot datasets and SQL results (F-227) ----------------------------------------------------------------------
+#
+# omx_dataset  a `LeRobotDataset` (lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4), a
+#              DeviceContext made on the first frames call, and C copies of its strings (freed with the handle)
+# omx_result   a result table (SQL, or one of the dataset's tables, shared): typed column getters, nothing to parse
+
+struct _Dataset(Movable):
+    var ds: LeRobotDataset
+    var cat: Catalog
+    var ctx: Int                    # a heap DeviceContext, 0 until the first frames call
+    var strings: List[Int]          # malloc'd C strings handed out (robot, cameras), freed with the handle
+
+    def __init__(out self, var ds: LeRobotDataset):
+        self.cat = ds.catalog()
+        self.ds = ds^
+        self.ctx = 0
+        self.strings = List[Int]()
+
+    def c_string(mut self, s: String) -> Int:
+        var p = _c_string(s)
+        if _owned(p):
+            self.strings.append(p)
+        return p
+
+    def device(mut self) raises -> _CtxP:
+        if self.ctx == 0:
+            var mem = unsafe_alloc[DeviceContext](1)
+            mem.unsafe_write(DeviceContext())
+            self.ctx = Int(mem)
+        return _CtxP(unsafe_from_address=self.ctx)
+
+    def __del__(deinit self):
+        for p in self.strings:
+            external_call["free", NoneType](p)
+        if self.ctx != 0:
+            var c = _CtxP(unsafe_from_address=self.ctx)
+            _ = c.take_pointee()
+            c.free()
+
+
+comptime _CtxP = UnsafePointer[DeviceContext, MutAnyOrigin]
+comptime _DsP = UnsafePointer[_Dataset, MutAnyOrigin]
+
+
+struct _Result(Movable):
+    var t: SharedTable
+    var words: List[List[Int]]      # per column: C copies of its dictionary's words, made on first use (freed with the handle)
+
+    def __init__(out self, t: SharedTable):
+        self.t = t
+        self.words = List[List[Int]]()
+        for _ in range(t.columns()):
+            self.words.append(List[Int]())
+
+    def word(mut self, c: Int, code: Int) -> Int:
+        if len(self.words[c]) == 0:
+            var d = self.t.dictionary(c)
+            for k in range(len(d)):
+                self.words[c].append(_c_string(d[k]))
+        return self.words[c][code]
+
+    def __del__(deinit self):
+        for c in range(len(self.words)):
+            for p in self.words[c]:
+                if _owned(p):
+                    external_call["free", NoneType](p)
+
+
+comptime _ResP = UnsafePointer[_Result, MutAnyOrigin]
+
+
+def _new_result(t: SharedTable, out_handle: Int):
+    var mem = unsafe_alloc[_Result](1)
+    mem.unsafe_write(_Result(t))
+    _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+
+
+def _c_text(p: Int) -> String:
+    return String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=p))
+
+
+@export
+def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_open: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if path == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_open: path is NULL")
+    var p = _c_text(path)
+    if not isdir(p):
+        return _set_error(OMX_E_IO, "omx_dataset_open: `" + p + "` is not a folder this process can read")
+    _runtime()
+    try:
+        var ds = open_lerobot(p)
+        var mem = unsafe_alloc[_Dataset](1)
+        mem.unsafe_write(_Dataset(ds^))
+        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        return OMX_OK
+    except e:
+        var m = String(e)
+        if "is not v3" in m:
+            return _set_error(OMX_E_UNSUPPORTED, m)
+        return _set_error(OMX_E_FORMAT, m)
+
+
+@export
+def omx_dataset_free(h: Int) abi("C"):
+    if h == 0:
+        return
+    var p = _DsP(unsafe_from_address=h)
+    _ = p.take_pointee()
+    p.free()
+
+
+@export
+def omx_dataset_episodes(h: Int) abi("C") -> Int:
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_dataset_episodes: NULL handle"))
+    return _DsP(unsafe_from_address=h)[].ds.episodes.rows()
+
+
+@export
+def omx_dataset_frame_count(h: Int) abi("C") -> Int:
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_dataset_frame_count: NULL handle"))
+    return _DsP(unsafe_from_address=h)[].ds.frames.rows()
+
+
+@export
+def omx_dataset_fps(h: Int) abi("C") -> Float64:
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_dataset_fps: NULL handle")
+        return -1.0
+    return _DsP(unsafe_from_address=h)[].ds.fps
+
+
+@export
+def omx_dataset_robot(h: Int) abi("C") -> Int:
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_dataset_robot: NULL handle")
+        return 0
+    var d = _DsP(unsafe_from_address=h)
+    return d[].c_string(d[].ds.robot)
+
+
+@export
+def omx_dataset_camera_count(h: Int) abi("C") -> Int:
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_dataset_camera_count: NULL handle"))
+    return len(_DsP(unsafe_from_address=h)[].ds.cameras)
+
+
+@export
+def omx_dataset_camera(h: Int, i: Int) abi("C") -> Int:
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_dataset_camera: NULL handle")
+        return 0
+    var d = _DsP(unsafe_from_address=h)
+    if i < 0 or i >= len(d[].ds.cameras):
+        _ = _set_error(OMX_E_ARG, "omx_dataset_camera: camera " + String(i) + " of " + String(len(d[].ds.cameras)))
+        return 0
+    return d[].c_string(d[].ds.cameras[i])
+
+
+@export
+def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
+    """One of the dataset's tables ("episodes", "frames", "tasks") as a result, shared (no copy; it outlives the dataset)."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_table: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_table: NULL handle")
+    if name == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_table: name is NULL")
+    var d = _DsP(unsafe_from_address=h)
+    var n = _c_text(name)
+    if n == "episodes":
+        _new_result(d[].ds.episodes, out_handle)
+    elif n == "frames":
+        _new_result(d[].ds.frames, out_handle)
+    elif n == "tasks":
+        _new_result(d[].ds.tasks, out_handle)
+    else:
+        return _set_error(OMX_E_ARG, "omx_dataset_table: no table `" + n + "` (episodes, frames, tasks)")
+    return OMX_OK
+
+
+@export
+def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, out_handle: Int) abi("C") -> Int32:
+    """Runs one SQL query over the dataset's tables. `params`: the `?` vectors, float32, one after the other; `param_lens[i]` floats each."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_sql: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_sql: NULL handle")
+    if query == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_sql: query is NULL")
+    if n_params < 0 or n_params > 64 or (n_params > 0 and (params == 0 or param_lens == 0)):
+        return _set_error(OMX_E_ARG, "omx_dataset_sql: 0 .. 64 parameters, with their values and lengths, not " + String(n_params))
+    var ps = List[List[Float32]]()
+    var at = 0
+    var lens = _I64(unsafe_from_address=param_lens)
+    var vals = _F32(unsafe_from_address=params)
+    for i in range(n_params):
+        var ln = Int(lens[i])
+        if ln < 1 or ln > 65536:
+            return _set_error(OMX_E_ARG, "omx_dataset_sql: parameter " + String(i) + " has " + String(ln) + " values (1 .. 65,536)")
+        var v = List[Float32](capacity=ln)
+        for k in range(ln):
+            v.append(vals[at + k])
+        at += ln
+        ps.append(v^)
+    var d = _DsP(unsafe_from_address=h)
+    var text = _c_text(query)
+    _runtime()
+    try:
+        var r = sql_params(d[].cat, text, ps) if n_params > 0 else sql(d[].cat, text)
+        _new_result(r.take_table().share(), out_handle)
+        return OMX_OK
+    except e:
+        return _set_error(OMX_E_ARG, String(e))
+
+
+@export
+def omx_dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
+    """Frames for n (episode, seconds) rows from one camera, uint8 (n, 3, H, W) into the caller's host buffer."""
+    return _dataset_frames(h, camera, episodes, times, n, dst, dst_bytes, 0, "omx_dataset_frames")
+
+
+@export
+def omx_dataset_frames_device(h: Int, camera: Int, episodes: Int, times: Int, n: Int, out_handle: Int) abi("C") -> Int32:
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_frames_device: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    return _dataset_frames(h, camera, episodes, times, n, 0, 0, out_handle, "omx_dataset_frames_device")
+
+
+@export
+def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C") -> Int32:
+    """out2[2] = height, width of `camera`'s frames of `episode` (opens, and keeps, that episode's decoder)."""
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_frame_size: NULL handle")
+    if camera == 0 or out2 == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_frame_size: camera or out is NULL")
+    var d = _DsP(unsafe_from_address=h)
+    var cam = _c_text(camera)
+    try:
+        _ = d[].ds.camera_index(cam)
+        var path = d[].ds.video_file(cam, episode)
+        if not _readable(path):
+            return _set_error(OMX_E_IO, "omx_dataset_frame_size: `" + path + "` cannot be opened for reading")
+    except e:
+        return _set_error(OMX_E_ARG, "omx_dataset_frame_size: " + String(e))
+    if not nvdec_available():
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
+    _runtime()
+    try:
+        var hw = d[].ds.frame_size(cam, episode, d[].device()[])
+        var o = _I64(unsafe_from_address=out2)
+        o[0] = Int64(hw[0])
+        o[1] = Int64(hw[1])
+        return OMX_OK
+    except e:
+        return _video_error(String(e))
+
+
+def _video_error(m: String) -> Int32:
+    if NO_NVDEC_MESSAGE in m:
+        return _set_error(OMX_E_NO_GPU, m)
+    if "is not supported yet" in m:
+        return _set_error(OMX_E_UNSUPPORTED, m)
+    return _set_error(OMX_E_FAILED, m)
+
+
+def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int, out_handle: Int, what: String) -> Int32:
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, what + ": NULL handle")
+    if camera == 0:
+        return _set_error(OMX_E_ARG, what + ": camera is NULL")
+    if n < 1 or n > 1 << 20 or times == 0 or episodes == 0:
+        return _set_error(OMX_E_ARG, what + ": needs 1 .. 1,048,576 (episode, time) rows, not " + String(n))
+    if out_handle == 0 and dst == 0:
+        return _set_error(OMX_E_ARG, what + ": dst is NULL")
+    var d = _DsP(unsafe_from_address=h)
+    var cam = _c_text(camera)
+    var eps = List[Int](capacity=n)
+    var ts = List[Float64](capacity=n)
+    var e_in = _I64(unsafe_from_address=episodes)
+    var t_in = _F64(unsafe_from_address=times)
+    var files = List[String]()
+    try:
+        _ = d[].ds.camera_index(cam)
+        for i in range(n):
+            var t = t_in[i]
+            if t != t:
+                return _set_error(OMX_E_ARG, what + ": time " + String(i) + " is NaN")
+            eps.append(Int(e_in[i]))
+            ts.append(t)
+            var path = d[].ds.video_file(cam, eps[i])
+            var seen = False
+            for f in files:
+                if f == path:
+                    seen = True
+                    break
+            if not seen:
+                files.append(path)
+    except e:
+        return _set_error(OMX_E_ARG, what + ": " + String(e))
+    for f in files:
+        if not _readable(f):
+            return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading")
+    if not nvdec_available():
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
+    _runtime()
+    try:
+        ref ctx = d[].device()[]
+        var hw = d[].ds.frames_size(eps, cam, ctx)             # opens (and keeps) each file's decoder; one size for all
+        var need = n * 3 * hw[0] * hw[1]
+        if out_handle == 0 and dst_bytes < need:
+            return _set_error(OMX_E_ARG, what + ": the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed (" + String(n) +
+                              " x 3 x " + String(hw[0]) + " x " + String(hw[1]) + ")")
+        var budget = _ctx_budget(ctx)
+        var peak = d[].ds.frames_peak(eps, cam, hw)
+        if peak > budget:
+            return _set_error(OMX_E_ARG, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +
+                              human_bytes(peak) + " of device memory, " + human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call")
+        var buf = frames_at(d[].ds, eps, ts, cam, ctx, budget)
+        if out_handle != 0:
+            ctx.synchronize()
+            var mem = unsafe_alloc[_Frames](1)
+            mem.unsafe_write(_Frames(buf^, n, hw[0], hw[1]))
+            _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+            return OMX_OK
+        ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), src_buf=buf)
+        ctx.synchronize()
+        _ = buf^
+        return OMX_OK
+    except e:
+        return _video_error(String(e))
+
+
+def _ctx_budget(ctx: DeviceContext) -> Int:
+    """As `_device_budget` for a video handle: 90% of the free memory the runtime reports (UNKNOWN_GPU_FREE when it cannot say),
+    capped by MXFRAME_GPU_MEM_BUDGET."""
+    var free = UNKNOWN_GPU_FREE
+    try:
+        free = Int(ctx.get_memory_info()[0])
+    except:
+        pass
+    var o = -1
+    try:
+        o = gpu_budget_override(Int(ctx.id()))
+    except:
+        o = 0
+    if o >= 0:
+        free = min(free, o)
+    return free // 100 * GPU_USABLE_PERCENT
+
+
+# ---- results ---------------------------------------------------------------------------------------------------------
+
+@export
+def omx_result_free(r: Int) abi("C"):
+    if r == 0:
+        return
+    var p = _ResP(unsafe_from_address=r)
+    _ = p.take_pointee()
+    p.free()
+
+
+@export
+def omx_result_rows(r: Int) abi("C") -> Int:
+    if r == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_result_rows: NULL handle"))
+    return _ResP(unsafe_from_address=r)[].t.rows()
+
+
+@export
+def omx_result_columns(r: Int) abi("C") -> Int:
+    if r == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_result_columns: NULL handle"))
+    return _ResP(unsafe_from_address=r)[].t.columns()
+
+
+def _col(r: Int, c: Int, what: String) -> Int32:
+    if r == 0:
+        return _set_error(OMX_E_HANDLE, what + ": NULL handle")
+    var n = _ResP(unsafe_from_address=r)[].t.columns()
+    if c < 0 or c >= n:
+        return _set_error(OMX_E_ARG, what + ": column " + String(c) + " of " + String(n))
+    return OMX_OK
+
+
+@export
+def omx_result_column_name(r: Int, c: Int, dst: Int, dst_bytes: Int) abi("C") -> Int:
+    """Copies column c's name (UTF-8, NUL-terminated) into dst; returns the bytes the name needs with its NUL (call with dst_bytes 0 to ask)."""
+    var rc = _col(r, c, "omx_result_column_name")
+    if rc != OMX_OK:
+        return Int(rc)
+    var name = _ResP(unsafe_from_address=r)[].t.name(c)
+    var need = name.byte_length() + 1
+    if dst != 0 and dst_bytes >= need:
+        var o = _U8(unsafe_from_address=dst)
+        var s = name.unsafe_ptr()
+        for i in range(need - 1):
+            o[i] = s[i]
+        o[need - 1] = 0
+    _ = name^                                       # (read through its pointer above)
+    return need
+
+
+@export
+def omx_result_column_kind(r: Int, c: Int) abi("C") -> Int:
+    var rc = _col(r, c, "omx_result_column_kind")
+    if rc != OMX_OK:
+        return Int(rc)
+    return _ResP(unsafe_from_address=r)[].t.kind(c).value
+
+
+@export
+def omx_result_column_scale(r: Int, c: Int) abi("C") -> Int:
+    var rc = _col(r, c, "omx_result_column_scale")
+    if rc != OMX_OK:
+        return Int(rc)
+    return _ResP(unsafe_from_address=r)[].t.scale(c)
+
+
+@export
+def omx_result_column_dim(r: Int, c: Int) abi("C") -> Int:
+    var rc = _col(r, c, "omx_result_column_dim")
+    if rc != OMX_OK:
+        return Int(rc)
+    return _ResP(unsafe_from_address=r)[].t.dim(c)
+
+
+def _rows_fit(r: Int, c: Int, n: Int, per_row: Int, what: String) -> Int32:
+    var rc = _col(r, c, what)
+    if rc != OMX_OK:
+        return rc
+    var rows = _ResP(unsafe_from_address=r)[].t.rows()
+    if n < rows * per_row:
+        return _set_error(OMX_E_ARG, what + ": the buffer holds " + String(n) + " values, " + String(rows * per_row) + " needed")
+    return OMX_OK
+
+
+@export
+def omx_result_valid(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
+    """dst[row] = 1 for a value, 0 for NULL (n >= rows bytes)."""
+    var rc = _rows_fit(r, c, n, 1, "omx_result_valid")
+    if rc != OMX_OK:
+        return rc
+    if dst == 0 and n > 0:
+        return _set_error(OMX_E_ARG, "omx_result_valid: dst is NULL")
+    ref t = _ResP(unsafe_from_address=r)[].t
+    var o = _U8(unsafe_from_address=dst)
+    for i in range(t.rows()):
+        o[i] = 0 if t.is_null(c, i) else 1
+    return OMX_OK
+
+
+@export
+def omx_result_int64(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
+    """The stored integers of an INT, DECIMAL (the scaled integer), DATE (days since 1970), BOOL (0 / 1) or TEXT (dictionary codes)
+    column; 0 in a NULL row (n >= rows values)."""
+    var rc = _rows_fit(r, c, n, 1, "omx_result_int64")
+    if rc != OMX_OK:
+        return rc
+    ref t = _ResP(unsafe_from_address=r)[].t
+    var k = t.kind(c)
+    if k == FLOAT or k == VECTOR:
+        return _set_error(OMX_E_ARG, "omx_result_int64: column `" + t.name(c) + "` is " + String(k) + " (omx_result_float64 / omx_result_vectors)")
+    if dst == 0 and t.rows() > 0:
+        return _set_error(OMX_E_ARG, "omx_result_int64: dst is NULL")
+    var o = _I64(unsafe_from_address=dst)
+    for i in range(t.rows()):
+        o[i] = 0 if t.is_null(c, i) else t.get(c, i)
+    return OMX_OK
+
+
+@export
+def omx_result_float64(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
+    """A FLOAT column's values; NaN-free 0.0 in a NULL row (read omx_result_valid) (n >= rows values)."""
+    var rc = _rows_fit(r, c, n, 1, "omx_result_float64")
+    if rc != OMX_OK:
+        return rc
+    ref t = _ResP(unsafe_from_address=r)[].t
+    if t.kind(c) != FLOAT:
+        return _set_error(OMX_E_ARG, "omx_result_float64: column `" + t.name(c) + "` is " + String(t.kind(c)) + ", not FLOAT")
+    if dst == 0 and t.rows() > 0:
+        return _set_error(OMX_E_ARG, "omx_result_float64: dst is NULL")
+    var o = _F64(unsafe_from_address=dst)
+    for i in range(t.rows()):
+        o[i] = 0.0 if t.is_null(c, i) else t.get_float(c, i)
+    return OMX_OK
+
+
+@export
+def omx_result_vectors(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
+    """A VECTOR column's rows, row-major float32 (n >= rows * dim values; a NULL row holds zeros)."""
+    var rc = _col(r, c, "omx_result_vectors")
+    if rc != OMX_OK:
+        return rc
+    ref t = _ResP(unsafe_from_address=r)[].t
+    if t.kind(c) != VECTOR:
+        return _set_error(OMX_E_ARG, "omx_result_vectors: column `" + t.name(c) + "` is " + String(t.kind(c)) + ", not VECTOR")
+    rc = _rows_fit(r, c, n, t.dim(c), "omx_result_vectors")
+    if rc != OMX_OK:
+        return rc
+    if dst == 0 and t.rows() > 0:
+        return _set_error(OMX_E_ARG, "omx_result_vectors: dst is NULL")
+    var src = t.vectors(c)
+    var o = _F32(unsafe_from_address=dst)
+    for i in range(len(src)):
+        o[i] = src[i]
+    return OMX_OK
+
+
+@export
+def omx_result_word_count(r: Int, c: Int) abi("C") -> Int:
+    var rc = _col(r, c, "omx_result_word_count")
+    if rc != OMX_OK:
+        return Int(rc)
+    ref t = _ResP(unsafe_from_address=r)[].t
+    if t.kind(c) != TEXT:
+        return Int(_set_error(OMX_E_ARG, "omx_result_word_count: column `" + t.name(c) + "` is " + String(t.kind(c)) + ", not TEXT"))
+    return len(t.dictionary(c))
+
+
+@export
+def omx_result_word(r: Int, c: Int, code: Int) abi("C") -> Int:
+    """A TEXT column's dictionary word `code` (UTF-8, NUL-terminated), valid until omx_result_free; NULL on an error."""
+    var rc = _col(r, c, "omx_result_word")
+    if rc != OMX_OK:
+        return 0
+    var res = _ResP(unsafe_from_address=r)
+    if res[].t.kind(c) != TEXT:
+        _ = _set_error(OMX_E_ARG, "omx_result_word: column `" + res[].t.name(c) + "` is not TEXT")
+        return 0
+    var nw = len(res[].t.dictionary(c))
+    if code < 0 or code >= nw:
+        _ = _set_error(OMX_E_ARG, "omx_result_word: code " + String(code) + " of " + String(nw))
+        return 0
+    return res[].word(c, code)

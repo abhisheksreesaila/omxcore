@@ -28,7 +28,9 @@ if [ -f "$out" ] && [ "$(cat "$out.stamp" 2>/dev/null)" = "$stamp" ]; then
 fi
 tmp="$(mktemp "$(dirname "$out")/.libomxcore_robot.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
-mojo build --disable-warnings "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
+# -D MXFRAME_NO_CODECS (F-227): the datasets' Parquet is decompressed by the engine's Mojo codecs (codec.mojo), so the library
+# needs no libzstd / libsnappy beside the Mojo runtime
+mojo build --disable-warnings -D MXFRAME_NO_CODECS "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
 if [ "$(uname)" = "Linux" ]; then
   patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
 fi

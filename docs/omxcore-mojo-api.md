@@ -73,6 +73,7 @@ r.table; r.rows; r.seconds
 for c in r.columns: c.name, c.kind, c.scale, c.empty, c.distinct, c.sample   # the Import step's preview
 write_parquet(path, table, metadata: String)    # metadata: one JSON string under a key ("omx")
 var p = read_parquet(path); p.table; p.metadata -> String
+var p = read_parquet(path, columns)     # F-228: only these top-level columns (the file's order); a name it lacks raises
 var shared = r.take_table().share()             # moves the table out; the report / metadata stay readable
 ```
 
@@ -1009,9 +1010,23 @@ refuses rather than answer zeros); `append` on it; a `Frame` over a table that h
 **Parquet.** Written as Arrow's `fixed_size_list<float32, d>` the way pyarrow writes it: an optional LIST group, a repeated `list` group, an
 optional FLOAT `element` (repetition and definition levels, PLAIN values), plus an `ARROW:schema` key-value pair that states the fixed size
 (written only when the table has a VECTOR column), so pyarrow reads the file back as `fixed_size_list<item: float, d>` and DuckDB as `FLOAT[]`.
-Read: any one-level LIST of FLOAT whose rows all hold d values (d from the Arrow schema, else from the first row): PLAIN, dictionary or byte-stream-split
-values, v1 or v2 pages, any codec. A NULL value inside a vector, lists of varying length, a row of more than `VECTOR_MAX_DIM` values, an Arrow
-schema whose size the rows contradict, lists of other types and structs raise naming the column (F-228 adds lists of other numbers). A table with no
+Read (F-228): any one-level LIST, LARGE_LIST or FIXED_SIZE_LIST of float32, float64, int32 or int64 (signed or unsigned) whose rows all hold d values
+(d from the Arrow schema, else from the first row): PLAIN, dictionary, byte-stream-split or (integers) delta values, v1 or v2 pages, any codec.
+**The conversion rule:** a VECTOR holds float32, so float32 keeps its bits, float64 rounds to the nearest float32 (ties to even; NaN, infinities
+and -0.0 stay; a float64 too small for float32 becomes 0 or a float32 subnormal), and integers round to the nearest float32, exact up to 2^24
+in magnitude (NumPy's `astype(float32)` gives the same bits for every one; tests compare bit for bit). Lossy cases are read, not refused: the
+column is for similarity search, which works in float32 anyway; the one refusal is a finite float64 past float32's range (it would become
+infinity), which raises naming the column and row. A NULL value inside a vector, an empty list, rows of varying length, a row of more than
+`VECTOR_MAX_DIM` values and an Arrow schema whose size the rows contradict raise naming the column **and the first row** that breaks the rule
+(`column `v`: row 1234 holds 2 values, the rows before it 3: lists of varying length are not read`; rows count from 0 across row groups); a
+general variable-length list kind is not in the engine. **A list of strings** reads as TEXT when every row holds exactly one string (LeRobot's
+episodes `tasks`); a row with none, two, or a NULL string inside raises naming it. Lists of lists, structs, maps and lists of other types
+(BOOLEAN, DATE, DECIMAL, ...) raise naming the column; `read_parquet(path, columns)` reads the other columns of such a file (LeRobot's episode
+files hold `stats/...` image statistics as list<list<list<double>>>). The writer writes a VECTOR as before (fixed_size_list<float32>), so a
+list<double> read and written comes back as float32. Malformed levels (a level past the schema's, a NULL or empty list that goes on, a page
+starting inside a row) and truncated pages raise "(corrupt file)", never read past a buffer (a byte-flipping test runs 240 damaged files).
+Tests: `tests/test_mojo_list_parquet.py` (every leaf type and list form, encodings, pages, row groups, nulls, and every data, episodes and tasks
+file of the four LeRobot datasets in the cache, equal to pyarrow), `mojo/tests/test_list_parquet.mojo`. A table with no
 VECTOR column is written byte for byte as before F-224 (a golden hash in the tests). Tests: `tests/test_mojo_vector_parquet.py` (pyarrow both ways, DuckDB, special floats keep their bits).
 
 **SQL: nearest-k.** The query vector is a bound parameter: `sql_params(catalog, text, params)` with one `List[Float32]` per `?`, in the order the `?`s are written
@@ -1065,11 +1080,55 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | `omx_vec_set_embedder / model_id / normalized` | the embedder metadata recorded with an index (the plugin contract) |
 | `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`video.mojo`, `mp4.mojo`) |
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
+| `omx_dataset_open / sql / table / frames / frames_device / frame_size / free`, `omx_result_*` | `LeRobotDataset` (`lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
 `plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
 with `omxcore.robot.plugins.load_embedder(name)`.
+
+## 8f. LeRobot datasets (F-227: `lerobot.mojo`, `json.mojo`)
+
+A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
+Python. The Python `omxcore.robot.open_lerobot` (robot/dataset.py) is the reference whose tables these equal.
+
+```mojo
+from omxcore import open_lerobot, frames, frames_at, LeRobotDataset
+var ds = open_lerobot("/data/lerobot/svla_so100_pickplace")     # meta/info.json, tasks, episodes and data Parquet
+ds.episodes; ds.frames; ds.tasks                                 # SharedTables
+ds.fps; ds.robot; ds.cameras; ds.video_file(camera, episode); ds.video_span(camera, episode)
+var cat = ds.catalog()                                           # "episodes", "frames", "tasks"
+var r = sql(cat, "SELECT task, count(*) AS n FROM episodes GROUP BY task")
+var r = sql(cat, "SELECT e.task, count(*) FROM frames f JOIN episodes e ON f.episode_index = e.episode_index GROUP BY e.task")
+var r = sql_params(cat, "SELECT \"index\", dot(\"observation.state\", ?) AS s FROM frames ORDER BY s DESC LIMIT 10", params)
+var buf = frames(ds, episode, times, camera, ctx)                # uint8 (N, 3, H, W) on the GPU
+var buf = frames_at(ds, episodes, times, camera, ctx)            # (episode, seconds) rows over any files, in the order given
+```
+
+**The tables.** `episodes`: every column of `meta/episodes/**/*.parquet` except `stats/...` (read with `read_parquet(path, columns)`: the
+image statistics there are lists of lists), files appended in path order and sorted by `episode_index`; then `task` (TEXT: the text of the
+episode's frames' lowest `task_index`, as the reference: LIBERO's episodes have no `tasks` column), `seconds` (FLOAT: length / fps) and
+`robot` (TEXT: `robot_type`, "unknown" without one). LeRobot's own `tasks` list<string> reads as TEXT (one string a row). `frames`: every
+column of `data/**/*.parquet` (files in path order; `observation.state` / `action` as VECTOR), then per camera (the `features` whose dtype
+is `video`, in info.json's order) `<camera>.file` (TEXT: root + `video_path` filled in) and `<camera>.ts` (FLOAT: the episode's
+`from_timestamp` + the frame's `timestamp`, both float64, the reference's sum bit for bit); NULL for a frame whose episode is not listed.
+`tasks`: task_index, task. Files of one kind are appended into one table (their rows copied once; columns must agree by name, kind and
+dimension, else the error names the file). Refused, naming the file: no `meta/info.json`, malformed JSON, a `codebase_version` other than v3,
+no tasks / episodes / data files, missing columns, an episode listed twice.
+
+**Frames.** Each row's file and time come from the episodes table: seconds from the episode's start, clamped to `[0, to - from - 1 ms]`
+(robot/decode.py's rule). One `VideoDecoder` per MP4 file is opened on first use and kept for the dataset's life (`decoders_open()`).
+`frames_at` decodes each file's rows in one batch (GOP-aware, F-226) and copies them into one output buffer in the order given (one file:
+the decoder's buffer is returned as is). Before anything is decoded, the frames of every file must have one size (`frames_size`), and
+the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`
+(or the `budget` passed), else it raises naming the bytes. Unknown episodes or cameras and NaN times raise.
+
+**JSON** (`json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
+`child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, a malformed text raises naming the byte.
+
+Numbers (Linux, RTX 3090, warm page cache): see `docs/plan.md` F-227. Tests: `mojo/tests/test_lerobot.mojo` (SO-100 and LIBERO from the
+Hugging Face cache, skipped when absent: totals, the reference columns, SQL, frames equal the decoder's own bytes), `tests/test_robot_dataset_native.py`
+(robotics env: equal to the reference and DuckDB), `tests/c/test_robot_capi.c` (the C interface, section 8e).
 
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column

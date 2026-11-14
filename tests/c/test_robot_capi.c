@@ -637,13 +637,194 @@ static void test_video(const char *mp4, const char *scratch) {
     printf("ok video: %d frames backwards on a new session\n", n);
 }
 
+/* ---- LeRobot datasets and SQL results (F-227) ---------------------------------------------------------------------- */
+
+static int64_t column_of(omx_result *r, const char *name) {
+    char buf[512];
+    for (int64_t c = 0; c < omx_result_columns(r); c++) {
+        int64_t need = omx_result_column_name(r, c, buf, sizeof buf);
+        CHECK(need > 0 && need <= (int64_t)sizeof buf, "column name size %lld", (long long)need);
+        if (strcmp(buf, name) == 0) return c;
+    }
+    return -1;
+}
+
+static void make_dir(const char *path) {
+    char cmd[4200];
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s'", path);
+    CHECK(system(cmd) == 0, "mkdir %s", path);
+}
+
+static void test_dataset(const char *root, const char *scratch) {
+    char path[4096];
+    omx_dataset *d = (omx_dataset *)1;
+    snprintf(path, sizeof path, "%s/no-such-dataset", scratch);
+    FAILS(omx_dataset_open(path, &d), OMX_E_IO, "not a folder");
+    CHECK(d == NULL, "out cleared");
+    FAILS(omx_dataset_open(NULL, &d), OMX_E_ARG, "NULL");
+    FAILS(omx_dataset_open(path, NULL), OMX_E_ARG, "NULL");
+    FAILS(omx_dataset_open(scratch, &d), OMX_E_FORMAT, "meta/info.json");        /* a folder that is no dataset */
+    snprintf(path, sizeof path, "%s/old/meta", scratch);
+    make_dir(path);
+    snprintf(path, sizeof path, "%s/old/meta/info.json", scratch);
+    { const char *j = "{\"codebase_version\": \"v2.1\", \"fps\": 30}"; write_file(path, j, strlen(j)); }
+    snprintf(path, sizeof path, "%s/old", scratch);
+    FAILS(omx_dataset_open(path, &d), OMX_E_UNSUPPORTED, "not v3");
+    snprintf(path, sizeof path, "%s/old/meta/info.json", scratch);
+    { const char *j = "{\"codebase_version\": \"v3.0\", \"fps\": "; write_file(path, j, strlen(j)); }
+    snprintf(path, sizeof path, "%s/old", scratch);
+    FAILS(omx_dataset_open(path, &d), OMX_E_FORMAT, "JSON");
+    CHECK(d == NULL, "out cleared");
+    CHECK(omx_dataset_episodes(NULL) == OMX_E_HANDLE && omx_dataset_frame_count(NULL) == OMX_E_HANDLE &&
+          omx_dataset_camera_count(NULL) == OMX_E_HANDLE && omx_dataset_fps(NULL) == -1.0 && omx_dataset_robot(NULL) == NULL &&
+          omx_dataset_camera(NULL, 0) == NULL, "NULL dataset getters");
+    omx_result *r = (omx_result *)1;
+    FAILS(omx_dataset_sql(NULL, "SELECT 1", NULL, NULL, 0, &r), OMX_E_HANDLE, "NULL handle");
+    CHECK(r == NULL, "out cleared");
+    FAILS(omx_dataset_table(NULL, "frames", &r), OMX_E_HANDLE, "NULL handle");
+    CHECK(omx_result_rows(NULL) == OMX_E_HANDLE && omx_result_columns(NULL) == OMX_E_HANDLE &&
+          omx_result_column_kind(NULL, 0) == OMX_E_HANDLE && omx_result_word(NULL, 0, 0) == NULL, "NULL result getters");
+    int64_t ep0 = 0;
+    double t0 = 0;
+    uint8_t one;
+    FAILS(omx_dataset_frames(NULL, "cam", &ep0, &t0, 1, &one, 1), OMX_E_HANDLE, "NULL handle");
+    omx_dataset_free(NULL);
+    omx_result_free(NULL);
+    printf("ok dataset: missing folder, not a dataset, v2, broken info.json, NULL arguments\n");
+    if (strcmp(root, "-") == 0) {
+        printf("ok dataset: no LeRobot dataset given, the rest skipped\n");
+        return;
+    }
+
+    OK(omx_dataset_open(root, &d));
+    CHECK(omx_dataset_episodes(d) == 50 && omx_dataset_frame_count(d) == 19631, "SO-100 pick-place: 50 episodes, 19,631 frames");
+    CHECK(omx_dataset_fps(d) == 30.0 && strcmp(omx_dataset_robot(d), "so100") == 0, "fps and robot");
+    CHECK(omx_dataset_camera_count(d) == 2 && strcmp(omx_dataset_camera(d, 0), "observation.images.top") == 0 &&
+          strcmp(omx_dataset_camera(d, 1), "observation.images.wrist") == 0, "cameras in info.json's order");
+    CHECK(omx_dataset_camera(d, 2) == NULL && strstr(omx_last_error(), "camera 2 of 2") != NULL, "a camera past the end");
+
+    /* SQL: per task, typed columns */
+    OK(omx_dataset_sql(d, "SELECT task, count(*) AS n, sum(length) AS frames, avg(seconds) AS s FROM episodes GROUP BY task", NULL, NULL, 0, &r));
+    CHECK(omx_result_columns(r) == 4 && omx_result_rows(r) == 1, "one task");
+    CHECK(omx_result_column_kind(r, 0) == OMX_KIND_TEXT && omx_result_column_kind(r, 1) == OMX_KIND_INT &&
+          omx_result_column_kind(r, 3) == OMX_KIND_FLOAT, "kinds");
+    int64_t code = -1, n = 0, frames = 0;
+    OK(omx_result_int64(r, 0, &code, 1));
+    OK(omx_result_int64(r, 1, &n, 1));
+    OK(omx_result_int64(r, 2, &frames, 1));
+    CHECK(n == 50 && frames == 19631 && omx_result_word_count(r, 0) >= 1, "counts");
+    char task[512];
+    const char *w0 = omx_result_word(r, 0, code);
+    CHECK(w0 != NULL && strlen(w0) > 0 && strlen(w0) < sizeof task, "the task's text");
+    snprintf(task, sizeof task, "%s", w0);             /* the word lives until omx_result_free */
+    double secs = 0;
+    OK(omx_result_float64(r, 3, &secs, 1));
+    CHECK(fabs(secs - 19631.0 / 30.0 / 50.0) < 1e-9, "avg(seconds) %f", secs);
+    FAILS(omx_result_int64(r, 3, &n, 1), OMX_E_ARG, "omx_result_float64");
+    FAILS(omx_result_float64(r, 1, &secs, 1), OMX_E_ARG, "not FLOAT");
+    FAILS(omx_result_int64(r, 7, &n, 1), OMX_E_ARG, "column 7 of 4");
+    FAILS(omx_result_int64(r, 1, &n, 0), OMX_E_ARG, "holds 0 values");
+    CHECK(omx_result_word(r, 0, 99) == NULL && strstr(omx_last_error(), "code 99") != NULL, "a word past the dictionary");
+    CHECK(omx_result_column_name(r, 1, NULL, 0) == 2, "the name's size with its NUL");
+    omx_result_free(r);
+    FAILS(omx_dataset_sql(d, "SELEC nonsense", NULL, NULL, 0, &r), OMX_E_ARG, "");
+    CHECK(r == NULL && strlen(omx_last_error()) > 0, "a bad query: out cleared, a message");
+    FAILS(omx_dataset_sql(d, "SELECT nope FROM frames", NULL, NULL, 0, &r), OMX_E_ARG, "nope");
+
+    /* a join and the frames table */
+    OK(omx_dataset_sql(d, "SELECT count(*) AS n FROM frames f JOIN episodes e ON f.episode_index = e.episode_index WHERE e.length > 0", NULL, NULL, 0, &r));
+    OK(omx_result_int64(r, 0, &n, 1));
+    CHECK(n == 19631, "the join keeps every frame: %lld", (long long)n);
+    omx_result_free(r);
+    OK(omx_dataset_table(d, "frames", &r));
+    CHECK(omx_result_rows(r) == 19631, "the frames table");
+    int64_t sc = column_of(r, "observation.state");
+    CHECK(sc >= 0 && omx_result_column_kind(r, sc) == OMX_KIND_VECTOR && omx_result_column_dim(r, sc) == 6, "state is VECTOR(6)");
+    float *state = malloc(sizeof(float) * 19631 * 6);
+    FAILS(omx_result_vectors(r, sc, state, 19631 * 6 - 1), OMX_E_ARG, "needed");
+    OK(omx_result_vectors(r, sc, state, 19631 * 6));
+    uint8_t *valid = malloc(19631);
+    OK(omx_result_valid(r, sc, valid, 19631));
+    CHECK(valid[0] == 1 && valid[19630] == 1, "no NULL states");
+    int64_t fc = column_of(r, "observation.images.top.file");
+    CHECK(fc >= 0 && omx_result_column_kind(r, fc) == OMX_KIND_TEXT, "the reference column");
+    int64_t fcode = -1;
+    int64_t *codes = malloc(sizeof(int64_t) * 19631);
+    OK(omx_result_int64(r, fc, codes, 19631));
+    fcode = codes[0];
+    CHECK(strstr(omx_result_word(r, fc, fcode), "videos/observation.images.top/chunk-000/file-000.mp4") != NULL, "the MP4 path");
+    omx_result_free(r);
+    FAILS(omx_dataset_table(d, "nope", &r), OMX_E_ARG, "no table `nope`");
+
+    /* nearest-k over the state, a parameter */
+    int64_t len6 = 6;
+    OK(omx_dataset_sql(d, "SELECT \"index\", dot(\"observation.state\", ?) AS s FROM frames ORDER BY s DESC LIMIT 5", state + 6 * 100, &len6, 1, &r));
+    CHECK(omx_result_rows(r) == 5, "k rows");
+    double best[5];
+    int64_t ids[5];
+    OK(omx_result_float64(r, 1, best, 5));
+    OK(omx_result_int64(r, 0, ids, 5));
+    double self = 0;
+    for (int k = 0; k < 6; k++) self += (double)state[600 + k] * state[600 + k];
+    for (int k = 1; k < 5; k++) CHECK(best[k] <= best[k - 1], "best first");
+    CHECK(best[0] >= (float)self - 1e-3 * fabs(self), "the best scores at least the row's own %f %f", best[0], self);
+    omx_result_free(r);
+    int64_t len5 = 5;
+    FAILS(omx_dataset_sql(d, "SELECT \"index\", dot(\"observation.state\", ?) AS s FROM frames ORDER BY s DESC LIMIT 5", state, &len5, 1, &r), OMX_E_ARG, "");
+    FAILS(omx_dataset_sql(d, "SELECT 1", state, NULL, 1, &r), OMX_E_ARG, "parameters");
+    printf("ok dataset: SQL per task, a join, the frames table, nearest-k over the state (%s)\n", task);
+
+    /* frames */
+    if (!omx_nvdec_available()) {
+        FAILS(omx_dataset_frames(d, "observation.images.top", &ep0, &t0, 1, &one, 1), OMX_E_NO_GPU, "NVDEC");
+        omx_dataset_free(d);
+        free(state); free(valid); free(codes);
+        printf("ok dataset: no NVDEC, frames say so\n");
+        return;
+    }
+    int64_t hw[2];
+    OK(omx_dataset_frame_size(d, "observation.images.top", 0, hw));
+    CHECK(hw[0] == 480 && hw[1] == 640, "480 x 640");
+    int64_t eps[3] = {0, 17, 49};
+    double ts[3] = {0.0, 1.0, 2.0};
+    size_t fb = (size_t)(3 * hw[0] * hw[1]);
+    uint8_t *host = malloc(3 * fb);
+    FAILS(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, host, (int64_t)(3 * fb - 1)), OMX_E_ARG, "needed");
+    FAILS(omx_dataset_frames(d, "nope", eps, ts, 3, host, (int64_t)(3 * fb)), OMX_E_ARG, "no camera `nope`");
+    int64_t bad_ep[1] = {9999};
+    FAILS(omx_dataset_frames(d, "observation.images.top", bad_ep, ts, 1, host, (int64_t)fb), OMX_E_ARG, "no episode 9999");
+    double nan_t[1] = {NAN};
+    FAILS(omx_dataset_frames(d, "observation.images.top", eps, nan_t, 1, host, (int64_t)fb), OMX_E_ARG, "NaN");
+    FAILS(omx_dataset_frames(d, "observation.images.top", eps, ts, 0, host, (int64_t)fb), OMX_E_ARG, "1 .. 1,048,576");
+    OK(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, host, (int64_t)(3 * fb)));
+    double mean = 0;
+    for (size_t i = 0; i < 3 * fb; i++) mean += host[i];
+    CHECK(mean / (3.0 * fb) > 5.0, "pictures, not black");
+    omx_frames *fr = NULL;
+    OK(omx_dataset_frames_device(d, "observation.images.top", eps, ts, 3, &fr));
+    int64_t shape[4];
+    OK(omx_frames_shape(fr, shape));
+    CHECK(shape[0] == 3 && shape[1] == 3 && shape[2] == hw[0] && shape[3] == hw[1], "device frames' shape");
+    uint8_t *back = malloc(3 * fb);
+    OK(omx_frames_copy_to_host(fr, back, (int64_t)(3 * fb)));
+    CHECK(memcmp(back, host, 3 * fb) == 0, "device frames equal the host frames");
+    omx_frames_free(fr);
+    setenv("MXFRAME_GPU_MEM_BUDGET", "1000000", 1);              /* a 1 MB device: 3 frames of 640x480 do not fit */
+    FAILS(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, host, (int64_t)(3 * fb)), OMX_E_ARG, "ask for fewer frames");
+    unsetenv("MXFRAME_GPU_MEM_BUDGET");
+    omx_dataset_free(d);                                          /* the decoders it kept go with it */
+    free(state); free(valid); free(codes); free(host); free(back);
+    printf("ok dataset: frames over three episodes, host and device equal, refusals\n");
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir>\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir> [<LeRobot SO-100 pick-place folder or ->]\n", argv[0]);
         return 2;
     }
     test_vectors();
     test_video(argv[1], argv[2]);
+    test_dataset(argc == 4 ? argv[3] : "-", argv[2]);
     printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
     return 0;
 }
