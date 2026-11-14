@@ -123,6 +123,7 @@ A `VECTOR` column (`Table.add_vector_column(name, dim)`: float32 rows, contiguou
 `sql_params(catalog, "SELECT id, dot(v, ?) s FROM t WHERE ... ORDER BY s DESC LIMIT k", params)` and the per-group `max(dot(v, ?)) ... GROUP BY g` run through
 VectorIndex's kernels (`vector.mojo`: `search_host`, `search_device`) from `vecsql.mojo`, WHERE through the engine's row filter. Rules and limits: `docs/omxcore-mojo-api.md`
 section 8d. Tests: `mojo/tests/test_vector_column.mojo`, `mojo/tests/test_vector.mojo`, `tests/test_mojo_vector_parquet.py`, `tests/test_mojo_vector_sql.py`.
+F-228: one-level Parquet lists of float32 / float64 / int32 / int64 read as VECTOR (rounded to float32; varying lengths raise naming the row), lists of one string a row as TEXT, and `read_parquet(path, columns)` reads some columns (`_plan_columns`, `_read_vector_chunk`); tests `tests/test_mojo_list_parquet.py` (every LeRobot file in the cache equals pyarrow), `mojo/tests/test_list_parquet.mojo`.
 
 ## Build switches (F-138b): the package on an app with no GPU, thread pool or C codecs
 

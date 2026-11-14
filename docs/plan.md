@@ -106,10 +106,11 @@ Needs: F-228 for state / action columns
 - [ ] `open_lerobot(path)` in Mojo: meta/info.json, tasks, episodes and data Parquet as engine tables over the files (no copy), the video reference columns (`<camera>.file`, `<camera>.ts`)
 - [ ] SQL over them equals `tests/test_robot_open.py`'s pyarrow answers
 
-## F-228 Parquet LIST and FIXED_SIZE_LIST of numbers [todo]
+## F-228 Parquet LIST and FIXED_SIZE_LIST of numbers [done 2026-11-13]
 Needs: none
-- [ ] the reader takes one-level lists of float / int leaves (LeRobot's `observation.state`, `action`) as VECTOR or list columns instead of raising "nested: not supported yet"; the writer writes them back
-- [ ] equal to pyarrow on every LeRobot data file in the cache
+- [x] (2026-11-13) the reader takes one-level LIST / LARGE_LIST / FIXED_SIZE_LIST of float32, float64, int32, int64 (signed or unsigned) leaves whose rows all hold d values as VECTOR(d): float64 and integers round to the nearest float32 (NumPy's astype bits; integers exact to 2^24; a finite float64 past float32's range raises naming the row), documented in the API doc section 8d; an empty list or rows of varying length raise naming the column and the first offending row (no general variable-length list kind: out of scope); the writer writes VECTOR back as before (fixed_size_list<float32>)
+- [x] (2026-11-13) list<string> with exactly one string a row (LeRobot's episodes `tasks`) reads as TEXT; none, two or a NULL string in a row raises naming it; `read_parquet(path, columns)` reads some columns (a file holding a list of lists, as LeRobot's episodes `stats/...images.../min`, gives the rest)
+- [x] (2026-11-13) equal to pyarrow on every data, episodes and tasks file of the four LeRobot datasets in the cache (388 files; values and nulls, list-of-list columns left out by name), plus synthetic files for every leaf type and list form, nulls, empty lists, row groups, small pages, v2 pages, codecs, PLAIN / dictionary / byte-stream-split / delta encodings; malformed levels raise "(corrupt file)"; 240 byte-flipped files and truncated ones never crash (`tests/test_mojo_list_parquet.py`, 51; `mojo/tests/test_list_parquet.mojo`)
 
 ## F-229 export a LeRobot v3 dataset from the engine [todo]
 Needs: F-227, F-228

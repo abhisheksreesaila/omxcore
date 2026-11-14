@@ -152,12 +152,14 @@ def test_special_floats_keep_their_bits(copier, tmp_path):
     assert got.view(np.uint32).tolist() == raw.reshape(-1).view(np.uint32).tolist()
 
 
-def test_lists_the_engine_does_not_take_yet_raise_readably(dumper, tmp_path):
+def test_lists_the_engine_does_not_take_raise_readably(dumper, tmp_path):
+    """(F-228 turned two of these into reads: a fixed-size list of int64 is a VECTOR now, and a list of varying length names its row.)"""
     path = tmp_path / "x.parquet"
     pq.write_table(pa.table({"l": pa.array([[1.0, 2.0], [3.0]], pa.list_(pa.float32()))}), path)
-    refuses(dumper, path, "column `l`", "F-228")
+    refuses(dumper, path, "column `l`", "row 1", "varying length")
     pq.write_table(pa.table({"l": pa.array([[1, 2], [3, 4]], pa.list_(pa.int64(), 2))}), path)
-    refuses(dumper, path, "column `l`", "F-228")
+    cols, rows = mojo_read(dumper, path)
+    assert cols == [("l", "VECTOR(2)", 0)] and rows == [[[1.0, 2.0]], [[3.0, 4.0]]]
     flat = pa.array([1.0, None, 3.0, 4.0], pa.float32())
     pq.write_table(pa.table({"l": pa.FixedSizeListArray.from_arrays(flat, 2)}), path)
     refuses(dumper, path, "column `l`", "NULL value inside")
