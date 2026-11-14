@@ -585,10 +585,10 @@ omx_status  omx_dataset_attach_index(omx_dataset *d, omx_index *idx, const char 
  *     OMX_CAP_OWN_FRAMES); decoder codecs (1 .. 256 bytes, e.g. "av01" or "avc1,hvc1"), open, send, receive, flush, close, and
  *     OMX_CAP_HOST_OUTPUT and / or OMX_CAP_DEVICE_OUTPUT. last_error may be NULL (the plugin then gives no message);
  *   - no other plugin of the same kind and name, and no descriptor registered twice.
- * Plugin functions: return omx_status (OMX_OK, or a negative OMX_E_* code with the reason from last_error(self), which the
- * engine copies at once); never abort, never print; the engine passes `self` back to every function; buffers are the
+ * Plugin functions: return omx_status (OMX_OK, or a negative OMX_E_* code with the reason from last_error(self): a NUL-terminated
+ * string, valid until the plugin's next call, of which the engine copies at most 4,096 bytes at once); never abort, never print; the engine passes `self` back to every function; buffers are the
  * caller's, sized as each function says; the engine calls into a plugin from one thread at a time (it holds a mutex of
- * that plugin's around each call) unless the plugin sets OMX_CAP_THREAD_SAFE. The registry calls themselves are thread safe; a plugin library must not call them while it is
+ * that plugin's around each call, the guard omx_plugin_call_begin hands out) unless the plugin sets OMX_CAP_THREAD_SAFE. The registry calls themselves are thread safe; a plugin library must not call them while it is
  * being loaded (from a constructor or omx_plugin_entry): that is refused (OMX_E_PLUGIN). */
 #define OMX_PLUGIN_ABI_VERSION 1
 
@@ -736,16 +736,25 @@ const char *omx_plugin_registry_json(void);
 
 /* ---- the embed pipeline (F-239) ------------------------------------------------------------------------------------------
  * omx_dataset_embed runs a registered embedder over a dataset and keeps the vectors in a moments index (omx_index, above): the
- * engine samples moments (per episode, i / fps for i < max(int(seconds * fps), 1): the reference's rule), decodes them on the GPU
- * in batches that fit the device budget, hands each batch to the plugin's embed_frames (device frames, with no host copy, when the
- * plugin declares OMX_CAP_DEVICE_INPUT; host frames otherwise), checks what it wrote and adds the rows. The model stays in the
+ * engine samples moments (per episode, i / fps for i < max(int(seconds * fps), 1): the reference's rule), decodes them (the
+ * dataset's decoder: NVDEC on the GPU, else a CPU decoder plugin such as plugins/dav1d, section "decoders") in batches that fit the
+ * memory budget, hands each batch to the plugin's embed_frames (device frames, with no host copy, when the plugin declares
+ * OMX_CAP_DEVICE_INPUT and the process has a GPU; host frames otherwise), checks what it wrote and adds the rows. Without a GPU
+ * the frames decode on the CPU and every plugin gets host frames (a device-only plugin: OMX_E_NO_GPU). The model stays in the
  * plugin (ADR 0001); docs/c-api.md, "The embed pipeline", has a worked example with plugins/meancolor.
  *
  * The plugin's rows are checked before any is kept, each failure OMX_E_PLUGIN naming the plugin and the row: its status (with its
  * last_error), a write past n * dim floats (rows wider than info.dim), a NaN or an infinity (the buffer starts as NaN, so a row it
  * did not write is one), and with info.normalized a row whose squared length is off 1 by more than 2e-3. On any error nothing is
- * added. embed_frames must have finished reading the frames when it returns (the engine frees them then). A plugin without
- * OMX_CAP_THREAD_SAFE is called by one thread at a time; the dataset and the index are one thread at a time, as everywhere. */
+ * added. The width check reads a guard region of n * dim floats past the rows, so a row wider than dim is caught only while the
+ * plugin's writes stay inside 2 x n x dim floats (wider writes corrupt memory before the engine can look). embed_frames must have
+ * finished reading the frames when it returns (the engine frees them then). A plugin without OMX_CAP_THREAD_SAFE is called by one
+ * thread at a time (its call guard, section "the per-plugin call guard"); the dataset and the index are one thread at a time, as
+ * everywhere. */
+#define OMX_EMBED_DEVICE_AUTO 0    /* omx_embed_options.device: 0, so a zeroed struct (memset, then size) picks for the plugin */
+#define OMX_EMBED_DEVICE_CPU  1    /* host frames (decoded on the GPU when there is one, then copied) */
+#define OMX_EMBED_DEVICE_GPU  2    /* device frames (OMX_E_PLUGIN for a plugin without OMX_CAP_DEVICE_INPUT, OMX_E_NO_GPU without a GPU) */
+
 typedef struct omx_embed_options {
     int64_t        size;        /* sizeof(omx_embed_options) (72): fields added later go after `dataset` */
     double         fps;         /* moments a second of each episode, (0, 1000]; 0 means 1 */
@@ -754,7 +763,8 @@ typedef struct omx_embed_options {
     int64_t        n_episodes;
     int64_t        per_task;    /* > 0: at most this many of those episodes for each task (the first ones); 0: all */
     int64_t        batch;       /* frames a call of embed_frames, 1 .. 65,536 (0: 256); cut further when a batch does not fit the budget */
-    int64_t        device;      /* OMX_DEVICE_AUTO (device frames for a DEVICE_INPUT plugin, else host) / _CPU (host frames) / _GPU */
+    int64_t        device;      /* OMX_EMBED_DEVICE_AUTO (0: device frames for a DEVICE_INPUT plugin on a GPU, else host) / _CPU (host
+                                   frames) / _GPU (device frames): not the OMX_DEVICE_* values, so a zeroed struct means AUTO */
     const char    *dataset;     /* the index's `dataset` value for these moments; NULL: the dataset's folder name (pass the repo id
                                    to match pools made by omxcore.robot) */
 } omx_embed_options;
@@ -775,9 +785,23 @@ typedef struct omx_embed_stats {   /* what the call did (written on success; zer
  * with omx_index_free); otherwise the moments are added to that index, which must record the same model (OMX_E_MISMATCH; an empty
  * index that records none takes the embedder's). opts NULL: the defaults; stats may be NULL. Errors: OMX_E_ARG (an option out of
  * range, an episode d lacks, an unknown camera), OMX_E_PLUGIN (above, or a plugin that cannot read the frames `device` asks for),
- * OMX_E_MISMATCH, OMX_E_BUDGET (not one frame fits), OMX_E_NO_GPU (no NVDEC), the decode's errors (OMX_E_IO, OMX_E_FORMAT). */
+ * OMX_E_MISMATCH, OMX_E_BUDGET (not one frame fits), OMX_E_NO_GPU (no decoder can run here: neither NVDEC nor a CPU decoder
+ * plugin; or device GPU without a GPU), the decode's errors (OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED). */
 omx_status omx_dataset_embed(omx_dataset *d, const omx_embedder *embedder, const omx_embed_options *opts, omx_index **into,
                              omx_embed_stats *stats);
+
+/* ---- the per-plugin call guard (F-239b) -------------------------------------------------------------------------------
+ * The engine calls a plugin without OMX_CAP_THREAD_SAFE from one thread at a time: it holds that plugin's guard (a mutex) around
+ * each of its own calls (embed, decode). A caller that calls the plugin's table itself, at the same time as the engine may, takes
+ * the same guard around each call, so the two never overlap inside the plugin (Python's NativePlugin.lock() does):
+ *     void *token;
+ *     if (omx_plugin_call_begin(&mc->base, &token) == OMX_OK) { mc->embed_frames(mc->base.self, &view, out); omx_plugin_call_end(token); }
+ * begin waits for another thread's call to end; *token is NULL for a thread-safe plugin (nothing held). The guard is not
+ * re-entrant: begin twice on one thread without end, or an engine call into the same plugin (omx_dataset_embed) while holding it,
+ * deadlocks; end it on the thread that began it. OMX_E_ARG for a plugin the registry does not hold (or a NULL token pointer),
+ * OMX_E_HANDLE for NULL; end: OMX_E_ARG for a token begin never wrote (nothing is released). */
+omx_status omx_plugin_call_begin(const omx_plugin *p, void **token);
+omx_status omx_plugin_call_end(void *token);
 
 #ifdef __cplusplus
 }

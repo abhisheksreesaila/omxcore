@@ -512,11 +512,13 @@ has a ten-line text embedder going end to end through the C interface.
 
 `omx_dataset_embed(d, embedder, &opts, &index, &stats)` embeds a dataset's moments with a registered embedder and keeps the
 vectors in a moments index. The engine samples the moments (each episode at `i / fps`, `i < max(int(seconds * fps), 1)`),
-decodes them on the GPU in batches (`opts.batch`, default 256, cut further until a batch fits the device budget), hands each
-batch to the plugin's `embed_frames` (device frames, no host copy, to a plugin with `OMX_CAP_DEVICE_INPUT`; host frames
-otherwise; `opts.device` can ask for either), checks every row the plugin wrote and adds them to the index, which records the
-embedder (`model_id`, `dim`, `normalized`, and the plugin's name and version). The model stays in the plugin: the engine only
-calls its table.
+decodes them with the dataset's decoder ([Video decoders](#video-decoders-f-240): NVDEC on the GPU, else a CPU decoder plugin
+such as `plugins/dav1d`) in batches (`opts.batch`, default 256, cut further until a batch fits the memory budget), hands each
+batch to the plugin's `embed_frames` (device frames, no host copy, to a plugin with `OMX_CAP_DEVICE_INPUT` when the process has a
+GPU; host frames otherwise; `opts.device` can ask for either), checks every row the plugin wrote and adds them to the index,
+which records the embedder (`model_id`, `dim`, `normalized`, and the plugin's name and version). The model stays in the plugin:
+the engine only calls its table. Without a GPU (`CUDA_VISIBLE_DEVICES=""`, or none) the same call decodes on the CPU through
+dav1d and gives the same rows; every plugin then reads host frames (a device-only plugin, or `device` GPU, is `OMX_E_NO_GPU`).
 
 | `omx_embed_options` (72 bytes) | |
 | --- | --- |
@@ -526,23 +528,29 @@ calls its table.
 | `episodes`, `n_episodes` | these episodes in this order; NULL / 0: all |
 | `per_task` | at most this many of them per task (0: all) |
 | `batch` | frames a call of `embed_frames` (0: 256) |
-| `device` | `OMX_DEVICE_AUTO` / `_CPU` (host frames) / `_GPU` (device frames) |
+| `device` | `OMX_EMBED_DEVICE_AUTO` (0) / `_CPU` (1, host frames) / `_GPU` (2, device frames): its own values, not `OMX_DEVICE_*`, so a zeroed struct means AUTO |
 | `dataset` | the index's `dataset` value (NULL: the folder name; pass the repo id to match `omxcore.robot`'s pools) |
 
-`*into` NULL makes a new index (free it with `omx_index_free`); an index passed in gets the moments added, and must record the
+A struct zeroed with `memset` and given its `size` is the defaults (fps 1, batch 256, device AUTO, every episode, the first
+camera). `*into` NULL makes a new index (free it with `omx_index_free`); an index passed in gets the moments added, and must record the
 same model (`OMX_E_MISMATCH`). `omx_embed_stats` (may be NULL) gets frames, episodes, batches, `decode_s`, `embed_s`, `wall_s`
 and `on_device`.
 
 **What the engine checks** before it keeps a batch, each refusal `OMX_E_PLUGIN` naming the plugin and the row, with nothing
 added: the plugin's status (its `last_error` text in the message), a write past `n * dim` floats (rows wider than it declares),
 a NaN or an infinity (the buffer starts as NaN, so a row it did not write is caught), and, when it declares `normalized`, a
-squared length off 1 by more than 2e-3. A descriptor the registry does not hold, or one that cannot read the frames `device`
+squared length off 1 by more than 2e-3. The width check reads a guard region of `n * dim` floats past the rows, so a plugin
+writing wider rows is caught while its writes stay inside `2 x n x dim` floats; past that it has corrupted memory before the
+engine can look. A descriptor the registry does not hold, or one that cannot read the frames `device`
 asks for, is `OMX_E_PLUGIN` too. `embed_frames` must be done reading the frames when it returns. A plugin without
-`OMX_CAP_THREAD_SAFE` is called by one thread at a time.
+`OMX_CAP_THREAD_SAFE` is called by one thread at a time: the engine holds the plugin's call guard around each call, and a
+caller that calls the plugin's table itself takes the same guard (`omx_plugin_call_begin(p, &token)` ...
+`omx_plugin_call_end(token)`; Python's `NativePlugin.lock()` does), so its calls and the engine's never overlap. The guard is
+not re-entrant: never hold it around an engine call into the same plugin.
 
 ```
 const omx_embedder *mc = (const omx_embedder *)omx_plugin_find(OMX_PLUGIN_EMBEDDER, "meancolor");
-omx_embed_options o = { .size = sizeof o, .fps = 1.0, .device = OMX_DEVICE_AUTO, .dataset = "lerobot/svla_so100_pickplace" };
+omx_embed_options o = { .size = sizeof o, .fps = 1.0, .device = OMX_EMBED_DEVICE_AUTO, .dataset = "lerobot/svla_so100_pickplace" };
 omx_index *idx = NULL;
 omx_embed_stats st;
 if (omx_dataset_embed(d, mc, &o, &idx, &st) == OMX_OK) {        /* a new index recording meancolor */
@@ -653,14 +661,21 @@ In this order of precedence (a later plugin with a kind and name already taken i
 | `omx_plugin_find(kind, name)` | by name; NULL with `OMX_E_PLUGIN` naming what is there and the folders searched |
 | `omx_plugin_info_json(p)` | `{"kind", "name", "version", "abi", "size", "caps", "caps_bits", "source", "path", "table", ...}` plus embedder `model_id` / `dim` / `normalized`, decoder `codecs` |
 | `omx_plugin_registry_json()` | `{"abi", "search_path", "plugins": [...], "refused": [{"path", "kind", "name", "reason"}]}` |
+| `omx_plugin_call_begin(p, &token)`, `omx_plugin_call_end(token)` | hold the plugin's call guard around your own call into its table (token NULL for a thread-safe plugin): the mutex the engine holds around its calls, so they never overlap; not re-entrant (F-239b) |
 
 A found plugin is called through its table: cast the `const omx_plugin *` to the kind's struct when its `size` covers it.
 ```
 const omx_plugin *p = omx_plugin_find(OMX_PLUGIN_EMBEDDER, "meancolor");
 const omx_embedder *e = (const omx_embedder *)p;           /* p->size >= sizeof(omx_embedder) */
 omx_frames_view v = { .n = n, .channels = 3, .height = h, .width = w, .data = frames };
+void *token;                                               /* the engine may call the plugin from another thread now */
+omx_plugin_call_begin(p, &token);                          /* waits for its call to end (NULL: a thread-safe plugin) */
 omx_status s = e->embed_frames(p->self, &v, rows);          /* rows: n * e->info.dim floats */
+omx_plugin_call_end(token);
 ```
+
+A plugin's `last_error(self)` returns a NUL-terminated string that stays valid until its next call; the engine copies at most
+4,096 bytes of it at once (non-printable bytes as `?`).
 
 ### A minimal plugin in C
 

@@ -966,6 +966,20 @@ def plugin_call_end(token: Int):
     if token != 0:
         _ = external_call["pthread_mutex_unlock", Int32](token)
 
+
+def plugin_call_token_known(token: Int) raises -> Bool:
+    """Whether `token` is 0 or a mutex plugin_call_begin hands out (for omx_plugin_call_end, which must not unlock other memory)."""
+    if token == 0:
+        return True
+    var r = _enter()
+    var known = False
+    for i in range(len(r[].entries)):
+        if r[].entries[i].lock == token:
+            known = True
+            break
+    _leave()
+    return known
+
 # ---- decoders for the decode path (F-240) -------------------------------------------------------------------------
 
 @fieldwise_init

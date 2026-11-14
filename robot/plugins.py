@@ -30,9 +30,9 @@ engine's pipelines see them too: an embedder through a full function table (`omx
 callbacks into the object; readers and decoders as header-only entries for now (their adapters come with F-241 / F-240).
 
 Calls into a native plugin: one thread at a time unless it declares `thread_safe` (ctypes releases the GIL around a C call,
-so without this, threads overlapped inside a plugin that never promised to cope). NativePlugin's methods take one lock per
-descriptor (`NativePlugin.lock()`, a context manager, for code calling `.table` directly); the engine's own calls into a
-plugin hold the plugin's mutex the same way (plugin_call_begin in mojo/omxcore/robot/plugins.mojo). A library's constructors
+so without this, threads overlapped inside a plugin that never promised to cope). NativePlugin's methods take the engine's
+own guard of the plugin (`NativePlugin.lock()`, a context manager, for code calling `.table` directly: omx_plugin_call_begin /
+_end, the mutex the engine's embed and decode calls hold), so Python's and the engine's calls never overlap inside it. A library's constructors
 run when it is opened, before any check: plugins are code you trust (docs/c-api.md, "Where plugins come from").
 `mx` (no Python) sees native plugins only.
 
@@ -222,6 +222,37 @@ class _NoLock:
 
     def __exit__(self, *exc):
         return False
+
+
+class _EngineGuard:
+    """The engine's own call guard of the plugin at `address` (omx_plugin_call_begin / _end, D-W238-12): the mutex the engine holds
+    around its calls into the plugin (embed, decode), so a Python call and an engine call never overlap inside it. One object a
+    `with`; not re-entrant (as the engine's guard: an engine call into the same plugin while holding it deadlocks)."""
+
+    def __init__(self, L, address: int):
+        self._L, self.address, self._token = L, address, None
+
+    def __enter__(self):
+        tok = C.c_void_p()
+        _check(self._L.omx_plugin_call_begin(self.address, C.byref(tok)))     # ctypes drops the GIL while it waits
+        self._token = tok
+        return self
+
+    def __exit__(self, *exc):
+        tok, self._token = self._token, None
+        _check(self._L.omx_plugin_call_end(tok))
+        return False
+
+
+def _engine_guard_lib():
+    """The library when it exports the call guard (F-239b), its signatures set; None for an older build."""
+    L = _native()
+    if L is None or not hasattr(L, "omx_plugin_call_begin"):
+        return None
+    if L.omx_plugin_call_begin.argtypes is None:
+        L.omx_plugin_call_begin.restype, L.omx_plugin_call_begin.argtypes = C.c_int32, [C.c_void_p, C.c_void_p]
+        L.omx_plugin_call_end.restype, L.omx_plugin_call_end.argtypes = C.c_int32, [C.c_void_p]
+    return L
 
 
 def _c_message(address: int, limit: int = MAX_PLUGIN_MESSAGE) -> str:
@@ -505,11 +536,16 @@ class NativePlugin:
         return f"<NativePlugin {self.kind} {self.name} {self.version} ({self.info.source})>"
 
     def lock(self):
-        """A context manager held around every call into this plugin's table: the plugin's lock (one per descriptor, the
-        one embed_frames / embed_text take) unless it declares thread_safe. Hold it when calling `.table` yourself."""
+        """A context manager held around every call into this plugin's table unless it declares thread_safe: the engine's own
+        call guard of the plugin (omx_plugin_call_begin / _end), the one its embed and decode calls hold, so Python's calls
+        (embed_frames / embed_text take it) and the engine's never overlap inside the plugin. Hold it when calling `.table`
+        yourself, and never around an engine call into the same plugin (ds.embed with it: the guard is not re-entrant)."""
         if "thread_safe" in self.caps:
             return _NoLock()
-        return _call_lock(self.address)
+        L = _engine_guard_lib()
+        if L is None:                                   # a library built before F-239b: Python's own lock per descriptor
+            return _call_lock(self.address)
+        return _EngineGuard(L, self.address)
 
     def _raise(self, status: int):
         p = self.table.base

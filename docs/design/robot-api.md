@@ -490,7 +490,7 @@ an empty one recording none takes the plugin's), and a fifth argument returns th
 `dataset` (the index's name for the moments). The engine checks the plugin's rows before keeping any (D-W239-2): its status with
 its `last_error`, writes past `n * dim` (a guard region after the output), NaN / infinity (the output starts as NaN, so unwritten
 rows show), unit length when normalised; each `OMX_E_PLUGIN` naming the plugin and the row, nothing added. Only registered
-descriptors are called. Non-thread-safe plugins are called under one process lock. Python: `ds.embed(name | object, *, fps,
+descriptors are called. Non-thread-safe plugins are called under their own call guard (the registry's per-plugin mutex, F-239b: omx_plugin_call_begin, which Python's NativePlugin.lock() takes too). Python: `ds.embed(name | object, *, fps,
 camera, episodes, per_task, batch, device, into, dataset)` (also attaches the index) and `robot.embed(datasets, embedder, ...)`
 (one index; `index.stats[repo]`); `python -m omxcore.robot embed` and `mx robot embed ... --embedder NAME` run it (mx: native
 plugins only). embeddinggemma's resize moved into its `embed_frames`; its `embed_dataset` runs the engine pipeline; with the same

@@ -8,11 +8,14 @@
 What it does, the reference's pipeline (`omx_embeddinggemma.embedding.embed` before F-239) moved into the engine:
   1. episodes: `opts.episodes` (in that order) or every episode of the episodes table, then at most `opts.per_task` of each task;
   2. times: per episode `sample_times(seconds, fps)` = i / fps for i < max(int(seconds * fps), 1) (the reference's rule);
-  3. decode: rows in batches of `opts.batch` frames on the GPU (frames_of_files), each batch cut until what it holds on the device
-     fits the budget (OMX_E_BUDGET when not even one frame does);
-  4. embed: the plugin's `embed_frames` on each batch: device frames (no host copy) to a plugin with OMX_CAP_DEVICE_INPUT, host frames
-     otherwise (`opts.device`: AUTO picks so, CPU asks for host frames, GPU for device frames). A plugin without
-     OMX_CAP_THREAD_SAFE is called by one thread at a time (one lock for the process);
+  3. decode: rows in batches of `opts.batch` frames on `ctx` (frames_of_files, with the dataset's decoder choice: NVDEC on the GPU,
+     else a CPU decoder plugin such as plugins/dav1d, F-240), each batch cut until what it holds fits the budget (OMX_E_BUDGET when
+     not even one frame does);
+  4. embed: the plugin's `embed_frames` on each batch: device frames (no host copy) to a plugin with OMX_CAP_DEVICE_INPUT on a GPU
+     context, host frames otherwise (`opts.device`: AUTO picks so, CPU asks for host frames, GPU for device frames; on MAX's CPU
+     context every frame is a host frame, so GPU or a device-only plugin is OMX_E_NO_GPU). A plugin without OMX_CAP_THREAD_SAFE is
+     called by one thread at a time: the registry's per-plugin guard (plugin_call_begin / plugin_call_end in plugins.mojo), the
+     one the decoders and Python's NativePlugin.lock() take too (omx_plugin_call_begin);
   5. check: the plugin's status, then every row it wrote: none past n * dim floats (a wider row than it declares), each finite (the
      buffer starts as NaN, so an unwritten row is caught), unit length when it declares `normalized` (|length^2 - 1| <= 2e-3, the
      index's rule). Each refusal is OMX_E_PLUGIN naming the plugin, the call and the row;
@@ -21,18 +24,18 @@ What it does, the reference's pipeline (`omx_embeddinggemma.embedding.embed` bef
 The model never lives here (ADR 0001): the engine calls a function table and keeps the rows.
 """
 from std.collections import Dict
-from std.ffi import external_call, _get_global
+from std.ffi import external_call
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
-from std.sys import CompilationTarget
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
-from ..gpu import gpu_budget, human_bytes
+from ..gpu import human_bytes
+from .video.decoder import on_gpu, memory_budget, decoder_possible
 from .dataset import Dataset, frames_of_files, frames_that_fit, _peak_of
 from .index import MomentIndex, EmbedderInfo, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU, NORM_TOLERANCE
 from .plugins import (PluginEntry, plugin_entry, plugin_call_begin, plugin_call_end, KIND_EMBEDDER, CAP_THREAD_SAFE, CAP_DEVICE_INPUT, CAP_HOST_INPUT, _OFF_SELF,
                       _OFF_LAST_ERROR, _OFF_EMBED_FRAMES)
-from .errors import fail, budget_fail, code_name, OMX_E_ARG, OMX_E_PLUGIN, OMX_E_MISMATCH, OMX_E_FORMAT
+from .errors import fail, budget_fail, code_name, OMX_E_ARG, OMX_E_PLUGIN, OMX_E_MISMATCH, OMX_E_FORMAT, OMX_E_NO_GPU
 
 comptime DEFAULT_BATCH = 256        # frames a call of embed_frames (the reference's flush size)
 comptime MAX_BATCH = 65536
@@ -55,7 +58,7 @@ struct EmbedOptions(Copyable, Movable):
     var per_task: Int              # > 0: at most this many episodes of each task (in the order above)
     var batch: Int                 # frames a call of embed_frames (1 .. 65,536)
     var device: Int                # DEVICE_AUTO / DEVICE_CPU (host frames) / DEVICE_GPU (device frames) for the plugin
-    var budget: Int                # device bytes a batch may hold (-1: gpu_budget(ctx))
+    var budget: Int                # bytes a batch may hold on ctx (-1: memory_budget(ctx): the GPU budget, or the host's on the CPU)
     var name: String               # the index's `dataset` value ("" : the dataset's repo)
 
     def __init__(out self):
@@ -121,31 +124,6 @@ def _plugin_message(addr: Int) -> String:
     return String(unsafe_from_utf8=Span(out))
 
 
-# ---- one lock for plugins that are not thread safe ------------------------------------------------------------------
-
-comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
-
-
-def _lock_init() -> _OPQ:
-    var mutex = external_call["calloc", Int](1, 128)       # pthread_mutex_t: 40 bytes on Linux, 64 on macOS
-    var attr = external_call["calloc", Int](1, 64)
-    _ = external_call["pthread_mutexattr_init", Int32](attr)
-    comptime if CompilationTarget.is_macos():
-        _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(2))     # PTHREAD_MUTEX_RECURSIVE: a plugin may embed again
-    else:
-        _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(1))
-    _ = external_call["pthread_mutex_init", Int32](mutex, attr)
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=mutex))
-
-
-def _lock_keep(p: _OPQ):
-    pass
-
-
-def _plugin_lock() -> Int:
-    return Int(_get_global["OMXCORE_EMBED_LOCK", _lock_init, _lock_keep]().value())
-
-
 # ---- the pipeline -----------------------------------------------------------------------------------------------------
 
 def _episodes_of(ds: Dataset, opts: EmbedOptions) raises -> List[Int]:
@@ -188,24 +166,33 @@ def _check_options(opts: EmbedOptions) raises:
     if opts.batch < 1 or opts.batch > MAX_BATCH:
         raise fail(OMX_E_ARG, "embed: batch must be 1 .. 65,536 frames, not " + String(opts.batch))
     if opts.device != DEVICE_AUTO and opts.device != DEVICE_CPU and opts.device != DEVICE_GPU:
-        raise fail(OMX_E_ARG, "embed: device must be OMX_DEVICE_AUTO (-1), _CPU (0) or _GPU (1), not " + String(opts.device))
+        raise fail(OMX_E_ARG, "embed: device must be auto, cpu (host frames) or gpu (device frames), not " + String(opts.device))
     if opts.per_task < 0:
         raise fail(OMX_E_ARG, "embed: per_task must be 0 (every episode) or more, not " + String(opts.per_task))
 
 
-def _wants_device(e: PluginEntry, device: Int) raises -> Bool:
-    """Whether the plugin reads device frames: its caps and the caller's wish (AUTO: device frames when it declares DEVICE_INPUT)."""
+def _wants_device(e: PluginEntry, device: Int, gpu: Bool) raises -> Bool:
+    """Whether the plugin reads device frames: its caps, the caller's wish (AUTO: device frames when it declares DEVICE_INPUT) and
+    the context (`gpu` False: MAX's CPU context, where frames are host memory only)."""
     var dev_ok = e.caps & CAP_DEVICE_INPUT != 0
     var host_ok = e.caps & CAP_HOST_INPUT != 0 or not dev_ok      # a plugin that declares neither reads host frames
     if device == DEVICE_GPU:
         if not dev_ok:
             raise fail(OMX_E_PLUGIN, _who(e) + " reads host frames only (no OMX_CAP_DEVICE_INPUT): device GPU cannot hand it device frames",
                        hint="leave device AUTO (or CPU) for this plugin")
+        if not gpu:
+            raise fail(OMX_E_NO_GPU, "embed: device GPU (device frames) needs a GPU; this process has none (the frames decode on the CPU)",
+                       hint="leave device AUTO (or CPU): host frames")
         return True
     if device == DEVICE_CPU:
         if not host_ok:
             raise fail(OMX_E_PLUGIN, _who(e) + " reads device frames only (OMX_CAP_DEVICE_INPUT without OMX_CAP_HOST_INPUT): device CPU " +
                        "cannot hand it host frames", hint="leave device AUTO (or GPU) for this plugin")
+        return False
+    if dev_ok and not gpu:
+        if not host_ok:
+            raise fail(OMX_E_NO_GPU, _who(e) + " reads device frames only (OMX_CAP_DEVICE_INPUT without OMX_CAP_HOST_INPUT) and this " +
+                       "process has no GPU (the frames decode on the CPU)", hint="run it on a machine with a GPU, or use a plugin that reads host frames")
         return False
     return dev_ok
 
@@ -271,7 +258,7 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
     else:
         raise fail(OMX_E_MISMATCH, "embed: the index records no embedder and already holds " + String(into.rows()) + " moments made outside; " +
                    _who(e) + "'s vectors cannot be told apart from them", hint="embed into a new index")
-    var on_device = _wants_device(e, opts.device)
+    var on_device = _wants_device(e, opts.device, on_gpu(ctx))
     var cam = opts.camera
     if cam.byte_length() == 0:
         if len(ds.cameras) == 0:
@@ -299,7 +286,9 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
     var n_all = len(eps)
     var dim = e.dim
     var vectors = List[Float32](length=n_all * dim, fill=0.0)
-    var room = opts.budget if opts.budget >= 0 else gpu_budget(ctx)
+    var room = opts.budget if opts.budget >= 0 else memory_budget(ctx)
+    if n_all > 0:
+        decoder_possible(ds.decoder, ctx)                 # a decoder runs here (NVDEC on the GPU, or a CPU plugin) before any work
     var t_dec = 0
     var t_emb = 0
     var batches = 0
