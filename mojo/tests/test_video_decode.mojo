@@ -93,7 +93,21 @@ def test_demux(path: String) raises:
     expect(v.offset[1] == 30441 and v.size[1] == 40 and v.pts[1] == 512 and not v.key[1], "demux: sample 1")
     expect(v.played_at(0.0) == 0 and v.played_at(-3.0) == 0, "played_at: before the first frame -> the first")
     expect(v.played_at(512.0 / 15360.0) == 1 and v.played_at(1023.0 / 15360.0) == 1, "played_at: the frame whose interval holds t")
-    expect(v.played_at(1e9) == v.samples() - 1, "played_at: past the end -> the last")
+    expect(v.seconds(v.end) > 654.36 and v.seconds(v.end) < 654.37, "demux: the video ends at 654.37 s")
+    expect(v.played_at(v.seconds(v.end) - 1e-3) == v.samples() - 1, "played_at: just before the end -> the last")
+    var late = False
+    try:
+        _ = v.played_at(v.seconds(v.end) + 0.01)
+    except e:
+        late = "past the end" in String(e)
+    expect(late, "played_at: past the end raises (no silent clamping)")
+    var nan = False
+    var inf = Float64.MAX * 2.0
+    try:
+        _ = v.played_at(inf - inf)
+    except e:
+        nan = "NaN" in String(e)
+    expect(nan, "played_at: NaN raises")
     expect(v.key_before(1) == 0 and v.key_before(2) == 2, "key_before")
     var refused = False
     try:
@@ -119,7 +133,7 @@ def test_decode(path: String, ctx: DeviceContext) raises:
     var size = 3 * w * h
     expect(w == 640 and h == 480, "decode: 640x480")
     # a batch with repeats, out of order, before the start and past the end
-    var times: List[Float64] = [2.25, 0.5, 0.0, 10.0, 0.5, -1.0, 1e9, 3.0 + 1.0 / 30.0]
+    var times: List[Float64] = [2.25, 0.5, 0.0, 10.0, 0.5, -1.0, 654.3, 3.0 + 1.0 / 30.0]
     var batch = _host(ctx, dec.frames(times), len(times) * size)
     # each time alone (a fresh seek every call)
     for i in range(len(times)):
@@ -144,6 +158,15 @@ def test_decode(path: String, ctx: DeviceContext) raises:
         lo = min(lo, Int(batch[k]))
         hi = max(hi, Int(batch[k]))
     expect(hi - lo > 64, "decode: frames have content (range " + String(lo) + ".." + String(hi) + ")")
+    # a time past the end raises before anything is decoded, and the session goes on working
+    var refused = False
+    try:
+        _ = dec.frames([Float64(0.5), Float64(1e9)])
+    except e:
+        refused = "past the end" in String(e)
+    expect(refused, "decode: a time past the end raises")
+    var again = _host(ctx, dec.frames([Float64(0.5)]), size)
+    expect(_same(again, _frame(batch, 1, size)), "decode: the session works after a refused batch")
     var once = _host(ctx, decode_frames(path, [Float64(2.25)], ctx), size)
     expect(_same(once, _frame(batch, 0, size)), "decode_frames equals the session")
     print("ok decode (seeks", dec.seeks, "samples fed", dec.fed, ")")

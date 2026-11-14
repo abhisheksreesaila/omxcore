@@ -171,3 +171,269 @@ def test_gpu_frames_rate(probe, tmp_path, name):
     rates = [float(ln.split("frames/s")[1].split()[0]) for ln in out.splitlines() if ln.startswith("round")]
     print(f"{name}: {len(times)} frames, frames/s per round {[round(r) for r in rates]}")
     assert max(rates) > 500
+
+
+# ---- malformed files (F-226 review): a clear error, never a crash ------------------------------------------------------
+# Each case is made at test time from the real SO-100 file's `moov` box, patched; the probe runs as a subprocess, so a
+# crash shows as a signal (negative return code) or an abort, not as a dead test process.
+
+_CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"dinf"}
+
+
+def _top_boxes(path):
+    """(kind, start, size) of each top-level box, reading headers only."""
+    out, size = [], path.stat().st_size
+    with open(path, "rb") as f:
+        i = 0
+        while i + 8 <= size:
+            f.seek(i)
+            h = f.read(16)
+            n, kind = int.from_bytes(h[:4], "big"), h[4:8]
+            if n == 1:
+                n = int.from_bytes(h[8:16], "big")
+            elif n == 0:
+                n = size - i
+            out.append((kind, i, n))
+            i += n
+    return out
+
+
+def _chain(buf, kinds):
+    """The boxes from the outer `moov` (at 0) down to the last of `kinds`: [(start, size)], 32-bit headers only."""
+    chain, start = [(0, int.from_bytes(buf[0:4], "big"))], 0
+    for kind in kinds:
+        s, size = chain[-1]
+        i = s + 8
+        while i < s + size:
+            n = int.from_bytes(buf[i:i + 4], "big")
+            assert n >= 8, "64-bit or empty box sizes are not handled by this helper"
+            if buf[i + 4:i + 8] == kind:
+                break
+            i += n
+        else:
+            raise KeyError(kind)
+        chain.append((i, n))
+    return chain
+
+
+_STBL = [b"trak", b"mdia", b"minf", b"stbl"]
+
+
+def _replace(buf, kinds, new):
+    """`buf` (a moov box) with the box at `kinds` replaced by `new`, every enclosing size fixed."""
+    chain = _chain(buf, kinds)
+    s, n = chain[-1]
+    out = bytearray(buf[:s] + new + buf[s + n:])
+    for a, size in chain[:-1]:
+        out[a:a + 4] = (size + len(new) - n).to_bytes(4, "big")
+    return bytes(out)
+
+
+def _patch_u32(buf, kinds, rel, value):
+    s, _ = _chain(buf, kinds)[-1]
+    out = bytearray(buf)
+    out[s + rel:s + rel + 4] = int(value).to_bytes(4, "big")
+    return bytes(out)
+
+
+def _so100_parts():
+    path = _Set(SETS["so100"]).path(0)
+    boxes = {k: (s, n) for k, s, n in _top_boxes(path)}
+    with open(path, "rb") as f:
+        f.seek(boxes[b"ftyp"][0])
+        ftyp = f.read(boxes[b"ftyp"][1])
+        f.seek(boxes[b"moov"][0])
+        moov = f.read(boxes[b"moov"][1])
+    return path, boxes, ftyp, moov
+
+
+def _faststart_truncated(path, boxes, ftyp, moov, keep):
+    """ftyp + moov (chunk offsets moved past it) + the first `keep` bytes of mdat: a file cut short inside its media."""
+    s, _ = _chain(moov, _STBL + [b"stco"])[-1]
+    count = int.from_bytes(moov[s + 12:s + 16], "big")
+    out = bytearray(moov)
+    ms, mn = boxes[b"mdat"]
+    shift = len(ftyp) + len(moov) - ms                  # where mdat starts now, minus where it was
+    for k in range(count):
+        p = s + 16 + 4 * k
+        out[p:p + 4] = (int.from_bytes(moov[p:p + 4], "big") + shift).to_bytes(4, "big")
+    with open(path, "rb") as f:
+        f.seek(ms)
+        mdat = f.read(min(mn, keep))
+    return ftyp + bytes(out) + mdat
+
+
+def _malformed(tmp_path):
+    path, boxes, ftyp, moov = _so100_parts()
+    assert boxes[b"moov"][0] > boxes[b"mdat"][0], "the SO-100 file keeps moov after mdat (the cases assume it)"
+    cases = {
+        "stss_count": (_patch_u32(moov, _STBL + [b"stss"], 12, 50_000_000), "`stss` box says it holds 50000000 entries"),
+        "stsz_count": (_patch_u32(moov, _STBL + [b"stsz"], 16, 50_000_000), "`stsz` box says it holds 50000000 entries"),
+        "stsz_uniform": (_patch_u32(_patch_u32(moov, _STBL + [b"stsz"], 12, 1), _STBL + [b"stsz"], 16, 2**31),
+                         "more than the file holds"),
+        "stco_count": (_patch_u32(moov, _STBL + [b"stco"], 12, 2**32 - 1), "`stco` box says it holds"),
+        "stts_count": (_patch_u32(moov, _STBL + [b"stts"], 12, 2**32 - 1), "`stts` box says it holds"),
+        "stsd_empty": (_replace(moov, _STBL + [b"stsd"], (16).to_bytes(4, "big") + b"stsd" + bytes(4) + (1).to_bytes(4, "big")),
+                       "`stsd` box holds no sample description"),
+        "stsd_short": (_replace(moov, _STBL + [b"stsd"], (40).to_bytes(4, "big") + b"stsd" + bytes(4) + (1).to_bytes(4, "big") +
+                                (24).to_bytes(4, "big") + b"av01" + bytes(16)),
+                       "sample description is too short"),
+        "stsc_first_0": (_patch_u32(moov, _STBL + [b"stsc"], 16, 0), "`stsc` box names chunk 0"),
+        "stsc_first_past": (_patch_u32(moov, _STBL + [b"stsc"], 16, 2**31), "`stsc` box names chunk 2147483648"),
+        "mdhd_short": (_replace(moov, [b"trak", b"mdia", b"mdhd"], (12).to_bytes(4, "big") + b"mdhd" + bytes(4)),
+                       "`mdhd` box is too short"),
+    }
+    out = {}
+    for name, (m, msg) in cases.items():
+        f = tmp_path / f"{name}.mp4"
+        f.write_bytes(ftyp + m)                         # no media data: every table is checked before the byte ranges
+        out[name] = (f, msg)
+    f = tmp_path / "truncated_faststart.mp4"
+    f.write_bytes(_faststart_truncated(path, boxes, ftyp, moov, 4 << 20))
+    out["truncated_faststart"] = (f, "lies past the end of the file")
+    return out
+
+
+def _probe_fails(probe, tmp_path, *args):
+    r = subprocess.run([str(probe), *map(str, args)], capture_output=True, text=True, timeout=300)
+    return r.returncode, r.stdout[-2000:] + r.stderr[-2000:]
+
+
+def test_malformed_files_raise_not_crash(probe, tmp_path):
+    """The brief's rule: a malformed or truncated MP4 raises a clear error and never reads past a buffer or kills the
+    process. Each probe exits with status 1 and the error's text (a crash would be a signal: a negative status)."""
+    cases = _malformed(tmp_path)
+    tf = tmp_path / "times.txt"
+    tf.write_text("0.0\n300.0\n")
+    for name, (f, msg) in cases.items():
+        rc, out = _probe_fails(probe, tmp_path, "index", f)
+        assert rc == 1 and msg in out, f"{name} (index): exit {rc}\n{out}"
+        rc, out = _probe_fails(probe, tmp_path, "frames", f, tf, tmp_path / "o.raw")
+        if "NO_NVDEC" in out:
+            continue
+        assert rc == 1 and msg in out, f"{name} (frames): exit {rc}\n{out}"
+
+
+def test_truncated_file_keeps_its_head(probe, tmp_path):
+    """Control for the truncated case: the same faststart rewrite, untruncated, demuxes to PyAV's own table (so the
+    refusal above is the truncation, not the rewrite)."""
+    path, boxes, ftyp, moov = _so100_parts()
+    whole = tmp_path / "faststart_whole_head.mp4"
+    data = _faststart_truncated(path, boxes, ftyp, moov, 1 << 62)
+    whole.write_bytes(data)
+    lines = _run(probe, "index", whole).splitlines()
+    assert int(lines[0].split()[4]) == 19631
+    first = [int(x) for x in lines[1].split()]
+    assert first[0] == len(ftyp) + len(moov) + 8 and first[1] == 30393
+
+
+# ---- AV1 with hidden frames (libaom alt-refs) and a ctts box --------------------------------------------------------
+
+def _encode_av1(path, n=96, w=256, h=192, gop=48):
+    """A short AV1 MP4 from libaom with alt-ref (hidden) frames: pictures decoded in one sample and shown by a later one
+    (show_existing_frame), the reorder AV1 has. Moving shapes and noise so the encoder uses them."""
+    rng = np.random.default_rng(7)
+    with av.open(str(path), "w", format="mp4") as c:
+        s = c.add_stream("libaom-av1", rate=30)
+        s.width, s.height, s.pix_fmt = w, h, "yuv420p"
+        s.codec_context.gop_size = gop
+        s.codec_context.options = {"cpu-used": "8", "lag-in-frames": "24", "auto-alt-ref": "1", "crf": "30"}
+        yy, xx = np.mgrid[0:h, 0:w]
+        for k in range(n):
+            img = np.zeros((h, w, 3), np.uint8)
+            img[..., 0] = (xx * 2 + k * 5) % 256
+            img[..., 1] = (yy * 3 - k * 7) % 256
+            cx, cy = (40 + 3 * k) % w, (30 + 2 * k) % h
+            img[(xx - cx) ** 2 + (yy - cy) ** 2 < 400] = (255, 255, 0)
+            img[..., 2] = rng.integers(0, 40, (h, w), dtype=np.uint8) + (k * 2) % 200
+            for p in s.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                c.mux(p)
+        for p in s.encode():
+            c.mux(p)
+
+
+def _shows_existing(data):
+    """Does this temporal unit hold a frame header OBU with show_existing_frame set (a hidden picture shown now)?"""
+    i = 0
+    while i < len(data):
+        hdr = data[i]
+        typ, ext, has_size = (hdr >> 3) & 15, (hdr >> 2) & 1, (hdr >> 1) & 1
+        i += 1 + ext
+        if not has_size:
+            return False
+        size, shift = 0, 0
+        while True:
+            b = data[i]
+            i += 1
+            size |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
+        if typ in (3, 6) and size > 0 and data[i] & 0x80:
+            return True
+        i += size
+    return False
+
+
+def test_hidden_frames_equal_pyav(probe, tmp_path):
+    """Pictures the parser holds (alt-refs shown later, a display delay of 2) never land in another frame's slot,
+    across seeks in any order, single times and a dense run."""
+    path = tmp_path / "arf.mp4"
+    _encode_av1(path)
+    with av.open(str(path)) as c:
+        pk = [p for p in c.demux(c.streams.video[0]) if p.size > 0]
+        shown_later = sum(_shows_existing(bytes(p)) for p in pk)
+        keys = sum(p.is_keyframe for p in pk)
+    assert shown_later > 0, "the encoder made no hidden frames: the test would not exercise them"
+    print(f"arf: {len(pk)} samples, {keys} keyframes, {shown_later} show an earlier hidden picture")
+    fps = 30.0
+    rng = np.random.default_rng(3)
+    dense = [k / fps for k in range(len(pk))]
+    shuffled = list(rng.permutation(dense)[:40])
+    for times in (shuffled, dense, [dense[50], dense[10], dense[95], dense[47], dense[10]]):
+        got = _frames(probe, tmp_path, path, times)
+        ref = _pyav(path, times)
+        mad = np.abs(got.transpose(0, 2, 3, 1).astype(np.float32) - ref.astype(np.float32)).mean(axis=(1, 2, 3))
+        assert mad.max() <= 3.0, (np.argmax(mad), mad.max(), times[int(np.argmax(mad))])
+    for t in (dense[47], dense[95], dense[3]):            # alone: a fresh seek each
+        got = _frames(probe, tmp_path, path, [t])
+        ref = _pyav(path, [t])
+        assert np.abs(got.transpose(0, 2, 3, 1).astype(np.float32) - ref.astype(np.float32)).mean() <= 3.0, t
+
+
+@pytest.mark.parametrize("edit_list", [False, True])
+def test_ctts_demux_equals_pyav(probe, tmp_path, edit_list):
+    """A composition offset table (ctts): AV1 in MP4 never reorders samples (each is one shown frame, pts == dts), so no
+    encoder here makes one; insert one into a real file's moov (version 0, pairs swapped in time) and check the
+    demuxer's pts against FFmpeg's, sample for sample, with the file's edit list (FFmpeg then moves the earliest time
+    to 0) and without one."""
+    src = tmp_path / "plain.mp4"
+    _encode_av1(src, n=40, gop=20)
+    boxes = {k: (s, n) for k, s, n in _top_boxes(src)}
+    assert boxes[b"moov"][0] > boxes[b"mdat"][0]          # moov last: growing it moves no chunk offset
+    data = src.read_bytes()
+    ms, mn = boxes[b"moov"]
+    moov = data[ms:ms + mn]
+    stts = _chain(moov, _STBL + [b"stts"])[-1][0]
+    delta = int.from_bytes(moov[stts + 20:stts + 24], "big")
+    z = _chain(moov, _STBL + [b"stsz"])[-1][0]
+    n = int.from_bytes(moov[z + 16:z + 20], "big")
+    entries = [(1, 2 * delta) if k % 2 == 0 else (1, 0) for k in range(n)]
+    body = bytes(4) + len(entries).to_bytes(4, "big") + b"".join(c.to_bytes(4, "big") + o.to_bytes(4, "big") for c, o in entries)
+    ctts = (8 + len(body)).to_bytes(4, "big") + b"ctts" + body
+    s, size = _chain(moov, _STBL + [b"stts"])[-1]
+    grown = bytearray(moov[:s + size] + ctts + moov[s + size:])
+    for a, sz in _chain(moov, _STBL):
+        grown[a:a + 4] = (sz + len(ctts)).to_bytes(4, "big")
+    grown = bytes(grown)
+    if edit_list is False:
+        grown = _replace(grown, [b"trak", b"edts"], b"")
+    out = tmp_path / "ctts.mp4"
+    out.write_bytes(data[:ms] + grown + data[ms + mn:])
+    lines = _run(probe, "index", out).splitlines()
+    ours = np.array([[int(x) for x in ln.split()] for ln in lines[1:]], dtype=np.int64)
+    with av.open(str(out)) as c:
+        ref = np.array([[p.pos, p.size, p.pts] for p in c.demux(c.streams.video[0]) if p.size > 0], dtype=np.int64)
+    assert len(ours) == len(ref) == n
+    assert (ours[:, 2] != np.arange(n) * delta).any(), "the ctts box changed nothing"
+    assert (ours[:, :3] == ref).all(), np.nonzero((ours[:, :3] != ref).any(axis=1))[0][:10]
