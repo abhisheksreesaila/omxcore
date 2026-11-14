@@ -1,6 +1,8 @@
 """Embed a dataset's moments on the GPU: decode (NVDEC) -> resize -> EmbeddingGemma 2 (70 tokens a frame, D-R06).
 
-`embed(ds, episodes, fps=1)` returns a moments table (`search.moments_table`): one row per sampled frame.
+`embed(ds, episodes, fps=1)` returns a moments table (`omxcore.robot.search.moments_table`): one row per sampled frame.
+The plugin side of the contract (docs/c-api.md, "Embedder plugins"): the engine decodes the frames and keeps the rows;
+this module only owns the model. Moved out of `omxcore.robot` by F-230.
 """
 from __future__ import annotations
 
@@ -9,8 +11,8 @@ import time
 import torch
 import torch.nn.functional as F
 
-from .decode import frames, sample_times
-from .search import moments_table
+from omxcore.robot.decode import frames, sample_times
+from omxcore.robot.search import moments_table
 
 SIDE = 256   # longest side before the model (M0: sources are 256-640 px; the model's 70-token budget is ~256 px)
 

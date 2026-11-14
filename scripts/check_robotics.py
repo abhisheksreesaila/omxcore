@@ -30,12 +30,25 @@ def m0():
     return ok, f"p@10 {modes}, frames/s {rates}, chosen {chosen}{'' if decided else ' (not in decisions.md)'}"
 
 
+def _shim_root() -> Path:
+    """The checkout seen through a link named `omxcore` (as scripts/run_tests.sh does): pytest names the repo root's
+    package after its directory, so a worktree directory such as `t3-9936e090-...` fails to import otherwise."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import scratch
+    shim = scratch.shim_dir(ROOT, "omxcore-shim")
+    link = shim / "omxcore"
+    if not link.exists():
+        link.symlink_to(ROOT)
+    return link
+
+
 def pytest_file(name):
     def run():
         t = ROOT / "tests" / name
         if not t.exists():
             return False, f"no tests/{name}"
-        p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(t)], cwd=ROOT, capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(_shim_root() / "tests" / name)], cwd=ROOT,
+                           capture_output=True, text=True)
         last = (p.stdout.strip().splitlines() or ["(no output)"])[-1]
         return p.returncode == 0, last
     return run

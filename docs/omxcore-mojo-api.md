@@ -976,6 +976,25 @@ Tests: `mojo/tests/test_job.mojo` (the handle with made-up work: state, error, c
 monotonic and ending at the total, a cancel storm with the memory watched, cancelled saves keeping the old file byte for byte, jobs at once, a job over an edited Frame while the caller reads cells),
 `mojo/tests/switches/test_switches.mojo` (the serial build).
 
+## 8d. C interface and plugins (F-230: `include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`)
+
+The robot-data primitives are also a stable C interface, so a program in any language uses the engine without Mojo or
+Python: `libomxcore_robot.so` (`pixi run bash scripts/build_robot_capi.sh`) over opaque handles, status codes and a
+per-thread last-error string. **The full guide, with a worked C example and a worked Python example, is
+[docs/c-api.md](c-api.md).**
+
+| C | Mojo underneath |
+| --- | --- |
+| `omx_vec_create / add_rows / build / search / group_vector / free` | `VectorIndex` (`vector.mojo`) |
+| `omx_vec_set_embedder / model_id / normalized` | the embedder metadata recorded with an index (the plugin contract) |
+| `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`video.mojo`, `mp4.mojo`) |
+| `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
+
+Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
+turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
+`plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
+with `omxcore.robot.plugins.load_embedder(name)`.
+
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column
 chunks for a time machine and branches; TPC-H through SQL.

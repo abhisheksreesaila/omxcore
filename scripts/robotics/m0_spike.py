@@ -11,6 +11,7 @@ episode's task is the phrase's task. Writes build/robotics/m0/result.json and th
 
 Run: pixi run -e robotics python scripts/robotics/m0_spike.py
 """
+import importlib
 import json
 import time
 from pathlib import Path
@@ -23,7 +24,8 @@ import torch
 from huggingface_hub import snapshot_download
 
 import omx  # noqa: F401  (omxcore from this checkout)
-from omxcore.robot import gemma as gemma_embed
+from omxcore.robot.plugins import import_plugin
+gemma_embed = importlib.import_module(import_plugin("embeddinggemma").__name__ + ".gemma")   # the model is a plugin (F-230)
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "robotics" / "m0"

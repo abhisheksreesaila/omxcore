@@ -13,7 +13,7 @@ after the last such line: a real use, or the keep-alive `_ = xs^`. A mention in 
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
 
-Usage: python3 scripts/check_list_lifetimes.py [files...]   (default: mojo/omxcore/*.mojo mojo/cli/*.mojo mojo/tools/*.mojo)
+Usage: python3 scripts/check_list_lifetimes.py [files...]   (default: mojo/omxcore/*.mojo mojo/cli/*.mojo mojo/tools/*.mojo mojo/capi/*.mojo)
 """
 import glob
 import os
@@ -104,7 +104,7 @@ def check(path):
 
 if __name__ == "__main__":
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    files = sys.argv[1:] or sorted(glob.glob(root + "/mojo/omxcore/*.mojo") + glob.glob(root + "/mojo/cli/*.mojo") + glob.glob(root + "/mojo/tools/*.mojo"))
+    files = sys.argv[1:] or sorted(glob.glob(root + "/mojo/omxcore/*.mojo") + glob.glob(root + "/mojo/cli/*.mojo") + glob.glob(root + "/mojo/tools/*.mojo") + glob.glob(root + "/mojo/capi/*.mojo"))
     problems = []
     for f in files:
         problems += check(f)
