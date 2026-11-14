@@ -362,14 +362,28 @@ def read_vector_file(path: String) raises -> List[Float32]:
         var hl = Int(b[8]) | (Int(b[9]) << 8)
         start = 10
         if b[6] >= UInt8(2):
+            if len(b) < 12:                        # (F-231 review: a 10-byte v2 header crashed mx reading bytes 10..11)
+                raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a truncated .npy file")
             hl = Int(b[8]) | (Int(b[9]) << 8) | (Int(b[10]) << 16) | (Int(b[11]) << 24)
             start = 12
-        if start + hl > len(b):
+        if hl < 0 or hl > len(b) or start + hl > len(b):
             raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a truncated .npy file")
+        for i in range(start, start + hl):         # the header is ASCII text (a Python dict literal): refuse anything else
+            if b[i] >= UInt8(128):
+                raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a .npy file with a header that is not ASCII")
         var header = String(unsafe_from_utf8=Span(b)[start:start + hl])
         start += hl
         if "'<f4'" not in header or "True" in header:
             raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a .npy file but not of float32 (little-endian, C order): " + String(header.strip()))
+        var sh = header.find("'shape': (")
+        var close = header.find(")", sh) if sh >= 0 else -1
+        if sh < 0 or close < 0:
+            raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a .npy file without a shape")
+        var dims = String(String(header[byte=sh + 10:close]).strip())
+        if dims.endswith(","):
+            dims = String(String(dims[byte=:dims.byte_length() - 1]).strip())
+        if dims.byte_length() == 0 or "," in dims:   # (F-231 review: a (1, 768) or (2, 4) file was read as one flat vector)
+            raise fail(OMX_E_FORMAT, "--vector: `" + path + "` holds an array of shape (" + dims + "): a query vector is one-dimensional")
     var n = (len(b) - start) // 4
     if n < 1 or (len(b) - start) % 4 != 0:
         raise fail(OMX_E_FORMAT, "--vector: `" + path + "` holds " + String(len(b) - start) + " bytes: not a whole number of float32 values (at least one)")

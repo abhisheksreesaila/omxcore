@@ -564,3 +564,23 @@ def test_embed_needs_a_native_plugin(mx, tmp_path):
 def test_plugins(mx):
     got, _, _ = run(mx, ["robot", "plugins", "--json"])
     assert got["plugins"] == [] and "native plugins only" in got["notes"][0]
+
+
+@pytest.mark.parametrize("name,data,word", [
+    ("v2_short.npy", b"\x93NUMPY\x02\x00\x10\x00", "truncated"),                      # F-231 review: crashed mx (SIGILL)
+    ("v1_short.npy", b"\x93NUMPY\x01\x00\xff\x00", "truncated"),
+    ("v1_2d.npy", None, "one-dimensional"),                                            # (1, 768) was read as one flat vector
+    ("v1_nonascii.npy", b"\x93NUMPY\x01\x00\x04\x00\xff\xfe\xfd\n", "not ASCII"),
+])
+def test_malformed_npy_vectors_are_refused_never_crash(mx, tmp_path, name, data, word):
+    """A malformed --vector .npy exits 1 with the error, as a subprocess: never a signal."""
+    import numpy as np
+    f = tmp_path / name
+    if data is None:
+        np.save(f, np.ones((1, 8), np.float32))
+    else:
+        f.write_bytes(data)
+    for args in (["robot", "search", INDEX, "--vector", f, "--json"], ["sql", "SELECT 1 AS x", "--vector", f]):
+        p = subprocess.run([str(mx)] + [str(a) for a in args], capture_output=True, text=True)
+        assert p.returncode in (1, 2), (args, p.returncode, p.stderr[-400:])
+        assert p.stderr == "" and word in p.stdout, (args, p.stdout[-400:])
