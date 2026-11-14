@@ -46,7 +46,7 @@
     {
       "id": "parquet",
       "name": "Reading Parquet",
-      "what": "bulk, parallel, SIMD decode; lazy dictionaries",
+      "what": "bulk, parallel, word-wide decode; lazy dictionaries",
       "big": "0.15 s",
       "line": "numeric read, 20M rows (pyarrow 0.25 s)",
       "tickets": "F-140, F-141, F-145"
@@ -574,7 +574,7 @@
         "line": "ORDER BY … LIMIT without a full sort"
       },
       {
-        "name": "SIMD bulk Parquet decode",
+        "name": "Bulk, word-wide Parquet decode",
         "line": "a column written in place, every core in a row group"
       },
       {

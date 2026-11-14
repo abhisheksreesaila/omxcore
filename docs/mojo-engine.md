@@ -15,7 +15,7 @@ independent reviewer with adversarial inputs before it counted as done (ticket n
 
 | Area | What it does | Headline |
 |---|---|---|
-| 📄 Reading Parquet | bulk, parallel, SIMD decode; lazy dictionaries | numeric read 0.15 s for 20M rows (pyarrow 0.25 s) |
+| 📄 Reading Parquet | bulk, parallel, word-wide decode; lazy dictionaries | numeric read 0.15 s for 20M rows (pyarrow 0.25 s) |
 | 🔤 Reading text | words found in parallel, codes in file order | 5M-row text read 1.29 s → 0.17 s |
 | 💾 Bigger than RAM | streamed queries a row group at a time, a block per core | 1.6 GB file in 72 MB; 1.3-1.4x DuckDB, faster with few row groups |
 | ✏️ Edits on big files | the in-memory edit layer over a streamed file; streamed save | 20M rows: 1,350 edits in 0.8 s, save in 3.1 s at 180 MB |
