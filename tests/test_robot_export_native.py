@@ -3,7 +3,9 @@
   source dataset (frames bit for bit: the video is linked, not re-encoded, D-R11);
 - equals the Python reference's export (robot/exporter.py) of the same episodes: the data file table for table (types and values), the
   episodes file's non-stats columns, info.json but `exported_from`, tasks.parquet byte for byte, stats.json and the per-episode stats
-  within float32 rounding (the engine stores per-episode stats as list<float>);
+  (their Arrow types, list<double> / list<int64> / the cameras' (C, 1, 1) lists, and their values in float64);
+- F-229 review: info.json paths that would write through a link into the source are refused with the source unchanged; a failed
+  export leaves `out` as it was; lerobot's own delete tool run on an export writes the stats.json it writes from the source;
 - the moments form: ranges (episode, t0, t1) load in lerobot, each row's frame equals the source's frame at the same time;
 - every refusal, with nothing written.
 Robotics env: `pixi run -e robotics bash scripts/run_tests.sh tests/test_robot_export_native.py`.
@@ -96,11 +98,16 @@ def test_lerobot_loads_the_native_export(native, tmp_path, repo, episodes):
     assert [c for c in me.column_names if not c.startswith("stats/")] == plain
     assert me.select(plain).equals(te.select(plain)), "the episodes file equals the reference's (stats aside)"
     assert sorted(me.column_names) == sorted(te.column_names)
+    assert me.column_names == te.column_names, "lerobot's stats column order (info.json's features)"
+    src_names = pq.read_schema(sorted((ref.root / "meta/episodes").rglob("*.parquet"))[0]).names
+    has = lambda names: any(c.startswith(f"stats/{ref.cameras[0]}/") for c in names)
+    assert has(me.column_names) == has(src_names), "the cameras' per-episode stats when the source has them (SO-100 yes, LIBERO none)"
     for c in te.column_names:
         if c.startswith("stats/"):
+            assert me.schema.field(c).type == te.schema.field(c).type, c   # list<double>, list<int64>, list<list<list<double>>>
             a = np.asarray(me[c].to_pylist(), np.float64)
             b = np.asarray(te[c].to_pylist(), np.float64)
-            np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-6, err_msg=c)  # float32 of the same float64 stats
+            np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12, err_msg=c)  # the same float64 stats
     a_info = json.loads((out / "meta/info.json").read_text())
     b_info = json.loads((want_out / "meta/info.json").read_text())
     assert a_info.pop("exported_from")["episodes"] == b_info.pop("exported_from")["episodes"] == episodes
@@ -203,3 +210,114 @@ def test_export_time(native, tmp_path, repo, n):
     ref_secs = time.perf_counter() - t
     print(f"\n{repo}: {n} episodes exported natively in {secs * 1000:.0f} ms (Python reference {ref_secs * 1000:.0f} ms)")
     assert _data_table(tmp_path / "native").equals(_data_table(tmp_path / "ref"))
+
+
+# ── F-229 review: no write through a link, paths that are not the export's own, rollback, lerobot's edit tools ──────────────────────
+
+VID = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
+DAT = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
+
+
+def _copy(src, dst, video_path=VID, data_path=DAT):
+    """A copy of a dataset: Parquet and MP4 files hard-linked (copied across filesystems), meta/stats.json copied byte for byte (so a
+    regression cannot write into the Hugging Face cache), info.json with these templates."""
+    import shutil
+    for f in src.rglob("*"):
+        if f.is_dir() or f.name in ("info.json", "stats.json") and f.parent.name == "meta":
+            continue
+        d = dst / f.relative_to(src)
+        d.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(os.path.realpath(f), d)
+        except OSError:
+            shutil.copyfile(f, d)
+    shutil.copyfile(src / "meta/stats.json", dst / "meta/stats.json")
+    info = json.loads((src / "meta/info.json").read_text())
+    info.update(video_path=video_path, data_path=data_path)
+    (dst / "meta/info.json").write_text(json.dumps(info, indent=2))
+    return dst
+
+
+@pytest.mark.parametrize("video_path,data_path,needle", [
+    ("meta/stats.json", DAT, "not a .mp4 file"),                                   # the reviewer's probe: a link into meta/stats.json
+    (VID, "videos/observation.images.top/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4", "not a .parquet file"),
+    (VID, "meta/episodes/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet", "under meta/"),
+    ("meta/{video_key}.mp4", DAT, "under meta/"),
+])
+def test_export_refuses_paths_that_are_not_its_own(native, tmp_path, video_path, data_path, needle):
+    ref, _ = _open(native, SO100)
+    src = _copy(ref.root, tmp_path / "src", video_path, data_path)
+    before = {p: p.read_bytes() for p in (src / "meta/stats.json", src / "data/chunk-000/file-000.parquet")}
+    ds = native.Dataset(src)
+    with pytest.raises(ValueError, match=needle):
+        ds.export(tmp_path / "out", episodes=[0])
+    assert not (tmp_path / "out").exists()
+    for p, b in before.items():
+        assert p.read_bytes() == b, f"{p} unchanged"
+
+
+def test_failed_export_leaves_out_as_it_was(native, tmp_path):
+    """The data file's folder would be the top camera's MP4, which is written first: the export fails mid-write (OMX_E_IO)."""
+    ref, _ = _open(native, SO100)
+    src = _copy(ref.root, tmp_path / "src", VID, "videos/observation.images.top/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4/d.parquet")
+    ds = native.Dataset(src)
+    with pytest.raises(FileNotFoundError, match="OMX_E_IO"):
+        ds.export(tmp_path / "new" / "out", episodes=[0])
+    assert not (tmp_path / "new").exists(), "the folders the export made are removed"
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(FileNotFoundError, match="OMX_E_IO"):
+        ds.export(tmp_path / "empty", episodes=[0])
+    assert list((tmp_path / "empty").iterdir()) == []
+    good = native.Dataset(_copy(ref.root, tmp_path / "good"))                   # the same copy with the real data path exports there
+    good.export(tmp_path / "empty", episodes=[0])
+    assert (tmp_path / "empty/meta/info.json").exists() and not (tmp_path / "empty/.omx-export-tmp").exists()
+
+
+def test_lerobot_delete_on_an_export_writes_lerobot_stats(native, tmp_path):
+    """lerobot's own delete tool (dataset_tools.delete_episodes, which rebuilds stats.json from the per-episode stats columns) run on an
+    export of SO-100 episodes 4, 17, 31 deleting 17 writes the stats.json it writes deleting every other episode from the source: the
+    cameras' exactly (copied per episode, aggregated the same way), the numeric features' within the source's float32-stored per-episode
+    stats, and exactly (float64) lerobot's aggregate of lerobot's own get_feature_stats over the kept rows. `index` and `episode_index`
+    are the export's renumbered values (lerobot's delete keeps them as they were in its input), so they are checked against those rows."""
+    from lerobot.datasets.compute_stats import aggregate_stats, get_feature_stats
+    from lerobot.datasets.dataset_tools import delete_episodes
+    ref, ds = _open(native, SO100)
+    out = ds.export(tmp_path / "exp", episodes=[4, 17, 31])
+    delete_episodes(_lerobot(out), [1], output_dir=tmp_path / "del_exp", repo_id="local/del_exp")
+    delete_episodes(_lerobot(ref.root, SO100), [e for e in range(ref.episodes.num_rows) if e not in (4, 31)],
+                    output_dir=tmp_path / "del_src", repo_id="local/del_src")
+    a = json.loads((tmp_path / "del_exp/meta/stats.json").read_text())
+    b = json.loads((tmp_path / "del_src/meta/stats.json").read_text())
+    assert sorted(a) == sorted(b)
+    data = _data_table(out).to_pandas()
+    kept = [data[data["episode_index"] == e] for e in (0, 2)]                     # the export's episodes 0 and 2: source 4 and 31
+    numeric = [k for k in b if k not in ref.cameras]
+    own = aggregate_stats([{k: {s: v for s, v in get_feature_stats(np.stack(part[k].to_numpy()).astype(np.float64)
+                                                                     if part[k].dtype == object else part[k].to_numpy(np.float64),
+                                                                     axis=0, keepdims=part[k].dtype != object).items()
+                                if s in ("min", "max", "mean", "std", "count")} for k in numeric} for part in kept])
+    for k in b:
+        for s in b[k]:
+            x = np.asarray(a[k][s], np.float64)
+            if k in ref.cameras:
+                assert a[k][s] == b[k][s], f"{k}/{s}"
+                continue
+            y = np.asarray(own[k][s], np.float64).reshape(x.shape)
+            np.testing.assert_allclose(x, y, rtol=1e-10, atol=1e-10, err_msg=f"{k}/{s}: lerobot's own float64 stats")
+            if k not in ("index", "episode_index"):
+                np.testing.assert_allclose(x, np.asarray(b[k][s], np.float64), rtol=1e-6, atol=1e-6, err_msg=f"{k}/{s}")
+
+
+def test_export_reads_stats_json_through_the_trust_rule(native, tmp_path):
+    """A meta/stats.json that is a link to JSON outside the dataset (members named like a camera) is refused (OMX_E_FORMAT), not copied
+    into the export."""
+    ref, _ = _open(native, SO100)
+    src = _copy(ref.root, tmp_path / "src")
+    outside = tmp_path / "secret.json"
+    outside.write_text(json.dumps({"observation.images.top": {"secret": [1]}}))
+    (src / "meta/stats.json").unlink()
+    (src / "meta/stats.json").symlink_to(outside)
+    ds = native.Dataset(src)
+    with pytest.raises(native.EngineError, match="outside the dataset folder"):
+        ds.export(tmp_path / "out", episodes=[0])
+    assert not (tmp_path / "out").exists()

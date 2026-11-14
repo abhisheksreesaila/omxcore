@@ -241,8 +241,11 @@ values, renumbered 0..n-1 in that order) as a LeRobot v3 dataset in `out_dir` th
 never re-encoded: the source MP4 files are hard-linked (else copied) at their original paths and each episode points at
 its original span of them (a range's span starts at its first frame). The folder must be new or empty and outside the
 source. `OMX_E_ARG`: n outside 1 .. 2^24, a NULL array, an unknown or repeated episode, a range with a NaN, `t1 <= t0`
-or no rows, an output folder that is not empty or is inside the source; `OMX_E_IO`: a file could not be read or
-written; `OMX_E_FORMAT`: a video file outside the dataset folder. Refusals write nothing. What each file holds:
+or no rows, an output folder that is not empty or is inside the source, an info.json video or data path that is not the
+export's own (a video path not an `.mp4` or under `meta/`, a data path not a `.parquet` or under `meta/`); `OMX_E_IO`: a
+file could not be read or written; `OMX_E_FORMAT`: a dataset file outside the dataset folder. Refusals write nothing, and
+a failure while writing removes what was written (`out_dir` is as it was); nothing is ever written through an existing
+file or link. The status comes from the prefix the export puts on its message. What each file holds:
 `docs/omxcore-mojo-api.md` section 8f, "Export".
 
 ```

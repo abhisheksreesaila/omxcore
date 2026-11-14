@@ -36,7 +36,7 @@ from std.os import listdir
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
-from ...parquet import read_parquet, parquet_columns, ParquetResult
+from ...parquet import read_parquet, read_parquet_exact, parquet_columns, ParquetResult
 from ...bind import Catalog
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
@@ -186,11 +186,46 @@ def _append_rows(mut dst: Table, src: Table, what: String) raises:
             continue
         if s.kind == VECTOR:
             d.vecs.extend(s.vecs.copy())
+            d.vecs64.extend(s.vecs64.copy())             # (exact values: read_parquet_exact)
         if len(s.validity) == 0 and len(d.validity) == 0:
             d.values.extend(s.values.copy())
         else:
             for r in range(n):
                 d.push(s.values[r], not s.is_null(r))
+
+
+def episode_stats(ds: Dataset, names: List[String]) raises -> Table:
+    """F-229 review: `episode_index` and the columns `names` (per-episode stats such as `stats/<camera>/mean`) of every meta/episodes file,
+    values exact (`read_parquet_exact`: list<double> as VEC_F64, list<int64> as VEC_I64, lerobot's (C, 1, 1) lists flattened to C values),
+    each file read through the trust rule. An empty table when a file lacks one of `names` (a dataset written without them)."""
+    var files = _parquet_files(ds.root + "/meta/episodes", ds.real_root)
+    var keep = List[String]()
+    keep.append("episode_index")
+    keep.extend(names.copy())
+    var t = Table.empty()
+    for i in range(len(files)):
+        var f = ds.trust.open(files[i])
+        var rp = ds.trust.read_path(f, files[i])
+        try:
+            var have = parquet_columns(rp)
+            for n in names:
+                var found = False
+                for h in have:
+                    if h == n:
+                        found = True
+                if not found:
+                    close_quietly(f)
+                    return Table.empty()
+            var r = read_parquet_exact(rp, keep)
+            close_quietly(f)
+            if i == 0:
+                t = r.take_table()
+            else:
+                _append_rows(t, r.table, "`" + files[i] + "`")
+        except e:
+            close_quietly(f)
+            raise reword(e, rp, files[i])
+    return t^
 
 
 def _dim_text(t: Table, c: Int) -> String:
