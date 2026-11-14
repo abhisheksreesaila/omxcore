@@ -12,7 +12,7 @@ through the SQL path, so the answers are the SQL path's (`winsql.mojo`, `window.
 windows; AUTO answers on the CPU with `fallback_reason` saying so, and GPU raises. A Query with a group_by or an aggregate takes no windows (write that in SQL).
 """
 from .table import Table
-from .query import Query, CPU, GPU, AUTO
+from .query import Query, CPU, GPU, AUTO, refuse_vector_reads
 from .bind import Catalog
 from .planner import PlannerOptions
 from .sqlexec import SqlResult
@@ -33,6 +33,7 @@ def compute_windows(q: Query, device: Int = AUTO) raises -> SqlResult:
     the CPU (`fallback_reason` says so under AUTO); GPU raises."""
     if device == GPU:
         raise Error("window functions run on the CPU only: use device=CPU or AUTO")
+    refuse_vector_reads(q.base, q.nodes, q.windows)             # (F-224 review: before SQL's `SELECT *` refusal, naming the column read)
     var text = window_sql(q)
     var cat = Catalog()
     cat._put(q.view_source(SOURCE_NAME))

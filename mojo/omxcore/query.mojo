@@ -31,7 +31,7 @@ Semantics, as the app's stand-in (mojoui frame_gpu.group_sum), plus nulls:
 from std.time import perf_counter_ns
 from std.atomic import Atomic
 from std.memory import Pointer
-from .table import SharedTable, Table, TEXT, FLOAT, INT, DECIMAL, DATE, BOOL
+from .table import SharedTable, Table, TEXT, FLOAT, INT, DECIMAL, DATE, BOOL, VECTOR
 from .parquet import ParquetScan, _GroupPlan, _GroupReader, _open_plan, _copy_bits, _count_bits
 from .frame import Frame, Overlay, _eval_row, _eval_row_t
 from .expr import (MAX_QUANTILE_BINS, Expr, Node, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST,
@@ -49,7 +49,7 @@ from .frame import text_ranks
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .window import WindowFn, Window, W_SUM, W_COUNT, W_COUNT_STAR, W_AVG, W_MIN, W_MAX      # F-168
 from .exprsql import sql_of, window_clause, call_sql, quote_name      # F-160
-from .bind import ViewSource, SqlSource, Catalog, SRC_FRAME, SRC_SCAN      # F-160
+from .bind import ViewSource, SqlSource, Catalog, SRC_FRAME, SRC_SCAN, vector_refusal      # F-160
 
 # plan node kinds
 comptime P_SCAN = 0
@@ -281,6 +281,28 @@ struct LazyJoin(Movable):
         self.key_text = key_text^
 
 
+def refuse_vector_reads(t: SharedTable, nodes: List[PlanNode], windows: List[WindowFn]) raises:
+    """F-224 review: the builder reads values by column index (the kernel's slot, a holistic aggregate's values, a window's keys), and a VECTOR
+    column's slot is 0 for every row: any expression, filter, group key, aggregate or window that names one raises instead of answering zeros."""
+    var names = List[String]()
+    for node in nodes:
+        for e in node.exprs:
+            names.extend(e.columns())
+        for a in node.aggs:
+            names.extend(a.arg.columns())
+    for f in windows:
+        names.extend(f.arg.columns())
+        names.extend(f.default.columns())
+        for e in f.win.partition:
+            names.extend(e.columns())
+        for e in f.win.order:
+            names.extend(e.columns())
+    for nm in names:
+        var c = t.index(nm)
+        if c >= 0 and t.kind(c) == VECTOR:
+            raise Error(vector_refusal(t.name(c)))
+
+
 struct Query(Movable, ViewSource):
     """A plan over one shared table, or over a session's view of it (`Query(frame)`: its edits, appended and removed
     rows, merges and formula columns, copied when the query is built), built by chaining; `compute` runs it."""
@@ -367,6 +389,7 @@ struct Query(Movable, ViewSource):
             self = self^._unjoined()
         for f in fns:
             self.windows.append(f.copy())
+        refuse_vector_reads(self.base, List[PlanNode](), self.windows)
         return self^
 
     def view_sql(self, source: String) raises -> String:
@@ -540,6 +563,10 @@ struct Query(Movable, ViewSource):
                 raise Error("join: no column `" + left_on[k] + "` in this query's table")
             if r < 0:
                 raise Error("join: no column `" + right_on[k] + "` in the other table")
+            if left.kind(l) == VECTOR:
+                raise Error(vector_refusal(left.name(l)))
+            if other.kind(r) == VECTOR:
+                raise Error(vector_refusal(other.name(r)))
             var lk = left.kind(l).value
             var rk = other.kind(r).value
             var numeric = (lk == INT.value or lk == DECIMAL.value) and (rk == INT.value or rk == DECIMAL.value)
@@ -596,6 +623,7 @@ struct Query(Movable, ViewSource):
         the same either way, edits of a frame included. `job` (F-175, job.mojo): the background job this runs for, whose cancel
         is checked between row ranges, windows, row groups and blocks and whose progress it advances; a plain call passes none."""
         job.stage(STAGE_PLAN)
+        refuse_vector_reads(self.base, self.nodes, self.windows)
         if self.jn:
             return compute_joined(self, device, job)                    # F-204 (joinq.mojo)
         if self.scan:
@@ -1046,6 +1074,8 @@ def _compile_typed(mut p: Program, e: Expr, t: SharedTable) raises -> _Slot:
     for n in e.nodes:
         if n.op == N_COL:
             var c = t.column(n.name)
+            if t.kind(c) == VECTOR:                      # (its slot holds 0 for every row)
+                raise Error(vector_refusal(t.name(c)))
             var r = p.reg()
             if t.kind(c) == FLOAT:
                 p.emit(OP_LOAD_COL, r, p.column_f64(c))
@@ -1187,6 +1217,8 @@ def _valid_of(mut p: Program, e: Expr, t: SharedTable) raises -> Int:
     var out = -1
     for name in e.columns():
         var c = t.column(name)
+        if t.kind(c) == VECTOR:
+            raise Error(vector_refusal(t.name(c)))
         if t.null_count(c) == 0:
             continue
         var isnull = p.reg()

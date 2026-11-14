@@ -1001,15 +1001,18 @@ take_rows(shared, rows)                                 # a new table of those r
 
 **What reads a VECTOR and what refuses it.** Nearest-k SQL (below), Parquet, `DeviceTable`, `take_rows` and the text outputs (`mx` and
 `output.mojo`: JSON writes a row as an array of its shortest float32 texts, CSV as the same array in quotes, as DuckDB writes a FLOAT[n]). Every
-other path raises `column `v` is a VECTOR: ...`: the column in any other SQL expression, `WHERE`, `GROUP BY` or aggregate; `SELECT *` outside
-nearest-k (name the other columns); `append` on it; a `Frame` over a table that has one; `scan_parquet` of a file that has one (use `read_parquet`).
+other path raises `column `v` is a VECTOR: ...`: the column in any other SQL expression, `WHERE`, `GROUP BY`, aggregate, join key (`ON`, `USING`)
+or `IN (SELECT v ...)`; `SELECT *` outside nearest-k (name the other columns; `EXISTS (SELECT * ...)` reads no column and is fine); the `Query`
+builder naming it anywhere (a filter, a group key, an aggregate, a holistic aggregate, a window, a join key: a VECTOR's slot holds 0, so the builder
+refuses rather than answer zeros); `append` on it; a `Frame` over a table that has one; `scan_parquet` of a file that has one (use `read_parquet`).
 
 **Parquet.** Written as Arrow's `fixed_size_list<float32, d>` the way pyarrow writes it: an optional LIST group, a repeated `list` group, an
 optional FLOAT `element` (repetition and definition levels, PLAIN values), plus an `ARROW:schema` key-value pair that states the fixed size
 (written only when the table has a VECTOR column), so pyarrow reads the file back as `fixed_size_list<item: float, d>` and DuckDB as `FLOAT[]`.
 Read: any one-level LIST of FLOAT whose rows all hold d values (d from the Arrow schema, else from the first row): PLAIN, dictionary or byte-stream-split
-values, v1 or v2 pages, any codec. A NULL value inside a vector, lists of varying length, lists of other types and structs raise naming the column
-(F-228 adds lists of other numbers). Tests: `tests/test_mojo_vector_parquet.py` (pyarrow both ways, DuckDB, special floats keep their bits).
+values, v1 or v2 pages, any codec. A NULL value inside a vector, lists of varying length, a row of more than `VECTOR_MAX_DIM` values, an Arrow
+schema whose size the rows contradict, lists of other types and structs raise naming the column (F-228 adds lists of other numbers). A table with no
+VECTOR column is written byte for byte as before F-224 (a golden hash in the tests). Tests: `tests/test_mojo_vector_parquet.py` (pyarrow both ways, DuckDB, special floats keep their bits).
 
 **SQL: nearest-k.** The query vector is a bound parameter: `sql_params(catalog, text, params)` with one `List[Float32]` per `?`, in the order the `?`s are written
 (`PlannerOptions.params` is the same list; `mojo/tools/sql_probe.mojo --param v1,v2,...`). `dot(v, ?)` (or `dot(?, v)`) is the score:
@@ -1022,11 +1025,20 @@ SELECT episode, max(dot(v, ?)) AS s FROM t WHERE ... GROUP BY episode ORDER BY s
 
 How it runs (`vecsql.mojo`, called by `run_plain` for any statement that calls `dot`): WHERE runs through the engine's own row filter (F-205's
 flags: one byte a row, no rows copied) and, with the column's validity, becomes the row bitmap the search masks with; rows with a NULL vector never
-answer. The search is VectorIndex's: on the CPU `search_host` (SIMD dot products, the top k), on the GPU `search_device` (one warp a row,
-exact top-k by bitonic sorts of 2,048-entry tiles in shared memory), per group `_segmax_kernel` over the rows of each group. Ties go to the lower row
-(for groups, the group seen first in row order). The k rows found (a group's first row stands for the group) are gathered with their scores and the select
+answer. The search is VectorIndex's: on the CPU `search_host` (SIMD dot products on one thread per 16,384 rows up to one a core, each keeping its
+own top k, merged by the same order), on the GPU `search_device` (one warp a row, exact top-k by bitonic sorts of 2,048-entry tiles in shared memory),
+per group `_segmax_kernel` over the rows of each group. Ties go to the lower row (for groups, the group seen first in row order). The groups of a
+GROUP BY column (a dense id a row, the rows of each group: `vgroups.mojo`) are built by the first per-group query and kept with the shared table, and
+on an attached DeviceTable (`group_buffers`) on the device, so later queries build and upload nothing; a FLOAT key groups as GROUP BY does (-0.0 and
+0.0 one group, every NaN one group).
+
+**NaN and infinities.** A query vector holding NaN or an infinity raises (`vector.check_query`, called by every search: SQL, `VectorIndex.search`, and so
+`omx_vec_search`, which returns the error and its message). A row whose score is NaN (a NaN in its vector, or an infinity meeting an opposite one) or -inf (an infinite value in its vector)
+never answers, on every device, and EXPLAIN says so; +inf ranks first. DuckDB ranks a NaN score first and -inf last: the engine leaves both out, since
+-inf is also how the search marks a row filtered out, and no finite vector scores either. The k rows found (a group's first row stands for the group) are gathered with their scores and the select
 list runs as an ordinary query over them, so any expression of ordinary columns works and `dot(v, ?)` / `max(dot(v, ?))` is the score (a FLOAT, the float32 dot
-product exactly); a bare VECTOR column, or `*`, comes back as a VECTOR column. The ORDER BY may name the call, its alias or its position.
+product exactly); a bare VECTOR column, or `*`, comes back as a VECTOR column. The ORDER BY may name the call, its alias (two items with that alias
+raise "ambiguous") or its position. `dot(x.v, ?)` takes the table's alias or name as `x`; any other qualifier raises.
 
 The device: `PlannerOptions.device` CPU runs the CPU path; GPU runs the GPU path (the attached DeviceTable's vectors, else one upload for the query;
 no GPU raises); AUTO uses the GPU when a DeviceTable with the vectors is attached, or the table has `gpu_min_rows` rows (an upload a query), else the CPU

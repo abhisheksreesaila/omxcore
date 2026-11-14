@@ -16,7 +16,8 @@ Units, as the Python reference `omxcore.robot.Index.search` (robot/search.py) do
 - VEC_GROUP_MEAN  every group by dot(mean of its rows, normalised, q), all its rows     (by example: an episode's vector)
 `keep` masks rows (VEC_ROWS, VEC_GROUP_MAX: a group's best is over its kept rows, so a group filter is a row mask built
 from it) or groups (VEC_GROUP_MEAN); `exclude` lists groups to leave out (the examples themselves; an id with no group
-raises). A group id with no rows, or whose rows hold a NaN or infinity, is never an answer; a NaN score is never an answer. Ties go to the lower id, so the CPU, the GPU and a brute force agree exactly whenever the
+raises). A group id with no rows, or whose rows hold a NaN or infinity, is never an answer; a NaN or -inf score is never an answer (a row
+whose vector holds NaN, or an infinity that makes its score NaN or -inf); a query vector holding NaN or an infinity raises (`check_query`). Ties go to the lower id, so the CPU, the GPU and a brute force agree exactly whenever the
 arithmetic is exact (tests use small-integer vectors for that).
 
 The GPU path: one warp a row (or a group) computes the dot products with coalesced loads and a shuffle reduction,
@@ -32,6 +33,7 @@ from max.gpu import thread_idx, block_idx, barrier
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.memory import AddressSpace
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
+from .kernels._fpenv import core_count, par_n
 
 comptime VEC_ROWS = 0
 comptime VEC_GROUP_MAX = 1
@@ -365,6 +367,7 @@ struct VectorIndex(Movable):
         self._check_built()
         if len(q) != self.dim:
             raise Error("the query has " + String(len(q)) + " values, the index " + String(self.dim))
+        check_query(q)
         if k < 1 or k > VEC_MAX_K:
             raise Error("k is 1 .. " + String(VEC_MAX_K))
         if unit != VEC_ROWS and self.n_groups == 0:
@@ -398,11 +401,10 @@ comptime _FP = UnsafePointer[Float32, MutAnyOrigin]
 
 
 @always_inline
-def _dot(data: _FP, off: Int, q: List[Float32], dim: Int) -> Float32:
+def _dotp(data: _FP, off: Int, qp: UnsafePointer[Float32, MutAnyOrigin], dim: Int) -> Float32:
     comptime W = 16
     var acc = SIMD[DType.float32, W](0)
     var p = data + off
-    var qp = q.unsafe_ptr()
     var d = 0
     while d + W <= dim:
         acc += p.load[width=W](d) * qp.load[width=W](d)
@@ -418,30 +420,60 @@ def _keep_bit(mask: List[UInt8], i: Int) -> Bool:
     return len(mask) == 0 or (mask[i >> 3] >> UInt8(i & 7)) & 1 == 1
 
 
+@always_inline
+def _hbit(addr: Int, i: Int) -> Bool:
+    """Bit i of a host bitmap at `addr` (0: every bit set)."""
+    return addr == 0 or (UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr)[i >> 3] >> UInt8(i & 7)) & 1 == 1
+
+
+def check_query(q: List[Float32]) raises:
+    """A query vector holding NaN or an infinity has no ranking (every score is NaN or infinite): every search raises on one (F-225 review),
+    so VectorIndex.search, nearest-k SQL and the C interface (omx_vec_search returns a raised error as an error code and message) refuse it alike."""
+    for i in range(len(q)):
+        var x = q[i]
+        if x != x:
+            raise Error("the query vector holds NaN (value " + String(i) + "): a search needs finite values")
+        var d = x - x                                    # (NaN for an infinity, 0 for any finite value)
+        if d != d:
+            raise Error("the query vector holds an infinity (value " + String(i) + "): a search needs finite values")
+
+
+@always_inline
+def _offer(sp: UnsafePointer[Float32, MutAnyOrigin], ip: UnsafePointer[Int32, MutAnyOrigin], mut cnt: Int, k: Int, s: Float32, id: Int32):
+    """Offers (s, id) to a best-first list of at most k entries at sp / ip (insertion from the back, `_before`'s order)."""
+    if cnt == k and not _before(s, id, sp[k - 1], ip[k - 1]):
+        return
+    var j = cnt if cnt < k else k - 1
+    if cnt < k:
+        cnt += 1
+    while j > 0 and _before(s, id, sp[j - 1], ip[j - 1]):
+        sp[j] = sp[j - 1]
+        ip[j] = ip[j - 1]
+        j -= 1
+    sp[j] = s
+    ip[j] = id
+
+
 def _top(scores: List[Float32], k: Int) -> List[Hit]:
-    """The k best (score, id), ties to the lower id, -inf left out: a small sorted list, insertion from the back."""
-    var out = List[Hit]()
+    """The k best (score, id), ties to the lower id, -inf and NaN left out."""
+    var ss = List[Float32](length=max(k, 1), fill=0)
+    var si = List[Int32](length=max(k, 1), fill=0)
+    var sp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(ss.unsafe_ptr()))
+    var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(si.unsafe_ptr()))
+    var cnt = 0
     var ninf = _neg_inf()
     for i in range(len(scores)):
         var s = scores[i]
         if s == ninf or s != s:
             continue
-        if len(out) == k and not _before(s, Int32(i), out[k - 1].score, Int32(out[k - 1].id)):
-            continue
-        if len(out) < k:
-            out.append(Hit(i, s))
-        else:
-            out[k - 1] = Hit(i, s)
-        var j = len(out) - 1
-        while j > 0 and _before(out[j].score, Int32(out[j].id), out[j - 1].score, Int32(out[j - 1].id)):
-            var t = out[j - 1]
-            out[j - 1] = out[j]
-            out[j] = t
-            j -= 1
+        _offer(sp, ip, cnt, k, s, Int32(i))
+    var out = List[Hit]()
+    for j in range(cnt):
+        out.append(Hit(Int(si[j]), ss[j]))
     return out^
 
 
-def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8]) -> List[Hit]:
+def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8]) raises -> List[Hit]:
     if unit == VEC_GROUP_MEAN:
         return search_host(_FP(unsafe_from_address=Int(idx.gmean.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
                            idx.order, idx.offs, idx.n_groups)
@@ -449,36 +481,103 @@ def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
                        idx.order, idx.offs, idx.n_groups)
 
 
+comptime _HOST_TASK_IDS = 16384    # a CPU search starts a thread per this many rows (groups), up to one a core
+
+
 def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8], group: List[Int],
-                order: List[Int32], offs: List[Int32], n_groups: Int) -> List[Hit]:
+                order: List[Int32], offs: List[Int32], n_groups: Int) raises -> List[Hit]:
     """The CPU search over `n` row-major float32 vectors at `data` (the caller keeps them alive): VectorIndex's, and nearest-k SQL's over a
     VECTOR column (F-225). VEC_ROWS ranks the n rows (`group` empty, or a group id per row filtered by `gkeep`); VEC_GROUP_MAX ranks the
-    `n_groups` groups by their best kept row (`order` / `offs`: the rows of each group, see `group_order`); VEC_GROUP_MEAN ranks the n
-    vectors as groups (`keep` and `gkeep` both by id)."""
-    var ninf = _neg_inf()
-    var scores = List[Float32]()
-    if unit == VEC_ROWS:
-        for r in range(n):
-            var ok = _keep_bit(keep, r) and (len(gkeep) == 0 or len(group) == 0 or _keep_bit(gkeep, group[r]))
-            var s = _dot(data, r * dim, q, dim) if ok else ninf
-            scores.append(s if s == s else ninf)
-    elif unit == VEC_GROUP_MAX:
-        for g in range(n_groups):
-            var best = ninf
-            if _keep_bit(gkeep, g):
-                for j in range(Int(offs[g]), Int(offs[g + 1])):
-                    var r = Int(order[j])
-                    if _keep_bit(keep, r):
-                        var s = _dot(data, r * dim, q, dim)
+    `n_groups` groups by their best kept row (`order` / `offs`: the rows of each group, see `group_order`; `group` is not read); VEC_GROUP_MEAN
+    ranks the n vectors as groups (`keep` and `gkeep` both by id). A score that is NaN or -inf never answers (a NaN or infinite value in the
+    row's vector: -inf is also the mark of a row filtered out). The ids are cut into ranges, one thread each (F-225 review: 2M x 64 took 30 ms on
+    one core); each keeps its own best k, merged at the end by the same order (higher score, then lower id), so the answer is the serial one."""
+    check_query(q)
+    if len(q) != dim:
+        raise Error("the query has " + String(len(q)) + " values, the vectors " + String(dim))
+    if k < 1:
+        return List[Hit]()
+    var m = n_groups if unit == VEC_GROUP_MAX else n
+    if m <= 0:
+        return List[Hit]()
+    var tasks = max(1, min(core_count(), m // _HOST_TASK_IDS))
+    var bs = List[Float32](length=tasks * k, fill=0)
+    var bi = List[Int32](length=tasks * k, fill=0)
+    var bc = List[Int](length=tasks, fill=0)
+    var bs_a = Int(bs.unsafe_ptr())
+    var bi_a = Int(bi.unsafe_ptr())
+    var bc_a = Int(bc.unsafe_ptr())
+    var data_a = Int(data)
+    var q_a = Int(q.unsafe_ptr())
+    var keep_a = Int(keep.unsafe_ptr()) if len(keep) > 0 else 0
+    var gkeep_a = Int(gkeep.unsafe_ptr()) if len(gkeep) > 0 else 0
+    var group_a = Int(group.unsafe_ptr()) if len(group) > 0 else 0
+    var order_a = Int(order.unsafe_ptr()) if len(order) > 0 else 0
+    var offs_a = Int(offs.unsafe_ptr()) if len(offs) > 0 else 0
+
+    def work(t: Int) {imm}:
+        var lo = m * t // tasks
+        var hi = m * (t + 1) // tasks
+        var sp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=bs_a + 4 * t * k)
+        var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=bi_a + 4 * t * k)
+        var dp = _FP(unsafe_from_address=data_a)
+        var qp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=q_a)
+        var ninf = _neg_inf()
+        var cnt = 0
+        if unit == VEC_GROUP_MAX:
+            var od = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=order_a)
+            var of = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=offs_a)
+            for g in range(lo, hi):
+                if not _hbit(gkeep_a, g):
+                    continue
+                var best = ninf
+                for j in range(Int(of[g]), Int(of[g + 1])):
+                    var r = Int(od[j])
+                    if _hbit(keep_a, r):
+                        var s = _dotp(dp, r * dim, qp, dim)
                         if s == s:
                             best = max(best, s)
-            scores.append(best)
+                if best != ninf:
+                    _offer(sp, ip, cnt, k, best, Int32(g))
+        else:
+            var gp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=group_a)
+            for r in range(lo, hi):
+                if not _hbit(keep_a, r):
+                    continue
+                if unit == VEC_ROWS:
+                    if gkeep_a != 0 and group_a != 0 and not _hbit(gkeep_a, gp[r]):
+                        continue
+                elif not _hbit(gkeep_a, r):
+                    continue
+                var s = _dotp(dp, r * dim, qp, dim)
+                if s != s or s == ninf:
+                    continue
+                if cnt == k and not _before(s, Int32(r), sp[k - 1], ip[k - 1]):
+                    continue
+                _offer(sp, ip, cnt, k, s, Int32(r))
+        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=bc_a)[t] = cnt
+
+    if tasks == 1:
+        work(0)
     else:
-        for g in range(n):
-            var ok = _keep_bit(keep, g) and _keep_bit(gkeep, g)
-            var s = _dot(data, g * dim, q, dim) if ok else ninf
-            scores.append(s if s == s else ninf)
-    return _top(scores, k)
+        par_n(work, tasks, tasks)
+    var ms = List[Float32](length=k, fill=0)
+    var mi = List[Int32](length=k, fill=0)
+    var msp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(ms.unsafe_ptr()))
+    var mip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(mi.unsafe_ptr()))
+    var cnt = 0
+    for t in range(tasks):
+        for j in range(bc[t]):
+            _offer(msp, mip, cnt, k, bs[t * k + j], bi[t * k + j])
+    _ = bs^
+    _ = bi^
+    _ = bc^
+    var out = List[Hit]()
+    for j in range(cnt):
+        out.append(Hit(Int(mi[j]), ms[j]))
+    _ = ms^
+    _ = mi^
+    return out^
 
 
 def group_order(group: List[Int], n_groups: Int) -> Tuple[List[Int32], List[Int32]]:
@@ -559,6 +658,7 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
     """The GPU search (F-225): `n` row-major float32 vectors at device address `vecs` on `ctx`'s device, each row's group id (int32) at
     `group_a`, the rows by group at `order_a` / `offs_a` (int32, `group_order`'s layout; VEC_GROUP_MAX only), all device memory the caller
     keeps alive. VEC_GROUP_MEAN takes the n vectors as the groups (group_a 0). Same units, filters and ties as `search_host`."""
+    check_query(q)
     comptime if HAS_GPU:
         var qb = ctx.enqueue_create_buffer[DType.float32](dim)
         ctx.enqueue_copy(dst_buf=qb, src_ptr=q.unsafe_ptr())
@@ -630,31 +730,26 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
 
 
 def search_device_grouped(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8],
-                          group: List[Int], n_groups: Int) raises -> List[Hit]:
-    """`search_device` over vectors already on the device (a DeviceTable's VECTOR column, F-225), with the group ids given on the host:
-    they and their order are uploaded for this search (int32), used, and freed. `group` empty: no groups (VEC_ROWS)."""
+                          ids: List[Int32], order: List[Int32], offs: List[Int32], n_groups: Int) raises -> List[Hit]:
+    """`search_device` over vectors already on the device (a DeviceTable's VECTOR column, F-225), with the groups given on the host (int32,
+    vgroups.mojo's layout): uploaded for this search, used, and freed (an attached DeviceTable keeps them: `DeviceTable.group_buffers`).
+    `ids` empty: no groups (VEC_ROWS)."""
     comptime if HAS_GPU:
-        if len(group) == 0:
+        if len(ids) == 0:
             return search_device(ctx, vecs, n, dim, q, k, unit, keep, List[UInt8](), 0, 0, 0, 0)
-        var g32 = List[Int32](length=len(group), fill=0)
-        for r in range(len(group)):
-            g32[r] = Int32(group[r])
-        var lay = group_order(group, n_groups)
-        var gb = ctx.enqueue_create_buffer[DType.int32](max(len(g32), 1))
-        ctx.enqueue_copy(dst_buf=gb, src_ptr=g32.unsafe_ptr())
-        var ob = ctx.enqueue_create_buffer[DType.int32](max(len(lay[0]), 1))
-        if len(lay[0]) > 0:
-            ctx.enqueue_copy(dst_buf=ob, src_ptr=lay[0].unsafe_ptr())
-        var fb = ctx.enqueue_create_buffer[DType.int32](max(len(lay[1]), 1))
-        ctx.enqueue_copy(dst_buf=fb, src_ptr=lay[1].unsafe_ptr())
+        var gb = ctx.enqueue_create_buffer[DType.int32](max(len(ids), 1))
+        ctx.enqueue_copy(dst_buf=gb, src_ptr=ids.unsafe_ptr())
+        var ob = ctx.enqueue_create_buffer[DType.int32](max(len(order), 1))
+        if len(order) > 0:
+            ctx.enqueue_copy(dst_buf=ob, src_ptr=order.unsafe_ptr())
+        var fb = ctx.enqueue_create_buffer[DType.int32](max(len(offs), 1))
+        ctx.enqueue_copy(dst_buf=fb, src_ptr=offs.unsafe_ptr())
         ctx.synchronize()
-        _ = g32^
         var hits = search_device(ctx, vecs, n, dim, q, k, unit, keep, List[UInt8](), Int(gb.unsafe_ptr()), Int(ob.unsafe_ptr()),
                                  Int(fb.unsafe_ptr()), n_groups)
         _ = gb^
         _ = ob^
         _ = fb^
-        _ = lay^
         return hits^
     else:
         raise Error(NO_GPU_MESSAGE)

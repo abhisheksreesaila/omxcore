@@ -20,6 +20,7 @@ that any number of sessions copy without copying the columns.
 """
 from std.collections import Dict
 from std.memory import ArcPointer
+from .vgroups import GroupCache
 
 
 struct ColumnKind(Equatable, ImplicitlyCopyable, Writable):
@@ -112,10 +113,12 @@ struct Column(Movable):
 struct Table(Movable):
     var cols: List[Column]
     var by_name: Dict[String, Int]
+    var groups: ArcPointer[GroupCache]   # F-225 review: the group layouts nearest-k per group built over this table once shared (vgroups.mojo)
 
     def __init__(out self):
         self.cols = List[Column]()
         self.by_name = Dict[String, Int]()
+        self.groups = ArcPointer(GroupCache())
 
     @staticmethod
     def empty() -> Table:

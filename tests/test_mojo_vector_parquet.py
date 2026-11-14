@@ -163,3 +163,53 @@ def test_lists_the_engine_does_not_take_yet_raise_readably(dumper, tmp_path):
     refuses(dumper, path, "column `l`", "NULL value inside")
     pq.write_table(pa.table({"s": pa.array([{"a": 1}], pa.struct([("a", pa.int64())]))}), path)
     refuses(dumper, path, "column `s`")
+
+
+def test_a_list_wider_than_a_vector_raises(dumper, tmp_path):
+    """A list<float32> of 65,537 values a row was read as VECTOR(65537), though a fixed_size_list that wide is refused (VECTOR_MAX_DIM 65,536)."""
+    vals = np.arange(2 * 65537, dtype=np.float32).reshape(2, 65537)
+    path = tmp_path / "wide.parquet"
+    pq.write_table(pa.table({"v": pa.array([vals[0].tolist(), vals[1].tolist()], pa.list_(pa.float32()))}), path)
+    refuses(dumper, path, "column `v`", "more than a VECTOR takes", "65536")
+
+
+def test_an_arrow_schema_that_lies_about_the_size_raises(dumper, tmp_path):
+    """The file's ARROW:schema says fixed_size_list of 3, the rows hold 4 values: a corrupt file, refused (not read as 3 or 4)."""
+    import base64
+    s3 = pa.schema([("id", pa.int64()), ("v", pa.list_(pa.float32(), 3))])
+    t = pa.table({"id": pa.array([0, 1], pa.int64()), "v": pa.array([[1, 2, 3, 4], [5, 6, 7, 8]], pa.list_(pa.float32()))})
+    t = t.replace_schema_metadata({b"ARROW:schemX": base64.b64encode(s3.serialize().to_pybytes())})
+    path = tmp_path / "lie.parquet"
+    pq.write_table(t, path)        # (pyarrow writes its own ARROW:schema, list<float>: the lie goes under another key, then the two swap names)
+    raw = path.read_bytes()
+    assert raw.count(b"ARROW:schemX") == 1 and raw.count(b"ARROW:schema") == 1
+    path.write_bytes(raw.replace(b"ARROW:schema", b"ARROW:schemY").replace(b"ARROW:schemX", b"ARROW:schema"))
+    assert pa.types.is_fixed_size_list(pq.read_schema(path).field("v").type)       # pyarrow now believes the lie
+    refuses(dumper, path, "column `v`", "Arrow schema says 3")
+
+
+# sha256 of the file the engine wrote for `fixed_table()` before F-224 (pq_copy built at d86e3cf): a table with no VECTOR column is written
+# byte for byte as before (no ARROW:schema, no other change)
+PRE_F224_SHA256 = "dbbad4e2bcab2f52a56d3c4e2b6d3622f19d8c6945eb6c761b2c7324c260bce0"
+
+
+def fixed_table():
+    import decimal
+    n = 300
+    return pa.table({
+        "id": pa.array(range(n), pa.int64()),
+        "x": pa.array([None if i % 7 == 3 else i * 0.25 - 10 for i in range(n)], pa.float64()),
+        "w": pa.array([f"w{i % 11}" if i % 13 else None for i in range(n)]),
+        "d": pa.array([20454 + i for i in range(n)], pa.int32()).cast(pa.date32()),
+        "b": pa.array([i % 3 == 0 for i in range(n)], pa.bool_()),
+        "m": pa.array([None if i % 5 == 0 else decimal.Decimal((i * 1234567) % 99999).scaleb(-2) for i in range(n)], pa.decimal128(12, 2)),
+    })
+
+
+def test_a_file_without_vectors_is_written_as_before(copier, tmp_path):
+    import hashlib
+    src = tmp_path / "src.parquet"
+    out = tmp_path / "out.parquet"
+    pq.write_table(fixed_table(), src, store_schema=False, compression="none")
+    subprocess.run([str(copier), str(src), str(out)], check=True, capture_output=True)
+    assert hashlib.sha256(out.read_bytes()).hexdigest() == PRE_F224_SHA256
