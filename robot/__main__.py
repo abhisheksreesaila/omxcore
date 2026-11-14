@@ -44,7 +44,7 @@ def _wants_json(args) -> bool:
     """Whether --json is on the line as the option (before a `--`, not the value of an option that takes one), for an error
     raised before argparse has finished: a dataset path named `--json` (after `--`, or as --out's value) is no option."""
     takes_value = {"--out", "--fps", "--per-task", "--embedder", "--index", "--like", "--phrase", "--where", "-k", "--unit",
-                   "--episodes", "--from-search"}
+                   "--episodes", "--from-search", "--camera"}
     skip = False
     for a in args:
         if skip:
@@ -79,7 +79,10 @@ def _main(argv=None):
     m.add_argument("--out", required=True)
     m.add_argument("--fps", type=float, default=1.0)
     m.add_argument("--per-task", type=int, default=0, help="at most this many episodes per task (0: all)")
-    m.add_argument("--embedder", default="embeddinggemma", help="the embedder plugin (omxcore.robot.plugins)")
+    m.add_argument("--embedder", default="embeddinggemma", help="the embedder plugin (omxcore.robot.plugins): a Python or a "
+                   "native one, e.g. meancolor")
+    m.add_argument("--camera", help="the video feature to embed (default: the dataset's first camera)")
+    m.add_argument("--episodes", help="comma-separated episode indexes (default: all)")
     m.add_argument("--json", action="store_true")
     s = sub.add_parser("search", help="rank episodes (or moments) by example or by phrase")
     s.add_argument("--index", required=True)
@@ -104,26 +107,24 @@ def _main(argv=None):
     from ._ref.dataset import open_lerobot, describe      # the CLI keeps the reference until F-231 (no deprecation noise)
     if a.cmd == "describe":
         r = describe(open_lerobot(a.dataset, videos=False))
-    elif a.cmd == "embed":
-        import pyarrow as pa
-        from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
-        from ._ref.search import Index
-        plugin, parts, stats = load_embedder(a.embedder), [], {}      # the model lives in the plugin (F-230)
+    elif a.cmd == "embed":                               # F-239: the engine's pipeline (omx_dataset_embed); the model is the plugin's
+        import time
+        from . import embed, open as open_dataset
+        t0 = time.perf_counter()
+        eps = [int(e) for e in a.episodes.split(",") if e.strip()] if a.episodes else None
+        idx = None
         for name in a.datasets:
-            ds = open_lerobot(name)
-            eps = None
-            if a.per_task:
-                seen, eps = {}, []
-                for e, t in zip(ds.episodes["episode_index"].to_pylist(), ds.episodes["task"].to_pylist()):
-                    if seen.get(t, 0) < a.per_task:
-                        seen[t] = seen.get(t, 0) + 1
-                        eps.append(e)
-            t, st = plugin.embed_dataset(ds, eps, fps=a.fps, log=lambda m: print(m, file=sys.stderr))
-            parts.append(t)
-            stats[ds.repo] = st
-        Index(pa.concat_tables(parts), device="cpu", embedder=plugin).save(a.out)   # records the embedder
-        r = {"index": a.out, "moments": sum(len(t) for t in parts), "per_dataset": stats,
-             "embedder": {"model_id": plugin.model_id, "dim": plugin.dim, "normalized": plugin.normalized}}
+            ds = open_dataset(name)
+            idx = embed(ds, a.embedder, fps=a.fps, per_task=a.per_task, camera=a.camera, episodes=eps, into=idx)
+            st = idx.stats[ds.repo]
+            if not a.json:
+                print(f"  {ds.repo}: {st['frames']} moments of {st['episodes']} episodes in {st['wall_s']} s", file=sys.stderr)
+        idx.save(a.out)
+        e = idx.embedder
+        r = {"index": a.out, "moments": len(idx),
+             "per_dataset": {k: {f: v[f] for f in ("frames", "decode_s", "embed_s", "wall_s")} for k, v in idx.stats.items()},
+             "embedder": {"plugin": e.get("plugin"), "model_id": e["model_id"], "dim": e["dim"], "normalized": e["normalized"]},
+             "ms": round((time.perf_counter() - t0) * 1000, 1)}
     elif a.cmd == "search":
         from ._ref.search import Index
         plugin = None

@@ -19,6 +19,8 @@ The verbs (docs/design/robot-api.md 1.2):
 - `Dataset`: `episodes` / `frames` / `tasks` / `table(name)` (pyarrow, zero copy), `sql(query, *vectors)`, `describe()`,
   `episode(e)`, `decode(episodes, times=None, *, camera, device, decoder) -> Frames`, `use_index(path | index)` / `index` +
   `search(*, like | phrase | vector, where, k, unit) -> pyarrow.Table`, `export(out, *, episodes | ranges) -> Path`, `close()`.
+- `embed(datasets, embedder, *, fps, camera, episodes, per_task, batch, device) -> MomentIndex` (F-239): the engine's
+  embed pipeline over one or several datasets (also `ds.embed(embedder, ...)`); the model stays in the plugin.
 - `load_index(path) -> MomentIndex` (F-237: the native moments index, `omx_index`): `search(...)`, `add(ds, episodes, t,
   vectors)`, `save(path)`, `table`, `embedder`; `MomentIndex(dim= | embedder=)` makes an empty one. (`robot.Index` stays the
   deprecated torch reference for one release, the oracle the native one is tested against.)
@@ -30,7 +32,7 @@ The verbs (docs/design/robot-api.md 1.2):
 
 Deprecated, kept for one release with their old behaviour and return types (each warns `DeprecationWarning`): `open_lerobot`
 (the reference Dataset), `describe(ds)`, `frames(ds, ...)` / `frames_at(ds, ...)` (torch tensors), `Index` (the torch
-reference index), `moments_table`, `embed`, `export(ds, episodes, out)`. They run the reference (`robot/_ref/`) on a reference
+reference index), `moments_table`, `embed(ds, episodes, ...)` (the F-230 form), `export(ds, episodes, out)`. They run the reference (`robot/_ref/`) on a reference
 dataset; given a `robot.open` Dataset they call its native verb. `omxcore.robot.native` is `omxcore.robot._lib`.
 
 The package never imports torch, torchcodec or DuckDB (a test blocks them). CLI: `python -m omxcore.robot --help`.
@@ -94,11 +96,55 @@ def export(ds, episodes, out, repo_id: str | None = None):
     return ref(ds, episodes, out, repo_id=repo_id)
 
 
-def embed(ds, episodes=None, fps: float = 1.0, camera=None, model=None, log=print):
-    """Deprecated: the embed pipeline moves into the engine (F-239). The default plugin's moments table and stats, as before."""
-    _deprecated("embed", "the embedder plugin's embed_dataset (ds.embed in F-239)")
-    from .plugins import embed as ref
-    return ref(ds, episodes, fps=fps, camera=camera, model=model, log=log)
+def embed(datasets, embedder=None, *, fps: float = 1.0, camera=None, episodes=None, per_task: int = 0, batch: int = 256,
+          device=None, into=None, **old):
+    """One moments index over one or several datasets, embedded in the engine (F-239: `omx_dataset_embed`, docs/design/robot-api.md
+    1.2): each dataset's moments every `1 / fps` seconds, decoded on the GPU, handed to the embedder plugin, kept with the
+    embedder recorded. Returns a `MomentIndex` (`index.stats[repo]`: frames, decode_s, embed_s, wall_s per dataset).
+
+        idx = robot.embed(["lerobot/svla_so100_pickplace", "lerobot/svla_so100_stacking"], "meancolor")
+        idx.search(like=("lerobot/svla_so100_pickplace", 3), k=5)
+
+    `datasets`: a `robot.open` Dataset, a source (`robot.open` opens it), or a list of either. `embedder`: a plugin name or
+    object. `episodes`: a list for every dataset, or a dict {repo: list}; `per_task`, `batch`, `device`, `camera` as `ds.embed`.
+
+    Deprecated (one release): the F-230 form `embed(ds, episodes=None, fps=1.0, camera=None, model=None, log=print)`, with a
+    reference dataset or no embedder: the default plugin's (moments table, stats), as before.
+    """
+    if _old_embed_call(datasets, embedder, old):
+        _deprecated("embed(ds, episodes, ...)", "robot.embed(datasets, embedder) / ds.embed(embedder) (the engine's pipeline)")
+        from .plugins import embed as ref
+        eps = embedder if embedder is not None else episodes
+        return ref(datasets, eps, fps=fps, camera=camera, model=old.get("model"), log=old.get("log", print))
+    if old:
+        raise TypeError(f"embed() got unexpected keyword arguments {sorted(old)}")
+    from .errors import ArgError
+    items = datasets if isinstance(datasets, (list, tuple)) else [datasets]
+    if not items:
+        raise ArgError("embed: no datasets")
+    idx = into
+    for item in items:
+        if isinstance(item, Dataset):
+            ds = item
+        elif hasattr(item, "root") and hasattr(item, "episodes"):          # a reference Dataset: the same folder, natively
+            ds = open(item.root)
+            ds.repo = getattr(item, "repo", None) or ds.repo
+        else:
+            ds = open(item)
+        eps = episodes.get(ds.repo) if isinstance(episodes, dict) else episodes
+        if isinstance(episodes, dict) and eps is None:
+            continue
+        idx = ds.embed(embedder, fps=fps, camera=camera, episodes=eps, per_task=per_task, batch=batch, device=device, into=idx)
+    if idx is None:
+        raise ArgError(f"embed: episodes names none of the datasets ({sorted(episodes)})")
+    return idx
+
+
+def _old_embed_call(datasets, embedder, old) -> bool:
+    """The F-230 call: `embed(ds, episodes, ...)` with a reference dataset, an episode list second, or model= / log=."""
+    if "model" in old or "log" in old or embedder is None:
+        return True
+    return not isinstance(embedder, str) and not hasattr(embedder, "embed_frames")    # a list of episodes in the second place
 
 
 _DEPRECATED_ATTRS = {"Index": ("._ref.search", "Index", "robot.load_index / ds.use_index + ds.search (the native Index: F-237)"),
@@ -122,7 +168,8 @@ def __getattr__(name):
 
 __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorIndex", "Video", "load_embedder",
            "plugins",                                                                      # F-238
+           "embed",                                                                        # F-239
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            # deprecated (one release)
-           "open_lerobot", "describe", "frames", "frames_at", "export", "embed", "Index", "moments_table"]
+           "open_lerobot", "describe", "frames", "frames_at", "export", "Index", "moments_table"]

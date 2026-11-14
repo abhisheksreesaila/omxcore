@@ -483,6 +483,20 @@ check normalisation, add rows to the index. The embedder recorded in an index ga
 (48 values), normalised; `embed_text` not offered. It needs no model and no GPU, so CI, the C tests and `mx robot embed` exercise the
 whole pipeline. embeddinggemma stays the real Python embedder.
 
+**As built (F-239).** `omx_dataset_embed(d, const omx_embedder *, const omx_embed_options *, omx_index **into, omx_embed_stats *)`:
+`*into` NULL makes a new index recording the embedder, else the moments go into that index (same model, else `OMX_E_MISMATCH`;
+an empty one recording none takes the plugin's), and a fifth argument returns the stats `mx` / Python print (D-W239-1). Options:
+`fps`, `camera`, `episodes`, `per_task`, `batch` (256), `device` (AUTO: device frames to a `DEVICE_INPUT` plugin, else host) and
+`dataset` (the index's name for the moments). The engine checks the plugin's rows before keeping any (D-W239-2): its status with
+its `last_error`, writes past `n * dim` (a guard region after the output), NaN / infinity (the output starts as NaN, so unwritten
+rows show), unit length when normalised; each `OMX_E_PLUGIN` naming the plugin and the row, nothing added. Only registered
+descriptors are called. Non-thread-safe plugins are called under one process lock. Python: `ds.embed(name | object, *, fps,
+camera, episodes, per_task, batch, device, into, dataset)` (also attaches the index) and `robot.embed(datasets, embedder, ...)`
+(one index; `index.stats[repo]`); `python -m omxcore.robot embed` and `mx robot embed ... --embedder NAME` run it (mx: native
+plugins only). embeddinggemma's resize moved into its `embed_frames`; its `embed_dataset` runs the engine pipeline; with the same
+frames in its vectors equal the old path's bit for bit (tests/test_robot_embed_gemma.py). meancolor: 4 x 4 grid, `mean / 255`,
+L2-normalised, the definition above (D-W239-3); R-precision by example 0.47 over the three SO-100 sets (chance 0.33).
+
 ### 4.4 Video decoders (D-W08)
 
 A decoder plugin is **codec-level: packets in, 8-bit YUV 4:2:0 pictures out**. The engine keeps the container (mp4.mojo), the seek

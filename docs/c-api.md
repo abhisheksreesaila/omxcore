@@ -12,8 +12,9 @@ anything that can call C) connects through the same documented interface. Models
 | Python over it (ctypes, no torch) | `omxcore.robot.native` (`robot/native.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
 | The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/robot/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
-| An example plugin (EmbeddingGemma 2) | `plugins/embeddinggemma/` (package `omx_embeddinggemma`) |
-| Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py`, `tests/c/test_robot_plugins.c` + `tests/c/plugin_fixture.c` (run by `tests/test_robot_plugin_registry.py`) |
+| Example plugins | `plugins/embeddinggemma/` (EmbeddingGemma 2, Python, package `omx_embeddinggemma`), `plugins/meancolor/` (a native C embedder with no model: [The embed pipeline](#the-embed-pipeline-f-239)) |
+| The embed pipeline (F-239) | `mojo/omxcore/robot/embed.mojo`, `omx_dataset_embed` (header section "the embed pipeline") |
+| Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py`, `tests/c/test_robot_plugins.c` + `tests/c/plugin_fixture.c` (run by `tests/test_robot_plugin_registry.py`), `tests/c/test_robot_embed.c` (run by `tests/test_robot_embed.py`) |
 
 What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), MP4 video decoded
 on the GPU by NVDEC (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
@@ -467,8 +468,10 @@ The engine never loads a model. A plugin owns one and hands the engine float32 r
 | `embed_frames(frames)` | uint8 `(n, 3, H, W)` (host, or on the GPU as `omx_video_frames_device` gives them) to float32 `(n, dim)` |
 | `embed_text(texts)` | strings to float32 `(n, dim)` (a frames-only model may refuse) |
 
-In C the facts are `omx_embedder_info` and `omx_vec_set_embedder`; the functions are the plugin's own (the engine does
-not call into the model). The flow is the same in every language:
+Since F-239 the engine runs the whole flow itself through a registered plugin's function table: `omx_dataset_embed`
+(`ds.embed(...)`, `mx robot embed`), [below](#the-embed-pipeline-f-239). The primitive flow stays for vectors made
+outside the engine. In C the facts are `omx_embedder_info` and `omx_vec_set_embedder`; the functions are the plugin's own (the
+engine calls them only through the table). The primitive flow is the same in every language:
 
 1. `omx_vec_create(info.dim)`, `omx_vec_set_embedder(h, info.model_id, info.dim, info.normalized)`;
 2. per batch: decode frames with `omx_video_frames` / `omx_video_frames_device`, embed them in the plugin, then
@@ -505,6 +508,58 @@ mymodel = "omx_mymodel:plugin"
 <datasets> --out pool.parquet [--embedder NAME]` runs a plugin over LeRobot datasets, and `tests/test_robot_plugins.py`
 has a ten-line text embedder going end to end through the C interface.
 
+## The embed pipeline (F-239)
+
+`omx_dataset_embed(d, embedder, &opts, &index, &stats)` embeds a dataset's moments with a registered embedder and keeps the
+vectors in a moments index. The engine samples the moments (each episode at `i / fps`, `i < max(int(seconds * fps), 1)`),
+decodes them on the GPU in batches (`opts.batch`, default 256, cut further until a batch fits the device budget), hands each
+batch to the plugin's `embed_frames` (device frames, no host copy, to a plugin with `OMX_CAP_DEVICE_INPUT`; host frames
+otherwise; `opts.device` can ask for either), checks every row the plugin wrote and adds them to the index, which records the
+embedder (`model_id`, `dim`, `normalized`, and the plugin's name and version). The model stays in the plugin: the engine only
+calls its table.
+
+| `omx_embed_options` (72 bytes) | |
+| --- | --- |
+| `size` | `sizeof(omx_embed_options)` |
+| `fps` | moments a second, (0, 1000]; 0 means 1 |
+| `camera` | the video feature; NULL: the first |
+| `episodes`, `n_episodes` | these episodes in this order; NULL / 0: all |
+| `per_task` | at most this many of them per task (0: all) |
+| `batch` | frames a call of `embed_frames` (0: 256) |
+| `device` | `OMX_DEVICE_AUTO` / `_CPU` (host frames) / `_GPU` (device frames) |
+| `dataset` | the index's `dataset` value (NULL: the folder name; pass the repo id to match `omxcore.robot`'s pools) |
+
+`*into` NULL makes a new index (free it with `omx_index_free`); an index passed in gets the moments added, and must record the
+same model (`OMX_E_MISMATCH`). `omx_embed_stats` (may be NULL) gets frames, episodes, batches, `decode_s`, `embed_s`, `wall_s`
+and `on_device`.
+
+**What the engine checks** before it keeps a batch, each refusal `OMX_E_PLUGIN` naming the plugin and the row, with nothing
+added: the plugin's status (its `last_error` text in the message), a write past `n * dim` floats (rows wider than it declares),
+a NaN or an infinity (the buffer starts as NaN, so a row it did not write is caught), and, when it declares `normalized`, a
+squared length off 1 by more than 2e-3. A descriptor the registry does not hold, or one that cannot read the frames `device`
+asks for, is `OMX_E_PLUGIN` too. `embed_frames` must be done reading the frames when it returns. A plugin without
+`OMX_CAP_THREAD_SAFE` is called by one thread at a time.
+
+```
+const omx_embedder *mc = (const omx_embedder *)omx_plugin_find(OMX_PLUGIN_EMBEDDER, "meancolor");
+omx_embed_options o = { .size = sizeof o, .fps = 1.0, .device = OMX_DEVICE_AUTO, .dataset = "lerobot/svla_so100_pickplace" };
+omx_index *idx = NULL;
+omx_embed_stats st;
+if (omx_dataset_embed(d, mc, &o, &idx, &st) == OMX_OK) {        /* a new index recording meancolor */
+    omx_index_save(idx, "so100.parquet");                       /* mx robot search so100.parquet --like ...:3 */
+    omx_index_free(idx);
+}
+```
+
+**meancolor** (`plugins/meancolor/`, one C file of 80 lines, `bash plugins/meancolor/build.sh` builds
+`plugins/meancolor/build/libomx_meancolor.so`, which the registry finds in a checkout) is the native example: each frame's
+mean colour over a 4 x 4 grid (48 values: `mean / 255` per cell and channel), L2-normalised; host frames, no text, thread
+safe. It needs no model and no GPU of its own, so the C test (`tests/c/test_robot_embed.c`), Python (`ds.embed("meancolor")`,
+`robot.embed([...], "meancolor")`) and `mx robot embed <dataset> --embedder meancolor --out idx.parquet` run the whole flow, and
+make the same index bit for bit (`tests/test_robot_embed.py`). Over the three SO-100 datasets it finds an episode of the same
+task by example better than chance (R-precision 0.47, chance 0.33): a test embedder, not a model. In Python the same call takes
+any plugin, a Python one too (`ds.embed("embeddinggemma")`: its adapter's table is called like a native one, device frames in).
+
 ## Plugins: one registry for embedders, readers and decoders (F-238)
 
 One registry inside the engine (`mojo/omxcore/robot/plugins.mojo`) holds every plugin of three kinds, keyed by kind and
@@ -522,7 +577,7 @@ Offsets on a 64-bit machine (`tests/c/test_robot_plugins.c` checks each with `of
 | struct (size) | fields (byte offset) |
 | --- | --- |
 | `omx_plugin` (56) | `size` 0 (int64: sizeof the kind's struct), `abi` 8 (int32: `OMX_PLUGIN_ABI_VERSION`, 1), `kind` 12 (int32: `OMX_PLUGIN_EMBEDDER` 1, `_READER` 2, `_DECODER` 3), `name` 16, `version` 24, `caps` 32 (uint64 `OMX_CAP_*`), `self` 40 (passed back to every function), `last_error` 48 (`const char *(*)(void *self)`, may be NULL) |
-| `omx_embedder` (96) | `base` 0, `info` 56 (`omx_embedder_info`: `model_id` 56, `dim` 64, `normalized` 72), `embed_frames` 80, `embed_text` 88 (NULL without `OMX_CAP_TEXT`) |
+| `omx_embedder` (112) | `base` 0, `info` 56 (`omx_embedder_info`, 40 bytes: `model_id` 56, `dim` 64, `normalized` 72, `plugin` 80, `plugin_version` 88), `embed_frames` 96, `embed_text` 104 (NULL without `OMX_CAP_TEXT`) |
 | `omx_reader` (112) | `base` 0, `probe` 56, `open` 64, `info` 72, `table` 80 (an Arrow C stream), `decode` 88 and `frame_size` 96 (`OMX_CAP_OWN_FRAMES` only), `close` 104 |
 | `omx_decoder` (104) | `base` 0, `codecs` 56 (`"av01"`, `"avc1,hvc1"`), `open` 64, `send` 72, `receive` 80 (`OMX_DECODER_AGAIN` when it needs more input), `flush` 88, `close` 96 |
 | `omx_frames_view` (56) | what `embed_frames` reads: `n`, `channels`, `height`, `width`, `on_device`, `device_id`, `data` (uint8 planar RGB) |

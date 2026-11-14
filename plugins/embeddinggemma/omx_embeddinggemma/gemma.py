@@ -11,6 +11,21 @@ from PIL import Image
 from sentence_transformers import SentenceTransformer
 
 MODEL = "google/embeddinggemma-2"
+SIDE = 256   # longest side before the model (M0: sources are 256-640 px; the model's 70-token budget is ~256 px)
+
+
+def resize(x: torch.Tensor) -> torch.Tensor:
+    """uint8 (n, 3, H, W) on its device, longest side SIDE (bilinear, antialiased, rounded back to uint8); smaller frames unchanged."""
+    h, w = x.shape[-2:]
+    s = SIDE / max(h, w)
+    if s >= 1:
+        return x
+    size = (round(h * s), round(w * s))
+    out = []
+    for i in range(0, len(x), 32):              # 32 frames at a time: a float copy of the engine's whole batch is ~1 GB
+        y = torch.nn.functional.interpolate(x[i:i + 32].float(), size=size, mode="bilinear", antialias=True, align_corners=False)
+        out.append(y.round().clamp(0, 255).to(torch.uint8))
+    return torch.cat(out) if out else x
 
 
 def load(tokens=70, device="cuda"):

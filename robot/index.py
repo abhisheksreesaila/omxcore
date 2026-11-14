@@ -107,6 +107,8 @@ class Index(_lib._Handle):
         idx.save("pool.parquet"); robot.load_index("pool.parquet").search(vector=q, k=5)
     """
 
+    stats: dict | None = None     # F-239: {dataset: {frames, episodes, batches, decode_s, embed_s, wall_s, on_device}} after ds.embed
+
     def __init__(self, dim: int | None = None, *, embedder=None, _handle: C.c_void_p | None = None):
         if _handle is not None:
             self._h = _handle

@@ -405,7 +405,8 @@ class _DeviceView:
 
     @property
     def __cuda_array_interface__(self):
-        return {"shape": self.shape, "typestr": "|u1", "data": (self.ptr, True), "version": 3, "strides": None}
+        # read-only False: torch.as_tensor refuses True ("the read only flag is not supported", F-239); the plugin must not write
+        return {"shape": self.shape, "typestr": "|u1", "data": (self.ptr, False), "version": 3, "strides": None}
 
 
 def register(obj, *, kind: str | None = None, name: str | None = None):
@@ -423,6 +424,20 @@ def register(obj, *, kind: str | None = None, name: str | None = None):
         _keep.append(ad)
         _python[key] = obj
     return obj
+
+
+def descriptor(obj) -> int:
+    """F-239: the address of `obj`'s descriptor in the engine's registry, what the engine's pipelines call (`omx_dataset_embed`):
+    a NativePlugin's own, or a Python plugin's adapter (registered now when it is not yet). `PluginError` when another plugin of
+    that kind and name is registered (the engine would call that one)."""
+    if isinstance(obj, NativePlugin):
+        return obj.address
+    register(obj)
+    with _lock:
+        for ad in _keep:
+            if ad.obj is obj:
+                return C.addressof(ad.desc)
+    raise PluginContractError(f"plugin {obj!r} is not in the engine's registry")
 
 
 # ---- native plugins seen from Python ------------------------------------------------------------------------------------
