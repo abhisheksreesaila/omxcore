@@ -378,7 +378,9 @@ def test_device_frames_to_numpy_checks_the_host_budget(robot, ds, monkeypatch):
         monkeypatch.setattr(dataset, "_host_available", lambda: int(2 * per / 0.9) + 10)
         with pytest.raises(robot.BudgetError, match="host memory") as e:
             px.numpy()
-        assert (e.value.needed, e.value.max_frames) == (3 * per, 2)
+        assert (e.value.needed, e.value.max_frames) == (3 * per, 2) and "GPU" in e.value.hint
+        with pytest.raises(robot.BudgetError):
+            px.to("cpu")
         monkeypatch.setattr(dataset, "_host_available", lambda: None)
         assert px.numpy().shape == (3, 3, 480, 640)
 

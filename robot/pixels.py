@@ -178,7 +178,7 @@ class Frames:
             return self._host
         from .dataset import _check_host_budget         # device -> host copy: the same 90%-of-available check as decode
         n, c, hh, ww = self.shape
-        _check_host_budget(n, c * hh * ww, ww, hh)
+        _check_host_budget(n, c * hh * ww, ww, hh, copy=True)
         return self._dev.numpy()
 
     def __array__(self, dtype=None, copy=None):
@@ -195,7 +195,7 @@ class Frames:
         self._check()
         kind, idx = _parse_device(device)
         if kind == "cpu":
-            return self if self._dev is None else Frames(self._dev.numpy())
+            return self if self._dev is None else Frames(self.numpy())   # numpy() checks the host budget
         if self._dev is not None and idx == self._device_id:
             return self
         raise UnsupportedError(f"Frames.to(\"{device}\") from {self.device}: the C library has no upload or device-to-device "

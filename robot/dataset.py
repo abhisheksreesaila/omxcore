@@ -586,7 +586,7 @@ def _host_available() -> int | None:
     return None
 
 
-def _check_host_budget(n: int, per: int, w: int, h: int):
+def _check_host_budget(n: int, per: int, w: int, h: int, copy: bool = False):
     """BudgetError before decoding `n` host frames of `per` bytes that would take more than 90% of the memory available."""
     avail = _host_available()
     if avail is None:
@@ -594,7 +594,8 @@ def _check_host_budget(n: int, per: int, w: int, h: int):
     cap = int(avail * 0.9)
     if n * per > cap:
         raise BudgetError(f"{n} frames of {w}x{h} need {n * per} bytes of host memory, over the {cap} that can be used now",
-                          hint=f"decode at most {cap // per} frames a call (slices of times), or sample with fps=",
+                          hint=(f"copy at most {cap // per} frames at a time (slice the Frames), or keep them on the GPU (torch.from_dlpack)" if copy
+                                else f"decode at most {cap // per} frames a call (slices of times), or sample with fps="),
                           needed=n * per, available=cap, max_frames=cap // per)
 
 
