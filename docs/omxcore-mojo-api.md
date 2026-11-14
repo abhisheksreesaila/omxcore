@@ -1103,7 +1103,7 @@ prefix). The C binding maps by that prefix only (`tests/test_robot_errors.py` ch
 write a `SharedTable` into caller-owned `ArrowSchema` / `ArrowArray` / `ArrowArrayStream` structs (the Arrow C Data Interface; offsets in
 the module's docstring): a struct array whose children are the columns. INT (int64), FLOAT (float64), TEXT's codes (the int64 indices of
 a dictionary over utf8 words, the words copied) and VECTOR (fixed_size_list<float32, d>) point at the table's own `values` / `vecs` and
-validity bitmaps; BOOL (bits), DATE (date32) and DECIMAL (decimal128(18, s); a wide column decimal128(38, s)) are converted for the rows
+validity bitmaps; BOOL (bits), DATE (date32) and DECIMAL (decimal128(19, s); a wide column decimal128(38, s)) are converted for the rows
 exported. Every exported node's `private_data` holds the blocks it allocated and, when its buffers point into the engine, a copy of the
 `SharedTable` (an atomic reference), so the arrays outlive every engine handle and a moved child outlives its parent; `release_schema` /
 `release_array` free a node and its unreleased children and set `release` to NULL (again: nothing). The core module imports nothing of

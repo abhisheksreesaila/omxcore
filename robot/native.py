@@ -501,7 +501,7 @@ class Result(_Handle):
             import decimal
             s = lib().omx_result_column_scale(h, c)
             return pa.array([None if m else decimal.Decimal(int(x)).scaleb(-s) for x, m in zip(v.tolist(), mask.tolist())],
-                            pa.decimal128(18, s))
+                            pa.decimal128(19, s))
         return pa.array(v, mask=mask)
 
     def to_arrow(self, copy: bool = False):

@@ -314,7 +314,7 @@ header when a program includes that first. The spec: <https://arrow.apache.org/d
 | VECTOR | fixed_size_list<float32, d> (`+w:d`, child `item` `f`) | **zero copy**: the row-major float32 rows |
 | BOOL | boolean (`b`) | converted: bits from the 0 / 1 slots |
 | DATE | date32 (`tdD`) | converted: int32 days |
-| DECIMAL | decimal128(18, scale) (`d:18,s`) | converted: 16-byte little-endian integers (18 digits: the old copy path's type) |
+| DECIMAL | decimal128(18, scale) (`d:19,s`) | converted: 16-byte little-endian integers (18 digits: the old copy path's type) |
 | a total past int64 (wide SUM) | decimal128(38, scale) (`d:38,s`) | converted from the lower and upper words |
 
 Validity bitmaps are the engine's own (Arrow's layout already) for zero-copy columns; a column with no NULL in the rows

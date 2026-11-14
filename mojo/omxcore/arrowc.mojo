@@ -291,7 +291,7 @@ def format_of(t: SharedTable, c: Int) -> String:
     if k == FLOAT:
         return "g"
     if k == DECIMAL:
-        return "d:18," + String(t.scale(c))
+        return "d:19," + String(t.scale(c))   # an int64 holds 19 digits (F-235 review: 18 made arrays full validation refuses)
     if k == DATE:
         return "tdD"
     if k == BOOL:

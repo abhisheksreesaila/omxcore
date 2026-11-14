@@ -80,7 +80,7 @@ def test_every_kind_equals_the_copy_path(so100):
         got, want = r.to_arrow(), r.to_arrow(copy=True)
     assert got.schema.field("task").type == pa.dictionary(pa.int64(), pa.string())
     assert [got.schema.field(n).type for n in ("long_one", "day", "money", "maybe_money")] == [
-        pa.bool_(), pa.date32(), pa.decimal128(18, 2), pa.decimal128(18, 3)]
+        pa.bool_(), pa.date32(), pa.decimal128(19, 2), pa.decimal128(19, 3)]
     assert got.column("maybe_int").null_count == 17 and got.column("maybe_text").null_count == 10
     same(got, want)
 
@@ -92,6 +92,20 @@ def test_vectors_from_sql(so100):
         got = r.to_arrow()
         same(got, r.to_arrow(copy=True))
     assert got.schema.field("s").type == pa.list_(pa.float32(), 6)
+
+
+def test_a_decimal_with_19_digits(so100):
+    """F-235 review: a DECIMAL that is not wide is an int64, which holds 19 digits; it was exported as decimal128(18, s), so a value of
+    19 digits made an array pyarrow's full validation refuses, handed to consumers with no error. Now decimal128(19, s), both paths."""
+    q = "SELECT sum(CAST(length AS DECIMAL(18,2))) * 1000000000000 AS d FROM episodes"
+    with so100.result(q) as r:
+        t = r.to_arrow()
+        c = r.to_arrow(copy=True)
+    t.validate(full=True)
+    assert t.schema.field("d").type == pa.decimal128(19, 2), t.schema
+    assert len(str(int(t.column("d")[0].as_py() * 100))) == 19
+    c.validate(full=True)
+    assert c.equals(t)
 
 
 def test_a_total_past_int64(so100):

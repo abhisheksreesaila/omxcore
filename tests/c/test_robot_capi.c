@@ -1226,7 +1226,7 @@ static void test_arrow(const char *root) {
     omx_dataset_free(d);
     OK(st.get_schema(&st, &sch) == 0 ? OMX_OK : OMX_E_FAILED);
     CHECK(strcmp(sch.children[1]->format, "b") == 0 && strcmp(sch.children[2]->format, "tdD") == 0 &&
-          strcmp(sch.children[3]->format, "d:18,2") == 0 && strcmp(sch.children[4]->format, "l") == 0, "formats b, tdD, d:18,2, l");
+          strcmp(sch.children[3]->format, "d:19,2") == 0 && strcmp(sch.children[4]->format, "l") == 0, "formats b, tdD, d:19,2, l");
     int64_t row = 0, good = 1;
     for (;;) {
         CHECK(st.get_next(&st, &arr) == 0, "get_next");

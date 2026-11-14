@@ -80,7 +80,7 @@ def test_schema() raises:
     var s = external_call["calloc", Int](1, SCHEMA_BYTES)
     export_schema(t, s)
     expect(cstr(w(s, 0)) == "+s" and w(s, 4) == 8, "a struct of 8 columns")
-    var want: List[String] = ["l", "g", "l", "tdD", "b", "d:18,2", "+w:3", "d:38,0"]
+    var want: List[String] = ["l", "g", "l", "tdD", "b", "d:19,2", "+w:3", "d:38,0"]
     var names: List[String] = ["i", "f", "t", "d", "b", "m", "v", "w"]
     for c in range(8):
         var k = kid(s, 5, c)
