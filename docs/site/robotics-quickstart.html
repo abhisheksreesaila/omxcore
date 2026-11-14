@@ -50,30 +50,24 @@ out = sys.argv[1] if len(sys.argv) &gt; 1 else "out/picked"
 
 ds = robot.open("lerobot/svla_so100_pickplace")          <span class="c"># a folder, or a Hugging Face repo id (cached, else fetched once)</span>
 print(ds)                                                <span class="c"># &lt;Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, ...&gt;</span>
-print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))   <span class="c"># a pyarrow Table</span>
+for row in ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task").to_pylist():   <span class="c"># a pyarrow Table</span>
+    print(f"{row['n']:&gt;4} episodes  {row['task']}")
 px = ds.decode(3, [0.0, 0.5, 1.0])                       <span class="c"># Frames (3, 3, 480, 640) uint8: on the GPU when there is one</span>
 print(px)                                                <span class="c"># torch.from_dlpack(px): zero copy</span>
 index = ds.embed("meancolor", fps=1)                     <span class="c"># the embedder is a plugin (meancolor: native, no model; or "embeddinggemma")</span>
 hits = ds.search(like=3, where="seconds &gt; 10", k=5)      <span class="c"># episodes like episode 3 (by example), best first</span>
-print(hits.select(["episode", "task", "score"]))
+for h in hits.to_pylist():                               <span class="c"># a pyarrow Table, one row a hit</span>
+    print(f"episode {h['episode']:&gt;3}  score {h['score']:.4f}  {h['task']}")
 print(ds.export(out, episodes=hits))                     <span class="c"># a LeRobot v3 dataset `lerobot` trains on</span>
 </pre>
     <pre class="code out" data-src="examples/robot/output/quickstart.py.txt">&lt;Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras observation.images.top, observation.images.wrist&gt;
-pyarrow.Table
-task: string
-n: int64
-----
-task: [["Pick up the cube and place it in the box."]]
-n: [[50]]
+  50 episodes  Pick up the cube and place it in the box.
 &lt;Frames (3, 3, 480, 640) uint8 on cuda:0&gt;
-pyarrow.Table
-episode: int64
-task: string
-score: double
-----
-episode: [[1,5,2,0,4]]
-task: [["Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box.","Pick up the cube and place it in the box."]]
-score: [[0.9999744892120361,0.9999381899833679,0.9999276399612427,0.9999101758003235,0.9999079704284668]]
+episode   1  score 1.0000  Pick up the cube and place it in the box.
+episode   5  score 0.9999  Pick up the cube and place it in the box.
+episode   2  score 0.9999  Pick up the cube and place it in the box.
+episode   0  score 0.9999  Pick up the cube and place it in the box.
+episode   4  score 0.9999  Pick up the cube and place it in the box.
 out/picked
 </pre>
     <div class="src">pixi run robot-quickstart-py</div></div>
