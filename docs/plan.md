@@ -133,10 +133,13 @@ Needs: F-224, F-225
 - [x] the embedder plugin interface: an outside model (omxplorer's runner, a notebook, a third party) hands vectors in; the engine never loads a model. EmbeddingGemma moves out of `omxcore.robot` into an example plugin (`plugins/embeddinggemma/`, package `omx_embeddinggemma`, entry point group `omxcore.embedders`; `omxcore.robot.plugins.load_embedder`; C: `omx_embedder_info` + `omx_vec_set_embedder`, unit length enforced when recorded)
 - [ ] `docs/omxcore-mojo-api.md` and a robotics page in the docs site: every verb, its inputs and outputs, one worked example per language (done: docs/c-api.md, API doc section 8e; left: the docs-site page)
 
-## F-231 `mx robot` on the command line [todo]
+## F-231 `mx robot` on the command line [review]
 Needs: F-225, F-227
 - Design (2026-11-14, docs/design/robot-api.md 2.2): wave 5, after F-237, F-229, F-239 (and F-240 for `--decoder`); verbs describe | sql | decode | embed | search | export | plugins, JSON shapes and error object as the design says; `python -m omxcore.robot` gives the same JSON (one test); `--phrase` with a Python-plugin index fails `OMX_E_PLUGIN` with the hint.
-- [ ] `mx robot describe | search | export ... --json`, answers equal the Python CLI's
+- [x] (2026-11-14) `mx robot describe | sql | decode | search | export ... --json`, answers equal the Python CLI's (describe, export, search through the robotics env), the C API's (sql with `?` vectors, decode bytes, export) and a NumPy brute force (search); `{"hits": [...]}` envelope (D-W13); errors `{"error": {code, message, hint}}` on stdout with --json, one stderr line otherwise, exit 0 / 1 / 2; a repo id resolves only from the HF cache (OMX_E_IO with the download hint); tests/test_mx_robot.py (49); D-W231-1..8
+- [x] query-vector parameters for `mx sql` (`--vector q.f32` / `--param v1,...` bind `?` in order, = sql_params); a Parquet file with a VECTOR column is read whole
+- [x] `mx robot embed` / `--phrase` fail OMX_E_PLUGIN with the Python command as the hint (no native embedder until F-238 / F-239); `mx robot plugins` lists none
+- [ ] left: `--phrase` and `embed` with a native embedder (F-239), the recorded embedder read natively (F-237), `--decoder dav1d` (F-240), `--reader` / `--plugin-path` (F-238 / F-241), `decode --rows rows.parquet`, the Python CLI's `search --json` printing the object too (D-W13, robot/ Python: F-236)
 
 ## F-232 side by side with today's stack (robotics M6) [todo]
 Needs: F-225..F-229

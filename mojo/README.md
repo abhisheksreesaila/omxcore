@@ -101,6 +101,29 @@ tables, subqueries...). Tests: `mojo/tests/test_sqlquery.mojo`, `tests/test_mojo
 ISO dates). Build: `pixi run bash scripts/build_mx.sh` → `build/mx` (it fails if libpython or Mojo's Python interop is linked). tests/mx_oracle.py
 runs a SQL string through `build/mx` and DuckDB and compares typed values; tests/test_mx.py uses it.
 
+`mx sql --vector q.f32` (or `--param v1,v2,...`, repeatable) binds the query's `?`s in order, a float32 query vector each, as `sql_params`
+does: `mx sql "SELECT episode, dot(vector, ?) AS s FROM idx ORDER BY s DESC LIMIT 10" -t idx=idx.parquet --vector q.f32` (nearest-k reads a
+table registered with `-t`; a Parquet file holding a VECTOR column is read whole: scans do not stream VECTORs yet).
+
+## `mx robot`, robot datasets on the command line (F-231)
+
+`mx robot describe | sql | decode | search | export | embed | plugins` are the verbs of `python -m omxcore.robot` with the same JSON, natively
+(no Python linked; docs/design/robot-api.md 2.2; `docs/omxcore-mojo-api.md`, "`mx robot`"). `<dataset>` is a LeRobot v3 folder or a Hugging
+Face repo id already in the HF cache (HF_HUB_CACHE, HF_HOME/hub, ~/.cache/huggingface/hub; refs/main's snapshot): mx never downloads, a repo
+the cache lacks is `OMX_E_IO` with a hint naming `huggingface-cli download --repo-type dataset <id>`.
+
+```
+mx robot describe lerobot/svla_so100_pickplace --json
+mx robot sql lerobot/svla_so100_pickplace "SELECT task, count(*) AS n FROM episodes GROUP BY task"
+mx robot decode lerobot/svla_so100_pickplace --episode 3 --times 0,0.5,1 --out frames.npy      # .npy, or raw NCHW bytes + <out>.json
+mx robot search build/robotics/index.parquet --like lerobot/svla_so100_pickplace:3 --where "seconds > 10" -k 5 --json > hits.json
+mx robot export lerobot/svla_so100_pickplace --from-search hits.json --out out/picked
+```
+
+Errors are `{"error": {"code", "message", "hint"}}` on stdout with `--json` (nothing on stderr), one line on stderr otherwise; exit 0, 1 an
+error, 2 a usage error or `OMX_E_MISMATCH`. `embed` needs a native embedder plugin (none until F-238 / F-239: `OMX_E_PLUGIN` with the Python
+command as the hint). Tests: tests/test_mx_robot.py (against the Python CLI, the C API and a NumPy brute force).
+
 ## Background jobs (F-175)
 
 `compute_job`, `sql_job`, `read_csv_job`, `read_parquet_job`, `save_job` and `write_parquet_job` (`jobs.mojo`) run the plain call on a thread of its own and hand back a `Job[T]` (`job.mojo`): `poll()`, `wait()`,
