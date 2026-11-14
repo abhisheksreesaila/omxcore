@@ -220,8 +220,11 @@ first (`omx_search_query`, `omx_export_options`), so fields can be added without
   `device`; also `omx_index_episodes`, `_dim`, `_embedder_json`, `_check_embedder`; `omx_embedder_info` gains `plugin`, `plugin_version`.
   Python: `robot.MomentIndex` (the native class) until F-243 frees the name `robot.Index` (D-W237-1).
 - F-229: `omx_dataset_export(d, const char *out, const omx_export_options *)` with episodes, or ranges (episode, t0, t1), and repo_id.
-- F-238: the plugin registry (section 4.2): `OMX_PLUGIN_ABI_VERSION`, `omx_plugin` header struct, `omx_plugin_register`,
-  `omx_plugin_load(path)`, `omx_plugin_count(kind)`, `omx_plugin_at(kind, i)`, `omx_plugin_find(kind, name)`, `omx_plugin_info_json(p)`.
+- F-238 (done): the plugin registry (section 4.2): `OMX_PLUGIN_ABI_VERSION`, `omx_plugin` header struct, `omx_plugin_register`,
+  `omx_plugin_load(path)`, `omx_plugin_count(kind)`, `omx_plugin_at(kind, i)`, `omx_plugin_find(kind, name)`, `omx_plugin_info_json(p)`,
+  and `omx_plugin_registry_json()` (every entry plus every refusal with its reason: what `mx robot plugins` prints, D-W238-2);
+  the three kinds' structs `omx_embedder`, `omx_reader`, `omx_decoder` (with `omx_frames_view`, `omx_picture`) are declared there
+  too, so F-239..F-241 only implement them.
 - F-239: `omx_embedder` (the function table, section 4.3), `omx_dataset_embed(d, const omx_embedder *, const omx_embed_options *,
   omx_index *into)`.
 - F-240: `omx_decoder` (section 4.4), `omx_dataset_set_decoder(d, name)`, `omx_video_open_with(path, decoder, omx_video **)`.
@@ -428,6 +431,32 @@ GPU memory), `HOST_INPUT`; reader `VIDEO_REFS` (frames reference video files the
 its own pixels: images stored in arrays), `VECTORS` (tables carry precomputed embeddings, with their embedder info); decoder
 `HOST_OUTPUT`, `DEVICE_OUTPUT` (CUDA device pictures), plus a codecs string (`"av01"`, `"avc1,hvc1"`). Python plugins declare the same
 as `caps = {"text", "device_input"}`.
+
+**As built (F-238).** The registry is `mojo/omxcore/robot/plugins.mojo` (layer 1 of 3.1's diagram), its C calls a marked block
+of the capi and the header's "plugins" section; docs/c-api.md, "Plugins", has the descriptor layout (byte offsets, checked with
+`offsetof` by `tests/c/test_robot_plugins.c`) and a minimal C plugin the docs test builds and loads. Decisions where the text
+above left room (D-W238-1..7, decisions.md):
+- the bits: `THREAD_SAFE` bit 0; embedder `TEXT`, `DEVICE_INPUT`, `HOST_INPUT` bits 8-10; reader `VIDEO_REFS`, `OWN_FRAMES`,
+  `VECTORS` 16-18; decoder `HOST_OUTPUT`, `DEVICE_OUTPUT` 24-25; `receive` returns `OMX_DECODER_AGAIN` (1) for "send more";
+  `omx_picture.layout` `OMX_YUV_I420` 0 / `OMX_YUV_NV12` 1;
+- what is checked at registration, each a refusal naming the plugin, library and rule: `size` >= the header, and for a library
+  the kind's whole ABI 1 struct (an in-process registration may be header-only, `size` 56: the built-ins, and Python readers /
+  decoders until their adapters); `abi` 1; kind; name `[a-z0-9_]{1,64}`; version 1 .. 256 bytes of text; the kind's
+  functions not NULL (with the cap that needs `embed_text` / `decode` / `frame_size`); an embedder's `info`; a decoder's
+  `codecs` and an output cap; no duplicate; `last_error` may be NULL. Unknown cap bits are kept, not refused (a newer plugin's
+  optional flags);
+- a library is all or nothing (one bad descriptor refuses it whole), read once by real path, never unloaded; the scan runs on
+  the registry's first use (any `omx_plugin_*` call), sorted by file name in each folder; scan refusals are listed, not
+  returned; `omx_plugin_load` returns them (`OMX_E_IO` for a missing file);
+- one recursive lock; a library that calls the registry while it is being loaded (constructor, `omx_plugin_entry`) gets
+  `OMX_E_PLUGIN` instead of a deadlock;
+- Python (`robot/plugins.py`): `list(kind=None)`, `get(kind, name, **options)`, `register(obj)`, `load_library(path)`,
+  `refused()`, `search_path()`; a native plugin comes back as `NativePlugin` (facts, its ctypes table, and for embedders the
+  Embedder contract over the table); a Python embedder is adapted with a full `omx_embedder` table of ctypes callbacks (a
+  Python exception becomes a status and `last_error`: `ValueError` -> `OMX_E_ARG`, `NotImplementedError` -> `OMX_E_UNSUPPORTED`,
+  an `OmxError` its own); `list()` makes and registers every Python plugin once (factories must be cheap), and a broken entry
+  point is a refusal, not an error; `load_embedder` and the `omxcore.embedders` group warn `DeprecationWarning`;
+  embeddinggemma declares both groups and the registry facts.
 
 ### 4.3 Embedders (exists; gains a function table in F-239)
 

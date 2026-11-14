@@ -128,7 +128,7 @@ case("no_info", lambda: native.Dataset(os.path.join(tmp, "no_info")))
 def mismatch():
     native.VectorIndex(4).set_embedder("example/m@1", 8, False)
 case("mismatch", mismatch)
-case("plugin", lambda: plugins.load_embedder("no-such-plugin-f234"))
+case("plugin", lambda: plugins.get("embedder", "no-such-plugin-f234"))   # F-238: load_embedder is deprecated (it warns)
 case("gpu_search", lambda: built().search([1, 0, 0, 0], device="gpu"))
 if so != "-":
     ds = native.Dataset(so)

@@ -106,7 +106,7 @@ def _main(argv=None):
         r = describe(open_lerobot(a.dataset, videos=False))
     elif a.cmd == "embed":
         import pyarrow as pa
-        from .plugins import load_embedder
+        from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
         from ._ref.search import Index
         plugin, parts, stats = load_embedder(a.embedder), [], {}      # the model lives in the plugin (F-230)
         for name in a.datasets:
@@ -128,7 +128,7 @@ def _main(argv=None):
         from ._ref.search import Index
         plugin = None
         if a.embedder:
-            from .plugins import load_embedder
+            from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
             plugin = load_embedder(a.embedder)
         idx = Index.load(a.index, embedder=plugin)       # refuses a plugin of another model than the index records
         q = a.phrase if a.phrase else (a.like[0] if len(a.like) == 1 else a.like)

@@ -24,7 +24,8 @@ def lib():
 
 def declared():
     text = re.sub(r"/\*.*?\*/", "", HEADER.read_text(), flags=re.S)
-    return sorted(set(re.findall(r"\b(omx_\w+)\s*\(", text)))
+    # a function pointer in a struct (`omx_status (*open)(...)`, F-238's plugin tables) is a type followed by `(*`, not a declaration
+    return sorted(set(re.findall(r"\b(omx_\w+)\s*\((?!\*)", text)))
 
 
 def exported(lib):
@@ -34,7 +35,7 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 81, names           # 30 (F-230) + 27 datasets and results (F-227) + 2 export (F-229) + 3 errors (F-234) + 5 Arrow (F-235) + 14 index (F-237)
+    assert len(names) == 88, names           # 30 (F-230) + 27 datasets and results (F-227) + 2 export (F-229) + 3 errors (F-234) + 5 Arrow (F-235) + 14 index (F-237) + 7 plugins (F-238)
     assert exported(lib) == names
 
 

@@ -93,7 +93,7 @@ typedef int32_t omx_status;
 #define OMX_E_FAILED       -8   /* the engine raised past the argument checks; omx_last_error() says why */
 #define OMX_E_BUDGET       -9   /* the call does not fit the GPU memory that can be used now (omx_last_error_budget); ABI 2 */
 #define OMX_E_MISMATCH    -10   /* another model or another vector width than the index records; ABI 2 */
-#define OMX_E_PLUGIN      -11   /* a plugin not found, of another ABI, or breaking its contract; ABI 2 (no C call returns it yet) */
+#define OMX_E_PLUGIN      -11   /* a plugin not found, of another ABI, or breaking its contract; ABI 2 (the omx_plugin_* calls, F-238) */
 
 int32_t omx_robot_abi_version(void);
 
@@ -539,6 +539,154 @@ omx_status  omx_index_search(omx_index *idx, const omx_search_query *query, omx_
  * (a copy: free the index whenever you like): SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode ORDER BY
  * s DESC LIMIT k ranks as omx_index_search by that vector. idx NULL drops the table. OMX_E_ARG when the index holds none. */
 omx_status  omx_dataset_attach_index(omx_dataset *d, omx_index *idx, const char *dataset);
+/* ---- plugins (F-238) -------------------------------------------------------------------------------------------------
+ * One registry in the engine for three kinds of plugin: embedders (frames or text -> vectors), dataset readers (a source ->
+ * the episodes / frames / tasks tables) and video decoders (packets -> YUV pictures). Every front end sees the same registry
+ * (C, `mx`, and Python through these calls). docs/c-api.md, "Plugins", has the rules in full and a plugin skeleton.
+ *
+ * A plugin is a descriptor: a struct that starts with the common header omx_plugin, then its kind's function table
+ * (omx_embedder, omx_reader, omx_decoder below). A plugin library exports one function,
+ *     const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count);
+ * that writes how many descriptors it returns (1 .. 64) into *count and returns an array of that many (host_abi is
+ * OMX_PLUGIN_ABI_VERSION of the engine that loads it, so one library may serve several). The descriptors, their strings and
+ * their functions must stay valid for the process: the engine never unloads a plugin library.
+ *
+ * Where plugins come from, in this order of precedence (a later plugin with a kind and name already registered is refused
+ * with OMX_E_PLUGIN, and listed under "refused" by omx_plugin_registry_json):
+ *   1. built in: reader "lerobot", decoder "nvdec" (header-only descriptors, size == sizeof(omx_plugin): the engine runs them);
+ *   2. libraries: on the registry's first use (any omx_plugin_* call), once a process, every *.so / *.dylib in the folders of
+ *      OMXCORE_PLUGIN_PATH (colon-separated, in order), then <the folder of libomxcore_robot.so>/omxcore/plugins/, then, in a
+ *      source checkout, plugins/<name>/build/ (sorted by name); and omx_plugin_load(path) at any time. A library that cannot be
+ *      loaded, exports no omx_plugin_entry, or returns a descriptor that breaks the rules is refused whole (none of its
+ *      descriptors registered); during the scan that is not an error of the call that triggered it (it is listed);
+ *   3. in-process: omx_plugin_register(descriptor), for a program that links a plugin, and for Python's adapters.
+ *
+ * The rules a descriptor is checked against when registered (each a refusal with OMX_E_PLUGIN naming the plugin and the rule):
+ *   - size >= sizeof(omx_plugin); abi == OMX_PLUGIN_ABI_VERSION (another plugin ABI is refused); kind one of OMX_PLUGIN_*;
+ *     name 1 .. 64 characters of [a-z0-9_]; version 1 .. 256 bytes of text (no control characters);
+ *   - size >= sizeof the kind's struct (a library must give the whole table; omx_plugin_register also takes a header-only
+ *     descriptor, size == sizeof(omx_plugin), whose functions a front end runs). The engine reads only the fields inside
+ *     `size`: growth appends optional fields gated by size (and a cap flag); a change to an existing field bumps
+ *     OMX_PLUGIN_ABI_VERSION;
+ *   - the kind's functions not NULL: embedder embed_frames (embed_text too with OMX_CAP_TEXT), info.model_id 1 .. 4096
+ *     bytes, info.dim 1 .. 65536, info.normalized 0 or 1; reader probe, open, info, table, close (decode and frame_size too with
+ *     OMX_CAP_OWN_FRAMES); decoder codecs (1 .. 256 bytes, e.g. "av01" or "avc1,hvc1"), open, send, receive, flush, close, and
+ *     OMX_CAP_HOST_OUTPUT and / or OMX_CAP_DEVICE_OUTPUT. last_error may be NULL (the plugin then gives no message);
+ *   - no other plugin of the same kind and name, and no descriptor registered twice.
+ * Plugin functions: return omx_status (OMX_OK, or a negative OMX_E_* code with the reason from last_error(self), which the
+ * engine copies at once); never abort, never print; the engine passes `self` back to every function; buffers are the
+ * caller's, sized as each function says; the engine calls one plugin session from one thread at a time unless the plugin
+ * sets OMX_CAP_THREAD_SAFE. The registry calls themselves are thread safe; a plugin library must not call them while it is
+ * being loaded (from a constructor or omx_plugin_entry): that is refused (OMX_E_PLUGIN). */
+#define OMX_PLUGIN_ABI_VERSION 1
+
+#define OMX_PLUGIN_EMBEDDER 1
+#define OMX_PLUGIN_READER   2
+#define OMX_PLUGIN_DECODER  3
+
+/* capability flags (uint64_t caps): bit 0 for every kind, bits 8.. embedders, 16.. readers, 24.. decoders */
+#define OMX_CAP_THREAD_SAFE   (1ull << 0)    /* the plugin's functions may be called from several threads at once */
+#define OMX_CAP_TEXT          (1ull << 8)    /* embedder: embed_text works (a frames-only model leaves it NULL) */
+#define OMX_CAP_DEVICE_INPUT  (1ull << 9)    /* embedder: reads frames in GPU memory (omx_frames_view.on_device = 1) */
+#define OMX_CAP_HOST_INPUT    (1ull << 10)   /* embedder: reads frames in host memory */
+#define OMX_CAP_VIDEO_REFS    (1ull << 16)   /* reader: the frames table references video files the decoders read */
+#define OMX_CAP_OWN_FRAMES    (1ull << 17)   /* reader: decodes its own pixels (decode, frame_size) */
+#define OMX_CAP_VECTORS       (1ull << 18)   /* reader: tables carry precomputed embeddings (info.embedders) */
+#define OMX_CAP_HOST_OUTPUT   (1ull << 24)   /* decoder: pictures in host memory */
+#define OMX_CAP_DEVICE_OUTPUT (1ull << 25)   /* decoder: pictures in CUDA device memory */
+
+/* The common header every descriptor starts with (56 bytes on a 64-bit machine). */
+typedef struct omx_plugin {
+    int64_t     size;          /* sizeof the kind's struct as the plugin was built: the engine reads only fields inside it */
+    int32_t     abi;           /* OMX_PLUGIN_ABI_VERSION the plugin was built against */
+    int32_t     kind;          /* OMX_PLUGIN_* */
+    const char *name;          /* registry name: 1 .. 64 of [a-z0-9_], e.g. "dav1d" */
+    const char *version;       /* the plugin's own version, free text, recorded (an index's embedder info) */
+    uint64_t    caps;          /* OMX_CAP_* flags */
+    void       *self;          /* passed back to every function */
+    const char *(*last_error)(void *self);   /* the plugin's message after a failing call (copied by the engine); may be NULL */
+} omx_plugin;
+
+/* ---- embedders: frames or text in, float32 rows out (112 bytes). The engine never loads a model (ADR 0001). */
+typedef struct omx_frames_view {
+    int64_t        n, channels, height, width;   /* uint8 planar RGB (n, channels = 3, height, width), C order */
+    int32_t        on_device;                    /* 1: data is a CUDA device address on device_id; 0: host memory */
+    int64_t        device_id;
+    const uint8_t *data;
+} omx_frames_view;
+
+typedef struct omx_embedder {
+    omx_plugin        base;          /* kind OMX_PLUGIN_EMBEDDER */
+    omx_embedder_info info;          /* model_id, dim, normalized (each output row of unit length when 1) */
+    omx_status (*embed_frames)(void *self, const omx_frames_view *frames, float *out /* n * dim, row-major */);
+    omx_status (*embed_text)(void *self, const char *const *texts, int64_t n, float *out /* n * dim */);  /* NULL without OMX_CAP_TEXT */
+} omx_embedder;
+
+/* ---- video decoders: codec-level, packets in, 8-bit YUV 4:2:0 pictures out (104 bytes). The engine keeps the MP4
+ * container, the seek plan, batching, order, budgets and the YUV -> RGB conversion, so every decoder's frames are equal. */
+#define OMX_YUV_I420 0                /* three planes: Y, U, V */
+#define OMX_YUV_NV12 1                /* two planes: Y, then U and V interleaved */
+#define OMX_DECODER_AGAIN 1           /* receive: no picture yet, send more packets (not an error) */
+
+typedef struct omx_picture {
+    int64_t        width, height;
+    int32_t        on_device;         /* 1: the planes are CUDA device addresses on device_id */
+    int64_t        device_id;
+    const uint8_t *plane[3];          /* plane[2] NULL for NV12 */
+    int64_t        pitch[3];          /* bytes a row of each plane */
+    int32_t        layout;            /* OMX_YUV_I420 | OMX_YUV_NV12 */
+    int64_t        pts;               /* the pts of the packet it came from (as given to send) */
+} omx_picture;
+
+typedef struct omx_decoder {
+    omx_plugin  base;                 /* kind OMX_PLUGIN_DECODER */
+    const char *codecs;               /* the MP4 sample entries it decodes, comma-separated: "av01", "avc1,hvc1" */
+    /* a session for one stream: config is the codec configuration box's payload (av1C / avcC / hvcC), device_id -1 for the host */
+    omx_status (*open)(void *self, const char *codec, const uint8_t *config, int64_t config_len,
+                       int64_t width, int64_t height, int64_t device_id, void **session);
+    omx_status (*send)(void *self, void *session, const uint8_t *packet, int64_t len, int64_t pts, int32_t keyframe);
+    omx_status (*receive)(void *self, void *session, omx_picture *out);   /* OMX_OK with a picture, OMX_DECODER_AGAIN for none */
+    omx_status (*flush)(void *self, void *session);                       /* end of stream, or before the engine seeks */
+    void       (*close)(void *self, void *session);
+} omx_decoder;
+/* A picture is valid until the next receive or flush on that session. */
+
+/* ---- dataset readers: a source -> info JSON + the tables "episodes", "frames", "tasks" as Arrow C streams (112 bytes).
+ * What the tables must hold: docs/design/robot-api.md 4.5 (the engine checks it when it opens the source). */
+typedef struct omx_reader {
+    omx_plugin  base;                 /* kind OMX_PLUGIN_READER */
+    int32_t    (*probe)(void *self, const char *path);                     /* 0 .. 100: how sure it can open path (cheap checks) */
+    omx_status (*open)(void *self, const char *path, const char *options_json, void **source);   /* options_json may be NULL */
+    omx_status (*info)(void *self, void *source, const char **json);       /* owned by the source until close */
+    omx_status (*table)(void *self, void *source, const char *name, struct ArrowArrayStream *out);
+    omx_status (*decode)(void *self, void *source, const char *camera, const int64_t *episodes, const double *times, int64_t n,
+                         uint8_t *dst, int64_t dst_bytes);                /* OMX_CAP_OWN_FRAMES: planar RGB (n, 3, H, W) */
+    omx_status (*frame_size)(void *self, void *source, const char *camera, int64_t episode, int64_t out2[2]);   /* OWN_FRAMES */
+    void       (*close)(void *self, void *source);
+} omx_reader;
+
+/* Register an in-process descriptor (it must stay valid for the process). OMX_E_PLUGIN when it breaks a rule above or its
+ * kind and name are taken; OMX_E_ARG for NULL. */
+omx_status omx_plugin_register(const omx_plugin *p);
+/* Load a plugin library now and register every descriptor it returns, or none: OMX_E_IO (no such file), OMX_E_PLUGIN (it
+ * does not load: dlopen's message; no omx_plugin_entry; no descriptor for this ABI; a descriptor breaking a rule; a
+ * duplicate). A library already registered (the same real path) is OMX_OK and read once. */
+omx_status omx_plugin_load(const char *path);
+/* How many plugins of `kind` (0: every kind) are registered; OMX_E_ARG (negative) for another kind. */
+int64_t    omx_plugin_count(int32_t kind);
+/* The i-th plugin of `kind` (0: every kind) in registration order (built-ins first); NULL past the end (OMX_E_ARG). */
+const omx_plugin *omx_plugin_at(int32_t kind, int64_t i);
+/* The plugin of `kind` (1 .. 3) named `name`; NULL with OMX_E_PLUGIN when there is none (the message lists those of the kind
+ * and the folders searched). Cast it to the kind's struct to call its table, when its size covers the table. */
+const omx_plugin *omx_plugin_find(int32_t kind, const char *name);
+/* A registered plugin's facts as JSON: {"kind", "name", "version", "abi", "size", "caps": [names], "caps_bits", "source":
+ * "builtin" | "library" | "registered", "path" (the library or null), "table" (size covers the kind's table), and the kind's
+ * facts: embedder "model_id", "dim", "normalized"; decoder "codecs"}. Owned by the library, valid for the process; NULL for
+ * an address that is no registered plugin (OMX_E_ARG) or NULL (OMX_E_HANDLE). */
+const char *omx_plugin_info_json(const omx_plugin *p);
+/* The whole registry as JSON: {"abi": 1, "search_path": [folders, in order], "plugins": [the info of each], "refused":
+ * [{"path", "kind", "name", "reason"}]} (unknown fields null). Owned by the library, valid for the process. */
+const char *omx_plugin_registry_json(void);
 
 #ifdef __cplusplus
 }

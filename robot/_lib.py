@@ -77,6 +77,16 @@ _ARROW_SIG = {
     "omx_result_column_data": (C.c_void_p, [C.c_void_p, C.c_int64]),
 }
 _STREAM_BYTES = 40                                     # sizeof(struct ArrowArrayStream)
+# ---- plugins (F-238): the registry's calls (robot/plugins.py uses them); an ABI 2 library built before F-238 lacks them
+_PLUGIN_SIG = {
+    "omx_plugin_register": (C.c_int32, [C.c_void_p]),
+    "omx_plugin_load": (C.c_int32, [C.c_char_p]),
+    "omx_plugin_count": (C.c_int64, [C.c_int32]),
+    "omx_plugin_at": (C.c_void_p, [C.c_int32, C.c_int64]),
+    "omx_plugin_find": (C.c_void_p, [C.c_int32, C.c_char_p]),
+    "omx_plugin_info_json": (C.c_char_p, [C.c_void_p]),
+    "omx_plugin_registry_json": (C.c_char_p, []),
+}
 
 
 def has_arrow() -> bool:
@@ -147,6 +157,10 @@ def lib() -> C.CDLL:
         f = getattr(L, name)
         f.restype, f.argtypes = res, args
     for name, (res, args) in _ARROW_SIG.items():       # F-235; an ABI 2 library built before it lacks them: the copy path then
+        if hasattr(L, name):
+            f = getattr(L, name)
+            f.restype, f.argtypes = res, args
+    for name, (res, args) in _PLUGIN_SIG.items():      # F-238
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args

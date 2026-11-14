@@ -14,8 +14,9 @@ The contract is three attributes and two methods (`omxcore.robot.plugins.Embedde
 plus, for this plugin, `embed_dataset(ds, episodes, fps)` -> (moments table, stats): the robot pipeline (frames decoded
 by the engine, resized, embedded) that `python -m omxcore.robot embed` runs.
 
-Install beside omxcore (`pip install plugins/embeddinggemma`) and the engine finds it through the `omxcore.embedders`
-entry point; in a source checkout `omxcore.robot.plugins` finds it in plugins/ without installing.
+Install beside omxcore (`pip install plugins/embeddinggemma`) and the engine finds it through the `omxcore.plugins`
+entry point (`omxcore.robot.plugins.get("embedder", "embeddinggemma")`; the older `omxcore.embedders` group is declared too,
+for omxcore before F-238); in a source checkout `omxcore.robot.plugins` finds it in plugins/ without installing.
 """
 from __future__ import annotations
 
@@ -26,6 +27,11 @@ DIM = 768
 
 
 class EmbeddingGemma:
+    kind = "embedder"                       # the plugin registry's facts (F-238, omxcore.robot.plugins)
+    name = "embeddinggemma"
+    version = "0.1.0"
+    abi = 1
+    caps = frozenset({"text", "device_input", "host_input"})
     model_id = MODEL_ID
     dim = DIM
     normalized = True
@@ -57,5 +63,5 @@ class EmbeddingGemma:
 
 
 def plugin(**kwargs) -> EmbeddingGemma:
-    """The entry point omxcore calls (`omxcore.embedders` = `omx_embeddinggemma:plugin`)."""
+    """The entry point omxcore calls (`omxcore.plugins` = `omx_embeddinggemma:plugin`; also `omxcore.embedders`)."""
     return EmbeddingGemma(**kwargs)

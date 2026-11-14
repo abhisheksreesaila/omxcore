@@ -23,7 +23,8 @@ The verbs (docs/design/robot-api.md 1.2):
   vectors)`, `save(path)`, `table`, `embedder`; `MomentIndex(dim= | embedder=)` makes an empty one. (`robot.Index` stays the
   deprecated torch reference for one release, the oracle the native one is tested against.)
 - `Frames`: uint8 (n, 3, H, W) on the host or the GPU; `__dlpack__`, `__cuda_array_interface__`, `numpy()`, `torch()`, `to()`.
-- `VectorIndex`, `Video`: the engine's primitives (docs/c-api.md). `plugins`: embedder plugins (`load_embedder`).
+- `VectorIndex`, `Video`: the engine's primitives (docs/c-api.md). `plugins`: the plugin registry (embedders, readers,
+  decoders; F-238): `plugins.list()`, `plugins.get(kind, name)`, `plugins.register(obj)`, `plugins.load_library(path)`.
 - errors (`omxcore.robot.errors`): `OmxError` and one subclass per C status (`ArgError`, `FileError`, `BudgetError`,
   `NoGPUError`, `EmbedderMismatch`, ...), each also the builtin it was before (ValueError, FileNotFoundError, ...).
 
@@ -114,10 +115,13 @@ def __getattr__(name):
         return getattr(importlib.import_module(mod, __name__), attr)
     if name in _LAZY:
         return getattr(importlib.import_module(_LAZY[name], __name__), name)
+    if name == "plugins":                                  # F-238: robot.plugins.list() / get(kind, name) / register(obj)
+        return importlib.import_module(".plugins", __name__)
     raise AttributeError(f"module 'omxcore.robot' has no attribute '{name}'")
 
 
 __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorIndex", "Video", "load_embedder",
+           "plugins",                                                                      # F-238
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            # deprecated (one release)
