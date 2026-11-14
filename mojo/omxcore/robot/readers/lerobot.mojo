@@ -1,4 +1,7 @@
-"""A LeRobot v3 dataset opened where it sits, in the engine (F-227; the Python reference is `omxcore.robot.open_lerobot`, robot/dataset.py).
+"""The built-in LeRobot v3 reader: a dataset opened where it sits, in the engine (F-227; the Python reference is `omxcore.robot.open_lerobot`,
+robot/dataset.py). It fills a `Dataset` (robot/dataset.mojo, F-233b): the tables, cameras, fps and the video refs (each episode's MP4 file
+and span); decoding is the Dataset's (`frames`, `frames_at` are re-exported here, and `LeRobotDataset` is an alias of `Dataset`). A reader
+never imports video/ (scripts/check_robot_layers.py).
 
     var ds = open_lerobot("/path/to/dataset")          # meta/info.json, tasks, episodes and data Parquet; video stays in its MP4 files
     ds.episodes / ds.frames / ds.tasks                  # SharedTables
@@ -28,229 +31,22 @@ episodes and data files, each MP4 before its decoder opens) must be, links resol
 snapshot, in its own repo's blob store; the file that was opened is checked again by its /proc/self/fd path and read through it. A root
 that resolves to `/` is refused.
 
-Video is not touched until frames are asked for: a `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders`
-(MAX_DECODERS, 16) at once: opening one more first closes the least recently used (`decoders_open()`). Each call is checked against the
-GPU's budget (`gpu_budget`) before any file is opened or anything allocated, sized from info.json's `video.height` / `video.width` (or its
-`shape`) of the camera, or the first file's decoder when info.json states neither; a file whose pictures are another size raises.
 """
 from std.os import listdir
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
-from std.memory.alloc import unsafe_alloc
-from max.gpu.host import DeviceContext, DeviceBuffer
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from ...parquet import read_parquet, parquet_columns, ParquetResult
 from ...bind import Catalog
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
-from ..video.nvdec import VideoDecoder
-from ...gpu import gpu_budget, human_bytes
+from ..dataset import Dataset, frames, frames_at, frames_of_files, _peak_of, MAX_DECODERS
 
 
-comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
-comptime MAX_DECODERS = 16           # video decoders a dataset keeps open at once (~3 MB of GPU memory each at 256x256, more at 1080p)
+comptime LeRobotDataset = Dataset   # the name before F-233b, kept for a release
 comptime PARQUET_MAX_DEPTH = 16      # folders below data/ or meta/episodes/ (LeRobot v3 uses 1: chunk-NNN/)
 comptime PARQUET_MAX_FILES = 100000  # Parquet files of one kind (LIBERO: 377 data files)
 comptime WALK_MAX_ENTRIES = 1000000  # entries (files and folders, any name) walked below data/ or meta/episodes/
-
-
-struct LeRobotDataset(Movable):
-    var root: String
-    var repo: String                 # the folder's name
-    var version: String              # info.json's codebase_version (v3.x)
-    var fps: Float64
-    var robot: String
-    var real_root: String            # `root` with links resolved (`trust.real_root`)
-    var trust: FileTrust             # which files the dataset may open (robot/trust.mojo)
-    var cameras: List[String]        # the features whose dtype is "video", in info.json's order
-    var cam_h: List[Int]             # each camera's frame height and width as info.json states them (0: not stated)
-    var cam_w: List[Int]
-    var video_path: String           # info.json's template: videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4
-    var total_episodes: Int
-    var total_frames: Int
-    var episodes: SharedTable
-    var frames: SharedTable
-    var tasks: SharedTable
-    var data_files: Int
-    var open_seconds: Float64        # what open_lerobot took
-    var _ep_index: Dict[Int, Int]    # episode_index -> its row in `episodes`
-    var max_decoders: Int            # decoders kept open at once (MAX_DECODERS): one more closes the least recently used
-    var _paths: List[String]         # MP4 files with a decoder open ...
-    var _decoders: List[Int]         # ... the decoders (heap addresses, freed when closed or in __del__) ...
-    var _used: List[Int]             # ... and when each was last asked for (a tick of `_tick`)
-    var _tick: Int
-
-    def __init__(out self, root: String, var trust: FileTrust):
-        self.root = root
-        self.repo = trust.repo
-        self.version = String()
-        self.fps = 0.0
-        self.robot = String()
-        self.real_root = trust.real_root
-        self.trust = trust^
-        self.cameras = List[String]()
-        self.cam_h = List[Int]()
-        self.cam_w = List[Int]()
-        self.video_path = String()
-        self.total_episodes = 0
-        self.total_frames = 0
-        self.episodes = Table.empty().share()
-        self.frames = Table.empty().share()
-        self.tasks = Table.empty().share()
-        self.data_files = 0
-        self.open_seconds = 0.0
-        self._ep_index = Dict[Int, Int]()
-        self.max_decoders = MAX_DECODERS
-        self._paths = List[String]()
-        self._decoders = List[Int]()
-        self._used = List[Int]()
-        self._tick = 0
-
-    def __del__(deinit self):
-        for i in range(len(self._decoders)):
-            var p = _DecP(unsafe_from_address=self._decoders[i])
-            _ = p.take_pointee()
-            p.free()
-
-    def catalog(self) -> Catalog:
-        """A catalog with the dataset's tables under `episodes`, `frames` and `tasks` (shared, nothing copied)."""
-        var cat = Catalog()
-        cat.add_table("episodes", self.episodes)
-        cat.add_table("frames", self.frames)
-        cat.add_table("tasks", self.tasks)
-        return cat^
-
-    def decoders_open(self) -> Int:
-        return len(self._decoders)
-
-    def camera_index(self, camera: String) raises -> Int:
-        for i in range(len(self.cameras)):
-            if self.cameras[i] == camera:
-                return i
-        var known = String()
-        for i in range(len(self.cameras)):
-            known += (", " if i > 0 else "") + self.cameras[i]
-        raise Error("dataset `" + self.repo + "` has no camera `" + camera + "` (it has: " + (known if len(self.cameras) > 0 else "none") + ")")
-
-    def episode_row(self, episode: Int) raises -> Int:
-        var r = self._ep_index.get(episode, -1)
-        if r < 0:
-            raise Error("dataset `" + self.repo + "`: no episode " + String(episode))
-        return r
-
-    def video_file(self, camera: String, episode: Int) raises -> String:
-        """The MP4 file `camera`'s frames of `episode` are in."""
-        _ = self.camera_index(camera)
-        var r = self.episode_row(episode)
-        var e = self.episodes
-        var ci = e.column("videos/" + camera + "/chunk_index")
-        var fi = e.column("videos/" + camera + "/file_index")
-        if e.is_null(ci, r) or e.is_null(fi, r):
-            raise Error("dataset `" + self.repo + "`: episode " + String(episode) + " names no video file for `" + camera + "`")
-        return self.root + "/" + video_relpath(self.video_path, camera, Int(e.get(ci, r)), Int(e.get(fi, r)))
-
-    def video_span(self, camera: String, episode: Int) raises -> Tuple[Float64, Float64]:
-        """The episode's from_timestamp and to_timestamp in its MP4 file."""
-        var r = self.episode_row(episode)
-        var e = self.episodes
-        var a = e.column("videos/" + camera + "/from_timestamp")
-        var b = e.column("videos/" + camera + "/to_timestamp")
-        return (e.get_float(a, r), e.get_float(b, r))
-
-    def _files_of(self, episodes: List[Int], camera: String) raises -> Tuple[List[String], List[Int]]:
-        """The distinct MP4 files the rows' frames are in (first-use order), and each row's file."""
-        _ = self.camera_index(camera)
-        var files = List[String]()
-        var which = List[Int](capacity=len(episodes))
-        var seen = Dict[String, Int]()
-        for i in range(len(episodes)):
-            var path = self.video_file(camera, episodes[i])
-            var k = seen.get(path, -1)
-            if k < 0:
-                k = len(files)
-                seen[path] = k
-                files.append(path)
-            which.append(k)
-        return (files^, which^)
-
-    def frame_size(mut self, camera: String, episode: Int, ctx: DeviceContext) raises -> Tuple[Int, Int]:
-        """Height and width of `camera`'s frames of `episode` (opens, and keeps, its file's decoder)."""
-        var d = self._decoder(self.video_file(camera, episode), ctx)
-        return (d[].height(), d[].width())
-
-    def frames_size(mut self, episodes: List[Int], camera: String, ctx: DeviceContext) raises -> Tuple[Int, Int]:
-        """Height and width of the frames `frames_at` returns for these rows: info.json's size of the camera, or (when it states none) the
-        first file's decoder's. Opens nothing when info.json states it; a file of another size raises when it is decoded."""
-        return self._size_of(self._files_of(episodes, camera), camera, ctx)
-
-    def _size_of(mut self, files: Tuple[List[String], List[Int]], camera: String, ctx: DeviceContext) raises -> Tuple[Int, Int]:
-        var k = self.camera_index(camera)
-        if self.cam_h[k] > 0 and self.cam_w[k] > 0:
-            return (self.cam_h[k], self.cam_w[k])
-        if len(files[0]) == 0:
-            raise Error("frames: no rows")
-        var d = self._decoder(files[0][0], ctx)
-        return (d[].height(), d[].width())
-
-    def frames_peak(self, episodes: List[Int], camera: String, hw: Tuple[Int, Int]) raises -> Int:
-        """The device bytes `frames_at` holds at once for these rows: the output, plus the largest file's batch when they span several files."""
-        return _peak_of(self._files_of(episodes, camera), hw)
-
-    def check_inside(self, path: String) raises:
-        """Raises unless `path`, links resolved, is a file the dataset may read (`FileTrust.check`: inside the dataset's folder, or its
-        Hugging Face repo's blobs). A path that does not resolve passes (opening the file then says it is missing)."""
-        self.trust.check(path)
-
-    def _decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
-        """The kept decoder of `path`, or a new one (closing the least recently used first when `max_decoders` are open)."""
-        self._tick += 1
-        for i in range(len(self._paths)):
-            if self._paths[i] == path:
-                self._used[i] = self._tick
-                return _DecP(unsafe_from_address=self._decoders[i])
-        self.check_inside(path)
-        while len(self._decoders) > 0 and len(self._decoders) >= max(self.max_decoders, 1):
-            self._close_lru()
-        var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
-        var rp = self.trust.read_path(f, path)
-        var mem = unsafe_alloc[VideoDecoder](1)
-        try:
-            mem.unsafe_write(VideoDecoder(rp, ctx))
-        except e:
-            mem.free()
-            close_quietly(f)
-            raise reword(e, rp, path)
-        close_quietly(f)                                 # (the decoder keeps its own mapping of the file)
-        mem[].video.path = path
-        self._paths.append(path)
-        self._decoders.append(Int(mem))
-        self._used.append(self._tick)
-        return _DecP(unsafe_from_address=Int(mem))
-
-    def _close_lru(mut self):
-        var k = 0
-        for i in range(1, len(self._used)):
-            if self._used[i] < self._used[k]:
-                k = i
-        var p = _DecP(unsafe_from_address=self._decoders[k])
-        _ = p.take_pointee()
-        p.free()
-        _ = self._paths.pop(k)
-        _ = self._decoders.pop(k)
-        _ = self._used.pop(k)
-
-
-def _peak_of(files: Tuple[List[String], List[Int]], hw: Tuple[Int, Int]) -> Int:
-    var n = len(files[1])
-    var frame = 3 * hw[0] * hw[1]
-    if len(files[0]) <= 1:
-        return n * frame
-    var cnt = List[Int](length=len(files[0]), fill=0)
-    var most = 0
-    for i in range(n):
-        cnt[files[1][i]] += 1
-        most = max(most, cnt[files[1][i]])
-    return (n + most) * frame
 
 
 # ── opening ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -524,7 +320,7 @@ def _merge_sort_by(mut idx: List[Int], keys: List[Int64]):
         width *= 2
 
 
-def open_lerobot(path: String) raises -> LeRobotDataset:
+def open_lerobot(path: String) raises -> Dataset:
     """Opens the LeRobot v3 dataset in folder `path` (meta/info.json, meta/tasks.parquet, meta/episodes/**/*.parquet, data/**/*.parquet)."""
     var t0 = perf_counter_ns()
     var root = String(path)
@@ -552,7 +348,7 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
         raise Error("`" + info_path + "`: " + String(e))
     if doc.kind(doc.root()) != J_OBJ:
         raise Error("`" + info_path + "` does not hold a JSON object")
-    var ds = LeRobotDataset(root, trust^)
+    var ds = Dataset(root, trust^)
     ds.version = _info_text(doc, "codebase_version", "")
     if not ds.version.startswith("v3"):
         raise Error("`" + root + "`: LeRobot " + (ds.version if ds.version.byte_length() > 0 else "(no codebase_version)") + " is not v3")
@@ -685,6 +481,20 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
                 path_of.append(String())
             else:
                 path_of.append(root + "/" + video_relpath(ds.video_path, cam, Int(ep.get(cc, r)), Int(ep.get(fc, r))))
+        # the Dataset's video refs: the file and the span (from_timestamp, to_timestamp) of each episode row
+        var vfrom = List[Float64](capacity=ne)
+        var vto = List[Float64](capacity=ne)
+        var to_err = String()
+        var toc = ep.index("videos/" + cam + "/to_timestamp")
+        if toc < 0:
+            to_err = "column `videos/" + cam + "/to_timestamp` not found"
+        for r in range(ne):
+            vfrom.append(ep.get_float(tc, r))
+            vto.append(ep.get_float(toc, r) if toc >= 0 else 0.0)
+        ds._vfile.append(path_of.copy())
+        ds._vfrom.append(vfrom^)
+        ds._vto.append(vto^)
+        ds._vto_err.append(to_err)
         var file_c = fr.add_column(cam + ".file", TEXT)
         var code_of = List[Int](capacity=ne)
         for r in range(ne):
@@ -710,84 +520,3 @@ def open_lerobot(path: String) raises -> LeRobotDataset:
     ds.tasks = tasks^.share()
     ds.open_seconds = Float64(perf_counter_ns() - t0) / 1e9
     return ds^
-
-
-# ── frames ───────────────────────────────────────────────────────────────────────────────────────────────────────
-
-def _time_in_file(ds: LeRobotDataset, camera: String, episode: Int, t: Float64) raises -> Float64:
-    """The reference's rule (robot/decode.py): from_timestamp + t, t clamped to [0, to - from - 1 ms]."""
-    if t != t:
-        raise Error("frames: a time is NaN")
-    var span = ds.video_span(camera, episode)
-    var room = max(span[1] - span[0] - 1e-3, 0.0)
-    return span[0] + min(max(t, 0.0), room)
-
-
-def _same_size(d: _DecP, path: String, camera: String, h: Int, w: Int) raises:
-    if d[].width() != w or d[].height() != h:
-        raise Error("frames: `" + path + "` holds " + String(d[].width()) + "x" + String(d[].height()) + " pictures, `" + camera + "` is " +
-                    String(w) + "x" + String(h) + " (meta/info.json, or the call's first file): one call returns frames of one size")
-
-
-def frames(mut ds: LeRobotDataset, episode: Int, times: List[Float64], camera: String, ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
-    """The frames of `episode` at `times` (seconds from the episode's start, clamped into it as the reference does), from `camera`'s video,
-    decoded on the GPU: uint8 (N, 3, H, W) in device memory on `ctx`, in the order asked."""
-    var eps = List[Int](length=len(times), fill=episode)
-    return frames_at(ds, eps, times, camera, ctx)
-
-
-def frames_at(mut ds: LeRobotDataset, episodes: List[Int], times: List[Float64], camera: String, ctx: DeviceContext,
-              budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
-    """Frames for many (episode, seconds) rows, from any files: decoded per file (one kept decoder each), returned in the order given as uint8
-    (N, 3, H, W) in device memory on `ctx`. What the call holds on the device at its peak (`frames_peak`: the output, plus the largest file's
-    batch when the rows span several files) must fit `budget` bytes (default: `gpu_budget(ctx)`), checked before anything is decoded."""
-    var n = len(times)
-    if len(episodes) != n:
-        raise Error("frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
-    var files = ds._files_of(episodes, camera)
-    return frames_of_files(ds, files, episodes, times, camera, ctx, budget)
-
-
-def frames_of_files(mut ds: LeRobotDataset, files: Tuple[List[String], List[Int]], episodes: List[Int], times: List[Float64], camera: String,
-                    ctx: DeviceContext, budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
-    """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks)."""
-    var n = len(times)
-    if len(episodes) != n or len(files[1]) != n:
-        raise Error("frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
-    var at = List[Float64](capacity=n)
-    for i in range(n):
-        at.append(_time_in_file(ds, camera, episodes[i], times[i]))
-    if n == 0:
-        return ctx.enqueue_create_buffer[DType.uint8](1)
-    var hw = ds._size_of(files, camera, ctx)
-    var h = hw[0]
-    var w = hw[1]
-    var frame = 3 * h * w
-    var room = budget if budget >= 0 else gpu_budget(ctx)
-    var need = _peak_of(files, hw)
-    if need > room:
-        raise Error("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +
-                    " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call")
-    if len(files[0]) == 1:
-        var d = ds._decoder(files[0][0], ctx)
-        var buf = d[].frames_within(at, room)
-        _same_size(d, files[0][0], camera, h, w)
-        return buf^
-    var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    for j in range(len(files[0])):
-        var ts = List[Float64]()
-        var slots = List[Int]()
-        for i in range(n):
-            if files[1][i] == j:
-                ts.append(at[i])
-                slots.append(i)
-        var d = ds._decoder(files[0][j], ctx)
-        var buf = d[].frames_within(ts, room - n * frame)
-        _same_size(d, files[0][j], camera, h, w)
-        for q in range(len(slots)):
-            var dst = out.create_sub_buffer[DType.uint8](slots[q] * frame, frame)
-            var src = buf.create_sub_buffer[DType.uint8](q * frame, frame)
-            ctx.enqueue_copy(dst_buf=dst, src_buf=src)
-        ctx.synchronize()                                # (the file's buffer is freed at the end of this iteration)
-        _ = buf^
-    return out^

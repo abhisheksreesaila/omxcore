@@ -18,8 +18,8 @@ LAYERS = {
     "__init__": 9,
     "embed": 7, "export": 7,
     "index": 6,
-    "dataset": 5,
-    "readers/__init__": 4, "readers/reader": 4, "readers/lerobot": 4,
+    "readers/__init__": 5, "readers/reader": 5, "readers/lerobot": 5,   # a reader fills a Dataset: it imports dataset.mojo
+    "dataset": 4,
     "video/__init__": 4, "video/decode": 4,
     "video/decoder": 3, "video/nvdec": 3,
     "video/mp4": 2, "video/convert": 2,
@@ -27,9 +27,7 @@ LAYERS = {
     "json": 0, "errors": 0, "trust": 0,
 }
 # (importer, imported) the design forbids, still needed by today's code: the ticket that removes each
-PENDING = {
-    ("readers/lerobot", "video/nvdec"): "F-233b: LeRobotDataset splits into Dataset (owns the decoders) + the LeRobot reader",
-}
+PENDING = {}        # empty since F-233b (the reader -> video/nvdec import went with the Dataset / reader split)
 CORE_MAY_IMPORT = {"json"}
 
 IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\b|^\s*from\s+omxcore\.robot\.?([\w.]*)\s+import\b")

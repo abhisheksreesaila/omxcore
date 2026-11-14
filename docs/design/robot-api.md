@@ -283,10 +283,10 @@ stays where it is. `omxcore/__init__.mojo` keeps re-exporting today's names (`op
    omxcore.robot (subpackage) -------------------------------------------------------------------------------------
      __init__.mojo   open, Dataset, decode, Index, embed, export, describe, registry  (the Mojo public surface)
      errors.mojo     fail(code, msg, hint), code names                                  <- everything below raises through it
-     dataset.mojo    Dataset: tables + cameras + fps + robot + video refs + catalog + decoder cache + budget   (reader-agnostic)
      readers/
        reader.mojo   Reader contract, native plugin adapter (Arrow stream -> SharedTable), probe / pick      -> plugins.mojo, arrowc
-       lerobot.mojo  built-in LeRobot v3 reader (today's lerobot.mojo)                                       -> parquet, json
+       lerobot.mojo  built-in LeRobot v3 reader: fills a Dataset (F-233b)                                    -> dataset, parquet, json
+     dataset.mojo    Dataset: tables + cameras + fps + robot + video refs + catalog + decoder cache + budget   (reader-agnostic) -> video/nvdec
      video/
        mp4.mojo      container: Mp4Video, sample table, codec config                     (today's mp4.mojo)
        decoder.mojo  Decoder contract (packets in, YUV out), pick by codec / device, plugin adapter          -> plugins.mojo
@@ -306,10 +306,11 @@ stays where it is. `omxcore/__init__.mojo` keeps re-exporting today's names (`op
 
 Public vs private: each module's public names are the ones `robot/__init__.mojo` re-exports; everything else is `_`-prefixed or
 documented "internal" (vgroups, the kernels in vector.mojo, `_DecState`, json.mojo). Dependencies only point down the diagram;
-`dataset.mojo` never imports a reader, a reader never imports `video/` (readers hand back reference columns; decode resolves them).
+`dataset.mojo` never imports a reader, a reader never imports `video/` (readers hand back reference columns; decode resolves them); a
+reader fills a `Dataset`, so dataset.mojo sits below readers/ (D-W20).
 What moves (F-233 did the file moves; the Dataset / reader split and the capi helper split are F-233b in docs/plan.md): `lerobot.mojo` -> `robot/readers/lerobot.mojo` (its dataset struct splits into `Dataset` + the reader that fills it),
 `video.mojo` -> `robot/video/{nvdec,convert,decode}.mojo`, `mp4.mojo` -> `robot/video/mp4.mojo`, `json.mojo` -> `robot/json.mojo`
-(the core may import it from there; nothing in the core does today). The capi's 1,300 lines split: helpers to `mojo/capi/_handles.mojo`
+(the core may import it from there; nothing in the core does today). The capi's 1,300 lines split (F-233b did the helpers): helpers to `mojo/capi/_handles.mojo`
 and the per-noun glue into the robot modules, but **every `@export` stays defined in `omxcore_robot.mojo`** (a library that only
 re-imports `@export` functions exports nothing, docs/lessons.md), each a few lines.
 
