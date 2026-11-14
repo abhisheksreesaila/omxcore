@@ -22,7 +22,7 @@ from .hub import resolve
 from .pixels import Frames, _parse_device
 
 READERS = ("lerobot",)                   # the built-in reader; reader plugins arrive with F-238 / F-241
-DECODERS = ("nvdec",)                    # the built-in decoder; decoder plugins arrive with F-240
+DECODERS = ("nvdec",)                    # the built-in decoder; decoder plugins are the registry's (F-240: robot.plugins.list("decoder"))
 _SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", re.I)
 
 
@@ -241,20 +241,22 @@ class Dataset:
 
         Times are seconds from the episode's start and clamp into it. `camera` defaults to `cameras[0]`. `device`
         (default: the dataset's) "cuda" gives device Frames (zero copy into torch / CuPy / JAX), "cpu" host Frames. Decoding
-        runs on NVDEC either way (`decoder`: "auto" / "nvdec"); without it, NoGPUError (CPU decoders: F-240). Device frames
-        larger than `gpu_budget` raise BudgetError before any work.
+        runs on `decoder` (F-240): "auto" (NVDEC when this machine has it, else the best registered decoder plugin for the codec:
+        plugins/dav1d decodes AV1 on the CPU), "nvdec", or a plugin's name ("dav1d"); every decoder gives the same frames. With
+        no decoder that can run, NoGPUError (the hint names plugins/dav1d); an unknown name, PluginNotFoundError. Without a GPU the
+        frames are decoded and converted on the CPU and returned on the host (`device="cuda"` then raises NoGPUError). Device
+        frames larger than `gpu_budget` raise BudgetError before any work.
         """
         h = self._live()
-        if decoder not in ("auto",) + DECODERS:
-            raise PluginNotFoundError(f"no decoder `{decoder}`: the built-in decoder is `nvdec` (decoder plugins: F-240)")
         rows = _decode_rows(episodes, times)
         cam = camera or h.cameras[0]
         if cam not in h.cameras:
             raise ArgError(f"no camera `{cam}`: the dataset has {h.cameras}")
         dev = _resolve_device(device) if device is not None else self.device
-        if not _lib.nvdec_available():
-            raise NoGPUError("video decode needs NVIDIA's decoder (NVDEC), which this machine does not have",
-                             hint="a CPU decoder plugin (plugins/dav1d) arrives with F-240")
+        h.set_decoder(decoder or "auto")              # the engine checks the name (PluginNotFoundError) and picks for "auto"
+        if dev != "cpu" and not _lib.gpu_available():
+            raise NoGPUError(f"device `{dev}`: this machine has no GPU the engine can use", hint="decode with device=\"cpu\" "
+                             "(a CPU decoder plugin such as plugins/dav1d decodes there)")
         if dev == "cpu":
             return Frames(h.frames_at(rows, cam))
         if self.gpu_budget is not None:

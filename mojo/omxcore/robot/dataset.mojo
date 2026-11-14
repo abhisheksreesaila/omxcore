@@ -3,14 +3,15 @@
     var ds = open_lerobot(path)                          # a reader (readers/lerobot.mojo) fills a Dataset
     ds.episodes / ds.frames / ds.tasks                   # SharedTables
     var cat = ds.catalog()                               # "episodes", "frames", "tasks" for SQL
-    var buf = frames(ds, episode, times, camera, ctx)    # uint8 (N, 3, H, W) on the GPU, decoded by NVDEC
+    var buf = frames(ds, episode, times, camera, ctx)    # uint8 (N, 3, H, W) on ctx (a GPU, or the CPU context), by ds.decoder
     var buf = frames_at(ds, episodes, times, camera, ctx)    # many (episode, seconds) rows, any files, in the order given
 
 What a Dataset holds: its three tables, the cameras (and the frame size each states, 0 when unknown), fps, robot, the video refs (per
 camera and episode row: the MP4 file and the episode's span in it, which the reader fills), the files it may open (`FileTrust`,
 robot/trust.mojo) and the decoders it keeps. It never imports a reader; a reader imports it (scripts/check_robot_layers.py).
 
-Video is not touched until frames are asked for: a `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders`
+Video is not touched until frames are asked for: a `FrameDecoder` (robot/video/decoder.mojo: NVDEC, or the decoder plugin
+`set_decoder` chose, F-240) per MP4 file is opened on first use and kept, at most `max_decoders`
 (MAX_DECODERS, 16) at once: opening one more first closes the least recently used (`decoders_open()`). Each file is checked by the
 dataset's `FileTrust` before its decoder opens it, and the file that was opened is checked again. Each call is checked against the GPU's
 budget (`gpu_budget`) before any file is opened or anything allocated, sized from the camera's stated height / width, or the first
@@ -22,11 +23,11 @@ from ..table import Table, SharedTable
 from ..bind import Catalog
 from ..gpu import gpu_budget, human_bytes
 from .trust import FileTrust, reword, close_quietly
-from .video.nvdec import VideoDecoder
+from .video.decoder import FrameDecoder, check_decoder_name, memory_budget
 from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT
 
 
-comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
+comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
 comptime MAX_DECODERS = 16           # video decoders a dataset keeps open at once (~3 MB of GPU memory each at 256x256, more at 1080p)
 
 
@@ -60,6 +61,7 @@ struct Dataset(Movable):
     var _decoders: List[Int]         # ... the decoders (heap addresses, freed when closed or in __del__) ...
     var _used: List[Int]             # ... and when each was last asked for (a tick of `_tick`)
     var _tick: Int
+    var decoder: String              # the decoder choice for every file ("auto", "nvdec" or a plugin's name; set_decoder)
 
     def __init__(out self, root: String, var trust: FileTrust):
         self.root = root
@@ -90,6 +92,7 @@ struct Dataset(Movable):
         self._decoders = List[Int]()
         self._used = List[Int]()
         self._tick = 0
+        self.decoder = String("auto")
 
     def __del__(deinit self):
         for i in range(len(self._decoders)):
@@ -107,6 +110,18 @@ struct Dataset(Movable):
 
     def decoders_open(self) -> Int:
         return len(self._decoders)
+
+    def set_decoder(mut self, choice: String) raises:
+        """The decoder every file is decoded with from now on: "auto" (NVDEC on a GPU, else the best registered plugin for the codec),
+        "nvdec", or a registered decoder plugin's name (OMX_E_PLUGIN for an unknown one, checked now). A new choice closes the
+        decoders open (each file reopens with it on its next frames call)."""
+        var want = choice if choice.byte_length() > 0 else String("auto")
+        check_decoder_name(want)
+        if want == self.decoder:
+            return
+        while len(self._decoders) > 0:
+            self._close_lru()
+        self.decoder = want
 
     def camera_index(self, camera: String) raises -> Int:
         for i in range(len(self.cameras)):
@@ -166,6 +181,10 @@ struct Dataset(Movable):
         var d = self._decoder(self.video_file(camera, episode), ctx)
         return (d[].height(), d[].width())
 
+    def decoder_name(mut self, camera: String, episode: Int, ctx: DeviceContext) raises -> String:
+        """The decoder that decodes `camera`'s file of `episode` (opens, and keeps, it): "nvdec", "dav1d", ..."""
+        return self._decoder(self.video_file(camera, episode), ctx)[].name.copy()
+
     def frames_size(mut self, episodes: List[Int], camera: String, ctx: DeviceContext) raises -> Tuple[Int, Int]:
         """Height and width of the frames `frames_at` returns for these rows: info.json's size of the camera, or (when it states none) the
         first file's decoder's. Opens nothing when info.json states it; a file of another size raises when it is decoded."""
@@ -201,15 +220,15 @@ struct Dataset(Movable):
             self._close_lru()
         var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
         var rp = self.trust.read_path(f, path)
-        var mem = unsafe_alloc[VideoDecoder](1)
+        var mem = unsafe_alloc[FrameDecoder](1)
         try:
-            mem.unsafe_write(VideoDecoder(rp, ctx))
+            mem.unsafe_write(FrameDecoder(rp, ctx, self.decoder))
         except e:
             mem.free()
             close_quietly(f)
             raise reword(e, rp, path)
         close_quietly(f)                                 # (the decoder keeps its own mapping of the file)
-        mem[].video.path = path
+        mem[].set_path(path)
         self._paths.append(path)
         self._decoders.append(Int(mem))
         self._used.append(self._tick)
@@ -302,7 +321,7 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
     var h = hw[0]
     var w = hw[1]
     var frame = 3 * h * w
-    var room = budget if budget >= 0 else gpu_budget(ctx)
+    var room = budget if budget >= 0 else memory_budget(ctx)
     var need = _peak_of(files, hw)
     if need > room:
         raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +

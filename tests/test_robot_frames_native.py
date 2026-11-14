@@ -4,6 +4,10 @@ The Mojo side is mojo/tools/video_probe.mojo run as a subprocess (`index`: the s
 PyAV (FFmpeg's demuxer and libdav1d on the CPU) is the independent reference, as in tests/test_robot_frames.py for the
 torchcodec path. Runs in the default environment (`pixi run test tests/test_robot_frames_native.py`); skips without the
 LeRobot files in the Hugging Face cache or without NVDEC.
+
+F-240: the decode tests run through each decoder of the engine's one decode path: `nvdec` (built in) and `dav1d` (the CPU decoder
+plugin, plugins/dav1d, built here and found through OMXCORE_PLUGIN_PATH; the probe's OMX_PROBE_DECODER picks it). dav1d's frames
+must equal NVDEC's byte for byte (AV1 decoding is bit-exact and both go through the engine's one conversion).
 """
 import glob
 import json
@@ -21,6 +25,7 @@ pq = pytest.importorskip("pyarrow.parquet")
 ROOT = Path(__file__).resolve().parent.parent
 HUB = Path(os.environ.get("HF_HUB_CACHE", Path.home() / ".cache" / "huggingface" / "hub"))
 SETS = {"so100": "lerobot/svla_so100_pickplace", "libero": "lerobot/libero"}
+DECODERS = ["nvdec", "dav1d"]
 
 
 def _root(repo):
@@ -68,21 +73,45 @@ def probe(tmp_path_factory):
     return out
 
 
-def _run(probe, *args):
-    r = subprocess.run([str(probe), *map(str, args)], capture_output=True, text=True)
+@pytest.fixture(scope="session")
+def dav1d_dir():
+    """plugins/dav1d built (bash plugins/dav1d/build.sh; publishes by rename, so xdist workers may race), its folder."""
+    r = subprocess.run(["bash", str(ROOT / "plugins/dav1d/build.sh")], capture_output=True, text=True)
+    if r.returncode != 0 and "dav1d/dav1d.h" in r.stderr:
+        pytest.skip("libdav1d's headers are not installed (dav1d/dav1d.h)")
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    return ROOT / "plugins/dav1d/build"
+
+
+@pytest.fixture(params=DECODERS)
+def decoder(request):
+    """The decoder the probe runs: "nvdec", or "dav1d" (the CPU plugin; its folder on OMXCORE_PLUGIN_PATH)."""
+    if request.param == "dav1d":
+        request.getfixturevalue("dav1d_dir")
+    return request.param
+
+
+def _env(decoder):
+    if decoder == "nvdec":
+        return None
+    return dict(os.environ, OMX_PROBE_DECODER=decoder, OMXCORE_PLUGIN_PATH=str(ROOT / "plugins" / decoder / "build"))
+
+
+def _run(probe, *args, decoder="nvdec"):
+    r = subprocess.run([str(probe), *map(str, args)], capture_output=True, text=True, env=_env(decoder))
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     return r.stdout
 
 
-def _frames(probe, tmp_path, path, times):
+def _frames(probe, tmp_path, path, times, decoder="nvdec"):
     tf = tmp_path / "times.txt"
     tf.write_text("\n".join(repr(float(t)) for t in times) + "\n")
     raw = tmp_path / "frames.raw"
-    out = _run(probe, "frames", path, tf, raw).split()
+    out = _run(probe, "frames", path, tf, raw, decoder=decoder).split()
     if out[0] == "NO_NVDEC":
         pytest.skip("no NVDEC on this machine")
     w, h, n = int(out[0]), int(out[1]), int(out[2])
-    assert n == len(times)
+    assert n == len(times) and out[5] == decoder, out
     return np.fromfile(raw, dtype=np.uint8).reshape(n, 3, h, w)
 
 
@@ -126,34 +155,34 @@ def test_demux_equals_pyav_packets(probe, name):
 
 
 @pytest.mark.parametrize("name,episode", [("so100", 7), ("libero", 120)])
-def test_gpu_frames_equal_pyav(probe, tmp_path, name, episode):
+def test_gpu_frames_equal_pyav(probe, tmp_path, name, episode, decoder):
     ds = _Set(SETS[name])
     path = ds.path(episode)
     times = ds.file_times(episode, [0.0, 0.5, 1.0, 2.25, ds.seconds(episode) - 0.2])
     times = times + [times[1], times[0]]                                  # repeats and out of order: the caller's order
-    got = _frames(probe, tmp_path, path, times)
+    got = _frames(probe, tmp_path, path, times, decoder)
     ref = _pyav(path, times)
     assert got.shape == (len(times), 3) + ref.shape[1:3]
     mad = np.abs(got.transpose(0, 2, 3, 1).astype(np.float32) - ref.astype(np.float32)).mean(axis=(1, 2, 3))
-    print(f"{name}: per-frame MAD to PyAV {np.round(mad, 3)}")
+    print(f"{name} ({decoder}): per-frame MAD to PyAV {np.round(mad, 3)}")
     assert mad.max() <= 3.0, mad
     assert (got[5] == got[1]).all() and (got[6] == got[0]).all()
 
 
-def test_dense_run_equals_pyav(probe, tmp_path):
+def test_dense_run_equals_pyav(probe, tmp_path, decoder):
     """Every frame of one SO-100 episode: decoding forward without seeks, each frame within 3/255 of PyAV's."""
     ds = _Set(SETS["so100"])
     path = ds.path(3)
     times = ds.file_times(3, [k / ds.info["fps"] for k in range(int(ds.seconds(3) * ds.info["fps"]))])
-    got = _frames(probe, tmp_path, path, times)
+    got = _frames(probe, tmp_path, path, times, decoder)
     ref = _pyav(path, times)
     mad = np.abs(got.transpose(0, 2, 3, 1).astype(np.float32) - ref.astype(np.float32)).mean(axis=(1, 2, 3))
-    print(f"dense: {len(times)} frames, max MAD {mad.max():.3f}")
+    print(f"dense ({decoder}): {len(times)} frames, max MAD {mad.max():.3f}")
     assert mad.max() <= 3.0, (mad.argmax(), mad.max())
 
 
 @pytest.mark.parametrize("name", ["so100", "libero"])
-def test_gpu_frames_rate(probe, tmp_path, name):
+def test_gpu_frames_rate(probe, tmp_path, name, decoder):
     """The reference's workload (tests/test_robot_frames.py::test_gpu_frames_rate): 10 episodes, a frame every 0.5 s.
     torchcodec measured 1,591 frames/s at 640x480; the floor here is loose because the GPU is shared."""
     ds = _Set(SETS[name])
@@ -165,12 +194,14 @@ def test_gpu_frames_rate(probe, tmp_path, name):
         times += ds.file_times(e, [k / 2 for k in range(int(ds.seconds(e) * 2))])
     tf = tmp_path / "times.txt"
     tf.write_text("\n".join(repr(t) for t in times) + "\n")
-    out = _run(probe, "bench", path, tf, 3)
+    out = _run(probe, "bench", path, tf, 3, decoder=decoder)
     if out.startswith("NO_NVDEC"):
         pytest.skip("no NVDEC on this machine")
     rates = [float(ln.split("frames/s")[1].split()[0]) for ln in out.splitlines() if ln.startswith("round")]
-    print(f"{name}: {len(times)} frames, frames/s per round {[round(r) for r in rates]}")
-    assert max(rates) > 500
+    print(f"{name} ({decoder}): {len(times)} frames, frames/s per round {[round(r) for r in rates]}")
+    # NVDEC's floor is the F-226 one; dav1d (the CPU, every core) is the no-GPU path: a floor that catches a pathology
+    # (a seek per frame, a sync per row), not a race with the GPU
+    assert max(rates) > (500 if decoder == "nvdec" else 50)
 
 
 # ---- malformed files (F-226 review): a clear error, never a crash ------------------------------------------------------
@@ -307,21 +338,22 @@ def _malformed(tmp_path):
     return out
 
 
-def _probe_fails(probe, tmp_path, *args):
-    r = subprocess.run([str(probe), *map(str, args)], capture_output=True, text=True, timeout=300)
+def _probe_fails(probe, tmp_path, *args, decoder="nvdec"):
+    r = subprocess.run([str(probe), *map(str, args)], capture_output=True, text=True, timeout=300, env=_env(decoder))
     return r.returncode, r.stdout[-2000:] + r.stderr[-2000:]
 
 
-def test_malformed_files_raise_not_crash(probe, tmp_path):
+def test_malformed_files_raise_not_crash(probe, tmp_path, decoder):
     """The brief's rule: a malformed or truncated MP4 raises a clear error and never reads past a buffer or kills the
-    process. Each probe exits with status 1 and the error's text (a crash would be a signal: a negative status)."""
+    process. Each probe exits with status 1 and the error's text (a crash would be a signal: a negative status). The
+    container is the engine's whichever decoder runs, so dav1d gets the same refusals."""
     cases = _malformed(tmp_path)
     tf = tmp_path / "times.txt"
     tf.write_text("0.0\n300.0\n")
     for name, (f, msg) in cases.items():
         rc, out = _probe_fails(probe, tmp_path, "index", f)
         assert rc == 1 and msg in out, f"{name} (index): exit {rc}\n{out}"
-        rc, out = _probe_fails(probe, tmp_path, "frames", f, tf, tmp_path / "o.raw")
+        rc, out = _probe_fails(probe, tmp_path, "frames", f, tf, tmp_path / "o.raw", decoder=decoder)
         if "NO_NVDEC" in out:
             continue
         assert rc == 1 and msg in out, f"{name} (frames): exit {rc}\n{out}"
@@ -388,7 +420,7 @@ def _shows_existing(data):
     return False
 
 
-def test_hidden_frames_equal_pyav(probe, tmp_path):
+def test_hidden_frames_equal_pyav(probe, tmp_path, decoder):
     """Pictures the parser holds (alt-refs shown later, a display delay of 2) never land in another frame's slot,
     across seeks in any order, single times and a dense run."""
     path = tmp_path / "arf.mp4"
@@ -404,12 +436,12 @@ def test_hidden_frames_equal_pyav(probe, tmp_path):
     dense = [k / fps for k in range(len(pk))]
     shuffled = list(rng.permutation(dense)[:40])
     for times in (shuffled, dense, [dense[50], dense[10], dense[95], dense[47], dense[10]]):
-        got = _frames(probe, tmp_path, path, times)
+        got = _frames(probe, tmp_path, path, times, decoder)
         ref = _pyav(path, times)
         mad = np.abs(got.transpose(0, 2, 3, 1).astype(np.float32) - ref.astype(np.float32)).mean(axis=(1, 2, 3))
         assert mad.max() <= 3.0, (np.argmax(mad), mad.max(), times[int(np.argmax(mad))])
     for t in (dense[47], dense[95], dense[3]):            # alone: a fresh seek each
-        got = _frames(probe, tmp_path, path, [t])
+        got = _frames(probe, tmp_path, path, [t], decoder)
         ref = _pyav(path, [t])
         assert np.abs(got.transpose(0, 2, 3, 1).astype(np.float32) - ref.astype(np.float32)).mean() <= 3.0, t
 
@@ -450,3 +482,34 @@ def test_ctts_demux_equals_pyav(probe, tmp_path, edit_list):
     assert len(ours) == len(ref) == n
     assert (ours[:, 2] != np.arange(n) * delta).any(), "the ctts box changed nothing"
     assert (ours[:, :3] == ref).all(), np.nonzero((ours[:, :3] != ref).any(axis=1))[0][:10]
+
+
+
+# ---- F-240: dav1d's frames are NVDEC's, byte for byte ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,episode", [("so100", 7), ("libero", 120)])
+def test_dav1d_frames_equal_nvdec(probe, tmp_path, dav1d_dir, name, episode):
+    """Sparse times, a dense run and seeks back and forth: the CPU plugin's frames equal NVDEC's exactly (AV1 is bit-exact
+    and both go through the engine's one YUV -> RGB formula; on the GPU the plugin's pictures are uploaded to the kernel).
+    Without a GPU, dav1d's CPU conversion gives the same bytes (checked with CUDA_VISIBLE_DEVICES="")."""
+    ds = _Set(SETS[name])
+    path = ds.path(episode)
+    fps = ds.info["fps"]
+    sparse = ds.file_times(episode, [0.0, 2.25, 0.5, 1.0, ds.seconds(episode) - 0.2, 0.5])
+    dense = ds.file_times(episode, [k / fps for k in range(min(int(ds.seconds(episode) * fps), 90))])
+    seeks = ds.file_times(episode, [ds.seconds(episode) - 0.3, 0.1, ds.seconds(episode) / 2, 0.0])
+    for times in (sparse, dense, seeks):
+        nv = _frames(probe, tmp_path, path, times, "nvdec")
+        dv = _frames(probe, tmp_path, path, times, "dav1d")
+        diff = np.abs(nv.astype(np.int16) - dv.astype(np.int16))
+        print(f"{name}: {len(times)} frames, max |nvdec - dav1d| {diff.max()}, MAD {diff.mean():.4f}")
+        assert diff.max() == 0, (diff.max(), diff.mean())
+    tf = tmp_path / "times.txt"
+    tf.write_text("\n".join(repr(float(t)) for t in sparse) + "\n")
+    r = subprocess.run([str(probe), "frames", path, tf, tmp_path / "cpu.raw"], capture_output=True, text=True,
+                       env=dict(_env("dav1d"), CUDA_VISIBLE_DEVICES=""))
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert r.stdout.split()[5] == "dav1d", r.stdout
+    cpu = np.fromfile(tmp_path / "cpu.raw", np.uint8)
+    nv = _frames(probe, tmp_path, path, sparse, "nvdec")
+    assert cpu.size == nv.size and (cpu.reshape(nv.shape) == nv).all(), "dav1d on the CPU differs from NVDEC"

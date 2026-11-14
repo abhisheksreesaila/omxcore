@@ -312,10 +312,11 @@ omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out)
  * the episode as omxcore.robot.frames does ([0, to - from - 1 ms]); each row's file and time come from the episodes table.
  * uint8 planar RGB (n, 3, height, width) in your order, copied into `dst` of dst_bytes >= n * 3 * height * width (height
  * and width: omx_dataset_frame_size, or info.json's video.height / video.width; every file of one call must have one size,
- * else OMX_E_FORMAT). Decoded per file on the GPU (NVDEC), the decoders kept with the dataset (at most 16). Checked before
+ * else OMX_E_FORMAT). Decoded per file by the dataset's decoder (omx_dataset_set_decoder; "auto": NVDEC on the GPU, else a CPU
+ * decoder plugin, F-240), the decoders kept with the dataset (at most 16). Checked before
  * any file is opened or anything allocated: the camera, every episode, NaN times (OMX_E_ARG), each file's folder inside
  * the dataset's folder with links resolved (OMX_E_FORMAT; the file itself may be a link), the files readable (OMX_E_IO),
- * NVDEC (OMX_E_NO_GPU), dst_bytes, and the device memory the call holds at its peak (the output, plus the largest file's
+ * a decoder that can run (OMX_E_NO_GPU: neither NVDEC nor a CPU decoder plugin), dst_bytes, and the device memory the call holds at its peak (the output, plus the largest file's
  * batch when the rows span several files; sized from info.json, or the first file when it states no size) against 90% of
  * the GPU's free memory, as omx_video_frames does (OMX_E_BUDGET: ask for fewer frames a call). An episode or camera the
  * dataset does not have is OMX_E_ARG; an episode row that names no video file for the camera OMX_E_FORMAT. */
@@ -649,7 +650,22 @@ typedef struct omx_decoder {
     omx_status (*flush)(void *self, void *session);                       /* end of stream, or before the engine seeks */
     void       (*close)(void *self, void *session);
 } omx_decoder;
-/* A picture is valid until the next receive or flush on that session. */
+/* How the engine drives a decoder (F-240; the engine keeps the MP4 container, the seek plan, batching, order, budgets and
+ * the YUV -> RGB conversion):
+ *   - open once a file, on the first frames call (codec: the sample entry, e.g. "av01"; config: the av1C configOBUs, the
+ *     sequence header; width / height: what the file states; device_id -1: host pictures are asked for);
+ *   - a run starts at a keyframe (keyframe = 1) and sends the following samples in decode order, pts the sample's
+ *     presentation time in the file's timescale; after every send the engine calls receive until OMX_DECODER_AGAIN;
+ *   - flush = end of the run: receive then hands out every picture the decoder still holds, then OMX_DECODER_AGAIN, and the
+ *     next send starts a new run at a keyframe (the engine flushes before each seek and at the end of each call);
+ *   - each picture's pts is the pts of the packet that shows it (display order); the engine matches pictures to the frames
+ *     asked for by pts alone and converts each one at once.
+ * A picture is valid until the next receive or flush on that session. The engine checks what it reads: statuses outside
+ * the contract, a layout other than I420 / NV12, NULL planes, pitches narrower than the picture, a picture size larger than
+ * the stream's, a size that changes inside a file, more pictures than packets (beyond a few) and frames never produced
+ * (a decoder that answers OMX_DECODER_AGAIN for ever) are refused with OMX_E_PLUGIN or OMX_E_UNSUPPORTED naming the
+ * decoder; plane addresses themselves are trusted. Pictures in device memory (on_device = 1) are not read from a plugin
+ * yet (OMX_E_PLUGIN); a decoder that offers only OMX_CAP_DEVICE_OUTPUT is not chosen. */
 
 /* ---- dataset readers: a source -> info JSON + the tables "episodes", "frames", "tasks" as Arrow C streams (112 bytes).
  * What the tables must hold: docs/design/robot-api.md 4.5 (the engine checks it when it opens the source). */
@@ -664,6 +680,25 @@ typedef struct omx_reader {
     omx_status (*frame_size)(void *self, void *source, const char *camera, int64_t episode, int64_t out2[2]);   /* OWN_FRAMES */
     void       (*close)(void *self, void *source);
 } omx_reader;
+
+/* ---- decoders (F-240) -------------------------------------------------------------------------------------------------
+ * Which decoder turns a file's packets into pictures. "auto": the built-in "nvdec" when this process has an NVIDIA GPU with
+ * NVDEC and the codec is one it decodes (AV1), else the first registered decoder plugin (registration order) whose codecs
+ * hold the file's and that gives host pictures (plugins/dav1d: AV1 on the CPU), else OMX_E_NO_GPU (AV1; the hint names
+ * plugins/dav1d) or OMX_E_UNSUPPORTED (another codec). A name picks that decoder. Every decoder's frames go through the
+ * engine's one conversion, so they are the same bytes for the same stream (AV1 decoding is bit-exact). Without a GPU the
+ * frames are decoded and converted on the CPU and returned in host memory (the _device calls are then OMX_E_NO_GPU).
+ * omx_video_open is unchanged: NVDEC on the GPU (OMX_E_NO_GPU without it). */
+
+/* The decoder the dataset's frames calls use from now on: "auto" (the default), "nvdec", or a registered decoder plugin's
+ * name (OMX_E_PLUGIN for none of that name). A new choice closes the decoders the dataset holds open. */
+omx_status  omx_dataset_set_decoder(omx_dataset *d, const char *name);
+/* As omx_video_open, decoded by `decoder` (NULL or "auto": the rule above). OMX_E_PLUGIN for an unknown name, OMX_E_UNSUPPORTED
+ * when that decoder does not take the file's codec, OMX_E_NO_GPU for "nvdec" (or "auto" with no decoder) without NVDEC. A video
+ * decoded on the CPU gives host frames only (omx_video_frames_device: OMX_E_NO_GPU). */
+omx_status  omx_video_open_with(const char *path, const char *decoder, omx_video **out);
+/* The name of the decoder the handle runs ("nvdec", "dav1d", ...), valid until omx_video_free; NULL for NULL. */
+const char *omx_video_decoder(omx_video *h);
 
 /* Register an in-process descriptor (it must stay valid for the process). OMX_E_PLUGIN when it breaks a rule above or its
  * kind and name are taken; OMX_E_ARG for NULL. */

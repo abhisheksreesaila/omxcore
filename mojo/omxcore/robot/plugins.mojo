@@ -73,6 +73,7 @@ comptime MAX_VERSION = 256
 comptime MAX_MODEL_ID = 4096
 comptime MAX_CODECS = 256
 comptime ENTRY_SYMBOL = "omx_plugin_entry"
+comptime NVDEC_CODECS = "av01"     # what the built-in decoder decodes (F-240: listed among its facts)
 comptime PATH_VAR = "OMXCORE_PLUGIN_PATH"
 
 
@@ -454,8 +455,11 @@ def _add_builtins(r: _RegP):
     try:
         _add(r, _check_descriptor(_builtin(KIND_READER, "lerobot", "builtin (LeRobot v3)", CAP_VIDEO_REFS | CAP_THREAD_SAFE),
                                   "builtin", String()))
-        _add(r, _check_descriptor(_builtin(KIND_DECODER, "nvdec", "builtin (NVIDIA NVDEC, av01)", CAP_DEVICE_OUTPUT),
-                                  "builtin", String()))
+        var nv = _check_descriptor(_builtin(KIND_DECODER, "nvdec", "builtin (NVIDIA NVDEC, av01)", CAP_DEVICE_OUTPUT),
+                                   "builtin", String())
+        nv.codecs = _own(NVDEC_CODECS)                    # a header-only entry has no table to read it from (F-240)
+        nv.json = _c_copy(_info_json(nv))
+        _add(r, nv^)
     except e:
         r[].refused.append(Refusal(String(), 0, String(), _reason(e)))
 
@@ -773,3 +777,37 @@ def plugin_registry_json() raises -> Int:
     if p == 0:
         raise fail(OMX_E_PLUGIN, "omx_plugin_registry_json: out of memory")
     return p
+
+
+
+# ---- decoders for the decode path (F-240) -------------------------------------------------------------------------
+
+@fieldwise_init
+struct DecoderEntry(Copyable, Movable):
+    """A registered decoder, as the engine's decode path chooses among them (robot/video/decoder.mojo)."""
+    var addr: Int           # the descriptor (const omx_decoder *)
+    var name: String
+    var codecs: String      # comma-separated sample entries ("av01")
+    var caps: UInt64
+    var table: Bool         # its size covers omx_decoder's table (a header-only entry is run by the engine: the built-in nvdec)
+    var source: String
+
+
+def decoder_entries() raises -> List[DecoderEntry]:
+    """Every registered decoder in registration order (built-ins first, then libraries in the scan's order), copied out."""
+    var r = _enter()
+    var out = List[DecoderEntry]()
+    for i in range(len(r[].entries)):
+        ref e = r[].entries[i]
+        if e.kind == KIND_DECODER:
+            out.append(DecoderEntry(e.addr, _own(e.name), _own(e.codecs), e.caps, e.size >= DECODER_SIZE, _own(e.source)))
+    _leave()
+    return out^
+
+
+def decodes(codecs: String, codec: String) -> Bool:
+    """Is `codec` one of the comma-separated `codecs` (spaces around a name ignored)?"""
+    for part in codecs.split(","):
+        if String(String(part).strip()) == codec:
+            return True
+    return False

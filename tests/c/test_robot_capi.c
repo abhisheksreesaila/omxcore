@@ -933,7 +933,11 @@ static void test_dataset(const char *root, const char *scratch, const char *othe
 
     /* frames */
     if (!omx_nvdec_available()) {
-        FAILS(omx_dataset_frames(d, "observation.images.top", &ep0, &t0, 1, &one, 1), OMX_E_NO_GPU, "NVDEC");
+        /* F-240: without NVDEC the frames come from a CPU decoder plugin when one is registered (dav1d), else OMX_E_NO_GPU */
+        if (omx_plugin_find(OMX_PLUGIN_DECODER, "dav1d") != NULL)
+            FAILS(omx_dataset_frames(d, "observation.images.top", &ep0, &t0, 1, &one, 1), OMX_E_ARG, "needed");
+        else
+            FAILS(omx_dataset_frames(d, "observation.images.top", &ep0, &t0, 1, &one, 1), OMX_E_NO_GPU, "NVDEC");
         omx_dataset_free(d);
         free(state); free(valid); free(codes);
         printf("ok dataset: no NVDEC, frames say so\n");
@@ -1564,6 +1568,68 @@ static void test_index(const char *root, const char *scratch) {
            "save / open, attach as SQL table moments, refusals\n", omx_gpu_available() ? " and the gpu" : "");
 }
 
+/* F-240: the decoder choice. omx_video_open_with / omx_video_decoder over one file, omx_dataset_set_decoder over the dataset;
+ * with the dav1d plugin registered (plugins/dav1d/build.sh), its frames equal NVDEC's byte for byte. */
+static void test_decoders(const char *root, const char *mp4) {
+    omx_video *v = NULL;
+    FAILS(omx_dataset_set_decoder(NULL, "auto"), OMX_E_HANDLE, "NULL handle");
+    FAILS(omx_video_open_with(NULL, "auto", &v), OMX_E_ARG, "path is NULL");
+    FAILS(omx_video_open_with("/nonexistent.mp4", "auto", NULL), OMX_E_ARG, "out is NULL");
+    FAILS(omx_video_open_with("/nonexistent.mp4", "auto", &v), OMX_E_IO, "cannot be opened");
+    CHECK(omx_video_decoder(NULL) == NULL, "NULL for NULL");
+    if (strcmp(mp4, "-") == 0) {
+        printf("ok decoders: no MP4 given, decode checks skipped\n");
+        return;
+    }
+    FAILS(omx_video_open_with(mp4, "no_such_decoder", &v), OMX_E_PLUGIN, "no decoder `no_such_decoder`");
+    CHECK(v == NULL, "out cleared");
+    int dav1d = omx_plugin_find(OMX_PLUGIN_DECODER, "dav1d") != NULL;
+    if (!omx_nvdec_available() || !dav1d) {
+        printf("ok decoders: refusals (nvdec %d, dav1d %d: the comparison needs both)\n", omx_nvdec_available(), dav1d);
+        return;
+    }
+    omx_video *nv = NULL, *dv = NULL;
+    OK(omx_video_open_with(mp4, NULL, &nv));
+    OK(omx_video_open_with(mp4, "dav1d", &dv));
+    CHECK(strcmp(omx_video_decoder(nv), "nvdec") == 0 && strcmp(omx_video_decoder(dv), "dav1d") == 0, "%s %s",
+          omx_video_decoder(nv), omx_video_decoder(dv));
+    int64_t w = omx_video_width(dv), h = omx_video_height(dv);
+    CHECK(w == omx_video_width(nv) && h == omx_video_height(nv) && omx_video_frame_count(dv) == omx_video_frame_count(nv), "sizes");
+    double dur = omx_video_duration(dv), times[5] = {dur / 2, 0.0, dur - 1e-3, 0.5, dur / 2};
+    size_t need = (size_t)(5 * 3 * w * h);
+    uint8_t *a = malloc(need), *b = malloc(need);
+    OK(omx_video_frames(nv, times, 5, a, (int64_t)need));
+    OK(omx_video_frames(dv, times, 5, b, (int64_t)need));
+    CHECK(memcmp(a, b, need) == 0, "dav1d's frames equal NVDEC's");
+    omx_video_free(nv);
+    omx_video_free(dv);
+    printf("ok decoders: one file through nvdec and dav1d, the same bytes (%lld x %lld)\n", (long long)w, (long long)h);
+    if (strcmp(root, "-") != 0) {
+        omx_dataset *d = NULL;
+        OK(omx_dataset_open(root, &d));
+        FAILS(omx_dataset_set_decoder(d, NULL), OMX_E_ARG, "name is NULL");
+        FAILS(omx_dataset_set_decoder(d, "no_such_decoder"), OMX_E_PLUGIN, "no decoder `no_such_decoder`");
+        int64_t eps[3] = {3, 7, 3}, hw[2];
+        double ts[3] = {0.5, 1.0, 2.0};
+        OK(omx_dataset_frame_size(d, "observation.images.top", 3, hw));
+        size_t n3 = (size_t)(3 * 3 * hw[0] * hw[1]);
+        uint8_t *x = malloc(n3), *y = malloc(n3);
+        OK(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, x, (int64_t)n3));
+        CHECK(omx_dataset_decoders_open(d) >= 1, "a decoder open");
+        OK(omx_dataset_set_decoder(d, "dav1d"));
+        CHECK(omx_dataset_decoders_open(d) == 0, "a new choice closes the decoders open");
+        OK(omx_dataset_frames(d, "observation.images.top", eps, ts, 3, y, (int64_t)n3));
+        CHECK(memcmp(x, y, n3) == 0, "the dataset's frames through dav1d equal NVDEC's");
+        OK(omx_dataset_set_decoder(d, "auto"));
+        free(x);
+        free(y);
+        omx_dataset_free(d);
+        printf("ok decoders: a dataset's frames through nvdec and dav1d, the same bytes\n");
+    }
+    free(a);
+    free(b);
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4) {
         fprintf(stderr, "usage: %s <video.mp4 or -> <scratch dir> [<LeRobot SO-100 pick-place folder or ->]\n", argv[0]);
@@ -1576,6 +1642,7 @@ int main(int argc, char **argv) {
     test_export(argc == 4 ? argv[3] : "-", argv[2]);
     test_arrow(argc == 4 ? argv[3] : "-");
     test_index(argc == 4 ? argv[3] : "-", argv[2]);
+    test_decoders(argc == 4 ? argv[3] : "-", argv[1]);
     printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
     return 0;
 }

@@ -44,6 +44,7 @@ from ...gpu import HAS_GPU, gpu_budget, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
+from .plan import want_frames, seek_plan
 from ..errors import fail, coded, budget_fail, OMX_E_ARG, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED
 
 comptime NVDEC = HAS_GPU and CompilationTarget.is_linux()
@@ -521,25 +522,15 @@ struct VideoDecoder(Movable):
         var n = len(times)
         var st = self._state()
         st[].resized = False
-        # the sample each time needs (raises for NaN or past the end before anything is decoded)
-        var target = List[Int](capacity=n)
-        for i in range(n):
-            target.append(self.video.played_at(times[i]))
+        # the sample each time needs (raises for NaN or past the end before anything is decoded), sorted by pts (plan.mojo)
+        var want = want_frames(self.video, times)
         var w = self.width()
         var h = self.height()
         var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * 3 * w * h)
         if n == 0:
             return out^
-        # and the batch's wanted list sorted by pts
-        var order = List[Int](capacity=n)
-        for i in range(n):
-            order.append(i)
-        _sort_slots(order, target, self.video.pts)
-        st[].want_pts = List[Int](capacity=n)
-        st[].want_slot = List[Int](capacity=n)
-        for i in range(n):
-            st[].want_pts.append(self.video.pts[target[order[i]]])
-            st[].want_slot.append(order[i])
+        st[].want_pts = want.pts.copy()
+        st[].want_slot = want.slot.copy()
         st[].filled = List[Bool](length=n, fill=False)
         st[].out = Int(out.unsafe_ptr())
         st[].out_len = max(n, 1) * 3 * w * h
@@ -549,22 +540,14 @@ struct VideoDecoder(Movable):
             if self._parser == 0:              # a failed reset left the session without one
                 self._new_parser()
             try:
-                # decode order: the samples needed, each run started at the keyframe before it
-                var need = List[Int](capacity=n)
-                for i in range(n):
-                    need.append(target[order[i]])
-                _sort_ints(need)
-                for j in range(len(need)):
-                    var s = need[j]
-                    if j > 0 and s == need[j - 1]:
-                        continue
-                    var key = self.video.key_before(s)
-                    # carry on from where the parser is when the samples between are the ones a seek would feed anyway
-                    if self._next < 0 or self._next < key or self._next > s:
-                        self._seek(key)
-                    while self._next <= s:
-                        self._feed(self._next, False)
-                        self._next += 1
+                # decode order: the samples needed, each run started at the keyframe before it (the engine's plan)
+                var plan = seek_plan(self.video, want.need)
+                for k in range(len(plan.sample)):
+                    if plan.seek[k]:
+                        self._seek(plan.sample[k])
+                    else:
+                        self._feed(plan.sample[k], False)
+                        self._next = plan.sample[k] + 1
                 self._flush()
                 if _unmap_all(st) == 0:
                     raise Error(st[].err)
@@ -662,56 +645,3 @@ def _release(ctx: DeviceContext, st_addr: Int, parser: Int):
     _Bytes(unsafe_from_address=st[].pkt).free()
     _ = st.take_pointee()
     st.free()
-
-
-def _sort_ints(mut xs: List[Int]):
-    """Insertion sort for small lists, else a merge sort through `_sort_slots`'s helper."""
-    var idx = List[Int](capacity=len(xs))
-    for i in range(len(xs)):
-        idx.append(i)
-    var key = xs.copy()
-    _merge_sort(idx, key)
-    for i in range(len(xs)):
-        xs[i] = key[idx[i]]
-
-
-def _sort_slots(mut order: List[Int], target: List[Int], pts: List[Int]):
-    """Sort output slots by the pts of the frame each needs (stable: equal frames keep the caller's order)."""
-    var key = List[Int](capacity=len(order))
-    for i in range(len(order)):
-        key.append(pts[target[i]])
-    _merge_sort(order, key)
-
-
-def _merge_sort(mut idx: List[Int], key: List[Int]):
-    var n = len(idx)
-    var tmp = List[Int](length=n, fill=0)
-    var width = 1
-    while width < n:
-        var lo = 0
-        while lo < n:
-            var mid = min(lo + width, n)
-            var hi = min(lo + 2 * width, n)
-            var a = lo
-            var c = mid
-            var o = lo
-            while a < mid and c < hi:
-                if key[idx[c]] < key[idx[a]]:
-                    tmp[o] = idx[c]
-                    c += 1
-                else:
-                    tmp[o] = idx[a]
-                    a += 1
-                o += 1
-            while a < mid:
-                tmp[o] = idx[a]
-                a += 1
-                o += 1
-            while c < hi:
-                tmp[o] = idx[c]
-                c += 1
-                o += 1
-            lo += 2 * width
-        for i in range(n):
-            idx[i] = tmp[i]
-        width *= 2

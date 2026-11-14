@@ -222,7 +222,7 @@ For Arrow consumers the same tables also go out zero copy through the Arrow C Da
 **Frames.** `omx_dataset_frames(d, camera, episodes, times, n, dst, dst_bytes)` returns uint8 `(n, 3, H, W)` for n
 (episode, seconds) rows, seconds from each episode's start clamped into it (`[0, to - from - 1 ms]`, as
 `omxcore.robot.frames`), in your order, from any number of files; `omx_dataset_frame_size(d, camera, episode, hw)`
-gives H and W. An NVDEC decoder per MP4 file is opened on first use and kept, at most 16 at once (one more closes the
+gives H and W. A decoder per MP4 file (NVDEC, or the one `omx_dataset_set_decoder` chose, F-240) is opened on first use and kept, at most 16 at once (one more closes the
 least recently used; `omx_dataset_decoders_open(d)` says how many are open), all closed by `omx_dataset_free`. Every
 check comes before any file is opened or anything allocated: camera, episodes and NaN times (`OMX_E_ARG`), each file
 inside the dataset's folder with links resolved, or in its Hugging Face repo's blobs (`OMX_E_FORMAT`, the trust model
@@ -653,3 +653,23 @@ caps. A Python plugin is adapted into the engine's registry when first made: an 
 whose functions are ctypes callbacks into the object (so C code, and the engine's embed pipeline in F-239, call it like a
 native one; `tests/test_robot_plugin_registry.py` calls one from C), readers and decoders a header-only entry until their
 adapters (F-241, F-240).
+
+## Video decoders (F-240)
+
+A decoder plugin is codec-level: packets in, 8-bit YUV 4:2:0 pictures out (`omx_decoder`, `omx_picture`; the header's
+"How the engine drives a decoder" has the rules). The engine keeps the MP4 file, the seek plan, batching, budgets and the
+YUV -> RGB conversion, so every decoder's frames are the same bytes. `nvdec` is built in; `plugins/dav1d` (AV1 on the CPU,
+`bash plugins/dav1d/build.sh`) is the example plugin, and with it a machine without a GPU decodes (host frames only: the
+`_device` calls are `OMX_E_NO_GPU` there).
+
+```
+omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a GPU, else the first CPU plugin for the codec */
+omx_dataset_frames(d, cam, eps, ts, n, dst, dst_bytes);
+omx_video *v;
+omx_video_open_with("file.mp4", "auto", &v);    /* omx_video_open stays NVDEC only */
+puts(omx_video_decoder(v));                     /* "nvdec" or "dav1d" */
+```
+
+A plugin's statuses, picture layout, sizes and pitches are checked, a decoder that yields pictures for ever or never is
+refused, and nothing it does wrong (short of handing out bad plane addresses) crashes the process
+(tests/test_robot_decoders.py, tests/c/decoder_misbehave.c).
