@@ -83,3 +83,4 @@
 - F-242 review PASS; readable quick-start output, README robot row, surface-check limits stated; F-242 done.
 - 2026-11-14 · W9 (t3/4ddc0538): robotics docs section, docs/site/robotics*.html (concepts, quick starts in Python / C / mx / SQL with recorded outputs, plugin guide, C reference generated from the header, limits and errors); new examples/robot/sql.py|sh; tests/test_site_robotics.py; site + examples tests 346 pass default, 120 robotics. [review]
 - W9 merged (f874377; quick-start page regenerated 12fa433): 346 default + 120 robotics site/example tests pass; review started.
+- 2026-11-14 · W9b (t3/494fb8ff): W9 review fixes: pages fit a true 375 / 360 px phone (the old test measured 500 px; now an iframe, D-W9-7 amended), mx robot errors / torch / line count / path check as the code behaves, no tickets in prose, status codes as cards on a phone, Parquet decode called word-wide not SIMD; 353 default + 127 robotics tests pass.
