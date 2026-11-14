@@ -1365,6 +1365,13 @@ print(clip.shape)                                  # (n, 3, 480, 640)
 print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `lerobot` trains on
 ```
 
+The whole flow (open, print, SQL, decode, embed, search like an episode, export) is `examples/robot/quickstart.py`, with the same flow
+in C (`quickstart.c`, through include/omxcore_robot.h) and on the command line (`quickstart.sh`, through `mx robot`) beside it: `pixi run
+robot-quickstart-py|c|sh` builds what they need and runs them (F-242; tests/test_robot_examples.py checks their output and that the
+three find the same episodes). Every public name has type hints and a docstring with a `>>>` example, which tests/test_robot_examples.py
+runs as a doctest against the cached SO-100 dataset (`ds`); the package ships `py.typed`. `scripts/check_robot_surface.py` keeps the
+verb table of docs/design/robot-api.md 2.3 one to one with `__all__`, the header and `mx robot --help`.
+
 `pixi run python` and `pixi run -e robotics python` both import this checkout's package: `scripts/activate_shim.sh` (pixi activation,
 both environments) puts a folder holding an `omxcore` link to the checkout first on PYTHONPATH (the robotics environment installs no
 omxcore; the folder is `mxframe` or a worktree's name, not `omxcore`). The rules a first session meets (F-236c):

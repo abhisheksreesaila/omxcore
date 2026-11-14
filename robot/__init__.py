@@ -16,6 +16,9 @@ print(clip.shape)                                  # (n, 3, 480, 640)
 print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `lerobot` trains on
 ```
 
+The same flow with embed and search, in Python, C and `mx robot`: examples/robot/ (`pixi run robot-quickstart-py|c|sh`). Every name
+below has type hints and a docstring with a `>>>` example (tests/test_robot_examples.py runs them); the package ships `py.typed`.
+
 The verbs (docs/design/robot-api.md 1.2):
 - `robot.open(source, *, reader="auto", revision=None, download=True, device="auto", gpu_budget=None) -> Dataset`
 - `Dataset`: `episodes` / `frames` / `tasks` / `table(name)` (pyarrow, zero copy), `sql(query, *vectors)`, `describe()`,
@@ -44,7 +47,10 @@ The package never imports torch, torchcodec or DuckDB (a test blocks them). CLI:
 """
 from __future__ import annotations
 
+import os
 import warnings
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Sequence
 
 from .dataset import Dataset, open
 from .index import Index as MomentIndex, load_index
@@ -53,58 +59,96 @@ from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, 
                      UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError,
                      PluginNotFoundError, PluginContractError)
 
+if TYPE_CHECKING:                                    # (torch is named in annotations as a string only: never imported)
+    from .dataset import Episodes
+    from .plugins import Embedder, NativePlugin
+
 
 def _deprecated(old: str, new: str):
     warnings.warn(f"omxcore.robot.{old} is deprecated and goes in the next release: use {new}", DeprecationWarning,
                   stacklevel=3)
 
 
-def open_lerobot(path_or_repo, videos: bool = True, revision: str | None = None) -> Dataset:
+def open_lerobot(path_or_repo: str | os.PathLike, videos: bool = True, revision: str | None = None) -> Dataset:
     """Deprecated: `robot.open(path_or_repo)`. The facade Dataset with the reference Dataset's other names kept (F-243b,
     robot/_compat.py `LegacyDataset`): `tasks` as a dict, `task_of(e)`, `data_files()`, `video_path(camera, chunk, file)`.
-    `videos` is accepted and unused (the engine reads video only when a verb decodes it)."""
+    `videos` is accepted and unused (the engine reads video only when a verb decodes it).
+
+    >>> old = robot.open_lerobot("lerobot/svla_so100_pickplace")      # warns DeprecationWarning
+    >>> old.tasks, old.task_of(3)
+    ({0: 'Pick up the cube and place it in the box.'}, 'Pick up the cube and place it in the box.')
+    """
     _deprecated("open_lerobot", "robot.open(path_or_repo)")
     from ._compat import open_lerobot as f
     return f(path_or_repo, revision=revision)
 
 
-def describe(ds) -> dict:
-    """Deprecated: `ds.describe()`."""
+def describe(ds: Dataset) -> dict:
+    """Deprecated: `ds.describe()`.
+
+    >>> robot.describe(ds) == ds.describe()                          # warns DeprecationWarning
+    True
+    """
     _deprecated("describe", "ds.describe()")
     from ._compat import _dataset
     return _dataset(ds).describe()
 
 
-def frames(ds, episode: int, times, camera: str | None = None, device: str = "cuda"):
-    """Deprecated: `ds.decode(episode, times).torch()`. A torch tensor uint8 (n, 3, H, W), as before."""
+def frames(ds: Dataset, episode: int, times: Sequence[float], camera: str | None = None,
+           device: str = "cuda") -> "torch.Tensor":
+    """Deprecated: `ds.decode(episode, times).torch()`. A torch tensor uint8 (n, 3, H, W), as before.
+
+    >>> import torch
+    >>> t = robot.frames(ds, 3, [0.0, 0.5])                          # warns DeprecationWarning
+    >>> tuple(t.shape), t.dtype, torch.equal(t.cpu(), torch.from_numpy(ds.decode(3, [0.0, 0.5]).numpy()))
+    ((2, 3, 480, 640), torch.uint8, True)
+    """
     _deprecated("frames", "ds.decode(episode, times) (Frames; .torch() for a tensor)")
     from ._compat import frames as f
     return f(ds, episode, times, camera=camera, device=device)
 
 
-def frames_at(ds, rows, camera: str | None = None, device: str = "cuda"):
-    """Deprecated: `ds.decode(rows).torch()`. A torch tensor uint8 (n, 3, H, W), as before."""
+def frames_at(ds: Dataset, rows: Sequence[tuple[int, float]], camera: str | None = None,
+              device: str = "cuda") -> "torch.Tensor":
+    """Deprecated: `ds.decode(rows).torch()`. A torch tensor uint8 (n, 3, H, W), as before.
+
+    >>> import torch
+    >>> tuple(robot.frames_at(ds, [(3, 0.0), (7, 2.0)]).shape)        # warns DeprecationWarning
+    (2, 3, 480, 640)
+    """
     _deprecated("frames_at", "ds.decode(rows) (Frames; .torch() for a tensor)")
     from ._compat import frames_at as f
     return f(ds, rows, camera=camera, device=device)
 
 
-def export(ds, episodes, out, repo_id: str | None = None):
-    """Deprecated: `ds.export(out, episodes=episodes)`. Returns the output folder (a Path), as before."""
+def export(ds: Dataset, episodes: Sequence[int], out: str | os.PathLike, repo_id: str | None = None) -> Path:
+    """Deprecated: `ds.export(out, episodes=episodes)`. Returns the output folder (a Path), as before.
+
+    >>> robot.export(ds, [3, 7], "picked")                           # warns DeprecationWarning
+    PosixPath('picked')
+    """
     _deprecated("export", "ds.export(out, episodes=...)")
     from ._compat import export as f
     return f(ds, episodes, out, repo_id=repo_id)
 
 
-def embed(datasets, embedder=None, *, fps: float = 1.0, camera=None, episodes=None, per_task: int = 0, batch: int = 256,
-          device=None, into=None, **old):
+def embed(datasets: "Dataset | str | os.PathLike | Sequence[Dataset | str | os.PathLike]",
+          embedder: "str | Embedder | NativePlugin | None" = None, *, fps: float = 1.0, camera: str | None = None,
+          episodes: "Episodes | dict | None" = None, per_task: int = 0, batch: int = 256, device: str | None = None,
+          into: "MomentIndex | None" = None, **old: Any) -> "MomentIndex":
     """One moments index over one or several datasets, embedded in the engine (F-239: `omx_dataset_embed`, docs/design/robot-api.md
     1.2): each dataset's moments every `1 / fps` seconds, decoded on the GPU, handed to the embedder plugin, kept with the
     embedder recorded. Returns a `MomentIndex` (`index.stats[repo]`: frames, decode_s, embed_s, wall_s per dataset). A dataset
     named twice is an ArgError (before any work).
 
-        idx = robot.embed(["lerobot/svla_so100_pickplace", "lerobot/svla_so100_stacking"], "meancolor")
-        idx.search(like=("lerobot/svla_so100_pickplace", 3), k=5)
+    >>> idx = robot.embed(["lerobot/svla_so100_pickplace"], "meancolor", episodes=range(8))
+    >>> idx, sorted(idx.stats)
+    (<Index 103 moments, 8 episodes, 48-d, omxcore/meancolor-grid4@1>, ['lerobot/svla_so100_pickplace'])
+    >>> idx.search(like=("lerobot/svla_so100_pickplace", 3), k=3).column("episode").to_pylist()
+    [1, 5, 2]
+
+    Several datasets make one index: `robot.embed(["lerobot/svla_so100_pickplace", "lerobot/svla_so100_stacking"],
+    "meancolor")`.
 
     `datasets`: a `robot.open` Dataset, a source (`robot.open` opens it), or a list of either. `embedder`: a plugin name or
     object. `episodes`: a list for every dataset, or a dict {repo: list}; `per_task`, `batch`, `device`, `camera` as `ds.embed`.

@@ -273,7 +273,18 @@ def _keep_bitmap(keep, packed, ids):
 
 
 class VectorIndex(_Handle):
-    """`omx_vec`: float32 rows, a group id per row (optional), exact top-k on the GPU or the CPU."""
+    """`omx_vec`: float32 rows, a group id per row (optional), exact top-k on the GPU or the CPU (`robot.VectorIndex`, the
+    primitive under the moments index).
+
+    >>> v = robot.VectorIndex(4, model_id="example/my-model@1")
+    >>> v.add_rows(np.eye(4, dtype=np.float32)[[0, 0, 1, 2]], groups=[3, 3, 5, 8])
+    >>> v.build()
+    >>> ids, scores = v.search([1, 0, 0, 0], k=2)
+    >>> ids.tolist(), scores.tolist()
+    ([0, 1], [1.0, 1.0])
+    >>> v.search(v.group_vector([3]), k=2, unit="group_mean", exclude=[3])[0].tolist()   # groups like group 3
+    [5, 8]
+    """
 
     def __init__(self, dim: int, model_id: str | None = None, normalized: bool = False):
         h = C.c_void_p()
@@ -283,45 +294,74 @@ class VectorIndex(_Handle):
             self.set_embedder(model_id, dim, normalized)
 
     @classmethod
-    def for_embedder(cls, embedder) -> "VectorIndex":
-        """An index that records an embedder plugin's metadata (`model_id`, `dim`, `normalized`: the plugin contract)."""
+    def for_embedder(cls, embedder: "object") -> "VectorIndex":
+        """An index that records an embedder plugin's metadata (`model_id`, `dim`, `normalized`: the plugin contract).
+
+        >>> v = robot.VectorIndex.for_embedder(robot.plugins.get("embedder", "meancolor"))
+        >>> v.model_id, v.dim, v.normalized
+        ('omxcore/meancolor-grid4@1', 48, True)
+        """
         return cls(embedder.dim, model_id=embedder.model_id, normalized=embedder.normalized)
 
-    def close(self):
+    def close(self) -> None:
+        """Free the native index; a second call does nothing.
+
+        >>> v = robot.VectorIndex(4)
+        >>> v.close(); v.closed
+        True
+        """
         if not self.closed:
             lib().omx_vec_free(self._h)
             self._h = C.c_void_p()
 
     __del__ = close
 
-    def set_embedder(self, model_id: str, dim: int, normalized: bool):
-        """Record the embedder (before any rows: the engine refuses it on an index that holds rows, OMX_E_STATE)."""
+    def set_embedder(self, model_id: str, dim: int, normalized: bool) -> None:
+        """Record the embedder (before any rows: the engine refuses it on an index that holds rows, OMX_E_STATE).
+
+        >>> v = robot.VectorIndex(4)
+        >>> v.set_embedder("example/my-model@1", 4, False)
+        >>> v.model_id
+        'example/my-model@1'
+        """
         _check(lib().omx_vec_set_embedder(self._live(), model_id.encode(), int(dim), int(bool(normalized))))
 
     @property
     def model_id(self) -> str:
+        """The recorded model ("" before `set_embedder`)."""
         return lib().omx_vec_model_id(self._live()).decode()
 
     @property
     def normalized(self) -> bool:
+        """Whether the recorded embedder makes unit-length rows (the engine then checks each row added)."""
         return bool(lib().omx_vec_normalized(self._live()))
 
     @property
     def dim(self) -> int:
+        """The rows' width."""
         return lib().omx_vec_dim(self._live())
 
     @property
     def groups(self) -> int:
+        """After `build`: the largest group id + 1 (0 without groups, or before the build)."""
         return lib().omx_vec_groups(self._live())
 
     @property
     def on_gpu(self) -> bool:
+        """True when the last `build` uploaded the index to the GPU."""
         return bool(lib().omx_vec_on_gpu(self._live()))
 
-    def __len__(self):
+    def __len__(self) -> int:
         return lib().omx_vec_rows(self._live())
 
-    def add_rows(self, vectors, groups=None):
+    def add_rows(self, vectors: np.ndarray, groups: "np.ndarray | list[int] | None" = None) -> None:
+        """Append float32 rows (n, dim) (copied), each with a group id (an episode) when `groups` is given.
+
+        >>> v = robot.VectorIndex(2)
+        >>> v.add_rows(np.array([[1, 0], [0, 1]], np.float32), groups=[7, 9])
+        >>> len(v)
+        2
+        """
         v = np.ascontiguousarray(vectors, dtype=np.float32)
         if v.ndim == 1:
             v = v.reshape(1, -1)
@@ -332,21 +372,44 @@ class VectorIndex(_Handle):
             raise ArgError(f"{len(v)} rows but {g.shape} group ids")
         _check(lib().omx_vec_add_rows(self._live(), _addr(v), len(v), None if g is None else _addr(g)))
 
-    def build(self, gpu: bool = True):
+    def build(self, gpu: bool = True) -> None:
+        """Make the index searchable after rows were added: on the GPU when `gpu` and there is one (`on_gpu` says).
+
+        >>> v = robot.VectorIndex(2)
+        >>> v.add_rows(np.array([[1, 0]], np.float32), groups=[4])
+        >>> v.build(); v.groups
+        5
+        """
         _check(lib().omx_vec_build(self._live(), int(bool(gpu))))
 
-    def group_vector(self, groups) -> np.ndarray:
+    def group_vector(self, groups: "np.ndarray | list[int]") -> np.ndarray:
+        """After `build`: the normalised mean of the groups' mean rows, the "like these groups" query.
+
+        >>> v = robot.VectorIndex(2)
+        >>> v.add_rows(np.array([[1, 0], [0, 1]], np.float32), groups=[0, 1])
+        >>> v.build(); [round(float(x), 4) for x in v.group_vector([0, 1])]
+        [0.7071, 0.7071]
+        """
         g = np.ascontiguousarray(groups, dtype=np.int64)
         out = np.empty(self.dim, np.float32)
         _check(lib().omx_vec_group_vector(self._live(), _addr(g), len(g), _addr(out)))
         return out
 
-    def search(self, q, k: int = 10, unit=UNIT_ROWS, keep=None, exclude=None, device="auto", bitmap=None):
+    def search(self, q: "np.ndarray | list[float]", k: int = 10, unit: "int | str" = UNIT_ROWS,
+               keep: "np.ndarray | None" = None, exclude: "np.ndarray | list[int] | None" = None,
+               device: "int | str" = "auto", bitmap: "np.ndarray | None" = None) -> "tuple[np.ndarray, np.ndarray]":
         """(ids int64, scores float32), best first. `unit`: UNIT_* or "rows" / "group_max" / "group_mean"; `keep` a
         boolean mask over the unit's ids (rows, or groups for group_mean), or `bitmap` the same filter already packed
         (uint8, Arrow layout: `native.bitmap(mask)`); any non-bool `keep` raises TypeError, and a length other than
         the unit's id count (rows for "rows" and "group_max", groups for "group_mean") ValueError. `exclude` group
-        ids."""
+        ids.
+
+        >>> v = robot.VectorIndex(2)
+        >>> v.add_rows(np.array([[1, 0], [0.6, 0.8], [0, 1]], np.float32), groups=[0, 0, 1])
+        >>> v.build()
+        >>> v.search([1, 0], k=2)[0].tolist(), v.search([1, 0], k=2, unit="group_max")[0].tolist()
+        ([0, 1], [0, 1])
+        """
         h = self._live()
         unit = _UNITS[unit] if isinstance(unit, str) else int(unit)
         device = _DEVICES[device] if isinstance(device, str) else int(device)
@@ -437,9 +500,16 @@ class DeviceFrames(_Handle):
 
 class Video(_Handle):
     """`omx_video`: one MP4 file, decoded on the GPU (NVDEC), or by `decoder` ("auto", "nvdec", a decoder plugin's name such as
-    "dav1d": omx_video_open_with, F-240); the session is kept between calls."""
+    "dav1d": omx_video_open_with, F-240); the session is kept between calls (`robot.Video`, the primitive under decode).
 
-    def __init__(self, path, decoder: str | None = None):
+    >>> v = robot.Video(ds.video_path(3))          # ds = robot.open("lerobot/svla_so100_pickplace")
+    >>> v.width, v.height, v.frame_count, v.decoder
+    (640, 480, 19631, 'nvdec')
+    >>> v.frames([0.0, 1.5]).shape
+    (2, 3, 480, 640)
+    """
+
+    def __init__(self, path: "str | os.PathLike", decoder: str | None = None):
         h = C.c_void_p()
         if decoder is None:
             _check(lib().omx_video_open(str(path).encode(), C.byref(h)))
@@ -455,7 +525,13 @@ class Video(_Handle):
             return "nvdec"
         return lib().omx_video_decoder(self._live()).decode()
 
-    def close(self):
+    def close(self) -> None:
+        """Close the file and its decoder session; a second call does nothing.
+
+        >>> v = robot.Video(ds.video_path(3))
+        >>> v.close(); v.closed
+        True
+        """
         if not self.closed:
             lib().omx_video_free(self._h)
             self._h = C.c_void_p()
@@ -464,22 +540,30 @@ class Video(_Handle):
 
     @property
     def width(self) -> int:
+        """Pixels across (the decoder's size once a frame was decoded)."""
         return lib().omx_video_width(self._live())
 
     @property
     def height(self) -> int:
+        """Pixels down."""
         return lib().omx_video_height(self._live())
 
     @property
     def frame_count(self) -> int:
+        """Samples in the video track."""
         return lib().omx_video_frame_count(self._live())
 
     @property
     def duration(self) -> float:
+        """Seconds: the latest time `frames` accepts."""
         return lib().omx_video_duration(self._live())
 
-    def frames(self, times) -> np.ndarray:
-        """The frame played at each time (seconds in the file), uint8 (n, 3, H, W) on the host, in the order asked."""
+    def frames(self, times: "np.ndarray | list[float]") -> np.ndarray:
+        """The frame played at each time (seconds in the file), uint8 (n, 3, H, W) on the host, in the order asked.
+
+        >>> robot.Video(ds.video_path(3)).frames([0.0, 0.5]).shape
+        (2, 3, 480, 640)
+        """
         t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
         for _ in range(2):                    # a file whose header states another size: the first call learns it and
                                               # is OMX_E_ARG ("picture size changed"); ask again at the real size
@@ -492,7 +576,12 @@ class Video(_Handle):
                     raise
         raise AssertionError("unreachable")
 
-    def frames_device(self, times) -> DeviceFrames:
+    def frames_device(self, times: "np.ndarray | list[float]") -> DeviceFrames:
+        """As `frames`, left in GPU memory: wrap them as `robot.Frames` for DLPack / CUDA array interface handoff.
+
+        >>> robot.Frames(robot.Video(ds.video_path(3)).frames_device([0.0, 0.5]))
+        <Frames (2, 3, 480, 640) uint8 on cuda:0>
+        """
         t = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
         f = C.c_void_p()
         _check(lib().omx_video_frames_device(self._live(), _addr(t), t.size, C.byref(f)))

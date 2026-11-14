@@ -277,18 +277,21 @@ the same flags and JSON, implemented over the facade, so a Python plugin works t
 
 | verb | Python (`omxcore.robot`) | C (`omxcore_robot.h`) | `mx robot` | SQL |
 | --- | --- | --- | --- | --- |
-| open | `robot.open(src, reader=, device=, gpu_budget=)` | `omx_dataset_open` / `_open_with`, `omx_dataset_set_budget`, `_set_device`, `omx_resolve_hf` | `<dataset>` argument, `--reader`, `--gpu-budget` | tables `episodes`, `frames`, `tasks` registered |
-| describe | `ds.describe()`, `repr(ds)` | `omx_dataset_describe` | `describe` | `SELECT task, count(*) FROM episodes GROUP BY task` |
-| tables | `ds.episodes`, `ds.frames`, `ds.tasks`, `ds.table(n)` | `omx_dataset_table` + `omx_result_arrow_stream` | `sql <ds> "SELECT * FROM episodes" --format parquet --out f` | `FROM episodes` |
+| open | `robot.open(src, reader=, device=, gpu_budget=)` | `omx_dataset_open` / `_open_with`, `omx_dataset_reader`, `omx_gpu_available`; planned: `omx_dataset_set_budget`, `_set_device`, `omx_resolve_hf` | `<dataset>` argument, `--reader`, `--gpu-budget` | tables `episodes`, `frames`, `tasks` registered |
+| describe | `ds.describe()`, `repr(ds)` | `omx_dataset_info_json`, `omx_dataset_robot`, `_fps`, `_episodes`, `_frame_count`, `_camera`; planned: `omx_dataset_describe` | `describe` | `SELECT task, count(*) FROM episodes GROUP BY task` |
+| tables | `ds.episodes`, `ds.frames`, `ds.tasks`, `ds.table(n)` | `omx_dataset_table` + `omx_result_arrow_stream`, `omx_dataset_table_arrow_stream` | `sql <ds> "SELECT * FROM episodes" --format parquet --out f` | `FROM episodes` |
 | sql | `ds.sql(q, *vectors)` | `omx_dataset_sql` | `sql <ds> "<SQL>" --param ...` | itself; `dot(v, ?)` nearest-k |
-| decode | `ds.decode(e, times)` / `ds.decode(rows)` -> `Frames` | `omx_dataset_decode`, `_decode_device`, `omx_frames_*` | `decode` | none (pixels never enter SQL) |
+| decode | `ds.decode(e, times)` / `ds.decode(rows)` -> `Frames` | `omx_dataset_frames`, `_frames_device`, `_frame_size`, `_set_decoder`, `omx_frames_*`; planned: `omx_dataset_decode`, `_decode_device` (D-W04's names) | `decode` | none (pixels never enter SQL) |
 | embed | `ds.embed(emb)`, `robot.embed([ds...], emb)` | `omx_dataset_embed` (+ `omx_index_add` for outside vectors) | `embed` | none |
 | index | `robot.load_index`, `index.save`, `ds.use_index` | `omx_index_open` / `_save` / `_table`, `omx_dataset_attach_index` | `--index` | table `moments` once attached |
 | search | `ds.search(...)`, `index.search(...)` | `omx_index_search` | `search` | phrase / vector: `SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE ... GROUP BY episode ORDER BY s DESC LIMIT k`; like (group means, examples left out): no SQL form |
-| export | `ds.export(out, episodes= / ranges=)` | `omx_dataset_export` | `export` | none (a later `COPY ... TO ... (FORMAT lerobot)` is out of scope) |
+| export | `ds.export(out, episodes= / ranges=)` | `omx_dataset_export`, `_export_moments` (ranges) | `export` | none (a later `COPY ... TO ... (FORMAT lerobot)` is out of scope) |
 | plugins | `robot.plugins.list / get / register` | `omx_plugin_*` | `plugins` | none |
-| errors | `OmxError` subclasses | `omx_status`, `omx_last_error`, `omx_last_error_hint` | `{"error":{code,message,hint}}` | the engine's error (`code` in `mx`) |
-| Mojo | `from omxcore.robot import open, ...` (section 3.1) | | | `sql(ds.catalog(), ...)` |
+| errors | `OmxError` subclasses | `omx_status`, `omx_status_name`, `omx_last_error`, `omx_last_error_hint`, `omx_last_error_budget` | `{"error":{code,message,hint}}` | the engine's error (`code` in `mx`) |
+| primitives | `robot.VectorIndex`, `robot.Video` | `omx_vec_*`, `omx_video_*` | none (power users: Python and C) | none |
+| Mojo | `from omxcore.robot import open_dataset, frames_at, embed, MomentIndex, export` (section 3.1) | | | `sql(ds.catalog(), ...)` |
+
+The table is checked against the code by scripts/check_robot_surface.py (tests/test_robot_surface.py, F-242): every name on every side exists (Python `__all__` and members, the header, `mx robot --help`, the Mojo package), every `mx robot` verb and public Python name is some row's, every header function is in docs/c-api.md. Names after `planned:` are designed and not built (the C half F-236 left out, D-W236-1; the facade works around each in Python): the check fails once one lands in the header, so the table moves it then. As built, Mojo opens with `open_dataset(path, reader)` (readers/, F-241), not `open` (D-W242-3).
 
 ---
 

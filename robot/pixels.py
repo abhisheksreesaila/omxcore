@@ -110,15 +110,28 @@ def _parse_device(device: str) -> tuple[str, int]:
 class Frames:
     """Decoded frames, uint8 (n, 3, H, W) planar RGB, on the host (`device == "cpu"`) or the GPU (`"cuda:N"`).
 
-    Example: `torch.from_dlpack(ds.decode(3, [0.0, 0.5]))` is a (2, 3, H, W) uint8 CUDA tensor over the engine's memory.
+    >>> px = ds.decode(3, [0.0, 0.5])               # ds = robot.open("lerobot/svla_so100_pickplace")
+    >>> px.shape, px.dtype, px.device, len(px)
+    ((2, 3, 480, 640), dtype('uint8'), 'cuda:0', 2)
+    >>> import torch
+    >>> t = torch.from_dlpack(px)                   # zero copy: a CUDA tensor over the engine's memory
+    >>> tuple(t.shape), t.dtype, t.data_ptr() == px.__cuda_array_interface__["data"][0]
+    ((2, 3, 480, 640), torch.uint8, True)
 
     Members: `shape`, `dtype`, `device`, `len()`, `numpy()`, `torch()`, `to(device)`, `__array__`, `__dlpack__`,
     `__dlpack_device__`, `__cuda_array_interface__` (device frames only), `close()` and the context manager.
     """
 
-    def __init__(self, data):
+    def __init__(self, data: "np.ndarray | _lib.DeviceFrames"):
         """Wrap host frames (a uint8 NumPy array (n, 3, H, W)) or device frames (an `_lib.DeviceFrames`); made by
-        `Dataset.decode`, not usually by hand."""
+        `Dataset.decode`, not usually by hand.
+
+        >>> robot.Frames(np.zeros((2, 3, 4, 4), np.uint8))
+        <Frames (2, 3, 4, 4) uint8 on cpu>
+        >>> robot.Frames(np.zeros((2, 4, 4), np.uint8))
+        Traceback (most recent call last):
+        omxcore.robot.errors.ArgError: OMX_E_ARG: frames are uint8 (n, 3, H, W), got uint8 (2, 4, 4)
+        """
         self._host = self._dev = None
         self._closed = False
         self._live_exports = 0
@@ -145,18 +158,22 @@ class Frames:
 
     @property
     def on_gpu(self) -> bool:
+        """True for device frames (on a CUDA device), False for host frames."""
         return self._dev is not None
 
     @property
     def ndim(self) -> int:
+        """Always 4: (n, 3, H, W)."""
         return 4
 
     @property
     def nbytes(self) -> int:
+        """The frames' size in bytes, n * 3 * H * W."""
         return int(np.prod(self.shape))
 
     @property
     def closed(self) -> bool:
+        """True once `close()` ran (or the `with` block ended)."""
         return self._closed
 
     def __len__(self) -> int:
@@ -172,7 +189,12 @@ class Frames:
     # --- copies ----------------------------------------------------------------------------------------------------
     def numpy(self) -> np.ndarray:
         """The frames as a NumPy array on the host: device frames are copied (one device-to-host copy); host frames return
-        their own array (no copy)."""
+        their own array (no copy).
+
+        >>> a = ds.decode(3, [0.0, 0.5]).numpy()
+        >>> type(a).__name__, a.shape, a.dtype
+        ('ndarray', (2, 3, 480, 640), dtype('uint8'))
+        """
         self._check()
         if self._dev is None:
             return self._host
@@ -191,7 +213,11 @@ class Frames:
 
     def to(self, device: str) -> "Frames":
         """These frames on `device`: `self` when they are there already; `"cpu"` copies device frames to the host. Host to
-        GPU is not offered yet (no upload in the C library: decode with `device="cuda"` instead)."""
+        GPU is not offered yet (no upload in the C library: decode with `device="cuda"` instead).
+
+        >>> ds.decode(3, [0.0, 0.5]).to("cpu")
+        <Frames (2, 3, 480, 640) uint8 on cpu>
+        """
         self._check()
         kind, idx = _parse_device(device)
         if kind == "cpu":
@@ -201,9 +227,14 @@ class Frames:
         raise UnsupportedError(f"Frames.to(\"{device}\") from {self.device}: the C library has no upload or device-to-device "
                                "copy (a gap recorded under F-236)", hint="decode on that device: ds.decode(..., device=\"cuda\")")
 
-    def torch(self):
+    def torch(self) -> "torch.Tensor":  # noqa: F821 (torch is imported here only)
         """A torch tensor over the same memory (zero copy: `torch.from_dlpack` for device frames, `torch.from_numpy` for host
-        frames). Imports torch."""
+        frames). Imports torch.
+
+        >>> t = ds.decode(3, [0.0, 0.5]).torch()
+        >>> tuple(t.shape), str(t.device), t.dtype
+        ((2, 3, 480, 640), 'cuda:0', torch.uint8)
+        """
         self._check()
         import torch
         return torch.from_numpy(self._host) if self._dev is None else torch.from_dlpack(self)
@@ -255,9 +286,15 @@ class Frames:
         if free:
             self._dev.release()
 
-    def close(self):
+    def close(self) -> None:
         """Give the memory back. Device frames go back to the engine once every DLPack tensor made from them is gone too,
-        after waiting for torch's / CuPy's work on the device. A second call does nothing."""
+        after waiting for torch's / CuPy's work on the device. A second call does nothing.
+
+        >>> with ds.decode(3, [0.0]) as px:
+        ...     a = px.numpy()
+        >>> px.closed, a.shape
+        (True, (1, 3, 480, 640))
+        """
         with self._lock:
             if self._closed:
                 return
@@ -270,7 +307,7 @@ class Frames:
     def __enter__(self) -> "Frames":
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc) -> None:
         self.close()
 
     def __del__(self):

@@ -12,7 +12,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import TYPE_CHECKING, Iterable, Sequence, Union
 
 import numpy as np
 import pyarrow as pa
@@ -22,6 +22,14 @@ from . import _lib
 from .errors import ArgError, BudgetError, NoGPUError, NoIndexError, PluginNotFoundError, UnsupportedError, VersionError
 from .hub import resolve
 from .pixels import Frames, _parse_device
+
+if TYPE_CHECKING:
+    from .index import Index
+    from .plugins import Embedder, NativePlugin
+
+# The forms a verb takes for "some episodes": an index, a list of them, or a table with `episode_index` (an SQL result) or
+# `episode` (a search result).
+Episodes = Union[int, Sequence[int], np.ndarray, pa.Table, pa.RecordBatch]
 
 READERS = ("lerobot",)                   # the built-in reader; reader plugins are the registry's (F-241: robot.plugins.list("reader"))
 DECODERS = ("nvdec",)                    # the built-in decoder; decoder plugins are the registry's (F-240: robot.plugins.list("decoder"))
@@ -62,14 +70,19 @@ def _resolve_device(device: str) -> str:
     return "cuda:0"
 
 
-def open(source, *, reader: str = "auto", revision: str | None = None, download: bool = True, device: str = "auto",
-         gpu_budget: int | str | None = None) -> "Dataset":
+def open(source: str | os.PathLike, *, reader: str = "auto", revision: str | None = None, download: bool = True,
+         device: str = "auto", gpu_budget: int | str | None = None) -> "Dataset":
     """Open a robot dataset where it sits: a local folder, or a Hugging Face repo id (`"lerobot/svla_so100_pickplace"`),
     resolved from the Hugging Face cache, else downloaded once into it (`download=True`, through huggingface_hub).
 
-    Example:
-        ds = robot.open("lerobot/svla_so100_pickplace")
-        ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")
+    >>> ds = robot.open("lerobot/svla_so100_pickplace")
+    >>> ds
+    <Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras observation.images.top, observation.images.wrist>
+    >>> ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task").to_pylist()
+    [{'task': 'Pick up the cube and place it in the box.', 'n': 50}]
+    >>> robot.open("lerobot/no_such_dataset", download=False)
+    Traceback (most recent call last):
+    omxcore.robot.errors.FileError: OMX_E_IO: ...
 
     `reader` (F-241): "auto" (every registered reader's probe; the built-in LeRobot v3 reader claims a folder with
     meta/info.json, and Python reader plugins, plugins/aloha_hdf5 among them, are registered first), "lerobot", or a reader
@@ -79,7 +92,8 @@ def open(source, *, reader: str = "auto", revision: str | None = None, download:
     not cached and no download), FormatError / VersionError (not a LeRobot v3 dataset; a reader's tables missing a column),
     PluginNotFoundError (no reader of that name), PluginError (a reader breaking its contract).
 
-        ds = robot.open("data/aloha_sim_insertion", reader="aloha_hdf5")     # episode_*.hdf5 files (plugins/aloha_hdf5)
+    A reader plugin by name: `robot.open("data/aloha_sim_insertion", reader="aloha_hdf5")` (episode_*.hdf5 files,
+    plugins/aloha_hdf5).
     """
     if not isinstance(reader, str) or not reader:
         raise ArgError(f"reader must be \"auto\" or a reader's name, not {reader!r}")
@@ -108,7 +122,7 @@ def open(source, *, reader: str = "auto", revision: str | None = None, download:
     return Dataset(h, root=root, repo=repo, reader=h.reader, device=dev, gpu_budget=budget)
 
 
-def _episode_list(episodes) -> list[int]:
+def _episode_list(episodes: Episodes) -> list[int]:
     """Episode indexes from a list / array, or a table with `episode_index` (an SQL result) or `episode` (a search result)."""
     if isinstance(episodes, (pa.Table, pa.RecordBatch)):
         for name in ("episode_index", "episode"):
@@ -125,9 +139,14 @@ class Dataset:
     attached index, and export. A context manager; `close()` frees the handle and its video decoders, and any method of a
     closed dataset raises `ClosedError` (tables already returned stay valid: they hold the engine's memory themselves).
 
-    Example:
-        with robot.open("lerobot/svla_so100_pickplace") as ds:
-            px = ds.decode(3, [0.0, 0.5])          # Frames (2, 3, 480, 640)
+    In the examples of its members, `ds = robot.open("lerobot/svla_so100_pickplace")`.
+
+    >>> with robot.open("lerobot/svla_so100_pickplace") as d:
+    ...     px = d.decode(3, [0.0, 0.5])
+    ...     print(px.shape, d.robot, d.fps)
+    (2, 3, 480, 640) so100 30.0
+    >>> d.closed
+    True
     """
 
     def __init__(self, handle: "_lib.Dataset", *, root: Path, repo: str, reader: str, device: str, gpu_budget: int | None):
@@ -142,20 +161,28 @@ class Dataset:
         self._index = None
 
     # --- lifetime --------------------------------------------------------------------------------------------------
-    def close(self):
-        """Free the native dataset (and its decoders). A second call does nothing."""
+    def close(self) -> None:
+        """Free the native dataset (and its decoders). A second call does nothing; any other method then raises ClosedError.
+
+        >>> d = robot.open("lerobot/svla_so100_pickplace")
+        >>> d.close(); d.close()
+        >>> d.episodes
+        Traceback (most recent call last):
+        omxcore.robot.errors.ClosedError: OMX_E_HANDLE: ...
+        """
         self._h.close()
         self._tables.clear()
         self._index = None
 
     @property
     def closed(self) -> bool:
+        """True once `close()` ran (or the `with` block ended)."""
         return self._h.closed
 
     def __enter__(self) -> "Dataset":
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc) -> None:
         self.close()
 
     def _live(self):
@@ -170,14 +197,17 @@ class Dataset:
     # --- facts -----------------------------------------------------------------------------------------------------
     @property
     def robot(self) -> str:
+        """The robot type (LeRobot's `robot_type`; "unknown" without one): `ds.robot` is `'so100'`."""
         return self._live().robot
 
     @property
     def fps(self) -> float:
+        """Frames a second (info.json's `fps`): `ds.fps` is `30.0`."""
         return self._live().fps
 
     @property
     def cameras(self) -> list[str]:
+        """The cameras (video features) in info.json's order; `decode` and `embed` default to the first."""
         return self._live().cameras
 
     @property
@@ -199,7 +229,13 @@ class Dataset:
     # --- tables ----------------------------------------------------------------------------------------------------
     def table(self, name: str) -> pa.Table:
         """The engine's table `name` ("episodes", "frames", "tasks"; "moments" once an index is attached) as a pyarrow Table, zero copy (TEXT as dictionary
-        columns: `.cast(pa.string())` for plain strings). Cached per dataset."""
+        columns: `.cast(pa.string())` for plain strings). Cached per dataset.
+
+        >>> ds.table("tasks").column("task").cast(pa.string()).to_pylist()
+        ['Pick up the cube and place it in the box.']
+        >>> ds.table("frames").num_rows
+        19631
+        """
         h = self._live()
         if name not in self._tables:
             if name == "moments":
@@ -226,12 +262,15 @@ class Dataset:
         """`task_index`, `task`."""
         return self.table("tasks")
 
-    def sql(self, query: str, *vectors, dictionary: bool = False) -> pa.Table:
+    def sql(self, query: str, *vectors: Sequence[float] | np.ndarray, dictionary: bool = False) -> pa.Table:
         """Run SQL over the dataset's tables (`episodes`, `frames`, `tasks`; `moments` with an index) in the engine; a pyarrow
         Table. Each `?` takes the next of `vectors` (float32 array-likes), e.g. nearest-k by `dot`:
 
-            ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 5', q)
-            print(ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task"))    # TEXT as plain strings
+        >>> ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task").to_pylist()     # TEXT as plain strings
+        [{'task': 'Pick up the cube and place it in the box.', 'n': 50}]
+        >>> q = np.ones(6, np.float32)
+        >>> ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 2', q).column("index").to_pylist()
+        [12265, 12250]
 
         Numbers and vectors are the engine's own buffers (zero copy). TEXT comes back as plain `string` columns, so the
         table prints, compares and converts (`to_pylist`, `to_pandas`, `polars.from_arrow`) as text; `dictionary=True` keeps
@@ -241,7 +280,12 @@ class Dataset:
         return t if dictionary else _plain_text(t)
 
     def episode(self, e: int) -> dict:
-        """One row of `episodes` as a dict (KeyError for an episode the dataset does not have)."""
+        """One row of `episodes` as a dict (KeyError for an episode the dataset does not have).
+
+        >>> ep = ds.episode(3)
+        >>> ep["length"], round(ep["seconds"], 2), ep["task"]
+        (416, 13.87, 'Pick up the cube and place it in the box.')
+        """
         ep = self.episodes
         i = pc.index(ep.column("episode_index"), int(e)).as_py()
         if i < 0:
@@ -251,7 +295,11 @@ class Dataset:
     def episode_frames(self, e: int) -> pa.Table:
         """The `frames` rows of episode `e` (its frames in the table's order, every column), zero copy when the episode's
         rows are one run of the table (its `dataset_from_index` .. `dataset_to_index`, as LeRobot v3 stores them). KeyError
-        for an episode the dataset does not have."""
+        for an episode the dataset does not have.
+
+        >>> ds.episode_frames(3).num_rows
+        416
+        """
         r = self.episode(e)
         f = self.frames
         a, b = r.get("dataset_from_index"), r.get("dataset_to_index")
@@ -263,7 +311,11 @@ class Dataset:
     def video_path(self, e: int, camera: str | None = None) -> Path:
         """The video file that holds episode `e`'s frames for `camera` (default the first camera), as the engine resolved it
         (the `<camera>.file` column of `frames`). KeyError for an unknown episode or camera; UnsupportedError for a dataset
-        whose reader hands over decoded frames (no video files)."""
+        whose reader hands over decoded frames (no video files).
+
+        >>> ds.video_path(3).relative_to(ds.root).as_posix()
+        'videos/observation.images.top/chunk-000/file-000.mp4'
+        """
         cams = self.cameras
         cam = camera or (cams[0] if cams else None)
         if cam not in cams:
@@ -279,7 +331,12 @@ class Dataset:
     def describe(self) -> dict:
         """What the dataset holds: repo, root, reader, robot, fps, episodes, frames, hours, cameras, tasks (text: episodes),
         license. Computed from the native tables (no `omx_dataset_describe` yet, a gap recorded under F-236); `license` from
-        `info`."""
+        `info`. `repr(ds)` is its one-line form; `mx robot describe` prints the same keys.
+
+        >>> d = ds.describe()
+        >>> d["episodes"], d["frames"], d["hours"], d["tasks"]
+        (50, 19631, 0.182, {'Pick up the cube and place it in the box.': 50})
+        """
         h = self._live()
         ep = self.episodes
         tasks: dict = {}
@@ -291,16 +348,22 @@ class Dataset:
                 "license": self.info.get("license")}
 
     # --- pixels ----------------------------------------------------------------------------------------------------
-    def decode(self, episodes, times: Sequence[float] | None = None, *, fps: float | None = None, camera: str | None = None,
-               device: str | None = None, decoder: str = "auto") -> Frames:
+    def decode(self, episodes: Episodes | Sequence[tuple[int, float]], times: Sequence[float] | None = None, *,
+               fps: float | None = None, camera: str | None = None, device: str | None = None, decoder: str = "auto") -> Frames:
         """Frames at moments of the dataset, uint8 (n, 3, H, W), in the order asked.
 
-            ds.decode(3)                                   # every frame of episode 3 (as LeRobotDataset / torchcodec give it)
-            ds.decode(3, fps=5)                            # episode 3 sampled at 5 frames a second: 0, 0.2, 0.4, ... s
-            ds.decode(3, [0.0, 0.5])                       # episode 3 at 0 s and 0.5 s from its start
-            ds.decode([3, 3, 7], [0.0, 0.5, 2.0])          # one episode per time
-            ds.decode(ds.sql("SELECT episode_index, timestamp FROM frames WHERE frame_index % 100 = 0"))
-            ds.decode([(3, 0.0), (7, 2.0)])                # (episode, seconds) pairs
+        >>> ds.decode(3).shape                         # every frame of episode 3 (as LeRobotDataset / torchcodec give it)
+        (416, 3, 480, 640)
+        >>> ds.decode(3, fps=5).shape                  # episode 3 sampled at 5 frames a second: 0, 0.2, 0.4, ... s
+        (70, 3, 480, 640)
+        >>> ds.decode(3, [0.0, 0.5])                   # episode 3 at 0 s and 0.5 s from its start
+        <Frames (2, 3, 480, 640) uint8 on cuda:0>
+        >>> ds.decode([3, 3, 7], [0.0, 0.5, 2.0]).shape               # one episode per time
+        (3, 3, 480, 640)
+        >>> ds.decode(ds.sql("SELECT episode_index, timestamp FROM frames WHERE frame_index % 100 = 0")).shape
+        (220, 3, 480, 640)
+        >>> ds.decode([(3, 0.0), (7, 2.0)], device="cpu")             # (episode, seconds) pairs, on the host
+        <Frames (2, 3, 480, 640) uint8 on cpu>
 
         Times are seconds from the episode's start and clamp into it. `camera` defaults to `cameras[0]`. `device`
         (default: the dataset's) "cuda" gives device Frames (zero copy into torch / CuPy / JAX), "cpu" host Frames. Decoding
@@ -358,17 +421,22 @@ class Dataset:
         return [(e, k / float(fps)) for k in range(n)]
 
     # --- embed (F-239: the pipeline in the engine) ------------------------------------------------------------------------
-    def embed(self, embedder, *, fps: float = 1.0, camera: str | None = None, episodes=None, per_task: int = 0,
-              batch: int = 256, device: str | None = None, into=None, dataset: str | None = None):
+    def embed(self, embedder: "str | Embedder | NativePlugin", *, fps: float = 1.0, camera: str | None = None,
+              episodes: Episodes | None = None, per_task: int = 0, batch: int = 256, device: str | None = None,
+              into: "Index | None" = None, dataset: str | None = None) -> "Index":
         """Embed the dataset's moments with an embedder plugin, in the engine (`omx_dataset_embed`): every `1 / fps` seconds of
         each episode, decoded (NVDEC on the GPU, else a CPU decoder plugin such as plugins/dav1d) in batches of `batch` frames
         within the memory budget, handed to the plugin, its rows
         checked (width, finite, unit length when it says so) and kept. Returns the moments index (`robot.MomentIndex`) and
         attaches it (`ds.index`, SQL table `moments`, `ds.search`).
 
-            idx = ds.embed("meancolor", fps=1)                       # a native plugin, by name
-            idx = ds.embed("embeddinggemma", per_task=5)             # a Python plugin (its model on the GPU)
-            ds.search(like=3, k=5)
+        >>> idx = ds.embed("meancolor", fps=1, episodes=range(8))      # a native plugin, by name (no model)
+        >>> idx
+        <Index 103 moments, 8 episodes, 48-d, omxcore/meancolor-grid4@1>
+        >>> ds.search(like=3, k=3).column("episode").to_pylist()
+        [1, 5, 2]
+
+        `ds.embed("embeddinggemma", per_task=5)` runs a Python plugin the same way (its model on the GPU).
 
         `embedder`: a plugin name (`robot.plugins.get("embedder", name)`) or a plugin object (Python, or a NativePlugin).
         `episodes`: a list or a table with `episode_index` (default: all); `per_task`: at most this many of them per task.
@@ -421,19 +489,23 @@ class Dataset:
 
     # --- search over an attached index (the native Index, F-237) -----------------------------------------------------
     @property
-    def index(self):
-        """The attached moments index (`robot.MomentIndex`), or None."""
+    def index(self) -> "Index | None":
+        """The attached moments index (`robot.MomentIndex`), or None (`embed` and `use_index` attach one)."""
         self._live()
         return self._index
 
-    def use_index(self, index, *, dataset: str | None = None) -> "Dataset":
+    def use_index(self, index: "str | os.PathLike | Index | pa.Table", *, dataset: str | None = None) -> "Dataset":
         """Attach a moments index for `search` and SQL: a path (Parquet saved by `MomentIndex.save` / the reference `Index.save`
         / `python -m omxcore.robot embed`), a `MomentIndex`, or the moments as a pyarrow Table. Its moments whose `dataset` is
         `dataset` (default: this dataset's repo id) are the ones this dataset searches, and become SQL table `moments`
         (`omx_dataset_attach_index`). Returns self.
 
-            ds.use_index("build/robotics/index.parquet")
-            ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode ORDER BY s DESC LIMIT 5", q)
+        >>> path = ds.embed("meancolor", episodes=range(8)).save("pool.parquet")
+        >>> ds.use_index(path).index
+        <Index 103 moments, 8 episodes, 48-d, omxcore/meancolor-grid4@1>
+        >>> q = ds.index.table.column("vector")[0].values.to_numpy()
+        >>> ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode ORDER BY s DESC LIMIT 2", q).column("episode").to_pylist()
+        [0, 1]
         """
         from .index import Index, _L
         h = self._live()
@@ -458,13 +530,18 @@ class Dataset:
         self._tables.pop("moments", None)
         return self
 
-    def search(self, *, like=None, phrase: str | None = None, vector=None, where=None, k: int = 10, unit: str = "episode",
-               embedder=None, exclude_examples: bool = True) -> pa.Table:
+    def search(self, *, like: "int | tuple[str, int] | list | None" = None, phrase: str | None = None,
+               vector: Sequence[float] | np.ndarray | None = None, where: "str | pc.Expression | np.ndarray | None" = None,
+               k: int = 10, unit: str = "episode", embedder: "str | Embedder | None" = None,
+               exclude_examples: bool = True) -> pa.Table:
         """Rank this dataset's episodes (or moments, `unit="moment"`) in the attached index, best first, as a pyarrow Table
         (dataset, episode, task, robot, score, row[, t]): `ds.index.search(...)` limited to this dataset.
 
-            ds.use_index("build/robotics/index.parquet")
-            ds.search(like=3, where="seconds > 10 AND t < 4", k=5)       # episodes like episode 3 (its examples left out)
+        >>> _ = ds.embed("meancolor", episodes=range(8))                 # or ds.use_index("pool.parquet")
+        >>> ds.search(like=3, where="seconds > 10 AND t < 4", k=3).column("episode").to_pylist()    # like episode 3 (left out)
+        [1, 5, 2]
+        >>> ds.search(like=3, k=2, unit="moment").column_names
+        ['dataset', 'episode', 'task', 'robot', 'score', 'row', 't']
 
         Exactly one of `like` (an episode, or a list: their mean vector), `phrase` (text, embedded by `embedder` or the
         plugin the index records) or `vector`. `where`: SQL over the moments' columns (dataset, robot, episode, t, task,
@@ -505,12 +582,18 @@ class Dataset:
                                   keep=keep)
 
     # --- export ----------------------------------------------------------------------------------------------------
-    def export(self, out, *, episodes=None, ranges: Iterable[tuple[int, float, float]] | None = None) -> Path:
+    def export(self, out: str | os.PathLike, *, episodes: Episodes | None = None,
+               ranges: Iterable[tuple[int, float, float]] | None = None) -> Path:
         """Write a LeRobot v3 dataset that `lerobot` loads unchanged into folder `out` (new or empty), by the engine (F-229):
         `episodes` (a list, or a table with `episode_index` / `episode`: an SQL or search result), whole and renumbered
         0..n-1, or `ranges` [(episode, t0, t1), ...], each a new episode. Video is hard-linked or copied, never re-encoded.
 
-            ds.export("out/picked", episodes=[3, 7])
+        >>> ds.export("picked", episodes=[3, 7])
+        PosixPath('picked')
+        >>> robot.open("picked").episodes.column("length").to_pylist()
+        [416, 351]
+        >>> ds.export("moments", ranges=[(3, 1.0, 4.0)])                 # one new episode: 1 s .. 4 s of episode 3
+        PosixPath('moments')
 
         An episode listed twice is an ArgError, as in the engine; only a search result (a table with `episode`, one row a
         moment) is reduced to each episode once, in order.

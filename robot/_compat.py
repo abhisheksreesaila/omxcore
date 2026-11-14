@@ -17,7 +17,9 @@ import atexit
 import json
 import tempfile
 import threading
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
 import pyarrow as pa
@@ -25,6 +27,9 @@ import pyarrow.parquet as pq
 
 from .dataset import Dataset
 from .errors import EmbedderMismatch, FormatError  # noqa: F401  (the old search module exported both)
+
+if TYPE_CHECKING:
+    from .index import Index as MomentIndex
 
 DIM = 768
 EMBEDDER_KEY = b"omxcore.embedder"
@@ -169,8 +174,15 @@ def recorded_embedder(table_or_schema) -> dict | None:
     return None if raw is None else embedder_info(json.loads(raw))
 
 
-def moments_table(dataset, robot, episodes, ts, tasks, seconds, vectors) -> pa.Table:
-    """The moments as a pyarrow table (dataset, robot, episode, t, task, seconds, vector: fixed_size_list<float32, dim>)."""
+def moments_table(dataset: Sequence[str], robot: Sequence[str], episodes: Sequence[int], ts: Sequence[float],
+                  tasks: Sequence[str], seconds: Sequence[float], vectors: np.ndarray) -> pa.Table:
+    """Deprecated (one release; `robot.moments_table`): the moments as a pyarrow table (dataset, robot, episode, t, task,
+    seconds, vector: fixed_size_list<float32, dim>), the input of the old `Index(table)`.
+
+    >>> t = robot.moments_table(["a"], ["so100"], [3], [0.0], ["pick"], [9.5], np.ones((1, 4), np.float32))
+    >>> t.column_names, t.schema.field("vector").type
+    (['dataset', 'robot', 'episode', 't', 'task', 'seconds', 'vector'], FixedSizeListType(fixed_size_list<item: float>[4]))
+    """
     v = np.ascontiguousarray(vectors, dtype=np.float32)
     flat = pa.array(v.reshape(-1))
     return pa.table({"dataset": pa.array(dataset, pa.string()), "robot": pa.array(robot, pa.string()),
@@ -184,9 +196,16 @@ class Index:
     `table`, `embedder`, `embedder_info`, and `search(query, k, where, unit)` -> a list of dicts (dataset, episode, task,
     robot, score rounded to 4 places, row[, t]), best first. `query`: a phrase, a (dataset, episode) example or a list of
     them, or a vector. `where`: SQL over the moments' columns, or a pyarrow Expression. Ranking runs in the engine.
-    `.native` is the `MomentIndex` underneath."""
+    `.native` is the `MomentIndex` underneath.
 
-    def __init__(self, table: pa.Table, device: str = "cuda", embedder=None, *, _native=None):
+    >>> path = ds.embed("meancolor", episodes=range(8)).save("pool.parquet")
+    >>> old = robot.Index.load(path)                                  # warns DeprecationWarning
+    >>> [h["episode"] for h in old.search(("lerobot/svla_so100_pickplace", 3), k=3)]
+    [1, 5, 2]
+    """
+
+    def __init__(self, table: pa.Table | None, device: str = "cuda", embedder: Any = None, *,
+                 _native: "MomentIndex | None" = None):
         from .index import Index as MomentIndex
         if _native is None:
             with tempfile.TemporaryDirectory() as d:                  # the moments handed to the engine as its Parquet
@@ -199,13 +218,19 @@ class Index:
         self.embedder = embedder
 
     @classmethod
-    def load(cls, path, device: str = "cuda", embedder=None) -> "Index":
-        """A saved pool; `embedder` (for phrase queries) must be the one the file records, if it records one."""
+    def load(cls, path: str | os.PathLike, device: str = "cuda", embedder: Any = None) -> "Index":
+        """A saved pool; `embedder` (for phrase queries) must be the one the file records, if it records one.
+
+        >>> path = ds.embed("meancolor", episodes=range(8)).save("pool.parquet")
+        >>> len(robot.Index.load(path))
+        103
+        """
         from .index import load_index
         return cls(None, device, embedder, _native=load_index(path))
 
     @property
-    def embedder(self):
+    def embedder(self) -> Any:
+        """The embedder plugin set for phrase queries (None until one is set; setting another model is EmbedderMismatch)."""
         return self._embedder
 
     @embedder.setter
@@ -218,13 +243,19 @@ class Index:
 
     @property
     def table(self) -> pa.Table:
+        """The moments table (the native index's)."""
         return self.native.table
 
     def __len__(self) -> int:
         return len(self.native)
 
-    def save(self, path):
-        """Parquet, with the embedder (when known) under `omxcore.embedder`."""
+    def save(self, path: str | os.PathLike) -> None:
+        """Parquet, with the embedder (when known) under `omxcore.embedder`.
+
+        >>> old = robot.Index.load(ds.embed("meancolor", episodes=range(8)).save("pool.parquet"))
+        >>> old.save("again.parquet"); len(robot.load_index("again.parquet"))
+        103
+        """
         if self.native.embedder is None and self.embedder_info is not None:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             t = self.table
@@ -234,7 +265,14 @@ class Index:
             return
         self.native.save(path)
 
-    def search(self, query, k: int = 10, where=None, unit: str = "episode") -> list:
+    def search(self, query: Any, k: int = 10, where: Any = None, unit: str = "episode") -> list:
+        """The old search: `query` a phrase, a (dataset, episode) example or a list of them, or a vector; a list of dicts
+        (dataset, episode, task, robot, score rounded to 4 places, row[, t]), best first.
+
+        >>> old = robot.Index.load(ds.embed("meancolor", episodes=range(8)).save("pool.parquet"))
+        >>> old.search(("lerobot/svla_so100_pickplace", 3), k=1, where="seconds > 10")
+        [{'dataset': 'lerobot/svla_so100_pickplace', 'episode': 1, 'task': 'Pick up the cube and place it in the box.', 'robot': 'so100', 'score': 1.0, 'row': 1}]
+        """
         if isinstance(query, str):
             kw = {"phrase": query, "embedder": self._embedder}
         elif isinstance(query, tuple) and len(query) == 2 and isinstance(query[0], str):

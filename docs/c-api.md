@@ -12,6 +12,7 @@ anything that can call C) connects through the same documented interface. Models
 | Python over it (ctypes, no torch) | `omxcore.robot` (`robot.open`, the facade) over the ctypes layer `omxcore.robot._lib` (`robot/_lib.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
 | The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/robot/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
+| The quick start (open, SQL, decode, embed, search, export) | `examples/robot/quickstart.c`, `pixi run robot-quickstart-c` (the same flow in Python and `mx robot` beside it; F-242) |
 | Example plugins | `plugins/embeddinggemma/` (EmbeddingGemma 2, Python, package `omx_embeddinggemma`), `plugins/meancolor/` (a native C embedder with no model: [The embed pipeline](#the-embed-pipeline-f-239)) |
 | The embed pipeline (F-239) | `mojo/omxcore/robot/embed.mojo`, `omx_dataset_embed` (header section "the embed pipeline") |
 | Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py`, `tests/c/test_robot_plugins.c` + `tests/c/plugin_fixture.c` (run by `tests/test_robot_plugin_registry.py`), `tests/c/test_robot_embed.c` (run by `tests/test_robot_embed.py`) |
@@ -840,3 +841,32 @@ Tests: `tests/test_robot_arrow_import.py` (every type, NULLs, batches, offsets, 
 `tests/test_robot_reader_plugins.py` (the contract with readers made in the test: checks, probes, misbehaviour, trust, a
 VECTORS reader indexed with no model), `tests/test_robot_aloha_hdf5.py` (the example on generated ALOHA files: SQL, decode,
 search, export refused), `tests/test_mx_robot_reader.py`.
+
+## Getters and flags, one line each (F-242)
+
+The header names every function in its own section; these small ones are not spelled out above. Each follows the getter
+rule (section "Rules that hold for every function": a NULL handle gives a value no real answer has and sets the last error).
+
+| Function | Returns |
+| --- | --- |
+| `omx_robot_abi_version()` | `OMX_ROBOT_ABI_VERSION` of the library loaded (compare with the header's to catch a stale library) |
+| `omx_gpu_available()` | 1 when the engine can use a GPU here, else 0 |
+| `omx_nvdec_available()` | 1 when NVDEC video decode works here (NVIDIA driver and GPU), else 0 |
+| `omx_vec_dim(h)`, `omx_vec_rows(h)` | the index's width, and the rows added |
+| `omx_vec_groups(h)` | after `omx_vec_build`: the largest group id + 1 (0 without groups, or before the build) |
+| `omx_vec_model_id(h)` | the model recorded by `omx_vec_set_embedder` ("" before it; owned by the handle) |
+| `omx_video_frame_count(h)` | samples in the video track |
+| `omx_frames_copy_to_host(f, dst, dst_bytes)` | copies device frames into `dst` (`n * 3 * h * w` bytes, `omx_frames_shape`); a status |
+| `omx_dataset_episodes(d)`, `omx_dataset_frame_count(d)` | rows of the `episodes` and `frames` tables |
+| `omx_dataset_fps(d)` | `meta/info.json`'s fps (a reader plugin's info); -1 for NULL |
+| `omx_dataset_camera_count(d)` | the cameras (video features), in info.json's order; `omx_dataset_camera(d, i)` names each |
+| `omx_result_column_kind(r, c)` | `OMX_KIND_*` of column `c` |
+| `omx_result_column_scale(r, c)` | a DECIMAL's places; 32 for a FLOAT the file stored as float32 |
+| `omx_result_column_dim(r, c)` | a VECTOR's values a row; 0 for other kinds |
+| `omx_index_rows(idx)`, `omx_index_episodes(idx)`, `omx_index_dim(idx)` | moments, (dataset, episode) groups, and the vectors' width |
+| `omx_index_embedder(idx, &info)` | the recorded embedder into an `omx_embedder_info` (strings owned by the handle; "" and 0 when none); a status |
+| `omx_index_embedder_json(idx)` | the `omxcore.embedder` JSON as recorded, "" when none (owned by the handle) |
+| `omx_index_table(idx, &r)` | the moments table as a result, shared with the index (no copy); free it with `omx_result_free` |
+
+`scripts/check_robot_surface.py` (run by `tests/test_robot_surface.py`) fails when a function the header declares is not
+named in this document.

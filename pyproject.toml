@@ -63,4 +63,5 @@ packages = ["omxcore", "omxcore.kernels_aot", "omxcore.robot", "mxframe"]
     "kernels.mojoc",
 ]
 "omxcore.kernels_aot" = ["*.so"]
+"omxcore.robot" = ["py.typed"]        # PEP 561: the facade's type hints are part of its API (F-242)
 

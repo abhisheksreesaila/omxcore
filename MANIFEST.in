@@ -6,6 +6,7 @@ include docs/vision-and-architecture.md
 # every module of the package (the repo root is the `omxcore` package); a hand-kept list went stale
 include *.py
 include kernels.mojoc
+include robot/py.typed
 recursive-include compat *.py
 recursive-include kernels_aot *.py *.so
 prune llm-ctx

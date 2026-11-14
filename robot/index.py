@@ -17,7 +17,9 @@ import ctypes as C
 import functools
 import json
 import threading
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 import pyarrow as pa
@@ -25,6 +27,10 @@ import pyarrow.compute as pc
 
 from . import _lib
 from .errors import ArgError, ClosedError, EmbedderMismatch
+
+if TYPE_CHECKING:
+    from .dataset import Dataset
+    from .plugins import Embedder
 
 UNITS = {"episode": 0, "moment": 1}
 QUERY_VECTOR, QUERY_LIKE = 0, 1
@@ -102,14 +108,22 @@ class Index(_lib._Handle):
     """A moments index (`omx_index`): the moments table (dataset, robot, episode, t, task, seconds, vector), the embedder that
     made the vectors, and the engine's ranking over them.
 
-        idx = robot.Index(embedder=plugin)                    # or Index(dim=768): no embedder recorded
-        idx.add(ds, episodes, times, vectors)                 # vectors made outside: float32 (n, dim)
-        idx.save("pool.parquet"); robot.load_index("pool.parquet").search(vector=q, k=5)
+    `robot.MomentIndex` (`robot.load_index`, `ds.embed` and `robot.embed` make one). Vectors made outside the engine:
+
+    >>> idx = robot.MomentIndex(dim=4)                      # or MomentIndex(embedder=plugin): the model recorded
+    >>> vectors = np.eye(4, dtype=np.float32)[[0, 1, 0, 2]]
+    >>> idx.add(ds, [3, 3, 7, 9], [0.0, 1.0, 0.0, 0.0], vectors)
+    <Index 4 moments, 3 episodes, 4-d, no embedder>
+    >>> idx.search(vector=[1, 0, 0, 0], k=2).column("episode").to_pylist()
+    [3, 7]
+    >>> robot.load_index(idx.save("pool.parquet")).search(like=3, k=1).column("episode").to_pylist()
+    [7]
     """
 
     stats: dict | None = None     # F-239: {dataset: {frames, episodes, batches, decode_s, embed_s, wall_s, on_device}} after ds.embed
 
-    def __init__(self, dim: int | None = None, *, embedder=None, _handle: C.c_void_p | None = None):
+    def __init__(self, dim: int | None = None, *, embedder: "Embedder | dict | None" = None,
+                 _handle: C.c_void_p | None = None):
         if _handle is not None:
             self._h = _handle
             return
@@ -126,8 +140,14 @@ class Index(_lib._Handle):
         self._h = h
 
     @classmethod
-    def open(cls, path) -> "Index":
-        """A saved pool (the reference's Parquet or one `save` wrote)."""
+    def open(cls, path: str | os.PathLike) -> "Index":
+        """A saved pool (the reference's Parquet or one `save` wrote); `load` is the same call. FileError when it cannot be
+        read, FormatError when it is not a moments index.
+
+        >>> path = ds.embed("meancolor", episodes=range(8)).save("pool.parquet")
+        >>> robot.MomentIndex.open(path)
+        <Index 103 moments, 8 episodes, 48-d, omxcore/meancolor-grid4@1>
+        """
         h = C.c_void_p()
         _lib._check(_L().omx_index_open(str(path).encode(), C.byref(h)))
         return cls(_handle=h)
@@ -142,7 +162,13 @@ class Index(_lib._Handle):
         return m
 
     @_locked
-    def close(self):
+    def close(self) -> None:
+        """Free the native index. A second call does nothing; other methods then raise ClosedError.
+
+        >>> idx = robot.MomentIndex(dim=4)
+        >>> idx.close(); idx.closed
+        True
+        """
         if not self.closed:
             _L().omx_index_free(self._h)
             self._h = C.c_void_p()
@@ -166,6 +192,7 @@ class Index(_lib._Handle):
     @property
     @_locked
     def dim(self) -> int:
+        """The vectors' width."""
         return _L().omx_index_dim(self._live())
 
     @property
@@ -189,8 +216,15 @@ class Index(_lib._Handle):
         return (_L().omx_index_embedder_json(self._live()) or b"").decode()
 
     @_locked
-    def check_embedder(self, embedder) -> None:
-        """EmbedderMismatch unless `embedder`'s vectors can search this index (its model, when one is recorded, and its width)."""
+    def check_embedder(self, embedder: "Embedder | dict") -> None:
+        """EmbedderMismatch unless `embedder`'s vectors can search this index (its model, when one is recorded, and its width).
+
+        >>> idx = ds.embed("meancolor", episodes=range(8))
+        >>> idx.check_embedder({"model_id": "omxcore/meancolor-grid4@1", "dim": 48, "normalized": True})
+        >>> idx.check_embedder({"model_id": "other/model", "dim": 48, "normalized": True})
+        Traceback (most recent call last):
+        omxcore.robot.errors.EmbedderMismatch: OMX_E_MISMATCH: ...
+        """
         info, keep = _info_struct(embedder)
         _lib._check(_L().omx_index_check_embedder(self._live(), C.byref(info)))
 
@@ -204,17 +238,27 @@ class Index(_lib._Handle):
             return r.to_arrow()
 
     @_locked
-    def save(self, path) -> Path:
-        """Parquet, the embedder under `omxcore.embedder` (byte for byte as it was read). Returns the path."""
+    def save(self, path: str | os.PathLike) -> Path:
+        """Parquet, the embedder under `omxcore.embedder` (byte for byte as it was read). Returns the path.
+
+        >>> ds.embed("meancolor", episodes=range(8)).save("pools/so100.parquet")
+        PosixPath('pools/so100.parquet')
+        """
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         _lib._check(_L().omx_index_save(self._live(), str(p).encode()))
         return p
 
     @_locked
-    def add(self, ds, episodes, t, vectors, *, dataset: str | None = None) -> "Index":
+    def add(self, ds: "Dataset", episodes: Sequence[int] | np.ndarray, t: Sequence[float] | np.ndarray,
+            vectors: np.ndarray, *, dataset: str | None = None) -> "Index":
         """Append moments of `ds` (a `robot.open` Dataset, or a native one): episodes[i] at t[i] seconds with vectors[i]. The
-        `dataset` column is `dataset` (default: the repo id `robot.open` resolved). Returns self."""
+        `dataset` column is `dataset` (default: the repo id `robot.open` resolved). Returns self.
+
+        >>> idx = robot.MomentIndex(dim=2).add(ds, [3, 7], [0.0, 1.5], np.array([[1, 0], [0, 1]], np.float32))
+        >>> idx.table.select(["dataset", "episode", "t"]).to_pylist()
+        [{'dataset': 'lerobot/svla_so100_pickplace', 'episode': 3, 't': 0.0}, {'dataset': 'lerobot/svla_so100_pickplace', 'episode': 7, 't': 1.5}]
+        """
         native = getattr(ds, "native", ds)
         name = dataset or getattr(ds, "repo", None)
         e = np.ascontiguousarray(episodes, np.int64).reshape(-1)
@@ -282,12 +326,18 @@ class Index(_lib._Handle):
         return e
 
     @_locked
-    def search(self, *, like=None, phrase: str | None = None, vector=None, where=None, k: int = 10, unit: str = "episode",
-               embedder=None, exclude_examples: bool = True, device: str = "auto", keep=None) -> pa.Table:
+    def search(self, *, like: "int | tuple[str, int] | list | None" = None, phrase: str | None = None,
+               vector: Sequence[float] | np.ndarray | None = None, where: "str | pc.Expression | np.ndarray | None" = None,
+               k: int = 10, unit: str = "episode", embedder: "str | Embedder | None" = None, exclude_examples: bool = True,
+               device: str = "auto", keep: np.ndarray | None = None) -> pa.Table:
         """The top k, best first, as a pyarrow Table: dataset, episode, task, robot, score, row (+ t for unit="moment").
 
-            idx.search(like=("lerobot/libero", 7), k=24)                  # episodes like that one (it is left out)
-            idx.search(vector=q, where="robot = 'panda' AND t < 5", unit="moment")
+        >>> idx = ds.embed("meancolor", episodes=range(8))
+        >>> idx.search(like=("lerobot/svla_so100_pickplace", 3), k=3).column("episode").to_pylist()   # 3 itself left out
+        [1, 5, 2]
+        >>> q = idx.table.column("vector")[0].values.to_numpy()
+        >>> idx.search(vector=q, where="episode > 0 AND t < 5", unit="moment", k=2).select(["episode", "t"]).to_pylist()
+        [{'episode': ..., 't': ...}, {'episode': ..., 't': ...}]
 
         Exactly one of `like` (a (dataset, episode) pair, or a list of them; a bare episode when the index holds one dataset),
         `phrase` (embedded by `embedder`, default the plugin the index records; another model is EmbedderMismatch) or
@@ -364,6 +414,13 @@ class Index(_lib._Handle):
         return sorted(set(pc.unique(t.column("dataset")).to_pylist()))
 
 
-def load_index(path) -> Index:
-    """A saved moments index (`Index.open`): the reference's pool format, the embedder it records checked on phrase queries."""
+def load_index(path: str | os.PathLike) -> Index:
+    """A saved moments index (`MomentIndex.open`): the reference's pool format, the embedder it records checked on phrase
+    queries.
+
+    >>> path = ds.embed("meancolor", episodes=range(8)).save("pool.parquet")
+    >>> idx = robot.load_index(path)
+    >>> len(idx), idx.embedder["plugin"]
+    (103, 'meancolor')
+    """
     return Index.open(path)
