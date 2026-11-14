@@ -224,6 +224,18 @@ Design: 1.1 · Needs: F-237, F-229, F-239 · Touches: robot/_ref/ -> tests/refer
 - [ ] `scripts/robotics/demo_server.py` and `m0_*` use `robot.open`, `ds.decode`, `robot.load_index`, `ds.export`; the demo flow (show a clip, find like it, export) works on the running demo
 - [ ] the installed package (`pip install .` into a scratch env) has no torch / torchcodec / duckdb import anywhere in `omxcore.robot`
 
+## F-244 open a dataset lazily: episodes and meta at once, data files when a query reads them [todo] (found by the F-232 harness)
+Needs: F-227 · Benchmark (busy machine, hint): the LIBERO fused flow loses to LeRobot + Polars + torchcodec only on open (all 377 data files read, ~260 ms, vs LeRobot's ~7 ms metadata open)
+- [ ] `robot.open` reads meta (info, tasks, episodes) only; the frames table is a scan over the data files, read by row group when SQL / decode / search needs them (scan_parquet with VECTOR support, or the dataset's own lazy table)
+- [ ] answers unchanged (tests/test_robot_dataset_native.py, the harness's equality checks); open time on LIBERO reported
+
+## F-245 vectors in SQL, the rest of the verbs [todo] (found by the F-232 harness)
+Needs: F-225
+- [ ] by example in SQL (the group-mean unit): e.g. `ORDER BY dot(mean_by(v, episode), ?)` or a documented table function; equal to VectorIndex VEC_GROUP_MEAN
+- [ ] a VECTOR's elements and aggregates: `v[i]`, `avg(v)` / `min` / `max` element-wise, `length` (state / action analytics), equal to DuckDB's list / array functions
+- [ ] SQL over any table or Parquet file through the C interface (today only a LeRobot dataset's three tables)
+- [ ] vectors handed to the index from GPU memory (a device pointer on the engine's context), no host round trip
+
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
 - Paused (owner 2026-11-13): performance is close enough to DuckDB to stand on; robotics comes first. Held, not dropped: the Q8/Q9 big-table probe (the memory-bound item below: radix-partitioned builds, prefetching the probe's bucket a block ahead). It is days of work across the probe and build code with a full sweep on both machines, and a bitmap prefilter alone would barely help Q9, where nearly every probe finds a partner (the cost is cache misses, not rejected rows). Resume here, then the baseline scorecard (TPC-H + random, CPU and GPU, Linux and M4, against DuckDB) and the deeper Linux / Mac work (NVDEC, io_uring, pinned memory; unified memory, VideoToolbox). Measure before tuning, kernel by kernel (lessons: "profile before tuning, and measure by the thing that is actually the limit").
