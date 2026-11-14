@@ -1858,6 +1858,14 @@ def sql(mut catalog: Catalog, text: String, options: PlannerOptions = PlannerOpt
     return sql_with(catalog, text, RulePlanner(), options)
 
 
+def sql_params(mut catalog: Catalog, text: String, params: List[List[Float32]], options: PlannerOptions = PlannerOptions()) raises -> SqlResult:
+    """F-225: `sql` with values for the query's parameters `?`, in the order they are written: a float32 query vector each, as in
+    `SELECT id, dot(v, ?) AS s FROM t WHERE ... ORDER BY s DESC LIMIT 10` (docs/omxcore-mojo-api.md, Vectors)."""
+    var o = options.copy()
+    o.params = params.copy()
+    return sql_with(catalog, text, RulePlanner(), o)
+
+
 def preview(mut catalog: Catalog, name: String, rows: Int = 100, options: PlannerOptions = PlannerOptions()) raises -> SqlResult:
     """F-160: the first `rows` rows of view `name` (the sheet's preview of one step). The LIMIT goes into the view's own query, so the engine stops
     there (a scan stops reading, a sort keeps a top-N) instead of building the whole view first; the views it reads come from the cache when unchanged.

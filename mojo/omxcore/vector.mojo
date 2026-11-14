@@ -375,11 +375,14 @@ struct VectorIndex(Movable):
 
 # ---- CPU ---------------------------------------------------------------------------------------------------------
 
+comptime _FP = UnsafePointer[Float32, MutAnyOrigin]
+
+
 @always_inline
-def _dot(data: List[Float32], off: Int, q: List[Float32], dim: Int) -> Float32:
+def _dot(data: _FP, off: Int, q: List[Float32], dim: Int) -> Float32:
     comptime W = 16
     var acc = SIMD[DType.float32, W](0)
-    var p = data.unsafe_ptr() + off
+    var p = data + off
     var qp = q.unsafe_ptr()
     var d = 0
     while d + W <= dim:
@@ -420,30 +423,60 @@ def _top(scores: List[Float32], k: Int) -> List[Hit]:
 
 
 def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8]) -> List[Hit]:
+    if unit == VEC_GROUP_MEAN:
+        return search_host(_FP(unsafe_from_address=Int(idx.gmean.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
+                           idx.order, idx.offs, idx.n_groups)
+    return search_host(_FP(unsafe_from_address=Int(idx.data.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
+                       idx.order, idx.offs, idx.n_groups)
+
+
+def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8], group: List[Int],
+                order: List[Int32], offs: List[Int32], n_groups: Int) -> List[Hit]:
+    """The CPU search over `n` row-major float32 vectors at `data` (the caller keeps them alive): VectorIndex's, and nearest-k SQL's over a
+    VECTOR column (F-225). VEC_ROWS ranks the n rows (`group` empty, or a group id per row filtered by `gkeep`); VEC_GROUP_MAX ranks the
+    `n_groups` groups by their best kept row (`order` / `offs`: the rows of each group, see `group_order`); VEC_GROUP_MEAN ranks the n
+    vectors as groups (`keep` and `gkeep` both by id)."""
     var ninf = _neg_inf()
     var scores = List[Float32]()
     if unit == VEC_ROWS:
-        for r in range(idx.rows()):
-            var ok = _keep_bit(keep, r) and (len(gkeep) == 0 or _keep_bit(gkeep, idx.group[r]))
-            var s = _dot(idx.data, r * idx.dim, q, idx.dim) if ok else ninf
+        for r in range(n):
+            var ok = _keep_bit(keep, r) and (len(gkeep) == 0 or len(group) == 0 or _keep_bit(gkeep, group[r]))
+            var s = _dot(data, r * dim, q, dim) if ok else ninf
             scores.append(s if s == s else ninf)
     elif unit == VEC_GROUP_MAX:
-        for g in range(idx.n_groups):
+        for g in range(n_groups):
             var best = ninf
             if _keep_bit(gkeep, g):
-                for j in range(Int(idx.offs[g]), Int(idx.offs[g + 1])):
-                    var r = Int(idx.order[j])
+                for j in range(Int(offs[g]), Int(offs[g + 1])):
+                    var r = Int(order[j])
                     if _keep_bit(keep, r):
-                        var s = _dot(idx.data, r * idx.dim, q, idx.dim)
+                        var s = _dot(data, r * dim, q, dim)
                         if s == s:
                             best = max(best, s)
             scores.append(best)
     else:
-        for g in range(idx.n_groups):
+        for g in range(n):
             var ok = _keep_bit(keep, g) and _keep_bit(gkeep, g)
-            var s = _dot(idx.gmean, g * idx.dim, q, idx.dim) if ok else ninf
+            var s = _dot(data, g * dim, q, dim) if ok else ninf
             scores.append(s if s == s else ninf)
     return _top(scores, k)
+
+
+def group_order(group: List[Int], n_groups: Int) -> Tuple[List[Int32], List[Int32]]:
+    """The rows of each group, stable: (order, offs), group g's rows being order[offs[g] .. offs[g + 1]) (VectorIndex.build's layout)."""
+    var count = List[Int32](length=n_groups + 1, fill=0)
+    for g in group:
+        count[g + 1] += 1
+    for g in range(n_groups):
+        count[g + 1] += count[g]
+    var offs = count.copy()
+    var order = List[Int32](length=len(group), fill=0)
+    var at = count^
+    for r in range(len(group)):
+        var g = group[r]
+        order[Int(at[g])] = Int32(r)
+        at[g] += 1
+    return (order^, offs^)
 
 
 # ---- GPU host side -------------------------------------------------------------------------------------------------
@@ -494,8 +527,20 @@ def _free_device(addr: Int):
 def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8]) raises -> List[Hit]:
     comptime if HAS_GPU:
         var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=idx._dev)
-        ref ctx = dev[].ctx
-        var dim = idx.dim
+        if unit == VEC_GROUP_MEAN:
+            return search_device(dev[].ctx, Int(dev[].gmean.unsafe_ptr()), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, 0, 0, 0, idx.n_groups)
+        return search_device(dev[].ctx, Int(dev[].vecs.unsafe_ptr()), idx.rows(), idx.dim, q, k, unit, keep, gkeep, Int(dev[].group.unsafe_ptr()),
+                             Int(dev[].order.unsafe_ptr()), Int(dev[].offs.unsafe_ptr()), idx.n_groups)
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8],
+                  group_a: Int, order_a: Int, offs_a: Int, n_groups: Int) raises -> List[Hit]:
+    """The GPU search (F-225): `n` row-major float32 vectors at device address `vecs` on `ctx`'s device, each row's group id (int32) at
+    `group_a`, the rows by group at `order_a` / `offs_a` (int32, `group_order`'s layout; VEC_GROUP_MAX only), all device memory the caller
+    keeps alive. VEC_GROUP_MEAN takes the n vectors as the groups (group_a 0). Same units, filters and ties as `search_host`."""
+    comptime if HAS_GPU:
         var qb = ctx.enqueue_create_buffer[DType.float32](dim)
         ctx.enqueue_copy(dst_buf=qb, src_ptr=q.unsafe_ptr())
         var kb = ctx.enqueue_create_buffer[DType.uint8](max(len(keep), 1))
@@ -506,31 +551,30 @@ def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
         if len(gkeep) > 0:
             ctx.enqueue_copy(dst_buf=gk, src_ptr=gkeep.unsafe_ptr())
         var gkeep_a = Int64(Int(gk.unsafe_ptr())) if len(gkeep) > 0 else Int64(0)
-        var n = idx.rows()
-        var m = n if unit == VEC_ROWS else idx.n_groups
+        var m = n if unit == VEC_ROWS else n_groups
         var sb = ctx.enqueue_create_buffer[DType.float32](max(m, 1))
         var ib = ctx.enqueue_create_buffer[DType.int32](max(m, 1))
         var wpb = _BLOCK // _WARP
-        var group_a = Int64(Int(dev[].group.unsafe_ptr()))
+        var group_i = Int64(group_a)
         var q_a = Int64(Int(qb.unsafe_ptr()))
         if unit == VEC_ROWS:
-            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].vecs.unsafe_ptr())), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
-                keep_a, gkeep_a, group_a, Int64(n), Int64(dim), grid_dim=ceildiv(n, wpb), block_dim=_BLOCK)
+            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
+                keep_a, gkeep_a, group_i, Int64(n), Int64(dim), grid_dim=ceildiv(max(n, 1), wpb), block_dim=_BLOCK)
         elif unit == VEC_GROUP_MAX:
             # every row scored in parallel (filtered rows and rows of excluded groups -inf), then each group's max
             var rs = ctx.enqueue_create_buffer[DType.float32](max(n, 1))
             var ri = ctx.enqueue_create_buffer[DType.int32](max(n, 1))
-            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].vecs.unsafe_ptr())), q_a, Int64(Int(rs.unsafe_ptr())), Int64(Int(ri.unsafe_ptr())),
-                keep_a, gkeep_a, group_a, Int64(n), Int64(dim), grid_dim=ceildiv(n, wpb), block_dim=_BLOCK)
-            ctx.enqueue_function[_segmax_kernel](Int64(Int(rs.unsafe_ptr())), Int64(Int(dev[].order.unsafe_ptr())), Int64(Int(dev[].offs.unsafe_ptr())),
-                Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), Int64(m), grid_dim=ceildiv(m, wpb), block_dim=_BLOCK)
+            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(rs.unsafe_ptr())), Int64(Int(ri.unsafe_ptr())),
+                keep_a, gkeep_a, group_i, Int64(n), Int64(dim), grid_dim=ceildiv(max(n, 1), wpb), block_dim=_BLOCK)
+            ctx.enqueue_function[_segmax_kernel](Int64(Int(rs.unsafe_ptr())), Int64(order_a), Int64(offs_a),
+                Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), Int64(m), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
             ctx.synchronize()
             _ = rs^
             _ = ri^
         else:
             # the group means are the rows; keep filters groups, gkeep takes out empty and excluded ones (group id = row id)
-            ctx.enqueue_function[_scores_kernel](Int64(Int(dev[].gmean.unsafe_ptr())), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
-                keep_a, gkeep_a, Int64(0), Int64(m), Int64(dim), grid_dim=ceildiv(m, wpb), block_dim=_BLOCK)
+            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
+                keep_a, gkeep_a, Int64(0), Int64(m), Int64(dim), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
         # exact top-k: tiles of 2,048 sorted in shared memory, the winners merged until one tile is left
         var cur_s = sb^
         var cur_i = ib^
@@ -562,5 +606,48 @@ def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
                 break
             out.append(Hit(Int(hi[j]), hs[j]))
         return out^
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def search_device_grouped(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8],
+                          group: List[Int], n_groups: Int) raises -> List[Hit]:
+    """`search_device` over vectors already on the device (a DeviceTable's VECTOR column, F-225), with the group ids given on the host:
+    they and their order are uploaded for this search (int32), used, and freed. `group` empty: no groups (VEC_ROWS)."""
+    comptime if HAS_GPU:
+        if len(group) == 0:
+            return search_device(ctx, vecs, n, dim, q, k, unit, keep, List[UInt8](), 0, 0, 0, 0)
+        var g32 = List[Int32](length=len(group), fill=0)
+        for r in range(len(group)):
+            g32[r] = Int32(group[r])
+        var lay = group_order(group, n_groups)
+        var gb = ctx.enqueue_create_buffer[DType.int32](max(len(g32), 1))
+        ctx.enqueue_copy(dst_buf=gb, src_ptr=g32.unsafe_ptr())
+        var ob = ctx.enqueue_create_buffer[DType.int32](max(len(lay[0]), 1))
+        if len(lay[0]) > 0:
+            ctx.enqueue_copy(dst_buf=ob, src_ptr=lay[0].unsafe_ptr())
+        var fb = ctx.enqueue_create_buffer[DType.int32](max(len(lay[1]), 1))
+        ctx.enqueue_copy(dst_buf=fb, src_ptr=lay[1].unsafe_ptr())
+        ctx.synchronize()
+        _ = g32^
+        var hits = search_device(ctx, vecs, n, dim, q, k, unit, keep, List[UInt8](), Int(gb.unsafe_ptr()), Int(ob.unsafe_ptr()),
+                                 Int(fb.unsafe_ptr()), n_groups)
+        _ = gb^
+        _ = ob^
+        _ = fb^
+        _ = lay^
+        return hits^
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def upload_vectors(ctx: DeviceContext, data: UnsafePointer[Float32, _], count: Int) raises -> DeviceBuffer[DType.float32]:
+    """`count` float32 values to a new device buffer on `ctx` (synchronized: the host values may change after it returns)."""
+    comptime if HAS_GPU:
+        var b = ctx.enqueue_create_buffer[DType.float32](max(count, 1))
+        if count > 0:
+            ctx.enqueue_copy(dst_buf=b, src_ptr=data)
+        ctx.synchronize()
+        return b^
     else:
         raise Error(NO_GPU_MESSAGE)

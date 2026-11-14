@@ -67,8 +67,10 @@ struct PlannerOptions(Copyable, Movable):
     var keep_at: Int                         # F-205: the address of the caller's n flag bytes, which a `keep_flags` row query fills (0: none)
     var device_table: Optional[DeviceTable]  # the table's copy already on the device (as `Query.on_device`); None: the table is uploaded for this query
     var join_est_rows: Int                   # F-217: the multi-way planner's estimate of its last join's rows out, for that join's aggregate (-1: none)
+    var params: List[List[Float32]]          # F-225: the values of the query's parameters `?`, in the order they are written (`sql_params`): a query vector each
 
     def __init__(out self):
+        self.params = List[List[Float32]]()
         self.sort_budget = 0
         self.sort_run_rows = 0
         self.spill_dir = String()

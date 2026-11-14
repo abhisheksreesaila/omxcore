@@ -13,14 +13,14 @@ from .csvscan import CsvReport, CsvFailure
 from .frame import Frame, Formula
 from .floatfmt import float_text
 from .gpu import DeviceTable, gpu_available, gpu_device
-from .vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K
+from .vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, search_host, search_device, group_order
 from .sql import parse_sql, SqlStatement
 from .bind import Catalog, ViewSource, SqlSource, BoundQuery, bind_sql, SRC_TABLE, SRC_FRAME, SRC_SCAN
 from .planner import (Planner, RulePlanner, PlannerOptions, PhysicalPlan, KeyLayout, Stats, ColStat, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, GROUP_RUNS, BUILD_AUTO, BUILD_LEFT, BUILD_RIGHT, JoinStats, JoinPlan, JoinStep, rule_join_order,
                       G_NONE, G_DENSE, G_HASHED)
 from .plan import LogicalPlan, PlanNode, build_plan
 from .sqlexec import SqlResult
-from .sqlquery import sql, sql_with, sql_to_parquet, sql_to_parquet_with, preview
+from .sqlquery import sql, sql_with, sql_params, sql_to_parquet, sql_to_parquet_with, preview
 from .sql import parse_query, query_files, SqlQuery
 from .window import (Window, WindowFn, UNBOUNDED_PRECEDING, UNBOUNDED_FOLLOWING, CURRENT_ROW, row_number, rank, dense_rank, percent_rank, cume_dist, ntile, lag, lead,
                      first_value, last_value, nth_value)      # F-168
