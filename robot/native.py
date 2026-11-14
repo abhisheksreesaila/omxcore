@@ -503,7 +503,11 @@ class Dataset(_Handle):
             lib().omx_dataset_free(self._h)
             self._h = C.c_void_p()
 
-    __del__ = close
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:                     # interpreter exit: ctypes or the library may already be torn down
+            pass
 
     @property
     def episodes(self) -> int:

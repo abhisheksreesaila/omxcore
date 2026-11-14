@@ -930,6 +930,76 @@ static int exists_path(const char *p) {
     return f != NULL;
 }
 
+/* F-229 review: the whole file's bytes (malloc'd; *n its size), NULL when it cannot be read */
+static unsigned char *slurp(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *b = malloc(len > 0 ? (size_t)len : 1);
+    *n = fread(b, 1, (size_t)len, f);
+    fclose(f);
+    return b;
+}
+
+/* F-229 review: a copy of SO-100 (make_copy, plus the top camera's MP4 hard-linked and meta/stats.json copied byte for byte, so a
+   regression cannot write into the Hugging Face cache) whose info.json names these video and data templates */
+static void make_probe(const char *root, const char *dst, const char *video_path, const char *data_path) {
+    char cmd[9000], a[4200], b[4200], json[2048];
+    make_copy(root, dst, video_path, "so100", 0);
+    snprintf(a, sizeof a, "%s/videos/observation.images.top/chunk-000/file-000.mp4", root);
+    snprintf(b, sizeof b, "%s/videos/observation.images.top/chunk-000", dst);
+    make_dir(b);
+    snprintf(b, sizeof b, "%s/videos/observation.images.top/chunk-000/file-000.mp4", dst);
+    place(a, b);
+    snprintf(cmd, sizeof cmd, "cp -L '%s/meta/stats.json' '%s/meta/stats.json'", root, dst);
+    CHECK(system(cmd) == 0, "copy stats.json");
+    snprintf(json, sizeof json,
+             "{\"codebase_version\": \"v3.0\", \"robot_type\": \"so100\", \"fps\": 30, \"total_episodes\": 50, \"total_frames\": 19631, "
+             "\"video_path\": \"%s\", \"data_path\": \"%s\", \"features\": {\"observation.images.top\": {\"dtype\": \"video\", \"shape\": [480, 640, 3]}}}",
+             video_path, data_path);
+    snprintf(a, sizeof a, "%s/meta/info.json", dst);
+    write_file(a, json, strlen(json));
+}
+
+static void test_export_paths(const char *root, const char *scratch) {
+    char src[4096], out[4096], path[4200];
+    const char *vid = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4";
+    const char *dat = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet";
+    const char *videos[] = {"meta/stats.json", vid, vid};
+    const char *datas[] = {dat, "videos/observation.images.top/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4", "meta/info.parquet"};
+    const char *words[] = {"not a .mp4 file", "not a .parquet file", "under meta/"};
+    int64_t eps[1] = {0};
+    for (int i = 0; i < 3; i++) {
+        snprintf(src, sizeof src, "%s/probe_%d", scratch, i);
+        make_probe(root, src, videos[i], datas[i]);
+        snprintf(path, sizeof path, "%s/meta/stats.json", src);
+        size_t n0 = 0, n1 = 0;
+        unsigned char *before = slurp(path, &n0);
+        omx_dataset *d = NULL;
+        OK(omx_dataset_open(src, &d));
+        snprintf(out, sizeof out, "%s/probe_out_%d", scratch, i);
+        FAILS(omx_dataset_export(d, eps, 1, out), OMX_E_ARG, words[i]);
+        CHECK(!exists_path(out), "a refused export writes nothing");
+        unsigned char *after = slurp(path, &n1);
+        CHECK(before && after && n0 == n1 && memcmp(before, after, n0) == 0, "the source's meta/stats.json unchanged (probe %d)", i);
+        free(before); free(after);
+        omx_dataset_free(d);
+    }
+    /* an error mid-write (the data file's folder is the camera's MP4, written first): OMX_E_IO, and nothing of the export is left */
+    snprintf(src, sizeof src, "%s/probe_mid", scratch);
+    make_probe(root, src, vid, "videos/observation.images.top/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4/d.parquet");
+    omx_dataset *d = NULL;
+    OK(omx_dataset_open(src, &d));
+    snprintf(out, sizeof out, "%s/probe_mid_out/x", scratch);
+    FAILS(omx_dataset_export(d, eps, 1, out), OMX_E_IO, "I/O");
+    snprintf(out, sizeof out, "%s/probe_mid_out", scratch);
+    CHECK(!exists_path(out), "a failed export leaves no folder it made");
+    omx_dataset_free(d);
+    printf("ok export: paths that are not the export's own refused, the source unchanged; a failed export removes what it wrote\n");
+}
+
 static void test_export(const char *root, const char *scratch) {
     char out[2048], path[4096];
     int64_t eps[3] = {31, 4, 17};
@@ -973,6 +1043,7 @@ static void test_export(const char *root, const char *scratch) {
     omx_dataset_free(e);
     omx_dataset_free(d);
     printf("ok export: episodes and moments written and opened again, refusals\n");
+    test_export_paths(root, scratch);
 }
 
 int main(int argc, char **argv) {

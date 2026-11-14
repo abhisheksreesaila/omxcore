@@ -2,11 +2,16 @@
 # tasks, info.json totals, stats.json, video files linked byte for byte; the moments form (rows sliced, re-based, frames on the GPU equal the
 # source's at the same times); every refusal; and the Parquet writer's pyarrow style read back by the engine. lerobot loading the export and
 # equality with the Python reference: tests/test_robot_export_native.py. Datasets come from the Hugging Face cache (skipped when absent).
-from std.os import getenv, listdir, makedirs
-from std.os.path import exists, isfile, realpath
+# F-229 review: info.json paths that would make the export write through a link into the source (a video path onto meta/stats.json, a data
+# path onto a camera's video or into meta/) are refused and the source's bytes stay; an error mid-write leaves `out` as it was; the
+# per-episode stats are list<double> (exact float64) and the cameras' are the source's, exactly; the reader's exact mode reads (C, 1, 1).
+from std.os import getenv, listdir, makedirs, lstat
+from std.os.path import exists, isfile, isdir, realpath
+from std.ffi import external_call
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
-from omxcore import Table, INT, TEXT, FLOAT, VECTOR, F32_COLUMN, write_parquet, read_parquet, ParquetStyle, nvdec_available
+from omxcore import Table, INT, TEXT, FLOAT, VECTOR, F32_COLUMN, VEC_F64, VEC_I64, VEC_F64_C11, write_parquet, read_parquet, ParquetStyle, nvdec_available
+from omxcore.parquet import read_parquet_exact
 from omxcore.robot.readers.lerobot import open_lerobot, frames, LeRobotDataset
 from omxcore.robot.export import export, export_moments, ExportResult
 from omxcore.robot.json import parse_json, json_string, J_OBJ
@@ -260,8 +265,178 @@ def time_export(name: String, n: Int) raises:
     print(name + ": " + String(len(eps)) + " episodes, " + String(r.frames) + " frames exported in " + String(r.seconds * 1000.0) + " ms")
 
 
+def read_all(path: String) raises -> List[UInt8]:
+    var f = open(path, "r")
+    var b = f.read_bytes()
+    f.close()
+    return b^
+
+
+def put(path: String, text: String) raises:
+    var f = open(path, "w")
+    f.write(text)
+    f.close()
+
+
+def place(src: String, dst: String, link: Bool) raises:
+    """`dst` a hard link to the real file of `src` (`link`), else a byte copy (a file the export could write through must be a copy here, so
+    a regression cannot reach the Hugging Face cache)."""
+    makedirs(dst[byte=:dst.rfind("/")], exist_ok=True)
+    var s = realpath(src)
+    var d = dst
+    if link and external_call["link", Int32](s.as_c_string_span().ptr(), d.as_c_string_span().ptr()) == 0:
+        return
+    var b = read_all(s)
+    var f = open(dst, "w")
+    f.write_bytes(Span(b))
+    f.close()
+
+
+def so100_copy(root: String, dst: String, video_path: String, data_path: String) raises -> String:
+    """A copy of SO-100 pick-place (videos and Parquet hard-linked, meta/stats.json copied) whose info.json names these templates."""
+    var files: List[String] = ["meta/tasks.parquet", "meta/episodes/chunk-000/file-000.parquet", "data/chunk-000/file-000.parquet",
+                               "videos/observation.images.top/chunk-000/file-000.mp4", "videos/observation.images.wrist/chunk-000/file-000.mp4"]
+    for f in files:
+        place(root + "/" + f, dst + "/" + f, True)
+    place(root + "/meta/stats.json", dst + "/meta/stats.json", False)
+    var info = String(unsafe_from_utf8=Span(read_all(root + "/meta/info.json")))
+    info = info.replace('"videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"', '"' + video_path + '"')
+    info = info.replace('"data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"', '"' + data_path + '"')
+    put(dst + "/meta/info.json", info)
+    return dst
+
+
+def same_bytes(a: List[UInt8], b: List[UInt8]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+def test_no_write_through_links() raises:
+    """The reviewer's probes: a video path onto meta/stats.json, a data path onto a camera's MP4 or into meta/: refused before anything is
+    written, the source's files unchanged; an error mid-write (the data file's folder is a video file) leaves no `out`."""
+    var root = snapshot("svla_so100_pickplace")
+    if root.byte_length() == 0:
+        print("skip: svla_so100_pickplace is not in the Hugging Face cache")
+        return
+    var std_v = String("videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4")
+    var std_d = String("data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet")
+    var cases: List[String] = ["meta/stats.json", std_v, std_v, "videos/./{video_key}//chunk-{chunk_index:03d}/file-{file_index:03d}.mp4", "meta/{video_key}.mp4"]
+    var datas: List[String] = [std_d, "videos/observation.images.top/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+                               "meta/episodes/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet", "meta/x.parquet", std_d]
+    var needles: List[String] = ["not a .mp4 file", "not a .parquet file", "under meta/", "under meta/", "under meta/"]
+    for i in range(len(cases)):
+        var src = so100_copy(root, "probe_src_" + String(i), cases[i], datas[i])
+        var before = read_all(src + "/meta/stats.json")
+        var data_before = read_all(src + "/data/chunk-000/file-000.parquet")
+        var ds = open_lerobot(src)
+        refused(ds, [0], "probe_out_" + String(i), needles[i])
+        expect(not exists("probe_out_" + String(i)), "a refused export writes nothing (probe " + String(i) + ")")
+        expect(same_bytes(read_all(src + "/meta/stats.json"), before), "the source's meta/stats.json unchanged (probe " + String(i) + ")")
+        expect(same_bytes(read_all(src + "/data/chunk-000/file-000.parquet"), data_before), "the source's data file unchanged")
+    # `.` and empty parts: the same files, written at the normalised paths
+    var src = so100_copy(root, "probe_dots", "videos/./{video_key}//chunk-{chunk_index:03d}/file-{file_index:03d}.mp4", "./data//chunk-{chunk_index:03d}/file-{file_index:03d}.parquet")
+    var r = export(open_lerobot(src), [0, 3], "probe_dots_out")
+    expect(r.videos_linked + r.videos_copied == 2 and isfile("probe_dots_out/data/chunk-000/file-000.parquet") and
+           isfile("probe_dots_out/videos/observation.images.top/chunk-000/file-000.mp4"), "normalised output paths")
+    expect(not exists("probe_dots_out/.omx-export-tmp"), "the staging folder is gone")
+    # no {video_key}: both cameras name one file, which is written once
+    src = so100_copy(root, "probe_one", "videos/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4", std_d)
+    place(root + "/videos/observation.images.top/chunk-000/file-000.mp4", src + "/videos/chunk-000/file-000.mp4", True)
+    r = export(open_lerobot(src), [0], "probe_one_out")
+    expect(r.videos_linked + r.videos_copied == 1, "two cameras on one file: written once")
+    # an error mid-write: the data file's folder would be the top camera's MP4, which is already written. `out` new: gone again;
+    # `out` an empty folder: empty again
+    src = so100_copy(root, "probe_mid", std_v, "videos/observation.images.top/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4/d.parquet")
+    var ds = open_lerobot(src)
+    refused(ds, [0], "probe_mid_out/a/b", "I/O")
+    expect(not exists("probe_mid_out"), "a failed export removes what it wrote, and the folders it made")
+    makedirs("probe_mid_empty")
+    refused(ds, [0], "probe_mid_empty", "I/O")
+    expect(isdir("probe_mid_empty") and len(listdir("probe_mid_empty")) == 0, "a failed export into an empty folder leaves it empty")
+    # meta/stats.json a link to JSON outside the dataset: refused, not copied (read through the trust rule)
+    src = so100_copy(root, "probe_stats", std_v, std_d)
+    put("probe_secret.json", '{"observation.images.top": {"secret": [1]}}')
+    var target = realpath("probe_secret.json")
+    var at = src + "/meta/stats.json"
+    _ = external_call["unlink", Int32](at.as_c_string_slice().unsafe_ptr())
+    expect(external_call["symlink", Int32](target.as_c_string_slice().unsafe_ptr(), at.as_c_string_slice().unsafe_ptr()) == 0, "symlink")
+    refused(open_lerobot(src), [0], "probe_stats_out", "refused file")
+    expect(not exists("probe_stats_out"), "nothing written")
+    print("ok: no write through a link; paths refused; rollback")
+
+
+def test_exact_stats() raises:
+    """Per-episode stats are list<double> (exact float64) and list<int64> counts; the cameras' are the source episode's (C, 1, 1), exact."""
+    var root = snapshot("svla_so100_pickplace")
+    if root.byte_length() == 0:
+        return
+    var ds = open_lerobot(root)
+    _ = export(ds, [31, 4], "exact_out")
+    var names: List[String] = ["episode_index", "stats/action/mean", "stats/action/count", "stats/observation.images.top/mean",
+                               "stats/observation.images.top/count"]
+    var got = read_parquet_exact("exact_out/meta/episodes/chunk-000/file-000.parquet", names)
+    var src = read_parquet_exact(root + "/meta/episodes/chunk-000/file-000.parquet", names)
+    ref g = got.table
+    ref t = src.table
+    expect(g.scale(1) == VEC_F64 and g.scale(2) == VEC_I64 and g.scale(3) == VEC_F64 and g.dim(3) == 3, "list<double>, list<int64>, (3, 1, 1)")
+    var picked: List[Int] = [31, 4]
+    for i in range(2):
+        var sr = -1
+        for r in range(t.rows()):
+            if t.get(0, r) == Int64(picked[i]):
+                sr = r
+        for k in range(3):
+            expect(g.cols[3].vecs64[i * 3 + k].to_bits() == t.cols[3].vecs64[sr * 3 + k].to_bits(), "camera stats copied exactly")
+        expect(g.cols[4].vecs64[i] == t.cols[4].vecs64[sr], "camera count copied")
+        var length = Int(ds.episodes.get(ds.episodes.column("length"), ds.episode_row(picked[i])))
+        expect(g.cols[2].vecs64[i] == Float64(length), "count is the rows")
+        var a = ds.frames.column("action")                 # the mean of dimension 0 in float64, as the export computes it
+        var ei = ds.frames.column("episode_index")
+        var sum = 0.0
+        var n = 0
+        for r in range(ds.frames.rows()):
+            if ds.frames.get(ei, r) == Int64(picked[i]):
+                sum += Float64(ds.frames.vector(a, r)[0])
+                n += 1
+        expect(g.cols[1].vecs64[i * 6] == sum / Float64(n), "action mean in float64, not rounded to float32")
+    # the writer's three exact list types read back by the exact reader
+    var w = Table()
+    var c1 = w.add_vector_column("f", 2, VEC_F64)
+    var c2 = w.add_vector_column("i", 1, VEC_I64)
+    var c3 = w.add_vector_column("c", 3, VEC_F64_C11)
+    for r in range(5):
+        w.append_vector64(c1, [Float64(r) / 3.0, -1e300])
+        w.append_vector64(c2, [Float64(r * 1000003)])
+        if r == 2:
+            w.append_null(c3)
+        else:
+            w.append_vector64(c3, [0.1 * Float64(r), 0.2, 1.0 / 7.0])
+    write_parquet("exact.parquet", w, style=ParquetStyle.like_pyarrow())
+    var back = read_parquet_exact("exact.parquet", ["f", "i", "c"])
+    ref b = back.table
+    expect(b.rows() == 5 and b.dim(0) == 2 and b.dim(2) == 3 and b.scale(1) == VEC_I64, "exact lists back")
+    for r in range(5):
+        expect(b.cols[0].vecs64[2 * r] == Float64(r) / 3.0 and b.cols[0].vecs64[2 * r + 1] == -1e300, "float64 exact")
+        expect(b.cols[1].vecs64[r] == Float64(r * 1000003), "int64 exact")
+        expect(b.is_null(2, r) == (r == 2), "a NULL (C, 1, 1) row")
+        if r != 2:
+            expect(b.cols[2].vecs64[3 * r + 2] == 1.0 / 7.0, "(C, 1, 1) exact")
+    try:
+        write_parquet("exact_engine.parquet", w)
+        raise Error("FAILED: exact lists written in the engine's layout")
+    except e:
+        expect("pyarrow style" in String(e), "exact lists: the pyarrow style only: " + String(e))
+    print("ok: exact per-episode stats")
+
+
 def main() raises:
     test_style()
+    test_no_write_through_links()
+    test_exact_stats()
     check_export("svla_so100_pickplace", [31, 4, 17])
     check_export("libero", [900, 12])
     check_moments("svla_so100_pickplace", 4, 1.0, 3.0, 17)

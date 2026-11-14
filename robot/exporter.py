@@ -3,7 +3,9 @@
 D-R11: video files are kept byte for byte (hard-linked, else copied) at their original chunk/file paths, and each exported
 episode keeps its original (file, from_timestamp, to_timestamp), so frames are exactly the source's and no clip is
 re-encoded. Data rows are renumbered (episode_index 0..n-1, a contiguous `index`) into one Parquet file; numeric stats are
-computed from the exported rows, image stats are the source's.
+computed from the exported rows, image stats are the source's. Per-episode stats columns follow lerobot's layout in info.json's
+feature order (its edit / merge tools read them): numeric features list<double> (count list<int64>), cameras copied from the
+source episode's row of meta/episodes when it has them ((C, 1, 1) lists; F-229 review).
 """
 from __future__ import annotations
 
@@ -35,6 +37,19 @@ def _stats(col: pa.ChunkedArray) -> dict:
         x = a.to_numpy(zero_copy_only=False).astype(np.float64)[:, None]
     return {"min": x.min(0).tolist(), "max": x.max(0).tolist(), "mean": x.mean(0).tolist(), "std": x.std(0).tolist(),
             "count": [len(x)]}
+
+
+def _camera_episode_stats(ds, episodes) -> dict:
+    """{episode: {"stats/<camera>/<stat>": value}} from the source's episodes files, {} when a file lacks one of them."""
+    names = [f"stats/{c}/{s}" for c in ds.cameras for s in ("min", "max", "mean", "std", "count")]
+    files = sorted((ds.root / "meta/episodes").rglob("*.parquet"))
+    if not names or not files or any(not set(names) <= set(pq.read_schema(f).names) for f in files):
+        return {}
+    t = pa.concat_tables([pq.read_table(f, columns=["episode_index"] + names) for f in files])
+    row = {e: i for i, e in enumerate(t.column("episode_index").to_pylist())}
+    if any(e not in row for e in episodes):
+        return {}
+    return {e: {n: t.column(n)[row[e]].as_py() for n in names} for e in episodes}
 
 
 def export(ds, episodes, out, repo_id: str | None = None) -> Path:
@@ -74,10 +89,15 @@ def export(ds, episodes, out, repo_id: str | None = None) -> Path:
 
     # per-episode stats columns, as lerobot writes them (numeric features from the rows)
     numeric = [k for k, v in ds.info["features"].items() if v.get("dtype") not in ("video", "image", "string") and k in data.column_names]
-    for i, (row, part) in enumerate(zip(ep_rows, parts)):
-        for k in numeric:
-            for s, v in _stats(part[k]).items():
-                row[f"stats/{k}/{s}"] = v
+    cam_stats = _camera_episode_stats(ds, episodes)
+    for e, row, part in zip(episodes, ep_rows, parts):
+        for k, v in ds.info["features"].items():
+            if v.get("dtype") == "video" and cam_stats and f"stats/{k}/mean" in cam_stats[e]:
+                for s in ("min", "max", "mean", "std", "count"):
+                    row[f"stats/{k}/{s}"] = cam_stats[e][f"stats/{k}/{s}"]
+            elif k in numeric:
+                for s, x in _stats(part[k]).items():
+                    row[f"stats/{k}/{s}"] = x
     pq.write_table(pa.Table.from_pylist(ep_rows), out / "meta/episodes/chunk-000/file-000.parquet")
     shutil.copy2(ds.root / "meta/tasks.parquet", out / "meta/tasks.parquet")
 

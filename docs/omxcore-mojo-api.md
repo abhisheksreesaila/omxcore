@@ -1176,9 +1176,13 @@ each episode's ordered by frame_index, in one Parquet file at info.json's `data_
 `index` contiguous from 0, every other column as the source holds it, in pyarrow's layout (`ParquetStyle.like_pyarrow()`, below), so the
 source's Arrow types come back: `list<float>` state and action, `float` timestamp, `int64` indices. *meta/episodes/chunk-000/file-000.parquet*:
 the reference's columns (episode_index, `tasks` list<string>, length, data/..., dataset_from_index / to_index, meta/episodes/..., per camera
-videos/<camera>/chunk_index, file_index, from_timestamp, to_timestamp), then `stats/<feature>/min|max|mean|std|count` of every numeric
-feature (info.json's features that are not video, image or string) over the episode's rows, computed in float64 and stored as
-`list<float>` (the reference writes `list<double>`; lerobot drops `stats/` columns when it loads). *meta/stats.json*: the cameras' stats
+videos/<camera>/chunk_index, file_index, from_timestamp, to_timestamp), then `stats/<feature>/min|max|mean|std|count` in info.json's
+feature order, lerobot's layout (its edit and merge tools, `dataset_tools.delete_episodes` / `split_dataset` / `aggregate`, rebuild
+stats.json from these columns): every numeric feature (not video, image or string) over the episode's rows, float64, `list<double>`
+(count `list<int64>`); every camera's copied exactly from the source episode's row of meta/episodes (`list<list<list<double>>>` of
+shape (C, 1, 1), count `list<int64>`) when the source has them (SO-100 does, LIBERO has no per-episode stats). A moment takes its
+source episode's camera stats with count = its own rows (D-W229-8). lerobot's delete run on an export writes the stats.json it writes
+from the source (tests/test_robot_export_native.py). *meta/stats.json*: the cameras' stats
 copied from the source's text, every numeric feature's min / max / mean / std (population) / count over all exported rows (float64, the
 shortest text that reads back, as Python's json). *meta/info.json*: the source's members, their text unchanged, but `total_episodes`,
 `total_frames`, `splits`; `data_files_size_in_mb` / `video_files_size_in_mb` added when absent; `exported_from` ({repo, episodes, by;
@@ -1190,14 +1194,29 @@ timestamp and `to_timestamp` the last kept frame's end (at most the source's). O
 
 **Refused before anything is written** (an error from `export`): no episodes, an episode listed twice (whole form), an unknown episode, a
 range with a NaN, `t1 <= t0` or no rows; an output that exists and is not an empty folder, that is inside the dataset's folder (links
-resolved), or whose part below its last existing folder holds a `..`; a video file missing or outside the dataset folder (`check_inside`).
-An error while writing leaves what was written. Times (RTX 3090 box, warm cache, same filesystem so the videos are hard-linked): 9 SO-100
+resolved), or whose part below its last existing folder holds a `..`; an input file (info.json, stats.json, tasks.parquet, the episodes
+files, each MP4) missing or outside the dataset folder (the trust rule: each is read through the very file the check opened); a path the
+export would write that is not its own (F-229 review): a video path (video_path with a camera filled in, `.` and empty parts dropped) that
+is not an `.mp4` file or is under `meta/`, a data path that is not a `.parquet` file or is under `meta/`, two cameras whose video paths
+are one output file from different source files.
+
+**Writing never goes through an existing file.** Everything goes into a new folder `<out>/.omx-export-tmp`; every output path must not
+exist there before it is written (two outputs at one path are refused); each Parquet or JSON file is written to a new temporary name and
+renamed into place, then checked to be a regular file with one link; a video is hard-linked from the file the trust check opened
+(`linkat` of `/proc/self/fd/N` on Linux, the checked real path elsewhere), copied the same way when linking fails. At the end each
+top-level entry is renamed into `out`. Any error (disk full, an unreadable file) removes what the export wrote and the folders it made
+for `out`: `out` is as it was. Errors carry a prefix the C binding maps: `export: ` a refusal (OMX_E_ARG), `export: I/O: ` (OMX_E_IO),
+`export: refused file: ` (OMX_E_FORMAT). Times (RTX 3090 box, warm cache, same filesystem so the videos are hard-linked): 9 SO-100
 episodes 6 ms, 9 LIBERO episodes 7 ms, 100 LIBERO episodes 37 ms, through the C interface (the Python reference: 24, 124, 239 ms).
 
 **The Parquet writer's pyarrow style** (`write_parquet(path, table, style=ParquetStyle.like_pyarrow(text_lists))`, F-229): every column
 OPTIONAL (pyarrow's nullable fields), a FLOAT the file stored as float32 (scale `F32_COLUMN`) written as FLOAT again (exact), VECTOR as a
 plain LIST with no `ARROW:schema` (pyarrow reads `list<float>`, the engine VECTOR(d)), and the TEXT columns named in `text_lists` as a LIST
-of one string a row (`list<string>`; the engine reads it back as TEXT). The default style is unchanged.
+of one string a row (`list<string>`; the engine reads it back as TEXT). The default style is unchanged. A VECTOR made with
+`add_vector_column(name, d, VEC_F64 | VEC_I64 | VEC_F64_C11)` holds its rows exactly too (`append_vector64`, float64 in `Column.vecs64`
+beside the float32 `vecs` every engine operation reads) and is written (this style only) as `list<double>`, `list<int64>` or
+`list<list<list<double>>>` of shape (d, 1, 1). `read_parquet_exact(path, columns)` reads such columns back exactly, lists of lists of
+numbers flattened row by row (lerobot's (C, 1, 1) stats as C values).
 
 Tests: `mojo/tests/test_export.mojo` (the export opened again by the engine's reader: rows bit for bit, renumbering, tasks, totals, stats,
 video files; moments' frames on the GPU equal the source's at the same times; every refusal; the writer's style read back),

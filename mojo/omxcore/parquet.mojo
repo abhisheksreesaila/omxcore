@@ -54,7 +54,7 @@ from .fan import ParTask, run_tasks                              # F-187
 from .kernels._fpenv import par_n, core_count
 from std.collections import Dict
 from std.memory import ArcPointer
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11
 from .arrowschema import arrow_fixed_sizes, arrow_schema_of
 from .mapped import _Mapped, _MAP_ALIGN
 from .csv import CsvOptions
@@ -121,9 +121,11 @@ comptime LAYOUT_TEXT_LIST = 2            # ... a TEXT column as a LIST of one st
 
 
 struct ParquetStyle(Copyable, Movable):
-    """F-229: how `write_parquet` lays columns out. The default is the engine's own layout (above); `ParquetStyle.pyarrow(text_lists)` is
-    pyarrow's for a table it builds itself: every column nullable, 32-bit floats as FLOAT, VECTOR as list<float> (no fixed size in an
-    ARROW:schema), the TEXT columns in `text_lists` as list<string> with one string a row."""
+    """F-229: how `write_parquet` lays columns out. The default is the engine's own layout (above); `ParquetStyle.like_pyarrow(text_lists)`
+    is pyarrow's for a table it builds itself: every column nullable, 32-bit floats as FLOAT, VECTOR as list<float> (no fixed size in an
+    ARROW:schema), the TEXT columns in `text_lists` as list<string> with one string a row. A VECTOR whose scale is VEC_F64 / VEC_I64 /
+    VEC_F64_C11 (its values held exactly in `vecs64`) is written as list<double> / list<int64> / list<list<list<double>>> (each value a
+    [[v]]: lerobot's (C, 1, 1) image stats), in this style only (F-229 review)."""
     var pyarrow: Bool
     var text_lists: List[String]
 
@@ -327,7 +329,7 @@ def _page_rows(col: Column) -> Int:
     elif col.kind == DATE:
         bits = 32
     elif col.kind == VECTOR:
-        bits = 32 * col.dim
+        bits = (64 if col.scale != 0 else 32) * col.dim
     return max(8, ((PAGE_RAW_BYTES * 8) // bits) & ~7)
 
 
@@ -359,7 +361,7 @@ def _page_bytes(col: Column, job: _PageJob, optional: Bool, codec: Int) -> Int:
     elif col.kind == DATE:
         bits = 32
     elif col.kind == VECTOR:
-        bits = 34 * col.dim                             # the values and two levels a value
+        bits = (66 if col.scale != 0 else 34) * col.dim     # the values and two levels a value
 
     var raw = (rows * bits + 7) // 8 + (rows // 8 if optional else 0)
     return 2 * raw + _scratch(codec, raw) + 64
@@ -533,6 +535,7 @@ def _vector_page_body(col: Column, lo: Int, hi: Int) raises -> List[UInt8]:
     var reps = List[UInt8]()
     var defs = List[UInt8]()
     var present = 0
+    var full = UInt8(7) if col.scale == VEC_F64_C11 else UInt8(3)   # (C, 1, 1): three optional lists and their repeated nodes, then the value
     for r in range(lo, hi):
         if col.is_null(r):
             reps.append(0)
@@ -540,21 +543,30 @@ def _vector_page_body(col: Column, lo: Int, hi: Int) raises -> List[UInt8]:
             continue
         for d in range(col.dim):
             reps.append(UInt8(0) if d == 0 else UInt8(1))
-            defs.append(UInt8(3))
+            defs.append(full)
         present += col.dim
     var body = _rle_levels(reps)
     body.extend(_rle_levels(defs))
     var at = len(body)
-    body.resize(at + present * 4, 0)
+    var width = 8 if col.scale != 0 else 4
+    if col.scale != 0 and len(col.vecs64) != len(col.vecs):
+        raise Error("column `" + col.name + "`: " + String(len(col.vecs64)) + " exact values for " + String(len(col.vecs)) + " (append rows with append_vector64)")
+    body.resize(at + present * width, 0)
     var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
     var o = 0
     var vp = col.vecs.unsafe_ptr()
+    var wp = col.vecs64.unsafe_ptr()
     for r in range(lo, hi):
         if col.is_null(r):
             continue
         for d in range(col.dim):
-            (bp + o).bitcast[Float32]().store[alignment=1](vp[r * col.dim + d])
-            o += 4
+            if col.scale == VEC_I64:
+                (bp + o).bitcast[Int64]().store[alignment=1](Int64(wp[r * col.dim + d]))
+            elif col.scale != 0:
+                (bp + o).bitcast[Float64]().store[alignment=1](wp[r * col.dim + d])
+            else:
+                (bp + o).bitcast[Float32]().store[alignment=1](vp[r * col.dim + d])
+            o += width
     return body^
 
 
@@ -813,7 +825,7 @@ struct ParquetWriter(Movable):
         self.schema = Table()
         for c in range(shape.columns()):
             if shape.cols[c].kind == VECTOR:
-                _ = self.schema.add_vector_column(shape.cols[c].name, shape.cols[c].dim)
+                _ = self.schema.add_vector_column(shape.cols[c].name, shape.cols[c].dim, shape.cols[c].scale)
             else:
                 _ = self.schema.add_column(shape.cols[c].name, shape.cols[c].kind, scale=shape.cols[c].scale)
         self.optional = optional.copy()
@@ -844,6 +856,11 @@ struct ParquetWriter(Movable):
     def write_rows(mut self, t: Table, lo: Int, hi: Int) raises:
         """Appends rows lo..hi of `t` as one row group."""
         _refuse_wide(t)
+        if self.arrow_schema:
+            for c in range(t.columns()):
+                if t.cols[c].kind == VECTOR and t.cols[c].scale != 0:
+                    raise Error("column `" + t.cols[c].name + "`: a VECTOR of exact (float64 / int64) values is written in the pyarrow style " +
+                                "only (ParquetStyle.like_pyarrow)")
         if t.columns() != self.schema.columns():
             raise Error("a row group has " + String(t.columns()) + " columns, the file " + String(self.schema.columns()))
         var cols = t.columns()
@@ -922,20 +939,32 @@ struct ParquetWriter(Movable):
             raise Error("could not move `" + self.tmp + "` to `" + self.path + "`")
 
 
+def _vector_leaf(col: Column) -> Int:
+    """A VECTOR's Parquet leaf type: FLOAT (float32), DOUBLE (VEC_F64, VEC_F64_C11) or INT64 (VEC_I64)."""
+    if col.scale == VEC_I64:
+        return PT_INT64
+    if col.scale == VEC_F64 or col.scale == VEC_F64_C11:
+        return PT_DOUBLE
+    return PT_FLOAT
+
+
 def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], rows_of: List[Int], metadata: String,
             codec: Int, extra: List[String], layouts: List[Int], arrow_schema: Bool) raises -> List[UInt8]:
     """The file metadata (Thrift) for the row groups written: `t` supplies the columns' names, kinds and scales."""
     var ncols = t.columns()
     var nvec = 0
     var nlist = 0                                       # F-229: TEXT columns written as list<string> (three schema elements each too)
+    var nc11 = 0                                        # F-229 review: (C, 1, 1) lists: seven schema elements each
     for c in range(ncols):
         if t.cols[c].kind == VECTOR:
             nvec += 1
+            if t.cols[c].scale == VEC_F64_C11:
+                nc11 += 1
         elif layouts[c] == LAYOUT_TEXT_LIST:
             nlist += 1
     var w = ThriftWriter()
     w.i32(1, 1)                                         # version
-    w.list_header(2, T_STRUCT, ncols + 1 + 2 * (nvec + nlist))    # schema: the root, then one element per column (three for a list)
+    w.list_header(2, T_STRUCT, ncols + 1 + 2 * (nvec + nlist) + 4 * nc11)    # schema: the root, then one element per column (three for a list)
     w.begin_list_element_struct()
     w.binary(4, "schema")
     w.i32(5, ncols)
@@ -958,8 +987,25 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.binary(4, "list")
             w.i32(5, 1)
             w.end_struct()
+            if col.scale == VEC_F64_C11:                # two more levels: element (LIST) { repeated list { ... } }, twice
+                for _ in range(2):
+                    w.begin_list_element_struct()
+                    w.i32(3, OPTIONAL)
+                    w.binary(4, "element")
+                    w.i32(5, 1)
+                    w.i32(6, 3)                         # ConvertedType LIST
+                    w.begin_struct(10)
+                    w.begin_struct(3)                   # LogicalType.LIST
+                    w.end_struct()
+                    w.end_struct()
+                    w.end_struct()
+                    w.begin_list_element_struct()
+                    w.i32(3, REPEATED)
+                    w.binary(4, "list")
+                    w.i32(5, 1)
+                    w.end_struct()
             w.begin_list_element_struct()
-            w.i32(1, PT_FLOAT)
+            w.i32(1, _vector_leaf(col))
             w.i32(3, OPTIONAL)
             w.binary(4, "element")
             w.end_struct()
@@ -1036,7 +1082,9 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.i64(2, Int64(ch.offset))
             w.begin_struct(3)                           # ColumnMetaData
             var pt = PT_BYTE_ARRAY if col.kind == TEXT else PT_BOOLEAN if col.kind == BOOL else PT_INT32 if col.kind == DATE else PT_DOUBLE if col.kind == FLOAT else PT_INT64
-            if col.kind == VECTOR or layouts[c] == LAYOUT_REAL32:
+            if col.kind == VECTOR:
+                pt = _vector_leaf(col)
+            elif layouts[c] == LAYOUT_REAL32:
                 pt = PT_FLOAT
             w.i32(1, pt)
             if col.kind == TEXT:
@@ -1048,7 +1096,13 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
                 w.list_header(2, T_I32, 2)
                 w.zigzag(ENC_PLAIN)
                 w.zigzag(ENC_RLE)
-            if col.kind == VECTOR or layouts[c] == LAYOUT_TEXT_LIST:
+            if col.kind == VECTOR and col.scale == VEC_F64_C11:
+                w.list_header(3, T_BINARY, 7)
+                w.raw_binary(col.name)
+                for _ in range(3):
+                    w.raw_binary("list")
+                    w.raw_binary("element")
+            elif col.kind == VECTOR or layouts[c] == LAYOUT_TEXT_LIST:
                 w.list_header(3, T_BINARY, 3)
                 w.raw_binary(col.name)
                 w.raw_binary("list")
@@ -1385,6 +1439,13 @@ def read_parquet(path: String, columns: List[String], job: JobCtl = JobCtl()) ra
     return _read_parquet(path, columns, True, job)
 
 
+def read_parquet_exact(path: String, columns: List[String]) raises -> ParquetResult:
+    """F-229 review: `read_parquet(path, columns)`, except that a list column of numbers is held exactly (VECTOR with scale VEC_F64 for
+    float leaves, VEC_I64 for integer leaves: `vecs64` beside the float32 `vecs`) and may be a list of lists (each row flattened in order:
+    lerobot's (C, 1, 1) image stats read as C values). A NULL or empty inner list raises."""
+    return _read_parquet(path, columns, True, JobCtl(), True)
+
+
 def parquet_columns(path: String) raises -> List[String]:
     """F-227: the top-level column names of a Parquet file, in order, from its footer (no page is read; nested columns included)."""
     var file = _open_file(path)
@@ -1409,7 +1470,7 @@ def parquet_columns(path: String) raises -> List[String]:
     return names^
 
 
-def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl) raises -> ParquetResult:
+def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl, exact: Bool = False) raises -> ParquetResult:
     var file = _open_file(path)
     var n = _file_size(file, path)
     if n < 12:
@@ -1438,7 +1499,7 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
             fixed_sizes = fx[1].copy()
         except:
             pass                                                # (a schema we cannot read only loses the stated sizes)
-    var plan = _plan_columns(path, leaves, fixed_names, fixed_sizes, columns, projected)
+    var plan = _plan_columns(path, leaves, fixed_names, fixed_sizes, columns, projected, exact)
     var t = Table.empty()
     swap(t, plan.table)
     ref cols = plan.flat
@@ -1527,6 +1588,7 @@ struct _Nested(Copyable, Movable):
     var leaf: _Leaf
     var dim: Int                     # from Arrow's schema, 0 when the file does not state it
     var vtype: Int                   # LV_*: the leaf's values
+    var exact: Bool                  # F-229 review (read_parquet_exact): the values also kept exactly, in `vecs64`
 
 
 struct _Plan(Movable):
@@ -1596,7 +1658,7 @@ def _leaf_type_name(leaf: _Leaf) -> String:
 
 
 def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], fixed_sizes: List[Int],
-                  keep: List[String] = List[String](), projected: Bool = False) raises -> _Plan:
+                  keep: List[String] = List[String](), projected: Bool = False, exact: Bool = False) raises -> _Plan:
     """The table's columns from the schema: flat columns, one-level lists of numbers as VECTOR columns and lists of strings as TEXT.
     `projected` (F-228): only the top-level columns named in `keep` (in the file's order); the others are skipped unread, whatever their type."""
     if len(leaves) == 0:
@@ -1655,9 +1717,10 @@ def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], 
                 linear = False
                 break
             j += 1
-        if rep_ > 1:
+        var deep = exact and linear and rep_ > 1 and leaves[j].ptype != PT_BYTE_ARRAY    # (read_parquet_exact: lists of lists of numbers, flattened)
+        if rep_ > 1 and not deep:
             raise Error("column `" + name + "` is a list of lists: one level of nesting is read (lists of numbers as VECTOR, of one string as TEXT)")
-        if not linear or rep_ == 0 or before_rep > 1 or after_rep > 1:
+        if not linear or rep_ == 0 or before_rep > 1 or (after_rep > 1 and not deep):
             raise Error("column `" + name + "` is nested (a struct, a map or a list of structs): not supported yet")
         var vtype = _list_leaf_type(name, leaves[j])
         var dim = 0
@@ -1667,9 +1730,11 @@ def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], 
         var out: Int
         if vtype == LV_TEXT:
             out = p.table.add_column(name, TEXT)
+        elif exact:
+            out = p.table.add_vector_column(name, max(dim, 1), VEC_I64 if vtype == LV_I32 or vtype == LV_I64 else VEC_F64)
         else:
             out = p.table.add_vector_column(name, max(dim, 1))
-        p.nested.append(_Nested(name, out, chunk, def_, rep_, def_at_rep, leaves[j].copy(), dim, vtype))
+        p.nested.append(_Nested(name, out, chunk, def_, rep_, def_at_rep, leaves[j].copy(), dim, vtype, exact and vtype != LV_TEXT))
         chunk += 1                                           # (one leaf in the subtree)
         i = end
     for k in range(len(keep)):
@@ -1684,6 +1749,7 @@ struct _VecState(Movable):
     var dim: Int                     # 0 until known
     var pending_nulls: Int           # NULL rows read before the dimension was known (their zeros come first)
     var cur: List[Float32]           # the values of the row being read
+    var cur64: List[Float64]         # ... exactly (read_parquet_exact)
     var words: List[String]          # (a list of strings: the row's strings)
     var open: Bool
     var cur_null: Bool
@@ -1693,6 +1759,7 @@ struct _VecState(Movable):
         self.dim = 0
         self.pending_nulls = 0
         self.cur = List[Float32]()
+        self.cur64 = List[Float64]()
         self.words = List[String]()
         self.open = False
         self.cur_null = False
@@ -1733,6 +1800,8 @@ def _close_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
             return
         for _ in range(st.dim):
             col.vecs.append(0)
+            if nd.exact:
+                col.vecs64.append(0)
         col.push(0, False)
         return
     var n = len(st.cur)
@@ -1747,11 +1816,16 @@ def _close_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
         st.dim = n
         for _ in range(st.pending_nulls * n):               # the NULL rows before the first value come first
             col.vecs.append(0)
+            if nd.exact:
+                col.vecs64.append(0)
     elif n != st.dim:
         raise Error(at + " holds " + String(n) + " values, the rows before it " + String(st.dim) +
                     ": lists of varying length are not read (a VECTOR's rows all hold the same number of values)")
     col.vecs.extend(st.cur.copy())
     st.cur.clear()
+    if nd.exact:
+        col.vecs64.extend(st.cur64.copy())
+        st.cur64.clear()
     col.push(0, True)
 
 
@@ -1768,6 +1842,8 @@ def _finish_vector(mut col: Column, nd: _Nested, mut st: _VecState) raises:
     if st.dim == 0:
         for _ in range(st.pending_nulls * dim):
             col.vecs.append(0)
+            if nd.exact:
+                col.vecs64.append(0)
     col.dim = dim
 
 
@@ -1790,6 +1866,25 @@ def _list_value(nd: _Nested, raw: Int64, row: Int) raises -> Float32:
     if _is_unsigned(nd.leaf):
         return UInt64(raw).cast[DType.float32]()
     return raw.cast[DType.float32]()
+
+
+def _exact_value(nd: _Nested, raw: Int64, row: Int) raises -> Float64:
+    """F-229 review (read_parquet_exact): one list value exactly, as float64 (float32 and float64 keep their value; integers past 2^53
+    in magnitude raise: float64 would round them)."""
+    if nd.vtype == LV_F32:
+        return Float64(Float32(from_bits=UInt32(Int(raw) & 0xFFFFFFFF)))
+    if nd.vtype == LV_F64:
+        return Float64(from_bits=UInt64(raw))
+    var v: Int64
+    if nd.vtype == LV_I32:
+        v = (raw & 0xFFFFFFFF) if _is_unsigned(nd.leaf) else _wrap32(raw)
+    else:
+        v = raw
+        if _is_unsigned(nd.leaf) and raw < 0:
+            raise Error("column `" + nd.name + "`: row " + String(row) + " holds an unsigned value past 2^63")
+    if v > 9007199254740992 or v < -9007199254740992:
+        raise Error("column `" + nd.name + "`: row " + String(row) + " holds " + String(v) + ", past 2^53 (not exact as float64)")
+    return Float64(v)
 
 
 def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col: Column, mut st: _VecState) raises -> Int:
@@ -1999,7 +2094,12 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
                     if len(st.cur) == VECTOR_MAX_DIM:        # (stop before holding a row no VECTOR takes)
                         raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds more than " + String(VECTOR_MAX_DIM) +
                                     " values, more than a VECTOR takes (" + String(VECTOR_MAX_DIM) + ")")
-                    st.cur.append(_list_value(nd, vals[vi], st.row))
+                    if nd.exact:
+                        var x = _exact_value(nd, vals[vi], st.row)
+                        st.cur64.append(x)
+                        st.cur.append(Float32(x))
+                    else:
+                        st.cur.append(_list_value(nd, vals[vi], st.row))
                 vi += 1
             elif d >= nd.def_at_rep:
                 if text:

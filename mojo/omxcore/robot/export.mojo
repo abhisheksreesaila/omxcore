@@ -15,9 +15,12 @@ What is written (`out` must be a new or empty folder, not inside the source):
   int64 indices; columns the reader widened, as int32 to int64, stay widened: lerobot casts them to info.json's features).
 - meta/episodes/chunk-000/file-000.parquet: episode_index, tasks (list<string>: the episode's task), length, data/chunk_index, data/file_index,
   dataset_from_index, dataset_to_index, meta/episodes/chunk_index, meta/episodes/file_index, per camera videos/<camera>/chunk_index,
-  file_index, from_timestamp, to_timestamp, then stats/<feature>/min, max, mean, std, count of every numeric feature (info.json's features
-  that are not video, image or string), computed from the episode's exported rows in float64 and stored as list<float> (the engine's
-  VECTOR: float32, the source's own action / state stats type; lerobot does not read these columns when it loads a dataset).
+  file_index, from_timestamp, to_timestamp, then stats/<feature>/min, max, mean, std, count in info.json's feature order (lerobot's
+  own layout, read by its edit and merge tools: dataset_tools.py, aggregate.py): every numeric feature (not video, image or string)
+  computed from the episode's exported rows in float64, stored as list<double> (count list<int64>); every camera's copied exactly from
+  the source episode's row of meta/episodes (list<list<list<double>>> of shape (C, 1, 1), count list<int64>) when the source has them.
+  A moment (a range of an episode) takes its source episode's camera stats with count = its own rows (D-W229-8: lerobot samples decoded
+  frames for these; the export decodes nothing), so lerobot's aggregate weighs it by its length.
 - meta/stats.json: the cameras' stats copied from the source's stats.json, text unchanged; every numeric feature's min / max / mean / std
   (population) / count over all the exported rows, float64.
 - meta/info.json: the source's, every member's text unchanged but total_episodes, total_frames and splits ({"train": "0:n"});
@@ -32,22 +35,39 @@ frame's end, at most the source's). The same episode may appear in several range
 
 Refused before anything is written: no episodes, an episode listed twice (whole form), an episode the dataset does not have, a range
 whose t0 or t1 is NaN, t1 <= t0, or that holds no rows; an `out` that exists and is not an empty folder, or that is inside the dataset's
-folder (links resolved), or whose part after the last existing folder holds a `..`; a video file that is missing or outside the dataset
-folder (`check_inside`). An error while writing (disk full) leaves the files written so far.
+folder (links resolved), or whose part after the last existing folder holds a `..`; an input file (info.json, stats.json, tasks.parquet,
+the episodes files, each video file) that is missing or outside the dataset folder (the trust rule, robot/trust.mojo: each is read
+through the file that was checked); paths the export would write that are not its own (F-229 review): a video path (video_path with a
+camera filled in, `.` and empty parts dropped) that is not an `.mp4` file or is under `meta/`, a data path that is not a `.parquet` file
+or is under `meta/`, two cameras whose video paths are one output file made from different source files.
+
+Writing never goes through a file that exists: everything is written into `<out>/.omx-export-tmp` (a new folder), every output path
+must not exist there before it is written (two outputs at one path are refused), a Parquet or JSON file is written to a new temporary
+name and renamed into place (its link count checked to be 1), a video is hard-linked from the very file the trust check opened
+(`/proc/self/fd/N` on Linux), else copied the same way; at the end each top-level entry is renamed into `out`. Any error (disk full, a
+file that cannot be read) removes what this export wrote, leaving `out` as it was (a folder it created is removed again).
+
+Errors: a refusal starts `export: `; one that could not read or write a file `export: I/O: ` (E_IO); a dataset file the trust rule refuses
+`export: refused file: ` (E_FILE). The C binding maps these prefixes to statuses (OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT).
 """
-from std.os import listdir, makedirs
-from std.os.path import isdir, isfile, exists, realpath
+from std.os import listdir, makedirs, mkdir, rmdir, lstat
+from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
 from std.ffi import external_call
 from std.math import sqrt
 from ..table import Table, SharedTable, INT, DECIMAL, TEXT, FLOAT, BOOL, VECTOR, F32_COLUMN, take_rows
+from ..table import VEC_F64, VEC_I64, VEC_F64_C11
 from ..parquet import write_parquet, ParquetStyle
 from ..floatfmt import float_text
 from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
-from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath
+from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats
+from .trust import close_quietly
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
 comptime EXPORTED_BY = "omxcore.robot.export"
+comptime STAGE = ".omx-export-tmp"         # the folder inside `out` everything is written into first
+comptime E_IO = "export: I/O: "            # a file could not be read or written (C: OMX_E_IO)
+comptime E_FILE = "export: refused file: " # a dataset file the trust rule refuses (C: OMX_E_FORMAT); any other "export: " is a refusal (OMX_E_ARG)
 
 
 struct ExportResult(Movable):
@@ -143,7 +163,10 @@ def _rows_of(ds: LeRobotDataset, episodes: List[Int]) raises -> List[List[Int]]:
     var slot = Dict[Int, Int]()                          # episode -> its slot in `got`
     var got = List[List[Int]]()
     for e in episodes:
-        _ = ds.episode_row(e)                            # (raises: no such episode)
+        try:
+            _ = ds.episode_row(e)                        # (raises: no such episode)
+        except err:
+            raise Error("export: " + String(err))
         if e not in slot:
             slot[e] = len(got)
             got.append(List[Int]())
@@ -276,18 +299,100 @@ def repo_name(root: String, folder: String) -> String:
     return folder
 
 
-def _link_or_copy(src: String, dst: String) raises -> Bool:
-    """`dst` as a hard link to `src` (links resolved); a copy when linking fails. True when linked."""
-    var s = realpath(src)
+def _lexists(path: String) -> Bool:
+    return exists(path) or islink(path)
+
+
+def _fresh(path: String) raises:
+    """Raises when anything (a file, a link, a folder) is at `path`: the export only ever creates files, never writes into one."""
+    if _lexists(path):
+        raise Error("export: two outputs at `" + path + "` (or something already there): refused, nothing is written through an existing file")
+
+
+def _unlink(path: String):
+    var p = path
+    _ = external_call["unlink", Int32](p.as_c_string_span().ptr())
+
+
+def _rename(src: String, dst: String) raises:
+    var a = src
+    var b = dst
+    if external_call["rename", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr()) != 0:
+        raise Error(E_IO + "could not move `" + src + "` to `" + dst + "`")
+
+
+def _check_new_file(path: String) raises:
+    """Raises unless `path` is a regular file (not a link) with one link: what the export just created."""
+    var st = lstat(path)
+    if (Int(st.st_mode) & 0o170000) != 0o100000 or Int(st.st_nlink) != 1:
+        raise Error(E_IO + "`" + path + "` is not the new file the export wrote (a link, or a link count of " + String(Int(st.st_nlink)) + "): refused")
+
+
+def _open_input(ds: LeRobotDataset, path: String) raises -> FileHandle:
+    """A dataset file opened for reading under the trust rule (checked, opened, checked again by its /proc/self/fd path)."""
+    try:
+        ds.check_inside(path)
+    except e:
+        raise Error(E_FILE + String(e))
+    if not isfile(path):
+        raise Error(E_IO + "the input file `" + path + "` is missing")
+    try:
+        return ds.trust.open(path)
+    except e:
+        raise Error(E_IO + String(e))
+
+
+def _check_input(ds: LeRobotDataset, path: String) raises:
+    """`_open_input` without keeping the file: the input exists and the trust rule allows it."""
+    var f = _open_input(ds, path)
+    close_quietly(f)
+
+
+def _read_input(ds: LeRobotDataset, path: String) raises -> String:
+    """A dataset text file (info.json, stats.json), read through the file the trust check opened."""
+    var f = _open_input(ds, path)
+    var rp = ds.trust.read_path(f, path)
+    try:
+        var g = open(rp, "r")
+        var t = g.read()
+        g.close()
+        close_quietly(f)
+        return t^
+    except e:
+        close_quietly(f)
+        raise Error(E_IO + "reading `" + path + "`: " + String(e))
+
+
+def _link_or_copy(ds: LeRobotDataset, src: String, dst: String) raises -> Bool:
+    """`dst` (which must not exist) as a hard link to the very file the trust check opened for `src` (Linux: linkat of its
+    /proc/self/fd path; elsewhere its real path), else a copy of that file. True when linked."""
+    _fresh(dst)
+    var f = _open_input(ds, src)
+    var rp = ds.trust.read_path(f, src)
     var d = dst
-    if external_call["link", Int32](s.as_c_string_span().ptr(), d.as_c_string_span().ptr()) == 0:
+    var rc: Int32
+    if rp.startswith("/proc/self/fd/"):
+        rc = external_call["linkat", Int32](Int32(-100), rp.as_c_string_span().ptr(), Int32(-100), d.as_c_string_span().ptr(), Int32(0x400))
+    else:
+        var real = realpath(src)                         # (no /proc: the real path the check resolved)
+        rc = external_call["link", Int32](real.as_c_string_span().ptr(), d.as_c_string_span().ptr())
+    if rc == 0:
+        close_quietly(f)
         return True
-    _copy_file(s, d)
+    try:
+        _copy_new(rp, src, dst)
+    except e:
+        close_quietly(f)
+        raise e^
+    close_quietly(f)
     return False
 
 
-def _copy_file(src: String, dst: String) raises:
-    var tmp = dst + ".part"
+def _copy_new(src: String, name: String, dst: String) raises:
+    """Copies `src` (read path) to the new file `dst` through a new temporary name; `name` is the source as messages name it."""
+    _fresh(dst)
+    var tmp = dst + ".omx-part"
+    _fresh(tmp)
     try:
         var fin = open(src, "r")
         var fout = open(tmp, "w")
@@ -298,13 +403,15 @@ def _copy_file(src: String, dst: String) raises:
             fout.write_bytes(Span(b))
         fin.close()
         fout.close()
+        _check_new_file(tmp)
     except e:
-        _ = external_call["unlink", Int32](tmp.as_c_string_span().ptr())
-        raise Error("export: copying `" + src + "` to `" + dst + "`: " + String(e))
-    var d = dst
-    if external_call["rename", Int32](tmp.as_c_string_span().ptr(), d.as_c_string_span().ptr()) != 0:
-        _ = external_call["unlink", Int32](tmp.as_c_string_span().ptr())
-        raise Error("export: could not move `" + tmp + "` to `" + dst + "`")
+        _unlink(tmp)
+        raise Error(E_IO + "copying `" + name + "` to `" + dst + "`: " + String(e))
+    try:
+        _rename(tmp, dst)
+    except e:
+        _unlink(tmp)
+        raise e^
 
 
 def _parent(path: String) -> String:
@@ -312,23 +419,68 @@ def _parent(path: String) -> String:
     return String(path[byte=:slash]) if slash > 0 else String(".")
 
 
-def _write_text(path: String, text: String) raises:
+def _write_new_text(path: String, text: String) raises:
+    """`text` as the new file `path`, written under a new temporary name and renamed into place."""
+    _fresh(path)
+    var tmp = path + ".omx-part"
+    _fresh(tmp)
     try:
-        var f = open(path, "w")
+        var f = open(tmp, "w")
         f.write(text)
         f.close()
+        _check_new_file(tmp)
     except e:
-        raise Error("export: writing `" + path + "`: " + String(e))
-
-
-def _read_text(path: String) raises -> String:
+        _unlink(tmp)
+        raise Error(E_IO + "writing `" + path + "`: " + String(e))
     try:
-        var f = open(path, "r")
-        var t = f.read()
-        f.close()
-        return t^
+        _rename(tmp, path)
     except e:
-        raise Error("export: reading `" + path + "`: " + String(e))
+        _unlink(tmp)
+        raise e^
+
+
+def _write_new_parquet(path: String, t: Table, style: ParquetStyle) raises:
+    """`t` as the new Parquet file `path` (write_parquet writes a new temporary name and renames it into place)."""
+    _fresh(path)
+    try:
+        write_parquet(path, t, style=style)
+    except e:
+        raise Error(E_IO + "writing `" + path + "`: " + String(e))
+    _check_new_file(path)
+
+
+def _norm_rel(rel: String) -> String:
+    """A relative path with its empty and `.` parts dropped (`videos//a/./b.mp4` -> `videos/a/b.mp4`): the file it names, as one text."""
+    var out = String()
+    for part in rel.split("/"):
+        if part.byte_length() == 0 or part == ".":
+            continue
+        out += ("/" if out.byte_length() > 0 else "") + String(part)
+    return out^
+
+
+def _own_path(rel: String, ext: String, what: String) raises -> String:
+    """`rel` normalised, refused unless it names a `ext` file outside `meta/` (the export's own metadata files live there)."""
+    var n = _norm_rel(rel)
+    if not n.endswith(ext) or n.byte_length() <= ext.byte_length() or n.endswith("/" + ext):
+        raise Error("export: " + what + " `" + rel + "`, which is not a " + ext + " file: refused (it would write over another output)")
+    if n == "meta" or n.startswith("meta/"):
+        raise Error("export: " + what + " `" + rel + "`, which is under meta/ (the export's own metadata): refused")
+    return n^
+
+
+def _remove_tree(path: String):
+    """Removes `path` and what is below it, never following a link (a link is removed, not what it names). Errors are ignored."""
+    try:
+        var st = lstat(path)
+        if (Int(st.st_mode) & 0o170000) == 0o040000:
+            for name in listdir(path):
+                _remove_tree(path + "/" + name)
+            rmdir(path)
+        else:
+            _unlink(path)
+    except:
+        pass
 
 
 # ── numbers ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -428,14 +580,19 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
     var t_start = perf_counter_ns()
     var o = check_out_folder(ds, dest)
     var info_path = ds.root + "/meta/info.json"
-    var info = parse_json(_read_text(info_path))
+    var info = parse_json(_read_input(ds, info_path))
     var root = info.root()
     var data_tpl = String("data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet")
     var dp = info.get(root, "data_path")
     if dp >= 0 and info.kind(dp) == J_STR:
         data_tpl = info.string(dp)
-    var data_rel = video_relpath(data_tpl, "", 0, 0)
-    check_relpath(data_rel, "data_path")
+    var data_rel = String()
+    try:
+        data_rel = video_relpath(data_tpl, "", 0, 0)
+        check_relpath(data_rel, "data_path")
+    except e:
+        raise Error("export: " + String(e))
+    data_rel = _own_path(data_rel, ".parquet", "data_path `" + data_tpl + "` makes")
 
     # the source data columns: the frames table's, before the reader's <camera>.file / <camera>.ts
     var fr = ds.frames
@@ -446,8 +603,10 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
 
     # every video file, checked before anything is written
     var ep = ds.episodes
-    var vid_src = List[String]()                         # (source path, relative path), each file once
+    var vid_src = List[String]()                         # (source path, output path), each output file once
     var vid_rel = List[String]()
+    var vid_real = List[String]()                        # the source file, links resolved
+    var vid_cam = List[String]()
     var seen_rel = Dict[String, Int]()
     for p in pieces:
         var r = ds.episode_row(p.episode)
@@ -456,18 +615,30 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
             var fc = ep.column("videos/" + cam + "/file_index")
             if ep.is_null(cc, r) or ep.is_null(fc, r):
                 raise Error("export: episode " + String(p.episode) + " names no video file for `" + cam + "`")
-            var rel = video_relpath(ds.video_path, cam, Int(ep.get(cc, r)), Int(ep.get(fc, r)))
-            if rel in seen_rel:
-                continue
+            var rel = String()
+            try:
+                rel = video_relpath(ds.video_path, cam, Int(ep.get(cc, r)), Int(ep.get(fc, r)))
+            except e:
+                raise Error("export: " + String(e))
             var src = ds.root + "/" + rel
-            ds.check_inside(src)
-            if not isfile(src):
-                raise Error("export: the video file `" + src + "` is missing")
-            seen_rel[rel] = 1
+            var out_rel = _own_path(rel, ".mp4", "video_path `" + ds.video_path + "` with camera `" + cam + "` makes")
+            _check_input(ds, src)
+            var real = realpath(src)
+            var k = seen_rel.get(out_rel, -1)
+            if k >= 0:
+                if vid_real[k] != real:
+                    raise Error("export: cameras `" + vid_cam[k] + "` and `" + cam + "` both make the output `" + out_rel +
+                                "` from different source files (`" + vid_src[k] + "`, `" + src + "`): refused")
+                continue
+            if out_rel == data_rel:
+                raise Error("export: the video path `" + out_rel + "` is also the data path: refused")
+            seen_rel[out_rel] = len(vid_rel)
             vid_src.append(src)
-            vid_rel.append(rel)
+            vid_rel.append(out_rel)
+            vid_real.append(real)
+            vid_cam.append(cam)
     var tasks_src = ds.root + "/meta/tasks.parquet"
-    ds.check_inside(tasks_src)
+    _check_input(ds, tasks_src)
 
     # the data rows, renumbered
     var all_rows = List[Int]()
@@ -501,8 +672,32 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         data.cols[d_ei].validity = List[UInt8]()
         data.cols[d_ei].nulls = 0
 
-    # numeric features: info.json's that are not video / image / string and are data columns, in info.json's order
+    # the per-episode stats, in info.json's feature order: numeric features (not video / image / string, a data column) from the
+    # rows, cameras from the source's episodes files (exact) when it has them
+    var cam_names = List[String]()
+    for cam in ds.cameras:
+        for st in _stat_names():
+            cam_names.append("stats/" + cam + "/" + st)
+    var cam_t = Table.empty()
+    if len(ds.cameras) > 0:
+        try:
+            cam_t = episode_stats(ds, cam_names)
+        except e:
+            var m = String(e)
+            raise Error((E_FILE if "outside the dataset folder" in m else E_IO) + "the source's per-episode camera stats: " + m)
+    var cam_row = Dict[Int, Int]()                       # source episode -> its row of cam_t
+    if cam_t.columns() > 0:
+        var c_e = cam_t.index("episode_index")
+        for r in range(cam_t.rows()):
+            if not cam_t.is_null(c_e, r):
+                cam_row[Int(cam_t.get(c_e, r))] = r
+        for p in pieces:
+            if p.episode not in cam_row:
+                cam_t = Table.empty()                    # (an episode without them: no camera stats at all, as a source without them)
+                break
     var numeric = List[String]()
+    var stat_feats = List[String]()                      # every feature with stats columns, in order ...
+    var stat_cam = List[Bool]()                          # ... and whether it is a camera's
     var feats = info.get(root, "features")
     if feats >= 0 and info.kind(feats) == J_OBJ:
         for i in range(info.size(feats)):
@@ -510,6 +705,10 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
             var dt = info.get(ft, "dtype")
             var dtype = info.string(dt) if dt >= 0 and info.kind(dt) == J_STR else String()
             var name = info.key(ft)
+            if dtype == "video" and cam_t.columns() > 0 and cam_t.index("stats/" + name + "/mean") >= 0:
+                stat_feats.append(name)
+                stat_cam.append(True)
+                continue
             if dtype == "video" or dtype == "image" or dtype == "string":
                 continue
             var c = data.index(name)
@@ -518,6 +717,8 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
             var k = data.kind(c)
             if k == INT or k == FLOAT or k == VECTOR or k == BOOL or k == DECIMAL:
                 numeric.append(name)
+                stat_feats.append(name)
+                stat_cam.append(False)
 
     # the episodes table
     var e = Table()
@@ -537,14 +738,26 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         _ = e.add_column("videos/" + cam + "/from_timestamp", FLOAT)
         _ = e.add_column("videos/" + cam + "/to_timestamp", FLOAT)
     var stat_cols = List[Int]()
-    for name in numeric:
-        var c = data.index(name)
-        var d = data.dim(c) if data.kind(c) == VECTOR else 1
-        stat_cols.append(e.add_vector_column("stats/" + name + "/min", d))
-        _ = e.add_vector_column("stats/" + name + "/max", d)
-        _ = e.add_vector_column("stats/" + name + "/mean", d)
-        _ = e.add_vector_column("stats/" + name + "/std", d)
-        _ = e.add_vector_column("stats/" + name + "/count", 1)
+    for f in range(len(stat_feats)):
+        var name = stat_feats[f]
+        var d: Int
+        var vs = VEC_F64
+        if stat_cam[f]:
+            d = cam_t.dim(cam_t.column("stats/" + name + "/mean"))
+            vs = VEC_F64_C11
+            for st in _stat_names():
+                var sc = cam_t.column("stats/" + name + "/" + st)
+                if cam_t.dim(sc) != (1 if st == "count" else d):
+                    raise Error("export: the source's per-episode stats `stats/" + name + "/" + st + "` hold " + String(cam_t.dim(sc)) +
+                                " values, `mean` " + String(d) + ": refused")
+        else:
+            var c = data.index(name)
+            d = data.dim(c) if data.kind(c) == VECTOR else 1
+        stat_cols.append(e.add_vector_column("stats/" + name + "/min", d, vs))
+        _ = e.add_vector_column("stats/" + name + "/max", d, vs)
+        _ = e.add_vector_column("stats/" + name + "/mean", d, vs)
+        _ = e.add_vector_column("stats/" + name + "/std", d, vs)
+        _ = e.add_vector_column("stats/" + name + "/count", 1, VEC_I64)
     var task_c = ep.index("task")
     for i in range(len(pieces)):
         var p = pieces[i].copy()
@@ -585,21 +798,28 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
                 e.append_null(base + 3)
             else:
                 e.append_float(base + 3, b)
-        for k in range(len(numeric)):
-            var s = _stats(data, data.index(numeric[k]), starts[i], starts[i + 1])
+        for k in range(len(stat_feats)):
             var base = stat_cols[k]
-            e.append_vector(base, _f32(s.mn))
-            e.append_vector(base + 1, _f32(s.mx))
-            e.append_vector(base + 2, _f32(s.mean))
-            e.append_vector(base + 3, _f32(s.std))
-            e.append_vector(base + 4, [Float32(s.count)])
+            if stat_cam[k]:                              # the source episode's, exactly (a moment: count = its own rows)
+                var sr = cam_row[p.episode]
+                for q in range(4):
+                    e.append_vector64(base + q, _row64(cam_t, cam_t.column("stats/" + stat_feats[k] + "/" + _stat_names()[q]), sr))
+                var cnt = _row64(cam_t, cam_t.column("stats/" + stat_feats[k] + "/count"), sr)
+                e.append_vector64(base + 4, [Float64(n)] if moments else cnt^)
+                continue
+            var s = _stats(data, data.index(stat_feats[k]), starts[i], starts[i + 1])
+            e.append_vector64(base, s.mn)
+            e.append_vector64(base + 1, s.mx)
+            e.append_vector64(base + 2, s.mean)
+            e.append_vector64(base + 3, s.std)
+            e.append_vector64(base + 4, [Float64(s.count)])
 
     # stats.json: the cameras' from the source, the numeric features' from all the rows
     var stats = String("{")
     var first = True
     var src_stats = ds.root + "/meta/stats.json"
-    if isfile(src_stats):
-        var sj = parse_json(_read_text(src_stats))
+    if _lexists(src_stats):                              # (read through the trust rule: a link outside the dataset is refused)
+        var sj = parse_json(_read_input(ds, src_stats))
         if sj.kind(sj.root()) == J_OBJ:
             for i in range(sj.size(sj.root())):
                 var kid = sj.child(sj.root(), i)
@@ -660,31 +880,99 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         text += (",\n  " if text.byte_length() > 1 else "\n  ") + a
     text += "\n}\n"
 
-    # write: video, data, episodes, tasks, stats, info
+    # write, into a new staging folder inside `out`: video, data, episodes, tasks, stats, info; then move it all into `out`
     var res = ExportResult(o)
-    makedirs(o + "/meta/episodes/chunk-000", exist_ok=True)
-    for i in range(len(vid_rel)):
-        var dst = o + "/" + vid_rel[i]
-        makedirs(_parent(dst), exist_ok=True)
-        if _link_or_copy(vid_src[i], dst):
-            res.videos_linked += 1
-        else:
-            res.videos_copied += 1
-    var data_out = o + "/" + data_rel
-    makedirs(_parent(data_out), exist_ok=True)
-    res.frames = data.rows()
-    write_parquet(data_out, data, style=ParquetStyle.like_pyarrow())
-    write_parquet(o + "/meta/episodes/chunk-000/file-000.parquet", e, style=ParquetStyle.like_pyarrow(["tasks"]))
-    _copy_file(tasks_src, o + "/meta/tasks.parquet")
-    _write_text(o + "/meta/stats.json", stats)
-    _write_text(o + "/meta/info.json", text)
+    var made = List[String]()                            # the folders this export created for `out` itself (removed on an error)
+    var up = o
+    while not _lexists(up):
+        made.append(up)
+        up = _parent(up)
+        if up == "." or up == "/":
+            break
+    try:
+        makedirs(o, exist_ok=True)
+    except err:
+        _undo_out(made)
+        raise Error(E_IO + "making `" + o + "`: " + String(err))
+    var stage = o + "/" + STAGE
+    try:
+        mkdir(stage)
+    except err:
+        _undo_out(made)
+        raise Error(E_IO + "making `" + stage + "`: " + String(err))
+    try:
+        makedirs(stage + "/meta/episodes/chunk-000", exist_ok=True)
+        for i in range(len(vid_rel)):
+            var dst = stage + "/" + vid_rel[i]
+            makedirs(_parent(dst), exist_ok=True)
+            if _link_or_copy(ds, vid_src[i], dst):
+                res.videos_linked += 1
+            else:
+                res.videos_copied += 1
+        var data_out = stage + "/" + data_rel
+        makedirs(_parent(data_out), exist_ok=True)
+        res.frames = data.rows()
+        _write_new_parquet(data_out, data, ParquetStyle.like_pyarrow())
+        _write_new_parquet(stage + "/meta/episodes/chunk-000/file-000.parquet", e, ParquetStyle.like_pyarrow(["tasks"]))
+        var tf = _open_input(ds, tasks_src)
+        try:
+            _copy_new(ds.trust.read_path(tf, tasks_src), tasks_src, stage + "/meta/tasks.parquet")
+        except err:
+            close_quietly(tf)
+            raise err^
+        close_quietly(tf)
+        _write_new_text(stage + "/meta/stats.json", stats)
+        _write_new_text(stage + "/meta/info.json", text)
+        _move_in(stage, o)
+    except err:
+        _remove_tree(stage)
+        _undo_out(made)
+        var m = String(err)
+        if m.startswith("export: "):
+            raise err^
+        raise Error(E_IO + m)                            # (makedirs and the like: a file system error)
     res.episodes = n_ep
     res.seconds = Float64(perf_counter_ns() - t_start) / 1e9
     return res^
 
 
-def _f32(v: List[Float64]) -> List[Float32]:
-    var out = List[Float32](capacity=len(v))
-    for x in v:
-        out.append(Float32(x))
+def _stat_names() -> List[String]:
+    return ["min", "max", "mean", "std", "count"]
+
+
+def _row64(t: Table, c: Int, r: Int) -> List[Float64]:
+    """Row r of a VECTOR column read exactly (`vecs64`)."""
+    var d = t.cols[c].dim
+    var out = List[Float64](capacity=d)
+    for k in range(d):
+        out.append(t.cols[c].vecs64[r * d + k])
     return out^
+
+
+def _undo_out(made: List[String]):
+    """Removes the folders this export created for `out` (deepest first; each only if empty)."""
+    for p in made:
+        try:
+            rmdir(p)
+        except:
+            pass
+
+
+def _move_in(stage: String, o: String) raises:
+    """Renames each top-level entry of `stage` into `o` (which must not hold it), then removes `stage`. On an error the entries already
+    moved go back, so `o` holds nothing of this export."""
+    var names = listdir(stage)
+    var moved = List[String]()
+    try:
+        for name in names:
+            _fresh(o + "/" + name)
+            _rename(stage + "/" + name, o + "/" + name)
+            moved.append(name)
+    except err:
+        for name in moved:
+            try:
+                _rename(o + "/" + name, stage + "/" + name)
+            except:
+                pass
+        raise err^
+    rmdir(stage)

@@ -1215,19 +1215,21 @@ def omx_result_word(r: Int, c: Int, code: Int) abi("C") -> Int:
 
 # ---- export (F-229): kept in its own block at the end of the file (F-233b moves the handle helpers above; this block only uses them) ----
 
-from omxcore.robot.export import export as _export_episodes, export_moments as _export_ranges
+from omxcore.robot.export import export as _export_episodes, export_moments as _export_ranges, E_IO as _EXPORT_IO, E_FILE as _EXPORT_FILE
 
 comptime _EXPORT_MAX = 1 << 24          # episodes or ranges one export call takes
 
 
 def _export_error(m: String) -> Int32:
-    """What export raised, as a status: a file that could not be read or written OMX_E_IO; a video or tasks file outside the dataset folder
-    OMX_E_FORMAT; every refusal of the arguments or the output folder (module doc of robot/export.mojo) OMX_E_ARG; anything else OMX_E_FAILED."""
-    if " is missing" in m or "copying `" in m or "writing `" in m or "reading `" in m or "couldn't write" in m or "could not move" in m:
+    """What export raised, as a status, by the prefix robot/export.mojo puts on every error it raises (never by words inside the message):
+    `export: I/O: ` OMX_E_IO (a file that could not be read or written), `export: refused file: ` OMX_E_FORMAT (a dataset file outside the
+    trust rule), any other `export: ` OMX_E_ARG (a refusal of the arguments, the output folder or the dataset's paths), else OMX_E_FAILED.
+    (F-234 moves every error to typed codes; this mapping stays local to the export block.)"""
+    if m.startswith(_EXPORT_IO):
         return _set_error(OMX_E_IO, m)
-    if "outside the dataset folder" in m:
+    if m.startswith(_EXPORT_FILE):
         return _set_error(OMX_E_FORMAT, m)
-    if m.startswith("export:") or ": no episode " in m:
+    if m.startswith("export: "):
         return _set_error(OMX_E_ARG, m)
     return _set_error(OMX_E_FAILED, m)
 

@@ -50,6 +50,12 @@ comptime VECTOR = ColumnKind(6)    # F-224: `dim` float32 values a row in `Colum
 comptime VECTOR_MAX_DIM = 65536    # the widest vector a column takes
 comptime F32_COLUMN = 32           # a FLOAT's `scale` when the file stored 32-bit floats (read widened to float64): SQL compares such a column with a
                                    # literal in 32 bits, as DuckDB does (`l_discount <= 0.07` keeps the rows holding 0.07). 0 for a float64 column.
+# F-229 review: a VECTOR's `scale` when its values are also held exactly, in `Column.vecs64` (float64, row-major beside `vecs`), for the Parquet
+# writer's pyarrow style: list<double> (VEC_F64), list<int64> (VEC_I64, integers held exactly as float64), or list<list<list<double>>> of
+# shape (dim, 1, 1) (VEC_F64_C11: lerobot's per-channel image stats). 0: float32 only (every engine operation reads `vecs`, float32).
+comptime VEC_F64 = 64
+comptime VEC_I64 = 65
+comptime VEC_F64_C11 = 66
 
 
 struct WordDict(Movable):
@@ -74,6 +80,7 @@ struct Column(Movable):
     var dict: ArcPointer[WordDict]     # TEXT: the dictionary (shared between columns that hold the same words)
     var dim: Int                       # VECTOR: values a row (0 for every other kind)
     var vecs: List[Float32]            # VECTOR: rows * dim float32 values, row-major (a NULL row holds zeros)
+    var vecs64: List[Float64]          # VECTOR with scale VEC_F64 / VEC_I64 / VEC_F64_C11: the same values exactly (empty otherwise)
 
     def __init__(out self, name: String, kind: ColumnKind, scale: Int, dim: Int = 0):
         self.name = name
@@ -81,6 +88,7 @@ struct Column(Movable):
         self.scale = scale
         self.dim = dim
         self.vecs = List[Float32]()
+        self.vecs64 = List[Float64]()
         self.values = List[Int64]()
         self.high = List[Int64]()
         self.validity = List[UInt8]()
@@ -146,14 +154,17 @@ struct Table(Movable):
         self.cols.append(Column(name, kind, scale))
         return len(self.cols) - 1
 
-    def add_vector_column(mut self, name: String, dim: Int) raises -> Int:
-        """F-224: adds an empty VECTOR column of `dim` float32 values a row; returns its index."""
+    def add_vector_column(mut self, name: String, dim: Int, scale: Int = 0) raises -> Int:
+        """F-224: adds an empty VECTOR column of `dim` float32 values a row; returns its index. `scale` VEC_F64 / VEC_I64 / VEC_F64_C11
+        (F-229 review): its rows are also held exactly (`append_vector64`) and written as that Parquet list type."""
         if name in self.by_name:
             raise Error("column `" + name + "` already exists")
         if dim < 1 or dim > VECTOR_MAX_DIM:
             raise Error("column `" + name + "`: a VECTOR's dimension is 1 .. " + String(VECTOR_MAX_DIM) + ", got " + String(dim))
+        if scale != 0 and scale != VEC_F64 and scale != VEC_I64 and scale != VEC_F64_C11:
+            raise Error("column `" + name + "`: a VECTOR's scale is 0, VEC_F64, VEC_I64 or VEC_F64_C11, got " + String(scale))
         self.by_name[name] = len(self.cols)
-        self.cols.append(Column(name, VECTOR, 0, dim))
+        self.cols.append(Column(name, VECTOR, scale, dim))
         return len(self.cols) - 1
 
     def has_vectors(self) -> Bool:
@@ -226,7 +237,25 @@ struct Table(Movable):
         if self.cols[c].kind == VECTOR:                     # a NULL vector row holds zeros, so the buffer stays dim values a row
             for _ in range(self.cols[c].dim):
                 self.cols[c].vecs.append(0)
+                if self.cols[c].scale != 0:
+                    self.cols[c].vecs64.append(0)
         self.cols[c].push(0, False)
+
+    def append_vector64(mut self, c: Int, values: List[Float64]) raises:
+        """F-229 review: appends one row of a VECTOR column whose scale is VEC_F64 / VEC_I64 / VEC_F64_C11: the values exactly (`vecs64`)
+        and rounded to float32 (`vecs`). A VEC_I64 row must hold integers."""
+        ref col = self.cols[c]
+        if col.kind != VECTOR or col.scale == 0:
+            raise Error("column `" + col.name + "` holds no exact values (a VECTOR made with scale VEC_F64, VEC_I64 or VEC_F64_C11 does)")
+        if len(values) != col.dim:
+            raise Error("column `" + col.name + "` is a VECTOR of " + String(col.dim) + ": a row of " + String(len(values)) + " values")
+        for x in values:
+            if col.scale == VEC_I64 and not (Float64(Int64(x)) == x and abs(x) < 9007199254740992.0):
+                raise Error("column `" + col.name + "` holds int64 values: " + String(x) + " is not an integer float64 holds exactly")
+        for x in values:
+            col.vecs.append(Float32(x))
+        col.vecs64.extend(values.copy())
+        col.push(0, True)
 
     def append_vector(mut self, c: Int, values: List[Float32]) raises:
         """F-224: appends one row of a VECTOR column (exactly `dim(c)` values; copied)."""
