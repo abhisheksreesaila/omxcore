@@ -36,3 +36,4 @@
 - 2026-11-14 · F-231 (t3/cf5ca59d): `mx robot describe | sql | decode | search | export | embed | plugins` in mojo/cli/mx.mojo (JSON equal to the Python CLI / C API / a NumPy brute force; errors {code, message, hint}, exit 0/1/2; HF cache ids only) and `mx sql --vector / --param`; tests/test_mx_robot.py 49, test_mx*.py 251, mojo-test ok; observed: mx and libomxcore_robot.so write different zstd page sizes for the same export (same tables); D-W231-1..8.
 - F-231 merged (cbad4ad): mx robot describe / sql / decode / search / export, mx sql --vector; 114 mx tests pass on main. Its gaps that F-237 / F-238 unlock are F-231b. Review started.
 - F-231 review must-fix (a 10-byte v2 .npy crashed mx) fixed in main + 1-d and ASCII checks, 4 subprocess tests; 53 mx robot tests pass; F-231 done; the rest into F-231b. Two full suite runs overlapped on one log (both rc 0): a clean run started.
+- Clean full Mojo suite on main after F-237 / F-238 / F-231: 59 ok, 0 failed.
