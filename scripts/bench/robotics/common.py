@@ -89,8 +89,16 @@ def machine_state() -> dict:
     top = _run(["ps", "-eo", "pcpu,comm", "--sort=-pcpu", "--no-headers"]).splitlines()[:8]
     load = os.getloadavg()
     return {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "gpu": g, "gpu_util_mem_temp_sm_power": smi,
-            "gpu_compute_processes": [p for p in procs.splitlines() if p.strip()],
+            "gpu_compute_processes": [_short(p) for p in procs.splitlines() if p.strip()],
             "loadavg": [round(x, 2) for x in load], "top_cpu": [t.strip() for t in top]}
+
+
+def _mib(proc_line: str) -> int:
+    """The MiB a `pid, name, N MiB` line uses; desktop clients (a browser's GPU process, ~6 MiB) do not count as load."""
+    try:
+        return int(proc_line.rsplit(",", 1)[1].split()[0])
+    except Exception:
+        return 1 << 30
 
 
 def is_quiet(state: dict, max_load: float = 2.0, max_util: int = 5) -> tuple[bool, str]:
@@ -101,12 +109,20 @@ def is_quiet(state: dict, max_load: float = 2.0, max_util: int = 5) -> tuple[boo
             why.append(f"GPU {state['gpu']} at {util}% utilisation")
     except Exception:
         why.append("nvidia-smi unreadable")
-    others = [p for p in state["gpu_compute_processes"] if str(os.getpid()) not in p]
+    others = [p for p in state["gpu_compute_processes"] if str(os.getpid()) not in p and _mib(p) >= 100]
     if others:
         why.append(f"{len(others)} other compute process(es) on GPU {state['gpu']}: {others[:3]}")
     if state["loadavg"][0] > max_load:
         why.append(f"load average {state['loadavg'][0]} > {max_load}")
     return (not why), "; ".join(why) or "quiet"
+
+
+def _short(proc_line: str) -> str:
+    """`pid, /path/to/exe --many --flags, N MiB` -> `pid, exe, N MiB`."""
+    parts = [x.strip() for x in proc_line.split(",")]
+    if len(parts) < 3:
+        return proc_line.strip()
+    return f"{parts[0]}, {Path(parts[1].split()[0]).name}, {parts[-1]}"
 
 
 def hardware() -> dict:
@@ -236,7 +252,7 @@ def write_report(area: str, payload: dict, table_rows: list, header: list, notes
           "", f"Run {payload['started']} on {payload['hardware']['gpu']}; engine {payload['engine']['commit']} "
           f"(lib {payload['engine']['lib_sha1']}).", "",
           f"Machine before: load {payload['state_before']['loadavg']}, GPU {payload['state_before']['gpu_util_mem_temp_sm_power']}, "
-          f"{len(payload['state_before']['gpu_compute_processes'])} other GPU process(es); quiet: {payload['quiet_before']}.",
+          f"GPU processes {payload['state_before']['gpu_compute_processes']}; quiet: {payload['quiet_before']}.",
           f"Machine after: load {payload['state_after']['loadavg']}, GPU {payload['state_after']['gpu_util_mem_temp_sm_power']}.", "",
           "Versions: " + ", ".join(f"{k} {v}" for k, v in payload["versions"].items()), "",
           "| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
