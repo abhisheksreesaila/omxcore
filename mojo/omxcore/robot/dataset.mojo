@@ -23,6 +23,7 @@ from ..bind import Catalog
 from ..gpu import gpu_budget, human_bytes
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import VideoDecoder
+from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT
 
 
 comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
@@ -114,12 +115,12 @@ struct Dataset(Movable):
         var known = String()
         for i in range(len(self.cameras)):
             known += (", " if i > 0 else "") + self.cameras[i]
-        raise Error("dataset `" + self.repo + "` has no camera `" + camera + "` (it has: " + (known if len(self.cameras) > 0 else "none") + ")")
+        raise fail(OMX_E_ARG, "dataset `" + self.repo + "` has no camera `" + camera + "` (it has: " + (known if len(self.cameras) > 0 else "none") + ")")
 
     def episode_row(self, episode: Int) raises -> Int:
         var r = self._ep_index.get(episode, -1)
         if r < 0:
-            raise Error("dataset `" + self.repo + "`: no episode " + String(episode))
+            raise fail(OMX_E_ARG, "dataset `" + self.repo + "`: no episode " + String(episode))
         return r
 
     def video_file(self, camera: String, episode: Int) raises -> String:
@@ -128,7 +129,7 @@ struct Dataset(Movable):
         var r = self.episode_row(episode)
         var path = self._vfile[k][r]
         if path.byte_length() == 0:
-            raise Error("dataset `" + self.repo + "`: episode " + String(episode) + " names no video file for `" + camera + "`")
+            raise fail(OMX_E_FORMAT, "dataset `" + self.repo + "`: episode " + String(episode) + " names no video file for `" + camera + "`")
         return path
 
     def video_span(self, camera: String, episode: Int) raises -> Tuple[Float64, Float64]:
@@ -139,9 +140,9 @@ struct Dataset(Movable):
             if self.cameras[i] == camera:
                 k = i
         if k < 0:
-            raise Error("column `videos/" + camera + "/from_timestamp` not found")
+            raise fail(OMX_E_FORMAT, "column `videos/" + camera + "/from_timestamp` not found")
         if self._vto_err[k].byte_length() > 0:
-            raise Error(self._vto_err[k])
+            raise fail(OMX_E_FORMAT, self._vto_err[k])
         return (self._vfrom[k][r], self._vto[k][r])
 
     def _files_of(self, episodes: List[Int], camera: String) raises -> Tuple[List[String], List[Int]]:
@@ -175,7 +176,7 @@ struct Dataset(Movable):
         if self.cam_h[k] > 0 and self.cam_w[k] > 0:
             return (self.cam_h[k], self.cam_w[k])
         if len(files[0]) == 0:
-            raise Error("frames: no rows")
+            raise fail(OMX_E_ARG, "frames: no rows")
         var d = self._decoder(files[0][0], ctx)
         return (d[].height(), d[].width())
 
@@ -227,6 +228,15 @@ struct Dataset(Movable):
         _ = self._used.pop(k)
 
 
+def frames_that_fit(files: Tuple[List[String], List[Int]], hw: Tuple[Int, Int], room: Int) -> Int:
+    """How many frames of this size a call can surely ask for within `room` bytes (a BudgetError's max_frames): the output
+    alone for one file; twice that when the rows span several files (the output plus at most one file's batch)."""
+    var frame = 3 * hw[0] * hw[1]
+    if frame <= 0:
+        return 0
+    return room // frame if len(files[0]) <= 1 else room // (2 * frame)
+
+
 def _peak_of(files: Tuple[List[String], List[Int]], hw: Tuple[Int, Int]) -> Int:
     var n = len(files[1])
     var frame = 3 * hw[0] * hw[1]
@@ -246,7 +256,7 @@ def _peak_of(files: Tuple[List[String], List[Int]], hw: Tuple[Int, Int]) -> Int:
 def _time_in_file(ds: Dataset, camera: String, episode: Int, t: Float64) raises -> Float64:
     """The reference's rule (robot/decode.py): from_timestamp + t, t clamped to [0, to - from - 1 ms]."""
     if t != t:
-        raise Error("frames: a time is NaN")
+        raise fail(OMX_E_ARG, "frames: a time is NaN")
     var span = ds.video_span(camera, episode)
     var room = max(span[1] - span[0] - 1e-3, 0.0)
     return span[0] + min(max(t, 0.0), room)
@@ -254,7 +264,7 @@ def _time_in_file(ds: Dataset, camera: String, episode: Int, t: Float64) raises 
 
 def _same_size(d: _DecP, path: String, camera: String, h: Int, w: Int) raises:
     if d[].width() != w or d[].height() != h:
-        raise Error("frames: `" + path + "` holds " + String(d[].width()) + "x" + String(d[].height()) + " pictures, `" + camera + "` is " +
+        raise fail(OMX_E_FORMAT, "frames: `" + path + "` holds " + String(d[].width()) + "x" + String(d[].height()) + " pictures, `" + camera + "` is " +
                     String(w) + "x" + String(h) + " (meta/info.json, or the call's first file): one call returns frames of one size")
 
 
@@ -272,7 +282,7 @@ def frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera
     batch when the rows span several files) must fit `budget` bytes (default: `gpu_budget(ctx)`), checked before anything is decoded."""
     var n = len(times)
     if len(episodes) != n:
-        raise Error("frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
+        raise fail(OMX_E_ARG, "frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
     var files = ds._files_of(episodes, camera)
     return frames_of_files(ds, files, episodes, times, camera, ctx, budget)
 
@@ -282,7 +292,7 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
     """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks)."""
     var n = len(times)
     if len(episodes) != n or len(files[1]) != n:
-        raise Error("frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
+        raise fail(OMX_E_ARG, "frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
     var at = List[Float64](capacity=n)
     for i in range(n):
         at.append(_time_in_file(ds, camera, episodes[i], times[i]))
@@ -295,8 +305,9 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
     var room = budget if budget >= 0 else gpu_budget(ctx)
     var need = _peak_of(files, hw)
     if need > room:
-        raise Error("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +
-                    " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call")
+        raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +
+                          " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room,
+                          frames_that_fit(files, hw, room))
     if len(files[0]) == 1:
         var d = ds._decoder(files[0][0], ctx)
         var buf = d[].frames_within(at, room)

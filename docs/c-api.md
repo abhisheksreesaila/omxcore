@@ -27,22 +27,37 @@ interface when it is native.
   `omx_vec_on_gpu`) 0, pointers NULL / 0, `omx_video_duration` -1.0. So `if (omx_vec_on_gpu(h))` is never true by
   accident.
 
-  | Code | Meaning |
-  | --- | --- |
-  | `OMX_E_ARG` (-1) | a bad argument: k outside 1..512, a query whose length is not the index's dimension, an unknown unit or device, a group id out of range, a buffer too small, NULL data, a NaN time or a time past the end of a video, more frames in one call than the GPU's free memory holds |
-  | `OMX_E_HANDLE` (-2) | a NULL handle |
-  | `OMX_E_STATE` (-3) | an index searched before `omx_vec_build` (or rows added since), or asked for the GPU when built for the CPU, or an embedder recorded on an index that already holds rows |
-  | `OMX_E_NO_GPU` (-4) | a GPU or NVDEC was asked for and there is none |
-  | `OMX_E_IO` (-5) | a file cannot be opened for reading (missing, not a regular file such as a directory, no permission) |
-  | `OMX_E_FORMAT` (-6) | a malformed or truncated MP4 (every table and byte range is checked when the file is opened, before any decode) |
-  | `OMX_E_UNSUPPORTED` (-7) | a valid file in a codec the engine does not decode yet (only AV1 today) |
-  | `OMX_E_FAILED` (-8) | the engine raised past the checks; the message says why |
+  | Code | Python (`omxcore.robot.errors`) | Meaning |
+  | --- | --- | --- |
+  | `OMX_E_ARG` (-1) | `ArgError` (a `ValueError`) | a bad argument: k outside 1..512, a query whose length is not the index's dimension, an unknown unit or device, a group id out of range, a buffer too small, NULL data, a NaN or infinity in a query, a NaN time or a time past the end of a video, an episode or camera the dataset does not have, SQL the front end refuses |
+  | `OMX_E_HANDLE` (-2) | `ClosedError` (a `ValueError`) | a NULL handle (in Python: a closed object) |
+  | `OMX_E_STATE` (-3) | `StateError` (a `RuntimeError`) | an index searched before `omx_vec_build` (or rows added since), or asked for the GPU when built for the CPU, or an embedder recorded on an index that already holds rows |
+  | `OMX_E_NO_GPU` (-4) | `NoGPUError` (a `RuntimeError`) | a GPU or NVDEC was asked for and there is none |
+  | `OMX_E_IO` (-5) | `FileError` (a `FileNotFoundError`) | a file or folder cannot be opened for reading (missing, not a regular file such as a directory, no permission) |
+  | `OMX_E_FORMAT` (-6) | `FormatError` (a `ValueError`) | a malformed or truncated MP4 (every table and byte range is checked when the file is opened, before any decode), JSON or Parquet; a dataset whose files disagree or point outside its folder |
+  | `OMX_E_UNSUPPORTED` (-7) | `UnsupportedError` (a `NotImplementedError`) | valid input the engine does not handle yet: a codec other than AV1, video not 8-bit 4:2:0, LeRobot before v3, an SQL feature it does not have |
+  | `OMX_E_FAILED` (-8) | `InternalError` (a `RuntimeError`) | the engine raised past the checks (a value a query cannot convert, a CUDA call that failed); the message says why |
+  | `OMX_E_BUDGET` (-9) | `BudgetError` (a `MemoryError`) | the frames of one call do not fit the GPU memory that can be used now; `omx_last_error_budget` gives the numbers |
+  | `OMX_E_MISMATCH` (-10) | `EmbedderMismatch` (a `ValueError`) | another model, or another vector width, than the index records (`omx_vec_set_embedder` with another dim) |
+  | `OMX_E_PLUGIN` (-11) | `PluginError` (a `LookupError`) | a plugin not found, of another ABI, or breaking its contract (Python plugins today; the native registry lands with F-238) |
 
-- **Messages.** A failing call sets the calling thread's last error, `omx_last_error()`. A successful call leaves
-  it alone, so read it right after the failure. It is never NULL. Nothing is printed and nothing aborts your process:
-  sizes are checked before any allocation (a request for more frames than the GPU holds is `OMX_E_ARG`, not an
-  out-of-memory report), and `tests/test_robot_capi.py` asserts the C test, which calls every error path, writes
-  nothing to stderr.
+  Existing codes keep their values (ABI 2 only adds). `omx_status_name(status)` gives the name ("OMX_E_BUDGET"), a
+  static string, "OMX_E_UNKNOWN" for a value that is no status.
+- **Messages and hints.** A failing call sets the calling thread's last error: `omx_last_error()` the message (without
+  the code: that is the status), `omx_last_error_hint()` the fix when it is obvious ("re-encode the video as AV1",
+  "ask for at most 812 frames a call ...", "" otherwise), and after an `OMX_E_BUDGET` refusal
+  `omx_last_error_budget(out3)` returns 1 with the bytes the call needs, the bytes it could use now and how many frames
+  of that size one call can surely ask for (else 0 and -1s; it sets no error). A successful call leaves them alone, so
+  read them right after the failure. None is ever NULL. Nothing is printed and nothing aborts your process: sizes are
+  checked before any allocation (a request for more frames than the GPU holds is `OMX_E_BUDGET`, not an out-of-memory
+  report), and `tests/test_robot_capi.py` asserts the C test, which calls every error path, writes nothing to stderr
+  (`tests/test_robot_errors.py` does the same for one real failing call per status from Python).
+- **ABI 2 (F-234).** What changed for an ABI 1 caller: a budget refusal (`omx_video_frames`, `omx_video_frames_device`,
+  `omx_dataset_frames`, `omx_dataset_frames_device`) is `OMX_E_BUDGET`, not `OMX_E_ARG`; `omx_vec_set_embedder` with
+  another width is `OMX_E_MISMATCH`, not `OMX_E_ARG`; an episode row that names no video file for the camera is
+  `OMX_E_FORMAT`, not `OMX_E_ARG`; video the decoder does not handle (not 8-bit 4:2:0, a size that changes inside the
+  file, an MP4 edit list or sample table it does not read) is `OMX_E_UNSUPPORTED`, and one call's files of different
+  picture sizes `OMX_E_FORMAT`, where ABI 1 said `OMX_E_FAILED` or `OMX_E_FORMAT`. Messages kept their text.
 - **Ownership.** Arrays you pass in are borrowed for the call (`omx_vec_add_rows` copies the rows). Output buffers
   are yours, sized as the header says. A handle is yours until its `omx_*_free`, called once; `omx_*_free(NULL)` does
   nothing.
@@ -134,7 +149,7 @@ No Python is linked.
   (`cudaStreamSynchronize`, or an event recorded after your last kernel and `cudaEventSynchronize`), then free.
   The Python `DeviceFrames` does this for you (below).
 - One call's frames must fit the GPU's free memory (90% of what the CUDA runtime reports free; 90% of 1 GiB when it
-  cannot report it): more is `OMX_E_ARG` before any allocation.
+  cannot report it): more is `OMX_E_BUDGET` before any allocation (`omx_last_error_budget` says how many fit).
 
 ### A file that states another size than its pictures
 
@@ -146,7 +161,7 @@ size, and from then on the getters report it:
   even when your buffer is big enough (the frames would not have the layout you sized for). Read the size again, size
   the buffer again, call again. The Python `Video.frames` does this for you.
 - `omx_video_frames_device` retries by itself: it checks the output at the real size against the GPU's free memory
-  again (`OMX_E_ARG` when it no longer fits, nothing printed) and decodes once more; `omx_frames_shape` has the size.
+  again (`OMX_E_BUDGET` when it no longer fits, nothing printed) and decodes once more; `omx_frames_shape` has the size.
 - In Mojo, `VideoDecoder.frames` raises `RESIZED_MESSAGE` (and `resized()` is True) with no retry inside;
   `frames_within(times, budget)` checks the budget and asks again at the real size.
 
@@ -185,7 +200,7 @@ check comes before any file is opened or anything allocated: camera, episodes an
 inside the dataset's folder with links resolved, or in its Hugging Face repo's blobs (`OMX_E_FORMAT`, the trust model
 below), files (`OMX_E_IO`), NVDEC (`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its
 peak (the output, plus the largest file's batch when the rows span several files; the size from info.json's
-`video.height` / `video.width`) against 90% of the GPU's free memory.
+`video.height` / `video.width`) against 90% of the GPU's free memory (`OMX_E_BUDGET`).
 
 **An untrusted folder.** `omx_dataset_open` is `OMX_E_FORMAT` for a `video_path`, camera key or `data_path` that makes an
 absolute path or one with a `..` part, a backslash or a NUL, and for a `\u0000` in info.json (`omx_dataset_robot` and
@@ -254,9 +269,12 @@ packed bitmap look alike. Its length must be the unit's id count exactly (rows f
 would drop the last id silently. A closed `VectorIndex`, `Video` or `DeviceFrames` raises `native.ClosedError` (a
 `ValueError`) from every method.
 
-Errors raise: `ValueError` for `OMX_E_ARG`, `FileNotFoundError` for `OMX_E_IO`, `native.NoGPUError` for
-`OMX_E_NO_GPU`, `native.EngineError` (with `.status`) for the rest. The library is found at `$OMXCORE_ROBOT_LIB`, else
-`build/libomxcore_robot.so`.
+Errors raise the `omxcore.robot.errors` class of the status (the table above): each is an `OmxError` with `.status`
+(-6), `.code` ("OMX_E_FORMAT"), `.message` and `.hint`, and also the builtin it was before ABI 2 (`ArgError` a
+`ValueError`, `FileError` a `FileNotFoundError` ...), so `except ValueError` still catches a bad argument. `BudgetError`
+(a `MemoryError`) has `.needed`, `.available` and `.max_frames`. `native.EngineError` is `OmxError` and
+`native.NoGPUError` the errors module's, kept for one release. `str(e)` is "OMX_E_FORMAT: message", then the hint. The
+library is found at `$OMXCORE_ROBOT_LIB`, else `build/libomxcore_robot.so`.
 
 The torch implementation (`omxcore.robot.Index`, `robot/search.py`) stays as the reference:
 `tests/test_robot_native_capi.py` checks the C interface gives its answers on the 29,124-moment pool in every unit, on
@@ -265,8 +283,13 @@ the CPU and the GPU, and that frames equal PyAV's (mean absolute difference unde
 A saved pool (`Index.save`, `python -m omxcore.robot embed`) records its embedder (`model_id`, `dim`, `normalized`)
 in the Parquet key-value metadata under `omxcore.embedder` (JSON). `Index.load` reads it, and a phrase embedded by a
 plugin of another model, width or normalisation (`search --embedder`, `Index(..., embedder=...)`, `idx.embedder =
-plugin`) is refused with `search.EmbedderMismatch` (a `ValueError`), as is a query vector of another width. The CLI
-prints the refusal on one line and exits with status 2. The native reader (F-227) will read the same key.
+plugin`) is refused with `EmbedderMismatch` (`OMX_E_MISMATCH`, a `ValueError`; importable from `omxcore.robot.errors`
+and `omxcore.robot.search`), as is a query vector of another width. The native reader (F-227) will read the same key.
+
+`python -m omxcore.robot` answers every error the same way: with `--json`, `{"error": {"code": "OMX_E_UNSUPPORTED",
+"message": "...", "hint": "..."}}` on stdout and nothing on stderr; otherwise one line on stderr, `python -m
+omxcore.robot: error: <message> (hint: ...)`, no traceback. Exit status 0 success, 1 an error, 2 a usage error (the
+command line, and an `--embedder` of another model than the index records).
 
 ## Embedder plugins
 

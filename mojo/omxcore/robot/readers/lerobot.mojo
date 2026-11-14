@@ -41,6 +41,7 @@ from ...bind import Catalog
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
 from ..dataset import Dataset, frames, frames_at, frames_of_files, _peak_of, MAX_DECODERS
+from ..errors import fail, within, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 
 comptime LeRobotDataset = Dataset   # the name before F-233b, kept for a release
@@ -71,7 +72,7 @@ def check_relpath(rel: String, what: String) raises:
                 if part == "..":
                     bad = "has a `..` part"
     if bad.byte_length() > 0:
-        raise Error(what + " `" + rel + "` " + bad + ": a path in a dataset must be relative and stay inside its folder")
+        raise fail(OMX_E_FORMAT, what + " `" + rel + "` " + bad + ": a path in a dataset must be relative and stay inside its folder")
 
 
 def video_relpath(template: String, camera: String, chunk: Int, file: Int) raises -> String:
@@ -89,7 +90,7 @@ def video_relpath(template: String, camera: String, chunk: Int, file: Int) raise
         while j < len(t) and t[j] != UInt8(125):
             j += 1
         if j >= len(t):
-            raise Error("video_path `" + template + "`: a `{` is never closed")
+            raise fail(OMX_E_FORMAT, "video_path `" + template + "`: a `{` is never closed")
         var field = String(unsafe_from_utf8=t[i + 1:j])
         var name = field
         var width = 0
@@ -98,7 +99,7 @@ def video_relpath(template: String, camera: String, chunk: Int, file: Int) raise
             name = String(field[byte=:colon])
             var spec = String(field[byte=colon + 1:])
             if spec.byte_length() < 2 or not spec.endswith("d"):
-                raise Error("video_path `" + template + "`: format `" + spec + "` is not read (only `0Nd`)")
+                raise fail(OMX_E_FORMAT, "video_path `" + template + "`: format `" + spec + "` is not read (only `0Nd`)")
             width = Int(String(spec[byte=:spec.byte_length() - 1]))
         if name == "video_key":
             out += camera
@@ -108,7 +109,7 @@ def video_relpath(template: String, camera: String, chunk: Int, file: Int) raise
                 v = "0" + v
             out += v
         else:
-            raise Error("video_path `" + template + "`: unknown field `" + name + "`")
+            raise fail(OMX_E_FORMAT, "video_path `" + template + "`: unknown field `" + name + "`")
         i = j + 1
     check_relpath(out, "video_path `" + template + "` with camera `" + camera + "` makes")
     return out
@@ -124,7 +125,7 @@ def _parquet_files(dir: String, real_root: String, max_entries: Int = WALK_MAX_E
         return out^
     var real = realpath(dir)
     if real != real_root and not real.startswith(real_root + "/"):
-        raise Error("`" + dir + "` is outside the dataset folder (`" + real + "` with links resolved, the dataset is `" + real_root + "`): refused")
+        raise fail(OMX_E_FORMAT, "`" + dir + "` is outside the dataset folder (`" + real + "` with links resolved, the dataset is `" + real_root + "`): refused")
     var stack = List[String]()
     var depth = List[Int]()
     stack.append(dir)
@@ -136,20 +137,20 @@ def _parquet_files(dir: String, real_root: String, max_entries: Int = WALK_MAX_E
         var names = listdir(d)
         walked += len(names)
         if walked > max_entries:
-            raise Error("`" + dir + "` holds more than " + String(max_entries) + " entries (files and folders, walked below it): refused")
+            raise fail(OMX_E_FORMAT, "`" + dir + "` holds more than " + String(max_entries) + " entries (files and folders, walked below it): refused")
         for name in names:
             var p = d + "/" + name
             if isdir(p):
                 if islink(p):
                     continue
                 if dd + 1 > PARQUET_MAX_DEPTH:
-                    raise Error("`" + p + "` is more than " + String(PARQUET_MAX_DEPTH) + " folders below `" + dir + "`: refused")
+                    raise fail(OMX_E_FORMAT, "`" + p + "` is more than " + String(PARQUET_MAX_DEPTH) + " folders below `" + dir + "`: refused")
                 stack.append(p)
                 depth.append(dd + 1)
             elif p.endswith(".parquet") and isfile(p):
                 out.append(p)
                 if len(out) > PARQUET_MAX_FILES:
-                    raise Error("`" + dir + "` holds more than " + String(PARQUET_MAX_FILES) + " Parquet files: refused")
+                    raise fail(OMX_E_FORMAT, "`" + dir + "` holds more than " + String(PARQUET_MAX_FILES) + " Parquet files: refused")
     sort(out)
     return out^
 
@@ -161,16 +162,16 @@ def _append_rows(mut dst: Table, src: Table, what: String) raises:
     for c in range(dst.columns()):
         var k = src.index(dst.name(c))
         if k < 0:
-            raise Error(what + " has no column `" + dst.name(c) + "` (the files before it have it)")
+            raise fail(OMX_E_FORMAT, what + " has no column `" + dst.name(c) + "` (the files before it have it)")
         if dst.kind(c) != src.kind(k) or dst.scale(c) != src.scale(k) or dst.dim(c) != src.dim(k):
-            raise Error(what + ": column `" + dst.name(c) + "` is " + String(src.kind(k)) + _dim_text(src, k) + ", the files before it have " +
+            raise fail(OMX_E_FORMAT, what + ": column `" + dst.name(c) + "` is " + String(src.kind(k)) + _dim_text(src, k) + ", the files before it have " +
                         String(dst.kind(c)) + _dim_text(dst, c))
         at.append(k)
     if src.columns() != dst.columns():
         for k in range(src.columns()):
             if dst.index(src.name(k)) < 0:
-                raise Error(what + " has a column `" + src.name(k) + "` the files before it do not have")
-        raise Error(what + " has " + String(src.columns()) + " columns, the files before it " + String(dst.columns()))
+                raise fail(OMX_E_FORMAT, what + " has a column `" + src.name(k) + "` the files before it do not have")
+        raise fail(OMX_E_FORMAT, what + " has " + String(src.columns()) + " columns, the files before it " + String(dst.columns()))
     var n = src.rows()
     for c in range(dst.columns()):
         ref s = src.cols[at[c]]
@@ -262,7 +263,7 @@ def _size_pair(h: Float64, w: Float64) -> Tuple[Int, Int]:
 def _info_number(doc: JsonDoc, key: String, path: String) raises -> Float64:
     var n = doc.get(doc.root(), key)
     if n < 0 or doc.kind(n) != J_NUM:
-        raise Error("`" + path + "`: meta/info.json has no number `" + key + "`")
+        raise fail(OMX_E_FORMAT, "`" + path + "`: meta/info.json has no number `" + key + "`")
     return doc.number(n)
 
 
@@ -328,33 +329,34 @@ def open_lerobot(path: String) raises -> Dataset:
         var cut = String(root[byte=:root.byte_length() - 1])
         root = cut
     if not isdir(root):
-        raise Error("`" + root + "` is not a folder (a LeRobot v3 dataset is a folder with meta/ and data/)")
+        raise fail(OMX_E_IO, "`" + root + "` is not a folder (a LeRobot v3 dataset is a folder with meta/ and data/)")
     var slash = root.rfind("/")
     var trust = FileTrust(root, String(root[byte=slash + 1:]) if slash >= 0 else root)   # refuses a root of `/`
     var info_path = root + "/meta/info.json"
     if not isfile(info_path):
-        raise Error("`" + root + "` has no meta/info.json: not a LeRobot dataset")
+        raise fail(OMX_E_FORMAT, "`" + root + "` has no meta/info.json: not a LeRobot dataset")
     var text = String()
     try:
         var f = trust.open(info_path)
         text = f.read()
         f.close()
     except e:
-        raise Error("`" + info_path + "`: " + String(e))
+        raise within(e, "`" + info_path + "`: ")
     var doc = JsonDoc()
     try:
         doc = parse_json(text)
     except e:
-        raise Error("`" + info_path + "`: " + String(e))
+        raise within(e, "`" + info_path + "`: ")
     if doc.kind(doc.root()) != J_OBJ:
-        raise Error("`" + info_path + "` does not hold a JSON object")
+        raise fail(OMX_E_FORMAT, "`" + info_path + "` does not hold a JSON object")
     var ds = Dataset(root, trust^)
     ds.version = _info_text(doc, "codebase_version", "")
     if not ds.version.startswith("v3"):
-        raise Error("`" + root + "`: LeRobot " + (ds.version if ds.version.byte_length() > 0 else "(no codebase_version)") + " is not v3")
+        raise fail(OMX_E_UNSUPPORTED, "`" + root + "`: LeRobot " + (ds.version if ds.version.byte_length() > 0 else "(no codebase_version)") + " is not v3",
+                   hint="convert it with LeRobot's v2.1 -> v3.0 script (lerobot.datasets.v30.convert_dataset_v21_to_v30)")
     ds.fps = _info_number(doc, "fps", root)
     if not (ds.fps > 0.0):
-        raise Error("`" + root + "`: meta/info.json's fps is " + String(ds.fps))
+        raise fail(OMX_E_FORMAT, "`" + root + "`: meta/info.json's fps is " + String(ds.fps))
     ds.robot = _info_text(doc, "robot_type", "unknown")
     if ds.robot.byte_length() == 0:
         ds.robot = "unknown"
@@ -372,7 +374,7 @@ def open_lerobot(path: String) raises -> Dataset:
                 ds.cam_h.append(hw[0])
                 ds.cam_w.append(hw[1])
     if len(ds.cameras) > 0 and ds.video_path.byte_length() == 0:
-        raise Error("`" + root + "`: meta/info.json lists cameras but no video_path")
+        raise fail(OMX_E_FORMAT, "`" + root + "`: meta/info.json lists cameras but no video_path")
     try:
         for k in range(len(ds.cameras)):                    # the template and every camera key make paths inside the folder
             _ = video_relpath(ds.video_path, ds.cameras[k], 0, 0)
@@ -380,12 +382,12 @@ def open_lerobot(path: String) raises -> Dataset:
         if dp.byte_length() > 0:
             check_relpath(dp, "data_path")
     except e:
-        raise Error("`" + info_path + "`: " + String(e))
+        raise within(e, "`" + info_path + "`: ")
 
     # tasks: task_index -> text
     var tasks_path = root + "/meta/tasks.parquet"
     if not isfile(tasks_path):
-        raise Error("`" + root + "` has no meta/tasks.parquet")
+        raise fail(OMX_E_FORMAT, "`" + root + "` has no meta/tasks.parquet")
     var tr = _read_checked(ds.trust, tasks_path, False)
     ref tt = tr.table
     var name_c = tt.index("task")
@@ -393,7 +395,7 @@ def open_lerobot(path: String) raises -> Dataset:
         name_c = tt.index("__index_level_0__")
     var ti_c = tt.index("task_index")
     if name_c < 0 or ti_c < 0 or tt.kind(name_c) != TEXT or tt.kind(ti_c) != INT:
-        raise Error("`" + tasks_path + "` has no task_index (INT) and task text column")
+        raise fail(OMX_E_FORMAT, "`" + tasks_path + "` has no task_index (INT) and task text column")
     var task_text = Dict[Int, String]()
     var tasks = Table.empty()
     _ = tasks.add_column("task_index", INT)
@@ -413,32 +415,32 @@ def open_lerobot(path: String) raises -> Dataset:
     # episodes: every non-stats column, sorted by episode_index
     var ep_files = _parquet_files(root + "/meta/episodes", ds.real_root)
     if len(ep_files) == 0:
-        raise Error("`" + root + "` has no meta/episodes/**/*.parquet")
+        raise fail(OMX_E_FORMAT, "`" + root + "` has no meta/episodes/**/*.parquet")
     var ep_raw = _read_all(ds.trust, ep_files, True).share()
     var ei_c = ep_raw.index("episode_index")
     var len_c = ep_raw.index("length")
     if ei_c < 0 or len_c < 0 or ep_raw.kind(ei_c) != INT or ep_raw.kind(len_c) != INT:
-        raise Error("`" + root + "`: the episodes files have no episode_index and length (INT)")
+        raise fail(OMX_E_FORMAT, "`" + root + "`: the episodes files have no episode_index and length (INT)")
     var ep = _sorted_by(ep_raw, ei_c)
     for r in range(ep.rows()):
         if ep.is_null(ei_c, r):
-            raise Error("`" + root + "`: an episode row has no episode_index")
+            raise fail(OMX_E_FORMAT, "`" + root + "`: an episode row has no episode_index")
         var e = Int(ep.get(ei_c, r))
         if e in ds._ep_index:
-            raise Error("`" + root + "`: episode " + String(e) + " is listed twice in meta/episodes")
+            raise fail(OMX_E_FORMAT, "`" + root + "`: episode " + String(e) + " is listed twice in meta/episodes")
         ds._ep_index[e] = r
 
     # frames: every data file, appended
     var data_files = _parquet_files(root + "/data", ds.real_root)
     if len(data_files) == 0:
-        raise Error("`" + root + "` has no data/**/*.parquet")
+        raise fail(OMX_E_FORMAT, "`" + root + "` has no data/**/*.parquet")
     ds.data_files = len(data_files)
     var fr = _read_all(ds.trust, data_files, False)
     var fe_c = fr.index("episode_index")
     var fts_c = fr.index("timestamp")
     var fti_c = fr.index("task_index")
     if fe_c < 0 or fr.kind(fe_c) != INT:
-        raise Error("`" + root + "`: the data files have no episode_index (INT)")
+        raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no episode_index (INT)")
     var n = fr.rows()
     var pos = List[Int](capacity=n)                      # each frame's row in `episodes`, -1 when not listed
     for r in range(n):
@@ -474,7 +476,7 @@ def open_lerobot(path: String) raises -> Dataset:
         var fc = ep.index("videos/" + cam + "/file_index")
         var tc = ep.index("videos/" + cam + "/from_timestamp")
         if cc < 0 or fc < 0 or tc < 0:
-            raise Error("`" + root + "`: the episodes files have no videos/" + cam + "/chunk_index, file_index and from_timestamp")
+            raise fail(OMX_E_FORMAT, "`" + root + "`: the episodes files have no videos/" + cam + "/chunk_index, file_index and from_timestamp")
         var path_of = List[String](capacity=ne)          # each episode's file
         for r in range(ne):
             if ep.is_null(cc, r) or ep.is_null(fc, r):

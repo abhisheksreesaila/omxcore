@@ -24,6 +24,8 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
+from .errors import PluginNotFoundError, PluginContractError
+
 GROUP = "omxcore.embedders"
 CHECKOUT_PLUGINS = Path(__file__).resolve().parent.parent / "plugins"
 DEFAULT = "embeddinggemma"
@@ -50,7 +52,7 @@ def import_plugin(name: str = DEFAULT):
             raise
     local = CHECKOUT_PLUGINS / name
     if not (local / mod).is_dir():
-        raise ModuleNotFoundError(f"no embedder plugin `{name}`: install one that declares the `{GROUP}` entry point "
+        raise PluginNotFoundError(f"no embedder plugin `{name}`: install one that declares the `{GROUP}` entry point "
                                   f"`{name}`, or put the package {mod} in {local}")
     sys.path.insert(0, str(local))
     return importlib.import_module(mod)
@@ -68,13 +70,13 @@ def check_embedder(e) -> Embedder:
     """Refuse a plugin that does not meet the contract, with the reason."""
     for attr in ("model_id", "dim", "normalized", "embed_frames", "embed_text"):
         if not hasattr(e, attr):
-            raise TypeError(f"embedder {e!r} has no `{attr}` (see omxcore.robot.plugins)")
+            raise PluginContractError(f"embedder {e!r} has no `{attr}` (see omxcore.robot.plugins)")
     if not isinstance(e.model_id, str) or not e.model_id:
-        raise TypeError("embedder model_id must be a non-empty string")
+        raise PluginContractError("embedder model_id must be a non-empty string")
     if not isinstance(e.dim, int) or not 1 <= e.dim <= 65536:
-        raise TypeError(f"embedder dim must be an int 1 .. 65536, not {e.dim!r}")
+        raise PluginContractError(f"embedder dim must be an int 1 .. 65536, not {e.dim!r}")
     if not isinstance(e.normalized, bool):
-        raise TypeError("embedder normalized must be a bool")
+        raise PluginContractError("embedder normalized must be a bool")
     return e
 
 

@@ -10,6 +10,7 @@ member of that name when the text repeats one). The text is untrusted: depth is 
 malformed text raises naming the byte offset; so does a NUL character (`\\u0000`; a raw NUL is a control character, refused too). A struct cannot hold a list of itself in Mojo, so the tree is flat (docs/lessons.md).
 """
 from std.collections.string import atof
+from .errors import fail, coded, OMX_E_FORMAT
 
 comptime J_NULL = 0
 comptime J_BOOL = 1
@@ -66,17 +67,17 @@ struct JsonDoc(Movable):
 
     def string(self, n: Int) raises -> String:
         if n < 0 or self.kinds[n] != J_STR:
-            raise Error("JSON: expected a string")
+            raise fail(OMX_E_FORMAT, "JSON: expected a string")
         return self.texts[n]
 
     def number(self, n: Int) raises -> Float64:
         if n < 0 or self.kinds[n] != J_NUM:
-            raise Error("JSON: expected a number")
+            raise fail(OMX_E_FORMAT, "JSON: expected a number")
         return self.nums[n]
 
     def boolean(self, n: Int) raises -> Bool:
         if n < 0 or self.kinds[n] != J_BOOL:
-            raise Error("JSON: expected true or false")
+            raise fail(OMX_E_FORMAT, "JSON: expected true or false")
         return self.nums[n] != 0.0
 
     def _add(mut self, kind: Int, key: String) -> Int:
@@ -97,7 +98,7 @@ struct _JP:
         self.i = 0
 
     def fail(self, what: String) -> Error:
-        return Error("JSON: " + what + " at byte " + String(self.i))
+        return Error(coded(OMX_E_FORMAT, "JSON: " + what + " at byte " + String(self.i)))
 
     def ws(mut self):
         while self.i < len(self.b):

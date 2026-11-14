@@ -20,6 +20,7 @@ cut short inside its media data is refused when it is opened, not when the decod
 Checked against PyAV's packet list (pts, size, keyframe) in tests/test_robot_frames_native.py.
 """
 from ...mapped import file_seek
+from ..errors import fail, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 from std.collections import List
 
 
@@ -81,12 +82,12 @@ struct Mp4Video(Movable):
         Raises for NaN and for a time past the end of the last frame's interval (more than 1 us past `end`): no
         silent clamping; a caller that wants the last frame for late times clamps first (as robot/decode.py does)."""
         if not (t == t):
-            raise Error("video: a requested time is NaN")
+            raise fail(OMX_E_ARG, "video: a requested time is NaN")
         if len(self.display) == 0:
-            raise Error("video: `" + self.path + "` has no video samples")
+            raise fail(OMX_E_FORMAT, "video: `" + self.path + "` has no video samples")
         var want = t * Float64(self.timescale) + 1e-6 * Float64(self.timescale)
         if want > Float64(self.end) + 2e-6 * Float64(self.timescale):
-            raise Error("video: time " + String(t) + " s is past the end of `" + self.path + "` (" +
+            raise fail(OMX_E_ARG, "video: time " + String(t) + " s is past the end of `" + self.path + "` (" +
                         String(self.seconds(self.end)) + " s)")
         var lo = 0
         var hi = len(self.display)          # first display position whose pts > want
@@ -110,7 +111,7 @@ struct Mp4Video(Movable):
 
 def _past(b: List[UInt8], i: Int, n: Int) raises:
     if i < 0 or i + n > len(b):
-        raise Error("mp4: a field lies past the end of its box (corrupt or truncated file)")
+        raise fail(OMX_E_FORMAT, "mp4: a field lies past the end of its box (corrupt or truncated file)")
 
 
 @always_inline
@@ -148,13 +149,13 @@ def _i32(b: List[UInt8], i: Int) raises -> Int:
 def _need(box: _Box, at: Int, n: Int) raises:
     """`box` holds the n bytes at `at` (a fixed-size header field)."""
     if at < box.body or at + n > box.end:
-        raise Error("mp4: the `" + box.kind + "` box is too short (corrupt file)")
+        raise fail(OMX_E_FORMAT, "mp4: the `" + box.kind + "` box is too short (corrupt file)")
 
 
 def _table(box: _Box, at: Int, count: Int, entry: Int) raises:
     """`box` holds `count` entries of `entry` bytes from `at`: checked before any loop over them or any allocation."""
     if count < 0 or at + count * entry > box.end:
-        raise Error("mp4: the `" + box.kind + "` box says it holds " + String(count) + " entries but has room for " +
+        raise fail(OMX_E_FORMAT, "mp4: the `" + box.kind + "` box says it holds " + String(count) + " entries but has room for " +
                     String(max(box.end - at, 0) // entry) + " (corrupt file)")
 
 
@@ -188,13 +189,13 @@ def _boxes(b: List[UInt8], start: Int, end: Int) raises -> List[_Box]:
         var hdr = 8
         if size == 1:
             if i + 16 > end:
-                raise Error("mp4: a box header runs past its parent (corrupt file)")
+                raise fail(OMX_E_FORMAT, "mp4: a box header runs past its parent (corrupt file)")
             size = _u64(b, i + 8)
             hdr = 16
         elif size == 0:
             size = end - i
         if size < hdr or size > end - i:                 # (subtraction: `i + size` overflows for a 64-bit size near 2^63)
-            raise Error("mp4: a box runs past its parent (corrupt file)")
+            raise fail(OMX_E_FORMAT, "mp4: a box runs past its parent (corrupt file)")
         out.append(_Box(_fourcc(b, i + 4), i, i + hdr, i + size))
         i += size
     return out^
@@ -214,7 +215,7 @@ def _child(b: List[UInt8], parent: _Box, kind: String) raises -> _Box:
     for k in range(len(kids)):
         if kids[k].kind == kind:
             return kids[k].copy()
-    raise Error("mp4: no `" + kind + "` box inside `" + parent.kind + "`")
+    raise fail(OMX_E_FORMAT, "mp4: no `" + kind + "` box inside `" + parent.kind + "`")
 
 
 def _has(b: List[UInt8], parent: _Box, kind: String) raises -> Bool:
@@ -225,10 +226,10 @@ def _has(b: List[UInt8], parent: _Box, kind: String) raises -> Bool:
 
 def _read_at(mut f: FileHandle, offset: Int, n: Int) raises -> List[UInt8]:
     if file_seek(f._get_raw_fd(), offset, 0) != offset:
-        raise Error("mp4: the file ends inside a box (truncated file)")
+        raise fail(OMX_E_FORMAT, "mp4: the file ends inside a box (truncated file)")
     var got = f.read_bytes(n)
     if len(got) != n:
-        raise Error("mp4: the file ends inside a box (truncated file)")
+        raise fail(OMX_E_FORMAT, "mp4: the file ends inside a box (truncated file)")
     return got^
 
 
@@ -239,7 +240,7 @@ def _moov_bytes(path: String, mut file_size: Int) raises -> List[UInt8]:
     try:
         f = open(path, "r")
     except:
-        raise Error("couldn't open `" + path + "`: no such file, or no permission to read it")
+        raise fail(OMX_E_IO, "couldn't open `" + path + "`: no such file, or no permission to read it")
     var size = file_seek(f._get_raw_fd(), 0, 2)
     file_size = size
     var i = 0
@@ -250,25 +251,25 @@ def _moov_bytes(path: String, mut file_size: Int) raises -> List[UInt8]:
         var kind = _fourcc(h, 4)
         if n == 1:
             if len(h) < 16:
-                raise Error("`" + path + "` is not an MP4 file (bad top-level box)")
+                raise fail(OMX_E_FORMAT, "`" + path + "` is not an MP4 file (bad top-level box)")
             n = _u64(h, 8)
         elif n == 0:
             n = size - i
         if n < 8 or n > size - i:                        # (subtraction: `i + n` overflows for a 64-bit size near 2^63)
-            raise Error("`" + path + "` is not an MP4 file (bad top-level box)")
+            raise fail(OMX_E_FORMAT, "`" + path + "` is not an MP4 file (bad top-level box)")
         if kind == "ftyp":
             seen_ftyp = True
         if kind == "moof":
-            raise Error("`" + path + "`: fragmented MP4 (moof) is not supported yet")
+            raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: fragmented MP4 (moof) is not supported yet")
         if kind == "moov":
             var got = _read_at(f, i, n)
             f.close()
             return got^
         if not seen_ftyp and i == 0 and kind != "ftyp":
-            raise Error("`" + path + "` is not an MP4 file (no ftyp box)")
+            raise fail(OMX_E_FORMAT, "`" + path + "` is not an MP4 file (no ftyp box)")
         i += n
     f.close()
-    raise Error("`" + path + "`: no `moov` box (not an MP4 file, or truncated)")
+    raise fail(OMX_E_FORMAT, "`" + path + "`: no `moov` box (not an MP4 file, or truncated)")
 
 
 def open_mp4_video(path: String) raises -> Mp4Video:
@@ -277,7 +278,7 @@ def open_mp4_video(path: String) raises -> Mp4Video:
     var b = _moov_bytes(path, file_size)
     var top = _boxes(b, 0, len(b))
     if len(top) == 0:
-        raise Error("mp4: the `moov` box is too short (corrupt file)")
+        raise fail(OMX_E_FORMAT, "mp4: the `moov` box is too short (corrupt file)")
     var moov = top[0].copy()
     var mvhd = _child(b, moov, "mvhd")
     var mv1 = _u8(b, mvhd.body) == 1
@@ -293,7 +294,7 @@ def open_mp4_video(path: String) raises -> Mp4Video:
         if _fourcc(b, hdlr.body + 8) != "vide":
             continue
         return _video_track(b, traks[t], mdia, movie_scale, path, file_size)
-    raise Error("`" + path + "`: no video track")
+    raise fail(OMX_E_FORMAT, "`" + path + "`: no video track")
 
 
 def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path: String,
@@ -305,25 +306,25 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
     _need(mdhd, mdhd.body, 24 if md1 else 16)
     v.timescale = _u32(b, mdhd.body + 20) if md1 else _u32(b, mdhd.body + 12)
     if v.timescale <= 0:
-        raise Error("mp4: the video track has no timescale")
+        raise fail(OMX_E_FORMAT, "mp4: the video track has no timescale")
     var stbl = _child(b, _child(b, mdia, "minf"), "stbl")
 
     # stsd: one sample entry (a VisualSampleEntry: width at +32, height at +34; its own boxes from +86)
     var stsd = _child(b, stbl, "stsd")
     _need(stsd, stsd.body, 8)
     if _u32(b, stsd.body + 4) != 1:
-        raise Error("mp4: a video track with " + String(_u32(b, stsd.body + 4)) + " sample descriptions is not supported")
+        raise fail(OMX_E_UNSUPPORTED, "mp4: a video track with " + String(_u32(b, stsd.body + 4)) + " sample descriptions is not supported")
     var entries = _boxes(b, stsd.body + 8, stsd.end)
     if len(entries) == 0:
-        raise Error("mp4: the `stsd` box holds no sample description (corrupt file)")
+        raise fail(OMX_E_FORMAT, "mp4: the `stsd` box holds no sample description (corrupt file)")
     var entry = entries[0].copy()
     if entry.end - entry.start < 86:
-        raise Error("mp4: the `" + entry.kind + "` sample description is too short for a video track (corrupt file)")
+        raise fail(OMX_E_FORMAT, "mp4: the `" + entry.kind + "` sample description is too short for a video track (corrupt file)")
     v.codec = entry.kind
     v.width = _u16(b, entry.start + 32)
     v.height = _u16(b, entry.start + 34)
     if v.width > MP4_MAX_SIDE or v.height > MP4_MAX_SIDE:
-        raise Error("mp4: the sample description says " + String(v.width) + "x" + String(v.height) +
+        raise fail(OMX_E_FORMAT, "mp4: the sample description says " + String(v.width) + "x" + String(v.height) +
                     ", past the decoder's " + String(MP4_MAX_SIDE) + "x" + String(MP4_MAX_SIDE) + " (corrupt file)")
     if v.codec == CODEC_AV1:
         var kids = _boxes(b, entry.start + 86, entry.end)
@@ -340,12 +341,12 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
     var uniform = _u32(b, stsz.body + 4)
     var n = _u32(b, stsz.body + 8)
     if n > MP4_MAX_SAMPLES:              # before any per-sample list: a few hundred bytes must not ask for gigabytes
-        raise Error("mp4: the `stsz` box says " + String(n) + " samples, more than this reader takes (" +
+        raise fail(OMX_E_FORMAT, "mp4: the `stsz` box says " + String(n) + " samples, more than this reader takes (" +
                     String(MP4_MAX_SAMPLES) + ", ~19 hours at 60 fps): corrupt file, or split it")
     if uniform == 0:
         _table(stsz, stsz.body + 12, n, 4)
     elif n > file_size // uniform:
-        raise Error("mp4: the `stsz` box says " + String(n) + " samples of " + String(uniform) +
+        raise fail(OMX_E_FORMAT, "mp4: the `stsz` box says " + String(n) + " samples of " + String(uniform) +
                     " bytes, more than the file holds (corrupt file)")
     v.size = List[Int](capacity=n)
     for i in range(n):
@@ -379,7 +380,7 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
     for r in range(runs):
         var first = _u32(b, stsc.body + 8 + 12 * r)
         if first < 1 or first > len(chunks) or first <= prev or (r == 0 and first != 1):
-            raise Error("mp4: the `stsc` box names chunk " + String(first) + " (of " + String(len(chunks)) +
+            raise fail(OMX_E_FORMAT, "mp4: the `stsc` box names chunk " + String(first) + " (of " + String(len(chunks)) +
                         ") out of order (corrupt file)")
         prev = first
         var per = _u32(b, stsc.body + 8 + 12 * r + 4)
@@ -393,7 +394,7 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
                 off += v.size[s]
                 s += 1
     if s != n:
-        raise Error("mp4: the chunk table covers " + String(s) + " of " + String(n) + " samples (corrupt file)")
+        raise fail(OMX_E_FORMAT, "mp4: the chunk table covers " + String(s) + " of " + String(n) + " samples (corrupt file)")
 
     # stts (+ ctts): times. Counts past the sample count are ignored (never looped over); times stay below 2^52 ticks
     comptime TOO_LATE = 1 << 52
@@ -412,9 +413,9 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
             dur.append(delta)
             t += delta
         if t > TOO_LATE:
-            raise Error("mp4: the `stts` box gives times past 2^52 ticks (corrupt file)")
+            raise fail(OMX_E_FORMAT, "mp4: the `stts` box gives times past 2^52 ticks (corrupt file)")
     if len(v.dts) != n:
-        raise Error("mp4: the time table covers " + String(len(v.dts)) + " of " + String(n) + " samples (corrupt file)")
+        raise fail(OMX_E_FORMAT, "mp4: the time table covers " + String(len(v.dts)) + " of " + String(n) + " samples (corrupt file)")
     v.pts = v.dts.copy()
     if _has(b, stbl, "ctts"):
         var ctts = _child(b, stbl, "ctts")
@@ -448,22 +449,22 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
                 var edur = _u64(b, p) if v1 else _u32(b, p)
                 var media = _u64(b, p + 8) if v1 else _i32(b, p + 4)     # signed: -1 is an empty edit (Int wraps 2^64-1 to -1)
                 if media < -1 or media > TOO_LATE:
-                    raise Error("mp4: the `elst` box has a media time of " + String(media) + " (corrupt file)")
+                    raise fail(OMX_E_FORMAT, "mp4: the `elst` box has a media time of " + String(media) + " (corrupt file)")
                 if media == -1:
                     if used > 0:
-                        raise Error("mp4: an edit list with a gap after media is not supported")
+                        raise fail(OMX_E_UNSUPPORTED, "mp4: an edit list with a gap after media is not supported")
                     if edur < 0 or edur > TOO_LATE // v.timescale:
-                        raise Error("mp4: the `elst` box has an empty edit of " + String(edur) + " ticks (corrupt file)")
+                        raise fail(OMX_E_FORMAT, "mp4: the `elst` box has an empty edit of " + String(edur) + " ticks (corrupt file)")
                     delay += edur * v.timescale // max(movie_scale, 1)
                     if delay > TOO_LATE:                         # each step: many empty edits must not overflow the sum
-                        raise Error("mp4: the `elst` box delays the track past 2^52 ticks (corrupt file)")
+                        raise fail(OMX_E_FORMAT, "mp4: the `elst` box delays the track past 2^52 ticks (corrupt file)")
                 else:
                     used += 1
                     shift = media
             if used > 1:
-                raise Error("mp4: an edit list with " + String(used) + " media edits is not supported")
+                raise fail(OMX_E_UNSUPPORTED, "mp4: an edit list with " + String(used) + " media edits is not supported")
             if delay > TOO_LATE:
-                raise Error("mp4: the `elst` box delays the track past 2^52 ticks (corrupt file)")
+                raise fail(OMX_E_FORMAT, "mp4: the `elst` box delays the track past 2^52 ticks (corrupt file)")
             # FFmpeg (mov_fix_index) then moves every time back so the earliest presentation time in the edit is 0
             # (min_corrected_pts): with composition offsets the first sample shown need not be the first decoded
             var first_shown = 0
@@ -487,13 +488,13 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
         for i in range(nk):
             var k = _u32(b, stss.body + 8 + 4 * i) - 1
             if k < 0 or k >= n:
-                raise Error("mp4: the `stss` box names sample " + String(k + 1) + " of " + String(n) + " (corrupt file)")
+                raise fail(OMX_E_FORMAT, "mp4: the `stss` box names sample " + String(k + 1) + " of " + String(n) + " (corrupt file)")
             v.key[k] = True
 
     # every sample's bytes inside the file (checked last, so a broken table above reports itself first)
     for i in range(n):
         if v.offset[i] < 0 or v.size[i] < 0 or v.offset[i] > file_size or v.size[i] > file_size - v.offset[i]:   # no overflow
-            raise Error("mp4: sample " + String(i) + " (bytes " + String(v.offset[i]) + ".." +
+            raise fail(OMX_E_FORMAT, "mp4: sample " + String(i) + " (bytes " + String(v.offset[i]) + ".." +
                         String(v.offset[i] + v.size[i]) + ") lies past the end of the file (" + String(file_size) +
                         " bytes): the file is truncated or corrupt")
 

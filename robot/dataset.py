@@ -14,6 +14,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from .errors import UnsupportedError
+
 
 @dataclass
 class Dataset:
@@ -97,7 +99,9 @@ def open_lerobot(path_or_repo: str | Path, videos: bool = True, revision: str | 
         root = Path(snapshot_download(repo, repo_type="dataset", revision=revision, allow_patterns=pats))
     info = json.loads((root / "meta/info.json").read_text())
     if not str(info.get("codebase_version", "")).startswith("v3"):
-        raise ValueError(f"{repo}: LeRobot {info.get('codebase_version')} is not v3")
+        raise UnsupportedError(f"{repo}: LeRobot {info.get('codebase_version')} is not v3",
+                               hint="convert it with LeRobot's v2.1 -> v3.0 script "
+                               "(lerobot.datasets.v30.convert_dataset_v21_to_v30)")
     tt = pq.read_table(root / "meta/tasks.parquet")
     name_col = "task" if "task" in tt.column_names else "__index_level_0__"
     tasks = dict(zip(tt["task_index"].to_pylist(), tt[name_col].to_pylist()))

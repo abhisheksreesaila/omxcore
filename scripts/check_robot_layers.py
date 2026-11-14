@@ -24,7 +24,8 @@ LAYERS = {
     "video/decoder": 3, "video/nvdec": 3,
     "video/mp4": 2, "video/convert": 2,
     "plugins": 1,
-    "json": 0, "errors": 0, "trust": 0,
+    "json": 0, "trust": 0,
+    "errors": -1,                     # below everything: every robot module raises through it
 }
 # (importer, imported) the design forbids, still needed by today's code: the ticket that removes each
 PENDING = {}        # empty since F-233b (the reader -> video/nvdec import went with the Dataset / reader split)

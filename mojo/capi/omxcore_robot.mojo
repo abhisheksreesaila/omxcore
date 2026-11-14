@@ -15,10 +15,13 @@ needs the package (`build/omxcore.mojoc`, vector / video / mp4), so it sits in m
 Every `@export` function is defined in this file: a shared library that only re-imports @export functions exports
 nothing (docs/lessons.md).
 
-Errors: every call that fails returns a negative `OMX_E_*` status and sets the calling thread's last error
-(`omx_last_error()`, a pthread key: per thread, never shared); a call that succeeds leaves it unchanged. Arguments are
-checked here before the engine sees them, so each status names its cause; anything the engine raises past those checks
-is OMX_E_FAILED with the engine's message.
+Errors (F-234, docs/design/robot-api.md 1.4): every call that fails returns a negative `OMX_E_*` status and sets the calling
+thread's last error (`omx_last_error()` the message, `omx_last_error_hint()` the fix when it is obvious, a budget refusal's
+numbers by `omx_last_error_budget`; a pthread key: per thread, never shared); a call that succeeds leaves it unchanged.
+Arguments are checked here before the engine sees them, so each status names its cause. The robot code raises through
+`robot/errors.mojo` `fail(code, message, hint)`, so an error it raises is mapped here by its code prefix (`_fail`), never by
+its words; an error of the shared engine below robot/ (no prefix) gets the code the call names for it (OMX_E_FAILED past
+the checks, OMX_E_FORMAT while opening a file), and a query's errors are coded by `sql_failure`.
 """
 from std.ffi import external_call, _get_global
 from std.math import ceildiv
@@ -36,20 +39,17 @@ from omxcore.bind import Catalog
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
 from omxcore.gpu import gpu_budget_override
+from omxcore.robot.dataset import frames_that_fit
+from omxcore.robot.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
+                                  OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN, failure,
+                                  sql_failure, budget_hint)
 from _handles import (_I64, _U8, _OPQ, _owned, _static_word, _c_string, _get_message, _key, _set_error, _runtime, _c_text,
-                      _put_box, _free_box)
+                      _put_box, _free_box, _set_failure, _record, _status_name, _HDR)
 
-comptime ABI_VERSION: Int32 = 1
+comptime ABI_VERSION: Int32 = 2         # 2 (F-234): OMX_E_BUDGET / _MISMATCH / _PLUGIN, omx_status_name, omx_last_error_hint / _budget
+# the status codes (OMX_OK, OMX_E_*) are robot/errors.mojo's, imported above: one list for the engine and the header
 
-comptime OMX_OK: Int32 = 0
-comptime OMX_E_ARG: Int32 = -1          # a bad argument (range, size, dimension, NULL where data is needed)
-comptime OMX_E_HANDLE: Int32 = -2       # a NULL handle
-comptime OMX_E_STATE: Int32 = -3        # the handle is not ready for this call (an index not built)
-comptime OMX_E_NO_GPU: Int32 = -4       # a GPU / NVDEC was asked for and this machine or build has none
-comptime OMX_E_IO: Int32 = -5           # a file could not be opened or read
-comptime OMX_E_FORMAT: Int32 = -6       # a file is malformed or truncated
-comptime OMX_E_UNSUPPORTED: Int32 = -7  # a valid file the engine does not decode yet (a codec other than AV1)
-comptime OMX_E_FAILED: Int32 = -8       # the engine raised past the checks: see omx_last_error()
+comptime _NVDEC_HINT = "decode needs an NVIDIA GPU and its driver (libnvcuvid.so.1); ask omx_nvdec_available() first"
 
 comptime _MAX_ID = 1 << 31              # row and group ids are int32 inside the GPU kernels
 
@@ -67,8 +67,40 @@ def omx_robot_abi_version() abi("C") -> Int32:
 def omx_last_error() abi("C") -> Int:
     """The calling thread's last error message (UTF-8, NUL-terminated), or "" when no call on this thread has failed.
     Never NULL: it allocates nothing."""
-    var p = _get_message(_key())
-    return p if p != 0 else _static_word(2)
+    return _record() + _HDR
+
+
+@export
+def omx_last_error_hint() abi("C") -> Int:
+    """The fix for the calling thread's last error when it is obvious, else "" (never NULL; valid as omx_last_error's)."""
+    var p = _record() + _HDR
+    return p + external_call["strlen", Int](p) + 1
+
+
+@export
+def omx_last_error_budget(out3: Int) abi("C") -> Int32:
+    """1 when the thread's last error is a budget refusal (OMX_E_BUDGET): out3 = bytes needed, bytes usable, frames that fit;
+    else 0 and out3 = -1, -1, -1. Sets no error."""
+    var h = _I64(unsafe_from_address=_record())
+    if out3 != 0:
+        var o = _I64(unsafe_from_address=out3)
+        for i in range(3):
+            o[i] = h[i]
+    return 1 if h[] >= 0 else 0
+
+
+@export
+def omx_status_name(status: Int32) abi("C") -> Int:
+    """The status's name ("OMX_E_FORMAT"), a static string; "OMX_E_UNKNOWN" for a value that is no status."""
+    return _status_name(status)
+
+
+def _fail(e: Error, default: Int32, what: String = "") -> Int32:
+    """Records a raised error as the thread's last error and returns its status: the code of its prefix (`fail`), or `default`
+    for an error with none. The message is stored without the code (omx_status_name gives it), after `what: ` when given."""
+    var f = failure(e, default)
+    var m = f.message if what.byte_length() == 0 else what + ": " + f.message
+    return _set_failure(f.code, m, f.hint, f.needed, f.available, f.max_frames)
 
 
 @export
@@ -113,7 +145,7 @@ def omx_vec_create(dim: Int, out_handle: Int) abi("C") -> Int32:
         _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -135,7 +167,8 @@ def omx_vec_set_embedder(h: Int, model_id: Int, dim: Int, normalized: Int) abi("
     if model_id == 0:
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: model_id is NULL")
     if dim != v[].dim:
-        return _set_error(OMX_E_ARG, "omx_vec_set_embedder: the model makes " + String(dim) + "-wide vectors, the index holds " + String(v[].dim))
+        return _set_error(OMX_E_MISMATCH, "omx_vec_set_embedder: the model makes " + String(dim) + "-wide vectors, the index holds " + String(v[].dim),
+                          "create the index with the model's width: omx_vec_create(" + String(dim) + ", &h)")
     if normalized != 0 and normalized != 1:
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: normalized is 0 or 1")
     if v[].idx.rows() > 0:
@@ -236,7 +269,7 @@ def omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) abi("C") -> Int3
         v[].idx.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=vectors), n, gs)
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -248,7 +281,7 @@ def omx_vec_build(h: Int, use_gpu: Int) abi("C") -> Int32:
         v[].idx.build(use_gpu != 0)
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -274,7 +307,7 @@ def omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) abi("C") -> In
             o[d] = q[d]
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -303,8 +336,9 @@ def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, kee
         return _set_error(OMX_E_ARG, "omx_vec_search: device is -1 (auto), 0 (CPU) or 1 (GPU), not " + String(device))
     if device == 1 and not v[].idx.on_gpu():
         if not gpu_available():
-            return _set_error(OMX_E_NO_GPU, "omx_vec_search: no GPU on this machine or build")
-        return _set_error(OMX_E_STATE, "omx_vec_search: the index is not on the GPU (omx_vec_build(h, 1))")
+            return _set_error(OMX_E_NO_GPU, "omx_vec_search: no GPU on this machine or build", "search on the CPU: OMX_DEVICE_CPU or OMX_DEVICE_AUTO")
+        return _set_error(OMX_E_STATE, "omx_vec_search: the index is not on the GPU (omx_vec_build(h, 1))",
+                          "build it on the GPU (omx_vec_build(h, 1)) or search with OMX_DEVICE_CPU")
     var ids = v[].idx.rows() if unit != VEC_GROUP_MEAN else v[].idx.n_groups
     var kp = List[UInt8]()
     if keep != 0:
@@ -333,7 +367,7 @@ def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, kee
     try:
         check_query(qv)                  # NaN / infinity in the query: the caller's argument, not an engine failure
     except e:
-        return _set_error(OMX_E_ARG, "omx_vec_search: " + String(e))
+        return _fail(e, OMX_E_ARG, "omx_vec_search")
     try:
         var hits = v[].idx.search(qv, k, unit, kp, ex, device)
         var oi = _I64(unsafe_from_address=out_ids)
@@ -344,7 +378,7 @@ def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, kee
         _I64(unsafe_from_address=out_count)[] = Int64(len(hits))
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 # ---- video -------------------------------------------------------------------------------------------------------
@@ -375,7 +409,7 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
     if not _readable(p):
         return _set_error(OMX_E_IO, "omx_video_open: `" + p + "` cannot be opened for reading (missing, not a regular file, or no permission)")
     if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
     _runtime()
     try:
         var ctx = DeviceContext()
@@ -388,12 +422,7 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
         _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
-        var m = String(e)
-        if NO_NVDEC_MESSAGE in m:
-            return _set_error(OMX_E_NO_GPU, m)
-        if "is not supported yet" in m:
-            return _set_error(OMX_E_UNSUPPORTED, m)
-        return _set_error(OMX_E_FORMAT, m)
+        return _fail(e, OMX_E_FORMAT)                 # robot code raises with its code (NO_GPU, UNSUPPORTED, IO); the rest: the file
 
 
 @export
@@ -449,7 +478,7 @@ def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> I
         try:
             _ = d[].video.played_at(t[i])
         except e:
-            return _set_error(OMX_E_ARG, what + ": time " + String(i) + ": " + String(e))
+            return _fail(e, OMX_E_ARG, what + ": time " + String(i))
     return OMX_OK
 
 
@@ -480,12 +509,15 @@ def _fits_device(d: _DecP, n: Int, what: String) -> Int32:
     """The output of n frames, at the size the decoder gives now, must fit the device before anything is allocated:
     a request past the free memory would make MAX's allocator fail (and print its out-of-memory report to stderr).
     Run again whenever the size changes (`_resized`)."""
-    var need = n * 3 * d[].height() * d[].width()
+    var frame = 3 * d[].height() * d[].width()
+    var need = n * frame
     var budget = _device_budget(d)
     if need > budget:
-        return _set_error(OMX_E_ARG, what + ": " + String(n) + " frames of 3 x " + String(d[].height()) + " x " +
-                          String(d[].width()) + " need " + human_bytes(need) + " of device memory, " +
-                          human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call")
+        var fit = budget // frame if frame > 0 else 0
+        return _set_failure(OMX_E_BUDGET, what + ": " + String(n) + " frames of 3 x " + String(d[].height()) + " x " +
+                            String(d[].width()) + " need " + human_bytes(need) + " of device memory, " +
+                            human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call",
+                            budget_hint(fit), need, budget, fit)
     return OMX_OK
 
 
@@ -535,7 +567,7 @@ def omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("
     except e:
         if d[].resized():
             return _size_changed(d, h0, w0)
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 struct _Frames(Movable):
@@ -582,7 +614,7 @@ def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C"
         return OMX_OK
     except e:
         if not d[].resized():
-            return _set_error(OMX_E_FAILED, String(e))
+            return _fail(e, OMX_E_FAILED)
     # the first pictures showed the decoder's real size: the budget again at it, then once more (no retry in frames)
     rc = _fits_device(d, n, "omx_video_frames_device")
     if rc != OMX_OK:
@@ -591,7 +623,7 @@ def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C"
         _device_frames(d, d[].frames(ts), n, out_handle)
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -626,7 +658,7 @@ def omx_frames_device_id(f: Int) abi("C") -> Int:
     try:
         return Int(_FramesP(unsafe_from_address=f)[].buf.context().id())
     except e:
-        return Int(_set_error(OMX_E_FAILED, String(e)))
+        return Int(_fail(e, OMX_E_FAILED))
 
 
 @export
@@ -643,7 +675,7 @@ def omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
         ctx.synchronize()
         return OMX_OK
     except e:
-        return _set_error(OMX_E_FAILED, String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 @export
@@ -751,10 +783,7 @@ def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
         _put_box(_Dataset(ds^), out_handle)
         return OMX_OK
     except e:
-        var m = String(e)
-        if "is not v3" in m:
-            return _set_error(OMX_E_UNSUPPORTED, m)
-        return _set_error(OMX_E_FORMAT, m)
+        return _fail(e, OMX_E_FORMAT)                 # coded by the reader (UNSUPPORTED for another LeRobot version, IO); the rest: the files
 
 
 @export
@@ -876,19 +905,13 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
         _new_result(r.take_table().share(), out_handle)
         return OMX_OK
     except e:
-        return _sql_error(String(e))
+        return _fail(sql_failure(e), OMX_E_FAILED)
 
 
 def _sql_error(m: String) -> Int32:
-    """A query the SQL front end refuses (parse, bind, a parameter: "SQL error at line L, column C: ...") is OMX_E_ARG; a feature it does
-    not have yet is OMX_E_UNSUPPORTED; no GPU when one was asked for is OMX_E_NO_GPU; anything else the engine raised is OMX_E_FAILED."""
-    if m.startswith("SQL error at line "):
-        return _set_error(OMX_E_ARG, m)
-    if "not supported" in m:
-        return _set_error(OMX_E_UNSUPPORTED, m)
-    if "no GPU" in m or "No GPU" in m:
-        return _set_error(OMX_E_NO_GPU, m)
-    return _set_error(OMX_E_FAILED, m)
+    """A query's error as a status (robot/errors.mojo `sql_failure`: the SQL front end's refusals OMX_E_ARG, a feature it does not
+    have yet OMX_E_UNSUPPORTED, no GPU OMX_E_NO_GPU, the rest OMX_E_FAILED)."""
+    return _fail(sql_failure(Error(m)), OMX_E_FAILED)
 
 
 @export
@@ -919,15 +942,15 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
         _ = d[].ds.camera_index(cam)
         path = d[].ds.video_file(cam, episode)
     except e:
-        return _set_error(OMX_E_ARG, "omx_dataset_frame_size: " + String(e))
+        return _fail(e, OMX_E_ARG, "omx_dataset_frame_size")
     try:
         d[].ds.check_inside(path)
     except e:
-        return _set_error(OMX_E_FORMAT, "omx_dataset_frame_size: " + String(e))
+        return _fail(e, OMX_E_FORMAT, "omx_dataset_frame_size")
     if not _readable(path):
         return _set_error(OMX_E_IO, "omx_dataset_frame_size: `" + path + "` cannot be opened for reading")
     if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
     _runtime()
     try:
         var hw = d[].ds.frame_size(cam, episode, d[].device()[])
@@ -936,17 +959,12 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
         o[1] = Int64(hw[1])
         return OMX_OK
     except e:
-        return _video_error(String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 def _video_error(m: String) -> Int32:
-    if NO_NVDEC_MESSAGE in m:
-        return _set_error(OMX_E_NO_GPU, m)
-    if "is outside the dataset folder" in m:                   # the file opened was not the one checked (FileTrust.open)
-        return _set_error(OMX_E_FORMAT, m)
-    if "is not supported yet" in m:
-        return _set_error(OMX_E_UNSUPPORTED, m)
-    return _set_error(OMX_E_FAILED, m)
+    """A decode's error by its code (NO_GPU, FORMAT for a file outside the folder, UNSUPPORTED, BUDGET ...); OMX_E_FAILED without one."""
+    return _fail(Error(m), OMX_E_FAILED)
 
 
 def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int, out_handle: Int, what: String) -> Int32:
@@ -975,16 +993,16 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
             ts.append(t)
         files = d[].ds._files_of(eps, cam)                     # each row's file, found once for the checks and the decode
     except e:
-        return _set_error(OMX_E_ARG, what + ": " + String(e))
+        return _fail(e, OMX_E_ARG, what)
     for f in files[0]:
         try:
             d[].ds.check_inside(f)
         except e:
-            return _set_error(OMX_E_FORMAT, what + ": " + String(e))
+            return _fail(e, OMX_E_FORMAT, what)
         if not _readable(f):
             return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading")
     if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
     _runtime()
     try:
         ref ctx = d[].device()[]
@@ -996,8 +1014,10 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         var budget = _ctx_budget(ctx)
         var peak = _peak_of(files, hw)
         if peak > budget:
-            return _set_error(OMX_E_ARG, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +
-                              human_bytes(peak) + " of device memory, " + human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call")
+            var fit = frames_that_fit(files, hw, budget)
+            return _set_failure(OMX_E_BUDGET, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +
+                                human_bytes(peak) + " of device memory, " + human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call",
+                                budget_hint(fit), peak, budget, fit)
         var buf = frames_of_files(d[].ds, files, eps, ts, cam, ctx, budget)
         if out_handle != 0:
             ctx.synchronize()
@@ -1010,7 +1030,7 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         _ = buf^
         return OMX_OK
     except e:
-        return _video_error(String(e))
+        return _fail(e, OMX_E_FAILED)
 
 
 def _ctx_budget(ctx: DeviceContext) -> Int:

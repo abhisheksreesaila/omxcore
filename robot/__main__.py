@@ -1,7 +1,16 @@
-"""python -m omxcore.robot: describe | embed | search | export (an agent tool: every verb takes --json)."""
+"""python -m omxcore.robot: describe | embed | search | export (an agent tool: every verb takes --json).
+
+Errors (F-234): with --json, `{"error": {"code": "OMX_E_FORMAT", "message": "...", "hint": "..."}}` on stdout and nothing on
+stderr; otherwise one line on stderr, `python -m omxcore.robot: error: <message>` (then ` (hint: ...)`), no traceback.
+Exit status: 0 success, 1 an error (EXIT_ERROR), 2 a usage error (EXIT_USAGE: the command line, and an --embedder of
+another model than the index records, OMX_E_MISMATCH).
+"""
 import argparse
 import json
 import sys
+
+PROG = "python -m omxcore.robot"
+EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 
 
 def _ex(s):
@@ -9,21 +18,40 @@ def _ex(s):
     return d, int(e)
 
 
+def _report(err, as_json: bool) -> int:
+    """Prints an OmxError the CLI's way and returns the exit status."""
+    from .errors import EmbedderMismatch
+    if as_json:
+        print(json.dumps(err.to_json()))
+    else:
+        print(f"{PROG}: error: {err.message}" + (f" (hint: {err.hint})" if err.hint else ""), file=sys.stderr)
+    return EXIT_USAGE if isinstance(err, EmbedderMismatch) else EXIT_ERROR
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse, except that a usage error with --json on the line is the JSON error shape (OMX_E_ARG, exit 2)."""
+    json_errors = False
+
+    def error(self, message):
+        if _Parser.json_errors:
+            from .errors import ArgError
+            print(json.dumps(ArgError(message, hint=f"`{PROG} --help`").to_json()))
+            sys.exit(EXIT_USAGE)
+        super().error(message)
+
+
 def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    _Parser.json_errors = "--json" in args
     try:
-        _main(argv)
-    except Exception as e:
-        # a model other than the one the index records: a one-line refusal, not a traceback (exit 2, as argparse).
-        # (.search imports torch, so it is only looked up when a verb has loaded it)
-        search = sys.modules.get(f"{__package__}.search")
-        if search is not None and isinstance(e, search.EmbedderMismatch):
-            print(f"python -m omxcore.robot: error: {e}", file=sys.stderr)
-            sys.exit(2)
-        raise
+        _main(args)
+    except Exception as e:          # every failure answers with a code; a KeyboardInterrupt still stops the process
+        from .errors import as_omx
+        sys.exit(_report(as_omx(e), _Parser.json_errors))
 
 
 def _main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m omxcore.robot")
+    p = _Parser(prog=PROG)
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("describe", help="what a LeRobot v3 dataset holds")
     d.add_argument("dataset")

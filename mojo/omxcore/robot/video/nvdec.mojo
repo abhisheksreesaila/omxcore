@@ -44,6 +44,7 @@ from ...gpu import HAS_GPU, gpu_budget, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
+from ..errors import fail, coded, budget_fail, OMX_E_ARG, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED
 
 comptime NVDEC = HAS_GPU and CompilationTarget.is_linux()
 comptime NO_NVDEC_MESSAGE = "video decode on the GPU needs NVIDIA's decoder (NVDEC: libnvcuvid.so.1 from the NVIDIA driver) and a CUDA GPU"
@@ -111,7 +112,7 @@ def _sym[FT: TrivialRegisterPassable](lib: OwnedDLHandle, name: String) raises -
     """A C function of `lib` as a callable value (`get_function` per call is a dlsym each time)."""
     var opt = lib.get_symbol[FT](name)
     if not opt:
-        raise Error(NO_NVDEC_MESSAGE + ": the driver's libnvcuvid has no `" + name + "`")
+        raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ": the driver's libnvcuvid has no `" + name + "`")
     var addr: Int = Int(opt.value())
     return UnsafePointer(to=addr).bitcast[FT]()[]   # lifetime: ok (read here, at once)
 
@@ -208,7 +209,7 @@ comptime _Bytes = UnsafePointer[UInt8, MutAnyOrigin]
 
 def _fail(st: _State, what: String, rc: Int32) -> Int32:
     if st[].err.byte_length() == 0:
-        st[].err = what + " failed (CUresult " + String(rc) + ")"
+        st[].err = coded(OMX_E_FAILED, what + " failed (CUresult " + String(rc) + ")")
     return 0
 
 
@@ -224,12 +225,12 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     var dw = Int(area[2] - area[0])
     var dh = Int(area[3] - area[1])
     if fmt[_FMT_BITDEPTH] != 0 or fmt.bitcast[Int32]()[_FMT_CHROMA // 4] != _CHROMA_420:
-        st[].err = "video: only 8-bit 4:2:0 video is supported (bit depth " + String(8 + Int(fmt[_FMT_BITDEPTH])) + ")"
+        st[].err = coded(OMX_E_UNSUPPORTED, "video: only 8-bit 4:2:0 video is supported (bit depth " + String(8 + Int(fmt[_FMT_BITDEPTH])) + ")")
         return 0
     if st[].decoder != 0:
         if cw == st[].coded_w and ch == st[].coded_h:
             return Int32(st[].surfaces)
-        st[].err = "video: the picture size changes inside the file (" + String(st[].coded_w) + "x" + String(st[].coded_h) + " to " + String(cw) + "x" + String(ch) + ")"
+        st[].err = coded(OMX_E_UNSUPPORTED, "video: the picture size changes inside the file (" + String(st[].coded_w) + "x" + String(st[].coded_h) + " to " + String(cw) + "x" + String(ch) + ")")
         return 0
     st[].coded_w = cw
     st[].coded_h = ch
@@ -263,7 +264,7 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     q[15] = UInt64(st[].lock)             # vidLock
     if dw <= 0 or dh <= 0 or cw <= 0 or ch <= 0:
         ci.free()
-        st[].err = "video: the stream gives an empty picture (" + String(dw) + "x" + String(dh) + ")"
+        st[].err = coded(OMX_E_FORMAT, "video: the stream gives an empty picture (" + String(dw) + "x" + String(dh) + ")")
         return 0
     var dec = Int(0)
     var rc = st[].create_decoder(_IntOut(unsafe_from_address=Int(UnsafePointer(to=dec))), Int(ci))
@@ -313,7 +314,7 @@ def _on_display(user: Int, info: Int) -> Int32:
     var frame = 3 * w * h
     if w != st[].frame_w or h != st[].frame_h:        # the output buffer was sized from the sample description
         st[].resized = True
-        st[].err = (RESIZED_MESSAGE + " (" + String(w) + "x" + String(h) + ", not " + String(st[].frame_w) + "x" +
+        st[].err = coded(OMX_E_ARG, RESIZED_MESSAGE + " (" + String(w) + "x" + String(h) + ", not " + String(st[].frame_w) + "x" +
                     String(st[].frame_h) + "): re-read width() / height() and ask again")
         return 0
     var pp = _Bytes(unsafe_from_address=st[].proc)
@@ -332,7 +333,7 @@ def _on_display(user: Int, info: Int) -> Int32:
         while k < len(st[].want_pts) and st[].want_pts[k] == ts:
             var slot = st[].want_slot[k]
             if slot < 0 or (slot + 1) * frame > st[].out_len:
-                st[].err = "video: output slot " + String(slot) + " lies past the output buffer"
+                st[].err = coded(OMX_E_FAILED, "video: output slot " + String(slot) + " lies past the output buffer")
                 break
             st[].ctx.enqueue_function[nv12_to_rgb_kernel](
                 Int64(dptr), Int64(pitch), Int64(chroma), Int64(st[].out + slot * frame), Int64(w), Int64(h),
@@ -340,7 +341,7 @@ def _on_display(user: Int, info: Int) -> Int32:
             st[].filled[slot] = True
             k += 1
     except e:
-        st[].err = "video: the colour conversion kernel failed: " + String(e)
+        st[].err = coded(OMX_E_FAILED, "video: the colour conversion kernel failed: " + String(e))
     st[].mapped.append(dptr)
     if len(st[].mapped) >= _OUTPUT_SURFACES:
         return _unmap_all(st)
@@ -355,7 +356,7 @@ def _unmap_all(st: _State) -> Int32:
         st[].ctx.synchronize()                        # the kernels have read the pictures before they are unmapped
     except e:
         if st[].err.byte_length() == 0:
-            st[].err = "video: the colour conversion kernel failed: " + String(e)
+            st[].err = coded(OMX_E_FAILED, "video: the colour conversion kernel failed: " + String(e))
     var rc: Int32 = 0
     for i in range(len(st[].mapped)):
         var r = st[].unmap_frame(st[].decoder, st[].mapped[i])
@@ -386,21 +387,22 @@ struct VideoDecoder(Movable):
 
     def __init__(out self, path: String, ctx: DeviceContext) raises:
         comptime if not NVDEC:
-            raise Error(NO_NVDEC_MESSAGE + " (not on this build)")
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (not on this build)")
         var cuvid: OwnedDLHandle
         try:
             cuvid = OwnedDLHandle("libnvcuvid.so.1")
         except:
-            raise Error(NO_NVDEC_MESSAGE + ": libnvcuvid.so.1 was not found")
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ": libnvcuvid.so.1 was not found")
         try:
             self._cuda = OwnedDLHandle("libcuda.so.1")
         except:
-            raise Error(NO_NVDEC_MESSAGE + ": libcuda.so.1 (the NVIDIA driver) was not found")
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ": libcuda.so.1 (the NVIDIA driver) was not found")
         self.video = open_mp4_video(path)               # refuses a sample table that points past the file
         if self.video.codec != CODEC_AV1:
-            raise Error("`" + path + "`: video codec `" + self.video.codec + "` is not supported yet (AV1 only)")
+            raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: video codec `" + self.video.codec + "` is not supported yet (AV1 only)",
+                       hint="re-encode the video as AV1 (e.g. ffmpeg -c:v libsvtav1)")
         if self.video.samples() == 0:
-            raise Error("`" + path + "`: the video track has no frames")
+            raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
         self.ctx = ctx
         self.seeks = 0
         self.fed = 0
@@ -410,7 +412,7 @@ struct VideoDecoder(Movable):
         var size = file_seek(f._get_raw_fd(), 0, 2)
         if size < self.video.file_size:
             f.close()
-            raise Error("`" + path + "` became shorter while it was opened (" + String(size) + " bytes)")
+            raise fail(OMX_E_IO, "`" + path + "` became shorter while it was opened (" + String(size) + " bytes)")
         self._file = _Mapped(f._get_raw_fd(), 0, size, path)
         f.close()
         var stream = 0
@@ -429,11 +431,11 @@ struct VideoDecoder(Movable):
                 var ctx_current = _sym[_FnCtxCur](self._cuda, "cuCtxGetCurrent")
                 var rc = ctx_current(_IntOut(unsafe_from_address=Int(UnsafePointer(to=cur))))
                 if rc != 0 or cur == 0:
-                    raise Error("video: no current CUDA context on the engine's DeviceContext (CUresult " + String(rc) + ")")
+                    raise fail(OMX_E_FAILED, "video: no current CUDA context on the engine's DeviceContext (CUresult " + String(rc) + ")")
                 var lock = Int(0)
                 rc = st[].lock_create(_IntOut(unsafe_from_address=Int(UnsafePointer(to=lock))), cur)
                 if rc != 0:
-                    raise Error("video: cuvidCtxLockCreate failed (CUresult " + String(rc) + ")")
+                    raise fail(OMX_E_FAILED, "video: cuvidCtxLockCreate failed (CUresult " + String(rc) + ")")
                 st[].lock = lock
                 self._parser = _create_parser(self._st)
         except e:
@@ -474,7 +476,7 @@ struct VideoDecoder(Movable):
             raise Error(st[].err)
         if rc != 0:
             self._next = -1
-            raise Error("video: cuvidParseVideoData failed (CUresult " + String(rc) + ")")
+            raise fail(OMX_E_FAILED, "video: cuvidParseVideoData failed (CUresult " + String(rc) + ")")
 
     def _feed(mut self, s: Int, first: Bool) raises:
         var flags = _PKT_TIMESTAMP | _PKT_ENDOFPICTURE
@@ -588,7 +590,7 @@ struct VideoDecoder(Movable):
         st[].out = 0
         st[].out_len = 0
         if missing > 0:
-            raise Error("video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
+            raise fail(OMX_E_FAILED, "video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
         return out^
 
     def frames_within(mut self, times: List[Float64], budget: Int) raises -> DeviceBuffer[DType.uint8]:
@@ -607,9 +609,10 @@ struct VideoDecoder(Movable):
     def _within(self, n: Int, budget: Int) raises:
         var need = n * 3 * self.height() * self.width()
         if need > budget:
-            raise Error("video: " + String(n) + " frames of 3 x " + String(self.height()) + " x " + String(self.width()) +
-                        " need " + human_bytes(need) + " of device memory, " + human_bytes(budget) +
-                        " can be used; ask for fewer frames a call")
+            var frame = 3 * self.height() * self.width()
+            raise budget_fail("video: " + String(n) + " frames of 3 x " + String(self.height()) + " x " + String(self.width()) +
+                              " need " + human_bytes(need) + " of device memory, " + human_bytes(budget) +
+                              " can be used; ask for fewer frames a call", need, budget, budget // frame if frame > 0 else 0)
 
     def __del__(deinit self):
         _release(self.ctx, self._st, self._parser)
@@ -634,7 +637,7 @@ def _create_parser(st_addr: Int) raises -> Int:
     var rc = st[].create_parser(_IntOut(unsafe_from_address=Int(UnsafePointer(to=parser))), Int(pp))
     pp.free()
     if rc != 0:
-        raise Error("video: cuvidCreateVideoParser failed (CUresult " + String(rc) + ")")
+        raise fail(OMX_E_FAILED, "video: cuvidCreateVideoParser failed (CUresult " + String(rc) + ")")
     return parser
 
 

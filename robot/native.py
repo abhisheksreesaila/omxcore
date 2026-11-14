@@ -16,9 +16,11 @@ API; this module is one client of it, with the same rules as any other (docs/c-a
         with v.frames_device([0.0, 1.5]) as dev:     # on the GPU: torch.as_tensor(dev, device="cuda") is zero copy
             ...                                      # leaving the block waits for torch's work on it, then frees it
 
-The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of this checkout. Errors raise
-`EngineError` (a RuntimeError) with the C status and the library's message; FileNotFoundError for OMX_E_IO,
-ValueError for OMX_E_ARG. Every method of a closed object raises `ClosedError` (a ValueError), as a closed file does.
+The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of this checkout. Errors raise the
+`omxcore.robot.errors` class of the C status (F-234: `ArgError` a ValueError, `FileError` a FileNotFoundError,
+`BudgetError` a MemoryError with `.needed` / `.available` / `.max_frames`, ...; all `OmxError` with `.status`, `.code`,
+`.message`, `.hint`). Every method of a closed object raises `ClosedError` (a ValueError), as a closed file does.
+`EngineError` and `NoGPUError` stay importable from here (EngineError is OmxError).
 """
 from __future__ import annotations
 
@@ -28,29 +30,15 @@ from pathlib import Path
 
 import numpy as np
 
+from .errors import (STATUS, OmxError, EngineError, NoGPUError, ClosedError, ArgError, FileError, from_status)
+
 UNIT_ROWS, UNIT_GROUP_MAX, UNIT_GROUP_MEAN = 0, 1, 2
 DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU = -1, 0, 1
 MAX_K = 512
-ABI_VERSION = 1
-STATUS = {0: "OMX_OK", -1: "OMX_E_ARG", -2: "OMX_E_HANDLE", -3: "OMX_E_STATE", -4: "OMX_E_NO_GPU", -5: "OMX_E_IO",
-          -6: "OMX_E_FORMAT", -7: "OMX_E_UNSUPPORTED", -8: "OMX_E_FAILED"}
+ABI_VERSION = 2
 _UNITS = {"rows": UNIT_ROWS, "moment": UNIT_ROWS, "group_max": UNIT_GROUP_MAX, "max": UNIT_GROUP_MAX,
           "group_mean": UNIT_GROUP_MEAN, "mean": UNIT_GROUP_MEAN}
 _DEVICES = {"auto": DEVICE_AUTO, "cpu": DEVICE_CPU, "gpu": DEVICE_GPU, "cuda": DEVICE_GPU}
-
-
-class EngineError(RuntimeError):
-    def __init__(self, status: int, message: str):
-        super().__init__(f"{STATUS.get(status, status)}: {message}")
-        self.status = status
-
-
-class NoGPUError(EngineError):
-    pass
-
-
-class ClosedError(ValueError):
-    """A method was called on a VectorIndex, Video or DeviceFrames after close()."""
 
 
 class _Handle:
@@ -90,12 +78,13 @@ def lib() -> C.CDLL:
         return _lib
     p = library_path()
     if not p.exists():
-        raise FileNotFoundError(f"{p} is not built: run `pixi run bash scripts/build_robot_capi.sh` "
-                                "(or point OMXCORE_ROBOT_LIB at the library)")
+        raise FileError(f"{p} is not built", hint="run `pixi run bash scripts/build_robot_capi.sh` (or point "
+                        "OMXCORE_ROBOT_LIB at the library)")
     L = C.CDLL(str(p))
     i32, i64, ptr, f64 = C.c_int32, C.c_int64, C.c_void_p, C.c_double
     sig = {
         "omx_robot_abi_version": (i32, []), "omx_last_error": (C.c_char_p, []),
+        "omx_last_error_hint": (C.c_char_p, []), "omx_last_error_budget": (i32, [ptr]), "omx_status_name": (C.c_char_p, [i32]),
         "omx_gpu_available": (i32, []), "omx_nvdec_available": (i32, []),
         "omx_vec_create": (i32, [i64, ptr]), "omx_vec_free": (None, [ptr]),
         "omx_vec_add_rows": (i32, [ptr, ptr, i64, ptr]), "omx_vec_build": (i32, [ptr, i64]),
@@ -126,26 +115,30 @@ def lib() -> C.CDLL:
         "omx_result_float64": (i32, [ptr, i64, ptr, i64]), "omx_result_vectors": (i32, [ptr, i64, ptr, i64]),
         "omx_result_word_count": (i64, [ptr, i64]), "omx_result_word": (C.c_char_p, [ptr, i64, i64]),
     }
+    L.omx_robot_abi_version.restype, L.omx_robot_abi_version.argtypes = i32, []
+    if L.omx_robot_abi_version() != ABI_VERSION:       # before the other names: an older library lacks some of them
+        raise ImportError(f"{p}: ABI {L.omx_robot_abi_version()}, this module speaks {ABI_VERSION} (rebuild it: "
+                          "`pixi run bash scripts/build_robot_capi.sh`)")
     for name, (res, args) in sig.items():
         f = getattr(L, name)
         f.restype, f.argtypes = res, args
-    if L.omx_robot_abi_version() != ABI_VERSION:
-        raise ImportError(f"{p}: ABI {L.omx_robot_abi_version()}, this module speaks {ABI_VERSION}")
     _lib = L
     return L
 
 
 def _check(status: int):
+    """Raise the errors-module class of a failing status, with the library's message and hint (and a budget's numbers)."""
     if status == 0:
         return
-    msg = (lib().omx_last_error() or b"").decode("utf-8", "replace")
-    if status == -1:
-        raise ValueError(f"OMX_E_ARG: {msg}")
-    if status == -5:
-        raise FileNotFoundError(msg)
-    if status == -4:
-        raise NoGPUError(status, msg)
-    raise EngineError(status, msg)
+    L = lib()
+    msg = (L.omx_last_error() or b"").decode("utf-8", "replace")
+    hint = (L.omx_last_error_hint() or b"").decode("utf-8", "replace")
+    budget = {}
+    if status == -9:
+        b = (C.c_int64 * 3)()
+        if L.omx_last_error_budget(b):
+            budget = {"needed": b[0], "available": b[1], "max_frames": b[2]}
+    raise from_status(status, msg, hint, **budget)
 
 
 def _addr(a: np.ndarray) -> int:
@@ -172,13 +165,13 @@ def _keep_bitmap(keep, packed, ids):
     silently): `ids` entries for keep=, ceil(ids / 8) bytes for bitmap= (exactly: stricter on purpose than the C
     header's "must cover every id", so a bitmap built for another index is caught)."""
     if keep is not None and packed is not None:
-        raise ValueError("pass keep= (a boolean mask) or bitmap= (packed bytes), not both")
+        raise ArgError("pass keep= (a boolean mask) or bitmap= (packed bytes), not both")
     if packed is not None:
         b = np.asarray(packed)
         if b.dtype != np.uint8 or b.ndim != 1:
             raise TypeError(f"bitmap= is packed uint8 bytes (Arrow layout, see native.bitmap), got {b.dtype} {b.shape}")
         if ids is not None and b.size != (ids + 7) // 8:
-            raise ValueError(f"OMX_E_ARG: bitmap= has {b.size} bytes, {(ids + 7) // 8} wanted for {ids} ids")
+            raise ArgError(f"bitmap= has {b.size} bytes, {(ids + 7) // 8} wanted for {ids} ids")
         return np.ascontiguousarray(b)
     if keep is None:
         return None
@@ -188,7 +181,7 @@ def _keep_bitmap(keep, packed, ids):
                         "keep=mask.astype(bool); for a packed bitmap pass bitmap=")
     m = m.reshape(-1)
     if ids is not None and m.size != ids:
-        raise ValueError(f"OMX_E_ARG: keep= has {m.size} entries, {ids} wanted (one an id of the unit)")
+        raise ArgError(f"keep= has {m.size} entries, {ids} wanted (one an id of the unit)")
     return bitmap(m)
 
 
@@ -246,10 +239,10 @@ class VectorIndex(_Handle):
         if v.ndim == 1:
             v = v.reshape(1, -1)
         if v.ndim != 2 or v.shape[1] != self.dim:
-            raise ValueError(f"OMX_E_ARG: rows of {self.dim} float32 wanted, got shape {v.shape}")
+            raise ArgError(f"rows of {self.dim} float32 wanted, got shape {v.shape}")
         g = None if groups is None else np.ascontiguousarray(groups, dtype=np.int64)
         if g is not None and g.shape != (len(v),):
-            raise ValueError(f"OMX_E_ARG: {len(v)} rows but {g.shape} group ids")
+            raise ArgError(f"{len(v)} rows but {g.shape} group ids")
         _check(lib().omx_vec_add_rows(self._live(), _addr(v), len(v), None if g is None else _addr(g)))
 
     def build(self, gpu: bool = True):
@@ -274,7 +267,7 @@ class VectorIndex(_Handle):
         kb = None
         if keep is not None or bitmap is not None:
             if unit not in (UNIT_ROWS, UNIT_GROUP_MAX, UNIT_GROUP_MEAN):
-                raise ValueError(f"OMX_E_ARG: unknown unit {unit} (0 rows, 1 group max, 2 group mean)")
+                raise ArgError(f"unknown unit {unit} (0 rows, 1 group max, 2 group mean)")
             ids_n = self.groups if unit == UNIT_GROUP_MEAN else len(self)
             kb = _keep_bitmap(keep, bitmap, ids_n if ids_n > 0 else None)   # 0 groups: not built, the engine says so
         ex = np.ascontiguousarray([] if exclude is None else exclude, dtype=np.int64)
@@ -397,7 +390,7 @@ class Video(_Handle):
             try:
                 _check(lib().omx_video_frames(self._live(), _addr(t), t.size, _addr(out), out.size))
                 return out
-            except ValueError:
+            except ArgError:
                 if out.shape[2:] == (self.height, self.width):
                     raise
         raise AssertionError("unreachable")
@@ -562,7 +555,7 @@ class Dataset(_Handle):
         e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
         t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
         if e.size == 0:
-            raise ValueError("OMX_E_ARG: no rows")
+            raise ArgError("no rows")
         h, w = self.frame_size(camera, int(e[0]))
         out = np.empty((e.size, 3, h, w), np.uint8)
         _check(lib().omx_dataset_frames(self._live(), camera.encode(), _addr(e), _addr(t), e.size, _addr(out), out.size))

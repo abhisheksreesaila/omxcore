@@ -174,7 +174,11 @@ Every public function and class has type hints, a docstring with one example, an
 | `OMX_E_MISMATCH` -10 (new) | `EmbedderMismatch` | `ValueError` | another model than the index records, another width |
 | `OMX_E_PLUGIN` -11 (new) | `PluginError` | `LookupError` | a plugin not found, of another ABI, or breaking its contract |
 
-`EngineError` and `native.NoGPUError` stay as aliases of `OmxError` / `NoGPUError` for one release. The Mojo side raises through one
+`EngineError` and `native.NoGPUError` stay as aliases of `OmxError` / `NoGPUError` for one release. As built (F-234): the
+plugin errors are `PluginNotFoundError(PluginError, ModuleNotFoundError)` and `PluginContractError(PluginError, TypeError)`
+(the builtins `load_embedder` raised before); `BudgetError`'s numbers come from `omx_last_error_budget` (a third C
+function beside `omx_last_error_hint`, D-W234-2); `python -m omxcore.robot` exits 2 for an `OMX_E_MISMATCH` (the
+`--embedder` flag names another model, so the command line is what to fix) and 1 for every other error. The Mojo side raises through one
 helper, `robot/errors.mojo` `fail(code, message, hint="")`, which prefixes the message with the code name (`"OMX_E_FORMAT: ..."`), so
 the C boundary maps by prefix instead of guessing, and Mojo callers can match the code too. `mx robot` prints `{"error": {"code",
 "message", "hint"}}` (section 2.3). The three new codes and the renamed decode symbols bump `OMX_ROBOT_ABI_VERSION` to 2 (F-234);
@@ -193,7 +197,8 @@ registry entry, never freed by the caller). Options that would make a long argum
 first (`omx_search_query`, `omx_export_options`), so fields can be added without an ABI bump.
 
 **What is missing from include/omxcore_robot.h today** (added by the ticket named):
-- F-234: `OMX_E_BUDGET`, `OMX_E_MISMATCH`, `OMX_E_PLUGIN`; `omx_status_name(status)`; `omx_last_error_hint()`.
+- F-234 (done): `OMX_E_BUDGET`, `OMX_E_MISMATCH`, `OMX_E_PLUGIN`; `omx_status_name(status)`; `omx_last_error_hint()`;
+  `omx_last_error_budget(int64_t out3[3])`.
 - F-235: `omx_result_arrow_stream(r, struct ArrowArrayStream *out)`, `omx_result_arrow(r, struct ArrowSchema *, struct ArrowArray *)`
   (the Arrow C Data Interface structs, declared under the standard `ARROW_C_DATA_INTERFACE` guard), and the import twin
   `omx_result_from_arrow_stream(struct ArrowArrayStream *in, omx_result **out)` used by reader plugins.

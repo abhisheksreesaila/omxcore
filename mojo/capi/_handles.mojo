@@ -1,4 +1,5 @@
-"""F-233b: the C binding's helpers (docs/design/robot-api.md 3.1): the calling thread's last error, C strings, the Mojo runtime pin and
+"""F-233b: the C binding's helpers (docs/design/robot-api.md 3.1): the calling thread's last error (F-234: an error record with the
+message, the hint and a budget refusal's numbers), C strings, the Mojo runtime pin and
 handle boxes. `mojo/capi/omxcore_robot.mojo` imports them; every `@export` stays defined there (a library that only re-imports
 @export functions exports nothing, docs/lessons.md).
 """
@@ -6,6 +7,7 @@ from std.ffi import external_call, _get_global
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
+from omxcore.robot.errors import code_name
 
 comptime _I64 = Pointer[Int64, MutUntrackedOrigin]
 comptime _U8 = Pointer[UInt8, MutUntrackedOrigin]
@@ -13,12 +15,19 @@ comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
 
 
 # ---- the calling thread's last error (pthread key, created once a process) ------------------------------------
-# The process-wide block holds three words: the pthread key, the address of a static "out of memory" message (stored
-# when a message cannot be copied) and of a static "" (returned when the thread has no error). Neither static string
-# is ever freed: `_owned` tells them from the malloc'd copies.
+# The thread's value is an error record (F-234): three int64 (a budget refusal's needed bytes, usable bytes and frames that
+# fit; -1 otherwise), then the message and the hint, each NUL-terminated, in one allocation. omx_last_error() is the
+# record + _HDR, omx_last_error_hint() the byte after the message's NUL. The process-wide block holds the pthread key,
+# then the addresses of static records and strings that are never freed (`_owned` tells them from malloc'd copies):
+#   [1] the "out of memory" record (a record that could not be copied), [2] the empty record (no error yet),
+#   [3] the "out of memory" C string (`_c_string`), [4 + i] the name of status -i (omx_status_name), [_NAMES] "OMX_E_UNKNOWN".
+
+comptime _HDR = 24
+comptime _NAMES = 4 + 12
+
 
 def _free_message(p: Int):
-    """The key's destructor: a thread that ends gives back its last message. It lives in this library, so the library
+    """The key's destructor: a thread that ends gives back its last record. It lives in this library, so the library
     must not be dlclose'd while a thread that called it is alive (the header says so)."""
     if _owned(p):
         external_call["free", NoneType](p)
@@ -34,11 +43,38 @@ def _static_c(s: String) -> Int:
     return p
 
 
+def _write_record(p: Int, msg: String, hint: String, needed: Int, available: Int, max_frames: Int):
+    var h = _I64(unsafe_from_address=p)
+    h[] = Int64(needed)
+    _I64(unsafe_from_address=p + 8)[] = Int64(available)
+    _I64(unsafe_from_address=p + 16)[] = Int64(max_frames)
+    var dst = _U8(unsafe_from_address=p + _HDR)
+    var m = msg.byte_length()
+    var src = msg.unsafe_ptr()
+    for i in range(m):
+        dst[i] = src[i]
+    dst[m] = 0
+    var hs = hint.unsafe_ptr()
+    for i in range(hint.byte_length()):
+        dst[m + 1 + i] = hs[i]
+    dst[m + 1 + hint.byte_length()] = 0
+
+
+def _static_record(msg: String) -> Int:
+    var p = Int(unsafe_alloc[UInt8](_HDR + msg.byte_length() + 2))
+    _write_record(p, msg, "", -1, -1, -1)
+    return p
+
+
 def _key_init() -> _OPQ:
-    var p = unsafe_alloc[UInt64](3)        # pthread_key_t: unsigned int on Linux, unsigned long on macOS
+    var p = unsafe_alloc[UInt64](_NAMES + 1)    # [0] pthread_key_t: unsigned int on Linux, unsigned long on macOS
     p[0] = 0
-    p[1] = UInt64(_static_c("out of memory (the error message could not be copied)"))
-    p[2] = UInt64(_static_c(""))
+    p[1] = UInt64(_static_record("out of memory (the error message could not be copied)"))
+    p[2] = UInt64(_static_record(""))
+    p[3] = UInt64(_static_c("out of memory (the error message could not be copied)"))
+    for i in range(12):
+        p[4 + i] = UInt64(_static_c(code_name(Int32(-i))))
+    p[_NAMES] = UInt64(_static_c("OMX_E_UNKNOWN"))
     var f = _free_message
     _ = external_call["pthread_key_create", Int32](Int(p), UnsafePointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
     return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(p)))
@@ -65,16 +101,15 @@ def _static_word(i: Int) -> Int:
 
 
 def _owned(p: Int) -> Bool:
-    return p != 0 and p != _static_word(1) and p != _static_word(2)
+    return p != 0 and p != _static_word(1) and p != _static_word(2) and p != _static_word(3)
 
 
 def _c_string(s: String) -> Int:
-    """A malloc'd NUL-terminated copy (freed by the next error on the thread, or by the key's destructor at thread
-    exit); the static "out of memory" message when malloc fails."""
+    """A malloc'd NUL-terminated copy (the caller frees it); the static "out of memory" string when malloc fails."""
     var n = s.byte_length()
     var p = external_call["malloc", Int](n + 1)
     if p == 0:
-        return _static_word(1)
+        return _static_word(3)
     var dst = _U8(unsafe_from_address=p)
     var src = s.unsafe_ptr()
     for i in range(n):
@@ -84,22 +119,46 @@ def _c_string(s: String) -> Int:
 
 
 def _get_message(key: Int) -> Int:
+    """The thread's error record (0 when no call on it has failed)."""
     comptime if CompilationTarget.is_macos():
         return external_call["pthread_getspecific", Int](UInt64(key))
     else:
         return external_call["pthread_getspecific", Int](UInt32(key))
 
 
-def _set_error(code: Int32, msg: String) -> Int32:
+def _record() -> Int:
+    """The thread's error record, or the static empty one."""
+    var p = _get_message(_key())
+    return p if p != 0 else _static_word(2)
+
+
+def _status_name(status: Int32) -> Int:
+    """The static C string naming `status` ("OMX_E_UNKNOWN" for a value that is no status)."""
+    if status <= 0 and status >= -11:
+        return _static_word(4 - Int(status))
+    return _static_word(_NAMES)
+
+
+def _set_failure(code: Int32, msg: String, hint: String, needed: Int, available: Int, max_frames: Int) -> Int32:
+    """Records `code`'s message, hint and budget numbers as the thread's last error; returns `code`."""
     var key = _key()
     var old = _get_message(key)
-    comptime if CompilationTarget.is_macos():
-        _ = external_call["pthread_setspecific", Int32](UInt64(key), _c_string(msg))
+    var p = external_call["malloc", Int](_HDR + msg.byte_length() + hint.byte_length() + 2)
+    if p == 0:
+        p = _static_word(1)
     else:
-        _ = external_call["pthread_setspecific", Int32](UInt32(key), _c_string(msg))
+        _write_record(p, msg, hint, needed, available, max_frames)
+    comptime if CompilationTarget.is_macos():
+        _ = external_call["pthread_setspecific", Int32](UInt64(key), p)
+    else:
+        _ = external_call["pthread_setspecific", Int32](UInt32(key), p)
     if _owned(old):
         external_call["free", NoneType](old)
     return code
+
+
+def _set_error(code: Int32, msg: String, hint: String = "") -> Int32:
+    return _set_failure(code, msg, hint, -1, -1, -1)
 
 
 def _runtime_init() -> _OPQ:
