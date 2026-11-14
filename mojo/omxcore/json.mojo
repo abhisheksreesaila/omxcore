@@ -7,7 +7,7 @@
 A node is an index: `kind(n)` (J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ), `string(n)`, `number(n)`, `boolean(n)`; an array's or object's
 children are `child(n, i)` for i < `size(n)`, an object member's name `key(c)`. `get(obj, name)` is -1 when the member is absent (the first
 member of that name when the text repeats one). The text is untrusted: depth is capped at 64, every escape and number is checked, and a
-malformed text raises naming the byte offset. A struct cannot hold a list of itself in Mojo, so the tree is flat (docs/lessons.md).
+malformed text raises naming the byte offset; so does a NUL character (`\\u0000`; a raw NUL is a control character, refused too). A struct cannot hold a list of itself in Mojo, so the tree is flat (docs/lessons.md).
 """
 from std.collections.string import atof
 
@@ -181,6 +181,8 @@ struct _JP:
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
                 elif 0xDC00 <= cp <= 0xDFFF:
                     raise self.fail("a lone surrogate in a \\u escape")
+                elif cp == 0:                               # a C string (the C interface hands strings out) would end there
+                    raise self.fail("a \\u0000 escape (a NUL character) inside a string: refused")
                 if cp < 0x80:
                     out.append(UInt8(cp))
                 elif cp < 0x800:

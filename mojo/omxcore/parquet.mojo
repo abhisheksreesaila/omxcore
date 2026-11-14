@@ -1442,16 +1442,37 @@ def _subtree_end(path: String, leaves: List[_Leaf], i: Int, depth: Int) raises -
 
 def _list_leaf_type(name: String, leaf: _Leaf) raises -> Int:
     """F-228: what a list's leaf becomes: float32 / float64 / int32 / int64 values (a VECTOR), or strings (TEXT); anything else raises."""
-    var k = _kind_of(leaf)                               # (raises for types no column takes)
-    if k[0] == TEXT:
-        return LV_TEXT
-    if k[0] == FLOAT:
-        return LV_F32 if leaf.ptype == PT_FLOAT else LV_F64
-    if k[0] == INT:
-        return LV_I32 if leaf.ptype == PT_INT32 else LV_I64
-    var what = _ptype_name(leaf.ptype) if k[0] == BOOL else String(k[0])
-    raise Error("column `" + name + "` is a list of " + what + " values: lists of float32, float64, int32 and int64 are read (as VECTOR), " +
-                "and lists of one string a row (as TEXT)")
+    try:
+        var k = _kind_of(leaf)
+        if k[0] == TEXT:
+            return LV_TEXT
+        if k[0] == FLOAT:
+            return LV_F32 if leaf.ptype == PT_FLOAT else LV_F64
+        if k[0] == INT and not _is_timestamp(leaf):
+            return LV_I32 if leaf.ptype == PT_INT32 else LV_I64
+    except:
+        pass
+    raise Error("column `" + name + "` is a list of " + _leaf_type_name(leaf) + " values: lists of float32, float64, int32 and int64 are read " +
+                "(as VECTOR), and lists of one string a row (as TEXT)")
+
+
+def _leaf_type_name(leaf: _Leaf) -> String:
+    """The leaf's type as a reader of the schema calls it (BOOLEAN, DATE, TIMESTAMP, TIME, DECIMAL, FLOAT16, BINARY, or the physical type)."""
+    if leaf.logical == 7 or leaf.converted == CT_TIME_MILLIS or leaf.converted == CT_TIME_MICROS:
+        return "TIME"
+    if leaf.converted == CT_DECIMAL or leaf.logical == 5:
+        return "DECIMAL"
+    if leaf.logical == 15:
+        return "FLOAT16"
+    if leaf.ptype == PT_BOOLEAN:
+        return "BOOLEAN"
+    if leaf.ptype == PT_BYTE_ARRAY:
+        return "BINARY (BYTE_ARRAY without a string type)"
+    if leaf.converted == CT_DATE or leaf.logical == 6:
+        return "DATE"
+    if _is_timestamp(leaf):
+        return "TIMESTAMP"
+    return _ptype_name(leaf.ptype)
 
 
 def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], fixed_sizes: List[Int],

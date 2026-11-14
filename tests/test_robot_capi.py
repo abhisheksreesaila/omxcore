@@ -34,7 +34,7 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 56, names           # 30 (F-230) + 26 datasets and results (F-227)
+    assert len(names) == 57, names           # 30 (F-230) + 27 datasets and results (F-227)
     assert exported(lib) == names
 
 
@@ -73,7 +73,7 @@ def test_c_program_exercises_every_function(c_test, tmp_path):
     if mp4 is not None and "nvdec 1" in r.stdout:
         assert "device frames equal the host frames" in r.stdout and "truncated to" in r.stdout
     if so is not None:
-        assert "ok dataset: SQL per task" in r.stdout
+        assert "ok dataset: SQL per task" in r.stdout and "ok dataset: paths out of the folder" in r.stdout
 
 
 def test_header_compiles_as_cpp(lib, tmp_path):

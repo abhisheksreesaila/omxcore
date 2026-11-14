@@ -44,12 +44,29 @@ def test_json() raises:
     for _ in range(70):
         deep += "["
     expect_raises(deep, "deeper")
+    expect_raises('{"robot_type": "so\\u0000100"}', "NUL")       # a C string would end at it (F-227 review)
 
 
 def test_template() raises:
     var t = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
     expect(video_relpath(t, "observation.images.top", 0, 12) == "videos/observation.images.top/chunk-000/file-012.mp4", "the template")
     expect(video_relpath("v/{video_key}-{file_index}.mp4", "c", 3, 1234) == "v/c-1234.mp4", "no width")
+    # F-227 review: a template or camera key must not leave the dataset folder
+    template_refused("../../outside/{video_key}/x.mp4", "cam", "`..` part")
+    template_refused("videos/{video_key}/x.mp4", "../../../tmp/evil", "`..` part")
+    template_refused("/etc/{video_key}.mp4", "cam", "is absolute")
+    template_refused("videos\\{video_key}.mp4", "cam", "backslash")
+    template_refused("{video_key}", "", "is empty")
+    expect(video_relpath("videos/{video_key}/a..b.mp4", "x.y", 0, 0) == "videos/x.y/a..b.mp4", "`..` inside a name is fine")
+
+
+def template_refused(t: String, camera: String, needle: String) raises:
+    try:
+        _ = video_relpath(t, camera, 0, 0)
+    except e:
+        expect(needle in String(e), "video_path `" + t + "` camera `" + camera + "` mentions `" + needle + "`: " + String(e))
+        return
+    raise Error("FAILED: video_relpath accepted `" + t + "` with camera `" + camera + "`")
 
 
 def snapshot(name: String) -> String:

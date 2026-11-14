@@ -225,9 +225,12 @@ typedef struct omx_result omx_result;
 #define OMX_KIND_VECTOR   6   /* omx_result_vectors: rows * dim float32, row-major (omx_result_column_dim) */
 
 /* Open the dataset in folder `path`. Errors: OMX_E_IO (not a folder this process can read), OMX_E_UNSUPPORTED (a LeRobot
- * version other than v3), OMX_E_FORMAT (anything else wrong: no meta/info.json, malformed JSON or Parquet, missing columns;
- * the message names the file). Nothing is decoded: video files are opened on the first frames call, one decoder per file,
- * kept until omx_dataset_free. *out = the handle (NULL on failure). */
+ * version other than v3), OMX_E_FORMAT (anything else wrong: no meta/info.json, malformed JSON or Parquet, a \u0000 in
+ * info.json, missing columns, a video_path / data_path / camera key that is absolute or has a `..` part, a backslash or a
+ * NUL; the message names the file). Folders that are symbolic links are not entered when the data and episodes files are
+ * found (files that are links are read: a Hugging Face snapshot). Nothing is decoded: video files are opened on the first
+ * frames call, one decoder per file, at most 16 kept open at once (one more closes the least recently used), all closed by
+ * omx_dataset_free. *out = the handle (NULL on failure). */
 omx_status  omx_dataset_open(const char *path, omx_dataset **out);
 void        omx_dataset_free(omx_dataset *d);
 int64_t     omx_dataset_episodes(const omx_dataset *d);       /* rows of the episodes table */
@@ -236,13 +239,15 @@ double      omx_dataset_fps(const omx_dataset *d);            /* info.json's fps
 const char *omx_dataset_robot(omx_dataset *d);                /* robot_type ("unknown" without one); valid until omx_dataset_free; NULL for NULL */
 int64_t     omx_dataset_camera_count(const omx_dataset *d);   /* the video features, in info.json's order */
 const char *omx_dataset_camera(omx_dataset *d, int64_t i);    /* camera i's name (valid until omx_dataset_free); NULL past the end */
+int64_t     omx_dataset_decoders_open(const omx_dataset *d);  /* video decoders the dataset holds open now: 0 .. 16 */
 
 /* One SQL query over the tables "episodes", "frames" and "tasks" (the engine's SQL: docs/omxcore-mojo-api.md section 8;
  * quote names with dots: "observation.state"). `params` holds the query's `?` vectors (float32) one after another,
  * `param_lens[i]` values each, in the order the `?`s are written (n_params 0 .. 64; NULL / NULL / 0 for none):
  *   SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 10
- * A query the engine refuses or cannot run (syntax, an unknown name, a VECTOR outside nearest-k, a parameter of the wrong
- * length) is OMX_E_ARG with the engine's message. *out = the result (NULL on failure); free it with omx_result_free. */
+ * A query the SQL front end refuses (syntax, an unknown name, a VECTOR outside nearest-k, a parameter of the wrong length:
+ * the message starts "SQL error at line L, column C") is OMX_E_ARG; a feature it does not have yet OMX_E_UNSUPPORTED; anything
+ * the engine raises while running it OMX_E_FAILED. *out = the result (NULL on failure); free it with omx_result_free. */
 omx_status omx_dataset_sql(omx_dataset *d, const char *query, const float *params, const int64_t *param_lens, int64_t n_params,
                            omx_result **out);
 /* One of the tables itself as a result ("episodes", "frames" or "tasks"), shared with the dataset (no copy). */
@@ -251,11 +256,13 @@ omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out)
 /* Frames for n (episode, seconds) rows (1 <= n <= 1,048,576) from `camera`: seconds from the episode's start, clamped into
  * the episode as omxcore.robot.frames does ([0, to - from - 1 ms]); each row's file and time come from the episodes table.
  * uint8 planar RGB (n, 3, height, width) in your order, copied into `dst` of dst_bytes >= n * 3 * height * width (height
- * and width: omx_dataset_frame_size; every file of one call must have one size). Decoded per file on the GPU (NVDEC), one
- * decoder per file kept with the dataset. Checked before anything is decoded or allocated: the camera, every episode, NaN
- * times (OMX_E_ARG), the files readable (OMX_E_IO), NVDEC (OMX_E_NO_GPU), dst_bytes, and the device memory the call holds
- * at its peak (the output, plus the largest file's batch when the rows span several files) against 90% of the GPU's free
- * memory, as omx_video_frames does (OMX_E_ARG: ask for fewer frames a call). */
+ * and width: omx_dataset_frame_size, or info.json's video.height / video.width; every file of one call must have one size,
+ * else OMX_E_FAILED). Decoded per file on the GPU (NVDEC), the decoders kept with the dataset (at most 16). Checked before
+ * any file is opened or anything allocated: the camera, every episode, NaN times (OMX_E_ARG), each file's folder inside
+ * the dataset's folder with links resolved (OMX_E_FORMAT; the file itself may be a link), the files readable (OMX_E_IO),
+ * NVDEC (OMX_E_NO_GPU), dst_bytes, and the device memory the call holds at its peak (the output, plus the largest file's
+ * batch when the rows span several files; sized from info.json, or the first file when it states no size) against 90% of
+ * the GPU's free memory, as omx_video_frames does (OMX_E_ARG: ask for fewer frames a call). */
 omx_status omx_dataset_frames(omx_dataset *d, const char *camera, const int64_t *episodes, const double *times, int64_t n,
                               uint8_t *dst, int64_t dst_bytes);
 /* As omx_dataset_frames, the frames left in device memory: an omx_frames handle (the rules of omx_video_frames_device). */

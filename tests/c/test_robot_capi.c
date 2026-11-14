@@ -655,6 +655,61 @@ static void make_dir(const char *path) {
     CHECK(system(cmd) == 0, "mkdir %s", path);
 }
 
+/* F-227 review: a folder built from SO-100's files (linked), info.json written here. `video_path` NULL: the real template. */
+static void make_copy(const char *root, const char *dst, const char *video_path, const char *robot, int link_videos_dir) {
+    char path[4200], cmd[9000];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s' && mkdir -p '%s/meta/episodes/chunk-000' '%s/data/chunk-000' && "
+             "ln -s \"$(realpath '%s/meta/tasks.parquet')\" '%s/meta/tasks.parquet' && "
+             "ln -s \"$(realpath '%s/meta/episodes/chunk-000/file-000.parquet')\" '%s/meta/episodes/chunk-000/file-000.parquet' && "
+             "ln -s \"$(realpath '%s/data/chunk-000/file-000.parquet')\" '%s/data/chunk-000/file-000.parquet'",
+             dst, dst, dst, root, dst, root, dst, root, dst);
+    CHECK(system(cmd) == 0, "copy %s", dst);
+    if (link_videos_dir) {                                   /* videos/ a link to a folder outside the copy */
+        snprintf(cmd, sizeof cmd, "ln -s \"$(realpath '%s/videos')\" '%s/videos'", root, dst);
+        CHECK(system(cmd) == 0, "link videos");
+    }
+    char json[2048];
+    snprintf(json, sizeof json,
+             "{\"codebase_version\": \"v3.0\", \"robot_type\": \"%s\", \"fps\": 30, \"total_episodes\": 50, \"total_frames\": 19631, "
+             "\"video_path\": \"%s\", \"features\": {\"observation.images.top\": {\"dtype\": \"video\", \"shape\": [480, 640, 3]}}}",
+             robot, video_path ? video_path : "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4");
+    snprintf(path, sizeof path, "%s/meta/info.json", dst);
+    write_file(path, json, strlen(json));
+}
+
+static void test_broken_datasets(const char *root, const char *scratch) {
+    char dst[4096], path[4200], cmd[9000];
+    omx_dataset *d = NULL;
+    snprintf(dst, sizeof dst, "%s/broken", scratch);
+    make_copy(root, dst, "../../outside/{video_key}/x.mp4", "so100", 0);
+    FAILS(omx_dataset_open(dst, &d), OMX_E_FORMAT, "`..` part");
+    CHECK(d == NULL, "out cleared");
+    make_copy(root, dst, "/etc/{video_key}.mp4", "so100", 0);
+    FAILS(omx_dataset_open(dst, &d), OMX_E_FORMAT, "is absolute");
+    make_copy(root, dst, NULL, "so\\u0000100", 0);
+    FAILS(omx_dataset_open(dst, &d), OMX_E_FORMAT, "\\u0000");
+    /* a link back up inside data/: not entered (it read the same file 41 times); videos/ a link outside: frames refused */
+    make_copy(root, dst, NULL, "so100", 1);
+    snprintf(cmd, sizeof cmd, "ln -s '%s/data' '%s/data/chunk-000/loop'", dst, dst);
+    CHECK(system(cmd) == 0, "loop link");
+    OK(omx_dataset_open(dst, &d));
+    CHECK(omx_dataset_frame_count(d) == 19631, "a folder link is not followed: %lld frames", (long long)omx_dataset_frame_count(d));
+    const char *robot = omx_dataset_robot(d);
+    CHECK(robot == omx_dataset_robot(d) && omx_dataset_camera(d, 0) == omx_dataset_camera(d, 0), "one C string per value");
+    CHECK(omx_dataset_decoders_open(d) == 0 && omx_dataset_decoders_open(NULL) == OMX_E_HANDLE, "no decoder before frames");
+    int64_t ep0 = 0, hw[2];
+    double t0 = 0;
+    uint8_t one;
+    FAILS(omx_dataset_frames(d, "observation.images.top", &ep0, &t0, 1, &one, 1), OMX_E_FORMAT, "outside the dataset folder");
+    FAILS(omx_dataset_frame_size(d, "observation.images.top", 0, hw), OMX_E_FORMAT, "outside the dataset folder");
+    CHECK(omx_dataset_decoders_open(d) == 0, "nothing opened outside the folder");
+    FAILS(omx_dataset_sql(d, "SELEC nonsense", NULL, NULL, 0, &(omx_result *){NULL}), OMX_E_ARG, "SQL error at line 1");
+    omx_dataset_free(d);
+    snprintf(path, sizeof path, "rm -rf '%s'", dst);
+    CHECK(system(path) == 0, "clean up");
+    printf("ok dataset: paths out of the folder, a NUL, a folder link loop, one C string per value\n");
+}
+
 static void test_dataset(const char *root, const char *scratch) {
     char path[4096];
     omx_dataset *d = (omx_dataset *)1;
@@ -696,6 +751,7 @@ static void test_dataset(const char *root, const char *scratch) {
         return;
     }
 
+    test_broken_datasets(root, scratch);
     OK(omx_dataset_open(root, &d));
     CHECK(omx_dataset_episodes(d) == 50 && omx_dataset_frame_count(d) == 19631, "SO-100 pick-place: 50 episodes, 19,631 frames");
     CHECK(omx_dataset_fps(d) == 30.0 && strcmp(omx_dataset_robot(d), "so100") == 0, "fps and robot");

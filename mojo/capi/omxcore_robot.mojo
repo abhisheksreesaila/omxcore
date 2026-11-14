@@ -30,7 +30,7 @@ from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_
 from omxcore.video import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
-from omxcore.lerobot import LeRobotDataset, open_lerobot, frames_at
+from omxcore.lerobot import LeRobotDataset, open_lerobot, frames_of_files, _peak_of
 from omxcore.bind import Catalog
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
@@ -757,26 +757,30 @@ def omx_frames_free(f: Int) abi("C"):
 
 # ---- LeRobot datasets and SQL results (F-227) ----------------------------------------------------------------------
 #
-# omx_dataset  a `LeRobotDataset` (lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4), a
-#              DeviceContext made on the first frames call, and C copies of its strings (freed with the handle)
+# omx_dataset  a `LeRobotDataset` (lerobot.mojo): its tables, a Catalog over them, the decoders it keeps (one per MP4, at most
+#              MAX_DECODERS at once), a DeviceContext made on the first frames call, and one C copy of each of its strings, made on
+#              first use (freed with the handle)
 # omx_result   a result table (SQL, or one of the dataset's tables, shared): typed column getters, nothing to parse
 
 struct _Dataset(Movable):
     var ds: LeRobotDataset
     var cat: Catalog
     var ctx: Int                    # a heap DeviceContext, 0 until the first frames call
-    var strings: List[Int]          # malloc'd C strings handed out (robot, cameras), freed with the handle
+    var strings: List[Int]          # the C strings handed out: [0] robot, [1 + i] camera i; 0 until first asked (freed with the handle)
 
     def __init__(out self, var ds: LeRobotDataset):
         self.cat = ds.catalog()
+        self.strings = List[Int](length=1 + len(ds.cameras), fill=0)
         self.ds = ds^
         self.ctx = 0
-        self.strings = List[Int]()
 
-    def c_string(mut self, s: String) -> Int:
+    def c_string(mut self, slot: Int, s: String) -> Int:
+        """One C copy of `s` per slot, made on the first call and handed out again after (valid until the handle is freed)."""
+        if self.strings[slot] != 0:
+            return self.strings[slot]
         var p = _c_string(s)
         if _owned(p):
-            self.strings.append(p)
+            self.strings[slot] = p
         return p
 
     def device(mut self) raises -> _CtxP:
@@ -788,7 +792,8 @@ struct _Dataset(Movable):
 
     def __del__(deinit self):
         for p in self.strings:
-            external_call["free", NoneType](p)
+            if p != 0:
+                external_call["free", NoneType](p)
         if self.ctx != 0:
             var c = _CtxP(unsafe_from_address=self.ctx)
             _ = c.take_pointee()
@@ -897,7 +902,7 @@ def omx_dataset_robot(h: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_HANDLE, "omx_dataset_robot: NULL handle")
         return 0
     var d = _DsP(unsafe_from_address=h)
-    return d[].c_string(d[].ds.robot)
+    return d[].c_string(0, d[].ds.robot)
 
 
 @export
@@ -916,7 +921,15 @@ def omx_dataset_camera(h: Int, i: Int) abi("C") -> Int:
     if i < 0 or i >= len(d[].ds.cameras):
         _ = _set_error(OMX_E_ARG, "omx_dataset_camera: camera " + String(i) + " of " + String(len(d[].ds.cameras)))
         return 0
-    return d[].c_string(d[].ds.cameras[i])
+    return d[].c_string(1 + i, d[].ds.cameras[i])
+
+
+@export
+def omx_dataset_decoders_open(h: Int) abi("C") -> Int:
+    """The video decoders the dataset holds open now (0 .. MAX_DECODERS)."""
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_dataset_decoders_open: NULL handle"))
+    return _DsP(unsafe_from_address=h)[].ds.decoders_open()
 
 
 @export
@@ -975,7 +988,19 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
         _new_result(r.take_table().share(), out_handle)
         return OMX_OK
     except e:
-        return _set_error(OMX_E_ARG, String(e))
+        return _sql_error(String(e))
+
+
+def _sql_error(m: String) -> Int32:
+    """A query the SQL front end refuses (parse, bind, a parameter: "SQL error at line L, column C: ...") is OMX_E_ARG; a feature it does
+    not have yet is OMX_E_UNSUPPORTED; no GPU when one was asked for is OMX_E_NO_GPU; anything else the engine raised is OMX_E_FAILED."""
+    if m.startswith("SQL error at line "):
+        return _set_error(OMX_E_ARG, m)
+    if "not supported" in m:
+        return _set_error(OMX_E_UNSUPPORTED, m)
+    if "no GPU" in m or "No GPU" in m:
+        return _set_error(OMX_E_NO_GPU, m)
+    return _set_error(OMX_E_FAILED, m)
 
 
 @export
@@ -1001,13 +1026,18 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
         return _set_error(OMX_E_ARG, "omx_dataset_frame_size: camera or out is NULL")
     var d = _DsP(unsafe_from_address=h)
     var cam = _c_text(camera)
+    var path = String()
     try:
         _ = d[].ds.camera_index(cam)
-        var path = d[].ds.video_file(cam, episode)
-        if not _readable(path):
-            return _set_error(OMX_E_IO, "omx_dataset_frame_size: `" + path + "` cannot be opened for reading")
+        path = d[].ds.video_file(cam, episode)
     except e:
         return _set_error(OMX_E_ARG, "omx_dataset_frame_size: " + String(e))
+    try:
+        d[].ds.check_inside(path)
+    except e:
+        return _set_error(OMX_E_FORMAT, "omx_dataset_frame_size: " + String(e))
+    if not _readable(path):
+        return _set_error(OMX_E_IO, "omx_dataset_frame_size: `" + path + "` cannot be opened for reading")
     if not nvdec_available():
         return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
     _runtime()
@@ -1044,7 +1074,7 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
     var ts = List[Float64](capacity=n)
     var e_in = _I64(unsafe_from_address=episodes)
     var t_in = _F64(unsafe_from_address=times)
-    var files = List[String]()
+    var files = Tuple[List[String], List[Int]](List[String](), List[Int]())
     try:
         _ = d[].ds.camera_index(cam)
         for i in range(n):
@@ -1053,17 +1083,14 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
                 return _set_error(OMX_E_ARG, what + ": time " + String(i) + " is NaN")
             eps.append(Int(e_in[i]))
             ts.append(t)
-            var path = d[].ds.video_file(cam, eps[i])
-            var seen = False
-            for f in files:
-                if f == path:
-                    seen = True
-                    break
-            if not seen:
-                files.append(path)
+        files = d[].ds._files_of(eps, cam)                     # each row's file, found once for the checks and the decode
     except e:
         return _set_error(OMX_E_ARG, what + ": " + String(e))
-    for f in files:
+    for f in files[0]:
+        try:
+            d[].ds.check_inside(f)
+        except e:
+            return _set_error(OMX_E_FORMAT, what + ": " + String(e))
         if not _readable(f):
             return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading")
     if not nvdec_available():
@@ -1071,17 +1098,17 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
     _runtime()
     try:
         ref ctx = d[].device()[]
-        var hw = d[].ds.frames_size(eps, cam, ctx)             # opens (and keeps) each file's decoder; one size for all
+        var hw = d[].ds._size_of(files, cam, ctx)              # info.json's size (or the first file's decoder's); checked per file when decoded
         var need = n * 3 * hw[0] * hw[1]
         if out_handle == 0 and dst_bytes < need:
             return _set_error(OMX_E_ARG, what + ": the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed (" + String(n) +
                               " x 3 x " + String(hw[0]) + " x " + String(hw[1]) + ")")
         var budget = _ctx_budget(ctx)
-        var peak = d[].ds.frames_peak(eps, cam, hw)
+        var peak = _peak_of(files, hw)
         if peak > budget:
             return _set_error(OMX_E_ARG, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +
                               human_bytes(peak) + " of device memory, " + human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call")
-        var buf = frames_at(d[].ds, eps, ts, cam, ctx, budget)
+        var buf = frames_of_files(d[].ds, files, eps, ts, cam, ctx, budget)
         if out_handle != 0:
             ctx.synchronize()
             var mem = unsafe_alloc[_Frames](1)
