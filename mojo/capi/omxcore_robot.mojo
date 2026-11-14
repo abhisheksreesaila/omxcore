@@ -1887,6 +1887,7 @@ def omx_video_decoder(h: Int) abi("C") -> Int:
 from omxcore.robot.embed import embed_into as _embed_into, EmbedOptions as _EmbedOptions, EmbedStats as _EmbedStats
 from omxcore.robot.embed import embedder_info as _embedder_info
 from omxcore.robot.plugins import plugin_entry as _plugin_entry, KIND_EMBEDDER as _KIND_EMBEDDER
+from omxcore.robot.index import DEVICE_AUTO as _DEVICE_AUTO, DEVICE_CPU as _DEVICE_CPU, DEVICE_GPU as _DEVICE_GPU
 from _handles import _box
 
 comptime _EMBED_OPTIONS_BYTES = 72      # sizeof(omx_embed_options) in ABI 2: size, fps, camera, episodes, n_episodes, per_task, batch, device, dataset
@@ -1921,7 +1922,11 @@ def _embed_options(opts: Int, mut o: _EmbedOptions) -> Int32:
     var batch = Int(_I64(unsafe_from_address=opts + 48)[])
     if batch != 0:
         o.batch = batch
-    o.device = Int(_I64(unsafe_from_address=opts + 56)[])
+    var dev = Int(_I64(unsafe_from_address=opts + 56)[])  # OMX_EMBED_DEVICE_AUTO 0 (a zeroed struct), _CPU 1, _GPU 2 (D-W239b-2)
+    if dev < 0 or dev > 2:
+        return _set_error(OMX_E_ARG, "omx_dataset_embed: opts->device is " + String(dev) + ": OMX_EMBED_DEVICE_AUTO (0), _CPU (1, host " +
+                          "frames) or _GPU (2, device frames)", "0 (AUTO) picks for the plugin; the OMX_DEVICE_* values are the vector search's")
+    o.device = _DEVICE_AUTO if dev == 0 else (_DEVICE_CPU if dev == 1 else _DEVICE_GPU)
     var name = Int(_I64(unsafe_from_address=opts + 64)[])
     if name != 0:
         o.name = _c_text(name)
@@ -1964,16 +1969,14 @@ def omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) a
         info = _embedder_info(_plugin_entry(embedder, _KIND_EMBEDDER))
     except e:
         return _fail(e, OMX_E_PLUGIN, "omx_dataset_embed")
-    if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
-    _runtime()
+    _runtime()                                            # no NVDEC check here: the decode path's decoder choice (NVDEC, or a CPU plugin) reports
     var fresh = 0
     try:
         if have == 0:
             fresh = _box(_Index(MomentIndex(info)))
         var x = _IdxP(unsafe_from_address=have if have != 0 else fresh)
         ref ctx = d[].device()[]
-        if o.budget < 0:
+        if o.budget < 0 and on_gpu(ctx):                  # MAX's CPU context: embed's own memory_budget (the host's)
             o.budget = _ctx_budget(ctx)
         var before = x[].idx.info.json() if x[].idx.info.recorded else String()
         var s = _embed_into(d[].ds, embedder, o, ctx, x[].idx)
@@ -2131,3 +2134,39 @@ def _own_dataset_frames(d: _DsP, cam: String, episodes: Int, times: Int, n: Int,
         return OMX_OK
     except e:
         return _fail(e, OMX_E_PLUGIN, what)
+# ---- the per-plugin call guard (F-239b, D-W238-12): its own block (robot/plugins.mojo does the work) -------------------
+# omx_plugin_call_begin / omx_plugin_call_end hand a caller outside the engine (Python's NativePlugin.lock()) the guard the
+# engine holds around its own calls into a plugin without OMX_CAP_THREAD_SAFE, so the two never overlap inside one plugin.
+
+from omxcore.robot.plugins import (plugin_call_begin as _plugin_call_begin, plugin_call_end as _plugin_call_end,
+                                   plugin_call_token_known as _plugin_call_token_known)
+
+
+@export
+def omx_plugin_call_begin(p: Int, out_token: Int) abi("C") -> Int32:
+    """Waits for, then holds, the registered plugin's call guard; *token gets what omx_plugin_call_end releases (NULL when the plugin
+    is OMX_CAP_THREAD_SAFE: nothing is held)."""
+    if out_token == 0:
+        return _set_error(OMX_E_ARG, "omx_plugin_call_begin: token is NULL")
+    _I64(unsafe_from_address=out_token)[] = 0
+    if p == 0:
+        return _set_error(OMX_E_HANDLE, "omx_plugin_call_begin: the plugin is NULL")
+    try:
+        _I64(unsafe_from_address=out_token)[] = Int64(_plugin_call_begin(p))
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_ARG)                         # "plugin_call_begin: that address is no registered plugin"
+
+
+@export
+def omx_plugin_call_end(token: Int) abi("C") -> Int32:
+    """Releases what omx_plugin_call_begin took (NULL: nothing to release). OMX_E_ARG for a token it never handed out."""
+    var known = False
+    try:
+        known = _plugin_call_token_known(token)
+    except e:
+        return _fail(e, OMX_E_ARG, "omx_plugin_call_end")
+    if not known:
+        return _set_error(OMX_E_ARG, "omx_plugin_call_end: that token is no plugin's call guard (pass the one omx_plugin_call_begin wrote)")
+    _plugin_call_end(token)
+    return OMX_OK

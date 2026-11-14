@@ -266,32 +266,34 @@ class Dataset:
         """
         h = self._live()
         rows = _decode_rows(episodes, times)
-        cam = camera or h.cameras[0]
+        cam = h._camera(camera)                       # ArgError for a dataset without a camera
         if cam not in h.cameras:
             raise ArgError(f"no camera `{cam}`: the dataset has {h.cameras}")
         dev = _resolve_device(device) if device is not None else self.device
-        h.set_decoder(decoder or "auto")              # the engine checks the name (PluginNotFoundError) and picks for "auto"
-        if dev != "cpu" and not _lib.gpu_available():
-            raise NoGPUError(f"device `{dev}`: this machine has no GPU the engine can use", hint="decode with device=\"cpu\" "
-                             "(a CPU decoder plugin such as plugins/dav1d decodes there)")
-        if dev == "cpu":
-            return Frames(h.frames_at(rows, cam))
-        if self.gpu_budget is not None:
-            hh, ww = h.frame_size(cam, rows[0][0])
-            per = 3 * hh * ww
-            if per * len(rows) > self.gpu_budget:
-                raise BudgetError(f"{len(rows)} frames of {ww}x{hh} need {per * len(rows)} bytes of GPU memory, over the "
-                                  f"dataset's gpu_budget of {self.gpu_budget}", hint=f"decode at most "
-                                  f"{self.gpu_budget // per} frames a call, or open with a larger gpu_budget",
-                                  needed=per * len(rows), available=self.gpu_budget, max_frames=self.gpu_budget // per)
-        return Frames(h.frames_device(rows, cam))
+        with h.locked():                              # the decoder choice and the decode under one hold (threads share a Dataset)
+            h.set_decoder(decoder or "auto")          # the engine checks the name (PluginNotFoundError) and picks for "auto"
+            if dev != "cpu" and not _lib.gpu_available():
+                raise NoGPUError(f"device `{dev}`: this machine has no GPU the engine can use", hint="decode with device=\"cpu\" "
+                                 "(a CPU decoder plugin such as plugins/dav1d decodes there)")
+            if dev == "cpu":
+                return Frames(h.frames_at(rows, cam))
+            if self.gpu_budget is not None:
+                hh, ww = h.frame_size(cam, rows[0][0])
+                per = 3 * hh * ww
+                if per * len(rows) > self.gpu_budget:
+                    raise BudgetError(f"{len(rows)} frames of {ww}x{hh} need {per * len(rows)} bytes of GPU memory, over the "
+                                      f"dataset's gpu_budget of {self.gpu_budget}", hint=f"decode at most "
+                                      f"{self.gpu_budget // per} frames a call, or open with a larger gpu_budget",
+                                      needed=per * len(rows), available=self.gpu_budget, max_frames=self.gpu_budget // per)
+            return Frames(h.frames_device(rows, cam))
 
 
     # --- embed (F-239: the pipeline in the engine) ------------------------------------------------------------------------
     def embed(self, embedder, *, fps: float = 1.0, camera: str | None = None, episodes=None, per_task: int = 0,
               batch: int = 256, device: str | None = None, into=None, dataset: str | None = None):
         """Embed the dataset's moments with an embedder plugin, in the engine (`omx_dataset_embed`): every `1 / fps` seconds of
-        each episode, decoded on the GPU in batches of `batch` frames within the GPU budget, handed to the plugin, its rows
+        each episode, decoded (NVDEC on the GPU, else a CPU decoder plugin such as plugins/dav1d) in batches of `batch` frames
+        within the memory budget, handed to the plugin, its rows
         checked (width, finite, unit length when it says so) and kept. Returns the moments index (`robot.MomentIndex`) and
         attaches it (`ds.index`, SQL table `moments`, `ds.search`).
 
@@ -305,7 +307,8 @@ class Dataset:
         "cpu" or "cuda". `into`: an index to add to (the same model, else EmbedderMismatch), as `robot.embed` does over
         several datasets; `dataset`: the name the moments get (default: the repo id). `idx.stats[name]` holds frames,
         episodes, batches, decode_s, embed_s, wall_s. Raises PluginError (a plugin that fails or breaks its contract: no
-        row is kept), EmbedderMismatch, BudgetError, NoGPUError (no NVDEC).
+        row is kept), EmbedderMismatch, BudgetError, NoGPUError (no decoder can run: neither NVDEC nor a CPU decoder plugin; or
+        device "cuda" without a GPU). Threads may share a Dataset: its calls take turns.
         """
         from . import plugins as P
         from .index import Index
@@ -321,21 +324,24 @@ class Dataset:
             raise ArgError(f"embed: fps must be above 0, not {fps}")
         if int(batch) < 1:
             raise ArgError(f"embed: batch must be 1 .. 65,536 frames, not {batch}")
-        dev = _embed_device(device if device is not None else ("cpu" if self.device == "cpu" else "auto"))
-        opts = _EmbedOptions(C.sizeof(_EmbedOptions), float(fps), (camera or h.cameras[0]).encode(),
+        if device is None:                                # a CPU dataset on a GPU machine asks for host frames; with no GPU every
+            device = "cpu" if self.device == "cpu" and _lib.gpu_available() else "auto"   # frame is a host frame (AUTO says so)
+        dev = _embed_device(device)
+        opts = _EmbedOptions(C.sizeof(_EmbedOptions), float(fps), h._camera(camera).encode(),
                              eps.ctypes.data if eps is not None else None, 0 if eps is None else eps.size, int(per_task),
                              int(batch), dev, name.encode())
         st = _EmbedStats()
         if into is None:
             out = C.c_void_p()
-            _lib._check(L.omx_dataset_embed(h._live(), addr, C.byref(opts), C.byref(out), C.byref(st)))
+            with h.locked() as hh:
+                _lib._check(L.omx_dataset_embed(hh, addr, C.byref(opts), C.byref(out), C.byref(st)))
             idx = Index(_handle=out)
             idx.stats = {}
         else:
             idx = into
-            with idx._mutex:
+            with h.locked() as hh, idx._mutex:       # the dataset's lock first, then the index's (use_index takes them so too)
                 cur = C.c_void_p(idx._live().value)
-                _lib._check(L.omx_dataset_embed(h._live(), addr, C.byref(opts), C.byref(cur), C.byref(st)))
+                _lib._check(L.omx_dataset_embed(hh, addr, C.byref(opts), C.byref(cur), C.byref(st)))
                 idx._meta = None
             if getattr(idx, "stats", None) is None:
                 idx.stats = {}
@@ -373,7 +379,8 @@ class Dataset:
         else:
             idx = Index.open(index)
         name = dataset or self.repo
-        _lib._check(_L().omx_dataset_attach_index(h._live(), idx._live(), name.encode()))
+        with h.locked() as hh, idx._mutex:
+            _lib._check(_L().omx_dataset_attach_index(hh, idx._live(), name.encode()))
         moments, group = idx._moments()
         mine = np.asarray(pc.equal(moments.column("dataset"), name).fill_null(False))
         eps, first = np.unique(group[mine], return_index=True)
@@ -463,7 +470,8 @@ class _EmbedStats(C.Structure):
                 ("embed_s", C.c_double), ("wall_s", C.c_double), ("on_device", C.c_int64)]
 
 
-_EMBED_DEVICES = {"auto": -1, "cpu": 0, "host": 0, "cuda": 1, "gpu": 1, "device": 1}
+# omx_embed_options.device: OMX_EMBED_DEVICE_AUTO 0 (a zeroed struct), _CPU 1, _GPU 2 (not the OMX_DEVICE_* values, F-239b)
+_EMBED_DEVICES = {"auto": 0, "cpu": 1, "host": 1, "cuda": 2, "gpu": 2, "device": 2}
 
 
 def _embed_lib():
@@ -480,7 +488,7 @@ def _embed_device(device) -> int:
     """Where the plugin reads frames: "auto" (device frames for a plugin that reads them, else host), "cpu" (host frames),
     "cuda" / "cuda:0" (device frames)."""
     if device is None:
-        return -1
+        return _EMBED_DEVICES["auto"]
     d = str(device).lower()
     if d.startswith("cuda:"):
         _resolve_device(d)                                   # only the first GPU

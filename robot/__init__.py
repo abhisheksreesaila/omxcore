@@ -100,7 +100,8 @@ def embed(datasets, embedder=None, *, fps: float = 1.0, camera=None, episodes=No
           device=None, into=None, **old):
     """One moments index over one or several datasets, embedded in the engine (F-239: `omx_dataset_embed`, docs/design/robot-api.md
     1.2): each dataset's moments every `1 / fps` seconds, decoded on the GPU, handed to the embedder plugin, kept with the
-    embedder recorded. Returns a `MomentIndex` (`index.stats[repo]`: frames, decode_s, embed_s, wall_s per dataset).
+    embedder recorded. Returns a `MomentIndex` (`index.stats[repo]`: frames, decode_s, embed_s, wall_s per dataset). A dataset
+    named twice is an ArgError (before any work).
 
         idx = robot.embed(["lerobot/svla_so100_pickplace", "lerobot/svla_so100_stacking"], "meancolor")
         idx.search(like=("lerobot/svla_so100_pickplace", 3), k=5)
@@ -123,7 +124,8 @@ def embed(datasets, embedder=None, *, fps: float = 1.0, camera=None, episodes=No
     if not items:
         raise ArgError("embed: no datasets")
     idx = into
-    for item in items:
+    opened, seen = [], set()
+    for item in items:                                                     # every dataset opened (and named) before any work
         if isinstance(item, Dataset):
             ds = item
         elif hasattr(item, "root") and hasattr(item, "episodes"):          # a reference Dataset: the same folder, natively
@@ -131,6 +133,12 @@ def embed(datasets, embedder=None, *, fps: float = 1.0, camera=None, episodes=No
             ds.repo = getattr(item, "repo", None) or ds.repo
         else:
             ds = open(item)
+        if ds.repo in seen:                                                # idx.stats[repo] (and mx's per_dataset) would collide
+            raise ArgError(f"embed: dataset `{ds.repo}` is named twice (its moments would be added twice)",
+                           hint="name each dataset once (episodes={repo: [...]} picks episodes per dataset)")
+        seen.add(ds.repo)
+        opened.append(ds)
+    for ds in opened:
         eps = episodes.get(ds.repo) if isinstance(episodes, dict) else episodes
         if isinstance(episodes, dict) and eps is None:
             continue

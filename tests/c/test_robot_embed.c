@@ -1,6 +1,10 @@
 /* F-239: the embed pipeline through the C interface alone (tests/test_robot_embed.py builds and runs it).
  *
- *   test_robot_embed <dataset folder> <repo id> <out.parquet>
+ *   test_robot_embed <dataset folder> <repo id> <out.parquet> [cpu]
+ *
+ * With `cpu` (run with CUDA_VISIBLE_DEVICES="" and plugins/dav1d built, F-239b): episodes 0, 1, 2 embedded with a zeroed
+ * omx_embed_options (memset, then size) through dav1d on the CPU are saved to <out.parquet> (Python compares them with the GPU's),
+ * and device frames are OMX_E_NO_GPU (OMX_EMBED_DEVICE_GPU, or a device-input-only plugin).
  *
  * meancolor (plugins/meancolor, found by the registry in this checkout) embeds the dataset: the index records it, its rows equal
  * meancolor's own embed_frames over omx_dataset_frames of the same moments, more datasets' moments go into the same index, and the
@@ -53,19 +57,65 @@ static void make_bad(void) {
     }
 }
 
+/* a device-input-only embedder: records what it was handed, writes unit rows (it never reads the pixels) */
+static int64_t dev_seen_on_device = -1, dev_calls = 0;
+static omx_status dev_frames(void *self, const omx_frames_view *f, float *out) {
+    (void)self;
+    dev_seen_on_device = f->on_device;
+    dev_calls++;
+    for (int64_t i = 0; i < f->n; i++)
+        for (int j = 0; j < 4; j++) out[i * 4 + j] = j == 0 ? 1.0f : 0.0f;
+    return OMX_OK;
+}
+static omx_embedder dev_only = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "dev_only",
+              .version = "0.1", .caps = OMX_CAP_DEVICE_INPUT, .self = NULL, .last_error = NULL },
+    .info = { .model_id = "test/dev-only@1", .dim = 4, .normalized = 1 },
+    .embed_frames = dev_frames,
+};
+
+/* the defaults: a zeroed struct with its size (D-W239-6; device 0 is OMX_EMBED_DEVICE_AUTO, F-239b) */
 static omx_embed_options options(void) {
     omx_embed_options o;
     memset(&o, 0, sizeof o);
     o.size = sizeof o;
-    o.fps = 1.0;
-    o.device = OMX_DEVICE_AUTO;
     return o;
+}
+
+static int cpu_mode(omx_dataset *d, const omx_embedder *mc, const char *repo, const char *out_path) {
+    CHECK(omx_gpu_available() == 0, "the GPU is hidden (CUDA_VISIBLE_DEVICES=\"\")");
+    int64_t eps[3] = { 0, 1, 2 };
+    omx_embed_options o = options();
+    o.episodes = eps;
+    o.n_episodes = 3;
+    o.dataset = repo;
+    omx_index *idx = NULL;
+    omx_embed_stats st;
+    CHECK(omx_dataset_embed(d, mc, &o, &idx, &st) == OMX_OK && idx != NULL && st.on_device == 0 && st.episodes == 3,
+          "a zeroed options struct embeds on the CPU (dav1d)");
+    CHECK(idx != NULL && omx_index_save(idx, out_path) == OMX_OK, "save %s", out_path);
+    omx_index_free(idx);
+    omx_index *none = NULL;
+    o.device = OMX_EMBED_DEVICE_GPU;
+    CHECK(omx_dataset_embed(d, mc, &o, &none, NULL) == OMX_E_PLUGIN, "device GPU for a host-input plugin: OMX_E_PLUGIN first");
+    CHECK(omx_plugin_register(&dev_only.base) == OMX_OK, "register dev_only");
+    CHECK(omx_dataset_embed(d, &dev_only, &o, &none, NULL) == OMX_E_NO_GPU && has(omx_last_error(), "needs a GPU"), "device GPU without a GPU");
+    o.device = OMX_EMBED_DEVICE_AUTO;
+    CHECK(omx_dataset_embed(d, &dev_only, &o, &none, NULL) == OMX_E_NO_GPU && has(omx_last_error(), "dev_only") &&
+          has(omx_last_error(), "device frames only") && none == NULL && dev_calls == 0, "a device-only plugin without a GPU");
+    omx_dataset_free(d);
+    if (failed) { printf("%d of %d checks failed\n", failed, checks); return 1; }
+    printf("ok %d checks\n", checks);
+    return 0;
 }
 
 static int64_t index_rows(omx_index *idx) { return idx ? omx_index_rows(idx) : -1; }
 
 int main(int argc, char **argv) {
-    if (argc != 4) { fprintf(stderr, "usage: %s <dataset folder> <repo id> <out.parquet>\n", argv[0]); return 2; }
+    if (argc != 4 && !(argc == 5 && strcmp(argv[4], "cpu") == 0)) {
+        fprintf(stderr, "usage: %s <dataset folder> <repo id> <out.parquet> [cpu]\n", argv[0]);
+        return 2;
+    }
     const char *root = argv[1], *repo = argv[2], *out_path = argv[3];
     CHECK(sizeof(omx_embed_options) == 72 && offsetof(omx_embed_options, fps) == 8 && offsetof(omx_embed_options, camera) == 16 &&
           offsetof(omx_embed_options, episodes) == 24 && offsetof(omx_embed_options, n_episodes) == 32 &&
@@ -82,6 +132,42 @@ int main(int argc, char **argv) {
     if (p == NULL) return 1;
     const omx_embedder *mc = (const omx_embedder *)p;
     CHECK(mc->info.dim == 48 && mc->info.normalized == 1 && (p->caps & OMX_CAP_HOST_INPUT), "meancolor's facts");
+    if (argc == 5) return cpu_mode(d, mc, repo, out_path);
+
+    /* a zeroed struct (with its size) embeds on the GPU, and AUTO hands a device-input-only plugin device frames */
+    CHECK(omx_gpu_available() == 1, "a GPU");
+    CHECK(omx_plugin_register(&dev_only.base) == OMX_OK, "register dev_only");
+    int64_t ep0[1] = { 0 };
+    omx_embed_options z;
+    memset(&z, 0, sizeof z);
+    z.size = sizeof z;
+    z.episodes = ep0;
+    z.n_episodes = 1;
+    omx_index *zi = NULL;
+    omx_embed_stats zs;
+    CHECK(omx_dataset_embed(d, &dev_only, &z, &zi, &zs) == OMX_OK && zs.on_device == 1 && dev_seen_on_device == 1 && dev_calls >= 1,
+          "a zeroed options struct: device frames to a device-input-only plugin");
+    omx_index_free(zi);
+    zi = NULL;
+    CHECK(omx_dataset_embed(d, mc, &z, &zi, &zs) == OMX_OK && zs.on_device == 0 && zs.frames > 0, "a zeroed options struct: meancolor");
+    omx_index_free(zi);
+    zi = NULL;
+    z.device = -1;                                 /* OMX_DEVICE_AUTO is the vector search's value, not embed's */
+    CHECK(omx_dataset_embed(d, mc, &z, &zi, NULL) == OMX_E_ARG && has(omx_last_error(), "OMX_EMBED_DEVICE_AUTO"), "device -1 refused");
+    z.device = 3;
+    CHECK(omx_dataset_embed(d, mc, &z, &zi, NULL) == OMX_E_ARG && zi == NULL, "device 3 refused");
+
+    /* the per-plugin call guard (F-239b): NULL for a thread-safe plugin, a token for another; checked arguments */
+    void *tok = (void *)1;
+    CHECK(omx_plugin_call_begin(p, &tok) == OMX_OK && tok == NULL && omx_plugin_call_end(tok) == OMX_OK, "meancolor is thread safe");
+    CHECK(omx_plugin_call_begin(&dev_only.base, &tok) == OMX_OK && tok != NULL, "dev_only's guard");
+    CHECK(omx_plugin_call_end(tok) == OMX_OK, "end it");
+    CHECK(omx_plugin_call_begin(&dev_only.base, &tok) == OMX_OK && omx_plugin_call_end(tok) == OMX_OK, "again (released)");
+    int junk = 0;
+    CHECK(omx_plugin_call_end(&junk) == OMX_E_ARG && has(omx_last_error(), "token"), "a token begin never wrote");
+    omx_embedder stray = dev_only;
+    CHECK(omx_plugin_call_begin(&stray.base, &tok) == OMX_E_ARG && tok == NULL, "an unregistered descriptor");
+    CHECK(omx_plugin_call_begin(NULL, &tok) == OMX_E_HANDLE && omx_plugin_call_begin(p, NULL) == OMX_E_ARG, "NULLs");
 
     /* a few episodes: the index records meancolor, the rows are meancolor's own over the same frames */
     int64_t eps[3] = { 0, 1, 2 };
@@ -168,7 +254,7 @@ int main(int argc, char **argv) {
     o.camera = "observation.images.nope";
     CHECK(omx_dataset_embed(d, mc, &o, &none, NULL) == OMX_E_ARG && has(omx_last_error(), "nope"), "an unknown camera");
     o = options();
-    o.device = OMX_DEVICE_GPU;
+    o.device = OMX_EMBED_DEVICE_GPU;
     CHECK(omx_dataset_embed(d, mc, &o, &none, NULL) == OMX_E_PLUGIN && has(omx_last_error(), "meancolor") &&
           has(omx_last_error(), "host frames only"), "device frames for a host-input plugin");
     omx_embedder copy = *mc;                       /* the same table, never registered */

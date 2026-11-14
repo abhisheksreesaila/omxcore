@@ -25,8 +25,10 @@ The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of th
 from __future__ import annotations
 
 import ctypes as C
+import contextlib
 import sys
 import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -593,9 +595,13 @@ def result_from_arrow(data) -> Result:
 class Dataset(_Handle):
     """`omx_dataset`: a robot dataset opened where it sits (LeRobot v3 built in, or a reader plugin's, F-241); SQL over its tables
     ("episodes", "frames", "tasks") and frames decoded through its video reference columns (or by the reader plugin, OWN_FRAMES).
-    One decoder per MP4 file is kept (at most 16 at once, the least recently used closed first) until close()."""
+    One decoder per MP4 file is kept (at most 16 at once, the least recently used closed first) until close().
+
+    The C handle is one thread at a time (docs/c-api.md): every C call on it, close() too, runs under this object's lock
+    (`locked()`), so threads may share one Dataset (F-239b: two threads' embeds on one handle crashed the process)."""
 
     def __init__(self, path, reader: str | None = None):
+        self._mutex = threading.RLock()
         h = C.c_void_p()
         if reader is None or reader == "auto" and not hasattr(lib(), "omx_dataset_open_with"):
             _check(lib().omx_dataset_open(str(path).encode(), C.byref(h)))
@@ -612,19 +618,28 @@ class Dataset(_Handle):
         """The reader that filled the dataset: "lerobot", or a reader plugin's name."""
         if not hasattr(lib(), "omx_dataset_reader"):
             return "lerobot"
-        return lib().omx_dataset_reader(self._live()).decode()
+        with self.locked() as h:
+            return lib().omx_dataset_reader(h).decode()
 
     @property
     def info_json(self) -> str | None:
         """The reader's info JSON (LeRobot: meta/info.json as read at open); None from a library before F-241."""
         if not hasattr(lib(), "omx_dataset_info_json"):
             return None
-        return lib().omx_dataset_info_json(self._live()).decode("utf-8", "replace")
+        with self.locked() as h:
+            return lib().omx_dataset_info_json(h).decode("utf-8", "replace")
+
+    @contextlib.contextmanager
+    def locked(self):
+        """Hold the handle's lock and give the live handle (ClosedError once closed): wrap every C call on it."""
+        with self._mutex:
+            yield self._live()
 
     def close(self):
-        if not self.closed:
-            lib().omx_dataset_free(self._h)
-            self._h = C.c_void_p()
+        with self._mutex:                     # waits for a call in another thread (F-236c: close during a C call)
+            if not self.closed:
+                lib().omx_dataset_free(self._h)
+                self._h = C.c_void_p()
 
     def __del__(self, _finalizing=sys.is_finalizing):
         if _finalizing() and not self.closed and self._python_reader():
@@ -642,48 +657,62 @@ class Dataset(_Handle):
 
     @property
     def episodes(self) -> int:
-        return lib().omx_dataset_episodes(self._live())
+        with self.locked() as h:
+            return lib().omx_dataset_episodes(h)
 
     @property
     def frame_count(self) -> int:
-        return lib().omx_dataset_frame_count(self._live())
+        with self.locked() as h:
+            return lib().omx_dataset_frame_count(h)
 
     @property
     def fps(self) -> float:
-        return lib().omx_dataset_fps(self._live())
+        with self.locked() as h:
+            return lib().omx_dataset_fps(h)
 
     @property
     def robot(self) -> str:
-        return lib().omx_dataset_robot(self._live()).decode()
+        with self.locked() as h:
+            return lib().omx_dataset_robot(h).decode()
 
     @property
     def cameras(self) -> list:
-        h = self._live()
-        return [lib().omx_dataset_camera(h, i).decode() for i in range(lib().omx_dataset_camera_count(h))]
+        with self.locked() as h:
+            return [lib().omx_dataset_camera(h, i).decode() for i in range(lib().omx_dataset_camera_count(h))]
+
+    def _camera(self, camera: str | None) -> str:
+        """`camera`, or the first camera; ArgError for a dataset without one."""
+        if camera:
+            return camera
+        cams = self.cameras
+        if not cams:
+            raise ArgError(f"{self.path}: the dataset has no camera (no video feature)")
+        return cams[0]
 
     @property
     def decoders_open(self) -> int:
         """Video decoders held open now (at most 16: one more closes the least recently used)."""
-        return lib().omx_dataset_decoders_open(self._live())
+        with self.locked() as h:
+            return lib().omx_dataset_decoders_open(h)
 
     def set_decoder(self, name: str):
         """The decoder the frames calls use: "auto" (NVDEC on the GPU, else the best registered plugin), "nvdec", or a decoder
         plugin's name (PluginNotFoundError for none of that name). A new choice closes the decoders open (F-240)."""
-        h = self._live()
-        if not hasattr(lib(), "omx_dataset_set_decoder"):
-            if name not in ("auto", "nvdec"):
-                raise ArgError(f"this library predates decoder plugins (F-240): decoder `{name}`")
-            return
-        _check(lib().omx_dataset_set_decoder(h, str(name).encode()))
+        with self.locked() as h:
+            if not hasattr(lib(), "omx_dataset_set_decoder"):
+                if name not in ("auto", "nvdec"):
+                    raise ArgError(f"this library predates decoder plugins (F-240): decoder `{name}`")
+                return
+            _check(lib().omx_dataset_set_decoder(h, str(name).encode()))
 
     def result(self, query: str, params=None) -> Result:
-        h = self._live()
         ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
         flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
         lens = np.array([p.size for p in ps], np.int64)
         r = C.c_void_p()
-        _check(lib().omx_dataset_sql(h, query.encode(), _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps),
-                                     C.byref(r)))
+        with self.locked() as h:
+            _check(lib().omx_dataset_sql(h, query.encode(), _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps),
+                                         C.byref(r)))
         return Result(r)
 
     def sql(self, query: str, params=None, copy: bool = False):
@@ -702,29 +731,33 @@ class Dataset(_Handle):
     def table_result(self, name: str) -> Result:
         """The dataset's table `name` as a Result handle (shared with the dataset, no copy)."""
         r = C.c_void_p()
-        _check(lib().omx_dataset_table(self._live(), name.encode(), C.byref(r)))
+        with self.locked() as h:
+            _check(lib().omx_dataset_table(h, name.encode(), C.byref(r)))
         return Result(r)
 
     def table_reader(self, name: str, chunk_rows: int = 0):
         """The dataset's table `name` as a pyarrow RecordBatchReader of `chunk_rows` rows a batch (0: one batch)."""
-        h = self._live()
-        return _import_stream(lambda addr: lib().omx_dataset_table_arrow_stream(h, name.encode(), int(chunk_rows), addr))
+        with self.locked() as h:
+            return _import_stream(lambda addr: lib().omx_dataset_table_arrow_stream(h, name.encode(), int(chunk_rows), addr))
 
     def frame_size(self, camera: str | None = None, episode: int = 0) -> tuple:
         out = (C.c_int64 * 2)()
-        _check(lib().omx_dataset_frame_size(self._live(), (camera or self.cameras[0]).encode(), int(episode), out))
+        camera = self._camera(camera)
+        with self.locked() as h:
+            _check(lib().omx_dataset_frame_size(h, camera.encode(), int(episode), out))
         return out[0], out[1]
 
     def frames_at(self, rows, camera: str | None = None) -> np.ndarray:
         """Frames for (episode, seconds) rows, uint8 (n, 3, H, W) on the host, in the order given."""
-        camera = camera or self.cameras[0]
+        camera = self._camera(camera)
         e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
         t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
         if e.size == 0:
             raise ArgError("no rows")
-        h, w = self.frame_size(camera, int(e[0]))
-        out = np.empty((e.size, 3, h, w), np.uint8)
-        _check(lib().omx_dataset_frames(self._live(), camera.encode(), _addr(e), _addr(t), e.size, _addr(out), out.size))
+        with self.locked() as hd:                # the size and the decode under one hold (a decoder choice between them)
+            h, w = self.frame_size(camera, int(e[0]))
+            out = np.empty((e.size, 3, h, w), np.uint8)
+            _check(lib().omx_dataset_frames(hd, camera.encode(), _addr(e), _addr(t), e.size, _addr(out), out.size))
         return out
 
     def frames(self, episode: int, times, camera: str | None = None) -> np.ndarray:
@@ -742,14 +775,15 @@ class Dataset(_Handle):
         out = Path(out)
         if out.exists() and out.is_dir() and any(out.iterdir()):
             raise FileExistsError(f"{out} is not empty")
-        h = self._live()
+        self._live()
         if episodes is not None:
             if hasattr(episodes, "column_names") and "episode_index" in episodes.column_names:
                 episodes = episodes.column("episode_index").to_pylist()
             e = np.ascontiguousarray([int(x) for x in episodes], dtype=np.int64)
             if e.size == 0:
                 raise ValueError("OMX_E_ARG: no episodes to export")
-            _check(lib().omx_dataset_export(h, _addr(e), e.size, str(out).encode()))
+            with self.locked() as h:
+                _check(lib().omx_dataset_export(h, _addr(e), e.size, str(out).encode()))
         else:
             rows = [tuple(r) for r in ranges]
             if not rows:
@@ -757,13 +791,15 @@ class Dataset(_Handle):
             e = np.ascontiguousarray([int(r[0]) for r in rows], dtype=np.int64)
             a = np.ascontiguousarray([float(r[1]) for r in rows], dtype=np.float64)
             b = np.ascontiguousarray([float(r[2]) for r in rows], dtype=np.float64)
-            _check(lib().omx_dataset_export_moments(h, _addr(e), _addr(a), _addr(b), e.size, str(out).encode()))
+            with self.locked() as h:
+                _check(lib().omx_dataset_export_moments(h, _addr(e), _addr(a), _addr(b), e.size, str(out).encode()))
         return out
 
     def frames_device(self, rows, camera: str | None = None) -> DeviceFrames:
-        camera = camera or self.cameras[0]
+        camera = self._camera(camera)
         e = np.ascontiguousarray([r[0] for r in rows], dtype=np.int64)
         t = np.ascontiguousarray([r[1] for r in rows], dtype=np.float64)
         f = C.c_void_p()
-        _check(lib().omx_dataset_frames_device(self._live(), camera.encode(), _addr(e), _addr(t), e.size, C.byref(f)))
+        with self.locked() as h:
+            _check(lib().omx_dataset_frames_device(h, camera.encode(), _addr(e), _addr(t), e.size, C.byref(f)))
         return DeviceFrames(f)

@@ -1542,16 +1542,19 @@ def cmd_robot_embed() raises:
         robot_exit(OMX_E_PLUGIN, f.message + "; mx runs native embedder plugins only (it links no Python)",
                    f.hint + ", or embed with a Python plugin through the Python CLI: `python -m omxcore.robot embed <dataset> --out idx.parquet " +
                    "--embedder " + name + "` (then search the index here: `mx robot search idx.parquet --like ds:ep`)", a.json, 1)
-    if not nvdec_available():
-        robot_exit(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, "embed decodes on the GPU (NVDEC); CPU decoders arrive with F-240", a.json, 1)
-    var t0 = perf_counter_ns()
+    var t0 = perf_counter_ns()                              # no NVDEC check: the decode's own decoder choice (NVDEC, or plugins/dav1d) reports
     try:
         var entry = plugin_entry(plugin, KIND_EMBEDDER)
         var idx = MomentIndex(embedder_info(entry))
-        var ctx = DeviceContext()
+        var ctx = engine_context()                          # the GPU, or MAX's CPU context when this process has none (F-240)
         var per = String("{")
+        var seen = List[String]()
         for i in range(len(a.positional)):
             var ds = open_dataset(a.positional[i], a.json)
+            for r in seen:
+                if r == ds.repo:
+                    robot_usage("mx robot embed: dataset `" + ds.repo + "` is named twice (its moments would be added twice)", a.json)
+            seen.append(ds.repo)
             var st = embed_into(ds, plugin, opts, ctx, idx)
             per += ("," if i > 0 else "") + json_string(ds.repo) + ':{"frames":' + String(st.frames) + ',"decode_s":' + jfloat(rounded(st.decode_s, 3)) +
                    ',"embed_s":' + jfloat(rounded(st.embed_s, 3)) + ',"wall_s":' + jfloat(rounded(st.wall_s, 3)) + "}"

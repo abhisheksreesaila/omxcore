@@ -9,7 +9,10 @@
 - search by example over the three SO-100 datasets finds the same task better than chance (R-precision), and the throughput;
 - Python plugins through the pipeline: device frames to a `device_input` plugin (no host copy: it reads the engine's device memory),
   host frames to others; the refusals of a misbehaving Python plugin (wrong width, NaN, off unit length, raising) name it;
-- options: episodes, per_task, batch, camera, a small GPU budget (batches cut, the same rows), and their refusals.
+- options: episodes, per_task, batch, camera, a small GPU budget (batches cut, the same rows), and their refusals;
+- F-239b: with the GPU hidden, embed runs through dav1d from C (a zeroed options struct), Python and mx with the GPU's rows; Python's
+  and the engine's calls into one plugin never overlap (the shared call guard); eight threads share one Dataset; a dataset named
+  twice and a dataset without a camera are ArgError.
 Needs NVDEC and the SO-100 datasets in the Hugging Face cache (skips otherwise).
 """
 import ctypes as C
@@ -22,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
@@ -87,19 +91,23 @@ def _same_tables(a: pa.Table, b: pa.Table):
 # ---- C, Python, mx: one index ------------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def c_index(robot, tmp_path_factory):
+def c_exe(robot, tmp_path_factory):
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if cc is None:
         pytest.skip("no system C compiler")
     lib = build_lib()
-    d = tmp_path_factory.mktemp("embed_c")
-    exe = d / "test_robot_embed"
+    exe = tmp_path_factory.mktemp("embed_c_exe") / "test_robot_embed"
     r = subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", str(ROOT / "tests/c/test_robot_embed.c"), "-I",
                         str(ROOT / "include"), "-L", str(lib.parent), "-lomxcore_robot", f"-Wl,-rpath,{lib.parent}", "-lm", "-o",
                         str(exe)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    out = d / "c.parquet"
-    r = subprocess.run([str(exe), str(so100_root()), SO100, str(out)], capture_output=True, text=True, timeout=600)
+    return exe
+
+
+@pytest.fixture(scope="module")
+def c_index(c_exe, tmp_path_factory):
+    out = tmp_path_factory.mktemp("embed_c") / "c.parquet"
+    r = subprocess.run([str(c_exe), str(so100_root()), SO100, str(out)], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
     assert r.stdout.strip().splitlines()[-1].startswith("ok "), r.stdout
     assert r.stderr == "", r.stderr
@@ -341,3 +349,222 @@ def test_robot_embed_takes_a_reference_dataset_and_keeps_the_f230_form(robot):
         except (robot.PluginError, ImportError):
             pass
     assert any(issubclass(x.category, DeprecationWarning) and "robot.embed(datasets, embedder)" in str(x.message) for x in w)
+
+
+# ---- F-239b: no GPU (dav1d), the shared call guard, threads on one Dataset ---------------------------------------------
+
+@pytest.fixture(scope="module")
+def dav1d(robot):
+    r = subprocess.run(["bash", str(ROOT / "plugins/dav1d/build.sh")], capture_output=True, text=True)
+    if r.returncode != 0 and "dav1d/dav1d.h" in r.stderr:
+        pytest.skip("libdav1d's headers are not installed (dav1d/dav1d.h)")
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+
+
+def _first_three(path) -> pa.Table:
+    t = pq.read_table(path)
+    return t.filter(pc.is_in(t["episode"], pa.array([0, 1, 2], t["episode"].type)))
+
+
+def _py(code: str, env: dict | None = None, timeout: int = 600):
+    e = dict(os.environ, **(env or {}))
+    e["PYTHONPATH"] = os.pathsep.join([_shim_path(), e.get("PYTHONPATH", "")])
+    return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=e, capture_output=True, text=True, timeout=timeout)
+
+
+def test_embed_without_a_gpu_runs_through_dav1d_from_c_python_and_mx(robot, c_exe, c_index, dav1d, tmp_path):
+    """CUDA_VISIBLE_DEVICES="": embed decodes through dav1d on the CPU (no NVDEC check in front of it) and makes the GPU's rows
+    bit for bit, from C (a zeroed options struct), Python and mx; device frames are NoGPUError."""
+    from mx_oracle import mx_binary
+    want = _first_three(c_index)
+    hidden = dict(os.environ, CUDA_VISIBLE_DEVICES="")
+    c_out = tmp_path / "c_cpu.parquet"
+    r = subprocess.run([str(c_exe), str(so100_root()), SO100, str(c_out), "cpu"], capture_output=True, text=True, timeout=600,
+                       env=hidden)
+    assert r.returncode == 0 and r.stderr == "", r.stdout[-4000:] + r.stderr[-2000:]
+    assert r.stdout.strip().splitlines()[-1].startswith("ok "), r.stdout
+    _same_tables(pq.read_table(c_out), want)
+    py_out = tmp_path / "py_cpu.parquet"
+    r = _py(f"""
+import json, numpy as np, omxcore.robot as robot
+from omxcore.robot import _lib
+class DevOnly:
+    kind, name, version, abi, caps, model_id, dim, normalized = "embedder", "f239b_dev_only", "0.1", 1, {{"device_input"}}, "t/d@1", 4, True
+    def embed_frames(self, frames):
+        return np.tile(np.array([1, 0, 0, 0], np.float32), (frames.shape[0], 1))
+    def embed_text(self, texts):
+        raise NotImplementedError
+ds = robot.open({SO100!r})
+idx = ds.embed("meancolor", episodes=[0, 1, 2])
+idx.save({str(py_out)!r})
+out = {{"gpu": _lib.gpu_available(), "on_device": idx.stats[{SO100!r}]["on_device"]}}
+robot.plugins.register(DevOnly := DevOnly())
+for key, kw in (("cuda", {{"device": "cuda"}}), ("dev_only", {{}})):
+    try:
+        ds.embed(DevOnly, episodes=[0], **kw)
+        out[key] = None
+    except robot.NoGPUError as e:
+        out[key] = str(e)
+print(json.dumps(out))
+""", env={"CUDA_VISIBLE_DEVICES": ""})
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    assert got["gpu"] is False and got["on_device"] is False, got
+    assert got["cuda"] and "needs a GPU" in got["cuda"] and got["dev_only"] and "device frames only" in got["dev_only"], got
+    _same_tables(pq.read_table(py_out), want)
+    mx_out = tmp_path / "mx_cpu.parquet"
+    p = subprocess.run([str(mx_binary()), "robot", "embed", SO100, "--embedder", "meancolor", "--episodes", "0,1,2", "--out", str(mx_out),
+                        "--json"], capture_output=True, text=True, timeout=600, env=hidden)
+    assert p.returncode == 0 and p.stderr == "", p.stdout + p.stderr
+    _same_tables(pq.read_table(mx_out), want)
+
+
+COUNTER_PLUGIN = r"""
+#define _POSIX_C_SOURCE 199309L
+#include <stdatomic.h>
+#include <time.h>
+#include "omxcore_robot.h"
+/* two embedders over one counter of calls inside embed_frames at once: `f239b_counter` (not thread safe: the engine and Python
+   take its call guard) and `f239b_counter_ts` (declares OMX_CAP_THREAD_SAFE: nobody does, the control) */
+static atomic_long active[2], overlaps[2], calls[2];
+static int ids[2] = { 0, 1 };
+__attribute__((visibility("default"))) long counter_overlaps(int k) { return atomic_load(&overlaps[k]); }
+__attribute__((visibility("default"))) long counter_calls(int k) { return atomic_load(&calls[k]); }
+static omx_status frames(void *self, const omx_frames_view *f, float *out) {
+    int k = *(const int *)self;
+    if (atomic_fetch_add(&active[k], 1) > 0) atomic_fetch_add(&overlaps[k], 1);
+    atomic_fetch_add(&calls[k], 1);
+    struct timespec ts = { 0, 2000000 };
+    nanosleep(&ts, NULL);
+    for (int64_t i = 0; i < f->n; i++)
+        for (int j = 0; j < 4; j++) out[i * 4 + j] = j == 0 ? 1.0f : 0.0f;
+    atomic_fetch_sub(&active[k], 1);
+    return OMX_OK;
+}
+static const omx_embedder e[2] = {
+    { .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "f239b_counter",
+                .version = "1", .caps = OMX_CAP_HOST_INPUT, .self = &ids[0] },
+      .info = { .model_id = "test/counter@1", .dim = 4, .normalized = 1 }, .embed_frames = frames },
+    { .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "f239b_counter_ts",
+                .version = "1", .caps = OMX_CAP_HOST_INPUT | OMX_CAP_THREAD_SAFE, .self = &ids[1] },
+      .info = { .model_id = "test/counter@1", .dim = 4, .normalized = 1 }, .embed_frames = frames },
+};
+__attribute__((visibility("default"))) const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) {
+    static const omx_plugin *out[2] = { &e[0].base, &e[1].base };
+    if (host_abi != OMX_PLUGIN_ABI_VERSION) { *count = 0; return NULL; }
+    *count = 2;
+    return out;
+}
+"""
+
+
+def test_python_and_engine_calls_into_one_plugin_never_overlap(robot, tmp_path):
+    """D-W238-12: NativePlugin.lock() is the engine's own call guard (omx_plugin_call_begin), so a Python embed_frames loop and
+    ds.embed on the same plugin from two threads never run inside it at once; the thread-safe twin (no guard) does overlap."""
+    import threading
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no system C compiler")
+    src, so = tmp_path / "counter.c", tmp_path / "libf239b_counter.so"
+    src.write_text(COUNTER_PLUGIN)
+    r = subprocess.run([cc, "-std=c11", "-O1", "-fPIC", "-shared", "-Wall", "-Werror", "-I", str(ROOT / "include"), str(src), "-o",
+                        str(so)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    so.chmod(0o755)
+    robot.plugins.load_library(str(so))
+    lib = C.CDLL(str(so))                                    # the same library the engine opened (one instance)
+    lib.counter_overlaps.restype = lib.counter_calls.restype = C.c_long
+    frames = np.zeros((2, 3, 48, 64), np.uint8)
+    ds = robot.open(SO100)
+    for k, name in enumerate(["f239b_counter", "f239b_counter_ts"]):
+        p = robot.plugins.get("embedder", name)
+        assert isinstance(p, robot.plugins.NativePlugin) and ("thread_safe" in p.caps) == (k == 1)
+        stop, errors = threading.Event(), []
+
+        def python_loop():
+            try:
+                while not stop.is_set():
+                    assert np.array_equal(p.embed_frames(frames)[:, 0], [1, 1])
+            except BaseException as e:                       # noqa: BLE001
+                errors.append(e)
+
+        t = threading.Thread(target=python_loop)
+        t.start()
+        try:
+            for _ in range(3):
+                idx = ds.embed(p, episodes=[0, 1], batch=1)  # one engine call a frame
+                assert len(idx) > 0
+        finally:
+            stop.set()
+            t.join()
+        assert not errors, errors
+        engine_calls = lib.counter_calls(k)
+        assert engine_calls > 30, engine_calls
+        if k == 0:
+            assert lib.counter_overlaps(0) == 0, lib.counter_overlaps(0)
+        else:
+            assert lib.counter_overlaps(1) > 0                # the control: without the guard the two do overlap
+
+
+def test_threads_share_one_dataset(robot):
+    """Eight threads calling ds.embed / ds.decode on one Dataset get the answers one thread gets (the C handle takes turns), and
+    close() during their calls waits for the call in flight: later calls raise ClosedError, nothing crashes (in a subprocess)."""
+    r = _py(f"""
+import json, threading, numpy as np, omxcore.robot as robot
+ds = robot.open({SO100!r})
+want_v = {{e: np.asarray(ds.embed("meancolor", episodes=[e]).table["vector"].combine_chunks().values) for e in range(8)}}
+want_f = {{e: ds.decode(e, [0.5, 1.5], device="cpu").numpy() for e in range(8)}}
+bad, closed = [], []
+def work(e):
+    for _ in range(3):
+        v = np.asarray(ds.embed("meancolor", episodes=[e]).table["vector"].combine_chunks().values)
+        f = ds.decode(e, [0.5, 1.5], device="cpu").numpy()
+        if not (np.array_equal(v, want_v[e]) and np.array_equal(f, want_f[e])):
+            bad.append(e)
+ts = [threading.Thread(target=work, args=(e,)) for e in range(8)]
+[t.start() for t in ts]
+[t.join() for t in ts]
+def until_closed(e):
+    try:
+        for _ in range(50):
+            ds.decode(e, [0.5], device="cpu")
+            ds.embed("meancolor", episodes=[e])
+    except robot.ClosedError:
+        closed.append(e)
+ts = [threading.Thread(target=until_closed, args=(e,)) for e in range(8)]
+[t.start() for t in ts]
+import time; time.sleep(0.5)
+ds.close()
+[t.join() for t in ts]
+print(json.dumps({{"bad": bad, "closed": sorted(closed)}}))
+""")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    assert got == {"bad": [], "closed": list(range(8))}, got
+
+
+def test_robot_embed_refuses_a_dataset_named_twice(robot):
+    from mx_oracle import mx_binary
+    with pytest.raises(robot.ArgError, match="named twice"):
+        robot.embed([SO100, SO100], "meancolor", episodes=[0])
+    p = subprocess.run([str(mx_binary()), "robot", "embed", SO100, SO100, "--embedder", "meancolor", "--episodes", "0", "--out",
+                        "/nonexistent/x.parquet", "--json"], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 2 and "named twice" in json.loads(p.stdout)["error"]["message"], p.stdout + p.stderr
+
+
+def test_a_dataset_without_a_camera_is_an_arg_error(robot, tmp_path):
+    """`camera or cameras[0]` on a dataset with no video feature was an IndexError; embed and decode say ArgError."""
+    src = so100_root()
+    root = tmp_path / "no_video"
+    shutil.copytree(src / "meta", root / "meta")
+    shutil.copytree(src / "data", root / "data")
+    info = json.loads((root / "meta" / "info.json").read_text())
+    info["features"] = {k: v for k, v in info["features"].items() if v.get("dtype") != "video"}
+    info.pop("video_path", None)
+    (root / "meta" / "info.json").write_text(json.dumps(info))
+    ds = robot.open(root)
+    assert ds.cameras == []
+    with pytest.raises(robot.ArgError, match="no camera"):
+        ds.embed("meancolor", episodes=[0])
+    with pytest.raises(robot.ArgError, match="no camera"):
+        ds.decode(0, [0.0])

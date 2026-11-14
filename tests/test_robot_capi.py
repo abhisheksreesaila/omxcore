@@ -35,7 +35,7 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 96, names           # 30 (F-230) + 27 datasets and results (F-227) + 2 export (F-229) + 3 errors (F-234) + 5 Arrow (F-235) + 14 index (F-237) + 7 plugins (F-238) + 3 decoders (F-240) + 1 embed (F-239) + 4 readers (F-241)
+    assert len(names) == 98, names           # 30 (F-230) + 27 datasets and results (F-227) + 2 export (F-229) + 3 errors (F-234) + 5 Arrow (F-235) + 14 index (F-237) + 7 plugins (F-238) + 3 decoders (F-240) + 1 embed (F-239) + 4 readers (F-241) + 2 plugin guard (F-239b)
     assert exported(lib) == names
 
 
