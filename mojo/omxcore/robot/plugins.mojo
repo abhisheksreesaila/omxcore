@@ -593,8 +593,13 @@ def _library_dir() -> String:
     if n == 0 or n > 4096:
         return String()
     var path = _copy_text(fname, n)
-    if not path.startswith("/"):
-        return String()
+    if not path.startswith("/"):                         # F-239: a library loaded by a relative path (dlopen("build/lib...so")): dladdr
+        try:                                             # gives that path; resolved against the working directory (the one it was
+            path = realpath(path)                        # loaded from, unless the process changed it since)
+        except:
+            return String()
+        if not path.startswith("/"):
+            return String()
     try:
         return _dirname(realpath(path))
     except:
@@ -992,3 +997,22 @@ def decodes(codecs: String, codec: String) -> Bool:
         if String(String(part).strip()) == codec:
             return True
     return False
+
+
+def plugin_entry(addr: Int, kind: Int32) raises -> PluginEntry:
+    """F-239: the facts the registry checked for the registered descriptor `addr` of `kind` (a copy), for a pipeline about to call its
+    table. OMX_E_PLUGIN when the address is no registered plugin of that kind, or its descriptor is header-only (no table to call)."""
+    var r = _enter()
+    for i in range(len(r[].entries)):
+        if r[].entries[i].addr == addr:
+            var e = r[].entries[i].copy()
+            _leave()
+            if e.kind != kind:
+                raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "` is not of kind " + kind_name(kind))
+            if e.size < kind_size(kind):
+                raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "` has no function table (a header-only " +
+                           "descriptor): the engine cannot call it")
+            return e^
+    _leave()
+    raise fail(OMX_E_PLUGIN, "that " + kind_name(kind) + " descriptor is not registered: the engine calls only plugins it has checked",
+               hint="omx_plugin_register(&descriptor) first, or take it from omx_plugin_find / omx_plugin_at")

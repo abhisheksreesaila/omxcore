@@ -121,7 +121,8 @@ def test_cli_refuses_another_model_in_one_line(tmp_path):
 
 
 def test_cli_embed_runs_the_plugin(tmp_path):
-    """`python -m omxcore.robot embed` still embeds a dataset (robotics env: the model, torch, the GPU)."""
+    """`python -m omxcore.robot embed` still embeds a dataset (robotics env: the model, torch, the GPU), since F-239 through the
+    engine's pipeline (which records the plugin's name too)."""
     torch = pytest.importorskip("torch", reason="robotics env only")
     pytest.importorskip("sentence_transformers", reason="robotics env only")
     if not torch.cuda.is_available():
@@ -134,7 +135,7 @@ def test_cli_embed_runs_the_plugin(tmp_path):
              timeout=900)
     assert r.returncode == 0, r.stderr[-3000:]
     res = json.loads(r.stdout.strip().splitlines()[-1])
-    assert res["embedder"] == {"model_id": "google/embeddinggemma-2", "dim": 768, "normalized": True}
+    assert res["embedder"] == {"plugin": "embeddinggemma", "model_id": "google/embeddinggemma-2", "dim": 768, "normalized": True}
     assert res["moments"] > 0
     import pyarrow.parquet as pq
     t = pq.read_table(out)

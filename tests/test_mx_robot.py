@@ -561,10 +561,46 @@ def test_export_errors(mx, tmp_path):
 
 # ---- embed, plugins -----------------------------------------------------------------------------------------------
 
-def test_embed_needs_a_native_plugin(mx, tmp_path):
-    e = error(mx, ["robot", "embed", SO100, "--embedder", "meancolor", "--out", tmp_path / "i.parquet"], "OMX_E_PLUGIN")
-    assert "F-238" in e["message"] and "python -m omxcore.robot embed" in e["hint"]
+def _meancolor():
+    r = subprocess.run(["bash", str(ROOT / "plugins" / "meancolor" / "build.sh")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_embed_through_a_native_plugin(mx, tmp_path):
+    """F-239: `mx robot embed` runs the engine's pipeline through meancolor (found in this checkout's plugins/*/build/): one
+    index over two datasets, the embedder recorded, searchable by mx (tests/test_robot_embed.py compares it with C and Python)."""
+    snapshot(SO100), snapshot("lerobot/svla_so100_stacking")
+    _meancolor()
+    out = tmp_path / "i.parquet"
+    got, _, err = run(mx, ["robot", "embed", SO100, "lerobot/svla_so100_stacking", "--embedder", "meancolor", "--per-task", "3",
+                           "--fps", "0.5", "--out", out, "--json"])
+    assert err == ""
+    assert got["embedder"] == {"plugin": "meancolor", "model_id": "omxcore/meancolor-grid4@1", "dim": 48, "normalized": True}
+    assert list(got["per_dataset"]) == [SO100, "lerobot/svla_so100_stacking"] and got["index"] == str(out)
+    t = pq.read_table(out)
+    assert len(t) == got["moments"] == sum(d["frames"] for d in got["per_dataset"].values())
+    assert set(t["dataset"].to_pylist()) == {SO100, "lerobot/svla_so100_stacking"}
+    assert json.loads(pq.read_schema(out).metadata[b"omxcore.embedder"])["plugin"] == "meancolor"
+    hits, _, _ = run(mx, ["robot", "search", out, "--like", f"{SO100}:0", "-k", "3", "--json"])
+    assert len(hits["hits"]) == 3
+
+
+def test_embed_refuses_a_python_or_missing_plugin(mx, tmp_path):
+    snapshot(SO100)
+    _meancolor()
+    e = error(mx, ["robot", "embed", SO100, "--embedder", "embeddinggemma", "--out", tmp_path / "i.parquet"], "OMX_E_PLUGIN")
+    assert "no embedder plugin `embeddinggemma`" in e["message"] and "native embedder plugins only" in e["message"]
+    assert "python -m omxcore.robot embed" in e["hint"]
     assert not (tmp_path / "i.parquet").exists()
+    error(mx, ["robot", "embed", SO100, "--out", tmp_path / "i.parquet"], "OMX_E_ARG", 2)                  # no --embedder
+    error(mx, ["robot", "embed", SO100, "--embedder", "meancolor"], "OMX_E_ARG", 2)                          # no --out
+    error(mx, ["robot", "embed", SO100, "--embedder", "meancolor", "--device", "tpu", "--out", tmp_path / "i.parquet"], "OMX_E_ARG", 2)
+    e = error(mx, ["robot", "embed", SO100, "--embedder", "meancolor", "--device", "gpu", "--out", tmp_path / "i.parquet"],
+              "OMX_E_PLUGIN")
+    assert "host frames only" in e["message"]
+    e = error(mx, ["robot", "embed", SO100, "--embedder", "meancolor", "--episodes", "4242", "--out", tmp_path / "i.parquet"],
+              "OMX_E_ARG")
+    assert "4242" in e["message"] and not (tmp_path / "i.parquet").exists()
 
 
 def test_plugins(mx):

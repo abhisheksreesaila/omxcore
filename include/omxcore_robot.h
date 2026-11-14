@@ -8,7 +8,9 @@
  *   - omx_video  an MP4 video file decoded on the GPU by NVIDIA's hardware decoder (NVDEC; AV1 today), frames at times
  *   - omx_frames decoded frames kept in device memory, for a consumer on the same CUDA device (zero copy)
  * Models stay outside the engine (docs/adr/0001-engine-owns-multimodal-data.md): an embedder plugin turns frames or
- * text into float32 rows and hands them in with omx_vec_add_rows; see "Embedder plugins" below and docs/c-api.md.
+ * text into float32 rows; the engine calls its function table (omx_dataset_embed, F-239: sample, decode, batch, check, index)
+ * or takes rows made outside (omx_vec_add_rows, omx_index_add); see "Embedder plugins", "plugins" and "the embed pipeline"
+ * below and docs/c-api.md.
  *
  * Linking: cc app.c -I include -L build -lomxcore_robot -Wl,-rpath,<dir of the library>. The library needs the Mojo
  * runtime libraries (libKGENCompilerRTShared.so, libAsyncRTMojoBindings.so and what they load), found through its
@@ -731,6 +733,51 @@ const char *omx_plugin_info_json(const omx_plugin *p);
 /* The whole registry as JSON: {"abi": 1, "search_path": [folders, in order], "plugins": [the info of each], "refused":
  * [{"path", "kind", "name", "reason"}]} (unknown fields null). Owned by the library, valid for the process. */
 const char *omx_plugin_registry_json(void);
+
+/* ---- the embed pipeline (F-239) ------------------------------------------------------------------------------------------
+ * omx_dataset_embed runs a registered embedder over a dataset and keeps the vectors in a moments index (omx_index, above): the
+ * engine samples moments (per episode, i / fps for i < max(int(seconds * fps), 1): the reference's rule), decodes them on the GPU
+ * in batches that fit the device budget, hands each batch to the plugin's embed_frames (device frames, with no host copy, when the
+ * plugin declares OMX_CAP_DEVICE_INPUT; host frames otherwise), checks what it wrote and adds the rows. The model stays in the
+ * plugin (ADR 0001); docs/c-api.md, "The embed pipeline", has a worked example with plugins/meancolor.
+ *
+ * The plugin's rows are checked before any is kept, each failure OMX_E_PLUGIN naming the plugin and the row: its status (with its
+ * last_error), a write past n * dim floats (rows wider than info.dim), a NaN or an infinity (the buffer starts as NaN, so a row it
+ * did not write is one), and with info.normalized a row whose squared length is off 1 by more than 2e-3. On any error nothing is
+ * added. embed_frames must have finished reading the frames when it returns (the engine frees them then). A plugin without
+ * OMX_CAP_THREAD_SAFE is called by one thread at a time; the dataset and the index are one thread at a time, as everywhere. */
+typedef struct omx_embed_options {
+    int64_t        size;        /* sizeof(omx_embed_options) (72): fields added later go after `dataset` */
+    double         fps;         /* moments a second of each episode, (0, 1000]; 0 means 1 */
+    const char    *camera;      /* the video feature to embed; NULL: the dataset's first camera */
+    const int64_t *episodes;    /* the episodes, in this order (NULL and n_episodes 0: every episode, in the episodes table's order) */
+    int64_t        n_episodes;
+    int64_t        per_task;    /* > 0: at most this many of those episodes for each task (the first ones); 0: all */
+    int64_t        batch;       /* frames a call of embed_frames, 1 .. 65,536 (0: 256); cut further when a batch does not fit the budget */
+    int64_t        device;      /* OMX_DEVICE_AUTO (device frames for a DEVICE_INPUT plugin, else host) / _CPU (host frames) / _GPU */
+    const char    *dataset;     /* the index's `dataset` value for these moments; NULL: the dataset's folder name (pass the repo id
+                                   to match pools made by omxcore.robot) */
+} omx_embed_options;
+
+typedef struct omx_embed_stats {   /* what the call did (written on success; zeros on an error) */
+    int64_t frames;                /* moments embedded and added */
+    int64_t episodes;
+    int64_t batches;               /* calls of embed_frames */
+    double  decode_s;              /* seconds decoding (and copying to the host for a host-input plugin) */
+    double  embed_s;               /* seconds inside embed_frames */
+    double  wall_s;                /* seconds of the whole call */
+    int64_t on_device;             /* 1: the plugin read device frames */
+} omx_embed_stats;
+
+/* Embed d's moments with `embedder` (a registered descriptor: from omx_plugin_find / omx_plugin_at, or one you passed to
+ * omx_plugin_register; anything else is OMX_E_PLUGIN) into *into: when *into is NULL a new index recording the embedder
+ * (info.model_id, dim, normalized, and the header's name and version as plugin / plugin_version) is made and stored there (free it
+ * with omx_index_free); otherwise the moments are added to that index, which must record the same model (OMX_E_MISMATCH; an empty
+ * index that records none takes the embedder's). opts NULL: the defaults; stats may be NULL. Errors: OMX_E_ARG (an option out of
+ * range, an episode d lacks, an unknown camera), OMX_E_PLUGIN (above, or a plugin that cannot read the frames `device` asks for),
+ * OMX_E_MISMATCH, OMX_E_BUDGET (not one frame fits), OMX_E_NO_GPU (no NVDEC), the decode's errors (OMX_E_IO, OMX_E_FORMAT). */
+omx_status omx_dataset_embed(omx_dataset *d, const omx_embedder *embedder, const omx_embed_options *opts, omx_index **into,
+                             omx_embed_stats *stats);
 
 #ifdef __cplusplus
 }

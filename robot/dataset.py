@@ -6,6 +6,7 @@ copy for INT, FLOAT, VECTOR and TEXT codes). The torch / DuckDB reference this r
 """
 from __future__ import annotations
 
+import ctypes as C
 import json
 import os
 import re
@@ -269,6 +270,64 @@ class Dataset:
                                   needed=per * len(rows), available=self.gpu_budget, max_frames=self.gpu_budget // per)
         return Frames(h.frames_device(rows, cam))
 
+
+    # --- embed (F-239: the pipeline in the engine) ------------------------------------------------------------------------
+    def embed(self, embedder, *, fps: float = 1.0, camera: str | None = None, episodes=None, per_task: int = 0,
+              batch: int = 256, device: str | None = None, into=None, dataset: str | None = None):
+        """Embed the dataset's moments with an embedder plugin, in the engine (`omx_dataset_embed`): every `1 / fps` seconds of
+        each episode, decoded on the GPU in batches of `batch` frames within the GPU budget, handed to the plugin, its rows
+        checked (width, finite, unit length when it says so) and kept. Returns the moments index (`robot.MomentIndex`) and
+        attaches it (`ds.index`, SQL table `moments`, `ds.search`).
+
+            idx = ds.embed("meancolor", fps=1)                       # a native plugin, by name
+            idx = ds.embed("embeddinggemma", per_task=5)             # a Python plugin (its model on the GPU)
+            ds.search(like=3, k=5)
+
+        `embedder`: a plugin name (`robot.plugins.get("embedder", name)`) or a plugin object (Python, or a NativePlugin).
+        `episodes`: a list or a table with `episode_index` (default: all); `per_task`: at most this many of them per task.
+        `device`: where the plugin reads the frames: "auto" (device frames when it declares `device_input`, else host),
+        "cpu" or "cuda". `into`: an index to add to (the same model, else EmbedderMismatch), as `robot.embed` does over
+        several datasets; `dataset`: the name the moments get (default: the repo id). `idx.stats[name]` holds frames,
+        episodes, batches, decode_s, embed_s, wall_s. Raises PluginError (a plugin that fails or breaks its contract: no
+        row is kept), EmbedderMismatch, BudgetError, NoGPUError (no NVDEC).
+        """
+        from . import plugins as P
+        from .index import Index
+        h = self._live()
+        obj = P.get("embedder", embedder) if isinstance(embedder, str) else embedder
+        addr = P.descriptor(obj)
+        L = _embed_lib()
+        name = dataset or self.repo
+        eps = None if episodes is None else np.ascontiguousarray(_episode_list(episodes), np.int64)
+        if eps is not None and eps.size == 0:
+            raise ArgError("embed: an empty list of episodes")
+        if not (float(fps) > 0):                          # (0 in the C struct means the default: refused here, as asked)
+            raise ArgError(f"embed: fps must be above 0, not {fps}")
+        if int(batch) < 1:
+            raise ArgError(f"embed: batch must be 1 .. 65,536 frames, not {batch}")
+        dev = _embed_device(device if device is not None else ("cpu" if self.device == "cpu" else "auto"))
+        opts = _EmbedOptions(C.sizeof(_EmbedOptions), float(fps), (camera or h.cameras[0]).encode(),
+                             eps.ctypes.data if eps is not None else None, 0 if eps is None else eps.size, int(per_task),
+                             int(batch), dev, name.encode())
+        st = _EmbedStats()
+        if into is None:
+            out = C.c_void_p()
+            _lib._check(L.omx_dataset_embed(h._live(), addr, C.byref(opts), C.byref(out), C.byref(st)))
+            idx = Index(_handle=out)
+            idx.stats = {}
+        else:
+            idx = into
+            with idx._mutex:
+                cur = C.c_void_p(idx._live().value)
+                _lib._check(L.omx_dataset_embed(h._live(), addr, C.byref(opts), C.byref(cur), C.byref(st)))
+                idx._meta = None
+            if getattr(idx, "stats", None) is None:
+                idx.stats = {}
+        idx.stats[name] = _stats(st)
+        if name == self.repo:
+            self.use_index(idx)
+        return idx
+
     # --- search over an attached index (the native Index, F-237) -----------------------------------------------------
     @property
     def index(self):
@@ -373,6 +432,52 @@ class Dataset:
             eps = list(dict.fromkeys(_episode_list(episodes)))     # a moments search names an episode once per moment
             return h.export(out, episodes=eps)
         return h.export(out, ranges=list(ranges))
+
+
+# ---- the embed pipeline (F-239: omx_dataset_embed) ----------------------------------------------------------------------
+
+class _EmbedOptions(C.Structure):
+    _fields_ = [("size", C.c_int64), ("fps", C.c_double), ("camera", C.c_char_p), ("episodes", C.c_void_p),
+                ("n_episodes", C.c_int64), ("per_task", C.c_int64), ("batch", C.c_int64), ("device", C.c_int64),
+                ("dataset", C.c_char_p)]
+
+
+class _EmbedStats(C.Structure):
+    _fields_ = [("frames", C.c_int64), ("episodes", C.c_int64), ("batches", C.c_int64), ("decode_s", C.c_double),
+                ("embed_s", C.c_double), ("wall_s", C.c_double), ("on_device", C.c_int64)]
+
+
+_EMBED_DEVICES = {"auto": -1, "cpu": 0, "host": 0, "cuda": 1, "gpu": 1, "device": 1}
+
+
+def _embed_lib():
+    L = _lib.lib()
+    if not hasattr(L, "omx_dataset_embed"):
+        raise ImportError(f"{_lib.library_path()} has no omx_dataset_embed (built before F-239): rebuild it with "
+                          "`pixi run bash scripts/build_robot_capi.sh`")
+    f = L.omx_dataset_embed
+    f.restype, f.argtypes = C.c_int32, [C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]
+    return L
+
+
+def _embed_device(device) -> int:
+    """Where the plugin reads frames: "auto" (device frames for a plugin that reads them, else host), "cpu" (host frames),
+    "cuda" / "cuda:0" (device frames)."""
+    if device is None:
+        return -1
+    d = str(device).lower()
+    if d.startswith("cuda:"):
+        _resolve_device(d)                                   # only the first GPU
+        d = "cuda"
+    if d not in _EMBED_DEVICES:
+        raise ArgError(f"device `{device}`: \"auto\", \"cpu\" (host frames) or \"cuda\" (device frames)")
+    return _EMBED_DEVICES[d]
+
+
+def _stats(st: _EmbedStats) -> dict:
+    return {"frames": int(st.frames), "episodes": int(st.episodes), "batches": int(st.batches),
+            "decode_s": round(st.decode_s, 3), "embed_s": round(st.embed_s, 3), "wall_s": round(st.wall_s, 3),
+            "on_device": bool(st.on_device)}
 
 
 def _decode_rows(episodes, times) -> list[tuple[int, float]]:

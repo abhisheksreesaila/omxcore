@@ -1874,3 +1874,112 @@ def omx_video_decoder(h: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_HANDLE, "omx_video_decoder: NULL handle")
         return 0
     return _DecP(unsafe_from_address=h)[].c_name()
+# ---- the embed pipeline (F-239): its own block (omxcore/robot/embed.mojo does the work; this block checks and codes) ----
+#
+# omx_dataset_embed: sample, decode, batch, call a registered embedder's table, check its rows, add them to an omx_index (a new one
+# when *into is NULL). omx_embed_options and omx_embed_stats are read and written at the header's offsets (tests/c checks offsetof).
+
+from omxcore.robot.embed import embed_into as _embed_into, EmbedOptions as _EmbedOptions, EmbedStats as _EmbedStats
+from omxcore.robot.embed import embedder_info as _embedder_info
+from omxcore.robot.plugins import plugin_entry as _plugin_entry, KIND_EMBEDDER as _KIND_EMBEDDER
+from _handles import _box
+
+comptime _EMBED_OPTIONS_BYTES = 72      # sizeof(omx_embed_options) in ABI 2: size, fps, camera, episodes, n_episodes, per_task, batch, device, dataset
+comptime _EMBED_STATS_BYTES = 56        # sizeof(omx_embed_stats): frames, episodes, batches, decode_s, embed_s, wall_s, on_device
+comptime _EMBED_EPISODES_MAX = 1 << 24
+
+
+def _embed_options(opts: Int, mut o: _EmbedOptions) -> Int32:
+    """The caller's omx_embed_options (NULL: the defaults) into `o`."""
+    if opts == 0:
+        return OMX_OK
+    var size = Int(_I64(unsafe_from_address=opts)[])
+    if size < _EMBED_OPTIONS_BYTES:
+        return _set_error(OMX_E_ARG, "omx_dataset_embed: opts->size is " + String(size) + ", not sizeof(omx_embed_options) (" +
+                          String(_EMBED_OPTIONS_BYTES) + ")", "set opts.size = sizeof(omx_embed_options)")
+    var fps = _F64(unsafe_from_address=opts + 8)[]
+    o.fps = 1.0 if fps == 0.0 else fps
+    var cam = Int(_I64(unsafe_from_address=opts + 16)[])
+    if cam != 0:
+        o.camera = _c_text(cam)
+    var eps = Int(_I64(unsafe_from_address=opts + 24)[])
+    var n = Int(_I64(unsafe_from_address=opts + 32)[])
+    if eps != 0 or n != 0:
+        if eps == 0 or n < 1 or n > _EMBED_EPISODES_MAX:
+            return _set_error(OMX_E_ARG, "omx_dataset_embed: episodes needs 1 .. 16,777,216 entries and a non-NULL array (n_episodes " +
+                              String(n) + ")", "pass episodes NULL and n_episodes 0 for every episode")
+        var e_in = _I64(unsafe_from_address=eps)
+        for i in range(n):
+            o.episodes.append(Int(e_in[i]))
+        o.has_episodes = True
+    o.per_task = Int(_I64(unsafe_from_address=opts + 40)[])
+    var batch = Int(_I64(unsafe_from_address=opts + 48)[])
+    if batch != 0:
+        o.batch = batch
+    o.device = Int(_I64(unsafe_from_address=opts + 56)[])
+    var name = Int(_I64(unsafe_from_address=opts + 64)[])
+    if name != 0:
+        o.name = _c_text(name)
+    return OMX_OK
+
+
+def _write_stats(stats: Int, s: _EmbedStats):
+    if stats == 0:
+        return
+    _I64(unsafe_from_address=stats)[] = Int64(s.frames)
+    _I64(unsafe_from_address=stats + 8)[] = Int64(s.episodes)
+    _I64(unsafe_from_address=stats + 16)[] = Int64(s.batches)
+    _F64(unsafe_from_address=stats + 24)[] = s.decode_s
+    _F64(unsafe_from_address=stats + 32)[] = s.embed_s
+    _F64(unsafe_from_address=stats + 40)[] = s.wall_s
+    _I64(unsafe_from_address=stats + 48)[] = Int64(1 if s.on_device else 0)
+
+
+@export
+def omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) abi("C") -> Int32:
+    """Embeds d's moments with the registered embedder `embedder` into *into (a new index recording it when *into is NULL; the
+    same model otherwise, OMX_E_MISMATCH when not). Nothing is added, and *into stays as it was, on an error."""
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_embed: NULL dataset")
+    if embedder == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_embed: the embedder is NULL", "take one from omx_plugin_find(OMX_PLUGIN_EMBEDDER, name)")
+    if into == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_embed: into is NULL (pass the address of an omx_index *, NULL inside for a new index)")
+    if stats != 0:
+        for i in range(_EMBED_STATS_BYTES // 8):
+            _I64(unsafe_from_address=stats + 8 * i)[] = 0
+    var o = _EmbedOptions()
+    var rc = _embed_options(opts, o)
+    if rc != OMX_OK:
+        return rc
+    var d = _DsP(unsafe_from_address=h)
+    var have = Int(_I64(unsafe_from_address=into)[])
+    var info = EmbedderInfo(1)
+    try:
+        info = _embedder_info(_plugin_entry(embedder, _KIND_EMBEDDER))
+    except e:
+        return _fail(e, OMX_E_PLUGIN, "omx_dataset_embed")
+    if not nvdec_available():
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
+    _runtime()
+    var fresh = 0
+    try:
+        if have == 0:
+            fresh = _box(_Index(MomentIndex(info)))
+        var x = _IdxP(unsafe_from_address=have if have != 0 else fresh)
+        ref ctx = d[].device()[]
+        if o.budget < 0:
+            o.budget = _ctx_budget(ctx)
+        var before = x[].idx.info.json() if x[].idx.info.recorded else String()
+        var s = _embed_into(d[].ds, embedder, o, ctx, x[].idx)
+        if x[].idx.info.json() != before:                 # an empty index took the plugin's record: its C copies are made again when
+            for i in range(len(x[].strings)):             # asked (the old ones are left alone, never freed: a caller may still hold one)
+                x[].strings[i] = 0
+        _write_stats(stats, s)
+        if fresh != 0:
+            _I64(unsafe_from_address=into)[] = Int64(fresh)
+        return OMX_OK
+    except e:
+        if fresh != 0:
+            _free_box[_Index](fresh)
+        return _fail(e, OMX_E_FAILED, "omx_dataset_embed")

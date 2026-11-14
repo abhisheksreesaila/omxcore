@@ -19,6 +19,9 @@ from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
 from omxcore.robot import Dataset, open_lerobot, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
 from omxcore.robot.json import J_ARR, J_OBJ, J_STR, J_NUM
+from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
+from omxcore.robot.plugins import plugin_find, plugin_entry, KIND_EMBEDDER
+from omxcore.robot.index import MomentIndex, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from omxcore.robot.video.nvdec import NO_NVDEC_MESSAGE
 from omxcore.robot.video.decoder import engine_context, on_gpu, decoder_possible
 from omxcore.robot.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
@@ -665,7 +668,7 @@ comptime ROBOT_USAGE = ("usage: mx robot describe <dataset> [--json]\n"
                         "       mx robot decode <dataset> --episode E --times t1,t2,... [--camera C] --out frames.npy|frames.raw [--gpu-budget 4G] [--json]\n"
                         "       mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep[,ds:ep...] | --vector q.f32 | --param v1,v2,...) [--where SQL] [-k 10] [--unit episode|moment] [--device cpu|gpu|auto] [--json]\n"
                         "       mx robot export <dataset> (--episodes 1,2,3 | --from-search hits.json | --ranges ep:t0:t1,...) --out DIR [--repo-id ID] [--json]\n"
-                        "       mx robot embed ...      (native embedder plugins only: none yet, F-238 / F-239)\n"
+                        "       mx robot embed <dataset>... --embedder NAME --out idx.parquet [--fps 1] [--camera C] [--episodes 1,2 | --per-task N] [--batch 256] [--device auto|cpu|gpu] [--gpu-budget 4G] [--json]   (native embedder plugins: meancolor)\n"
                         "       mx robot plugins [--json]\n"
                         "<dataset>: a LeRobot v3 folder, or a Hugging Face repo id already in the HF cache (mx never downloads).\n"
                         "Errors: {\"error\": {\"code\", \"message\", \"hint\"}} on stdout with --json, one line on stderr otherwise; exit 0 ok, 1 error, 2 usage.")
@@ -679,7 +682,7 @@ def robot_takes(arg: String) -> Bool:
     return (arg == "--vector" or arg == "--param" or arg == "--format" or arg == "--out" or arg == "--max-rows" or arg == "--device" or
             arg == "--episode" or arg == "--times" or arg == "--camera" or arg == "--like" or arg == "--where" or arg == "-k" or arg == "--unit" or
             arg == "--index" or arg == "--episodes" or arg == "--from-search" or arg == "--ranges" or arg == "--gpu-budget" or arg == "--embedder" or
-            arg == "--fps" or arg == "--phrase" or arg == "--repo-id" or arg == "--per-task" or arg == "--decoder" or arg == "--reader" or arg == "--kind")
+            arg == "--fps" or arg == "--phrase" or arg == "--repo-id" or arg == "--per-task" or arg == "--decoder" or arg == "--reader" or arg == "--kind" or arg == "--batch")
 
 
 def robot_wants_json() -> Bool:
@@ -1491,11 +1494,68 @@ def cmd_robot_export() raises:
 # ---- embed, plugins -----------------------------------------------------------------------------------------------
 
 def cmd_robot_embed() raises:
-    var a = parse_robot("embed", "--json --out --fps --per-task --embedder --camera --episodes", robot_wants_json())
-    robot_exit(OMX_E_PLUGIN, "mx robot embed: no native embedder plugin is registered (mx links no Python; the native plugin registry and the meancolor " +
-               "embedder come with F-238 / F-239)",
-               "embed with the Python CLI: `python -m omxcore.robot embed <dataset> --out idx.parquet --embedder NAME` (a Python plugin), then search the index " +
-               "here: `mx robot search idx.parquet --like ds:ep`", a.json, 1)
+    """F-239: the engine's embed pipeline (omxcore.robot.embed) through a native embedder plugin, into one index over the datasets."""
+    var a = parse_robot("embed", "--json --out --fps --per-task --embedder --camera --episodes --device --batch --gpu-budget", robot_wants_json())
+    if len(a.positional) < 1:
+        robot_usage("mx robot embed takes one or more datasets (folders or cached Hugging Face repo ids)", a.json)
+    if not a.has("--embedder"):
+        robot_usage("mx robot embed needs --embedder NAME (a native embedder plugin, e.g. meancolor: `mx robot plugins`)", a.json)
+    if not a.has("--out"):
+        robot_usage("mx robot embed needs --out idx.parquet", a.json)
+    var opts = EmbedOptions()
+    if a.has("--fps"):
+        opts.fps = robot_float("--fps", a.get("--fps"), a.json)
+    if a.has("--per-task"):
+        opts.per_task = robot_int("--per-task", a.get("--per-task"), a.json)
+    if a.has("--batch"):
+        opts.batch = robot_int("--batch", a.get("--batch"), a.json)
+    if a.has("--camera"):
+        opts.camera = a.get("--camera")
+    if a.has("--episodes"):
+        opts.episodes = robot_ints("--episodes", a.get("--episodes"), a.json)
+        opts.has_episodes = True
+    if a.has("--gpu-budget"):
+        opts.budget = robot_bytes("--gpu-budget", a.get("--gpu-budget"), a.json)
+    if a.has("--device"):
+        var d = a.get("--device")
+        if d == "auto":
+            opts.device = DEVICE_AUTO
+        elif d == "cpu":
+            opts.device = DEVICE_CPU
+        elif d == "gpu" or d == "cuda":
+            opts.device = DEVICE_GPU
+        else:
+            robot_usage("--device is auto, cpu (host frames for the plugin) or gpu (device frames), not `" + d + "`", a.json)
+    var name = a.get("--embedder")
+    var plugin = 0
+    try:
+        plugin = plugin_find(KIND_EMBEDDER, name)
+    except e:
+        var f = failure(e, OMX_E_PLUGIN)
+        robot_exit(OMX_E_PLUGIN, f.message + "; mx runs native embedder plugins only (it links no Python)",
+                   f.hint + ", or embed with a Python plugin through the Python CLI: `python -m omxcore.robot embed <dataset> --out idx.parquet " +
+                   "--embedder " + name + "` (then search the index here: `mx robot search idx.parquet --like ds:ep`)", a.json, 1)
+    if not nvdec_available():
+        robot_exit(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, "embed decodes on the GPU (NVDEC); CPU decoders arrive with F-240", a.json, 1)
+    var t0 = perf_counter_ns()
+    try:
+        var entry = plugin_entry(plugin, KIND_EMBEDDER)
+        var idx = MomentIndex(embedder_info(entry))
+        var ctx = DeviceContext()
+        var per = String("{")
+        for i in range(len(a.positional)):
+            var ds = open_dataset(a.positional[i], a.json)
+            var st = embed_into(ds, plugin, opts, ctx, idx)
+            per += ("," if i > 0 else "") + json_string(ds.repo) + ':{"frames":' + String(st.frames) + ',"decode_s":' + jfloat(rounded(st.decode_s, 3)) +
+                   ',"embed_s":' + jfloat(rounded(st.embed_s, 3)) + ',"wall_s":' + jfloat(rounded(st.wall_s, 3)) + "}"
+        per += "}"
+        var out = a.get("--out")
+        idx.save(out)
+        print('{"index":' + json_string(out) + ',"moments":' + String(idx.rows()) + ',"per_dataset":' + per + ',"embedder":{"plugin":' +
+              json_string(entry.name) + ',"model_id":' + json_string(entry.model_id) + ',"dim":' + String(entry.dim) + ',"normalized":' +
+              ("true" if entry.normalized == 1 else "false") + '},"ms":' + String(Float64(perf_counter_ns() - t0) / 1e6) + "}")
+    except e:
+        robot_raise(e, OMX_E_FAILED, a.json)
 
 
 def cmd_robot_plugins() raises:
