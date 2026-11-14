@@ -15,6 +15,10 @@ plugins' path into the engine.
 - lengths past the buffers (F-241b): a stream claiming more than 2^31 rows, or rows x the bytes a row takes in the engine past
   the import budget (half the host's memory, at most 16 GiB), is refused before a value is read, for every column kind, a
   relabelled null column and a relabelled dictionary too.
+- one running total a stream (F-241c): NULL rows of a list<float> VECTOR count their dim zeros (the F-241b review's 550 KB
+  stream that needed 18.4 GB and aborted the process, both in one batch and with the width arriving in a later batch), run
+  under an address-space limit in a subprocess so a regression fails the test instead of the machine; text, vector and row
+  bytes of every batch add up against one budget (OMXCORE_IMPORT_BUDGET lowers it for the test), repeated words count once.
 Runs in both environments.
 """
 import ctypes as C
@@ -413,7 +417,8 @@ def test_the_budget_names_the_sizes(lib):
     ts = Tampered(INTS, array_hook=_relabel(2 ** 31 - 1))
     run_stream(lib, ts)
     msg = lib.lib().omx_last_error().decode()
-    assert "2147483647 rows of 1 columns" in msg and "GB" in msg and "lengths past their buffers" in msg, msg
+    assert "2147483647 rows of 1 columns" in msg and " GiB (" in msg and "lengths past their buffers" in msg, msg
+    assert " GB" not in msg, msg                                  # F-241c: GiB throughout, next to "16 GiB"
 
 
 @pytest.mark.parametrize("length, word", [(2 ** 31 + 1, "words (at most 2147483648)"), (2 ** 31 - 1, "more than the import's budget")])
@@ -423,3 +428,122 @@ def test_a_dictionary_relabelled_huge_is_refused(lib, length, word):
     ts = Tampered(DICT, array_hook=hook)
     assert run_stream(lib, ts) == -6 and ts.released == 1
     assert word in lib.lib().omx_last_error().decode(), lib.lib().omx_last_error().decode()
+
+
+# ---- F-241c: one running total a stream, NULL vector rows included ---------------------------------------------------
+
+_VEC_NULLS = r"""
+import resource, sys
+import numpy as np, pyarrow as pa
+resource.setrlimit(resource.RLIMIT_AS, (12_000_000_000, 12_000_000_000))      # a regression aborts this child, not the machine
+from omxcore.robot import _lib
+nulls, dim, split = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "split"
+vals = pa.array(np.zeros(dim, np.float32))
+if not split:     # one batch: row 0 holds dim values, then `nulls` NULL rows of none
+    offs = np.zeros(nulls + 2, np.int32); offs[1:] = dim
+    mask = np.ones(nulls + 1, bool); mask[0] = False
+    t = pa.table({"v": pa.ListArray.from_arrays(pa.array(offs), vals, mask=pa.array(mask))})
+else:             # batch 1 all NULL (no width yet), batch 2 the first real row: the earlier rows would be widened
+    b1 = pa.ListArray.from_arrays(pa.array(np.zeros(nulls + 1, np.int32)), pa.array([], pa.float32()), mask=pa.array(np.ones(nulls, bool)))
+    b2 = pa.ListArray.from_arrays(pa.array([0, dim], pa.int32()), vals)
+    schema = pa.schema([("v", pa.list_(pa.float32()))])
+    t = pa.Table.from_batches([pa.record_batch([b1], schema=schema), pa.record_batch([b2], schema=schema)])
+try:
+    with _lib.result_from_arrow(t) as r:
+        print("IMPORTED", r.to_arrow().num_rows)
+except Exception as e:
+    print("REFUSED", type(e).__name__, getattr(e, "status", None), str(e))
+"""
+
+
+def _shim():
+    import omxcore
+    from pathlib import Path
+    return str(Path(omxcore.__path__[0]).parent)
+
+
+@pytest.mark.parametrize("split", ["one", "split"])
+def test_null_vector_rows_count_their_zeros_against_the_budget(lib, split):
+    """The F-241b review's repro: one 65,536-float row and 70,000 NULL rows (550 KB from the producer) are 18.4 GB in the engine
+    (every NULL row holds 65,536 zeros), past the budget (16 GiB at most): refused at once, before the zeros are allocated.
+    Under F-241b it aborted the process (`alloc failed`, SIGILL) under this address-space limit."""
+    import os
+    import subprocess
+    import sys
+    import time
+    t0 = time.perf_counter()
+    p = subprocess.run([sys.executable, "-c", _VEC_NULLS, "70000", "65536", split], capture_output=True, text=True, timeout=300,
+                       env=dict(os.environ, PYTHONPATH=_shim()))
+    assert p.returncode == 0, (p.returncode, p.stdout[-2000:], p.stderr[-3000:])
+    out = p.stdout.strip().splitlines()[-1]
+    assert out.startswith("REFUSED FormatError -6"), out
+    assert "more than the import's budget" in out, out
+    assert ("70000 NULL rows before its first vector" if split == "split" else "70001 rows of 65536-float vectors") in out, out
+    assert time.perf_counter() - t0 < 60
+
+
+def test_null_vector_rows_within_the_budget_import_as_nulls(lib):
+    """The same shapes, small: NULL rows before and after the first vector come back NULL, the real row whole."""
+    b1 = pa.ListArray.from_arrays(pa.array([0, 0, 0], pa.int32()), pa.array([], pa.float32()), mask=pa.array([True, True]))
+    b2 = pa.ListArray.from_arrays(pa.array([0, 3, 3], pa.int32()), pa.array([1.0, 2.0, 3.0], pa.float32()), mask=pa.array([False, True]))
+    schema = pa.schema([("v", pa.list_(pa.float32()))])
+    t = pa.Table.from_batches([pa.record_batch([b1], schema=schema), pa.record_batch([b2], schema=schema)])
+    got = roundtrip(lib, t).column("v").to_pylist()
+    assert got[:2] == [None, None] and got[3] is None and list(got[2]) == [1.0, 2.0, 3.0], got
+
+
+def _text_batches(n_batches, words_a_batch, size, distinct=True):
+    schema = pa.schema([("w", pa.string())])
+    out = []
+    for b in range(n_batches):
+        words = [(f"{b:04d}{i:04d}" if distinct else "same").ljust(size, "x") for i in range(words_a_batch)]
+        out.append(pa.record_batch([pa.array(words)], schema=schema))
+    return pa.Table.from_batches(out, schema=schema)
+
+
+def test_text_bytes_add_up_over_batches_against_one_budget(lib, monkeypatch):
+    """10 batches of 100 distinct 1,000-byte words: each batch (~0.2 MB counted) fits a 1 MB budget alone, the stream does not.
+    F-241b checked text per batch only, so this imported."""
+    t = _text_batches(10, 100, 1000)
+    assert roundtrip(lib, t).num_rows == 1000                     # the real budget: imports
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(1 << 20))
+    with pytest.raises(Exception) as ei:
+        roundtrip(lib, t)
+    assert type(ei.value).__name__ == "FormatError", ei.value
+    msg = str(ei.value)
+    assert "column `w`'s " in msg and "more than the import's budget of 0.0 GiB (1048576 bytes) (lowered by OMXCORE_IMPORT_BUDGET)" in msg, msg
+    assert "in the engine's columns in all" in msg and "(half this machine's memory" not in msg, msg
+    # the same rows of one repeated word keep one word: they fit
+    assert roundtrip(lib, _text_batches(10, 100, 1000, distinct=False)).num_rows == 1000
+
+
+def test_rows_vectors_and_text_share_the_one_budget(lib, monkeypatch):
+    """Columns that each fit the budget alone (F-241b checked each against the whole budget) are refused together."""
+    n = 20_000
+    t = pa.table({"i": pa.array(np.arange(n)),                                                      # 9 bytes a row: 180 KB
+                  "v": pa.FixedSizeListArray.from_arrays(pa.array(np.zeros(n * 8, np.float32)), 8),  # 32 + 9 a row: 820 KB
+                  "w": pa.array([f"{i:08d}" for i in range(n)])})                                   # 9 + 2 * 8 + 16 a row: 820 KB
+    assert roundtrip(lib, t).num_rows == n
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(1_200_000))
+    for col in ("i", "v", "w"):
+        assert roundtrip(lib, t.select([col])).num_rows == n, col           # each alone fits
+    with pytest.raises(Exception, match="more than the import's budget"):
+        roundtrip(lib, t)
+
+
+@pytest.mark.parametrize("value", ["garbage", "-5", str(1 << 62)])
+def test_an_import_budget_variable_that_is_not_a_lower_budget_is_ignored(lib, monkeypatch, value):
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", value)
+    assert roundtrip(lib, _text_batches(2, 10, 100)).num_rows == 20
+    ts = Tampered(INTS, array_hook=_relabel(2 ** 31 - 1))                    # and a huge one does not lift the real budget
+    assert run_stream(lib, ts) == -6
+
+
+def test_the_dictionary_message_counts_its_bytes_not_its_offset(lib, monkeypatch):
+    """F-241c nit: the dictionary refusal printed its last offset (an absolute position) as its byte count."""
+    sliced = pa.DictionaryArray.from_arrays(pa.array([0, 1], pa.int32()), pa.array(["z" * 5000, "b" * 300, "c" * 300]).slice(1))
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", "400")
+    with pytest.raises(Exception) as ei:
+        roundtrip(lib, pa.table({"d": sliced}))
+    msg = str(ei.value)
+    assert "dictionary's 600 text bytes" in msg, msg

@@ -14,6 +14,9 @@
   length off): an unlisted or missing episode, a length that is not the frame count (or negative, or NULL), a timestamp or
   `<camera>.ts` that is NULL or not finite; a Python reader's own exceptions are PluginError, its OmxErrors keep their code;
   a decode of the right bytes in the wrong picture size is refused.
+- F-241c: an OmxError whose status is not a failure (0, positive, unknown) is PluginError; KeyboardInterrupt / SystemExit in
+  a callback (open, decode, probe) is raised in Python once the C call returns; a reader's own `seconds` must be FLOAT,
+  present, finite and 0 or more.
 Runs in both environments (no h5py: plugins/aloha_hdf5 is tests/test_robot_aloha_hdf5.py).
 """
 import ctypes as C
@@ -407,4 +410,82 @@ def test_a_decode_of_the_right_bytes_but_the_wrong_picture_size_is_refused(robot
     ds = open_with(robot, r, folder)
     with pytest.raises(robot.PluginError, match=r"not \(1, 3, 4, 6\)"):
         ds.decode(0, [0.0], device="cpu")
+    ds.close()
+
+
+# ---- F-241c: a reader's OmxError of a status that is not a failure, KeyboardInterrupt / SystemExit, `seconds` ---------
+
+@pytest.mark.parametrize("status", [0, 1, 5, -12, -99])
+def test_an_omx_error_whose_status_is_not_a_failure_is_a_plugin_error(robot, folder, status):
+    """The F-241b review's case: OmxError(status=0) raised in decode returned 0, and ds.decode handed back the destination's
+    uninitialised bytes as frames. Only -11 .. -1 pass through; anything else is the plugin's fault."""
+    from omxcore.robot.errors import OmxError
+
+    def dec(camera, episodes, times):
+        raise OmxError("pretend ok", status=status)
+    ds = open_with(robot, Reader(uniq("zero_dec"), decode=dec), folder)
+    with pytest.raises(robot.PluginError, match="pretend ok") as ei:
+        ds.decode(0, [0.0, 0.1], device="cpu")
+    assert ei.value.status == -11
+    ds.close()
+
+    def make(name):
+        raise OmxError("pretend ok", status=status)
+    with pytest.raises(robot.PluginError, match="pretend ok"):
+        open_with(robot, Reader(uniq("zero_tab"), make=make), folder)
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_inside_a_reader_is_raised_in_python_once_the_call_returns(robot, folder, exc):
+    """Ctrl-C (or sys.exit) inside a reader callback cannot cross the C call: the call fails, and the exception itself (not
+    a PluginError) is raised once it returns; nothing is left held for the next call."""
+    def make(name):
+        raise exc()
+    with pytest.raises(exc):
+        open_with(robot, Reader(uniq("ctrl_c_open"), make=make), folder)
+
+    def dec(camera, episodes, times):
+        raise exc()
+    ds = open_with(robot, Reader(uniq("ctrl_c_dec"), decode=dec), folder)    # nothing held from the refused open
+    with pytest.raises(exc):
+        ds.decode(0, [0.0], device="cpu")
+    ds.close()
+    ds = open_with(robot, Reader(uniq("after_ctrl_c")), folder)              # and nothing from the decode
+    assert ds.decode(0, [0.0], device="cpu").numpy().shape == (1, 3, 4, 6)
+    ds.close()
+
+
+def test_an_interrupt_inside_a_probe_is_raised_once_auto_returns(robot, tmp_path):
+    d = tmp_path / "ds_probe_ctrl_c"
+    d.mkdir()
+
+    def score(path):                             # (registered for the rest of the process: only this folder interrupts)
+        if os.path.basename(path) == "ds_probe_ctrl_c":
+            raise KeyboardInterrupt()
+        return 0
+    robot.plugins.register(Reader(uniq("ctrl_c_probe"), score=score))
+    with pytest.raises(KeyboardInterrupt):
+        robot.open(str(d), reader="auto")
+
+
+@pytest.mark.parametrize("seconds, word", [([float("nan"), 0.5], "has seconds nan"), ([0.5, -0.5], "episode 1 has seconds -0.5"),
+                                           ([float("inf"), 0.5], "has seconds inf"), ([None, 0.5], "has seconds NULL")])
+def test_a_readers_own_seconds_must_be_finite_and_not_negative(robot, folder, seconds, word):
+    t = tables()
+    t["episodes"] = t["episodes"].append_column("seconds", pa.array(seconds, pa.float64()))
+    r = Reader(uniq("seconds"), tabs=t)
+    with pytest.raises(robot.FormatError, match=word) as ei:
+        open_with(robot, r, folder)
+    assert f"reader `{r.name}`" in str(ei.value) and "a finite number, 0 or more" in str(ei.value)
+
+
+def test_a_readers_own_seconds_of_another_kind_is_refused_and_good_ones_are_kept(robot, folder):
+    t = tables()
+    t["episodes"] = t["episodes"].append_column("seconds", pa.array([1, 2], pa.int64()))
+    with pytest.raises(robot.FormatError, match="seconds"):
+        open_with(robot, Reader(uniq("int_seconds"), tabs=t), folder)
+    t = tables()
+    t["episodes"] = t["episodes"].append_column("seconds", pa.array([0.0, 2.5]))
+    ds = open_with(robot, Reader(uniq("own_seconds"), tabs=t), folder)
+    assert ds.episodes.column("seconds").to_pylist() == [0.0, 2.5]
     ds.close()

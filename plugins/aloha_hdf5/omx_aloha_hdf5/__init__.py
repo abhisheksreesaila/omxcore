@@ -105,9 +105,24 @@ class AlohaSource:
             try:
                 if "action" not in f:
                     raise E.FormatError(f"{path.name}: no /action dataset (an ALOHA episode holds /action (T, d))")
+                H = self._h5py
+                if not isinstance(f["action"], H.Dataset):
+                    raise E.FormatError(f"{path.name}: /action is a group, not a dataset (T, d)")
                 if len(f["action"].shape) < 1:
                     raise E.FormatError(f"{path.name}: /action is a scalar, not (T, d)")
                 T = int(f["action"].shape[0])
+                for k, _ in SIGNALS:                    # F-241c: a group or a scalar where a signal (T, ...) belongs
+                    if k in f and (not isinstance(f[k], H.Dataset) or len(f[k].shape) < 1):
+                        raise E.FormatError(f"{path.name}: /{k} is " + ("a group" if not isinstance(f[k], H.Dataset) else "a scalar") +
+                                            ", not a dataset (T, ...)")
+                if "observations/images" in f:
+                    if not isinstance(f["observations/images"], H.Group):
+                        raise E.FormatError(f"{path.name}: /observations/images is a dataset, not a group of cameras")
+                    for c in f["observations/images"].keys():
+                        im = f["observations/images/" + c]
+                        if not isinstance(im, H.Dataset) or len(im.shape) < 1:
+                            raise E.FormatError(f"{path.name}: camera {c} is " + ("a group" if not isinstance(im, H.Dataset) else "a scalar") +
+                                                ", not a dataset of frames (T, ...)")
                 # the whole shape a signal has after its rows (and its width): (7, 7) and (14,) are not one signal
                 sig = [(k, n, int(np.prod(f[k].shape[1:])), tuple(int(x) for x in f[k].shape[1:])) for k, n in SIGNALS if k in f]
                 cams = sorted(f["observations/images"].keys()) if "observations/images" in f else []
@@ -117,7 +132,7 @@ class AlohaSource:
                 for c in cams:
                     if f["observations/images/" + c].shape[0] != T:
                         raise E.FormatError(f"{path.name}: camera {c} has {f['observations/images/' + c].shape[0]} frames, action {T}")
-            except (KeyError, TypeError, ValueError, OSError) as x:
+            except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as x:   # F-241c: any other surprise names the file too
                 if isinstance(x, E.OmxError):
                     raise
                 raise E.FormatError(f"{path.name}: {type(x).__name__}: {x}") from x

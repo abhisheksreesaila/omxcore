@@ -738,10 +738,11 @@ const char *omx_dataset_info_json(omx_dataset *d);
  * length, offsets going down or past their values, a dictionary index outside its dictionary, text that is not UTF-8, a
  * null_count without a bitmap, a schema without a release callback, a released stream; a list column of two widths, a NULL
  * inside a vector), OMX_E_PLUGIN (a callback NULL or failing: get_last_error's text in the message). Only buffer addresses are
- * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^31 rows, 65,536 columns, and a table whose rows
- * (the bytes a row of its columns takes in the engine) or text, vector values or dictionary would take more than half this
- * machine's memory, at most 16 GiB, is refused before any value is read (OMX_E_FORMAT: lengths past their buffers cannot be
- * told from a table too large to import whole). */
+ * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^31 rows, 65,536 columns; and one running total a
+ * stream of what the engine will hold (each row's values and validity, each vector row's floats, NULL rows included, each
+ * distinct word) must stay within half this machine's memory, at most 16 GiB: it is checked before each allocation, and a
+ * batch's values are not read before its rows fit (OMX_E_FORMAT: lengths past their buffers cannot be told from a table too
+ * large to import whole; OMXCORE_IMPORT_BUDGET, in bytes, lowers the budget, for tests). */
 omx_status  omx_result_from_arrow_stream(struct ArrowArrayStream *stream, omx_result **out);
 
 /* ---- decoders (F-240) -------------------------------------------------------------------------------------------------

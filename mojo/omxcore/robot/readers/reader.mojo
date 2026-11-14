@@ -15,7 +15,8 @@ column type the engine does not hold OMX_E_UNSUPPORTED). `check_tables` then req
             `<camera>.file` TEXT and `<camera>.ts` FLOAT;
   tasks     task_index INT, task TEXT.
 and `check_consistency` the tables against each other (F-241b; OMX_E_FORMAT naming the reader): every frame's episode_index listed
-in `episodes`; each episode's `length` present, 0 or more, and equal to its frames' count; every `timestamp` present and finite;
+in `episodes`; each episode's `length` present, 0 or more, and equal to its frames' count; its `seconds` present, finite and 0 or
+more (F-241c: a reader's own column FLOAT); every `timestamp` present and finite;
 a frame with a `<camera>.file` has a present, finite `<camera>.ts`.
 
 Video: a VIDEO_REFS reader's `<camera>.file` paths become the Dataset's video refs (one file per episode and camera; the span from
@@ -193,6 +194,9 @@ def check_episodes(ep: Table, reader: String) raises:
     c = ep.index("task")
     if c >= 0:
         _ = _need_at(c, _kind_name(ep.kind(c)), reader, "episodes", "task", "TEXT", "the episode's task")
+    c = ep.index("seconds")
+    if c >= 0:
+        _ = _need_at(c, _kind_name(ep.kind(c)), reader, "episodes", "seconds", "FLOAT", "the episode's duration")
 
 
 def check_frames_tasks(fr: SharedTable, tk: SharedTable, reader: String) raises:
@@ -224,7 +228,8 @@ def _finite(x: Float64) -> Bool:
 def check_consistency(ds: Dataset, reader: String) raises:
     """The rules that tie a reader's tables together, for every reader (the built-in LeRobot one too; F-241b), OMX_E_FORMAT naming
     the reader: every frame names an episode its `episodes` table lists; each episode's `length` is present, 0 or more, and its
-    frames' count; every frame's `timestamp` is present and finite; per camera, a frame with a `<camera>.file` has a present,
+    frames' count; each episode's `seconds` (the reader's or the engine's length / fps) is present, finite and 0 or more
+    (F-241c); every frame's `timestamp` is present and finite; per camera, a frame with a `<camera>.file` has a present,
     finite `<camera>.ts`. Needs the columns check_tables asks for and `ds._ep_index` (episode_index -> episodes row)."""
     var who = "reader `" + reader + "`: "
     var ep = ds.episodes
@@ -256,6 +261,13 @@ def check_consistency(ds: Dataset, reader: String) raises:
         if Int(n) != count[r]:
             raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has length " + String(n) + " but its frames table holds " +
                        String(count[r]) + " of its frames (a length is the episode's frame count)")
+    var sc = ep.index("seconds")
+    if sc >= 0 and ep.kind(sc) == FLOAT:
+        for r in range(ne):
+            if ep.is_null(sc, r) or not _finite(ep.get_float(sc, r)) or ep.get_float(sc, r) < 0.0:
+                raise fail(OMX_E_FORMAT, who + "episode " + String(ep.get(ei, r)) + " has seconds " +
+                           (String("NULL") if ep.is_null(sc, r) else String(ep.get_float(sc, r))) +
+                           " (the episode's duration: a finite number, 0 or more)")
     for k in range(len(ds.cameras)):
         var cam = ds.cameras[k]
         var fc = fr.index(cam + ".file")

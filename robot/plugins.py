@@ -460,15 +460,21 @@ class _Adapter:
         return b
 
     def _fail(self, e: BaseException) -> int:
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):     # F-241c: re-raised in Python once the C call returns
+            from . import _lib
+            _lib.hold_interrupt(e)
         msg = f"{type(e).__name__}: {e}".encode("utf-8", "replace")[:4095]
         C.memmove(self._err(), msg + b"\0", len(msg) + 1)
-        return _status_of(e)
+        s = _status_of(e)
+        return s if -11 <= s <= -1 else PluginError.status
 
     def _fail_reader(self, e: BaseException) -> int:
         """A reader callback's failure (F-241b): an OmxError keeps its own code (a reader raises FormatError for a bad file,
-        ArgError for a bad option), anything else is the plugin's fault (OMX_E_PLUGIN), never ARG or FAILED by its type."""
+        ArgError for a bad option) when it is a failing one (-11 .. -1; F-241c: status 0 or a made-up number would pass the
+        failure off as success or as an unknown code), anything else is the plugin's fault (OMX_E_PLUGIN), never ARG or FAILED
+        by its type."""
         self._fail(e)
-        return e.status if isinstance(e, OmxError) else PluginError.status
+        return e.status if isinstance(e, OmxError) and -11 <= e.status <= -1 else PluginError.status
 
     def _embed_frames(self, _self, view, out) -> int:
         try:
@@ -521,7 +527,10 @@ class _Adapter:
             if isinstance(score, bool) or not isinstance(score, (int, np.integer)):
                 return -1                   # outside the contract: the engine skips the reader
             return int(max(min(int(score), 2 ** 31 - 1), -2 ** 31))
-        except BaseException:               # a probe that fails claims nothing
+        except BaseException as e:          # a probe that fails claims nothing
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                from . import _lib
+                _lib.hold_interrupt(e)
             return 0
 
     def _open(self, _self, path, options, out) -> int:
