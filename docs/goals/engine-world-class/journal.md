@@ -71,3 +71,4 @@
 - F-243b merged (3f23973): 449 default + 73 robotics tests pass on main; phrase search 47/33/32 ms in the demo (was 2-3.6 s); re-review started.
 - F-243b re-review FAIL (LegacyDataset.video_path camera=) fixed in main + cache keyed on info.json identity + flaky-test diagnostics; F-243 done.
 - 2026-11-14 · F-241c (t3/9c2c068a): Arrow import one running budget a stream (NULL vector rows counted: the 18.4 GB abort now OMX_E_FORMAT at once; OMXCORE_IMPORT_BUDGET lowers it for tests; GiB in messages); reader OmxError statuses outside -11..-1 -> PluginError; KeyboardInterrupt/SystemExit in callbacks re-raised after the C call; reader `seconds` checked; aloha_hdf5 group/dataset/scalar mix-ups are FormatErrors naming the file.
+- F-241c merged (46e28b9): library rebuilt; 473 default + 127 robotics tests pass on main (agent's full Mojo suite 60/60); re-review started.
