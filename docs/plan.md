@@ -126,6 +126,13 @@ Needs: F-225, F-227
 ## F-232 side by side with today's stack (robotics M6) [todo]
 Needs: F-225..F-229
 - [ ] the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
+- [ ] owner 2026-11-13: "want to be the fastest and best" before claiming it. Head to head with the specialists, same GPU, same data, answers checked equal, every number published with its setup:
+  - decode: NVIDIA DALI (GPU video reader), torchcodec, PyAV / dav1d (CPU); sparse sampling (1 frame every 0.5 s), dense runs, many files at once
+  - search: FAISS (GPU flat index, exact) and LanceDB (exact and IVF), with and without metadata filters; 30k, 1M and 10M vectors
+  - SQL over the episode / frame tables: DuckDB and Polars (the engine's existing scorecard rules)
+  - the fused path (decode -> embed plugin on the GPU -> filter -> rank -> export, no host copy) against the best assembled stack
+  - pool past 100 hours of community LeRobot data; Linux 3090 first, the M4 when VideoToolbox lands
+- [ ] where we lose, a ticket to win it; the claim waits until we lead or the gap is explained
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
