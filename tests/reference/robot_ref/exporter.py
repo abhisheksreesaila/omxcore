@@ -18,7 +18,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..errors import ArgError
+from omxcore.robot.errors import ArgError
 
 
 def _link(src: Path, dst: Path):

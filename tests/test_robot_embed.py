@@ -338,7 +338,7 @@ except robot.BudgetError as e:
 
 def test_robot_embed_takes_a_reference_dataset_and_keeps_the_f230_form(robot):
     import warnings
-    from omxcore.robot._ref.dataset import open_lerobot
+    from robot_ref.dataset import open_lerobot
     ref = open_lerobot(SO100)
     idx = robot.embed(ref, "meancolor", episodes=[0, 1])               # the same folder, natively, under the repo id
     assert list(idx.stats) == [SO100] and len(idx) == idx.stats[SO100]["frames"]

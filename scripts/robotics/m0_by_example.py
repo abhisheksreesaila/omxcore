@@ -22,7 +22,7 @@ def main():
     r = json.loads((OUT / "result.json").read_text())
     tasks = {}
     for repo, (_, k) in SETS.items():
-        for e, t in episodes(repo, k)[3]:
+        for e, t in episodes(repo, k)[1]:
             tasks[(repo, e)] = (repo, t)
     keys = sorted(set((a, b) for a, b, _ in v["frame_rows"]))
     fk = [(a, b) for a, b, _ in v["frame_rows"]]

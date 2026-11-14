@@ -56,13 +56,18 @@ def engine_lib() -> Path:
 
 
 def import_native():
-    """omxcore.robot.native from this checkout, without needing the omxcore symlink in the robotics env."""
+    """omxcore.robot._lib (the ctypes layer) from this checkout, through an `omxcore` link to it (as tests/conftest.py makes
+    one), so the robotics env needs no install (F-243: `omxcore.robot.native` is a deprecated alias of `_lib`)."""
     os.environ.setdefault("OMXCORE_ROBOT_LIB", str(engine_lib()))
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("omx_native_bench", ROOT / "robot" / "native.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import scratch
+    shim = scratch.shim_dir(ROOT, "omxcore-shim")
+    if not (shim / "omxcore").exists():
+        (shim / "omxcore").symlink_to(ROOT)
+    if str(shim) not in sys.path:
+        sys.path.insert(0, str(shim))
+    from omxcore.robot import _lib
+    return _lib
 
 
 # --- the machine --------------------------------------------------------------------------------------------------

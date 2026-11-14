@@ -1,5 +1,5 @@
 """F-237: the native moments index (`omx_index_*`, robot/index.py `MomentIndex`, `robot.load_index`, `ds.use_index` / `ds.search`)
-equals the torch reference (robot/_ref/search.py `Index`) on the real pool, build/robotics/index.parquet (29,124 moments, 1,851
+equals the torch reference (tests/reference/robot_ref/search.py `Index`) on the real pool, build/robotics/index.parquet (29,124 moments, 1,851
 episodes of four datasets, saved before F-230: no embedder recorded):
 - by one example, several examples, a vector and a phrase (a stub embedder), with and without `where` (SQL over the moments'
   columns, `t` included, and pyarrow Expressions), in both units, on the CPU and the GPU;
@@ -36,7 +36,7 @@ def robot():
 
 @pytest.fixture(scope="module")
 def ref():
-    from omxcore.robot._ref.search import Index
+    from robot_ref.search import Index
     return Index.load(INDEX, device="cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -139,7 +139,7 @@ def test_by_vector_and_phrase_equal_the_reference(robot, idx, ref, dev):
              "moment", (dev, str(e)))
     same(idx.search(vector=q, k=10, where=pc.field("robot") == "panda", device=dev),
          ref.search(q, k=10, where=pc.field("robot") == "panda"), "episode", dev)
-    from omxcore.robot._ref.search import Index
+    from robot_ref.search import Index
     stub = Stub(q)
     r2 = Index(ref.table, device=ref.device, embedder=stub)
     same(idx.search(phrase="put the bowl on the plate", embedder=stub, k=12, device=dev),
@@ -231,7 +231,7 @@ def test_attached_index_is_sql_table_moments(robot, ref):
 # ---- save / load ------------------------------------------------------------------------------------------------------------
 
 def test_save_load_is_byte_stable_and_the_reference_reads_it(robot, idx, ref, tmp_path):
-    from omxcore.robot._ref.search import Index
+    from robot_ref.search import Index
     q = query_vector(ref)
     # a pool saved by the reference with an embedder recorded: the native side reads the key-value metadata
     info = {"model_id": "google/embeddinggemma-300m", "dim": 768, "normalized": True}
@@ -265,7 +265,7 @@ def test_save_load_is_byte_stable_and_the_reference_reads_it(robot, idx, ref, tm
 
 
 def test_embedder_mismatch(robot, ref, tmp_path):
-    from omxcore.robot._ref.search import Index
+    from robot_ref.search import Index
     q = query_vector(ref)
     r1 = Index(ref.table, device="cpu")
     r1.embedder_info = {"model_id": "google/embeddinggemma-300m", "dim": 768, "normalized": True}
@@ -293,7 +293,7 @@ def test_embedder_mismatch(robot, ref, tmp_path):
 # ---- built natively from datasets ------------------------------------------------------------------------------------------
 
 def test_two_datasets_added_search_as_the_concatenated_pool(robot, ref):
-    from omxcore.robot._ref.search import Index
+    from robot_ref.search import Index
     from capi_common import HUB
     if so100_root() is None or not (HUB / "datasets--lerobot--svla_so100_stacking").exists():
         pytest.skip("SO-100 pick-place / stacking are not in the Hugging Face cache")

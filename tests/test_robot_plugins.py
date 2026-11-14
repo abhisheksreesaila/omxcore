@@ -72,7 +72,7 @@ class ToyEmbedder:
 
 def test_a_toy_plugin_end_to_end_through_the_c_interface():
     build_lib()
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     from omxcore.robot.plugins import check_embedder
     toy = check_embedder(ToyEmbedder())
     clips = ["pick up the red block", "open the drawer", "put the mug in the microwave", "close the drawer slowly",
@@ -107,7 +107,6 @@ def test_cli_embed_names_the_plugin():
 
 def test_cli_refuses_another_model_in_one_line(tmp_path):
     """The CLI's model mismatch: one line on stderr, exit status 2, no traceback."""
-    pytest.importorskip("torch", reason="omxcore.robot.search needs torch (robotics env)")
     from omxcore.robot.search import Index, moments_table
     toy = ToyEmbedder()
     clips = ["pick up the red block", "open the drawer"]
@@ -117,7 +116,7 @@ def test_cli_refuses_another_model_in_one_line(tmp_path):
     r = _cli("search", "--index", str(out), "--phrase", "the drawer", "--embedder", "embeddinggemma")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "Traceback" not in r.stderr and len(r.stderr.strip().splitlines()) == 1, r.stderr
-    assert r.stderr.startswith("python -m omxcore.robot: error: the pool was embedded by example/hashed-words@1")
+    assert r.stderr.startswith("python -m omxcore.robot: error: the index was embedded by example/hashed-words@1")
 
 
 def test_cli_embed_runs_the_plugin(tmp_path):
@@ -146,7 +145,6 @@ def test_cli_embed_runs_the_plugin(tmp_path):
 def test_a_saved_pool_records_its_embedder_and_refuses_another(tmp_path):
     """F-230: the embedder (model_id, dim, normalized) goes into the Parquet key-value metadata on save and is read on
     load; a phrase from another model's plugin or a vector of another width is refused, not ranked."""
-    pytest.importorskip("torch", reason="omxcore.robot.search needs torch (robotics env)")
     import pyarrow.parquet as pq
     from omxcore.robot.search import Index, moments_table, recorded_embedder, EMBEDDER_KEY
     toy = ToyEmbedder()
@@ -167,7 +165,7 @@ def test_a_saved_pool_records_its_embedder_and_refuses_another(tmp_path):
 
     with pytest.raises(ValueError, match="embedded by example/hashed-words@1"):
         Index.load(out, device="cpu", embedder=Other())
-    with pytest.raises(ValueError, match="the pool holds 64-wide vectors"):
+    with pytest.raises(ValueError, match="the index holds 64-wide vectors"):
         idx.search(np.ones(32, np.float32), k=1)
     # a pool saved before F-230 records nothing and is searched as before
     plain = tmp_path / "plain.parquet"
@@ -179,7 +177,6 @@ def test_a_saved_pool_records_its_embedder_and_refuses_another(tmp_path):
 
 def test_setting_the_embedder_is_checked(tmp_path):
     """Re-review C: `idx.embedder = plugin` runs the same check as the constructor, and normalisation counts."""
-    pytest.importorskip("torch", reason="omxcore.robot.search needs torch (robotics env)")
     from omxcore.robot.search import Index, moments_table, EmbedderMismatch
     toy = ToyEmbedder()
     clips = ["pick up the red block", "open the drawer"]
@@ -210,7 +207,7 @@ def test_setting_the_embedder_is_checked(tmp_path):
     import pyarrow.parquet as pq
     pq.write_table(t, plain)
     old = Index.load(plain, device="cpu")
-    with pytest.raises(EmbedderMismatch, match="the pool holds 64-wide vectors"):
+    with pytest.raises(EmbedderMismatch, match="the index holds 64-wide vectors"):
         old.embedder = Wide()
     assert old.embedder_info is None
     old.embedder = toy

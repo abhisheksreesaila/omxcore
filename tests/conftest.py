@@ -6,6 +6,7 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "scripts"))
+sys.path.insert(0, str(_ROOT / "tests" / "reference"))   # F-243: the robot reference (the oracle) is `robot_ref`, not in the package
 import scratch  # noqa: E402
 
 scratch.use_for_tempfile()   # F-194: tempfile, pytest's tmp_path and child processes use ~/.cache, never the shared /tmp

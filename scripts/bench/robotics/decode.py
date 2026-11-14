@@ -23,7 +23,7 @@ Tools (each in its own process):
   dali_decoders   nvidia.dali.fn.decoders.video ("mixed") over the encoded files in host memory, `frames=` each file's
                   indices (not in the default set: it decodes from the file's start on every call, see DEFAULT_TOOLS)
   torchcodec      torchcodec VideoDecoder(device="cuda", seek_mode="exact"), NVDEC backend, one decoder per file kept,
-                  get_frames_played_at per file, reassembled in row order (robot/_ref/decode.py's path)
+                  get_frames_played_at per file, reassembled in row order (tests/reference/robot_ref/decode.py's path)
   torchcodec_approx  the same with seek_mode="approximate" (no full scan on open; same frames for these constant-rate files)
   pyav            PyAV 15 (FFmpeg + libdav1d, CPU), one container per file kept, seek to the keyframe before a row
                   only when it is behind or far ahead, files decoded in parallel threads, rgb24

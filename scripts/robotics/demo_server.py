@@ -1,8 +1,9 @@
 """The robotics demo (D-R08): show one clip, get every clip like it; then export the selection as a LeRobot dataset.
 
-A local page over the engine's verbs (omxcore.robot) on the GPU: search by example (one clip or several), by phrase (a rough
-first cut), filtered by robot; clips are decoded on the GPU and cached as small H.264 previews; Export writes LeRobot v3
-and loads it back with lerobot to prove it. Standard library server, no framework (D-R12): it is a film set, not a product.
+A local page over the engine's public verbs only (F-243): `robot.load_index` (the moments index: search by example, one clip
+or several, or by phrase, filtered by robot), `robot.open` + `ds.use_index` / `ds.sql` (each episode's task, robot and length),
+`ds.decode` (clips decoded on the GPU, cached as small H.264 previews) and `ds.export` (LeRobot v3, loaded back with lerobot to
+prove it); torch only inside lerobot. Standard library server, no framework (D-R12): it is a film set, not a product.
 
 Run: pixi run -e robotics python scripts/robotics/demo_server.py [--port 8765]   then open http://localhost:8765
 """
@@ -17,8 +18,6 @@ from pathlib import Path
 import omx  # noqa: F401  (omxcore from this checkout)
 import av
 import numpy as np
-import torch
-import torch.nn.functional as F
 
 from omxcore import robot
 
@@ -28,36 +27,43 @@ CLIPS = BUILD / "demo" / "clips"
 EXPORTS = BUILD / "exports"
 PAGE = Path(__file__).with_name("demo.html")
 GPU = threading.Lock()
+SIDE = 256          # a preview's longest side
+EPISODES = "SELECT episode, min(task) AS task, min(robot) AS robot, max(seconds) AS seconds FROM moments GROUP BY episode"
 
 
 class Pool:
-    def __init__(self):
+    def __init__(self, index=BUILD / "index.parquet"):
         t = time.perf_counter()
-        self.idx = robot.Index.load(BUILD / "index.parquet")
-        self.sets = {r: robot.open_lerobot(r) for r in sorted(set(self.idx.table["dataset"].to_pylist()))}
-        ep = self.idx.episodes
-        self.meta = {(d, e): {"dataset": d, "episode": e, "task": t, "robot": r, "seconds": round(s, 1)}
-                     for d, e, t, r, s in zip(ep["dataset"].to_pylist(), ep["episode"].to_pylist(), ep["task"].to_pylist(),
-                                              ep["robot"].to_pylist(), ep["seconds"].to_pylist())}
+        self.idx = robot.load_index(index)
+        names = sorted(set(self.idx.table.column("dataset").to_pylist()))
+        self.sets = {r: robot.open(r).use_index(self.idx) for r in names}
+        self.meta = {}
+        for d, ds in self.sets.items():                       # each episode's facts, by the engine's SQL over its moments
+            for row in ds.sql(EPISODES).to_pylist():
+                self.meta[(d, row["episode"])] = {"dataset": d, "episode": row["episode"], "task": row["task"],
+                                                  "robot": row["robot"], "seconds": round(row["seconds"], 1)}
         self.load_s = time.perf_counter() - t
         self.model_ready = False
         threading.Thread(target=self._warm, daemon=True).start()
 
     def _warm(self):
         with GPU:
-            self.idx.phrase_vector("warm up")
-            self.idx.search(self.idx.ep_keys[0], k=1)
+            try:
+                self.idx.search(phrase="warm up", k=1)          # loads the embedder plugin (the model)
+            except robot.OmxError as e:                         # no model here: search by example still works
+                print(f"phrase search unavailable: {e}", flush=True)
+            self.idx.search(like=next(iter(self.meta)), k=1)
         self.model_ready = True
 
     def summary(self):
-        ep = self.idx.episodes
         robots = {}
-        for r, s in zip(ep["robot"].to_pylist(), ep["seconds"].to_pylist()):
-            robots[r] = robots.get(r, 0) + s
-        return {"episodes": len(self.idx.ep_keys), "moments": len(self.idx), "hours": round(sum(robots.values()) / 3600, 1),
+        for m in self.meta.values():
+            robots[m["robot"]] = robots.get(m["robot"], 0) + m["seconds"]
+        devices = {ds.device for ds in self.sets.values()}
+        return {"episodes": self.idx.episode_count, "moments": len(self.idx), "hours": round(sum(robots.values()) / 3600, 1),
                 "datasets": {d: {"episodes": s.episodes.num_rows, "robot": s.robot, "fps": s.fps} for d, s in self.sets.items()},
-                "robots": {r: round(v / 3600, 2) for r, v in robots.items()}, "tasks": len(set(ep["task"].to_pylist())),
-                "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu", "model_ready": self.model_ready}
+                "robots": {r: round(v / 3600, 2) for r, v in robots.items()}, "tasks": len({m["task"] for m in self.meta.values()}),
+                "gpu": "cuda" if any(x.startswith("cuda") for x in devices) else "cpu", "model_ready": self.model_ready}
 
     def sample(self, n, seed):
         rng = random.Random(seed)
@@ -73,19 +79,18 @@ class Pool:
         robot_f = body.get("robot")
         where = f"robot = '{robot_f}'" if robot_f in {m['robot'] for m in self.meta.values()} else None
         if body.get("phrase"):
-            q = body["phrase"].strip()[:300]
+            q = {"phrase": body["phrase"].strip()[:300]}
         else:
-            q = [(d, int(e)) for d, e in body["like"]]
-            q = q[0] if len(q) == 1 else q
+            like = [(d, int(e)) for d, e in body["like"]]
+            q = {"like": like[0] if len(like) == 1 else like}
         with GPU:
-            torch.cuda.synchronize()
             t = time.perf_counter()
-            hits = self.idx.search(q, k=k, where=where)
-            torch.cuda.synchronize()
+            hits = self.idx.search(k=k, where=where, **q).to_pylist()     # the answer is on the host when this returns
             ms = (time.perf_counter() - t) * 1e3
         for h in hits:
+            h["score"] = round(h["score"], 4)
             h["seconds"] = self.meta[(h["dataset"], h["episode"])]["seconds"]
-        return {"hits": hits, "ms": round(ms, 1), "searched": len(self.idx.ep_keys) if where is None else
+        return {"hits": hits, "ms": round(ms, 1), "searched": self.idx.episode_count if where is None else
                 sum(m["robot"] == robot_f for m in self.meta.values()), "moments": len(self.idx)}
 
     def clip(self, d, e):
@@ -93,25 +98,21 @@ class Pool:
         out = CLIPS / d.replace("/", "__") / f"{e}.mp4"
         if out.exists():
             return out
-        ds = self.sets[d]
-        secs = ds.episode(e)["seconds"]
         fps = 8
-        ts = [i / fps for i in range(int(secs * fps))]
-        with GPU:
-            x = robot.frames(ds, e, ts)
-            h, w = x.shape[-2:]
-            s = min(1.0, 256 / max(h, w))
-            if s < 1:
-                x = F.interpolate(x.float(), size=(int(h * s) // 2 * 2, int(w * s) // 2 * 2), mode="bilinear", antialias=True)
-            x = x.round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+        with GPU, self.sets[d].decode(e, fps=fps) as px:
+            x = px.numpy()                                      # (n, 3, H, W) uint8 on the host
+        h, w = x.shape[-2:]
+        s = min(1.0, SIDE / max(h, w))
+        oh, ow = int(h * s) // 2 * 2, int(w * s) // 2 * 2
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".tmp.mp4")
         with av.open(str(tmp), "w") as c:
             st = c.add_stream("libx264", rate=fps)
-            st.height, st.width, st.pix_fmt = x.shape[1], x.shape[2], "yuv420p"
+            st.height, st.width, st.pix_fmt = oh, ow, "yuv420p"
             st.options = {"crf": "23", "preset": "veryfast", "movflags": "+faststart"}
             for f in x:
-                for p in st.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(f), format="rgb24")):
+                frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(f.transpose(1, 2, 0)), format="rgb24")
+                for p in st.encode(frame.reformat(width=ow, height=oh, format="yuv420p")):
                     c.mux(p)
             for p in st.encode():
                 c.mux(p)
@@ -128,7 +129,7 @@ class Pool:
         for d, eps in picks.items():
             out = EXPORTS / f"{stamp}-{d.split('/')[-1]}-{len(eps)}"
             t = time.perf_counter()
-            robot.export(self.sets[d], eps, out)
+            self.sets[d].export(out, episodes=eps)
             ms = (time.perf_counter() - t) * 1e3
             ld = LeRobotDataset(f"local/{out.name}", root=out)
             item = ld[0]

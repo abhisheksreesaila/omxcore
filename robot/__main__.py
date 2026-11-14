@@ -11,6 +11,7 @@ import sys
 
 PROG = "python -m omxcore.robot"
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
+DESCRIBE_KEYS = ("repo", "robot", "fps", "episodes", "frames", "hours", "cameras", "tasks", "license")
 
 
 def _ex(s):
@@ -105,12 +106,14 @@ def _main(argv=None):
     a = p.parse_args(argv)
     _Parser.json_errors = a.json                         # what argparse read decides from here on
 
-    from ._ref.dataset import open_lerobot, describe      # the CLI keeps the reference until F-231 (no deprecation noise)
+    from . import open as open_dataset                   # F-243: every verb is the engine's (the facade), no reference
     if a.cmd == "describe":
-        r = describe(open_lerobot(a.dataset, videos=False))
+        with open_dataset(a.dataset) as ds:
+            d = ds.describe()
+        r = {k: d[k] for k in DESCRIBE_KEYS}             # the keys both CLIs print (tests/fixtures/robot_json_keys.json)
     elif a.cmd == "embed":                               # F-239: the engine's pipeline (omx_dataset_embed); the model is the plugin's
         import time
-        from . import embed, open as open_dataset
+        from . import embed
         t0 = time.perf_counter()
         eps = [int(e) for e in a.episodes.split(",") if e.strip()] if a.episodes else None
         idx = None
@@ -126,26 +129,34 @@ def _main(argv=None):
              "per_dataset": {k: {f: v[f] for f in ("frames", "decode_s", "embed_s", "wall_s")} for k, v in idx.stats.items()},
              "embedder": {"plugin": e.get("plugin"), "model_id": e["model_id"], "dim": e["dim"], "normalized": e["normalized"]},
              "ms": round((time.perf_counter() - t0) * 1000, 1)}
-    elif a.cmd == "search":
+    elif a.cmd == "search":                              # F-237: the native index (omx_index_search)
         import time
-        from ._ref.search import Index, recorded_embedder
+        from . import _lib, load_index
         t0 = time.perf_counter()
         plugin = None
         if a.embedder:
             from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
             plugin = load_embedder(a.embedder)
-        idx = Index.load(a.index, embedder=plugin)       # refuses a plugin of another model than the index records
-        q = a.phrase if a.phrase else (a.like[0] if len(a.like) == 1 else a.like)
-        hits = idx.search(q, k=a.k, where=a.where, unit=a.unit)
+        idx = load_index(a.index)
+        if plugin is not None:
+            idx.check_embedder(plugin)                   # refuses a plugin of another model than the index records
+        if a.phrase:
+            q = {"phrase": a.phrase, "embedder": plugin}
+        else:
+            q = {"like": a.like[0] if len(a.like) == 1 else a.like}
+        hits = idx.search(k=a.k, where=a.where, unit=a.unit, **q).to_pylist()
+        for h in hits:
+            h["score"] = round(float(h["score"]), 4)
+        rec = idx.embedder
         # F-231b (D-W13): the object `mx robot search` prints (tests/fixtures/robot_json_keys.json), not a bare list of hits
         r = {"hits": hits,
-             "index": {"path": a.index, "moments": len(idx), "episodes": len(idx.ep_keys), "dim": int(idx.np.shape[1]),
-                       "embedder": recorded_embedder(idx.table)},
-             "unit": a.unit, "k": a.k, "device": "gpu" if str(idx.device).startswith("cuda") else "cpu",
+             "index": {"path": a.index, "moments": len(idx), "episodes": idx.episode_count, "dim": idx.dim,
+                       "embedder": None if rec is None else {"model_id": rec["model_id"], "dim": int(rec["dim"]),
+                                                             "normalized": bool(rec["normalized"])}},
+             "unit": a.unit, "k": a.k, "device": "gpu" if _lib.gpu_available() else "cpu",
              "ms": round((time.perf_counter() - t0) * 1000, 1), "notes": []}
     else:
-        from ._ref.exporter import export
-        ds = open_lerobot(a.dataset)
+        ds = open_dataset(a.dataset)
         if a.from_search:
             rows = json.loads(open(a.from_search).read())
             if isinstance(rows, dict):                   # a search answer ({"hits": [...]}, D-W13), or the bare list printed before it
@@ -153,7 +164,7 @@ def _main(argv=None):
             eps = list(dict.fromkeys(x["episode"] for x in rows if x["dataset"] == ds.repo))
         else:
             eps = [int(e) for e in a.episodes.split(",")]
-        r = {"out": str(export(ds, eps, a.out)), "episodes": len(eps)}
+        r = {"out": str(ds.export(a.out, episodes=eps)), "episodes": len(eps)}
     if a.json or a.cmd == "search" and not sys.stdout.isatty():
         print(json.dumps(r))
     elif a.cmd == "search":

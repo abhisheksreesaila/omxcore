@@ -2,7 +2,7 @@
 
 Every verb is one or a few C calls (`_lib`, ctypes over libomxcore_robot.so); Python adds types (pyarrow, NumPy, `Frames`),
 defaults and docstrings, and computes only from native outputs. Tables come through the Arrow C Data Interface (F-235: zero
-copy for INT, FLOAT, VECTOR and TEXT codes). The torch / DuckDB reference this replaces is `robot/_ref/` (the oracle).
+copy for INT, FLOAT, VECTOR and TEXT codes). The torch / DuckDB reference this replaces is the tests' oracle (tests/reference/robot_ref/).
 """
 from __future__ import annotations
 
@@ -19,12 +19,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from . import _lib
-from .errors import ArgError, BudgetError, NoGPUError, NoIndexError, PluginNotFoundError, UnsupportedError
+from .errors import ArgError, BudgetError, NoGPUError, NoIndexError, PluginNotFoundError, UnsupportedError, VersionError
 from .hub import resolve
 from .pixels import Frames, _parse_device
 
 READERS = ("lerobot",)                   # the built-in reader; reader plugins are the registry's (F-241: robot.plugins.list("reader"))
 DECODERS = ("nvdec",)                    # the built-in decoder; decoder plugins are the registry's (F-240: robot.plugins.list("decoder"))
+_NOT_V3 = re.compile(r"LeRobot \S+ is not v3")
 _SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", re.I)
 
 
@@ -95,7 +96,14 @@ def open(source, *, reader: str = "auto", revision: str | None = None, download:
     elif reader == "auto" and not (Path(root) / "meta" / "info.json").is_file():
         from . import plugins
         plugins._scan_python()                     # the Python readers registered, so the engine's probe sees them
-    h = _lib.Dataset(root, reader=None if reader == "auto" and not _lib.has_readers() else reader)
+    try:
+        h = _lib.Dataset(root, reader=None if reader == "auto" and not _lib.has_readers() else reader)
+    except UnsupportedError as e:
+        if not _NOT_V3.search(e.message):
+            raise
+        # the engine's OMX_E_UNSUPPORTED for a LeRobot version other than v3 is the VersionError this docstring names (also
+        # the ValueError the reference reader raised): a subclass, so `except UnsupportedError` still catches it (F-243)
+        raise VersionError(e.message, hint=e.hint) from None
     h.name = repo                                  # the engine's errors name the dataset `org/name`, not the snapshot's hash
     return Dataset(h, root=root, repo=repo, reader=h.reader, device=dev, gpu_budget=budget)
 

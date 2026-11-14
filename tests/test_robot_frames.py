@@ -1,4 +1,5 @@
-"""M2: frames decode on the GPU (NVDEC, AV1) and equal an independent CPU decode (PyAV) within 3/255."""
+"""M2: frames decode on the GPU (NVDEC, AV1) and equal an independent CPU decode (PyAV) within 3/255: the reference decoder
+(torchcodec, the oracle in tests/reference/robot_ref) and the engine's (`robot.open(...).decode`; F-243)."""
 import time
 
 import av
@@ -7,6 +8,8 @@ import pytest
 
 from robot_common import SO100, torch
 from omxcore import robot
+from robot_ref.dataset import open_lerobot
+from robot_ref.decode import frames, frames_at
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the GPU")
 
@@ -32,13 +35,21 @@ def _pyav(path, ts):
     return np.stack(out)
 
 
+def _frames(how, ds, episode, times, cam):
+    if how == "reference":
+        return frames(ds, episode, times, cam, device="cuda")
+    with robot.open(ds.root) as nat:
+        return nat.decode(episode, times, camera=cam, device="cuda").torch().clone()
+
+
+@pytest.mark.parametrize("how", ["reference", "native"])
 @pytest.mark.parametrize("repo,episode", [(SO100, 7), ("lerobot/libero", 120)])
-def test_gpu_frames_equal_cpu(repo, episode):
-    ds = robot.open_lerobot(repo)
+def test_gpu_frames_equal_cpu(repo, episode, how):
+    ds = open_lerobot(repo)
     cam = ds.cameras[0]
     r = ds.episode(episode)
     times = [0.0, 0.5, 1.0, 2.25, r["seconds"] - 0.2]
-    g = robot.frames(ds, episode, times, cam, device="cuda")
+    g = _frames(how, ds, episode, times, cam)
     assert g.is_cuda and g.dtype == torch.uint8 and g.shape[1] == 3
     ref = _pyav(ds.video_path(cam, r[f"videos/{cam}/chunk_index"], r[f"videos/{cam}/file_index"]),
                 [r[f"videos/{cam}/from_timestamp"] + t for t in times])
@@ -46,15 +57,18 @@ def test_gpu_frames_equal_cpu(repo, episode):
     assert mad.max() <= 3.0, mad
 
 
-def test_gpu_frames_rate():
-    ds = robot.open_lerobot(SO100)
+@pytest.mark.parametrize("how", ["reference", "native"])
+def test_gpu_frames_rate(how):
+    ds = open_lerobot(SO100)
     eps = list(range(10))
     rows = [(e, t / 2) for e in eps for t in range(int(ds.episode(e)["seconds"] * 2))]
-    robot.frames_at(ds, rows[:4])
+    nat = robot.open(ds.root) if how == "native" else None
+    get = (lambda r: frames_at(ds, r)) if nat is None else (lambda r: nat.decode(r, device="cuda").torch())
+    get(rows[:4])
     torch.cuda.synchronize()
     a = time.perf_counter()
-    x = robot.frames_at(ds, rows)
+    x = get(rows)
     torch.cuda.synchronize()
     fps = len(rows) / (time.perf_counter() - a)
-    print(f"GPU decode: {len(rows)} frames of 640x480 AV1 at {fps:.0f} frames/s")
+    print(f"GPU decode ({how}): {len(rows)} frames of 640x480 AV1 at {fps:.0f} frames/s")
     assert x.shape[0] == len(rows) and fps > 200

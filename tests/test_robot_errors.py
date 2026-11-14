@@ -94,7 +94,7 @@ def test_as_omx_maps_foreign_exceptions():
 CALLS = r'''
 import json, os, sys
 import numpy as np
-from omxcore.robot import native, errors, plugins
+from omxcore.robot import _lib as native, errors, plugins
 out = []
 def case(name, f):
     try:

@@ -24,7 +24,7 @@ CACHED = ["svla_so100_pickplace", "svla_so100_sorting", "svla_so100_stacking", "
 @pytest.fixture(scope="module")
 def native():
     build_lib()
-    from omxcore.robot import native
+    from omxcore.robot import _lib as native
     assert native.has_arrow()
     return native
 
