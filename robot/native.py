@@ -151,7 +151,8 @@ def _keep_bitmap(keep, packed, ids):
     """`keep` (a boolean mask, one entry an id) or `packed` (a ready bitmap) as uint8 bytes, or None. Only a bool mask
     is packed here: a uint8 array of 0 / 1 and a packed bitmap look alike, so any other dtype is refused. The length
     must match the `ids` the unit has exactly (a mask one short packs into the same bytes and would drop the last id
-    silently): `ids` entries for keep=, ceil(ids / 8) bytes for bitmap=."""
+    silently): `ids` entries for keep=, ceil(ids / 8) bytes for bitmap= (exactly: stricter on purpose than the C
+    header's "must cover every id", so a bitmap built for another index is caught)."""
     if keep is not None and packed is not None:
         raise ValueError("pass keep= (a boolean mask) or bitmap= (packed bytes), not both")
     if packed is not None:

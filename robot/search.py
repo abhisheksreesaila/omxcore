@@ -59,7 +59,8 @@ class Index:
         self.table = table
         self._embedder = None
         self.embedder_info = recorded_embedder(table)       # what made the vectors, from the file (or the plugin)
-        self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
+        if embedder is not None and self.embedder_info is not None:
+            self._check_embedder(embedder)                  # refuse another model before any work (the file says what made it)
         self.device = device if (device != "cuda" or torch.cuda.is_available()) else "cpu"
         v = table["vector"].combine_chunks()
         self.np = v.values.to_numpy(zero_copy_only=False).reshape(len(table), v.type.list_size)
@@ -82,6 +83,8 @@ class Index:
         if self.embedder_info is not None and self.embedder_info["dim"] != self.np.shape[1]:
             raise ValueError(f"the pool records {self.embedder_info['model_id']} ({self.embedder_info['dim']}-d) but "
                              f"holds {self.np.shape[1]}-wide vectors")
+        # the plugin last: its check compares it with the vectors, which exist only now (re-review nit)
+        self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
 
     @property
     def embedder(self):
