@@ -486,3 +486,32 @@ def test_a_lone_parameter_is_a_clean_error_never_a_crash(mx):
     for extra in (["--param", "5"], []):
         got = run_mx(mx, ["sql", "SELECT ? AS a"] + extra, expect_exit=1)
         assert "query vector of nearest-k" in got["error"]["message"], got
+
+
+@pytest.mark.parametrize("mode", [None, "no-tmpfile"])
+@pytest.mark.parametrize("fmt", ["json", "csv", "parquet"])
+def test_out_on_a_full_disk_is_an_error_naming_it_and_leaves_nothing(mx, files, tmp_path, fmt, mode):
+    """F-231d: `mx sql --out` on a file system too small for the result wrote a cut file and exited 0 (JSON, CSV) or aborted
+    (Parquet). Now exit 1, an error naming --out, and nothing in the folder: the file is written under no name (or a hidden temp
+    name, OMXCORE_MX_TEST_HOOK=no-tmpfile) and renamed into place only once all of it is written and synced."""
+    import os
+    from small_fs import run_small
+    small = tmp_path / "small"
+    out = small / f"o.{fmt}"
+    env = dict(os.environ, OMXCORE_MX_TEST_HOOK=mode or "")
+    p, left = run_small([mx, "sql", "SELECT * FROM t", "--format", fmt, "--out", out, "-t", f"t={files['parquet']}"], small, size="8k", env=env)
+    assert p.returncode == 1 and "ABORT" not in p.stderr, (p.returncode, p.stdout[-400:], p.stderr[-600:])
+    e = json.loads(p.stdout)["error"]
+    assert f"`{out}`" in e["message"] and "no space left" in e["message"], e
+    assert left == [], left
+
+
+def test_out_replaces_an_existing_file_and_leaves_no_temp(mx, files, tmp_path):
+    """F-231d: `mx sql --out` still replaces an existing file (now by rename, as its Parquet output always did), and leaves no temp."""
+    for fmt in ("json", "csv", "jsonl", "parquet"):
+        out = tmp_path / f"o.{fmt}"
+        out.write_text("old")
+        run_mx(mx, ["sql", "SELECT k, count(*) c FROM t GROUP BY k ORDER BY k", "--format", fmt, "--out", str(out)], {"t": files["parquet"]})
+        assert out.read_bytes() != b"old"
+    assert pq.read_table(tmp_path / "o.parquet").num_rows == 7
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["o.csv", "o.json", "o.jsonl", "o.parquet"]

@@ -19,6 +19,7 @@ from omxcore import (Catalog, PlannerOptions, CPU, GPU, GROUP_AUTO, GROUP_DENSE,
 from omxcore.sql import lex_sql, Token, T_STR, T_IDENT, T_SYM
 from omxcore.output import (json_string, columns_json, rows_json, rows_json_one, row_jsonl, csv_header, csv_row, cell_json, kind_text)
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
+from omxcore.fdio import write_all, write_error, sync_fd, last_errno
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
 from omxcore.robot import Dataset, open_lerobot, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
 from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
@@ -312,22 +313,33 @@ def file_as_name(text: String, path: String) -> String:
     var rest = 0
     var in_from = List[Bool]()                       # per level of parentheses: inside a FROM list now
     in_from.append(False)
+    var in_on = List[Bool]()                         # per level: in a join's ON / USING, where a comma starts the next FROM item (F-231d)
+    in_on.append(False)
     var ends: List[String] = ["WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "ON", "USING", "UNION", "EXCEPT", "INTERSECT",
                               "SELECT", "QUALIFY", "WINDOW"]
     for k in range(len(toks)):
         ref t = toks[k]
+        var top = len(in_from) - 1
         if t.kind == T_SYM and t.text == "(":
             in_from.append(False)
+            in_on.append(False)
         elif t.kind == T_SYM and t.text == ")":
             if len(in_from) > 1:
                 _ = in_from.pop()
+                _ = in_on.pop()
+        elif t.kind == T_SYM and t.text == "," and in_on[top]:
+            in_from[top] = True                      # (`JOIN b ON a.x = b.x, 'f.parquet' c`: the comma ends the ON condition)
+            in_on[top] = False
         elif t.kind == T_IDENT:
             if t.up == "FROM" or t.up == "JOIN":
-                in_from[len(in_from) - 1] = True
+                in_from[top] = True
+                in_on[top] = False
             else:
                 for w in ends:
                     if t.up == w:
-                        in_from[len(in_from) - 1] = False
+                        var joined = in_from[top] or in_on[top]
+                        in_from[top] = False
+                        in_on[top] = joined and (w == "ON" or w == "USING")
         elif t.kind == T_STR and t.text == path and k > 0:
             ref p = toks[k - 1]
             var item = (p.kind == T_IDENT and (p.up == "FROM" or p.up == "JOIN")) or (p.kind == T_SYM and p.text == "," and in_from[len(in_from) - 1])
@@ -544,42 +556,58 @@ def check_out_directory(path: String) raises:
         raise Error("couldn't write `" + path + "`: the directory `" + dir + "` does not exist")
 
 
-def open_for_write(path: String) raises -> FileHandle:
-    """Opens `path` for writing."""
-    check_out_directory(path)
+def put_bytes(fh: FileHandle, data: List[UInt8], name: String) raises:
+    """All of `data` to `fh`, or OMX_E_IO naming `name` (the --out): F-231d, FileHandle.write cut a file on a full disk (and exited 0),
+    write_bytes aborted."""
+    var err = write_all(fh._get_raw_fd(), Int(data.unsafe_ptr()), len(data))
+    if err != 0:
+        raise fail(OMX_E_IO, write_error(name, err))
+
+
+def put_text(fh: FileHandle, text: String, name: String) raises:
+    var err = write_all(fh._get_raw_fd(), Int(text.unsafe_ptr()), text.byte_length())
+    if err != 0:
+        raise fail(OMX_E_IO, write_error(name, err))
+
+
+def close_out(mut fh: FileHandle, name: String) raises:
     try:
-        return open(path, "w")
+        fh.close()
     except:
-        raise Error("couldn't write `" + path + "`: no such directory, or no permission to write there")
+        raise fail(OMX_E_IO, "couldn't write `" + name + "`: closing it failed")
 
 
-def put(mut fh: FileHandle, mut buf: String, piece: String) raises:
+def put(fh: FileHandle, mut buf: String, piece: String, name: String) raises:
     """Adds to the buffer and writes it out in chunks of about a megabyte, so a big result never sits in one String."""
     buf += piece
     if buf.byte_length() >= FLUSH_AT:
-        fh.write(buf)
+        put_text(fh, buf, name)
         buf = String()
 
 
-def write_rows(path: String, t: Table, fmt: String) raises:
-    """All rows of `t` to `path` as json, jsonl or csv."""
-    var fh = open_for_write(path)
+def write_rows(path: String, name: String, t: Table, fmt: String) raises:
+    """All rows of `t` to `path` (the FreshOut's write path; `name`, the --out, is what an error names) as json, jsonl or csv."""
+    var fh: FileHandle
+    try:
+        fh = open(path, "w")
+    except:
+        raise fail(OMX_E_IO, "couldn't write `" + name + "`: no permission to write in its folder")
     var buf = String()
     var n = t.rows()
     if fmt == "csv":
-        put(fh, buf, csv_header(t) + "\n")
+        put(fh, buf, csv_header(t) + "\n", name)
         for i in range(n):
-            put(fh, buf, csv_row(t, i) + "\n")
+            put(fh, buf, csv_row(t, i) + "\n", name)
     elif fmt == "jsonl":
         for i in range(n):
-            put(fh, buf, row_jsonl(t, i) + "\n")
+            put(fh, buf, row_jsonl(t, i) + "\n", name)
     else:
-        put(fh, buf, '{"columns":' + columns_json(t) + ',"rows":[')
+        put(fh, buf, '{"columns":' + columns_json(t) + ',"rows":[', name)
         for i in range(n):
-            put(fh, buf, ("," if i > 0 else "") + rows_json_one(t, i))
-        put(fh, buf, "]}\n")
-    fh.write(buf)
-    fh.close()
+            put(fh, buf, ("," if i > 0 else "") + rows_json_one(t, i), name)
+        put(fh, buf, "]}\n", name)
+    put_text(fh, buf, name)
+    close_out(fh, name)
 
 
 # ── commands ─────────────────────────────────────────────────────────────────────────────────────────
@@ -626,29 +654,49 @@ def sql_fails(e: Error, robot: Bool, as_json: Bool, tables: String = "") raises:
     _ = query_error(String(e))
 
 
+def out_fails(e: Error, robot: Bool, as_json: Bool) raises:
+    """--out could not be written (exit 1): OMX_E_IO naming it, or a code the error carries (OMX_E_ARG: it appeared meanwhile)."""
+    var f = failure(e, OMX_E_IO)
+    var msg = f.message if f.message.find("`") >= 0 else "couldn't write --out: " + f.message
+    if robot:
+        robot_exit(f.code, msg, f.hint, as_json, 1)
+    _ = query_error(String(fail(f.code, msg, f.hint)))     # (mx sql's error object: the message and hint, no code field)
+
+
 def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[String], robot: Bool, as_json: Bool, tables: String = "") raises:
     """Runs `text` over `cat` (the `?`s bound from --vector / --param) and prints the answer as `mx sql` does (json, jsonl, csv, or a file)."""
     check_device(args)
     var fmt = sql_format(args)
     var r = SqlResult()
     var to_file = args.out.byte_length() > 0
-    var dest = args.out                         # mx robot (F-231c): a nameless file in --out's folder, put at --out once written
-    var fo = FreshOut(args.out, args.force, 0)
-    if robot and to_file:
+    # mx robot (F-231c) and, since F-231d, mx sql: a nameless file in --out's folder (or a hidden temp name), put at --out once it is
+    # all written and synced; a failure on the way (a full disk, an I/O error) leaves nothing. `mx sql` replaces an existing --out (it
+    # always did; now by rename, as its Parquet writer did) and makes no folders.
+    var dest = args.out
+    var fo = FreshOut(args.out, True, 0)
+    if to_file:
         try:
-            fo = fresh_out(args.out, args.force)
+            if robot:
+                fo = fresh_out(args.out, args.force)
+            else:
+                check_out_directory(args.out)
+                fo = fresh_file(args.out, True, 0)
             dest = fo.write_path
         except e:
-            robot_raise(e, OMX_E_IO, as_json)
+            if robot:
+                robot_raise(e, OMX_E_IO, as_json)
+            _ = query_error(String(e))
     try:
         if fmt == "parquet":                    # F-167: an ORDER BY bigger than the sort budget is merged straight into the file
-            check_out_directory(dest)
             r = sql_to_parquet(cat, text, dest, options_of(args), "", ZSTD, args.row_group_rows if args.row_group_rows > 0 else DEFAULT_ROW_GROUP)
         else:
             r = sql(cat, text, options_of(args))
     except e:
-        if robot and to_file:
+        if to_file:
             discard(fo)
+            var m = String(e)
+            if fmt == "parquet" and dest in m:  # F-231d: the Parquet writer's own failure (its file): OMX_E_IO naming --out, not a query error
+                out_fails(Error(m.replace(dest, args.out)), robot, as_json)
         sql_fails(e, robot, as_json, tables)
     for n in r.notes:
         notes.append(n)
@@ -657,19 +705,11 @@ def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[St
     if to_file:
         try:
             if fmt != "parquet":                    # (a Parquet file was written by sql_to_parquet above)
-                write_rows(dest, r.table, fmt)
-            if robot:
-                commit(fo)
+                write_rows(dest, args.out, r.table, fmt)
+            commit(fo)
         except e:
-            if robot:
-                discard(fo)
-            var why = String(e)
-            if robot and why.startswith("OMX_E_"):
-                robot_raise(e, OMX_E_IO, as_json)
-            var msg = why if (args.out in why or dest in why) else "couldn't write `" + args.out + "`: " + why
-            if robot:
-                robot_exit(OMX_E_IO, msg.replace(dest, args.out), "", as_json, 1)
-            _ = query_error(msg)
+            discard(fo)
+            out_fails(Error(String(e).replace(dest, args.out)), robot, as_json)
         notes.append("wrote " + plural(total, "row") + " to " + args.out + " as " + fmt)
     if fmt == "jsonl" and not to_file:
         for i in range(shown):
@@ -938,6 +978,7 @@ def robot_exit(code: Int32, message: String, hint: String, as_json: Bool, status
         if p.byte_length() > 0:
             drop_temp(p)
             unguard_temp(slot)
+    remove_made()                               # F-231d: and the folders out_ready made for it
     exit(status)
 
 
@@ -1062,7 +1103,8 @@ def lexists(path: String) -> Bool:
 def out_ready(path: String, force: Bool) raises:
     """An --out of mx robot: an existing path (a file, a link, even one to nothing) is refused unless --force, a folder always; the
     parent folders are made, as export makes its own (D-W231b-3). The file is then written as a FreshOut and put in place by
-    `commit`, so a link at `path` is replaced, never written through."""
+    `commit`, so a link at `path` is replaced, never written through. F-231d: the folders it makes are listed in MADE_VAR, and
+    robot_exit (every failure's way out) removes each that is still empty."""
     if path.endswith("/") or (isdir(path) and not islink(path)):
         raise fail(OMX_E_ARG, "--out `" + path + "` is a folder: name a file (in it)")
     if lexists(path) and not force:
@@ -1070,12 +1112,33 @@ def out_ready(path: String, force: Bool) raises:
                    "pass --force to replace it (mx writes a new file and renames it into place: it never writes through a link)")
     var parent = dirname(path)
     if parent.byte_length() > 0 and not isdir(parent):
+        var made = getenv(MADE_VAR)
+        var d = parent
+        while d.byte_length() > 0 and d != "/" and not lexists(d):
+            made += d + "\n"                           # (deepest first)
+            var up = dirname(d)
+            if up == d:
+                break
+            d = up
+        set_env(MADE_VAR, made)
         try:
             makedirs(parent, exist_ok=True)
         except e:
             var why = String(String(e).strip())
             raise fail(OMX_E_IO, "couldn't make the folder `" + parent + "` for --out" + ((": " + why) if (why.byte_length() > 0 and parent not in why) else
                        " (a part of it is a file, or no permission to write there)"))
+
+
+comptime MADE_VAR = "OMXCORE_MX_MADE"
+
+
+def remove_made():
+    """The folders out_ready made (deepest first), each removed while it is empty: a failed command leaves no folder it made."""
+    for d in getenv(MADE_VAR).split("\n"):
+        if d.byte_length() > 0:
+            var c = String(d)
+            _ = external_call["rmdir", Int32](c.as_c_string_slice().unsafe_ptr())
+            _ = c^
 
 
 def temp_name(path: String) -> String:
@@ -1104,12 +1167,14 @@ def drop_temp(tmp: String):
 
 # F-231c: an --out is written with no name in its folder until it is complete. On Linux the file is open(folder, O_TMPFILE), written
 # through /proc/self/fd/N and linked in by `commit` (linkat refuses a name that appeared meanwhile; --force links a fresh name and
-# renames it over); a Ctrl-C leaves nothing, since the file has no name. Where O_TMPFILE is refused (a file system without it), it is a
-# hidden temp name that a SIGINT / SIGTERM handler unlinks (its path in TMP_VARS, read by the handler) and `commit` puts in place with
-# link (no replacing) or rename (--force).
-comptime _AT_FDCWD = Int32(-100)
-comptime _O_TMPFILE_WRONLY = Int32(0o20200000 | 1)     # Linux O_TMPFILE (it includes O_DIRECTORY) | O_WRONLY
-comptime _AT_SYMLINK_FOLLOW = Int32(0x400)
+# renames it over); a Ctrl-C leaves nothing, since the file has no name. Where O_TMPFILE is refused (a file system without it), or
+# /proc/self/fd/N cannot be opened (no /proc: F-231d), it is a hidden temp name that a SIGINT / SIGTERM / SIGHUP handler unlinks (its
+# path in TMP_VARS, read by the handler) and `commit` puts in place with link (no replacing) or rename (--force). F-231d: every write is
+# checked (fdio.write_all: a full disk is OMX_E_IO naming --out, never a cut file or an abort) and `commit` fsyncs before linking.
+comptime _AT_FDCWD = Int32(-100) if CompilationTarget.is_linux() else Int32(-2)           # (macOS: -2)
+comptime _O_TMPFILE_WRONLY = Int32(0o20200000 | 0o2000000 | 1)     # Linux O_TMPFILE (it includes O_DIRECTORY) | O_CLOEXEC | O_WRONLY
+comptime _O_RDONLY_CLOEXEC = Int32(0o2000000)                     # Linux O_RDONLY | O_CLOEXEC (the /proc probe and the fsync before commit)
+comptime _AT_SYMLINK_FOLLOW = Int32(0x400) if CompilationTarget.is_linux() else Int32(0x40)
 comptime _SIG_DFL = 0
 comptime TEST_HOOK_VAR = "OMXCORE_MX_TEST_HOOK"         # tests only: `no-tmpfile` (the fallback), `out-appears` (a file at --out before commit)
 
@@ -1126,7 +1191,7 @@ def _tmp_var(slot: Int) -> StaticString:
 
 
 def _on_stop(sig: Int32) abi("C"):
-    """SIGINT / SIGTERM while a fallback temp file exists: unlink it (and the second one, a decode's sidecar), then die of the signal."""
+    """SIGINT / SIGTERM / SIGHUP while a fallback temp file exists: unlink it (and the second one, a decode's sidecar), then die of the signal."""
     for name in ["OMXCORE_MX_TMP_0", "OMXCORE_MX_TMP_1"]:
         var p = external_call["getenv", Int](name.unsafe_ptr())
         if p != 0:
@@ -1144,6 +1209,7 @@ def guard_temp(slot: Int, path: String):
     var addr = UnsafePointer(to=h).bitcast[Int]()[]    # lifetime: ok (read at once)
     _ = external_call["signal", Int](Int32(2), addr)     # SIGINT
     _ = external_call["signal", Int](Int32(15), addr)    # SIGTERM
+    _ = external_call["signal", Int](Int32(1), addr)     # SIGHUP (a closed terminal)
 
 
 def unguard_temp(slot: Int):
@@ -1172,6 +1238,22 @@ struct FreshOut(Movable):
 def fresh_out(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
     """out_ready's checks, then the nameless file (or the guarded temp name) the writer writes."""
     out_ready(path, force)
+    return fresh_file(path, force, slot)
+
+
+def _proc_path_opens(p: String) -> Bool:
+    """Whether /proc/self/fd/N opens (no /proc in a container or chroot: F-231d)."""
+    var c = String(p)
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_RDONLY_CLOEXEC, Int32(0))
+    _ = c^
+    if fd < 0:
+        return False
+    _ = external_call["close", Int32](fd)
+    return True
+
+
+def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
+    """The nameless file (or the guarded temp name) the writer writes for `path` (no checks of `path` itself)."""
     var f = FreshOut(path, force, slot)
     comptime if CompilationTarget.is_linux():
         if not test_hook("no-tmpfile"):
@@ -1181,12 +1263,34 @@ def fresh_out(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
             var fd = external_call["openat", Int32](_AT_FDCWD, dir.as_c_string_slice().unsafe_ptr(), _O_TMPFILE_WRONLY, Int32(0o666))
             _ = dir^
             if fd >= 0:
-                f.fd = fd
-                f.write_path = "/proc/self/fd/" + String(fd)
-                return f^
+                var p = "/proc/self/fd/" + String(fd)
+                if _proc_path_opens(p):
+                    f.fd = fd
+                    f.write_path = p
+                    return f^
+                _ = external_call["close", Int32](fd)    # (the writers and linkat need that path: the temp name instead)
     f.write_path = temp_name(path)
     guard_temp(slot, f.write_path)
     return f^
+
+
+def _sync(f: FreshOut) raises:
+    """fsync the written file before it is put in place: a write error the file system reports only now is OMX_E_IO, not a file linked in."""
+    var err = 0
+    if f.fd >= 0:
+        err = sync_fd(Int(f.fd))
+    else:
+        var c = String(f.write_path)
+        var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_RDONLY_CLOEXEC if CompilationTarget.is_linux() else Int32(0), Int32(0))
+        _ = c^
+        if fd < 0:
+            err = last_errno()
+        else:
+            err = sync_fd(Int(fd))
+            if external_call["close", Int32](fd) != 0 and err == 0:
+                err = last_errno()
+    if err != 0:
+        raise fail(OMX_E_IO, write_error(f.path, err))
 
 
 def discard(mut f: FreshOut):
@@ -1215,6 +1319,11 @@ def _appeared(path: String) -> Error:
 
 def commit(mut f: FreshOut) raises:
     """Puts the written file at `f.path`: a name that exists by now is refused (OMX_E_ARG, nothing replaced) unless --force."""
+    try:
+        _sync(f)
+    except e:
+        discard(f)
+        raise e^
     if test_hook("out-appears") and not lexists(f.path):
         with open(f.path, "w") as h:
             h.write("appeared\n")
@@ -1741,13 +1850,14 @@ def cmd_robot_decode() raises:
     var fo = FreshOut(out, a.force, 0)
     var fs = FreshOut(sidecar, a.force, 1)
     try:
-        out_ready(out, a.force)
+        out_ready(out, a.force)                         # (both checked before either file is made)
         if raw:
             out_ready(sidecar, a.force)
-        fo = fresh_out(out, a.force, 0)
+        fo = fresh_file(out, a.force, 0)
         if raw:
-            fs = fresh_out(sidecar, a.force, 1)
+            fs = fresh_file(sidecar, a.force, 1)
     except e:
+        discard(fs)
         discard(fo)
         robot_raise(e, OMX_E_IO, a.json)
     var tmp = fo.write_path
@@ -1765,7 +1875,7 @@ def cmd_robot_decode() raises:
         var host = List[UInt8](length=min(n, per) * frame_bytes, fill=0)
         var fh = open(tmp, "w")
         if not raw:
-            fh.write_bytes(Span(npy_header(shape)))
+            put_bytes(fh, npy_header(shape), out)       # F-231d: every write checked (write_bytes aborted on a full disk)
         var at = 0
         while at < n:
             var m = min(per, n - at)
@@ -1778,23 +1888,32 @@ def cmd_robot_decode() raises:
             ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host.unsafe_ptr())), src_buf=buf)
             ctx.synchronize()
             _ = buf^
-            fh.write_bytes(Span(host)[0:m * frame_bytes])
+            var err = write_all(fh._get_raw_fd(), Int(host.unsafe_ptr()), m * frame_bytes)
+            if err != 0:
+                raise fail(OMX_E_IO, write_error(out, err))
             at += m
             steps += 1
-        fh.close()
+        close_out(fh, out)
         _ = host^
         if raw:
             var sh = open(tmp_side, "w")
-            sh.write('{"shape":[' + String(n) + ",3," + String(hw[0]) + "," + String(hw[1]) + '],"dtype":"uint8","layout":"NCHW","dataset":' +
+            put_text(sh, '{"shape":[' + String(n) + ",3," + String(hw[0]) + "," + String(hw[1]) + '],"dtype":"uint8","layout":"NCHW","dataset":' +
                      json_string(ds.repo) + ',"episode":' + (String(distinct[0]) if len(distinct) == 1 else "null") + ',"episodes":' + ints_json(eps) +
-                     ',"camera":' + json_string(cam) + "}\n")
-            sh.close()
+                     ',"camera":' + json_string(cam) + "}\n", sidecar)
+            close_out(sh, sidecar)
+            _sync(fs)                                    # (both synced before either is put in place: a failure here leaves no half pair)
         commit(fo)                                       # (the data before its sidecar: a sidecar never describes a missing file)
         if raw:
-            commit(fs)
+            try:
+                commit(fs)
+            except e:
+                drop_temp(out)                           # F-231d: no data file without its sidecar
+                var f = failure(e, OMX_E_IO)
+                raise fail(f.code, f.message + "; the data file `" + out + "` it had just put in place was removed" +
+                           (" (--force: the file it replaced is gone too)" if a.force else ""), f.hint)
     except e:
-        discard(fo)
         discard(fs)
+        discard(fo)
         var m = String(e)
         robot_raise(e if m.startswith("OMX_E_") else fail(OMX_E_IO, m.replace(tmp, out)), OMX_E_FAILED, a.json)
     var ts = String("[")
@@ -2316,7 +2435,7 @@ def cmd_robot_embed() raises:
     var t0 = perf_counter_ns()                              # no NVDEC check: the decode's own decoder choice (NVDEC, or plugins/dav1d) reports
     var tmp = String()
     try:
-        fo = fresh_out(out, a.force)
+        fo = fresh_file(out, a.force)
         tmp = fo.write_path
         var entry = plugin_entry(plugin, KIND_EMBEDDER)
         var idx = MomentIndex(embedder_info(entry))

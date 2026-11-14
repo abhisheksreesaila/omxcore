@@ -76,3 +76,4 @@
 - F-241c re-review FAIL (word accounting 3-4x low -> abort inside budget; interrupts leak across threads); F-241d started.
 - e5e5c52 re-review PASS; F-243 done (docstring note added).
 - F-242 started (quick starts in Python / C / shell, types and docstrings, the surface check).
+- F-231d: --out writes checked (full disk, no /proc: OMX_E_IO naming --out, nothing left), plain mx sql --out through FreshOut, made folders removed on failure, ON-comma FROM items; waiting on review.

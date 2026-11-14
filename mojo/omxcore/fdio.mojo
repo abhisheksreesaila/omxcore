@@ -1,0 +1,67 @@
+"""F-231d: writes that say when they failed. Mojo's FileHandle.write aborts the process on a failed write() (a full disk: `ABORT:
+file.mojo write() syscall failed`) and does not finish a short one, so a file the engine or `mx` must not leave cut goes through
+`write_all` (every byte written or the errno of the write that failed, EINTR retried) and `sync_fd` (fsync: an error the file system
+reports only at the end, NFS or a full thin volume)."""
+from std.ffi import external_call, get_errno
+from std.sys import CompilationTarget
+
+comptime _EINTR = 4
+comptime _ENOSPC = 28
+
+
+def last_errno() -> Int:
+    """The calling thread's errno."""
+    return Int(get_errno().value)
+
+
+def errno_text(err: Int) -> String:
+    """A failed write's errno in words."""
+    if err == _ENOSPC:
+        return "no space left on the device"
+    if err == 5:
+        return "an I/O error on the device"
+    if err == 27:
+        return "the file is too big for the file system"
+    comptime if CompilationTarget.is_linux():
+        if err == 122:
+            return "over the disk quota"
+    else:
+        if err == 69:
+            return "over the disk quota"
+    if err == 13 or err == 1:
+        return "no permission to write it"
+    if err == 30:
+        return "the file system is read-only"
+    return "the write failed (errno " + String(err) + ")"
+
+
+def write_error(path: String, err: Int) -> String:
+    return "couldn't write `" + path + "`: " + errno_text(err)
+
+
+def write_all(fd: Int, addr: Int, count: Int) -> Int:
+    """Writes `count` bytes at `addr` to `fd`: 0 when all were written, else the errno of the write that failed (a write that writes
+    nothing is the device being full: ENOSPC). The caller keeps the bytes alive for the call."""
+    var done = 0
+    while done < count:
+        var n = external_call["write", Int](fd, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr + done), count - done)
+        if n < 0:
+            var err = last_errno()
+            if err == _EINTR:
+                continue
+            return err if err != 0 else _ENOSPC
+        if n == 0:
+            return _ENOSPC
+        done += n
+    return 0
+
+
+def sync_fd(fd: Int) -> Int:
+    """fsync(fd): 0, or its errno (EINVAL, a file that cannot be synced, such as a pipe, counts as done)."""
+    while True:
+        if external_call["fsync", Int32](Int32(fd)) == 0:
+            return 0
+        var err = last_errno()
+        if err == _EINTR:
+            continue
+        return 0 if err == 22 else err
