@@ -209,6 +209,7 @@ def _table_bytes(table: SharedTable) -> Int:
     var n = 0
     for c in range(table.columns()):
         n += 8 * max(table.rows(), 1) + len(table._table[].cols[c].validity)
+        n += 4 * len(table._table[].cols[c].vecs)            # F-224: a VECTOR column's float32 values, one buffer
     return n
 
 
@@ -217,11 +218,13 @@ struct _GpuMemory(Movable):
     var ctx: DeviceContext
     var data: List[DeviceBuffer[DType.int64]]
     var valid: List[DeviceBuffer[DType.uint8]]       # only the columns that have nulls
+    var vecs: List[DeviceBuffer[DType.float32]]      # F-224: only the VECTOR columns, rows * dim float32 each
 
     def __init__(out self, var ctx: DeviceContext):
         self.ctx = ctx^
         self.data = List[DeviceBuffer[DType.int64]]()
         self.valid = List[DeviceBuffer[DType.uint8]]()
+        self.vecs = List[DeviceBuffer[DType.float32]]()
 
 
 struct _Resident(Movable):
@@ -293,6 +296,7 @@ struct _DeviceState(Movable):
     var bytes: Int
     var data_addr: List[Int]
     var valid_addr: List[Int]                        # 0: the column has no nulls
+    var vec_addr: List[Int]                          # F-224: a VECTOR column's float32 buffer on the device; 0 for every other kind
     var gpu: Int                                     # address of the _GpuMemory (0: none, or released)
     var resident: Bool                               # F-189: the columns are on the device (False: too big for the budget, queries upload row ranges)
     var need: Int                                    # the bytes a whole upload takes
@@ -310,6 +314,7 @@ struct _DeviceState(Movable):
         self.res = 0
         self.data_addr = List[Int]()
         self.valid_addr = List[Int]()
+        self.vec_addr = List[Int]()
         self.gpu = 0
 
     def _free_gpu(mut self):
@@ -384,6 +389,15 @@ struct DeviceTable(ImplicitlyCopyable):
                         s.bytes += nbytes
                     else:
                         s.valid_addr.append(0)
+                    var nv = len(table._table[].cols[c].vecs)
+                    if nv > 0:                               # F-224: a VECTOR column goes up once as one float32 buffer
+                        var fb = ctx.enqueue_create_buffer[DType.float32](nv)
+                        ctx.enqueue_copy(dst_buf=fb, src_ptr=table._table[].cols[c].vecs.unsafe_ptr())
+                        s.vec_addr.append(Int(fb.unsafe_ptr()))
+                        mem[].vecs.append(fb^)
+                        s.bytes += 4 * nv
+                    else:
+                        s.vec_addr.append(0)
                 ctx.synchronize()                            # the host columns may be freed or changed after this returns
                 s.resident = True
             except e:
@@ -393,8 +407,10 @@ struct DeviceTable(ImplicitlyCopyable):
                     pass
                 mem[].data = List[DeviceBuffer[DType.int64]]()          # what went up is given back
                 mem[].valid = List[DeviceBuffer[DType.uint8]]()
+                mem[].vecs = List[DeviceBuffer[DType.float32]]()
                 s.data_addr = List[Int]()
                 s.valid_addr = List[Int]()
+                s.vec_addr = List[Int]()
                 s.bytes = 0
                 s.oom_free = max(gpu_free_bytes(ctx), 1)
         else:
@@ -469,6 +485,31 @@ struct DeviceTable(ImplicitlyCopyable):
 
     def validity_address(self, c: Int) -> Int:
         return self._s[].valid_addr[c]
+
+    def vector_address(self, c: Int) -> Int:
+        """F-224: the device address of VECTOR column `c`'s rows * dim float32 values (row-major, as on the host); 0 for any other
+        kind, a table that is not resident, or one with no rows."""
+        if not self.is_resident() or c >= len(self._s[].vec_addr):
+            return 0
+        return self._s[].vec_addr[c]
+
+    def copy_vectors_to(self, c: Int, mut out: List[Float32]) raises:
+        """F-224: copies VECTOR column `c` back from the device into `out` (resized to rows * dim): a check that the upload is the column."""
+        comptime if HAS_GPU:
+            var a = self.vector_address(c)
+            if a == 0:
+                raise Error("column " + String(c) + " has no vectors on the device")
+            var n = len(self._s[].table._table[].cols[c].vecs)
+            out.resize(n, 0)
+            var mem = UnsafePointer[_GpuMemory, MutAnyOrigin](unsafe_from_address=self._s[].gpu)
+            for i in range(len(mem[].vecs)):
+                if Int(mem[].vecs[i].unsafe_ptr()) == a:
+                    mem[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=mem[].vecs[i])
+                    mem[].ctx.synchronize()
+                    return
+            raise Error("internal: the vector buffer is not the device table's")
+        else:
+            raise Error(NO_GPU_MESSAGE)
 
     def release(self):
         """Frees the device memory for every copy of this handle (the document closed). Call it when no query on this

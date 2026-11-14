@@ -8,7 +8,7 @@ The binder turns a parsed statement (`sql.mojo`) into a `BoundQuery`:
 It checks types the way DuckDB does for the subset (decimal scales aligned, a string literal read as a DATE next to a
 DATE) and raises with the position of the offending text. Nothing here reads data: the planner and the executor do.
 """
-from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN
+from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR
 from .wide import parse_wide, wide_lo, wide_hi, wide_make, wide_text
 from .parquet import ParquetScan
 from .frame import Frame, Overlay, Formula
@@ -17,7 +17,7 @@ from .csv import days_from_civil, _days_in_month, parse_float_text, F_OK, F_RANG
 from .sql import (SqlStatement, parse_sql, sql_error, closest, lower_ascii, X_INT, X_DEC, X_STR, X_NULL, X_TRUE, X_FALSE,
                   X_DATE, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, EXPLAIN_NONE, SqlExpr, SelectItem,
                   X_SUBIN, X_EXISTS, JK_INNER, JK_LEFT, JK_SEMI, JK_ANTI, JK_ANTI_NA,
-                  X_CASE, X_CAST, X_LIKE, X_DISTINCT, X_INTERVAL, X_ISBOOL)
+                  X_CASE, X_CAST, X_LIKE, X_DISTINCT, X_INTERVAL, X_ISBOOL, X_PARAM)
 from .sqlfn import (TFn, CaseTables, parse_text, ascii_case, tf_kind, char_count, decimal_text, date_text, date_part, date_trunc_days, date_diff_days, add_months, part_code,
                     DP_DAY, DP_EPOCH, TF_LOWER, TF_UPPER, TF_TRIM, TF_SUBSTR, TF_LENGTH, TF_STARTS, TF_ENDS, TF_CONTAINS, TF_LIKE, TF_STRPOS, TF_LEFT, TF_RIGHT,
                     TF_REVERSE, TF_REPLACE)
@@ -509,8 +509,19 @@ def kind_name(kind: Int, scale: Int = 0) -> String:
         return "NULL"
     if kind == 1:
         return "DECIMAL(" + String(scale) + ")"
-    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT"]
+    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
     return names[kind]
+
+
+comptime DOT_REFUSAL = ("dot(v, ?) is read only by nearest-k: `ORDER BY dot(v, ?) DESC LIMIT k` (k at most 512) over one table, the score in the select list, or " +
+                        "`max(dot(v, ?))` per group with GROUP BY one column (docs/omxcore-mojo-api.md, Vectors)")
+comptime PARAM_REFUSAL = "a parameter `?` is read only as the query vector of nearest-k: dot(v, ?) (docs/omxcore-mojo-api.md, Vectors)"
+
+
+def vector_refusal(name: String) -> String:
+    """F-224: what every SQL path that cannot read a VECTOR column says."""
+    return ("column `" + name + "` is a VECTOR: SQL reads it only as nearest-k, `ORDER BY dot(" + name + ", ?) DESC LIMIT k` with the query vector " +
+            "as a parameter (docs/omxcore-mojo-api.md, Vectors); name the other columns instead of `*`")
 
 
 def _is_number_constant(x: BExpr) -> Bool:
@@ -2102,6 +2113,8 @@ struct _Binder(Movable):
         var x = self.st.exprs[ast].copy()
         var name = x.text
         var n = len(x.items)
+        if name == "DOT":                                    # F-225: nearest-k (vecsql.mojo) takes dot() out before binding; anywhere else it is refused
+            raise self.err(ast, DOT_REFUSAL)
         if name == "COALESCE" or name == "IFNULL" or name == "NVL":
             if name != "COALESCE" and n != 2:
                 raise self.err(ast, name.lower() + "() takes two arguments, found " + String(n))
@@ -2264,10 +2277,14 @@ struct _Binder(Movable):
             var c = self.find_column(ast)
             if c >= self.n_stored:
                 return self.formula_column(c - self.n_stored, ast, 0)
+            if self.src_kinds[c] == VECTOR.value:
+                raise self.err(ast, vector_refusal(self.src_names[c]))
             var n = self.mk(B_COL, self.src_kinds[c], self.src_scales[c], -1, -1, Int64(c), String(self.src_names[c]), ast)
             if self.src_kinds[c] == TEXT.value:
                 self.q.rexprs[n].src = c
             return n
+        if kind == X_PARAM:
+            raise self.err(ast, PARAM_REFUSAL)
         if kind == X_NEG:
             var a = self.value(x.a)
             var xa = self.at(a)
@@ -2521,7 +2538,7 @@ def _is_scalar_name(up: String) -> Bool:
     for n in _scalar_names():
         if n == low:
             return True
-    return up == "LCASE" or up == "UCASE" or up == "LEN" or up == "CHAR_LENGTH" or up == "CHARACTER_LENGTH" or up == "PREFIX" or up == "SUFFIX" or \
+    return up == "DOT" or up == "LCASE" or up == "UCASE" or up == "LEN" or up == "CHAR_LENGTH" or up == "CHARACTER_LENGTH" or up == "PREFIX" or up == "SUFFIX" or \
            up == "DATEPART" or up == "DATETRUNC" or up == "DECADE" or up == "QUANTILE_BIN"
 
 

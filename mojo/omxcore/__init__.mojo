@@ -2,7 +2,7 @@
 
 Build: `bash scripts/build_mojo_pkg.sh` -> build/omxcore.mojoc (and build/mxframe.mojoc, the same source under the old name, for one stable release). Tests: `pixi run mojo-test`.
 """
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, take_rows
 from .expr import Expr, col, lit, lit_float, lit_f32, least, greatest
 from .query import (Query, QueryResult, QuantileBins, Agg, sum, count, mean, min_of, max_of, count_distinct, percentile, median, top_k,
                     stddev, stddev_pop, variance, var_pop,

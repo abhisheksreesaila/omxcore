@@ -8,6 +8,10 @@ the kernels read it as an int64 column with no conversion:
   DATE     days since 1970-01-01
   BOOL     0 or 1
   FLOAT    a float64's bits (F-157): `append_float`, `get_float`; -0.0, NaN payloads and subnormals are kept as given
+  VECTOR   F-224: `dim` float32 values a row (`add_vector_column`, `append_vector`, `vector`, `vectors`), stored contiguously
+           row-major in the column's `vecs` beside the slot, which holds 0 (it keeps the row count). A NULL row holds zeros.
+           Only nearest-k SQL (`ORDER BY dot(v, ?) DESC LIMIT k`, docs/omxcore-mojo-api.md "Vectors"), Parquet and the
+           GPU upload read one; every other path raises "column `x` is a VECTOR: ...".
 A null is a cleared bit in the column's validity bitmap (Arrow's layout: bit i of byte i // 8, least significant
 first); its value slot holds 0. A column with no nulls has no bitmap.
 
@@ -31,7 +35,7 @@ struct ColumnKind(Equatable, ImplicitlyCopyable, Writable):
         return self.value != other.value
 
     def write_to(self, mut writer: Some[Writer]):
-        var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT"]
+        var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
         writer.write(names[self.value] if 0 <= self.value < len(names) else "kind " + String(self.value))
 
 
@@ -41,6 +45,8 @@ comptime TEXT = ColumnKind(2)
 comptime DATE = ColumnKind(3)
 comptime BOOL = ColumnKind(4)
 comptime FLOAT = ColumnKind(5)     # float64 (F-157): the value slot holds the float64's bits; the validity layout is the others'
+comptime VECTOR = ColumnKind(6)    # F-224: `dim` float32 values a row in `Column.vecs`; the slot holds 0
+comptime VECTOR_MAX_DIM = 65536    # the widest vector a column takes
 comptime F32_COLUMN = 32           # a FLOAT's `scale` when the file stored 32-bit floats (read widened to float64): SQL compares such a column with a
                                    # literal in 32 bits, as DuckDB does (`l_discount <= 0.07` keeps the rows holding 0.07). 0 for a float64 column.
 
@@ -65,11 +71,15 @@ struct Column(Movable):
     var validity: List[UInt8]          # empty: no nulls
     var nulls: Int
     var dict: ArcPointer[WordDict]     # TEXT: the dictionary (shared between columns that hold the same words)
+    var dim: Int                       # VECTOR: values a row (0 for every other kind)
+    var vecs: List[Float32]            # VECTOR: rows * dim float32 values, row-major (a NULL row holds zeros)
 
-    def __init__(out self, name: String, kind: ColumnKind, scale: Int):
+    def __init__(out self, name: String, kind: ColumnKind, scale: Int, dim: Int = 0):
         self.name = name
         self.kind = kind
         self.scale = scale
+        self.dim = dim
+        self.vecs = List[Float32]()
         self.values = List[Int64]()
         self.high = List[Int64]()
         self.validity = List[UInt8]()
@@ -118,6 +128,8 @@ struct Table(Movable):
         """Adds an empty column; returns its index. A DECIMAL's scale is its number of decimal places."""
         if name in self.by_name:
             raise Error("column `" + name + "` already exists")
+        if kind == VECTOR:
+            raise Error("column `" + name + "`: a VECTOR has a dimension: use add_vector_column(name, dim)")
         if kind.value < 0 or kind.value > 5:
             raise Error("column `" + name + "`: unknown kind " + String(kind.value))
         if kind == FLOAT:
@@ -130,6 +142,22 @@ struct Table(Movable):
         self.by_name[name] = len(self.cols)
         self.cols.append(Column(name, kind, scale))
         return len(self.cols) - 1
+
+    def add_vector_column(mut self, name: String, dim: Int) raises -> Int:
+        """F-224: adds an empty VECTOR column of `dim` float32 values a row; returns its index."""
+        if name in self.by_name:
+            raise Error("column `" + name + "` already exists")
+        if dim < 1 or dim > VECTOR_MAX_DIM:
+            raise Error("column `" + name + "`: a VECTOR's dimension is 1 .. " + String(VECTOR_MAX_DIM) + ", got " + String(dim))
+        self.by_name[name] = len(self.cols)
+        self.cols.append(Column(name, VECTOR, 0, dim))
+        return len(self.cols) - 1
+
+    def has_vectors(self) -> Bool:
+        for c in range(len(self.cols)):
+            if self.cols[c].kind == VECTOR:
+                return True
+        return False
 
     def rows(self) -> Int:
         return len(self.cols[0].values) if len(self.cols) > 0 else 0
@@ -158,8 +186,11 @@ struct Table(Movable):
         return c
 
     def check(self) raises:
-        """Raises when the columns do not all have the same number of rows (or a wide column's upper words are not one per row)."""
+        """Raises when the columns do not all have the same number of rows (or a wide column's upper words are not one per row, or a VECTOR's values are not dim a row)."""
         for c in range(len(self.cols)):
+            if self.cols[c].kind == VECTOR and len(self.cols[c].vecs) != len(self.cols[c].values) * self.cols[c].dim:
+                raise Error("column `" + self.cols[c].name + "` has " + _rows(len(self.cols[c].values)) + " but " + String(len(self.cols[c].vecs)) +
+                            " values (a VECTOR of " + String(self.cols[c].dim) + " holds that many a row)")
             if len(self.cols[c].high) != 0 and len(self.cols[c].high) != len(self.cols[c].values):
                 raise Error("column `" + self.cols[c].name + "` has " + _rows(len(self.cols[c].values)) + " but " + String(len(self.cols[c].high)) + " upper words")
         for c in range(1, len(self.cols)):
@@ -173,6 +204,8 @@ struct Table(Movable):
         """Appends a stored value (scaled for a DECIMAL, a code for TEXT, days for DATE, 0 / 1 for BOOL). A TEXT
         code must be one of the column's words (`add_word`), a BOOL 0 or 1."""
         ref col = self.cols[c]
+        if col.kind == VECTOR:
+            raise Error("column `" + col.name + "` is a VECTOR: append its rows with append_vector or append_vectors")
         if col.kind == TEXT and (value < 0 or value >= Int64(len(col.dict[].words))):
             raise Error("column `" + col.name + "`: code " + String(value) + " is not one of its " +
                         String(len(col.dict[].words)) + " words")
@@ -187,7 +220,36 @@ struct Table(Movable):
         self.cols[c].push(Int64(value.to_bits()), True)
 
     def append_null(mut self, c: Int):
+        if self.cols[c].kind == VECTOR:                     # a NULL vector row holds zeros, so the buffer stays dim values a row
+            for _ in range(self.cols[c].dim):
+                self.cols[c].vecs.append(0)
         self.cols[c].push(0, False)
+
+    def append_vector(mut self, c: Int, values: List[Float32]) raises:
+        """F-224: appends one row of a VECTOR column (exactly `dim(c)` values; copied)."""
+        if self.cols[c].kind != VECTOR:
+            raise Error("column `" + self.cols[c].name + "` is " + String(self.cols[c].kind) + ", not VECTOR")
+        if len(values) != self.cols[c].dim:
+            raise Error("column `" + self.cols[c].name + "` is a VECTOR of " + String(self.cols[c].dim) + ": a row of " + String(len(values)) + " values")
+        self.cols[c].vecs.extend(values.copy())
+        self.cols[c].push(0, True)
+
+    def append_vectors(mut self, c: Int, data: UnsafePointer[Float32, _], count: Int) raises:
+        """F-224: appends `count` rows from a raw row-major float32 buffer of count * dim(c) values (one copy into the column,
+        no per-row work). The caller keeps `data` alive for the call."""
+        if self.cols[c].kind != VECTOR:
+            raise Error("column `" + self.cols[c].name + "` is " + String(self.cols[c].kind) + ", not VECTOR")
+        if count < 0:
+            raise Error("append_vectors: a negative count")
+        ref col = self.cols[c]
+        var n = count * col.dim
+        var at = len(col.vecs)
+        col.vecs.resize(at + n, 0)
+        var dst = col.vecs.unsafe_ptr() + at
+        for i in range(n):
+            dst[i] = data[i]
+        for _ in range(count):
+            col.push(0, True)
 
     def add_word(mut self, c: Int, word: String) raises -> Int:
         """A TEXT column's code for `word`, adding it to the dictionary when new (no row is added): load a
@@ -220,6 +282,21 @@ struct Table(Movable):
     def get_float(self, c: Int, row: Int) -> Float64:
         """A FLOAT cell (a null reads 0.0: ask `is_null`)."""
         return Float64(from_bits=UInt64(self.cols[c].values[row]))
+
+    def dim(self, c: Int) -> Int:
+        """A VECTOR column's values a row (0 for every other kind)."""
+        return self.cols[c].dim
+
+    def vector(self, c: Int, row: Int) -> Span[Float32, origin_of(self)]:
+        """F-224: row `row` of a VECTOR column, without a copy (zeros for a NULL: ask `is_null`), valid until the column next changes."""
+        var d = self.cols[c].dim
+        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self.cols[c].vecs.unsafe_ptr()) + 4 * row * d)
+        return Span[Float32, origin_of(self)](unsafe_ptr=p, length=d)
+
+    def vectors(self, c: Int) -> Span[Float32, origin_of(self)]:
+        """F-224: a VECTOR column's rows * dim values, row-major, without a copy."""
+        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self.cols[c].vecs.unsafe_ptr()))
+        return Span[Float32, origin_of(self)](unsafe_ptr=p, length=len(self.cols[c].vecs))
 
     def is_wide(self, c: Int) -> Bool:
         """Whether the column holds a total past int64 (F-192): `get` is then only the lower 64 bits; `get_high` the upper ones."""
@@ -302,6 +379,23 @@ struct SharedTable(ImplicitlyCopyable):
     def get_float(self, c: Int, row: Int) -> Float64:
         return self._table[].get_float(c, row)
 
+    def dim(self, c: Int) -> Int:
+        return self._table[].cols[c].dim
+
+    def has_vectors(self) -> Bool:
+        return self._table[].has_vectors()
+
+    def vector(self, c: Int, row: Int) -> Span[Float32, origin_of(self)]:
+        """F-224: row `row` of a VECTOR column, without a copy; lives no longer than this handle."""
+        var d = self._table[].cols[c].dim
+        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].vecs.unsafe_ptr()) + 4 * row * d)
+        return Span[Float32, origin_of(self)](unsafe_ptr=p, length=d)
+
+    def vectors(self, c: Int) -> Span[Float32, origin_of(self)]:
+        """F-224: a VECTOR column's rows * dim values, row-major, without a copy; lives no longer than this handle."""
+        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].vecs.unsafe_ptr()))
+        return Span[Float32, origin_of(self)](unsafe_ptr=p, length=len(self._table[].cols[c].vecs))
+
     def is_wide(self, c: Int) -> Bool:
         return self._table[].is_wide(c)
 
@@ -330,6 +424,36 @@ struct SharedTable(ImplicitlyCopyable):
 
     def code_of(self, c: Int, word: String) -> Int:
         return self._table[].code_of(c, word)
+
+
+def take_rows(t: SharedTable, rows: List[Int], cols: List[Int] = List[Int]()) raises -> Table:
+    """F-224: a new table of `t`'s rows `rows` (in that order, repeats allowed) and columns `cols` (empty: every column), every kind
+    including VECTOR: values, nulls, a wide column's upper words, TEXT columns sharing `t`'s dictionaries."""
+    var which = cols.copy()
+    if len(which) == 0:
+        for c in range(t.columns()):
+            which.append(c)
+    var n = t.rows()
+    for r in rows:
+        if r < 0 or r >= n:
+            raise Error("take_rows: row " + String(r) + " is outside the table's " + _rows(n))
+    var out = Table()
+    for c in which:
+        ref src = t._table[].cols[c]
+        var oc = out.add_vector_column(src.name, src.dim) if src.kind == VECTOR else out.add_column(src.name, src.kind, scale=src.scale)
+        ref dst = out.cols[oc]
+        if src.kind == TEXT:
+            dst.dict = src.dict
+        var wide = len(src.high) > 0
+        for r in rows:
+            dst.push(src.values[r], not src.is_null(r))
+            if wide:
+                dst.high.append(src.high[r])
+            if src.kind == VECTOR:
+                var p = src.vecs.unsafe_ptr() + r * src.dim
+                for d in range(src.dim):
+                    dst.vecs.append(p[d])
+    return out^
 
 
 def _rows(n: Int) -> String:

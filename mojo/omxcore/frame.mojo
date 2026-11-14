@@ -23,7 +23,7 @@ would hold the file) and `save(path)` streams the edited file out, a row group a
 from std.collections import Dict, Set
 from std.memory import ArcPointer
 from .job import JobCtl, STAGE_WRITE, STAGE_SORT      # F-175
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from .expr import (Expr, Node, col, least, greatest, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG,
                    N_LEAST, N_GREATEST, N_LT, N_LE, N_GT, N_GE, N_EQ, N_NE, N_AND, N_OR, N_NOT, N_BOOL2INT, N_SCALE_TO)
 from .csv import _parse_int, _parse_decimal, _parse_date, _parse_bool, _parse_float, F_OK, F_RANGE, F_NAN_BITS
@@ -172,6 +172,12 @@ def _chunk_bytes(t: Table) -> Int:
     return len(t.cols[0].values) * 8 + len(t.cols[0].validity)
 
 
+@fieldwise_init
+struct _Checked(ImplicitlyCopyable):
+    """F-224: the table a Frame is made over has been checked to hold no VECTOR column."""
+    pass
+
+
 struct Frame(Movable):
     var base: SharedTable                 # the shared table; over a scan, its schema (columns, no rows)
     var scan: Optional[ParquetScan]       # set: the base rows are this file's, read a row group at a time
@@ -191,7 +197,14 @@ struct Frame(Movable):
     var redo_rows: List[List[Int64]]      # the appended rows that undo took back, the next to redo last
     var swaps: List[List[Formula]]        # per formula step: the formulas on the other side of it (undo and redo swap them in)
 
-    def __init__(out self, base: SharedTable):
+    def __init__(out self, base: SharedTable) raises:
+        for c in range(base.columns()):                  # F-224: an edit holds one Int64 a cell; a VECTOR row is dim float32 values
+            if base.kind(c) == VECTOR:
+                raise Error("column `" + base.name(c) + "` is a VECTOR: a Frame cannot hold VECTOR columns yet (query the table with SQL, or build the Frame over the other columns)")
+        self = Self(base, _Checked())
+
+    def __init__(out self, base: SharedTable, _ok: _Checked):
+        """(A table already known to hold no VECTOR column: a scan's schema, a snapshot of a frame.)"""
         self.base = base
         self.scan = None
         self.nbase = base.rows()
@@ -215,7 +228,7 @@ struct Frame(Movable):
 
     def __init__(out self, scan: ParquetScan):
         """A session over a Parquet file that stays on disk: the same API as `Frame(shared)`."""
-        self = Self(scan.schema)
+        self = Self(scan.schema, _Checked())
         self.scan = scan.copy()
         self.nbase = scan.rows()
         var at = 0
