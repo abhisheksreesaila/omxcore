@@ -63,3 +63,4 @@
 - F-241b merged (cbd8010): 384 default + 100 robotics robot tests pass on main; full Mojo suite and review started.
 - F-236c re-review PASS; to("cpu") host check + nits fixed; F-236c done.
 - F-241b review FAIL (VECTOR NULL rows bypass the import budget -> alloc abort); F-241c started.
+- Main full Mojo suite after F-241b merge: 60/60 pass.
