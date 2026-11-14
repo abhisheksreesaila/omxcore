@@ -85,3 +85,4 @@
 - W9 merged (f874377; quick-start page regenerated 12fa433): 346 default + 120 robotics site/example tests pass; review started.
 - W9 review FAIL (C API page overflows at true 375 px; the phone test measured 500 px; mx robot error output described wrongly); W9b started (also rewording the unbacked 'SIMD decode' claim in docs/mojo-engine.md).
 - F-231d: --out writes checked (full disk, no /proc: OMX_E_IO naming --out, nothing left), plain mx sql --out through FreshOut, made folders removed on failure, ON-comma FROM items; waiting on review.
+- F-231d merged (08f3b4a): mx + library rebuilt; 2461 default tests pass on main; full Mojo suite and review started.
