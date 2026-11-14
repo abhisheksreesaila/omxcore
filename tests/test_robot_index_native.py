@@ -390,3 +390,27 @@ def test_search_timings(robot, idx, ref):
             out[f"{dev}/{label}"] = round(min(ts) * 1e3, 3)
     print("F-237 native search ms (best of 15):", out)
     assert all(v < 200 for v in out.values()), out
+
+
+def test_threads_searching_one_index(robot, ref):
+    """F-237 review: 8 threads searching one index on the GPU aborted the process (ctypes releases the GIL; the handle is one thread
+    at a time). The facade serialises calls on an index: every thread gets the single-thread answer, on a fresh index too."""
+    import threading
+    q = query_vector(ref)
+    for dev in devices(robot):
+        fresh = robot.load_index(INDEX)                  # fresh: the first searches also race to build the device copy
+        got, errors = [], []
+
+        def run():
+            try:
+                for _ in range(10):
+                    got.append(fresh.search(vector=q, k=20, device=dev).to_pylist())
+            except Exception as e:                       # noqa: BLE001
+                errors.append(e)
+        ts = [threading.Thread(target=run) for _ in range(8)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        assert not errors, errors
+        want = fresh.search(vector=q, k=20, device=dev).to_pylist()
+        assert len(got) == 80 and all(g == want for g in got), dev
+        fresh.close()

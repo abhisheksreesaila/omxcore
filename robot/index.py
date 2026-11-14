@@ -14,7 +14,9 @@ pyarrow Expression or a boolean mask (the caller's own filter) into the keep bit
 from __future__ import annotations
 
 import ctypes as C
+import functools
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -86,6 +88,16 @@ def _plain(t: pa.Table) -> pa.Table:
     return pa.table(cols)
 
 
+def _locked(f):
+    """One call into the engine on this index at a time (F-237 review: the C handle is one thread at a time, but ctypes releases
+    the GIL, so 8 threads searching one index on the GPU raced and aborted the process)."""
+    @functools.wraps(f)
+    def w(self, *a, **k):
+        with self._mutex:
+            return f(self, *a, **k)
+    return w
+
+
 class Index(_lib._Handle):
     """A moments index (`omx_index`): the moments table (dataset, robot, episode, t, task, seconds, vector), the embedder that
     made the vectors, and the engine's ranking over them.
@@ -120,6 +132,14 @@ class Index(_lib._Handle):
 
     load = open
 
+    @property
+    def _mutex(self) -> threading.RLock:
+        m = self.__dict__.get("_mx")
+        if m is None:
+            m = self.__dict__.setdefault("_mx", threading.RLock())   # (setdefault: two first callers get one lock)
+        return m
+
+    @_locked
     def close(self):
         if not self.closed:
             _L().omx_index_free(self._h)
@@ -131,6 +151,7 @@ class Index(_lib._Handle):
         except Exception:
             pass
 
+    @_locked
     def __len__(self) -> int:
         return _L().omx_index_rows(self._live())
 
@@ -141,15 +162,18 @@ class Index(_lib._Handle):
         return f"<Index {len(self)} moments, {self.episode_count} episodes, {self.dim}-d, {e['model_id'] if e else 'no embedder'}>"
 
     @property
+    @_locked
     def dim(self) -> int:
         return _L().omx_index_dim(self._live())
 
     @property
+    @_locked
     def episode_count(self) -> int:
         """The (dataset, episode) groups the moments name: an episode search's `row` is one of 0 .. episode_count - 1."""
         return _L().omx_index_episodes(self._live())
 
     @property
+    @_locked
     def embedder(self) -> dict | None:
         """The embedder the index records (`{"model_id", "dim", "normalized"[, "plugin", "plugin_version"]}`, as the file holds
         it), or None for a pool that records none."""
@@ -157,16 +181,19 @@ class Index(_lib._Handle):
         return json.loads(raw) if raw else None
 
     @property
+    @_locked
     def embedder_json(self) -> str:
         """The `omxcore.embedder` metadata exactly as recorded ("" when none)."""
         return (_L().omx_index_embedder_json(self._live()) or b"").decode()
 
+    @_locked
     def check_embedder(self, embedder) -> None:
         """EmbedderMismatch unless `embedder`'s vectors can search this index (its model, when one is recorded, and its width)."""
         info, keep = _info_struct(embedder)
         _lib._check(_L().omx_index_check_embedder(self._live(), C.byref(info)))
 
     @property
+    @_locked
     def table(self) -> pa.Table:
         """The moments table (zero copy: the engine's buffers)."""
         h = C.c_void_p()
@@ -174,6 +201,7 @@ class Index(_lib._Handle):
         with _lib.Result(h) as r:
             return r.to_arrow()
 
+    @_locked
     def save(self, path) -> Path:
         """Parquet, the embedder under `omxcore.embedder` (byte for byte as it was read). Returns the path."""
         p = Path(path)
@@ -181,6 +209,7 @@ class Index(_lib._Handle):
         _lib._check(_L().omx_index_save(self._live(), str(p).encode()))
         return p
 
+    @_locked
     def add(self, ds, episodes, t, vectors, *, dataset: str | None = None) -> "Index":
         """Append moments of `ds` (a `robot.open` Dataset, or a native one): episodes[i] at t[i] seconds with vectors[i]. The
         `dataset` column is `dataset` (default: the repo id `robot.open` resolved). Returns self."""
@@ -242,6 +271,7 @@ class Index(_lib._Handle):
             raise EmbedderMismatch(f"a query vector of shape {q.shape}; the index holds {self.dim}-wide vectors")
         return np.ascontiguousarray(q)
 
+    @_locked
     def search(self, *, like=None, phrase: str | None = None, vector=None, where=None, k: int = 10, unit: str = "episode",
                embedder=None, exclude_examples: bool = True, device: str = "auto", keep=None) -> pa.Table:
         """The top k, best first, as a pyarrow Table: dataset, episode, task, robot, score, row (+ t for unit="moment").
