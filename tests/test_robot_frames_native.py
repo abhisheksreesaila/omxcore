@@ -283,11 +283,21 @@ def _malformed(tmp_path):
         "mdhd_short": (_replace(moov, [b"trak", b"mdia", b"mdhd"], (12).to_bytes(4, "big") + b"mdhd" + bytes(4)),
                        "`mdhd` box is too short"),
     }
+    # re-review (2026-11-13): 64-bit offsets and sizes near 2^63 must not overflow the checks
+    s, n = _chain(moov, _STBL + [b"stco"])[-1]
+    count = int.from_bytes(moov[s + 12:s + 16], "big")
+    offs = [int.from_bytes(moov[s + 16 + 4 * k:s + 20 + 4 * k], "big") for k in range(count)]
+    offs[0] = 2**63 - 1
+    co64 = (16 + 8 * count).to_bytes(4, "big") + b"co64" + bytes(4) + count.to_bytes(4, "big") + b"".join(o.to_bytes(8, "big") for o in offs)
+    cases["co64_offset_2^63"] = (_replace(moov, _STBL + [b"stco"], co64), "lies past the end of the file")
     out = {}
     for name, (m, msg) in cases.items():
         f = tmp_path / f"{name}.mp4"
         f.write_bytes(ftyp + m)                         # no media data: every table is checked before the byte ranges
         out[name] = (f, msg)
+    f = tmp_path / "moov_size_2^63.mp4"                 # a top-level box whose 64-bit size is 2^63 - 1
+    f.write_bytes(ftyp + (1).to_bytes(4, "big") + b"moov" + (2**63 - 1).to_bytes(8, "big") + bytes(96 - len(ftyp) if len(ftyp) < 96 else 8))
+    out["moov_size_2^63"] = (f, "bad top-level box")
     f = tmp_path / "truncated_faststart.mp4"
     f.write_bytes(_faststart_truncated(path, boxes, ftyp, moov, 4 << 20))
     out["truncated_faststart"] = (f, "lies past the end of the file")

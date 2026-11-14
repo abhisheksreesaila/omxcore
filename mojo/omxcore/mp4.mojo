@@ -78,6 +78,8 @@ struct Mp4Video(Movable):
         silent clamping; a caller that wants the last frame for late times clamps first (as robot/decode.py does)."""
         if not (t == t):
             raise Error("video: a requested time is NaN")
+        if len(self.display) == 0:
+            raise Error("video: `" + self.path + "` has no video samples")
         var want = t * Float64(self.timescale) + 1e-6 * Float64(self.timescale)
         if want > Float64(self.end) + 2e-6 * Float64(self.timescale):
             raise Error("video: time " + String(t) + " s is past the end of `" + self.path + "` (" +
@@ -187,7 +189,7 @@ def _boxes(b: List[UInt8], start: Int, end: Int) raises -> List[_Box]:
             hdr = 16
         elif size == 0:
             size = end - i
-        if size < hdr or i + size > end:
+        if size < hdr or size > end - i:                 # (subtraction: `i + size` overflows for a 64-bit size near 2^63)
             raise Error("mp4: a box runs past its parent (corrupt file)")
         out.append(_Box(_fourcc(b, i + 4), i, i + hdr, i + size))
         i += size
@@ -247,7 +249,7 @@ def _moov_bytes(path: String, mut file_size: Int) raises -> List[UInt8]:
             n = _u64(h, 8)
         elif n == 0:
             n = size - i
-        if n < 8 or i + n > size:
+        if n < 8 or n > size - i:                        # (subtraction: `i + n` overflows for a 64-bit size near 2^63)
             raise Error("`" + path + "` is not an MP4 file (bad top-level box)")
         if kind == "ftyp":
             seen_ftyp = True
@@ -442,6 +444,8 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
                     if edur < 0 or edur > TOO_LATE // v.timescale:
                         raise Error("mp4: the `elst` box has an empty edit of " + String(edur) + " ticks (corrupt file)")
                     delay += edur * v.timescale // max(movie_scale, 1)
+                    if delay > TOO_LATE:                         # each step: many empty edits must not overflow the sum
+                        raise Error("mp4: the `elst` box delays the track past 2^52 ticks (corrupt file)")
                 else:
                     used += 1
                     shift = media
@@ -477,7 +481,7 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
 
     # every sample's bytes inside the file (checked last, so a broken table above reports itself first)
     for i in range(n):
-        if v.offset[i] < 0 or v.offset[i] + v.size[i] > file_size:
+        if v.offset[i] < 0 or v.size[i] < 0 or v.offset[i] > file_size or v.size[i] > file_size - v.offset[i]:   # no overflow
             raise Error("mp4: sample " + String(i) + " (bytes " + String(v.offset[i]) + ".." +
                         String(v.offset[i] + v.size[i]) + ") lies past the end of the file (" + String(file_size) +
                         " bytes): the file is truncated or corrupt")

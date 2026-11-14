@@ -155,6 +155,7 @@ comptime _Fn2 = def(Int, Int) thin abi("C") -> Int32
 comptime _FnMake = def(_IntOut, Int) thin abi("C") -> Int32
 comptime _FnMap = def(Int, Int32, UnsafePointer[UInt64, MutAnyOrigin], UnsafePointer[UInt32, MutAnyOrigin], Int) thin abi("C") -> Int32
 comptime _FnUnmap = def(Int, UInt64) thin abi("C") -> Int32
+comptime _FnCtxCur = def(_IntOut) thin abi("C") -> Int32
 
 
 def _sym[FT: TrivialRegisterPassable](lib: OwnedDLHandle, name: String) raises -> FT:
@@ -474,7 +475,8 @@ struct VideoDecoder(Movable):
         try:
             with self.ctx.push_context():
                 var cur = Int(0)
-                var rc = self._cuda.get_function[Int32]("cuCtxGetCurrent")(Int(UnsafePointer(to=cur)))
+                var ctx_current = _sym[_FnCtxCur](self._cuda, "cuCtxGetCurrent")
+                var rc = ctx_current(_IntOut(unsafe_from_address=Int(UnsafePointer(to=cur))))
                 if rc != 0 or cur == 0:
                     raise Error("video: no current CUDA context on the engine's DeviceContext (CUresult " + String(rc) + ")")
                 var lock = Int(0)
@@ -590,6 +592,8 @@ struct VideoDecoder(Movable):
         st[].out_len = max(n, 1) * 3 * w * h
         st[].frame_bytes = 3 * w * h
         with self.ctx.push_context():
+            if self._parser == 0:              # a failed reset left the session without one
+                self._new_parser()
             try:
                 # decode order: the samples needed, each run started at the keyframe before it
                 var need = List[Int](capacity=n)
@@ -618,7 +622,10 @@ struct VideoDecoder(Movable):
                 st[].err = String()
                 st[].out = 0
                 st[].out_len = 0
-                self._new_parser()
+                try:
+                    self._new_parser()
+                except e2:
+                    raise Error(String(e) + " (and the decoder could not be reset: " + String(e2) + ")")
                 raise e^
         var missing = 0
         for i in range(n):
