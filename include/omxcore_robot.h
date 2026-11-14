@@ -287,6 +287,23 @@ omx_status omx_result_vectors(const omx_result *r, int64_t c, float *dst, int64_
 int64_t    omx_result_word_count(const omx_result *r, int64_t c);     /* a TEXT column's dictionary size */
 const char *omx_result_word(omx_result *r, int64_t c, int64_t code);  /* dictionary word `code`, valid until omx_result_free; NULL on an error */
 
+/* ---- export a LeRobot v3 dataset (F-229) -----------------------------------------------------------------------------
+ * The chosen episodes, or time ranges of them, written as a LeRobot v3 dataset that `lerobot` loads unchanged, in folder
+ * out_dir (made when absent; it must be empty, and not inside the source's folder). Video is never cut or re-encoded: the
+ * source MP4 files are hard-linked (else copied) at their original chunk / file paths and each new episode points at its
+ * original span of them. Data rows are renumbered (episode_index 0..n-1 in the order given, a contiguous index) into one
+ * Parquet file; per-episode stats, meta/stats.json and meta/info.json are recomputed; meta/tasks.parquet is copied.
+ * Errors: OMX_E_ARG (n outside 1 .. 2^24, a NULL array, no such episode, an episode listed twice, a range with a NaN, t1 <= t0
+ * or no rows, out_dir not an empty folder or inside the source), OMX_E_IO (a file could not be read or written), OMX_E_FORMAT
+ * (a video file outside the dataset's folder). Nothing is written when the arguments are refused; an I/O error leaves what was
+ * written. The rules in full: docs/omxcore-mojo-api.md section 8f. */
+omx_status omx_dataset_export(omx_dataset *d, const int64_t *episodes, int64_t n, const char *out_dir);
+/* The moments form: range i is the rows of episodes[i] with t0[i] <= timestamp < t1[i] (seconds from the episode's start),
+ * re-based as new episode i (frame_index from 0, timestamp from 0), its video span moved to start at its first frame.
+ * An episode may appear in several ranges. */
+omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, const double *t0, const double *t1, int64_t n,
+                                      const char *out_dir);
+
 #ifdef __cplusplus
 }
 #endif

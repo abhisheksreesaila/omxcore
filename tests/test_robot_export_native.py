@@ -1,0 +1,205 @@
+"""F-229: a LeRobot v3 dataset exported by the engine (robot/export.mojo through the C interface: omxcore.robot.native.Dataset.export)
+- loads in lerobot 0.7's LeRobotDataset, and every checked frame, action, state, timestamp and task equals what lerobot reads from the
+  source dataset (frames bit for bit: the video is linked, not re-encoded, D-R11);
+- equals the Python reference's export (robot/exporter.py) of the same episodes: the data file table for table (types and values), the
+  episodes file's non-stats columns, info.json but `exported_from`, tasks.parquet byte for byte, stats.json and the per-episode stats
+  within float32 rounding (the engine stores per-episode stats as list<float>);
+- the moments form: ranges (episode, t0, t1) load in lerobot, each row's frame equals the source's frame at the same time;
+- every refusal, with nothing written.
+Robotics env: `pixi run -e robotics bash scripts/run_tests.sh tests/test_robot_export_native.py`.
+"""
+import filecmp
+import json
+import os
+import time
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from robot_common import SO100, torch
+from capi_common import build_lib
+from omxcore import robot
+
+LIBERO = "lerobot/libero"
+CASES = [(SO100, [31, 4, 17]), (LIBERO, [900, 12])]
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the GPU")
+
+
+@pytest.fixture(scope="module")
+def native():
+    build_lib()
+    from omxcore.robot import native
+    return native
+
+
+def _open(native, repo):
+    try:
+        ref = robot.open_lerobot(repo)
+    except Exception as e:                                        # not downloaded and no network: skip, as the other robot tests do
+        pytest.skip(f"{repo}: {e}")
+    return ref, native.Dataset(ref.root)
+
+
+def _lerobot(root, repo_id="local/export"):
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    return LeRobotDataset(repo_id, root=root)
+
+
+def _data_table(root):
+    files = sorted((root / "data").rglob("*.parquet"))
+    assert len(files) == 1
+    return pq.read_table(files[0])
+
+
+def _episodes_table(root):
+    return pq.read_table(root / "meta/episodes/chunk-000/file-000.parquet")
+
+
+@pytest.mark.parametrize("repo,episodes", CASES)
+def test_lerobot_loads_the_native_export(native, tmp_path, repo, episodes):
+    ref, ds = _open(native, repo)
+    t = time.perf_counter()
+    out = ds.export(tmp_path / "native", episodes=episodes)
+    secs = time.perf_counter() - t
+    t = time.perf_counter()
+    want_out = robot.export(ref, episodes, tmp_path / "ref")
+    ref_secs = time.perf_counter() - t
+    print(f"\n{repo}: native export {secs * 1000:.0f} ms, Python reference {ref_secs * 1000:.0f} ms ({len(episodes)} episodes)")
+
+    got = _lerobot(out)
+    source = _lerobot(ref.root, repo)
+    lengths = [ref.episode(e)["length"] for e in episodes]
+    assert got.num_episodes == len(episodes) and len(got) == sum(lengths)
+    starts = np.cumsum([0] + lengths)
+    for new, e in enumerate(episodes):
+        for fi in (0, lengths[new] // 2, lengths[new] - 1):
+            item = got[int(starts[new] + fi)]
+            want = source[int(ref.episode(e)["dataset_from_index"] + fi)]
+            assert int(want["episode_index"]) == e and int(want["frame_index"]) == fi
+            assert int(item["episode_index"]) == new and int(item["frame_index"]) == fi and int(item["index"]) == starts[new] + fi
+            assert item["task"] == want["task"] == ref.episode(e)["task"]
+            for k in ("action", "observation.state", "timestamp", "task_index"):
+                assert torch.equal(item[k], want[k]), k                  # bit for bit
+            for cam in ref.cameras:                                     # the same frame through lerobot's own loader, D-R11
+                assert torch.equal(item[cam], want[cam]), cam
+
+    # equal to the Python reference's export
+    mine, theirs = _data_table(out), _data_table(want_out)
+    src_schema = pq.read_schema(ref.data_files()[0]).remove_metadata()
+    assert mine.schema.remove_metadata() == src_schema, "the source's Arrow types (list<float>, float, int64)"
+    assert mine.replace_schema_metadata(None).equals(theirs.replace_schema_metadata(None)), "the data rows equal the reference's"
+    me, te = _episodes_table(out), _episodes_table(want_out)
+    plain = [c for c in te.column_names if not c.startswith("stats/")]
+    assert [c for c in me.column_names if not c.startswith("stats/")] == plain
+    assert me.select(plain).equals(te.select(plain)), "the episodes file equals the reference's (stats aside)"
+    assert sorted(me.column_names) == sorted(te.column_names)
+    for c in te.column_names:
+        if c.startswith("stats/"):
+            a = np.asarray(me[c].to_pylist(), np.float64)
+            b = np.asarray(te[c].to_pylist(), np.float64)
+            np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-6, err_msg=c)  # float32 of the same float64 stats
+    a_info = json.loads((out / "meta/info.json").read_text())
+    b_info = json.loads((want_out / "meta/info.json").read_text())
+    assert a_info.pop("exported_from")["episodes"] == b_info.pop("exported_from")["episodes"] == episodes
+    assert a_info == b_info
+    assert filecmp.cmp(out / "meta/tasks.parquet", want_out / "meta/tasks.parquet", shallow=False)
+    a_st = json.loads((out / "meta/stats.json").read_text())
+    b_st = json.loads((want_out / "meta/stats.json").read_text())
+    assert a_st.keys() == b_st.keys()
+    for k in b_st:
+        if k in ref.cameras:
+            assert a_st[k] == b_st[k], k                                # copied from the source
+        else:
+            for s in b_st[k]:
+                np.testing.assert_allclose(np.asarray(a_st[k][s], np.float64), np.asarray(b_st[k][s], np.float64), rtol=1e-12,
+                                           atol=1e-12, err_msg=f"{k}/{s}")
+    for f in (want_out / "videos").rglob("*.mp4"):                    # the same files at the same paths, the source's bytes
+        mine_f = out / f.relative_to(want_out)
+        assert mine_f.exists() and os.path.getsize(mine_f) == os.path.getsize(f)
+        assert os.path.samefile(mine_f, f.resolve()) or filecmp.cmp(mine_f, f, shallow=False)
+    assert sorted(p.relative_to(out) for p in (out / "videos").rglob("*.mp4")) == \
+        sorted(p.relative_to(want_out) for p in (want_out / "videos").rglob("*.mp4"))
+
+
+MOMENTS = [(SO100, [(4, 1.0, 3.0), (17, 0.5, 2.0), (4, 2.0, 4.5)]), (LIBERO, [(12, 0.5, 2.0), (900, 0.0, 1.05), (12, 1.0, 9.0)])]
+
+
+@pytest.mark.parametrize("repo,ranges", MOMENTS)
+def test_moments_load_in_lerobot(native, tmp_path, repo, ranges):
+    ref, ds = _open(native, repo)
+    out = ds.export(tmp_path / "moments", ranges=ranges)
+    got = _lerobot(out)
+    source = _lerobot(ref.root, repo)
+    assert got.num_episodes == len(ranges)
+    at = 0
+    for new, (e, t0, t1) in enumerate(ranges):
+        src = ref.episode_frames(e).sort_by("frame_index")
+        ts = np.asarray(src["timestamp"].to_pylist(), np.float64)
+        keep = np.nonzero((ts >= t0) & (ts < t1))[0]
+        assert got.meta.episodes[new]["length"] == len(keep)
+        first = int(keep[0])
+        for k in (0, len(keep) // 2, len(keep) - 1):
+            item = got[at + k]
+            want = source[int(ref.episode(e)["dataset_from_index"] + keep[k])]
+            assert int(item["episode_index"]) == new and int(item["frame_index"]) == k
+            assert int(want["frame_index"]) == keep[k]
+            assert torch.equal(item["action"], want["action"]) and torch.equal(item["observation.state"], want["observation.state"])
+            assert abs(float(item["timestamp"]) - (ts[keep[k]] - ts[first])) < 1e-6, "re-based timestamps"
+            assert item["task"] == want["task"]
+            for cam in ref.cameras:                                     # the frame at the same time in the same file
+                assert torch.equal(item[cam], want[cam]), (cam, new, k)
+        at += len(keep)
+    assert len(got) == at
+
+
+def test_export_takes_a_table_of_episodes(native, tmp_path):
+    ref, ds = _open(native, SO100)
+    out = ds.export(tmp_path / "t", episodes=pa.table({"episode_index": [7, 2], "score": [0.9, 0.8]}))
+    e = _episodes_table(out)
+    assert e["length"].to_pylist() == [ref.episode(7)["length"], ref.episode(2)["length"]]
+
+
+def test_export_refusals(native, tmp_path):
+    ref, ds = _open(native, SO100)
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "x").write_text("keep")
+    with pytest.raises(FileExistsError):
+        ds.export(tmp_path / "full", episodes=[1])
+    bad = [
+        (dict(episodes=[1, 1]), "listed twice"),
+        (dict(episodes=[999999]), "no episode"),
+        (dict(episodes=[]), "no episodes"),
+        (dict(), "exactly one"),
+        (dict(episodes=[1], ranges=[(1, 0.0, 1.0)]), "exactly one"),
+        (dict(ranges=[(1, 2.0, 1.0)]), "t1 must be after t0"),
+        (dict(ranges=[(1, float("nan"), 1.0)]), "NaN"),
+        (dict(ranges=[(1, 1e6, 1e6 + 1)]), "holds no frames"),
+        (dict(ranges=[(999999, 0.0, 1.0)]), "no episode"),
+    ]
+    for kw, needle in bad:
+        with pytest.raises(ValueError, match=needle):
+            ds.export(tmp_path / "never", **kw)
+        assert not (tmp_path / "never").exists(), kw
+    with pytest.raises(ValueError, match="inside the dataset"):
+        ds.export(ref.root / "meta" / "my_export", episodes=[1])
+    assert not (ref.root / "meta" / "my_export").exists()
+    (tmp_path / "file").write_text("x")
+    with pytest.raises(ValueError, match="not a folder"):
+        ds.export(tmp_path / "file", episodes=[1])
+
+
+@pytest.mark.parametrize("repo,n", [(SO100, 9), (LIBERO, 9), (LIBERO, 100)])
+def test_export_time(native, tmp_path, repo, n):
+    ref, ds = _open(native, repo)
+    eps = list(range(n))
+    t = time.perf_counter()
+    ds.export(tmp_path / "native", episodes=eps)
+    secs = time.perf_counter() - t
+    t = time.perf_counter()
+    robot.export(ref, eps, tmp_path / "ref")
+    ref_secs = time.perf_counter() - t
+    print(f"\n{repo}: {n} episodes exported natively in {secs * 1000:.0f} ms (Python reference {ref_secs * 1000:.0f} ms)")
+    assert _data_table(tmp_path / "native").equals(_data_table(tmp_path / "ref"))

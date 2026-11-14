@@ -6,6 +6,7 @@
     video/nvdec.mojo      NVIDIA's hardware decoder (NVDEC): VideoDecoder, nvdec_available
     video/convert.mojo    NV12 -> planar RGB on the GPU (nv12_to_rgb_kernel)
     video/decode.mojo     the decode verb: decode_frames
+    export.mojo           the LeRobot v3 writer: export, export_moments, ExportResult (F-229)
     json.mojo             private: the small JSON reader (parse_json, JsonDoc)
     trust.mojo            private: which files a dataset may open (FileTrust, F-227 S1)
     errors.mojo           the error model (F-234)
@@ -19,3 +20,4 @@ from .video.decode import decode_frames
 from .json import parse_json, JsonDoc
 from .dataset import Dataset, frames, frames_at
 from .readers.lerobot import LeRobotDataset, open_lerobot
+from .export import export, export_moments, ExportResult

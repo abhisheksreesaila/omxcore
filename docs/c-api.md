@@ -219,8 +219,30 @@ with native.Dataset(folder) as ds:
     ds.frames_at([(0, 1.0), (49, 2.5)], "observation.images.wrist")
 ```
 
+**Export** (F-229). `omx_dataset_export(d, episodes, n, out_dir)` writes n whole episodes (int64 `episode_index`
+values, renumbered 0..n-1 in that order) as a LeRobot v3 dataset in `out_dir` that `lerobot` loads unchanged;
+`omx_dataset_export_moments(d, episodes, t0, t1, n, out_dir)` writes n ranges instead, range i the rows of
+`episodes[i]` with `t0[i] <= timestamp < t1[i]`, re-based as new episode i (frame_index and timestamp from 0). Video is
+never re-encoded: the source MP4 files are hard-linked (else copied) at their original paths and each episode points at
+its original span of them (a range's span starts at its first frame). The folder must be new or empty and outside the
+source. `OMX_E_ARG`: n outside 1 .. 2^24, a NULL array, an unknown or repeated episode, a range with a NaN, `t1 <= t0`
+or no rows, an output folder that is not empty or is inside the source; `OMX_E_IO`: a file could not be read or
+written; `OMX_E_FORMAT`: a video file outside the dataset folder. Refusals write nothing. What each file holds:
+`docs/omxcore-mojo-api.md` section 8f, "Export".
+
+```
+int64_t eps[3] = {31, 4, 17};
+if (omx_dataset_export(d, eps, 3, "out/picked") != OMX_OK) fprintf(stderr, "%s\n", omx_last_error());
+int64_t ep[2] = {4, 17}; double t0[2] = {1.0, 0.5}, t1[2] = {3.0, 2.0};
+omx_dataset_export_moments(d, ep, t0, t1, 2, "out/moments");
+```
+
+From Python: `ds.export(out, episodes=[31, 4, 17])` (or a table with an `episode_index` column, a search result's
+rows) and `ds.export(out, ranges=[(4, 1.0, 3.0)])` return the folder; a non-empty folder raises `FileExistsError`,
+other refusals `ValueError`.
+
 Tests: `tests/c/test_robot_capi.c` (every function and its error paths on SO-100 pick-place),
-`tests/test_robot_dataset_native.py` (robotics env: the tables equal `omxcore.robot.open_lerobot` column by column on
+`tests/test_robot_export_native.py` (lerobot loads the export), `tests/test_robot_dataset_native.py` (robotics env: the tables equal `omxcore.robot.open_lerobot` column by column on
 SO-100 and LIBERO, SQL equals DuckDB over the reference's tables, frames within 3/255 of `robot/decode.py`).
 
 ## A worked example in Python

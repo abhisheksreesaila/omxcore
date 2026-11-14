@@ -21,6 +21,10 @@ How omxcore's kinds are stored (any Parquet reader understands them):
            (LeRobot's episodes `tasks`), else raises naming the row. Lists of lists, structs and maps raise, naming the column;
            `read_parquet(path, columns)` reads the other columns of such a file. `scan_parquet` refuses a file with a nested
            column (read it with `read_parquet`).
+F-229, `ParquetStyle.pyarrow(text_lists)`: the layout pyarrow gives a table it builds itself (LeRobot's data and episodes files), so pyarrow reads
+the file back with the source's Arrow types: every column OPTIONAL (nullable), a FLOAT column read from 32-bit floats (scale F32_COLUMN) written as
+FLOAT again (4 bytes, exact: its values are float32s widened), VECTOR as a plain LIST (no ARROW:schema stating the fixed size: list<float>), and the
+TEXT columns named in `text_lists` as a LIST of one string a row (list<string>, LeRobot's episodes `tasks`).
 A column with nulls is OPTIONAL: its definition levels are the validity bitmap's bits (Parquet packs them the same
 way, least significant first), written as bit-packed runs. Pages are compressed with zstd (default), snappy or not
 at all; a column of a row group is cut into data pages of about 1 MB (PAGE_RAW_BYTES). `write_parquet` writes to `path + ".tmp"` and renames it into place,
@@ -109,6 +113,41 @@ comptime STREAM_WRITE_BUDGET = 57 << 20 # the same for a streamed save (Frame ov
                                         # (tests/test_mojo_parquet.py bounds the peak at a third of the file)
 comptime INT32_MAX = 2147483647
 comptime MAX_DECIMAL = 1_000_000_000_000_000_000      # DECIMAL(18, s): the stored integer has at most 18 digits
+
+
+comptime LAYOUT_PLAIN = 0                # how a column is laid out in the file (ParquetStyle): the engine's own way ...
+comptime LAYOUT_REAL32 = 1               # ... a FLOAT of 32-bit floats as FLOAT (4 bytes)
+comptime LAYOUT_TEXT_LIST = 2            # ... a TEXT column as a LIST of one string a row
+
+
+struct ParquetStyle(Copyable, Movable):
+    """F-229: how `write_parquet` lays columns out. The default is the engine's own layout (above); `ParquetStyle.pyarrow(text_lists)` is
+    pyarrow's for a table it builds itself: every column nullable, 32-bit floats as FLOAT, VECTOR as list<float> (no fixed size in an
+    ARROW:schema), the TEXT columns in `text_lists` as list<string> with one string a row."""
+    var pyarrow: Bool
+    var text_lists: List[String]
+
+    def __init__(out self):
+        self.pyarrow = False
+        self.text_lists = List[String]()
+
+    @staticmethod
+    def like_pyarrow(text_lists: List[String] = List[String]()) -> ParquetStyle:
+        var s = ParquetStyle()
+        s.pyarrow = True
+        s.text_lists = text_lists.copy()
+        return s^
+
+    def layout(self, col: Column) -> Int:
+        if not self.pyarrow:
+            return LAYOUT_PLAIN
+        if col.kind == FLOAT and col.scale == F32_COLUMN:
+            return LAYOUT_REAL32
+        if col.kind == TEXT:
+            for n in self.text_lists:
+                if n == col.name:
+                    return LAYOUT_TEXT_LIST
+        return LAYOUT_PLAIN
 
 
 # ── bytes ────────────────────────────────────────────────────────────────────────────────────────────
@@ -240,8 +279,10 @@ def write_parquet(path: String, t: SharedTable, metadata: String = "", compressi
 
 
 def write_parquet(path: String, t: Table, metadata: String = "", compression: Int = ZSTD,
-                  row_group_rows: Int = DEFAULT_ROW_GROUP, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0) raises:
-    _write(path, t, metadata, compression, row_group_rows, job, threads, budget)
+                  row_group_rows: Int = DEFAULT_ROW_GROUP, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0,
+                  style: ParquetStyle = ParquetStyle()) raises:
+    """`style` (F-229): the engine's layout (the default) or pyarrow's (`ParquetStyle.like_pyarrow(...)`)."""
+    _write(path, t, metadata, compression, row_group_rows, job, threads, budget, style)
 
 
 def _page_header(mut b: List[UInt8], kind: Int, uncompressed: Int, compressed: Int, values: Int, encoding: Int):
@@ -345,7 +386,7 @@ comptime _BytePtr = UnsafePointer[UInt8, MutAnyOrigin]
 comptime _WordPtr = UnsafePointer[Int64, MutAnyOrigin]
 
 
-def _page_body(col: Column, lo: Int, hi: Int, optional: Bool) raises -> List[UInt8]:
+def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = False) raises -> List[UInt8]:
     """The bytes of a data page before compression: definition levels (an OPTIONAL column), then the values of the rows that are not null."""
     var n = hi - lo
     var has = len(col.validity) > 0
@@ -433,6 +474,16 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool) raises -> List[UIn
                 raise Error("column `" + col.name + "`: day " + String(v) + " does not fit a Parquet DATE")
             (bp + o).bitcast[Int32]().store[alignment=1](Int32(v))
             o += 4
+    elif real32:                                        # F-229: a FLOAT of 32-bit floats as PLAIN float32 (exact: each value is a float32 widened)
+        var at = len(body)
+        body.resize(at + present * 4, 0)
+        var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+        var o = 0
+        for row in range(lo, hi):
+            if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
+                continue
+            (bp + o).bitcast[Float32]().store[alignment=1](Float32(Float64(from_bits=UInt64(vals[row]))))
+            o += 4
     else:                                               # INT, DECIMAL, FLOAT: PLAIN int64 (a FLOAT's bits are the DOUBLE's)
         var at = len(body)
         body.resize(at + present * 8, 0)
@@ -507,8 +558,30 @@ def _vector_page_body(col: Column, lo: Int, hi: Int) raises -> List[UInt8]:
     return body^
 
 
-def _data_page(mut file: List[UInt8], col: Column, lo: Int, hi: Int, optional: Bool, codec: Int) raises -> Int:
+def _text_list_page_body(col: Column, lo: Int, hi: Int) raises -> List[UInt8]:
+    """F-229: a data page of a TEXT column written as a LIST of one string a row: repetition levels (all 0: each row starts a list), definition
+    levels (3 a string, 0 a NULL row), then the dictionary indices of the strings."""
+    var reps = List[UInt8](length=hi - lo, fill=0)
+    var defs = List[UInt8](capacity=hi - lo)
+    for r in range(lo, hi):
+        defs.append(UInt8(0) if col.is_null(r) else UInt8(3))
+    var body = _rle_levels(reps)
+    body.extend(_rle_levels(defs))
+    body.extend(_page_body(col, lo, hi, False))
+    return body^
+
+
+def _data_page(mut file: List[UInt8], col: Column, lo: Int, hi: Int, optional: Bool, codec: Int, layout: Int = LAYOUT_PLAIN) raises -> Int:
     """Appends one data page (rows lo..hi of `col`); returns its header plus uncompressed bytes."""
+    if layout == LAYOUT_TEXT_LIST:
+        var tb = _text_list_page_body(col, lo, hi)
+        var tc = _compress(codec, tb)
+        _check_page(col, len(tb), len(tc))
+        var tat = len(file)
+        _page_header(file, PAGE_DATA, len(tb), len(tc), hi - lo, ENC_RLE_DICTIONARY)
+        var tun = len(file) - tat + len(tb)
+        file.extend(tc^)
+        return tun
     if col.kind == VECTOR:
         var vb = _vector_page_body(col, lo, hi)
         var vc = _compress(codec, vb)
@@ -518,7 +591,7 @@ def _data_page(mut file: List[UInt8], col: Column, lo: Int, hi: Int, optional: B
         var vun = len(file) - vat + len(vb)
         file.extend(vc^)
         return vun
-    var body = _page_body(col, lo, hi, optional)
+    var body = _page_body(col, lo, hi, optional, layout == LAYOUT_REAL32)
     var cb = _compress(codec, body)
     _check_page(col, len(body), len(cb))
     var at = len(file)
@@ -535,7 +608,8 @@ def _refuse_wide(t: Table) raises:
             raise Error("column `" + t.name(c) + "` holds totals past int64 (128 bits), which a Parquet file written here cannot hold yet")
 
 
-def _write(path: String, t: Table, metadata: String, requested: Int, row_group_rows: Int, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0) raises:
+def _write(path: String, t: Table, metadata: String, requested: Int, row_group_rows: Int, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0,
+           style: ParquetStyle = ParquetStyle()) raises:
     t.check()
     _refuse_wide(t)
     if t.columns() == 0:
@@ -544,8 +618,9 @@ def _write(path: String, t: Table, metadata: String, requested: Int, row_group_r
         raise Error("row_group_rows must be a positive multiple of 8, got " + String(row_group_rows))
     var optional = List[Bool]()
     for c in range(t.columns()):
-        optional.append(t.cols[c].nulls > 0)
+        optional.append(t.cols[c].nulls > 0 or style.pyarrow)
     var w = ParquetWriter(path, t, optional, requested)
+    w.set_style(style)
     w.threads = threads
     w.budget = budget
     try:
@@ -613,6 +688,7 @@ struct _PageTask(ParTask):
     var words: Int                   # address of the _W_ words
     var writer: Int                  # address of the ParquetWriter
     var chunks: Int                  # address of the first of the row group's _Chunk
+    var layouts: Int                 # address of the LAYOUT_ of each column (F-229)
     var n: Int
     var budget: Int
     var codec: Int
@@ -641,7 +717,8 @@ struct _PageTask(ParTask):
             if job[].dict:
                 slot[].uncompressed = _dict_page(buf, t[].cols[job[].col], self.codec)
             else:
-                slot[].uncompressed = _data_page(buf, t[].cols[job[].col], job[].lo, job[].hi, opt[job[].col], self.codec)
+                var lay = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=self.layouts)
+                slot[].uncompressed = _data_page(buf, t[].cols[job[].col], job[].lo, job[].hi, opt[job[].col], self.codec, lay[job[].col])
             slot[].bytes = buf.copy()        # (a copy holds no more than its bytes; a list grown by appends holds up to twice that, and a finished page waits for its turn in the file)
         except e:
             slot[].error = String(e)
@@ -716,9 +793,13 @@ struct ParquetWriter(Movable):
     var total: Int
     var threads: Int                     # F-187: most threads that compress the columns of a group (0: all the build has)
     var budget: Int                      # F-188: bytes of pages (bodies and compressed bytes) made at once (0: WRITE_BUDGET)
+    var layouts: List[Int]               # F-229: each column's LAYOUT_ (set_style)
+    var arrow_schema: Bool               # F-229: write ARROW:schema for VECTOR columns (the engine's layout; pyarrow's has none)
 
     def __init__(out self, path: String, shape: Table, optional: List[Bool], compression: Int) raises:
         self.codec = compression
+        self.layouts = List[Int](length=shape.columns(), fill=LAYOUT_PLAIN)
+        self.arrow_schema = True
         self.threads = 0
         self.budget = 0
         self.path = path
@@ -749,6 +830,12 @@ struct ParquetWriter(Movable):
 
     def group_count(self) -> Int:
         return len(self.groups)
+
+    def set_style(mut self, style: ParquetStyle):
+        """F-229: lay the columns out the way `style` says (before the first row group). A pyarrow style writes no ARROW:schema."""
+        for c in range(self.schema.columns()):
+            self.layouts[c] = style.layout(self.schema.cols[c])
+        self.arrow_schema = not style.pyarrow
 
     def write_group(mut self, t: Table) raises:
         """Appends all of `t`'s rows as one row group (its columns are the writer's, in order)."""
@@ -799,7 +886,8 @@ struct ParquetWriter(Movable):
         # every page is built and compressed on its own (F-187) and laid out in order as the window of pages in flight advances: the same bytes
         # for any thread count and any budget
         run_tasks(_PageTask(Int(UnsafePointer(to=t)), Int(self.optional.unsafe_ptr()), Int(jobs.unsafe_ptr()), Int(outs.unsafe_ptr()),
-                            Int(cost.unsafe_ptr()), Int(done), Int(done + n), Int(UnsafePointer(to=self)), Int(chunks.unsafe_ptr()), n, budget, self.codec),
+                            Int(cost.unsafe_ptr()), Int(done), Int(done + n), Int(UnsafePointer(to=self)), Int(chunks.unsafe_ptr()),
+                            Int(self.layouts.unsafe_ptr()), n, budget, self.codec),
                   n, workers)
         done.free()
         for k in range(n):                                   # (the first bad page in file order raises, whatever the threads or the budget)
@@ -820,7 +908,7 @@ struct ParquetWriter(Movable):
     def finish(mut self, metadata: String, extra: List[String] = List[String]()) raises:
         """Writes the footer and moves the file into place. `extra`: other key-value metadata to keep, key then value,
         key then value... (a scan's `extra_metadata()`)."""
-        var meta = _footer(self.schema, self.optional, self.total, self.groups, self.rows, metadata, self.codec, extra)
+        var meta = _footer(self.schema, self.optional, self.total, self.groups, self.rows, metadata, self.codec, extra, self.layouts, self.arrow_schema)
         var tail = List[UInt8]()
         var footer = len(meta)
         tail.extend(meta^)
@@ -835,16 +923,19 @@ struct ParquetWriter(Movable):
 
 
 def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], rows_of: List[Int], metadata: String,
-            codec: Int, extra: List[String]) raises -> List[UInt8]:
+            codec: Int, extra: List[String], layouts: List[Int], arrow_schema: Bool) raises -> List[UInt8]:
     """The file metadata (Thrift) for the row groups written: `t` supplies the columns' names, kinds and scales."""
     var ncols = t.columns()
     var nvec = 0
+    var nlist = 0                                       # F-229: TEXT columns written as list<string> (three schema elements each too)
     for c in range(ncols):
         if t.cols[c].kind == VECTOR:
             nvec += 1
+        elif layouts[c] == LAYOUT_TEXT_LIST:
+            nlist += 1
     var w = ThriftWriter()
     w.i32(1, 1)                                         # version
-    w.list_header(2, T_STRUCT, ncols + 1 + 2 * nvec)    # schema: the root, then one element per column (three for a VECTOR)
+    w.list_header(2, T_STRUCT, ncols + 1 + 2 * (nvec + nlist))    # schema: the root, then one element per column (three for a list)
     w.begin_list_element_struct()
     w.binary(4, "schema")
     w.i32(5, ncols)
@@ -873,8 +964,37 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.binary(4, "element")
             w.end_struct()
             continue
+        if layouts[c] == LAYOUT_TEXT_LIST:              # F-229: optional group t (LIST) { repeated group list { optional binary element (STRING) } }
+            w.begin_list_element_struct()
+            w.i32(3, OPTIONAL)
+            w.binary(4, col.name)
+            w.i32(5, 1)
+            w.i32(6, 3)                                 # ConvertedType LIST
+            w.begin_struct(10)
+            w.begin_struct(3)                           # LogicalType.LIST
+            w.end_struct()
+            w.end_struct()
+            w.end_struct()
+            w.begin_list_element_struct()
+            w.i32(3, REPEATED)
+            w.binary(4, "list")
+            w.i32(5, 1)
+            w.end_struct()
+            w.begin_list_element_struct()
+            w.i32(1, PT_BYTE_ARRAY)
+            w.i32(3, OPTIONAL)
+            w.binary(4, "element")
+            w.i32(6, CT_UTF8)
+            w.begin_struct(10)
+            w.begin_struct(1)                           # LogicalType.STRING
+            w.end_struct()
+            w.end_struct()
+            w.end_struct()
+            continue
         w.begin_list_element_struct()
         var pt = PT_BYTE_ARRAY if col.kind == TEXT else PT_BOOLEAN if col.kind == BOOL else PT_INT32 if col.kind == DATE else PT_DOUBLE if col.kind == FLOAT else PT_INT64
+        if layouts[c] == LAYOUT_REAL32:
+            pt = PT_FLOAT
         w.i32(1, pt)
         w.i32(3, OPTIONAL if optional[c] else REQUIRED)
         w.binary(4, col.name)
@@ -916,7 +1036,7 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.i64(2, Int64(ch.offset))
             w.begin_struct(3)                           # ColumnMetaData
             var pt = PT_BYTE_ARRAY if col.kind == TEXT else PT_BOOLEAN if col.kind == BOOL else PT_INT32 if col.kind == DATE else PT_DOUBLE if col.kind == FLOAT else PT_INT64
-            if col.kind == VECTOR:
+            if col.kind == VECTOR or layouts[c] == LAYOUT_REAL32:
                 pt = PT_FLOAT
             w.i32(1, pt)
             if col.kind == TEXT:
@@ -928,7 +1048,7 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
                 w.list_header(2, T_I32, 2)
                 w.zigzag(ENC_PLAIN)
                 w.zigzag(ENC_RLE)
-            if col.kind == VECTOR:
+            if col.kind == VECTOR or layouts[c] == LAYOUT_TEXT_LIST:
                 w.list_header(3, T_BINARY, 3)
                 w.raw_binary(col.name)
                 w.raw_binary("list")
@@ -949,7 +1069,7 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
         w.i64(3, Int64(rows))
         w.end_struct()
     var arrow = String()
-    if nvec > 0:                                        # F-224: Arrow's schema states the fixed size, so pyarrow reads fixed_size_list<float32, d> back
+    if nvec > 0 and arrow_schema:                       # F-224: Arrow's schema states the fixed size, so pyarrow reads fixed_size_list<float32, d> back
         var nullable = List[Bool]()
         for c in range(ncols):
             nullable.append(optional[c] or t.cols[c].kind == VECTOR)

@@ -7,7 +7,7 @@ from .expr import Expr, col, lit, lit_float, lit_f32, least, greatest
 from .query import (Query, QueryResult, QuantileBins, Agg, sum, count, mean, min_of, max_of, count_distinct, percentile, median, top_k,
                     stddev, stddev_pop, variance, var_pop,
                     CPU, GPU, AUTO, MORSELS_AUTO, MORSELS_ON, MORSELS_OFF)
-from .parquet import write_parquet, read_parquet, parquet_columns, scan_parquet, scan_csv, CsvScan, ParquetResult, ParquetScan, ParquetWriter, UNCOMPRESSED, SNAPPY, ZSTD
+from .parquet import write_parquet, ParquetStyle, read_parquet, parquet_columns, scan_parquet, scan_csv, CsvScan, ParquetResult, ParquetScan, ParquetWriter, UNCOMPRESSED, SNAPPY, ZSTD
 from .csv import read_csv, CsvOptions, CsvResult, CsvColumn, FailedRow
 from .csvscan import CsvReport, CsvFailure
 from .frame import Frame, Formula
