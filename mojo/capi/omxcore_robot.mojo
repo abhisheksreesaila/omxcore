@@ -27,7 +27,8 @@ from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K
 from omxcore.video import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
-from omxcore.gpu import gpu_available
+from omxcore.gpu import gpu_available, gpu_budget, human_bytes
+from std.os.path import isfile
 
 comptime ABI_VERSION: Int32 = 1
 
@@ -52,15 +53,32 @@ comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
 
 
 # ---- the calling thread's last error (pthread key, created once a process) ------------------------------------
+# The process-wide block holds three words: the pthread key, the address of a static "out of memory" message (stored
+# when a message cannot be copied) and of a static "" (returned when the thread has no error). Neither static string
+# is ever freed: `_owned` tells them from the malloc'd copies.
 
 def _free_message(p: Int):
-    """The key's destructor: a thread that ends gives back its last message."""
-    external_call["free", NoneType](p)
+    """The key's destructor: a thread that ends gives back its last message. It lives in this library, so the library
+    must not be dlclose'd while a thread that called it is alive (the header says so)."""
+    if _owned(p):
+        external_call["free", NoneType](p)
+
+
+def _static_c(s: String) -> Int:
+    var p = Int(unsafe_alloc[UInt8](s.byte_length() + 1))
+    var dst = _U8(unsafe_from_address=p)
+    var src = s.unsafe_ptr()
+    for i in range(s.byte_length()):
+        dst[i] = src[i]
+    dst[s.byte_length()] = 0
+    return p
 
 
 def _key_init() -> _OPQ:
-    var p = unsafe_alloc[UInt64](1)        # pthread_key_t: unsigned int on Linux, unsigned long on macOS
+    var p = unsafe_alloc[UInt64](3)        # pthread_key_t: unsigned int on Linux, unsigned long on macOS
     p[0] = 0
+    p[1] = UInt64(_static_c("out of memory (the error message could not be copied)"))
+    p[2] = UInt64(_static_c(""))
     var f = _free_message
     _ = external_call["pthread_key_create", Int32](Int(p), UnsafePointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
     return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(p)))
@@ -70,21 +88,33 @@ def _key_destroy(p: _OPQ):
     pass
 
 
+def _block() -> Int:
+    return Int(_get_global["OMXCORE_ROBOT_ERR_KEY", _key_init, _key_destroy]().value())
+
+
 def _key() -> Int:
-    var g = _get_global["OMXCORE_ROBOT_ERR_KEY", _key_init, _key_destroy]()
-    var addr = Int(g.value())
+    var addr = _block()
     comptime if CompilationTarget.is_macos():
         return Int(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=addr)[])
     else:
         return Int(Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=addr)[])
 
 
+def _static_word(i: Int) -> Int:
+    return Int(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_block() + 8 * i)[])
+
+
+def _owned(p: Int) -> Bool:
+    return p != 0 and p != _static_word(1) and p != _static_word(2)
+
+
 def _c_string(s: String) -> Int:
-    """A malloc'd NUL-terminated copy (freed by the next error on the thread, or by the key's destructor at thread exit)."""
+    """A malloc'd NUL-terminated copy (freed by the next error on the thread, or by the key's destructor at thread
+    exit); the static "out of memory" message when malloc fails."""
     var n = s.byte_length()
     var p = external_call["malloc", Int](n + 1)
     if p == 0:
-        return 0
+        return _static_word(1)
     var dst = _U8(unsafe_from_address=p)
     var src = s.unsafe_ptr()
     for i in range(n):
@@ -93,15 +123,21 @@ def _c_string(s: String) -> Int:
     return p
 
 
+def _get_message(key: Int) -> Int:
+    comptime if CompilationTarget.is_macos():
+        return external_call["pthread_getspecific", Int](UInt64(key))
+    else:
+        return external_call["pthread_getspecific", Int](UInt32(key))
+
+
 def _set_error(code: Int32, msg: String) -> Int32:
     var key = _key()
+    var old = _get_message(key)
     comptime if CompilationTarget.is_macos():
-        var old = external_call["pthread_getspecific", Int](UInt64(key))
         _ = external_call["pthread_setspecific", Int32](UInt64(key), _c_string(msg))
-        external_call["free", NoneType](old)
     else:
-        var old = external_call["pthread_getspecific", Int](UInt32(key))
         _ = external_call["pthread_setspecific", Int32](UInt32(key), _c_string(msg))
+    if _owned(old):
         external_call["free", NoneType](old)
     return code
 
@@ -123,20 +159,10 @@ def omx_robot_abi_version() abi("C") -> Int32:
 
 @export
 def omx_last_error() abi("C") -> Int:
-    """The calling thread's last error message (UTF-8, NUL-terminated), or "" when no call on this thread has failed."""
-    var key = _key()
-    var p: Int
-    comptime if CompilationTarget.is_macos():
-        p = external_call["pthread_getspecific", Int](UInt64(key))
-    else:
-        p = external_call["pthread_getspecific", Int](UInt32(key))
-    if p == 0:
-        _ = _set_error(OMX_OK, "")
-        comptime if CompilationTarget.is_macos():
-            p = external_call["pthread_getspecific", Int](UInt64(key))
-        else:
-            p = external_call["pthread_getspecific", Int](UInt32(key))
-    return p
+    """The calling thread's last error message (UTF-8, NUL-terminated), or "" when no call on this thread has failed.
+    Never NULL: it allocates nothing."""
+    var p = _get_message(_key())
+    return p if p != 0 else _static_word(2)
 
 
 @export
@@ -206,6 +232,9 @@ def omx_vec_set_embedder(h: Int, model_id: Int, dim: Int, normalized: Int) abi("
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: the model makes " + String(dim) + "-wide vectors, the index holds " + String(v[].dim))
     if normalized != 0 and normalized != 1:
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: normalized is 0 or 1")
+    if v[].idx.rows() > 0:
+        return _set_error(OMX_E_STATE, "omx_vec_set_embedder: the index already holds " + String(v[].idx.rows()) +
+                          " rows; record the embedder on an empty index, before omx_vec_add_rows")
     var s = String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=model_id))
     if s.byte_length() == 0 or s.byte_length() > 4096:
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: model_id must be 1 .. 4096 bytes")
@@ -218,6 +247,7 @@ def omx_vec_set_embedder(h: Int, model_id: Int, dim: Int, normalized: Int) abi("
 def omx_vec_model_id(h: Int) abi("C") -> Int:
     """The recorded model id, NUL-terminated, owned by the handle (valid until the next omx_vec_set_embedder or free); "" when none."""
     if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_vec_model_id: NULL handle")
         return 0
     var v = _VecP(unsafe_from_address=h)
     return Int(v[].model.as_c_string_slice().unsafe_ptr())
@@ -226,7 +256,8 @@ def omx_vec_model_id(h: Int) abi("C") -> Int:
 @export
 def omx_vec_normalized(h: Int) abi("C") -> Int32:
     if h == 0:
-        return _set_error(OMX_E_HANDLE, "omx_vec_normalized: NULL handle")
+        _ = _set_error(OMX_E_HANDLE, "omx_vec_normalized: NULL handle")
+        return 0                                   # a flag getter answers 0 for NULL (the header's getter rule)
     return 1 if _VecP(unsafe_from_address=h)[].normalized else 0
 
 
@@ -256,7 +287,8 @@ def omx_vec_groups(h: Int) abi("C") -> Int:
 @export
 def omx_vec_on_gpu(h: Int) abi("C") -> Int32:
     if h == 0:
-        return _set_error(OMX_E_HANDLE, "omx_vec_on_gpu: NULL handle")
+        _ = _set_error(OMX_E_HANDLE, "omx_vec_on_gpu: NULL handle")
+        return 0
     return 1 if _VecP(unsafe_from_address=h)[].idx.on_gpu() else 0
 
 
@@ -293,13 +325,9 @@ def omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) abi("C") -> Int3
             if g[r] < 0 or g[r] >= Int64(_MAX_ID):
                 return _set_error(OMX_E_ARG, "omx_vec_add_rows: group id " + String(g[r]) + " at row " + String(r) + " is not 0 .. 2^31 - 1")
             gs[r] = Int(g[r])
-    var vs = List[Float32](length=n * dim, fill=0)
-    if n > 0:
-        var dstv = vs.unsafe_ptr()
-        for i in range(n * dim):
-            dstv[i] = src[i]
     try:
-        v[].idx.add_rows(vs, gs)
+        # one copy, from the caller's memory straight into the index
+        v[].idx.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=vectors), n, gs)
         return OMX_OK
     except e:
         return _set_error(OMX_E_FAILED, String(e))
@@ -415,6 +443,9 @@ comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
 
 
 def _readable(path: String) -> Bool:
+    """A regular file this process can open for reading (a directory opens on Linux, then fails as a "seek")."""
+    if not isfile(path):
+        return False
     try:
         var f = open(path, "r")
         f.close()
@@ -432,7 +463,7 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
         return _set_error(OMX_E_ARG, "omx_video_open: path is NULL")
     var p = String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=path))
     if not _readable(p):
-        return _set_error(OMX_E_IO, "omx_video_open: `" + p + "` cannot be opened for reading")
+        return _set_error(OMX_E_IO, "omx_video_open: `" + p + "` cannot be opened for reading (missing, not a regular file, or no permission)")
     if not nvdec_available():
         return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE)
     _runtime()
@@ -512,10 +543,35 @@ def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> I
     return OMX_OK
 
 
+def _fits_device(d: _DecP, n: Int, what: String) -> Int32:
+    """The output of n frames must fit the device before anything is allocated: a request past the free memory would
+    make MAX's allocator fail (and print its out-of-memory report to stderr). The budget is the engine's own
+    (`gpu_budget`, omxcore/gpu.mojo: 90% of what the runtime reports free, MXFRAME_GPU_MEM_BUDGET in tests)."""
+    var need = n * 3 * d[].height() * d[].width()
+    var budget: Int
+    try:
+        budget = gpu_budget(d[].ctx)
+    except e:
+        return _set_error(OMX_E_FAILED, what + ": " + String(e))
+    if need > budget:
+        return _set_error(OMX_E_ARG, what + ": " + String(n) + " frames of 3 x " + String(d[].height()) + " x " +
+                          String(d[].width()) + " need " + human_bytes(need) + " of device memory, " +
+                          human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call")
+    return OMX_OK
+
+
+def _host_size(d: _DecP, n: Int, dst_bytes: Int) -> Int32:
+    var need = n * 3 * d[].height() * d[].width()
+    if dst_bytes < need:
+        return _set_error(OMX_E_ARG, "omx_video_frames: the buffer has " + String(dst_bytes) + " bytes, " + String(need) +
+                          " needed (" + String(n) + " x 3 x " + String(d[].height()) + " x " + String(d[].width()) + ")")
+    return OMX_OK
+
+
 @export
 def omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
     """The frame played at each time (seconds in the file), as uint8 (n, 3, H, W) planar RGB copied into the caller's
-    host buffer of out_bytes (at least n * 3 * height * width, read the size after the call: see the header)."""
+    host buffer of dst_bytes (at least n * 3 * height * width, checked before and again after decoding: see the header)."""
     var ts = List[Float64]()
     var rc = _times(h, times, n, "omx_video_frames", ts)
     if rc != OMX_OK:
@@ -523,12 +579,17 @@ def omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("
     if dst == 0:
         return _set_error(OMX_E_ARG, "omx_video_frames: dst is NULL")
     var d = _DecP(unsafe_from_address=h)
+    rc = _host_size(d, n, dst_bytes)                # before decoding, at the size known now
+    if rc != OMX_OK:
+        return rc
+    rc = _fits_device(d, n, "omx_video_frames")
+    if rc != OMX_OK:
+        return rc
     try:
         var buf = d[].frames(ts)
-        var need = n * 3 * d[].height() * d[].width()
-        if dst_bytes < need:
-            return _set_error(OMX_E_ARG, "omx_video_frames: the buffer has " + String(dst_bytes) + " bytes, " + String(need) +
-                              " needed (" + String(n) + " x 3 x " + String(d[].height()) + " x " + String(d[].width()) + ")")
+        rc = _host_size(d, n, dst_bytes)            # again: a file whose header states another size learns it here
+        if rc != OMX_OK:
+            return rc
         d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), src_buf=buf)
         d[].ctx.synchronize()
         _ = buf^                                # the device buffer lives until the copy has finished
@@ -564,6 +625,9 @@ def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C"
     if rc != OMX_OK:
         return rc
     var d = _DecP(unsafe_from_address=h)
+    rc = _fits_device(d, n, "omx_video_frames_device")
+    if rc != OMX_OK:
+        return rc
     try:
         var buf = d[].frames(ts)
         d[].ctx.synchronize()                  # the frames are complete when the call returns, on any stream

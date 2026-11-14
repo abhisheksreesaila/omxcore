@@ -125,3 +125,37 @@ def test_cli_embed_runs_the_plugin(tmp_path):
     t = pq.read_table(out)
     v = t["vector"].combine_chunks().values.to_numpy().reshape(len(t), 768)
     assert len(t) == res["moments"] and np.allclose(np.linalg.norm(v, axis=1), 1, atol=1e-3)
+
+
+def test_a_saved_pool_records_its_embedder_and_refuses_another(tmp_path):
+    """F-230: the embedder (model_id, dim, normalized) goes into the Parquet key-value metadata on save and is read on
+    load; a phrase from another model's plugin or a vector of another width is refused, not ranked."""
+    pytest.importorskip("torch", reason="omxcore.robot.search needs torch (robotics env)")
+    import pyarrow.parquet as pq
+    from omxcore.robot.search import Index, moments_table, recorded_embedder, EMBEDDER_KEY
+    toy = ToyEmbedder()
+    clips = ["pick up the red block", "open the drawer", "close the drawer slowly"]
+    t = moments_table(["d"] * 3, ["panda"] * 3, [0, 1, 1], [0.0, 0.0, 1.0], clips, [1.0] * 3, toy.embed_text(clips))
+    out = tmp_path / "pool.parquet"
+    Index(t, device="cpu", embedder=toy).save(out)
+    meta = pq.read_schema(out).metadata
+    assert json.loads(meta[EMBEDDER_KEY]) == {"model_id": "example/hashed-words@1", "dim": 64, "normalized": True}
+    idx = Index.load(out, device="cpu")
+    assert idx.embedder_info == {"model_id": "example/hashed-words@1", "dim": 64, "normalized": True}
+    idx.embedder = toy
+    assert idx.search("the drawer", k=1)[0]["episode"] == 1
+    assert Index.load(out, device="cpu", embedder=toy).search("red block", k=1)[0]["episode"] == 0
+
+    class Other(ToyEmbedder):
+        model_id = "example/other-model@3"
+
+    with pytest.raises(ValueError, match="embedded by example/hashed-words@1"):
+        Index.load(out, device="cpu", embedder=Other())
+    with pytest.raises(ValueError, match="the pool holds 64-wide vectors"):
+        idx.search(np.ones(32, np.float32), k=1)
+    # a pool saved before F-230 records nothing and is searched as before
+    plain = tmp_path / "plain.parquet"
+    pq.write_table(t, plain)
+    assert recorded_embedder(pq.read_schema(plain)) is None
+    old = Index.load(plain, device="cpu", embedder=Other())
+    assert old.embedder_info["model_id"] == "example/other-model@3"

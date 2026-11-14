@@ -7,9 +7,15 @@ saved as Parquet. Search is a matrix multiply and a stable sort on the GPU, afte
   own mean vector (M0: R-precision 0.75 against 0.36 for phrases). The examples themselves are left out of the answer.
 - `query` a vector.
 Ties go to the lower row id (the stable sort), which the NumPy reference in tests/test_robot_search.py repeats.
+
+The embedder that made the vectors (F-230: `model_id`, `dim`, `normalized`, the plugin contract) is saved in the
+Parquet file's key-value metadata under `omxcore.embedder` (JSON) and read back on load, so a phrase embedded by
+another model, or a vector of another width, is refused instead of ranked. A pool saved before F-230 records none
+and is searched as before. (The native reader, F-227, reads the same key when it lands.)
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +24,21 @@ import pyarrow.parquet as pq
 import torch
 
 DIM = 768
+EMBEDDER_KEY = b"omxcore.embedder"
+
+
+def embedder_info(e) -> dict:
+    """The three facts of an embedder plugin (or of a dict of them) as a plain dict."""
+    if isinstance(e, dict):
+        return {"model_id": str(e["model_id"]), "dim": int(e["dim"]), "normalized": bool(e["normalized"])}
+    return {"model_id": str(e.model_id), "dim": int(e.dim), "normalized": bool(e.normalized)}
+
+
+def recorded_embedder(table_or_schema) -> dict | None:
+    """The embedder a saved pool records (its Parquet key-value metadata), or None for a pool that records none."""
+    schema = getattr(table_or_schema, "schema", table_or_schema)
+    raw = (schema.metadata or {}).get(EMBEDDER_KEY)
+    return None if raw is None else embedder_info(json.loads(raw))
 
 
 def moments_table(dataset, robot, episodes, ts, tasks, seconds, vectors) -> pa.Table:
@@ -33,6 +54,10 @@ class Index:
     def __init__(self, table: pa.Table, device: str = "cuda", embedder=None):
         self.table = table
         self.embedder = embedder        # a plugin (omxcore.robot.plugins) for phrase queries; loaded on first phrase
+        self.embedder_info = recorded_embedder(table)       # what made the vectors, from the file (or the plugin)
+        if embedder is not None:
+            self._check_embedder(embedder)
+            self.embedder_info = embedder_info(embedder)
         self.device = device if (device != "cuda" or torch.cuda.is_available()) else "cpu"
         v = table["vector"].combine_chunks()
         self.np = v.values.to_numpy(zero_copy_only=False).reshape(len(table), v.type.list_size)
@@ -52,14 +77,31 @@ class Index:
         self.ep_of_t = ep_of
         _, idx = np.unique(self.ep_of, return_index=True)   # each episode's first moment
         self.episodes = table.drop_columns(["vector", "t"]).take(pa.array(idx))
+        if self.embedder_info is not None and self.embedder_info["dim"] != self.np.shape[1]:
+            raise ValueError(f"the pool records {self.embedder_info['model_id']} ({self.embedder_info['dim']}-d) but "
+                             f"holds {self.np.shape[1]}-wide vectors")
+
+    def _check_embedder(self, e):
+        """Refuse an embedder other than the one the pool records (another model's vectors rank as noise)."""
+        want, got = self.embedder_info, embedder_info(e)
+        if want is not None and (want["model_id"], want["dim"]) != (got["model_id"], got["dim"]):
+            raise ValueError(f"the pool was embedded by {want['model_id']} ({want['dim']}-d); the embedder "
+                             f"{got['model_id']} ({got['dim']}-d) makes vectors it cannot be searched with")
 
     @classmethod
-    def load(cls, path, device="cuda") -> "Index":
-        return cls(pq.read_table(path, memory_map=True), device)
+    def load(cls, path, device="cuda", embedder=None) -> "Index":
+        """A saved pool; `embedder` (for phrase queries) must be the one the file records, if it records one."""
+        return cls(pq.read_table(path, memory_map=True), device, embedder=embedder)
 
     def save(self, path):
+        """Parquet, with the embedder (when known) in the key-value metadata."""
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        pq.write_table(self.table, path)
+        t = self.table
+        if self.embedder_info is not None:
+            meta = dict(t.schema.metadata or {})
+            meta[EMBEDDER_KEY] = json.dumps(self.embedder_info).encode()
+            t = t.replace_schema_metadata(meta)
+        pq.write_table(t, path)
 
     def __len__(self):
         return len(self.table)
@@ -68,7 +110,9 @@ class Index:
     def phrase_vector(self, phrase: str) -> np.ndarray:
         if self.embedder is None:
             from .plugins import load_embedder
-            self.embedder = load_embedder()
+            e = load_embedder()
+            self._check_embedder(e)
+            self.embedder = e
         return self.embedder.embed_text([phrase])[0]
 
     def example_vector(self, examples) -> np.ndarray:
@@ -103,6 +147,9 @@ class Index:
             q, how, exclude = self.example_vector(query), "mean", list(query)
         else:
             q, how = np.asarray(query, np.float32), "max"
+            if q.ndim != 1 or q.shape[0] != self.np.shape[1]:
+                raise ValueError(f"a query vector of shape {q.shape}; the pool holds {self.np.shape[1]}-wide vectors"
+                                 + (f" ({self.embedder_info['model_id']})" if self.embedder_info else ""))
         qt = torch.from_numpy(np.asarray(q, np.float32)).to(self.device)
         if unit == "moment":
             s = self.v @ qt

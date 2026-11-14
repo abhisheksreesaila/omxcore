@@ -205,9 +205,14 @@ static void test_vectors(void) {
     CHECK(omx_vec_rows(NULL) == OMX_E_HANDLE, "rows(NULL)");
     CHECK(omx_vec_dim(NULL) == OMX_E_HANDLE, "dim(NULL)");
     CHECK(omx_vec_groups(NULL) == OMX_E_HANDLE, "groups(NULL)");
-    CHECK(omx_vec_on_gpu(NULL) == OMX_E_HANDLE, "on_gpu(NULL)");
-    CHECK(omx_vec_normalized(NULL) == OMX_E_HANDLE, "normalized(NULL)");
+    /* the getter rule: counts answer OMX_E_HANDLE, flags 0, pointers NULL; each sets the last error */
+    CHECK(omx_last_error() != NULL, "the last error is never NULL");
+    CHECK(omx_vec_on_gpu(NULL) == 0, "on_gpu(NULL) is false");
+    CHECK(strstr(omx_last_error(), "omx_vec_on_gpu: NULL handle") != NULL, "on_gpu(NULL) sets the error");
+    CHECK(omx_vec_normalized(NULL) == 0, "normalized(NULL) is false");
+    CHECK(strstr(omx_last_error(), "omx_vec_normalized: NULL handle") != NULL, "normalized(NULL) sets the error");
     CHECK(omx_vec_model_id(NULL) == NULL, "model_id(NULL)");
+    CHECK(strstr(omx_last_error(), "omx_vec_model_id: NULL handle") != NULL, "model_id(NULL) sets the error");
     FAILS(omx_vec_add_rows(NULL, vecs, 1, NULL), OMX_E_HANDLE, "NULL handle");
     FAILS(omx_vec_build(NULL, 0), OMX_E_HANDLE, "NULL handle");
     omx_vec_free(NULL);
@@ -248,6 +253,14 @@ static void test_vectors(void) {
     OK(omx_vec_add_rows(h, unit_rows, 2, NULL));
     FAILS(omx_vec_add_rows(h, long_row, 2, NULL), OMX_E_ARG, "row 1");
     CHECK(omx_vec_rows(h) == 2, "the refused batch added nothing");
+    /* the embedder is recorded on an empty index only: rows already added were never checked */
+    FAILS(omx_vec_set_embedder(h, "other/model@1", 2, 1), OMX_E_STATE, "already holds 2 rows");
+    CHECK(strcmp(omx_vec_model_id(h), "example/unit-model@1") == 0, "the refused call changed nothing");
+    omx_vec_free(h);
+    OK(omx_vec_create(2, &h));
+    OK(omx_vec_add_rows(h, long_row, 2, NULL));                        /* not unit length: no embedder yet */
+    FAILS(omx_vec_set_embedder(h, "example/unit-model@1", 2, 1), OMX_E_STATE, "before omx_vec_add_rows");
+    CHECK(omx_vec_normalized(h) == 0 && strcmp(omx_vec_model_id(h), "") == 0, "still no embedder");
     omx_vec_free(h);
     printf("ok embedder metadata\n");
 
@@ -383,6 +396,8 @@ static void test_video(const char *mp4, const char *scratch) {
     CHECK(v == NULL, "out cleared");
     FAILS(omx_video_open(NULL, &v), OMX_E_ARG, "NULL");
     FAILS(omx_video_open(path, NULL), OMX_E_ARG, "NULL");
+    FAILS(omx_video_open(scratch, &v), OMX_E_IO, "not a regular file");   /* a directory */
+    CHECK(v == NULL, "out cleared");
     CHECK(omx_video_width(NULL) == OMX_E_HANDLE && omx_video_height(NULL) == OMX_E_HANDLE &&
           omx_video_frame_count(NULL) == OMX_E_HANDLE && omx_video_duration(NULL) == -1.0, "NULL video getters");
     double t0 = 0;
@@ -461,6 +476,15 @@ static void test_video(const char *mp4, const char *scratch) {
     FAILS(omx_video_frames(v, NULL, 1, host, (int64_t)need), OMX_E_ARG, "times");
     FAILS(omx_video_frames(v, times, 4, host, (int64_t)need - 1), OMX_E_ARG, "needed");
     FAILS(omx_video_frames(v, times, 4, NULL, (int64_t)need), OMX_E_ARG, "NULL");
+    /* sizes are checked before anything is decoded or allocated: no device allocation is tried, nothing printed */
+    int64_t huge = (int64_t)1 << 20;
+    double *zeros = calloc((size_t)huge, sizeof(double));
+    CHECK(zeros != NULL, "calloc");
+    FAILS(omx_video_frames(v, zeros, huge, host, 16), OMX_E_ARG, "16 bytes");
+    FAILS(omx_video_frames(v, zeros, huge, host, INT64_MAX), OMX_E_ARG, "of device memory");
+    FAILS(omx_video_frames_device(v, zeros, huge, &fr), OMX_E_ARG, "ask for fewer frames");
+    CHECK(fr == NULL, "out cleared");
+    free(zeros);
     OK(omx_video_frames(v, &neg, 1, back, (int64_t)need));            /* before the first frame: the first */
     CHECK(memcmp(back, host, one_frame) == 0, "a negative time shows the first frame");
     printf("ok video: frames at times, and their errors\n");

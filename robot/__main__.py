@@ -30,6 +30,8 @@ def main(argv=None):
     s.add_argument("--where", help="SQL over dataset, robot, episode, task, seconds (and t for --unit moment)")
     s.add_argument("-k", type=int, default=10)
     s.add_argument("--unit", choices=["episode", "moment"], default="episode")
+    s.add_argument("--embedder", help="the plugin that embeds --phrase (default: the default plugin); it must be the "
+                   "model the index records")
     s.add_argument("--json", action="store_true")
     x = sub.add_parser("export", help="write episodes as a LeRobot v3 dataset")
     x.add_argument("dataset")
@@ -59,12 +61,16 @@ def main(argv=None):
             t, st = plugin.embed_dataset(ds, eps, fps=a.fps, log=lambda m: print(m, file=sys.stderr))
             parts.append(t)
             stats[ds.repo] = st
-        Index(pa.concat_tables(parts), device="cpu").save(a.out)
+        Index(pa.concat_tables(parts), device="cpu", embedder=plugin).save(a.out)   # records the embedder
         r = {"index": a.out, "moments": sum(len(t) for t in parts), "per_dataset": stats,
              "embedder": {"model_id": plugin.model_id, "dim": plugin.dim, "normalized": plugin.normalized}}
     elif a.cmd == "search":
         from .search import Index
-        idx = Index.load(a.index)
+        plugin = None
+        if a.embedder:
+            from .plugins import load_embedder
+            plugin = load_embedder(a.embedder)
+        idx = Index.load(a.index, embedder=plugin)       # refuses a plugin of another model than the index records
         q = a.phrase if a.phrase else (a.like[0] if len(a.like) == 1 else a.like)
         r = idx.search(q, k=a.k, where=a.where, unit=a.unit)
     else:

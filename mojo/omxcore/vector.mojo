@@ -272,6 +272,25 @@ struct VectorIndex(Movable):
         self.group.extend(groups.copy())
         self.built = False
 
+    def add_rows_from(mut self, vectors: UnsafePointer[Float32, ImmutAnyOrigin], n: Int, groups: List[Int]) raises:
+        """As `add_rows`, the n * dim values read from memory the caller owns (the C interface): copied once."""
+        if n < 0:
+            raise Error("a negative row count")
+        if len(groups) != 0 and len(groups) != n:
+            raise Error(String(n) + " vectors but " + String(len(groups)) + " group ids")
+        if (len(groups) == 0) != (len(self.group) == 0) and self.rows() > 0 and n > 0:
+            raise Error("every row has a group id, or none does")
+        for g in groups:
+            if g < 0:
+                raise Error("group ids start at 0")
+        var at = len(self.data)
+        self.data.resize(at + n * self.dim, 0)
+        var dst = self.data.unsafe_ptr() + at
+        for i in range(n * self.dim):
+            dst[i] = vectors[i]
+        self.group.extend(groups.copy())
+        self.built = False
+
     def build(mut self, use_gpu: Bool = True) raises:
         """Groups' order and mean vectors; then, with a GPU and `use_gpu`, one upload of everything a search reads."""
         var n = self.rows()

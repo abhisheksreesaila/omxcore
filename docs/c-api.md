@@ -20,28 +20,39 @@ same interface when they are native.
 
 ## Rules that hold for every function
 
-- **Status codes.** Functions return `omx_status`: `OMX_OK` (0) or a negative `OMX_E_*` code. Getters return a count
-  (>= 0) or `OMX_E_HANDLE` for a NULL handle.
+- **Status codes.** Functions return `omx_status`: `OMX_OK` (0) or a negative `OMX_E_*` code.
+- **Getters, one rule.** Given a NULL handle a getter sets the last error and returns a value no real answer has,
+  false where the getter is a flag: counts and sizes `OMX_E_HANDLE` (negative), flags (`omx_vec_normalized`,
+  `omx_vec_on_gpu`) 0, pointers NULL / 0, `omx_video_duration` -1.0. So `if (omx_vec_on_gpu(h))` is never true by
+  accident.
 
   | Code | Meaning |
   | --- | --- |
-  | `OMX_E_ARG` (-1) | a bad argument: k outside 1..512, a query whose length is not the index's dimension, an unknown unit or device, a group id out of range, a buffer too small, NULL data, a NaN time or a time past the end of a video |
+  | `OMX_E_ARG` (-1) | a bad argument: k outside 1..512, a query whose length is not the index's dimension, an unknown unit or device, a group id out of range, a buffer too small, NULL data, a NaN time or a time past the end of a video, more frames in one call than the GPU's free memory holds |
   | `OMX_E_HANDLE` (-2) | a NULL handle |
-  | `OMX_E_STATE` (-3) | an index searched before `omx_vec_build` (or rows added since), or asked for the GPU when built for the CPU |
+  | `OMX_E_STATE` (-3) | an index searched before `omx_vec_build` (or rows added since), or asked for the GPU when built for the CPU, or an embedder recorded on an index that already holds rows |
   | `OMX_E_NO_GPU` (-4) | a GPU or NVDEC was asked for and there is none |
-  | `OMX_E_IO` (-5) | a file cannot be opened for reading |
+  | `OMX_E_IO` (-5) | a file cannot be opened for reading (missing, not a regular file such as a directory, no permission) |
   | `OMX_E_FORMAT` (-6) | a malformed or truncated MP4 (every table and byte range is checked when the file is opened, before any decode) |
   | `OMX_E_UNSUPPORTED` (-7) | a valid file in a codec the engine does not decode yet (only AV1 today) |
   | `OMX_E_FAILED` (-8) | the engine raised past the checks; the message says why |
 
 - **Messages.** A failing call sets the calling thread's last error, `omx_last_error()`. A successful call leaves
-  it alone, so read it right after the failure. Nothing is printed and nothing aborts your process.
+  it alone, so read it right after the failure. It is never NULL. Nothing is printed and nothing aborts your process:
+  sizes are checked before any allocation (a request for more frames than the GPU holds is `OMX_E_ARG`, not an
+  out-of-memory report), and `tests/test_robot_capi.py` asserts the C test, which calls every error path, writes
+  nothing to stderr.
 - **Ownership.** Arrays you pass in are borrowed for the call (`omx_vec_add_rows` copies the rows). Output buffers
   are yours, sized as the header says. A handle is yours until its `omx_*_free`, called once; `omx_*_free(NULL)` does
   nothing.
 - **Threads.** A handle is not locked: use each handle from one thread at a time. Different handles can be used
   from different threads at once (the C test searches two indexes from two threads). The last error is per thread.
 - **Integers** are `int64_t` (counts, ids, k, flags); statuses are `int32_t`.
+- **Values** are not checked in an index without a normalised embedder: a row holding NaN or infinity is accepted, its
+  scores are NaN and it is never an answer. With `omx_vec_set_embedder(..., normalized = 1)` every row must have unit
+  length (a NaN row fails that). Record the embedder on the empty index: after rows it is `OMX_E_STATE`.
+- **Unloading.** The per-thread last error is freed by a destructor inside the library: do not `dlclose` it while a
+  thread that called it is alive.
 
 ## A worked example in C
 
@@ -95,8 +106,15 @@ Build and run (from the repo root, after `pixi run bash scripts/build_robot_capi
 cc -std=c11 example.c -I include -L build -lomxcore_robot -Wl,-rpath,$PWD/build -o example && ./example
 ```
 
-The library finds the Mojo runtime through its RUNPATH (`$ORIGIN/../.pixi/envs/default/lib` in a checkout; the pip and
-conda layouts are covered by `scripts/set_runpath.sh`). No Python is linked.
+The library finds the Mojo runtime through its RUNPATH, two entries and nothing looser:
+
+- `$ORIGIN/../.pixi/envs/default/lib`: `build/` in a checkout uses its own pixi environment;
+- `$ORIGIN`: an install. Put `libomxcore_robot.so` in one directory with the Mojo runtime libraries it needs,
+  `libKGENCompilerRTShared.so` and `libAsyncRTMojoBindings.so` and the libraries they load (all in the pixi
+  environment's `lib/`; `ldd build/libomxcore_robot.so` lists them), e.g. `/opt/omxcore/lib`, and link with
+  `-L/opt/omxcore/lib -Wl,-rpath,/opt/omxcore/lib`. Or keep them elsewhere and set `LD_LIBRARY_PATH`.
+
+No Python is linked.
 
 ### Zero-copy frames on the GPU
 
@@ -105,9 +123,16 @@ conda layouts are covered by `scripts/set_runpath.sh`). No Python is linked.
 - `omx_frames_device_ptr(f)` is a CUDA device address of `n * 3 * height * width` bytes (`omx_frames_shape`), in the
   **primary context** of device `omx_frames_device_id(f)`: the context the CUDA runtime, PyTorch and CuPy use, so
   they read it directly with no copy.
-- The frames are **complete when the call returns** (the engine synchronises its stream): no event or stream wait.
+- The frames are **complete when the call returns** (the engine synchronises its stream): no event or stream wait
+  before reading.
 - The memory lives **until `omx_frames_free(f)`**, independent of the video (free the video first if you like).
   Never `cudaFree` it.
+- **Finish reading before `omx_frames_free`.** The block belongs to the engine's caching allocator: the free hands it
+  back at once and the next `omx_video_frames_device` may decode into the same block on the engine's stream. A kernel
+  still queued on your stream would read other frames, silently. So synchronise the stream you read on
+  (`cudaStreamSynchronize`, or an event recorded after your last kernel and `cudaEventSynchronize`), then free.
+  The Python `DeviceFrames` does this for you (below).
+- One call's frames must fit the GPU's free memory (90% of it): more is `OMX_E_ARG` before any allocation.
 
 ## A worked example in Python
 
@@ -131,7 +156,15 @@ with native.Video("file-000.mp4") as v:
 
 import torch
 t = torch.as_tensor(dev, device="cuda")   # zero copy through __cuda_array_interface__; keep `dev` alive while t is used
+x = t.float().mean()                       # queued on torch's stream
+dev.release()                              # waits for torch's streams on the device, then frees (also close(), `with`, GC)
+dev.release(stream=s)                      # or wait on just the stream (or event) the frames were read on
 ```
+
+`keep=` is a boolean mask (one entry an id); a filter already packed as the engine's bitmap goes in `bitmap=`
+(`native.bitmap(mask)` packs one). A `keep` of any other dtype raises `TypeError`, since a uint8 array of 0 / 1 and a
+packed bitmap look alike. A closed `VectorIndex`, `Video` or `DeviceFrames` raises `native.ClosedError` (a
+`ValueError`) from every method.
 
 Errors raise: `ValueError` for `OMX_E_ARG`, `FileNotFoundError` for `OMX_E_IO`, `native.NoGPUError` for
 `OMX_E_NO_GPU`, `native.EngineError` (with `.status`) for the rest. The library is found at `$OMXCORE_ROBOT_LIB`, else
@@ -140,6 +173,11 @@ Errors raise: `ValueError` for `OMX_E_ARG`, `FileNotFoundError` for `OMX_E_IO`, 
 The torch implementation (`omxcore.robot.Index`, `robot/search.py`) stays as the reference:
 `tests/test_robot_native_capi.py` checks the C interface gives its answers on the 29,124-moment pool in every unit, on
 the CPU and the GPU, and that frames equal PyAV's (mean absolute difference under 1/255 on the LeRobot files).
+
+A saved pool (`Index.save`, `python -m omxcore.robot embed`) records its embedder (`model_id`, `dim`, `normalized`)
+in the Parquet key-value metadata under `omxcore.embedder` (JSON). `Index.load` reads it, and a phrase embedded by a
+plugin of another model (`search --embedder`, `Index(..., embedder=...)`) or a query vector of another width is
+refused with a `ValueError`. The native reader (F-227) will read the same key.
 
 ## Embedder plugins
 
