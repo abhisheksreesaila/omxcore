@@ -97,6 +97,7 @@ Needs: none
 - [ ] `frames(table, rows)` returns uint8 frames on the device for any (file, timestamp) rows, one decoder session per file, GOP-aware seeking (done for one file: `VideoDecoder(path, ctx).frames(times)`; left: the table / rows entry over F-227's reference columns, a session per file kept between calls)
 - [ ] at least torchcodec's 1,591 frames/s at 640x480 on the 3090 (met: 2,200 steady on the reference workload, torchcodec 1,513 back to back; 5,600 at 256x256; 4,340 dense); a clear error on a machine without NVDEC (written: `nvdec_available()` and "video decode on the GPU needs NVIDIA's decoder ..."; not yet run on a machine without one) (Mac: VideoToolbox is a later ticket)
 - [x] tests: `mojo/tests/test_video_decode.mojo` + `tests/test_robot_frames_native.py` against PyAV
+- [x] review fixes (2026-11-13): a malformed or truncated MP4 raises a clear error and never crashes (every table checked against its box, stsc validated, every sample inside the file, at open time); NaN and times past the end raise; the output buffer is bounded and a size that differs from stsd retries once; NVDEC post-processes on MAX's stream; parser reset after a failed batch; NVDEC entry points looked up once; libaom alt-ref (hidden-frame) file and ctts tested against PyAV; speed unchanged (2,230 / 6,140 frames/s back to back with the old code's 2,222 / 6,085)
 
 ## F-227 open a LeRobot v3 dataset where it sits, in the engine [todo]
 Needs: F-228 for state / action columns

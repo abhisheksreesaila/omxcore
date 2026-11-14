@@ -21,6 +21,12 @@ How it fits the engine:
   cannot raise; an error is recorded in the state and raised after `cuvidParseVideoData` returns.
 - Colour: BT.601 limited range unless the stream says BT.709 (matrix 1) or full range, as FFmpeg's swscale reads
   "unspecified" for SD video (the frames are compared with PyAV's `to_ndarray(format="rgb24")`).
+- Streams: NVDEC's post-processing (the mapped picture) runs on the engine's own stream (`CUVIDPROCPARAMS.output_stream`
+  is `ctx`'s CUstream), so the conversion kernel enqueued on `ctx` after it is ordered behind it on any stream kind.
+- Safety: the demuxer refuses a sample table that points past the file (`mp4.mojo`), so the parser never reads past the
+  mapping; the conversion writes only inside the output buffer (a picture whose size differs from the sample
+  description's is refused, and `frames` retries once at the decoder's size); a failed batch leaves no picture mapped
+  and starts the next one on a fresh parser; a failed `VideoDecoder(...)` frees what it made.
 - Without NVDEC (no NVIDIA driver, a Mac, a build without GPU code) every entry raises a clear error;
   `nvdec_available()` asks first.
 
@@ -34,6 +40,7 @@ from std.math import ceildiv
 from std.sys import CompilationTarget
 from max.gpu import thread_idx, block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host._nvidia_cuda import CUDA
 from .gpu import HAS_GPU
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from .mapped import _Mapped
@@ -66,6 +73,7 @@ comptime _PACKET_SIZE = 32            # CUVIDSOURCEDATAPACKET
 comptime _PROC_SIZE = 264             # CUVIDPROCPARAMS
 comptime _DISP_INDEX = 0              # CUVIDPARSERDISPINFO
 comptime _DISP_TIMESTAMP = 16
+comptime _PROC_OUTPUT_STREAM = 56     # CUVIDPROCPARAMS.output_stream (CUstream)
 comptime _OUTPUT_SURFACES = 4        # pictures mapped at once: converted together, then one sync and unmap for the lot
 comptime _DISPLAY_DELAY = 2
 
@@ -137,6 +145,27 @@ def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int
     _BP(unsafe_from_address=dst + 2 * plane + i)[] = UInt8(min(max(b, 0.0), 255.0))
 
 
+# ---- NVDEC entry points, looked up once a session ------------------------------------------------------------------
+
+# Out-parameters are typed pointers, never addresses as Int: the compiler must see the callee write them (an Int
+# address hid the write of the mapped picture's address and pitch, and every frame came out wrong).
+comptime _IntOut = UnsafePointer[Int, MutAnyOrigin]
+comptime _Fn1 = def(Int) thin abi("C") -> Int32
+comptime _Fn2 = def(Int, Int) thin abi("C") -> Int32
+comptime _FnMake = def(_IntOut, Int) thin abi("C") -> Int32
+comptime _FnMap = def(Int, Int32, UnsafePointer[UInt64, MutAnyOrigin], UnsafePointer[UInt32, MutAnyOrigin], Int) thin abi("C") -> Int32
+comptime _FnUnmap = def(Int, UInt64) thin abi("C") -> Int32
+
+
+def _sym[FT: TrivialRegisterPassable](lib: OwnedDLHandle, name: String) raises -> FT:
+    """A C function of `lib` as a callable value (`get_function` per call is a dlsym each time)."""
+    var opt = lib.get_symbol[FT](name)
+    if not opt:
+        raise Error(NO_NVDEC_MESSAGE + ": the driver's libnvcuvid has no `" + name + "`")
+    var addr: Int = Int(opt.value())
+    return UnsafePointer(to=addr).bitcast[FT]()[]   # lifetime: ok (read here, at once)
+
+
 # ---- the session's state (on the heap: the parser's callbacks reach it by address) ---------------------------------
 
 struct _DecState(Movable):
@@ -156,12 +185,36 @@ struct _DecState(Movable):
     var want_slot: List[Int]     # and the output slot each goes to
     var filled: List[Bool]       # per slot
     var out: Int                 # the output buffer's device address
+    var out_len: Int             # its length in bytes: no slot is written past it
+    var frame_bytes: Int         # the 3 * w * h each slot of the output buffer was sized for
+    var resized: Bool            # a picture's size differed from frame_bytes (frames() retries at the decoder's size)
     var decoded: Int             # pictures decoded (all of them, wanted or not)
     var shown: Int               # pictures displayed
-    var proc: Int                # a CUVIDPROCPARAMS block, reused
+    var proc: Int                # a CUVIDPROCPARAMS block, reused (output_stream: ctx's stream)
+    var pkt: Int                 # a CUVIDSOURCEDATAPACKET block, reused
     var mapped: List[UInt64]     # pictures mapped whose conversion may still be running
+    var create_decoder: _FnMake
+    var decode_picture: _Fn2
+    var map_frame: _FnMap
+    var unmap_frame: _FnUnmap
+    var parse: _Fn2
+    var destroy_parser: _Fn1
+    var destroy_decoder: _Fn1
+    var create_parser: _FnMake
+    var lock_create: _FnMake
+    var lock_destroy: _Fn1
 
-    def __init__(out self, var cuvid: OwnedDLHandle, ctx: DeviceContext):
+    def __init__(out self, var cuvid: OwnedDLHandle, ctx: DeviceContext, stream: Int) raises:
+        self.create_decoder = _sym[_FnMake](cuvid, "cuvidCreateDecoder")
+        self.decode_picture = _sym[_Fn2](cuvid, "cuvidDecodePicture")
+        self.map_frame = _sym[_FnMap](cuvid, "cuvidMapVideoFrame64")
+        self.unmap_frame = _sym[_FnUnmap](cuvid, "cuvidUnmapVideoFrame64")
+        self.parse = _sym[_Fn2](cuvid, "cuvidParseVideoData")
+        self.destroy_parser = _sym[_Fn1](cuvid, "cuvidDestroyVideoParser")
+        self.destroy_decoder = _sym[_Fn1](cuvid, "cuvidDestroyDecoder")
+        self.create_parser = _sym[_FnMake](cuvid, "cuvidCreateVideoParser")
+        self.lock_create = _sym[_FnMake](cuvid, "cuvidCtxLockCreate")
+        self.lock_destroy = _sym[_Fn1](cuvid, "cuvidCtxLockDestroy")
         self.cuvid = cuvid^
         self.ctx = ctx
         self.lock = 0
@@ -178,9 +231,15 @@ struct _DecState(Movable):
         self.want_slot = List[Int]()
         self.filled = List[Bool]()
         self.out = 0
+        self.out_len = 0
+        self.frame_bytes = 0
+        self.resized = False
         self.decoded = 0
         self.shown = 0
-        self.proc = Int(_zeroed(_PROC_SIZE))
+        var proc = _zeroed(_PROC_SIZE)
+        (proc + _PROC_OUTPUT_STREAM).bitcast[Int]()[] = stream
+        self.proc = Int(proc)
+        self.pkt = Int(_zeroed(_PACKET_SIZE))
         self.mapped = List[UInt64]()
 
 
@@ -250,12 +309,12 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     q[13] = UInt64(dh)                    # ulTargetHeight
     q[14] = UInt64(_OUTPUT_SURFACES)      # ulNumOutputSurfaces
     q[15] = UInt64(st[].lock)             # vidLock
+    if dw <= 0 or dh <= 0 or cw <= 0 or ch <= 0:
+        ci.free()
+        st[].err = "video: the stream gives an empty picture (" + String(dw) + "x" + String(dh) + ")"
+        return 0
     var dec = Int(0)
-    var rc: Int32 = -1
-    try:
-        rc = st[].cuvid.get_function[Int32]("cuvidCreateDecoder")(Int(UnsafePointer(to=dec)), Int(ci))
-    except:
-        pass
+    var rc = st[].create_decoder(_IntOut(unsafe_from_address=Int(UnsafePointer(to=dec))), Int(ci))
     ci.free()
     if rc != 0:
         return _fail(st, "cuvidCreateDecoder (" + String(cw) + "x" + String(ch) + ")", rc)
@@ -265,11 +324,9 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
 
 def _on_decode(user: Int, pic: Int) -> Int32:
     var st = _State(unsafe_from_address=user)
-    var rc: Int32 = -1
-    try:
-        rc = st[].cuvid.get_function[Int32]("cuvidDecodePicture")(st[].decoder, pic)
-    except:
-        pass
+    if st[].err.byte_length() > 0:
+        return 0
+    var rc = st[].decode_picture(st[].decoder, pic)
     if rc != 0:
         return _fail(st, "cuvidDecodePicture", rc)
     st[].decoded += 1
@@ -282,6 +339,8 @@ def _on_display(user: Int, info: Int) -> Int32:
     if info == 0:                         # the end-of-stream notice
         return 1
     var st = _State(unsafe_from_address=user)
+    if st[].err.byte_length() > 0:
+        return 0
     st[].shown += 1
     var d = _Bytes(unsafe_from_address=info)
     var idx = d.bitcast[Int32]()[_DISP_INDEX // 4]
@@ -297,28 +356,32 @@ def _on_display(user: Int, info: Int) -> Int32:
             hi = mid
     if lo >= len(st[].want_pts) or st[].want_pts[lo] != ts:
         return 1
+    var w = st[].width
+    var h = st[].height
+    var frame = 3 * w * h
+    if frame != st[].frame_bytes:                     # the output buffer was sized from the sample description
+        st[].resized = True
+        st[].err = ("video: the decoder's pictures are " + String(w) + "x" + String(h) +
+                    ", not the size the output buffer was made for")
+        return 0
     var pp = _Bytes(unsafe_from_address=st[].proc)
     pp.bitcast[Int32]()[0] = d.bitcast[Int32]()[1]    # progressive_frame
     pp.bitcast[Int32]()[1] = 0                        # second_field
     pp.bitcast[Int32]()[2] = d.bitcast[Int32]()[2]    # top_field_first
     var dptr = UInt64(0)
     var pitch = UInt32(0)
-    var rc: Int32 = -1
-    try:
-        rc = st[].cuvid.get_function[Int32]("cuvidMapVideoFrame64")(st[].decoder, idx, Int(UnsafePointer(to=dptr)),
-                                                                    Int(UnsafePointer(to=pitch)), st[].proc)
-    except:
-        pass
+    var rc = st[].map_frame(st[].decoder, idx, UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=dptr))),
+                            UnsafePointer[UInt32, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=pitch))), st[].proc)
     if rc != 0:
         return _fail(st, "cuvidMapVideoFrame64", rc)
-    var w = st[].width
-    var h = st[].height
-    var frame = 3 * w * h
     var chroma = Int(pitch) * ((h + 1) & ~1)          # the chroma plane follows the luma plane's (even) rows
     try:
         var k = lo
         while k < len(st[].want_pts) and st[].want_pts[k] == ts:
             var slot = st[].want_slot[k]
+            if slot < 0 or (slot + 1) * frame > st[].out_len:
+                st[].err = "video: output slot " + String(slot) + " lies past the output buffer"
+                break
             st[].ctx.enqueue_function[nv12_to_rgb_kernel](
                 Int64(dptr), Int64(pitch), Int64(chroma), Int64(st[].out + slot * frame), Int64(w), Int64(h),
                 Int64(st[].bt709), Int64(st[].full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
@@ -343,11 +406,7 @@ def _unmap_all(st: _State) -> Int32:
             st[].err = "video: the colour conversion kernel failed: " + String(e)
     var rc: Int32 = 0
     for i in range(len(st[].mapped)):
-        var r: Int32 = -1
-        try:
-            r = st[].cuvid.get_function[Int32]("cuvidUnmapVideoFrame64")(st[].decoder, st[].mapped[i])
-        except:
-            pass
+        var r = st[].unmap_frame(st[].decoder, st[].mapped[i])
         if r != 0 and rc == 0:
             rc = r
     st[].mapped.clear()
@@ -370,7 +429,6 @@ struct VideoDecoder(Movable):
     var _parser: Int
     var _next: Int               # the next sample (decode order) the parser expects; -1: the next feed must seek
     var _cuda: OwnedDLHandle
-    var _fn: List[Int]           # the callbacks' addresses (kept alive with the session)
     var seeks: Int               # how many times decoding (re)started at a keyframe (for tests and tuning)
     var fed: Int                 # samples sent to the decoder
 
@@ -382,8 +440,11 @@ struct VideoDecoder(Movable):
             cuvid = OwnedDLHandle("libnvcuvid.so.1")
         except:
             raise Error(NO_NVDEC_MESSAGE + ": libnvcuvid.so.1 was not found")
-        self._cuda = OwnedDLHandle("libcuda.so.1")
-        self.video = open_mp4_video(path)
+        try:
+            self._cuda = OwnedDLHandle("libcuda.so.1")
+        except:
+            raise Error(NO_NVDEC_MESSAGE + ": libcuda.so.1 (the NVIDIA driver) was not found")
+        self.video = open_mp4_video(path)               # refuses a sample table that points past the file
         if self.video.codec != CODEC_AV1:
             raise Error("`" + path + "`: video codec `" + self.video.codec + "` is not supported yet (AV1 only)")
         if self.video.samples() == 0:
@@ -393,26 +454,39 @@ struct VideoDecoder(Movable):
         self.fed = 0
         self._next = -1
         self._parser = 0
-        self._fn = List[Int]()
         var f = open(path, "r")
         var size = Int(f.seek(0, 2))
+        if size < self.video.file_size:
+            f.close()
+            raise Error("`" + path + "` became shorter while it was opened (" + String(size) + " bytes)")
         self._file = _Mapped(f._get_raw_fd(), 0, size, path)
         f.close()
+        var stream = 0
+        comptime if NVDEC:
+            var s = CUDA(ctx.stream())
+            if s:
+                stream = Int(s.value())
+        # from here every failure frees the state (a raising __init__ runs no __del__)
         var mem = unsafe_alloc[_DecState](1)
-        mem.unsafe_write(_DecState(cuvid^, ctx))
+        mem.unsafe_write(_DecState(cuvid^, ctx, stream))
         self._st = Int(mem)
         var st = self._state()
-        with self.ctx.push_context():
-            var cur = Int(0)
-            var rc = self._cuda.get_function[Int32]("cuCtxGetCurrent")(Int(UnsafePointer(to=cur)))
-            if rc != 0 or cur == 0:
-                raise Error("video: no current CUDA context on the engine's DeviceContext (CUresult " + String(rc) + ")")
-            var lock = Int(0)
-            rc = st[].cuvid.get_function[Int32]("cuvidCtxLockCreate")(Int(UnsafePointer(to=lock)), cur)
-            if rc != 0:
-                raise Error("video: cuvidCtxLockCreate failed (CUresult " + String(rc) + ")")
-            st[].lock = lock
-        self._new_parser()
+        try:
+            with self.ctx.push_context():
+                var cur = Int(0)
+                var rc = self._cuda.get_function[Int32]("cuCtxGetCurrent")(Int(UnsafePointer(to=cur)))
+                if rc != 0 or cur == 0:
+                    raise Error("video: no current CUDA context on the engine's DeviceContext (CUresult " + String(rc) + ")")
+                var lock = Int(0)
+                rc = st[].lock_create(_IntOut(unsafe_from_address=Int(UnsafePointer(to=lock))), cur)
+                if rc != 0:
+                    raise Error("video: cuvidCtxLockCreate failed (CUresult " + String(rc) + ")")
+                st[].lock = lock
+                self._parser = _create_parser(self._st)
+        except e:
+            _release(self.ctx, self._st, 0)
+            self._st = 0
+            raise e^
 
     def _state(self) -> _State:
         return _State(unsafe_from_address=self._st)
@@ -421,28 +495,9 @@ struct VideoDecoder(Movable):
         """A fresh parser (the decoder, made by the first one's sequence callback, is kept)."""
         var st = self._state()
         if self._parser != 0:
-            _ = st[].cuvid.get_function[Int32]("cuvidDestroyVideoParser")(self._parser)
+            _ = st[].destroy_parser(self._parser)
             self._parser = 0
-        var pp = _zeroed(_PARSER_SIZE)
-        pp.bitcast[Int32]()[0] = _CODEC_AV1
-        pp.bitcast[UInt32]()[1] = 8                   # ulMaxNumDecodeSurfaces (the sequence callback's answer wins)
-        pp.bitcast[UInt32]()[2] = 0                   # ulClockRate: our timestamps pass through untouched
-        pp.bitcast[UInt32]()[3] = 0                   # ulErrorThreshold: never decode a corrupt picture
-        pp.bitcast[UInt32]()[4] = UInt32(_DISPLAY_DELAY)   # ulMaxDisplayDelay
-        pp.bitcast[Int]()[5] = self._st               # pUserData
-        var f1 = _on_sequence
-        var f2 = _on_decode
-        var f3 = _on_display
-        pp.bitcast[Int]()[6] = UnsafePointer(to=f1).bitcast[Int]()[]   # lifetime: ok (copies out the code address; f1 itself is not read later)
-        pp.bitcast[Int]()[7] = UnsafePointer(to=f2).bitcast[Int]()[]   # lifetime: ok
-        pp.bitcast[Int]()[8] = UnsafePointer(to=f3).bitcast[Int]()[]   # lifetime: ok
-        self._fn = [pp.bitcast[Int]()[6], pp.bitcast[Int]()[7], pp.bitcast[Int]()[8]]
-        var parser = Int(0)
-        var rc = st[].cuvid.get_function[Int32]("cuvidCreateVideoParser")(Int(UnsafePointer(to=parser)), Int(pp))
-        pp.free()
-        if rc != 0:
-            raise Error("video: cuvidCreateVideoParser failed (CUresult " + String(rc) + ")")
-        self._parser = parser
+        self._parser = _create_parser(self._st)
         self._next = -1
 
     def width(self) -> Int:
@@ -455,18 +510,15 @@ struct VideoDecoder(Movable):
 
     def _send(mut self, addr: Int, n: Int, flags: UInt64, pts: Int) raises:
         var st = self._state()
-        var pk = _zeroed(_PACKET_SIZE).bitcast[Int]()
+        var pk = _Bytes(unsafe_from_address=st[].pkt).bitcast[Int]()
         pk[0] = Int(flags)
         pk[1] = n
         pk[2] = addr
         pk[3] = pts
-        var rc = st[].cuvid.get_function[Int32]("cuvidParseVideoData")(self._parser, Int(pk))
-        pk.free()
+        var rc = st[].parse(self._parser, st[].pkt)
         if st[].err.byte_length() > 0:
-            var e = st[].err
-            st[].err = String()
             self._next = -1
-            raise Error(e)
+            raise Error(st[].err)
         if rc != 0:
             self._next = -1
             raise Error("video: cuvidParseVideoData failed (CUresult " + String(rc) + ")")
@@ -475,6 +527,7 @@ struct VideoDecoder(Movable):
         var flags = _PKT_TIMESTAMP | _PKT_ENDOFPICTURE
         if first:
             flags |= _PKT_DISCONTINUITY
+        # in the mapping: open_mp4_video checked offset + size <= the file's size, and the mapping covers the file
         self._send(self._file.data + self.video.offset[s], self.video.size[s], flags, self.video.pts[s])
         self.fed += 1
 
@@ -485,30 +538,44 @@ struct VideoDecoder(Movable):
 
     def _seek(mut self, key: Int) raises:
         """Start decoding at keyframe `key`: the sequence header (av1C) first, then the keyframe, marked as a
-        discontinuity on the same parser (no display delay, so it holds no picture; recreating the parser per seek cost
-        ~10% at 640x480, measured)."""
-        var cfg = self.video.config.copy()
-        if len(cfg) > 0:
-            self._send(Int(cfg.unsafe_ptr()), len(cfg), _PKT_DISCONTINUITY, self.video.pts[key])
-        _ = cfg^
-        self._feed(key, len(cfg) == 0)
+        discontinuity on the same parser. The parser may still hold up to _DISPLAY_DELAY pictures from before the seek;
+        they come out later with their own timestamps, and a picture is only ever matched to a wanted frame by its
+        timestamp, so a held picture cannot land in another frame's slot (pinned by
+        tests/test_robot_frames_native.py::test_hidden_frames_equal_pyav: libaom's hidden alt-ref frames, seeks in every
+        order). Recreating the parser per seek cost ~10% at 640x480, measured."""
+        if len(self.video.config) > 0:
+            self._send(Int(self.video.config.unsafe_ptr()), len(self.video.config), _PKT_DISCONTINUITY,
+                       self.video.pts[key])
+        self._feed(key, len(self.video.config) == 0)
         self._next = key + 1
         self.seeks += 1
 
     def frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
         """The frame played at each time (seconds in the file), as uint8 (N, 3, H, W) in device memory on `ctx`, in the
-        order asked."""
+        order asked. A NaN time or one past the end of the video raises (`Mp4Video.played_at`)."""
+        try:
+            return self._frames(times)
+        except e:
+            var st = self._state()
+            if not st[].resized:
+                raise e^
+        # the first pictures showed the decoder's real size (the sample description said another): once more at it
+        return self._frames(times)
+
+    def _frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
         var n = len(times)
         var st = self._state()
+        st[].resized = False
+        # the sample each time needs (raises for NaN or past the end before anything is decoded)
+        var target = List[Int](capacity=n)
+        for i in range(n):
+            target.append(self.video.played_at(times[i]))
         var w = self.width()
         var h = self.height()
         var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * 3 * w * h)
         if n == 0:
             return out^
-        # the sample each time needs, and the batch's wanted list sorted by pts
-        var target = List[Int](capacity=n)
-        for i in range(n):
-            target.append(self.video.played_at(times[i]))
+        # and the batch's wanted list sorted by pts
         var order = List[Int](capacity=n)
         for i in range(n):
             order.append(i)
@@ -520,55 +587,99 @@ struct VideoDecoder(Movable):
             st[].want_slot.append(order[i])
         st[].filled = List[Bool](length=n, fill=False)
         st[].out = Int(out.unsafe_ptr())
+        st[].out_len = max(n, 1) * 3 * w * h
+        st[].frame_bytes = 3 * w * h
         with self.ctx.push_context():
-            # decode order: the samples needed, each run started at the keyframe before it
-            var need = List[Int](capacity=n)
-            for i in range(n):
-                need.append(target[order[i]])
-            _sort_ints(need)
-            for j in range(len(need)):
-                var s = need[j]
-                if j > 0 and s == need[j - 1]:
-                    continue
-                var key = self.video.key_before(s)
-                # carry on from where the parser is when the samples between are the ones a seek would feed anyway
-                if self._next < 0 or self._next < key or self._next > s:
-                    self._seek(key)
-                while self._next <= s:
-                    self._feed(self._next, False)
-                    self._next += 1
-            self._flush()
-            if _unmap_all(st) == 0:
-                var e = st[].err
+            try:
+                # decode order: the samples needed, each run started at the keyframe before it
+                var need = List[Int](capacity=n)
+                for i in range(n):
+                    need.append(target[order[i]])
+                _sort_ints(need)
+                for j in range(len(need)):
+                    var s = need[j]
+                    if j > 0 and s == need[j - 1]:
+                        continue
+                    var key = self.video.key_before(s)
+                    # carry on from where the parser is when the samples between are the ones a seek would feed anyway
+                    if self._next < 0 or self._next < key or self._next > s:
+                        self._seek(key)
+                    while self._next <= s:
+                        self._feed(self._next, False)
+                        self._next += 1
+                self._flush()
+                if _unmap_all(st) == 0:
+                    raise Error(st[].err)
+            except e:
+                # leave nothing behind: no picture mapped, no wanted list, a fresh parser for the next batch
+                st[].want_pts = List[Int]()
+                st[].want_slot = List[Int]()
+                _ = _unmap_all(st)
                 st[].err = String()
-                raise Error(e)
+                st[].out = 0
+                st[].out_len = 0
+                self._new_parser()
+                raise e^
         var missing = 0
         for i in range(n):
             if not st[].filled[i]:
                 missing += 1
         st[].want_pts = List[Int]()
         st[].want_slot = List[Int]()
+        st[].out = 0
+        st[].out_len = 0
         if missing > 0:
             raise Error("video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
         return out^
 
     def __del__(deinit self):
-        var st = _State(unsafe_from_address=self._st)
-        try:
-            with self.ctx.push_context():
-                _ = _unmap_all(st)                    # pictures a failed batch left mapped
-                if self._parser != 0:
-                    _ = st[].cuvid.get_function[Int32]("cuvidDestroyVideoParser")(self._parser)
-                if st[].decoder != 0:
-                    _ = st[].cuvid.get_function[Int32]("cuvidDestroyDecoder")(st[].decoder)
-                if st[].lock != 0:
-                    _ = st[].cuvid.get_function[Int32]("cuvidCtxLockDestroy")(st[].lock)
-        except:
-            pass
-        UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=st[].proc).free()
-        _ = st.take_pointee()
-        st.free()
-        _ = self._fn^
+        _release(self.ctx, self._st, self._parser)
+
+
+def _create_parser(st_addr: Int) raises -> Int:
+    var st = _State(unsafe_from_address=st_addr)
+    var pp = _zeroed(_PARSER_SIZE)
+    pp.bitcast[Int32]()[0] = _CODEC_AV1
+    pp.bitcast[UInt32]()[1] = 8                   # ulMaxNumDecodeSurfaces (the sequence callback's answer wins)
+    pp.bitcast[UInt32]()[2] = 0                   # ulClockRate: our timestamps pass through untouched
+    pp.bitcast[UInt32]()[3] = 0                   # ulErrorThreshold: never decode a corrupt picture
+    pp.bitcast[UInt32]()[4] = UInt32(_DISPLAY_DELAY)   # ulMaxDisplayDelay
+    pp.bitcast[Int]()[5] = st_addr                # pUserData
+    var f1 = _on_sequence
+    var f2 = _on_decode
+    var f3 = _on_display
+    pp.bitcast[Int]()[6] = UnsafePointer(to=f1).bitcast[Int]()[]   # lifetime: ok (copies out the code address; f1 itself is not read later)
+    pp.bitcast[Int]()[7] = UnsafePointer(to=f2).bitcast[Int]()[]   # lifetime: ok
+    pp.bitcast[Int]()[8] = UnsafePointer(to=f3).bitcast[Int]()[]   # lifetime: ok
+    var parser = Int(0)
+    var rc = st[].create_parser(_IntOut(unsafe_from_address=Int(UnsafePointer(to=parser))), Int(pp))
+    pp.free()
+    if rc != 0:
+        raise Error("video: cuvidCreateVideoParser failed (CUresult " + String(rc) + ")")
+    return parser
+
+
+def _release(ctx: DeviceContext, st_addr: Int, parser: Int):
+    """Give back everything a session holds: mapped pictures, the parser, the decoder, the lock, the reused blocks and
+    the heap state (with it the libnvcuvid handle). Nothing for address 0."""
+    if st_addr == 0:
+        return
+    var st = _State(unsafe_from_address=st_addr)
+    try:
+        with ctx.push_context():
+            _ = _unmap_all(st)                    # pictures a failed batch left mapped
+            if parser != 0:
+                _ = st[].destroy_parser(parser)
+            if st[].decoder != 0:
+                _ = st[].destroy_decoder(st[].decoder)
+            if st[].lock != 0:
+                _ = st[].lock_destroy(st[].lock)
+    except:
+        pass
+    _Bytes(unsafe_from_address=st[].proc).free()
+    _Bytes(unsafe_from_address=st[].pkt).free()
+    _ = st.take_pointee()
+    st.free()
 
 
 def decode_frames(path: String, times: List[Float64], ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
