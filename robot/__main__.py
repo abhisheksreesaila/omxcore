@@ -98,7 +98,8 @@ def _main(argv=None):
     x = sub.add_parser("export", help="write episodes as a LeRobot v3 dataset")
     x.add_argument("dataset")
     x.add_argument("--episodes", help="comma-separated episode indexes")
-    x.add_argument("--from-search", help="a `search --json` file; its rows of this dataset are exported")
+    x.add_argument("--from-search", help="a `search --json` answer ({\"hits\": [...]}, or a bare list of hits); its hits of this "
+                   "dataset are exported")
     x.add_argument("--out", required=True)
     x.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
@@ -126,19 +127,29 @@ def _main(argv=None):
              "embedder": {"plugin": e.get("plugin"), "model_id": e["model_id"], "dim": e["dim"], "normalized": e["normalized"]},
              "ms": round((time.perf_counter() - t0) * 1000, 1)}
     elif a.cmd == "search":
-        from ._ref.search import Index
+        import time
+        from ._ref.search import Index, recorded_embedder
+        t0 = time.perf_counter()
         plugin = None
         if a.embedder:
             from .plugins import _embedder as load_embedder   # F-238: no deprecation warning inside the package
             plugin = load_embedder(a.embedder)
         idx = Index.load(a.index, embedder=plugin)       # refuses a plugin of another model than the index records
         q = a.phrase if a.phrase else (a.like[0] if len(a.like) == 1 else a.like)
-        r = idx.search(q, k=a.k, where=a.where, unit=a.unit)
+        hits = idx.search(q, k=a.k, where=a.where, unit=a.unit)
+        # F-231b (D-W13): the object `mx robot search` prints (tests/fixtures/robot_json_keys.json), not a bare list of hits
+        r = {"hits": hits,
+             "index": {"path": a.index, "moments": len(idx), "episodes": len(idx.ep_keys), "dim": int(idx.np.shape[1]),
+                       "embedder": recorded_embedder(idx.table)},
+             "unit": a.unit, "k": a.k, "device": "gpu" if str(idx.device).startswith("cuda") else "cpu",
+             "ms": round((time.perf_counter() - t0) * 1000, 1), "notes": []}
     else:
         from ._ref.exporter import export
         ds = open_lerobot(a.dataset)
         if a.from_search:
             rows = json.loads(open(a.from_search).read())
+            if isinstance(rows, dict):                   # a search answer ({"hits": [...]}, D-W13), or the bare list printed before it
+                rows = rows.get("hits", [])
             eps = list(dict.fromkeys(x["episode"] for x in rows if x["dataset"] == ds.repo))
         else:
             eps = [int(e) for e in a.episodes.split(",")]
@@ -146,7 +157,7 @@ def _main(argv=None):
     if a.json or a.cmd == "search" and not sys.stdout.isatty():
         print(json.dumps(r))
     elif a.cmd == "search":
-        for i, x in enumerate(r, 1):
+        for i, x in enumerate(r["hits"], 1):
             print(f"{i:>2}. {x['score']:.3f}  {x['dataset']}:{x['episode']}  {x['task']}" + (f"  t={x['t']}" if 't' in x else ""))
     else:
         print(json.dumps(r, indent=1))

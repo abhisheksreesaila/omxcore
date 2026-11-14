@@ -102,27 +102,37 @@ ISO dates). Build: `pixi run bash scripts/build_mx.sh` → `build/mx` (it fails 
 runs a SQL string through `build/mx` and DuckDB and compares typed values; tests/test_mx.py uses it.
 
 `mx sql --vector q.f32` (or `--param v1,v2,...`, repeatable) binds the query's `?`s in order, a float32 query vector each, as `sql_params`
-does: `mx sql "SELECT episode, dot(vector, ?) AS s FROM idx ORDER BY s DESC LIMIT 10" -t idx=idx.parquet --vector q.f32` (nearest-k reads a
-table registered with `-t`; a Parquet file holding a VECTOR column is read whole: scans do not stream VECTORs yet).
+does: `mx sql "SELECT episode, dot(vector, ?) AS s FROM 'idx.parquet' ORDER BY s DESC LIMIT 10" --vector q.f32` (a Parquet file holding a
+VECTOR column is read whole, scans do not stream VECTORs yet, and nearest-k runs on it as on a table registered with `-t idx=idx.parquet`).
+Each `--vector` / `--param` binds one `?`: more of them than the query has `?`s is refused, and so is an empty value (`--param 1,,2`).
 
-## `mx robot`, robot datasets on the command line (F-231)
+## `mx robot`, robot datasets on the command line (F-231, F-231b)
 
 `mx robot describe | sql | decode | search | export | embed | plugins` are the verbs of `python -m omxcore.robot` with the same JSON, natively
 (no Python linked; docs/design/robot-api.md 2.2; `docs/omxcore-mojo-api.md`, "`mx robot`"). `<dataset>` is a LeRobot v3 folder or a Hugging
 Face repo id already in the HF cache (HF_HUB_CACHE, HF_HOME/hub, ~/.cache/huggingface/hub; refs/main's snapshot): mx never downloads, a repo
-the cache lacks is `OMX_E_IO` with a hint naming `huggingface-cli download --repo-type dataset <id>`.
+the cache lacks is `OMX_E_IO` with a hint naming `hf download --repo-type dataset <id>` (and `huggingface-cli download`). A snapshot folder
+(`.../datasets--org--name/snapshots/<rev>`) is named by its repo id. `mx robot <verb> --help` prints the verb's options and an example.
 
 ```
-mx robot describe lerobot/svla_so100_pickplace --json
+mx robot describe lerobot/svla_so100_pickplace --json                     # also the tables and columns sql sees
 mx robot sql lerobot/svla_so100_pickplace "SELECT task, count(*) AS n FROM episodes GROUP BY task"
+mx robot sql lerobot/svla_so100_pickplace "SELECT episode, max(dot(vector, ?)) AS s FROM moments GROUP BY episode" --index idx.parquet --vector q.f32
 mx robot decode lerobot/svla_so100_pickplace --episode 3 --times 0,0.5,1 --out frames.npy      # .npy, or raw NCHW bytes + <out>.json
-mx robot search build/robotics/index.parquet --like lerobot/svla_so100_pickplace:3 --where "seconds > 10" -k 5 --json > hits.json
+mx robot decode lerobot/svla_so100_pickplace --rows 3:0.5,7:2.0 --out frames.npy              # (episode, seconds) pairs
+mx robot embed lerobot/svla_so100_pickplace --embedder meancolor --out idx.parquet
+mx robot search idx.parquet --like lerobot/svla_so100_pickplace:3 --where "seconds > 10" -k 5 --json > hits.json
+mx robot search idx.parquet --phrase "pick up the cube"         # the native embedder the index records (it needs embed_text)
 mx robot export lerobot/svla_so100_pickplace --from-search hits.json --out out/picked
+mx robot plugins --kind embedder --plugin-path /opt/omx/plugins
 ```
 
 Errors are `{"error": {"code", "message", "hint"}}` on stdout with `--json` (nothing on stderr), one line on stderr otherwise; exit 0, 1 an
-error, 2 a usage error or `OMX_E_MISMATCH`. `embed` needs a native embedder plugin (none until F-238 / F-239: `OMX_E_PLUGIN` with the Python
-command as the hint). Tests: tests/test_mx_robot.py (against the Python CLI, the C API and a NumPy brute force).
+error, 2 a usage error or `OMX_E_MISMATCH` (a vector or an `--embedder` of another width or model than the index records). Every `--out`
+refuses an existing path unless `--force`, is written under a temporary name and renamed into place (never through a link), and its folders
+are made, as export makes its own. `embed` and `--phrase` run native embedder plugins only (meancolor has no text side: `--phrase` over its index
+is `OMX_E_PLUGIN`; a Python plugin's index is searched by `python -m omxcore.robot search --phrase`). The JSON keys of both CLIs are pinned by
+tests/fixtures/robot_json_keys.json. Tests: tests/test_mx_robot.py (against the Python CLI, the C API and a NumPy brute force).
 
 ## Background jobs (F-175)
 
