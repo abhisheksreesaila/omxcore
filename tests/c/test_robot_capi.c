@@ -257,6 +257,13 @@ static void test_vectors(void) {
     /* the embedder is recorded on an empty index only: rows already added were never checked */
     FAILS(omx_vec_set_embedder(h, "other/model@1", 2, 1), OMX_E_STATE, "already holds 2 rows");
     CHECK(strcmp(omx_vec_model_id(h), "example/unit-model@1") == 0, "the refused call changed nothing");
+    /* a query holding NaN or an infinity is the caller's bad argument (F-225 review): OMX_E_ARG, not OMX_E_FAILED */
+    OK(omx_vec_build(h, 0));
+    float qnan[2] = {NAN, 1.0f}, qinf[2] = {1.0f, INFINITY};
+    int64_t nids[2], ncount = -1;
+    float nscores[2];
+    FAILS(omx_vec_search(h, qnan, 2, 2, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_CPU, nids, nscores, &ncount), OMX_E_ARG, "NaN");
+    FAILS(omx_vec_search(h, qinf, 2, 2, OMX_VEC_ROWS, NULL, 0, NULL, 0, OMX_DEVICE_CPU, nids, nscores, &ncount), OMX_E_ARG, "infinity");
     omx_vec_free(h);
     OK(omx_vec_create(2, &h));
     OK(omx_vec_add_rows(h, long_row, 2, NULL));                        /* not unit length: no embedder yet */

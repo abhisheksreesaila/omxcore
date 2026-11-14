@@ -25,7 +25,7 @@ from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
-from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K
+from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query
 from omxcore.video import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile
@@ -424,6 +424,10 @@ def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, kee
     var qs = _F32(unsafe_from_address=q)
     for i in range(q_len):
         qv[i] = qs[i]
+    try:
+        check_query(qv)                  # NaN / infinity in the query: the caller's argument, not an engine failure
+    except e:
+        return _set_error(OMX_E_ARG, "omx_vec_search: " + String(e))
     try:
         var hits = v[].idx.search(qv, k, unit, kp, ex, device)
         var oi = _I64(unsafe_from_address=out_ids)
