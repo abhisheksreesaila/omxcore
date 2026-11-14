@@ -1166,3 +1166,96 @@ def test_python_cli_embed_keys_and_fresh_out(tmp_path):
     assert out.read_bytes() == before
     again = py_cli(args + ["--force"])
     assert again["moments"] == got["moments"]
+
+
+# ---- F-231d: a full disk, no /proc ------------------------------------------------------------------------------------
+
+FULL_Q = "SELECT index, episode_index, timestamp, frame_index FROM frames"        # 19,631 rows: more than a 16 KB file system holds
+
+
+def _io_error(p, out):
+    """A clean --out failure with --json: exit 1, one OMX_E_IO error line naming --out (no abort, no stack trace)."""
+    assert p.returncode == 1, (p.returncode, p.stdout[-400:], p.stderr[-800:])
+    assert "ABORT" not in p.stderr and p.stdout.count("\n") == 1, (p.stdout, p.stderr)
+    e = json.loads(p.stdout)["error"]
+    assert e["code"] == "OMX_E_IO" and f"`{out}`" in e["message"] and "no space left" in e["message"], e
+    return e
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("fmt", ["json", "csv", "parquet"])
+def test_robot_sql_out_on_a_full_disk_is_an_io_error_and_leaves_nothing(mx, tmp_path, fmt, mode):
+    """F-231d: a --out the file system cannot hold was linked in cut (28,672 bytes of JSON, 0 bytes of CSV) and the command said
+    "wrote 19631 rows", exit 0; Parquet aborted. Now OMX_E_IO naming --out, exit 1, and nothing in the folder: not the file, not a
+    temp name, not the folder mx made for it (`new/`)."""
+    from small_fs import run_small
+    snapshot(SO100)
+    small = tmp_path / "small"
+    out = small / "new" / f"o.{fmt}"
+    env = dict(os.environ, OMXCORE_MX_TEST_HOOK=mode or "")
+    p, left = run_small([mx, "robot", "sql", SO100, FULL_Q, "--format", fmt, "--out", out, "--json"], small, env=env)
+    _io_error(p, out)
+    assert p.stderr == "" and left == [], (p.stderr, left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("ext", ["npy", "raw"])
+def test_decode_out_on_a_full_disk_is_an_io_error_and_leaves_nothing(mx, native, tmp_path, ext, mode):
+    """F-231d: decode on a full disk aborted (`ABORT: file.mojo write() syscall failed`, a stack trace) and the fallback left
+    `.f.npy.mx-<pid>-<ns>.tmp`. Now OMX_E_IO naming --out, exit 1, no data file, no sidecar, no temp name."""
+    from small_fs import run_small
+    snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    if not native.nvdec_available():
+        pytest.skip("no NVDEC (dav1d: tests/test_robot_decoders.py)")
+    small = tmp_path / "small"
+    out = small / f"f.{ext}"
+    env = dict(os.environ, OMXCORE_MX_TEST_HOOK=mode or "")
+    p, left = run_small([mx, "robot", "decode", SO100, "--episode", "0", "--times", "0,0.1", "--out", out, "--json"], small, size="64k", env=env)
+    _io_error(p, out)
+    assert p.stderr == "" and left == [], (p.stderr, left)
+
+
+@pytest.mark.parametrize("fmt", ["json", "parquet"])
+def test_robot_out_without_proc_falls_back_to_a_temp_name(mx, tmp_path, fmt):
+    """F-231d: with no /proc (a container or chroot), openat(O_TMPFILE) works but /proc/self/fd/N does not open: every robot --out
+    failed (Parquet as OMX_E_FAILED "couldn't write /proc/self/fd/3"). Now the fd is closed and the hidden temp name used: the file is
+    written; on a full disk it is OMX_E_IO naming --out and nothing is left. (The engine's own "Can't read /proc/cpuinfo" goes to stderr.)"""
+    from small_fs import run_small
+    snapshot(SO100)
+    small = tmp_path / "small"
+    out = small / f"o.{fmt}"
+    p, left = run_small([mx, "robot", "sql", SO100, "SELECT episode_index FROM episodes ORDER BY episode_index LIMIT 3", "--format", fmt,
+                         "--out", out, "--json"], small, size="1m", hide_proc=True)
+    assert p.returncode == 0, (p.stdout[-400:], p.stderr[-400:])
+    assert json.loads(p.stdout)["out"] == str(out) and left == [f"o.{fmt}"], left
+    p, left = run_small([mx, "robot", "sql", SO100, FULL_Q, "--format", fmt, "--out", out, "--json"], small, hide_proc=True)
+    _io_error(p, out)
+    assert left == [], left
+
+
+def test_a_failing_command_leaves_no_folder_it_made(mx, tmp_path):
+    """F-231d: --out's folders are made before the query runs (a Parquet result streams into the file); a query that fails, or an
+    embedder that is not there, now removes the folders it made (only those, and only while empty)."""
+    snapshot(SO100)
+    e = error(mx, ["robot", "sql", SO100, "SELECT nope FROM episodes", "--out", tmp_path / "a" / "b" / "o.json"], "OMX_E_ARG")
+    assert "nope" in e["message"] and not (tmp_path / "a").exists()
+    error(mx, ["robot", "sql", SO100, "SELECT nope FROM episodes", "--format", "parquet", "--out", tmp_path / "p" / "o.parquet"], "OMX_E_ARG")
+    assert not (tmp_path / "p").exists()
+    (tmp_path / "kept").mkdir()                                              # a folder that was there stays
+    error(mx, ["robot", "sql", SO100, "SELECT nope FROM episodes", "--out", tmp_path / "kept" / "c" / "o.json"], "OMX_E_ARG")
+    assert (tmp_path / "kept").is_dir() and list((tmp_path / "kept").iterdir()) == []
+    error(mx, ["robot", "embed", SO100, "--embedder", "no_such_embedder", "--out", tmp_path / "e" / "i.parquet"], "OMX_E_PLUGIN")
+    assert not (tmp_path / "e").exists()
+    assert _no_temp_left(tmp_path) == []
+
+
+def test_a_file_after_a_joins_on_condition_is_a_from_item(mx, tmp_path):
+    """F-231d: `JOIN b ON a.x = b.x, 'f.parquet' c`: the comma after an ON condition starts the next FROM item (file_as_name read the
+    file literal there as a value)."""
+    synthetic_index(tmp_path / "n.parquet", unit_rows(12, 4))
+    q = "SELECT count(*) AS c FROM 'n.parquet' a JOIN 'n.parquet' b ON a.episode = b.episode, 'n.parquet' c WHERE c.episode = a.episode"
+    p = subprocess.run([str(mx), "sql", q], capture_output=True, text=True, cwd=tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert json.loads(p.stdout)["rows"] == [[4 * 3 * 3 * 3]]                 # 4 episodes of 3 moments, joined three ways

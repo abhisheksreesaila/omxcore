@@ -58,6 +58,7 @@ from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, D
 from .arrowschema import arrow_fixed_sizes, arrow_schema_of
 from .mapped import _Mapped, _MAP_ALIGN
 from .csv import CsvOptions
+from .fdio import write_all, write_error             # F-231d: a failed write is an error, never an abort or a cut file
 from .csvscan import CsvSource, CsvReport, csv_open, csv_parse_group, csv_table
 from .thrift import ThriftWriter, ThriftReader, T_I32, T_I64, T_BINARY, T_LIST, T_STRUCT, T_TRUE, T_FALSE, T_STOP, _valid_utf8
 
@@ -775,7 +776,7 @@ struct _PageTask(ParTask):
                         ch.data_offset = wr[].offset
                     ch.uncompressed += outs[k].uncompressed
                     ch.compressed += len(outs[k].bytes)
-                    wr[].file.write_bytes(Span(outs[k].bytes))
+                    _put_bytes(wr[].file._get_raw_fd(), outs[k].bytes, wr[].path)
                     wr[].offset += len(outs[k].bytes)
                     _ = _AI.fetch_add(w + _W_USED, Int64(-len(outs[k].bytes)))
                     outs[k].bytes = List[UInt8]()
@@ -788,6 +789,13 @@ struct _PageTask(ParTask):
             var k = Int(_AI.load(w + _W_WRITTEN))
             if _AI.load(w + _W_STOP) != 0 or k >= self.n or _AI.load(done + k) == 0:
                 return
+
+
+def _put_bytes(fd: Int, data: List[UInt8], path: String) raises:
+    """All of `data` to the writer's file, or an error naming `path` (F-231d: FileHandle.write_bytes aborted on a full disk)."""
+    var err = write_all(fd, Int(data.unsafe_ptr()), len(data))
+    if err != 0:
+        raise Error(write_error(path, err))
 
 
 struct ParquetWriter(Movable):
@@ -850,7 +858,7 @@ struct ParquetWriter(Movable):
         except:
             raise Error("couldn't write `" + path + "`: no such folder, or no permission to write there")
         var magic: List[UInt8] = [0x50, 0x41, 0x52, 0x31]                 # "PAR1"
-        self.file.write_bytes(Span(magic))
+        _put_bytes(self.file._get_raw_fd(), magic, path)
         self.offset = 4
 
     def group_count(self) -> Int:
@@ -945,7 +953,7 @@ struct ParquetWriter(Movable):
         tail.extend(meta^)
         _put32(tail, footer)
         tail.extend([UInt8(0x50), UInt8(0x41), UInt8(0x52), UInt8(0x31)])
-        self.file.write_bytes(Span(tail))
+        _put_bytes(self.file._get_raw_fd(), tail, self.path)
         self.file.close()
         var dest = self.path
         if self.tmp != self.path and external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:

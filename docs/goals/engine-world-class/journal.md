@@ -84,3 +84,4 @@
 - 2026-11-14 · W9 (t3/4ddc0538): robotics docs section, docs/site/robotics*.html (concepts, quick starts in Python / C / mx / SQL with recorded outputs, plugin guide, C reference generated from the header, limits and errors); new examples/robot/sql.py|sh; tests/test_site_robotics.py; site + examples tests 346 pass default, 120 robotics. [review]
 - W9 merged (f874377; quick-start page regenerated 12fa433): 346 default + 120 robotics site/example tests pass; review started.
 - W9 review FAIL (C API page overflows at true 375 px; the phone test measured 500 px; mx robot error output described wrongly); W9b started (also rewording the unbacked 'SIMD decode' claim in docs/mojo-engine.md).
+- F-231d: --out writes checked (full disk, no /proc: OMX_E_IO naming --out, nothing left), plain mx sql --out through FreshOut, made folders removed on failure, ON-comma FROM items; waiting on review.
