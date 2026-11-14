@@ -17,8 +17,11 @@ print(ds.export("out/picked", episodes=[3, 7]))    # a LeRobot v3 dataset that `
 The verbs (docs/design/robot-api.md 1.2):
 - `robot.open(source, *, reader="auto", revision=None, download=True, device="auto", gpu_budget=None) -> Dataset`
 - `Dataset`: `episodes` / `frames` / `tasks` / `table(name)` (pyarrow, zero copy), `sql(query, *vectors)`, `describe()`,
-  `episode(e)`, `decode(episodes, times=None, *, camera, device, decoder) -> Frames`, `use_index(path)` +
+  `episode(e)`, `decode(episodes, times=None, *, camera, device, decoder) -> Frames`, `use_index(path | index)` / `index` +
   `search(*, like | phrase | vector, where, k, unit) -> pyarrow.Table`, `export(out, *, episodes | ranges) -> Path`, `close()`.
+- `load_index(path) -> MomentIndex` (F-237: the native moments index, `omx_index`): `search(...)`, `add(ds, episodes, t,
+  vectors)`, `save(path)`, `table`, `embedder`; `MomentIndex(dim= | embedder=)` makes an empty one. (`robot.Index` stays the
+  deprecated torch reference for one release, the oracle the native one is tested against.)
 - `Frames`: uint8 (n, 3, H, W) on the host or the GPU; `__dlpack__`, `__cuda_array_interface__`, `numpy()`, `torch()`, `to()`.
 - `VectorIndex`, `Video`: the engine's primitives (docs/c-api.md). `plugins`: embedder plugins (`load_embedder`).
 - errors (`omxcore.robot.errors`): `OmxError` and one subclass per C status (`ArgError`, `FileError`, `BudgetError`,
@@ -36,6 +39,7 @@ from __future__ import annotations
 import warnings
 
 from .dataset import Dataset, open
+from .index import Index as MomentIndex, load_index
 from .pixels import Frames
 from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, NoGPUError, FileError, FormatError,
                      UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError)
@@ -113,7 +117,7 @@ def __getattr__(name):
     raise AttributeError(f"module 'omxcore.robot' has no attribute '{name}'")
 
 
-__all__ = ["open", "Dataset", "Frames", "VectorIndex", "Video", "load_embedder",
+__all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorIndex", "Video", "load_embedder",
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            # deprecated (one release)

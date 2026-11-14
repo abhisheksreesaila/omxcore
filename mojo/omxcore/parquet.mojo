@@ -271,20 +271,23 @@ struct _Chunk(Copyable, Movable):
 
 
 def write_parquet(path: String, t: SharedTable, metadata: String = "", compression: Int = ZSTD,
-                  row_group_rows: Int = DEFAULT_ROW_GROUP, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0) raises:
+                  row_group_rows: Int = DEFAULT_ROW_GROUP, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0,
+                  extra: List[String] = List[String]()) raises:
     """Writes the table to `path`; `metadata` (a JSON string) is stored under the key "omx". `job` (F-175): the background job it
     runs for; a cancel is seen between row groups, and a cancelled write leaves `path` as it was. `threads` (F-187): at most
     this many threads compress the columns of a row group (0: every thread the build has; 1: the calling thread); the file is
     the same bytes for any number. `budget` (F-188): at most this many bytes of page bodies and compressed pages are
-    in flight at once (0: WRITE_BUDGET; a page is never split, so one page is the least); the file is the same bytes for any budget."""
-    _write(path, t._table[], metadata, compression, row_group_rows, job, threads, budget)
+    in flight at once (0: WRITE_BUDGET; a page is never split, so one page is the least); the file is the same bytes for any budget.
+    `extra` (F-237): other key-value metadata to store, key then value, key then value... (e.g. "omxcore.embedder" and its JSON);
+    the keys "omx" and "ARROW:schema" are the writer's own and refused here."""
+    _write(path, t._table[], metadata, compression, row_group_rows, job, threads, budget, extra=extra)
 
 
 def write_parquet(path: String, t: Table, metadata: String = "", compression: Int = ZSTD,
                   row_group_rows: Int = DEFAULT_ROW_GROUP, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0,
-                  style: ParquetStyle = ParquetStyle()) raises:
-    """`style` (F-229): the engine's layout (the default) or pyarrow's (`ParquetStyle.like_pyarrow(...)`)."""
-    _write(path, t, metadata, compression, row_group_rows, job, threads, budget, style)
+                  style: ParquetStyle = ParquetStyle(), extra: List[String] = List[String]()) raises:
+    """`style` (F-229): the engine's layout (the default) or pyarrow's (`ParquetStyle.like_pyarrow(...)`). `extra` (F-237): as above."""
+    _write(path, t, metadata, compression, row_group_rows, job, threads, budget, style, extra)
 
 
 def _page_header(mut b: List[UInt8], kind: Int, uncompressed: Int, compressed: Int, values: Int, encoding: Int):
@@ -621,9 +624,14 @@ def _refuse_wide(t: Table) raises:
 
 
 def _write(path: String, t: Table, metadata: String, requested: Int, row_group_rows: Int, job: JobCtl = JobCtl(), threads: Int = 0, budget: Int = 0,
-           style: ParquetStyle = ParquetStyle()) raises:
+           style: ParquetStyle = ParquetStyle(), extra: List[String] = List[String]()) raises:
     t.check()
     _refuse_wide(t)
+    if len(extra) % 2 != 0:
+        raise Error("Parquet key-value metadata is key, value pairs: " + String(len(extra)) + " strings given")
+    for i in range(0, len(extra), 2):
+        if extra[i] == "omx" or extra[i] == "ARROW:schema" or extra[i].byte_length() == 0:
+            raise Error("the Parquet key-value key `" + extra[i] + "` is the writer's own (or empty)")
     if t.columns() == 0:
         raise Error("a table with no columns cannot be written as Parquet")
     if row_group_rows < 8 or row_group_rows % 8 != 0:
@@ -649,7 +657,7 @@ def _write(path: String, t: Table, metadata: String, requested: Int, row_group_r
                 break
             lo = hi
         job.commit()                                         # (raises when cancelled: the temporary file goes, the old one stays)
-        w.finish(metadata)
+        w.finish(metadata, extra)
     except e:
         w.abort()
         raise e^
@@ -1127,7 +1135,7 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
         var nullable = List[Bool]()
         for c in range(ncols):
             nullable.append(optional[c] or t.cols[c].kind == VECTOR)
-        arrow = arrow_schema_of(t, nullable, optional)
+        arrow = arrow_schema_of(t, nullable, optional, extra)   # F-237: the key-value metadata in the Arrow schema too (pyarrow reads it there)
     var pairs = len(extra) // 2 + (1 if metadata.byte_length() > 0 else 0) + (1 if arrow.byte_length() > 0 else 0)
     if pairs > 0:
         w.list_header(5, T_STRUCT, pairs)
@@ -1156,10 +1164,21 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
 struct ParquetResult(Movable):
     var table: Table
     var metadata: String             # the "omx" key-value metadata, "" when there is none
+    var extra: List[String]          # F-237: the file's other key-value metadata (not "omx", not ARROW:schema), key then value, in the file's order
 
-    def __init__(out self, var table: Table, var metadata: String):
+    def __init__(out self, var table: Table, var metadata: String, var extra: List[String] = List[String]()):
         self.table = table^
         self.metadata = metadata^
+        self.extra = extra^
+
+    def value(self, key: String) -> Optional[String]:
+        """F-237: the key-value metadata stored under `key` (the first, when the file repeats a key), or None."""
+        if key == "omx":
+            return Optional(self.metadata) if self.metadata.byte_length() > 0 else None
+        for i in range(0, len(self.extra) - 1, 2):
+            if self.extra[i] == key:
+                return Optional(self.extra[i + 1])
+        return None
 
     def take_table(mut self) -> Table:
         """The table, moved out (the result keeps an empty one), so `.share()` works while `metadata` is still read."""
@@ -1565,7 +1584,7 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
     t.check()
     map.release()
     _ = widx^                                                   # the word indexes are read by address above
-    return ParquetResult(t^, footer.omx.copy())
+    return ParquetResult(t^, footer.omx.copy(), footer.extra.copy())
 
 
 # ── F-224 / F-228: nested columns (one-level lists of numbers read as VECTOR, lists of one string as TEXT) ──────────

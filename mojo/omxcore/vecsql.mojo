@@ -20,9 +20,9 @@ from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from .table import Table, SharedTable, Column, INT, TEXT, FLOAT, VECTOR, take_rows
 from .sql import (SqlStatement, SqlExpr, SelectItem, OrderItem, sql_error, lower_ascii, X_COL, X_CALL, X_PARAM, X_INT, X_CAST, X_SUBIN, X_IN_Q, X_EXISTS,
-                  X_EXISTS_Q, X_SCALAR_Q, EXPLAIN_NONE, SET_NONE)
+                  X_EXISTS_Q, X_SCALAR_Q, EXPLAIN_NONE, SET_NONE, parse_query)
 from .bind import Catalog, SRC_TABLE, SRC_FRAME, SRC_SCAN, bind_statement, DOT_REFUSAL
-from .planner import Planner, PlannerOptions, commas
+from .planner import Planner, PlannerOptions, RulePlanner, commas
 from .query import CPU, GPU, AUTO
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable
 from .vector import (Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_MAX_K, search_host, search_device, search_device_grouped, upload_vectors, check_query)
@@ -258,6 +258,40 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
         var kept = _count_bits(valid, n)
         return (valid^, kept)
     return (keep^, n)
+
+
+def where_mask(catalog: Catalog, table: String, where: String, opts: PlannerOptions = PlannerOptions()) raises -> List[UInt8]:
+    """F-237: the rows of catalog table `table` where the SQL boolean `where` holds, as a row bitmap (Arrow layout: bit i of byte
+    i // 8; a NULL condition is false), by the engine's own filter (F-205's flags: one byte a row, no row copied), the same path a
+    nearest-k query's WHERE takes. `where` is one condition over the table's columns, as after `WHERE` (any expression the engine
+    filters with: comparisons, LIKE, IN lists, AND / OR / NOT, functions); a subquery, a second statement or a clause after it is
+    refused (the text is the caller's, so it can only narrow this one table). An empty table gives an empty bitmap."""
+    var text = "SELECT 1 AS __k FROM \"" + table.replace("\"", "\"\"") + "\" WHERE " + where
+    var q = parse_query(text)
+    if len(q.stmts) != 1:
+        raise sql_error(1, 1, "a where condition is one boolean over the table's columns (no subquery, UNION or second statement)")
+    var st = q.stmts.pop()
+    if (st.where < 0 or len(st.group_by) > 0 or st.having >= 0 or len(st.order_by) > 0 or st.limit >= 0 or st.offset > 0 or st.has_right
+            or len(st.extra) > 0 or len(st.subs) > 0 or len(st.ctes) > 0 or st.set_op != SET_NONE or st.qualify >= 0 or st.distinct
+            or st.explain != EXPLAIN_NONE or lower_ascii(st.table) != lower_ascii(table) or st.table_kid >= 0 or len(st.wins) > 0 or len(st.items) != 1):
+        raise sql_error(1, 1, "a where condition is one boolean over the table's columns, with nothing after it (no GROUP BY, ORDER BY, LIMIT, join or window)")
+    var src = catalog.find(table)
+    if src < 0:
+        raise Error("where_mask: no table `" + table + "` in the catalog")
+    var n = catalog.sources[src].table.rows()
+    if n == 0:
+        return List[UInt8]()
+    var b = bind_statement(catalog, st^, text)
+    b.keep_flags = True
+    var flags = List[UInt8](length=n, fill=0)
+    var o2 = opts.copy()
+    o2.device = CPU
+    o2.keep_at = Int(flags.unsafe_ptr())
+    var mut_cat = catalog.copy()
+    _ = run_sql(mut_cat, b, RulePlanner(), o2)
+    var bk = _bits_from_flags(flags, n, List[UInt8]())
+    _ = flags^
+    return bk[0].copy()
 
 
 def _count_bits(bits: List[UInt8], n: Int) -> Int:
