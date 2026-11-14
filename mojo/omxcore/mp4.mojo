@@ -19,6 +19,7 @@ cut short inside its media data is refused when it is opened, not when the decod
 
 Checked against PyAV's packet list (pts, size, keyframe) in tests/test_robot_frames_native.py.
 """
+from .mapped import file_seek
 from std.collections import List
 
 
@@ -223,7 +224,8 @@ def _has(b: List[UInt8], parent: _Box, kind: String) raises -> Bool:
 # ---- the file --------------------------------------------------------------------------------------------------------
 
 def _read_at(mut f: FileHandle, offset: Int, n: Int) raises -> List[UInt8]:
-    _ = f.seek(offset)
+    if file_seek(f._get_raw_fd(), offset, 0) != offset:
+        raise Error("mp4: the file ends inside a box (truncated file)")
     var got = f.read_bytes(n)
     if len(got) != n:
         raise Error("mp4: the file ends inside a box (truncated file)")
@@ -238,7 +240,7 @@ def _moov_bytes(path: String, mut file_size: Int) raises -> List[UInt8]:
         f = open(path, "r")
     except:
         raise Error("couldn't open `" + path + "`: no such file, or no permission to read it")
-    var size = Int(f.seek(0, 2))
+    var size = file_seek(f._get_raw_fd(), 0, 2)
     file_size = size
     var i = 0
     var seen_ftyp = False

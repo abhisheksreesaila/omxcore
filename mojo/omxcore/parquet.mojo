@@ -1265,6 +1265,30 @@ def read_parquet(path: String, columns: List[String], job: JobCtl = JobCtl()) ra
     return _read_parquet(path, columns, True, job)
 
 
+def parquet_columns(path: String) raises -> List[String]:
+    """F-227: the top-level column names of a Parquet file, in order, from its footer (no page is read; nested columns included)."""
+    var file = _open_file(path)
+    var n = _file_size(file, path)
+    if n < 12:
+        raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
+    var map = _Mapped(file._get_raw_fd(), 0, n, path)
+    var data = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=map.data)
+    if data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:
+        raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
+    var flen = Int(data[n - 8]) | (Int(data[n - 7]) << 8) | (Int(data[n - 6]) << 16) | (Int(data[n - 5]) << 24)
+    if flen <= 0 or flen > n - 12:
+        raise Error("`" + path + "`: the Parquet footer length is wrong (corrupt file)")
+    var r = ThriftReader(map.data + n - 8 - flen, flen)
+    var footer = _read_footer(r)
+    var names = List[String]()
+    var i = 1
+    while i < len(footer.leaves):
+        names.append(footer.leaves[i].name)
+        i = _subtree_end(path, footer.leaves, i, 0)
+    map.release()
+    return names^
+
+
 def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl) raises -> ParquetResult:
     var file = _open_file(path)
     var n = _file_size(file, path)

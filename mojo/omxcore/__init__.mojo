@@ -7,7 +7,7 @@ from .expr import Expr, col, lit, lit_float, lit_f32, least, greatest
 from .query import (Query, QueryResult, QuantileBins, Agg, sum, count, mean, min_of, max_of, count_distinct, percentile, median, top_k,
                     stddev, stddev_pop, variance, var_pop,
                     CPU, GPU, AUTO, MORSELS_AUTO, MORSELS_ON, MORSELS_OFF)
-from .parquet import write_parquet, read_parquet, scan_parquet, scan_csv, CsvScan, ParquetResult, ParquetScan, ParquetWriter, UNCOMPRESSED, SNAPPY, ZSTD
+from .parquet import write_parquet, read_parquet, parquet_columns, scan_parquet, scan_csv, CsvScan, ParquetResult, ParquetScan, ParquetWriter, UNCOMPRESSED, SNAPPY, ZSTD
 from .csv import read_csv, CsvOptions, CsvResult, CsvColumn, FailedRow
 from .csvscan import CsvReport, CsvFailure
 from .frame import Frame, Formula
@@ -33,3 +33,6 @@ from .jobs import compute_job, sql_job, read_csv_job, scan_csv_job, read_parquet
 # F-226: video in the engine: an MP4 demuxer and NVIDIA's hardware decoder (NVDEC) from Mojo, frames on the engine's GPU
 from .mp4 import Mp4Video, open_mp4_video
 from .video import VideoDecoder, decode_frames, nvdec_available
+# F-227: a LeRobot v3 dataset opened where it sits (lerobot.mojo), with the small JSON reader it needs
+from .json import parse_json, JsonDoc
+from .lerobot import LeRobotDataset, open_lerobot, frames, frames_at

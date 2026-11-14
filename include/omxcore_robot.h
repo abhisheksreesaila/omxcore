@@ -200,6 +200,86 @@ int64_t    omx_frames_device_id(const omx_frames *f);           /* CUDA device o
 omx_status omx_frames_copy_to_host(const omx_frames *f, uint8_t *dst, int64_t dst_bytes);
 void       omx_frames_free(omx_frames *f);
 
+
+
+/* ---- LeRobot v3 datasets and SQL results (F-227) ---------------------------------------------------------------------
+ * omx_dataset: a LeRobot v3 dataset opened where it sits (meta/info.json, meta/tasks.parquet, meta/episodes/ and data/
+ * Parquet; video stays in its MP4 files). Its tables, as the engine's Mojo API has them (docs/omxcore-mojo-api.md, LeRobot):
+ *   episodes  every non-`stats/` column of the episodes files, sorted by episode_index, then task (TEXT), seconds (FLOAT:
+ *             length / fps), robot (TEXT)
+ *   frames    every column of the data files (state / action as VECTOR), then per camera `<camera>.file` (TEXT: the MP4 path)
+ *             and `<camera>.ts` (FLOAT: from_timestamp + timestamp)
+ *   tasks     task_index (INT), task (TEXT)
+ * omx_result: a table of results (SQL, or one of the dataset's tables), read column by column into your buffers: no
+ * format to parse. A column has a kind (OMX_KIND_*); every reader takes a buffer of at least rows (or rows * dim) values
+ * and is OMX_E_ARG for a smaller one or a column of another kind. A result is independent of its dataset (free either first). */
+typedef struct omx_dataset omx_dataset;
+typedef struct omx_result omx_result;
+
+#define OMX_KIND_INT      0   /* omx_result_int64: the value */
+#define OMX_KIND_DECIMAL  1   /* omx_result_int64: the scaled integer (value * 10^scale, omx_result_column_scale) */
+#define OMX_KIND_TEXT     2   /* omx_result_int64: dictionary codes; omx_result_word(code) is the text */
+#define OMX_KIND_DATE     3   /* omx_result_int64: days since 1970-01-01 */
+#define OMX_KIND_BOOL     4   /* omx_result_int64: 0 / 1 */
+#define OMX_KIND_FLOAT    5   /* omx_result_float64 */
+#define OMX_KIND_VECTOR   6   /* omx_result_vectors: rows * dim float32, row-major (omx_result_column_dim) */
+
+/* Open the dataset in folder `path`. Errors: OMX_E_IO (not a folder this process can read), OMX_E_UNSUPPORTED (a LeRobot
+ * version other than v3), OMX_E_FORMAT (anything else wrong: no meta/info.json, malformed JSON or Parquet, missing columns;
+ * the message names the file). Nothing is decoded: video files are opened on the first frames call, one decoder per file,
+ * kept until omx_dataset_free. *out = the handle (NULL on failure). */
+omx_status  omx_dataset_open(const char *path, omx_dataset **out);
+void        omx_dataset_free(omx_dataset *d);
+int64_t     omx_dataset_episodes(const omx_dataset *d);       /* rows of the episodes table */
+int64_t     omx_dataset_frame_count(const omx_dataset *d);    /* rows of the frames table */
+double      omx_dataset_fps(const omx_dataset *d);            /* info.json's fps; -1 for NULL */
+const char *omx_dataset_robot(omx_dataset *d);                /* robot_type ("unknown" without one); valid until omx_dataset_free; NULL for NULL */
+int64_t     omx_dataset_camera_count(const omx_dataset *d);   /* the video features, in info.json's order */
+const char *omx_dataset_camera(omx_dataset *d, int64_t i);    /* camera i's name (valid until omx_dataset_free); NULL past the end */
+
+/* One SQL query over the tables "episodes", "frames" and "tasks" (the engine's SQL: docs/omxcore-mojo-api.md section 8;
+ * quote names with dots: "observation.state"). `params` holds the query's `?` vectors (float32) one after another,
+ * `param_lens[i]` values each, in the order the `?`s are written (n_params 0 .. 64; NULL / NULL / 0 for none):
+ *   SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 10
+ * A query the engine refuses or cannot run (syntax, an unknown name, a VECTOR outside nearest-k, a parameter of the wrong
+ * length) is OMX_E_ARG with the engine's message. *out = the result (NULL on failure); free it with omx_result_free. */
+omx_status omx_dataset_sql(omx_dataset *d, const char *query, const float *params, const int64_t *param_lens, int64_t n_params,
+                           omx_result **out);
+/* One of the tables itself as a result ("episodes", "frames" or "tasks"), shared with the dataset (no copy). */
+omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out);
+
+/* Frames for n (episode, seconds) rows (1 <= n <= 1,048,576) from `camera`: seconds from the episode's start, clamped into
+ * the episode as omxcore.robot.frames does ([0, to - from - 1 ms]); each row's file and time come from the episodes table.
+ * uint8 planar RGB (n, 3, height, width) in your order, copied into `dst` of dst_bytes >= n * 3 * height * width (height
+ * and width: omx_dataset_frame_size; every file of one call must have one size). Decoded per file on the GPU (NVDEC), one
+ * decoder per file kept with the dataset. Checked before anything is decoded or allocated: the camera, every episode, NaN
+ * times (OMX_E_ARG), the files readable (OMX_E_IO), NVDEC (OMX_E_NO_GPU), dst_bytes, and the device memory the call holds
+ * at its peak (the output, plus the largest file's batch when the rows span several files) against 90% of the GPU's free
+ * memory, as omx_video_frames does (OMX_E_ARG: ask for fewer frames a call). */
+omx_status omx_dataset_frames(omx_dataset *d, const char *camera, const int64_t *episodes, const double *times, int64_t n,
+                              uint8_t *dst, int64_t dst_bytes);
+/* As omx_dataset_frames, the frames left in device memory: an omx_frames handle (the rules of omx_video_frames_device). */
+omx_status omx_dataset_frames_device(omx_dataset *d, const char *camera, const int64_t *episodes, const double *times, int64_t n,
+                                     omx_frames **out);
+/* out2[2] = height, width of `camera`'s frames of `episode` (opens, and keeps, that file's decoder). */
+omx_status omx_dataset_frame_size(omx_dataset *d, const char *camera, int64_t episode, int64_t out2[2]);
+
+void       omx_result_free(omx_result *r);
+int64_t    omx_result_rows(const omx_result *r);
+int64_t    omx_result_columns(const omx_result *r);
+/* Copies column c's name (UTF-8, NUL-terminated) into dst when dst_bytes is enough; returns the bytes it needs with its NUL
+ * (dst NULL / 0 to ask), or a negative status. */
+int64_t    omx_result_column_name(const omx_result *r, int64_t c, char *dst, int64_t dst_bytes);
+int64_t    omx_result_column_kind(const omx_result *r, int64_t c);    /* OMX_KIND_* */
+int64_t    omx_result_column_scale(const omx_result *r, int64_t c);   /* a DECIMAL's places; 32 for a FLOAT the file stored as float32 */
+int64_t    omx_result_column_dim(const omx_result *r, int64_t c);     /* a VECTOR's values a row, 0 for other kinds */
+omx_status omx_result_valid(const omx_result *r, int64_t c, uint8_t *dst, int64_t n);    /* 1 a value, 0 NULL */
+omx_status omx_result_int64(const omx_result *r, int64_t c, int64_t *dst, int64_t n);    /* INT, DECIMAL, TEXT codes, DATE, BOOL; 0 when NULL */
+omx_status omx_result_float64(const omx_result *r, int64_t c, double *dst, int64_t n);   /* FLOAT; 0.0 when NULL */
+omx_status omx_result_vectors(const omx_result *r, int64_t c, float *dst, int64_t n);    /* VECTOR: n >= rows * dim; zeros when NULL */
+int64_t    omx_result_word_count(const omx_result *r, int64_t c);     /* a TEXT column's dictionary size */
+const char *omx_result_word(omx_result *r, int64_t c, int64_t code);  /* dictionary word `code`, valid until omx_result_free; NULL on an error */
+
 #ifdef __cplusplus
 }
 #endif

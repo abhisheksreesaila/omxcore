@@ -1080,11 +1080,55 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | `omx_vec_set_embedder / model_id / normalized` | the embedder metadata recorded with an index (the plugin contract) |
 | `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`video.mojo`, `mp4.mojo`) |
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
+| `omx_dataset_open / sql / table / frames / frames_device / frame_size / free`, `omx_result_*` | `LeRobotDataset` (`lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
 `plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
 with `omxcore.robot.plugins.load_embedder(name)`.
+
+## 8f. LeRobot datasets (F-227: `lerobot.mojo`, `json.mojo`)
+
+A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
+Python. The Python `omxcore.robot.open_lerobot` (robot/dataset.py) is the reference whose tables these equal.
+
+```mojo
+from omxcore import open_lerobot, frames, frames_at, LeRobotDataset
+var ds = open_lerobot("/data/lerobot/svla_so100_pickplace")     # meta/info.json, tasks, episodes and data Parquet
+ds.episodes; ds.frames; ds.tasks                                 # SharedTables
+ds.fps; ds.robot; ds.cameras; ds.video_file(camera, episode); ds.video_span(camera, episode)
+var cat = ds.catalog()                                           # "episodes", "frames", "tasks"
+var r = sql(cat, "SELECT task, count(*) AS n FROM episodes GROUP BY task")
+var r = sql(cat, "SELECT e.task, count(*) FROM frames f JOIN episodes e ON f.episode_index = e.episode_index GROUP BY e.task")
+var r = sql_params(cat, "SELECT \"index\", dot(\"observation.state\", ?) AS s FROM frames ORDER BY s DESC LIMIT 10", params)
+var buf = frames(ds, episode, times, camera, ctx)                # uint8 (N, 3, H, W) on the GPU
+var buf = frames_at(ds, episodes, times, camera, ctx)            # (episode, seconds) rows over any files, in the order given
+```
+
+**The tables.** `episodes`: every column of `meta/episodes/**/*.parquet` except `stats/...` (read with `read_parquet(path, columns)`: the
+image statistics there are lists of lists), files appended in path order and sorted by `episode_index`; then `task` (TEXT: the text of the
+episode's frames' lowest `task_index`, as the reference: LIBERO's episodes have no `tasks` column), `seconds` (FLOAT: length / fps) and
+`robot` (TEXT: `robot_type`, "unknown" without one). LeRobot's own `tasks` list<string> reads as TEXT (one string a row). `frames`: every
+column of `data/**/*.parquet` (files in path order; `observation.state` / `action` as VECTOR), then per camera (the `features` whose dtype
+is `video`, in info.json's order) `<camera>.file` (TEXT: root + `video_path` filled in) and `<camera>.ts` (FLOAT: the episode's
+`from_timestamp` + the frame's `timestamp`, both float64, the reference's sum bit for bit); NULL for a frame whose episode is not listed.
+`tasks`: task_index, task. Files of one kind are appended into one table (their rows copied once; columns must agree by name, kind and
+dimension, else the error names the file). Refused, naming the file: no `meta/info.json`, malformed JSON, a `codebase_version` other than v3,
+no tasks / episodes / data files, missing columns, an episode listed twice.
+
+**Frames.** Each row's file and time come from the episodes table: seconds from the episode's start, clamped to `[0, to - from - 1 ms]`
+(robot/decode.py's rule). One `VideoDecoder` per MP4 file is opened on first use and kept for the dataset's life (`decoders_open()`).
+`frames_at` decodes each file's rows in one batch (GOP-aware, F-226) and copies them into one output buffer in the order given (one file:
+the decoder's buffer is returned as is). Before anything is decoded, the frames of every file must have one size (`frames_size`), and
+the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`
+(or the `budget` passed), else it raises naming the bytes. Unknown episodes or cameras and NaN times raise.
+
+**JSON** (`json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
+`child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, a malformed text raises naming the byte.
+
+Numbers (Linux, RTX 3090, warm page cache): see `docs/plan.md` F-227. Tests: `mojo/tests/test_lerobot.mojo` (SO-100 and LIBERO from the
+Hugging Face cache, skipped when absent: totals, the reference columns, SQL, frames equal the decoder's own bytes), `tests/test_robot_dataset_native.py`
+(robotics env: equal to the reference and DuckDB), `tests/c/test_robot_capi.c` (the C interface, section 8e).
 
 ## 9. Later (Query and Explore modes)
 RIGHT / FULL joins, LEFT / SEMI / ANTI with three tables, scalar subqueries, expression functions (M8: F-156 to F-162); pipelines with cached steps; versioned column

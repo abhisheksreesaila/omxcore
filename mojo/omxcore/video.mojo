@@ -43,7 +43,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host._nvidia_cuda import CUDA
 from .gpu import HAS_GPU, gpu_budget, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
-from .mapped import _Mapped
+from .mapped import _Mapped, file_seek
 
 comptime NVDEC = HAS_GPU and CompilationTarget.is_linux()
 comptime NO_NVDEC_MESSAGE = "video decode on the GPU needs NVIDIA's decoder (NVDEC: libnvcuvid.so.1 from the NVIDIA driver) and a CUDA GPU"
@@ -461,7 +461,7 @@ struct VideoDecoder(Movable):
         self._next = -1
         self._parser = 0
         var f = open(path, "r")
-        var size = Int(f.seek(0, 2))
+        var size = file_seek(f._get_raw_fd(), 0, 2)
         if size < self.video.file_size:
             f.close()
             raise Error("`" + path + "` became shorter while it was opened (" + String(size) + " bytes)")

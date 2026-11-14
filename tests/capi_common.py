@@ -29,3 +29,11 @@ def libero_mp4():
     """A LeRobot LIBERO camera file (AV1, 256x256) from the Hugging Face cache, or None."""
     files = sorted(glob.glob(str(HUB / "datasets--lerobot--libero" / "snapshots" / "*" / "videos" / "*" / "chunk-000" / "file-000.mp4")))
     return Path(files[0]) if files and Path(files[0]).exists() else None
+
+
+def so100_root():
+    """LeRobot SO-100 pick-place (meta, data and videos) from the Hugging Face cache, or None (F-227's C dataset checks)."""
+    snaps = sorted(glob.glob(str(HUB / "datasets--lerobot--svla_so100_pickplace" / "snapshots" / "*")))
+    if not snaps or not (Path(snaps[-1]) / "meta" / "info.json").exists() or not (Path(snaps[-1]) / "videos").exists():
+        return None
+    return Path(snaps[-1])

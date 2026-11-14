@@ -125,6 +125,12 @@ VectorIndex's kernels (`vector.mojo`: `search_host`, `search_device`) from `vecs
 section 8d. Tests: `mojo/tests/test_vector_column.mojo`, `mojo/tests/test_vector.mojo`, `tests/test_mojo_vector_parquet.py`, `tests/test_mojo_vector_sql.py`.
 F-228: one-level Parquet lists of float32 / float64 / int32 / int64 read as VECTOR (rounded to float32; varying lengths raise naming the row), lists of one string a row as TEXT, and `read_parquet(path, columns)` reads some columns (`_plan_columns`, `_read_vector_chunk`); tests `tests/test_mojo_list_parquet.py` (every LeRobot file in the cache equals pyarrow), `mojo/tests/test_list_parquet.mojo`.
 
+## LeRobot datasets (F-227)
+
+`open_lerobot(path)` (`lerobot.mojo`, with the JSON reader `json.mojo`) opens a LeRobot v3 dataset where it sits: episodes, frames (state / action as VECTOR, `<camera>.file` / `<camera>.ts`) and tasks
+tables, `ds.catalog()` for SQL, `frames` / `frames_at` decoded on the GPU with one kept decoder per MP4. The C interface has it as `omx_dataset_*` / `omx_result_*`. Rules: `docs/omxcore-mojo-api.md`
+section 8f. Tests: `mojo/tests/test_lerobot.mojo`, `tests/test_robot_dataset_native.py`, `tests/c/test_robot_capi.c`. The package calls `mapped.file_seek`, never `FileHandle.seek` (its lseek declaration clashes with the Parquet scan's).
+
 ## Build switches (F-138b): the package on an app with no GPU, thread pool or C codecs
 
 Three compile-time switches, read when the app builds (`mojo build ... -D NAME`), not when the package is built. Each

@@ -7,16 +7,17 @@ anything that can call C) connects through the same documented interface. Models
 | What | Where |
 | --- | --- |
 | The header (the contract: every function, ownership, threads) | `include/omxcore_robot.h` |
-| The library | `build/libomxcore_robot.so`, built by `pixi run bash scripts/build_robot_capi.sh` |
+| The library | `build/libomxcore_robot.so`, built by `pixi run bash scripts/build_robot_capi.sh` (with `-D MXFRAME_NO_CODECS`: Parquet is decompressed by the engine's Mojo codecs, so no libzstd / libsnappy is needed) |
 | Its source (Mojo, `@export` functions over the engine's own types) | `mojo/capi/omxcore_robot.mojo` |
 | Python over it (ctypes, no torch) | `omxcore.robot.native` (`robot/native.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
 | An example plugin (EmbeddingGemma 2) | `plugins/embeddinggemma/` (package `omx_embeddinggemma`) |
 | Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py` |
 
-What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), and MP4 video decoded
-on the GPU by NVDEC (`video.mojo`, `mp4.mojo`; AV1). Opening LeRobot datasets (F-227) and export (F-229) join the
-same interface when they are native.
+What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), MP4 video decoded
+on the GPU by NVDEC (`video.mojo`, `mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
+tables and frames through their video reference columns (`lerobot.mojo`, F-227; below). Export (F-229) joins the same
+interface when it is native.
 
 ## Rules that hold for every function
 
@@ -148,6 +149,54 @@ size, and from then on the getters report it:
   again (`OMX_E_ARG` when it no longer fits, nothing printed) and decodes once more; `omx_frames_shape` has the size.
 - In Mojo, `VideoDecoder.frames` raises `RESIZED_MESSAGE` (and `resized()` is True) with no retry inside;
   `frames_within(times, budget)` checks the budget and asks again at the real size.
+
+## LeRobot datasets and SQL results (F-227)
+
+`omx_dataset_open(folder, &d)` opens a LeRobot v3 dataset where it sits (`meta/info.json`, `meta/tasks.parquet`,
+`meta/episodes/**/*.parquet`, `data/**/*.parquet`; the engine's own Parquet and JSON readers, no Python). Three tables:
+
+| Table | Columns |
+| --- | --- |
+| `episodes` | every non-`stats/` column of the episodes files (episode_index, length, `videos/<camera>/chunk_index`, `file_index`, `from_timestamp`, `to_timestamp`, LeRobot's `tasks` as TEXT ...), sorted by episode_index; then `task` (TEXT: the task of the episode's lowest task_index), `seconds` (FLOAT: length / fps), `robot` (TEXT) |
+| `frames` | every column of the data files (`observation.state`, `action` as VECTOR), then per camera `<camera>.file` (TEXT: the MP4 path) and `<camera>.ts` (FLOAT: from_timestamp + timestamp) |
+| `tasks` | task_index (INT), task (TEXT) |
+
+**SQL.** `omx_dataset_sql(d, query, params, param_lens, n_params, &r)` runs one query of the engine's SQL over them
+(quote names with dots: `"observation.state"`); `params` are the `?` vectors of a nearest-k query, float32, one after
+another. A query the engine refuses is `OMX_E_ARG` with its message. `omx_dataset_table(d, "frames", &r)` hands one of
+the tables itself out as a result, shared, no copy.
+
+**Results** (`omx_result`) are read column by column into your buffers, nothing to parse. This was chosen over Arrow IPC
+bytes: no flatbuffers to write or read, every value is a plain C array, and a client in any language needs a dozen
+calls, not an Arrow library. `omx_result_rows`, `omx_result_columns`, `omx_result_column_name / kind / scale / dim`,
+then per column: `omx_result_valid` (1 a value, 0 NULL), `omx_result_int64` (INT; DECIMAL as the scaled integer; DATE as
+days since 1970; BOOL 0 / 1; TEXT as dictionary codes, with `omx_result_word_count` / `omx_result_word(code)` for the
+words), `omx_result_float64` (FLOAT), `omx_result_vectors` (VECTOR: rows * dim float32, row-major). A buffer is at least
+rows (or rows * dim) values; a smaller one, or a reader of another kind, is `OMX_E_ARG`. A result outlives its dataset.
+
+**Frames.** `omx_dataset_frames(d, camera, episodes, times, n, dst, dst_bytes)` returns uint8 `(n, 3, H, W)` for n
+(episode, seconds) rows, seconds from each episode's start clamped into it (`[0, to - from - 1 ms]`, as
+`omxcore.robot.frames`), in your order, from any number of files; `omx_dataset_frame_size(d, camera, episode, hw)`
+gives H and W. One NVDEC decoder per MP4 file is opened on first use and kept until `omx_dataset_free`. Every check
+comes before any decode or allocation: camera, episodes and NaN times (`OMX_E_ARG`), files (`OMX_E_IO`), NVDEC
+(`OMX_E_NO_GPU`), `dst_bytes`, and the device memory the call holds at its peak (the output, plus the largest file's
+batch when the rows span several files) against 90% of the GPU's free memory. `omx_dataset_frames_device` keeps the
+frames on the GPU as an `omx_frames` handle (the rules above).
+
+From Python (`omxcore.robot.native.Dataset`):
+
+```python
+with native.Dataset(folder) as ds:
+    ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")           # a pyarrow Table
+    ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 10', [q])
+    ds.table("frames")                                                         # the whole table (VECTOR as fixed_size_list)
+    ds.frames(17, [0.0, 0.5])                                                  # uint8 (2, 3, H, W), first camera
+    ds.frames_at([(0, 1.0), (49, 2.5)], "observation.images.wrist")
+```
+
+Tests: `tests/c/test_robot_capi.c` (every function and its error paths on SO-100 pick-place),
+`tests/test_robot_dataset_native.py` (robotics env: the tables equal `omxcore.robot.open_lerobot` column by column on
+SO-100 and LIBERO, SQL equals DuckDB over the reference's tables, frames within 3/255 of `robot/decode.py`).
 
 ## A worked example in Python
 
