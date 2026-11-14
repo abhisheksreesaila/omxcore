@@ -1,0 +1,566 @@
+"""F-231: `mx robot` (mojo/cli/mx.mojo), run as an agent runs it, against the cached LeRobot datasets and build/robotics/index.parquet.
+
+Each verb's answer equals the Python CLI's (`python -m omxcore.robot ... --json`: describe, export; search through the robotics
+env, whose torch the reference needs) or the native C API's (`omxcore.robot.native` over libomxcore_robot.so: sql with `?`
+vectors, decode, export); search also equals a NumPy brute force. Every error path answers `{"error": {code, message, hint}}`
+on stdout with --json and nothing on stderr, one line on stderr without it, exit 1 (2 for usage and OMX_E_MISMATCH).
+`mx sql --vector` binds `?` as sql_params does. Skips cleanly when a dataset is not in the Hugging Face cache.
+"""
+import csv
+import glob
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import pytest
+
+from mx_oracle import mx_binary
+
+ROOT = Path(__file__).resolve().parent.parent
+HUB = Path(os.environ.get("HF_HUB_CACHE", Path.home() / ".cache" / "huggingface" / "hub"))
+INDEX = ROOT / "build" / "robotics" / "index.parquet"
+SO100 = "lerobot/svla_so100_pickplace"
+DATASETS = ["lerobot/svla_so100_pickplace", "lerobot/svla_so100_sorting", "lerobot/svla_so100_stacking", "lerobot/libero"]
+ROBOTICS_PY = ROOT / ".pixi" / "envs" / "robotics" / "bin" / "python"
+
+
+def snapshot(repo):
+    snaps = sorted(glob.glob(str(HUB / ("datasets--" + repo.replace("/", "--")) / "snapshots" / "*")))
+    if not snaps or not (Path(snaps[-1]) / "meta" / "info.json").exists():
+        pytest.skip(f"{repo} is not in the Hugging Face cache")
+    return Path(snaps[-1])
+
+
+def has_videos(repo):
+    return (snapshot(repo) / "videos").exists()
+
+
+@pytest.fixture(scope="session")
+def mx():
+    return mx_binary()
+
+
+def run(mx, args, code=0, env=None):
+    """`mx <args>`: (parsed JSON of stdout or None, stdout text, stderr text), the exit status checked."""
+    p = subprocess.run([str(mx)] + [str(a) for a in args], capture_output=True, text=True, env=env)
+    assert p.returncode == code, f"mx {' '.join(map(str, args))} exited {p.returncode}, wanted {code}: {p.stdout[-600:]!r} {p.stderr[-600:]!r}"
+    out = json.loads(p.stdout) if p.stdout.strip().startswith("{") else None
+    return out, p.stdout, p.stderr
+
+
+def error(mx, args, code, status=1):
+    """An error with --json: the error object on stdout (one line), nothing on stderr; and without --json, one line on stderr only."""
+    out, text, err = run(mx, list(args) + ["--json"], status)
+    assert err == "", err
+    assert text.count("\n") == 1 and set(out) == {"error"} and set(out["error"]) == {"code", "message", "hint"}, text
+    assert out["error"]["code"] == code, out
+    plain = [a for a in args if a != "--json"]
+    _, text2, err2 = run(mx, plain, status)
+    assert text2 == "" and err2.count("\n") == 1 and err2.startswith("mx robot: error: " + out["error"]["message"]), (text2, err2)
+    return out["error"]
+
+
+def shim():
+    """The folder holding the `omxcore` link to this checkout (tests/conftest.py makes it)."""
+    import omxcore
+    return str(Path(omxcore.__path__[0]).parent)
+
+
+def py_cli(args, python=None, code=0):
+    """`python -m omxcore.robot <args>` (this checkout, offline): its parsed stdout."""
+    env = dict(os.environ, PYTHONPATH=shim(), HF_HUB_OFFLINE="1")
+    p = subprocess.run([str(python or sys.executable), "-m", "omxcore.robot"] + [str(a) for a in args], capture_output=True, text=True, env=env,
+                       cwd=ROOT)
+    assert p.returncode == code, p.stdout[-800:] + p.stderr[-2000:]
+    return json.loads(p.stdout)
+
+
+@pytest.fixture(scope="module")
+def native():
+    from capi_common import build_lib
+    build_lib()
+    from omxcore.robot import native
+    return native
+
+
+# ---- describe ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("repo", DATASETS)
+def test_describe_equals_the_python_cli(mx, repo):
+    root = snapshot(repo)
+    for name in (repo, root):                          # a cached repo id, and the folder itself (named after its last part, both CLIs)
+        got, _, _ = run(mx, ["robot", "describe", name, "--json"])
+        want = py_cli(["describe", name, "--json"])
+        assert {k: got[k] for k in want} == want, (got, want)
+        assert list(got)[:len(want)] == list(want)     # the same keys in the same order, then the design's root and reader
+        assert got["root"] == str(root) and got["reader"] == "lerobot"
+
+
+def test_describe_errors(mx, tmp_path):
+    e = error(mx, ["robot", "describe", tmp_path / "nope"], "OMX_E_IO")
+    assert "is not a folder" in e["message"]
+    e = error(mx, ["robot", "describe", "lerobot/omx_not_in_the_cache"], "OMX_E_IO")
+    assert "mx never downloads" in e["message"]
+    assert "huggingface-cli download --repo-type dataset lerobot/omx_not_in_the_cache" in e["hint"]
+    (tmp_path / "empty").mkdir()
+    e = error(mx, ["robot", "describe", tmp_path / "empty"], "OMX_E_IO")
+    assert "has no meta/info.json" in e["message"]
+    bad = tmp_path / "bad" / "meta"
+    bad.mkdir(parents=True)
+    (bad / "info.json").write_text("{not json")
+    assert error(mx, ["robot", "describe", tmp_path / "bad"], "OMX_E_FORMAT")["message"]
+
+
+def test_a_repo_id_resolves_through_hf_hub_cache(mx, tmp_path):
+    """HF_HUB_CACHE is honoured, refs/main names the snapshot (over the last by name), and a repo the cache lacks names the cache."""
+    import shutil
+    root = snapshot(SO100)
+    repo = tmp_path / "hub" / "datasets--lerobot--svla_so100_pickplace"
+    for part in ("meta", "data"):                      # a real copy: a snapshot linking outside the hub's blobs is refused (FileTrust)
+        shutil.copytree(root / part, repo / "snapshots" / "abc" / part)
+    (repo / "snapshots" / "zzz").mkdir()               # the last by name, but not refs/main's
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("abc\n")
+    env = dict(os.environ, HF_HUB_CACHE=str(tmp_path / "hub"))
+    got, _, _ = run(mx, ["robot", "describe", SO100], env=env)
+    assert got["episodes"] == 50 and got["repo"] == SO100 and got["root"] == str(repo / "snapshots" / "abc")
+    env = dict(os.environ, HF_HUB_CACHE=str(tmp_path / "other"))
+    p = subprocess.run([str(mx), "robot", "describe", SO100, "--json"], capture_output=True, text=True, env=env)
+    assert p.returncode == 1 and json.loads(p.stdout)["error"]["code"] == "OMX_E_IO" and str(tmp_path / "other") in p.stdout
+
+
+# ---- usage --------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("args", [
+    ["robot"],
+    ["robot", "fly"],
+    ["robot", "describe"],
+    ["robot", "describe", SO100, "--bogus"],
+    ["robot", "describe", SO100, SO100],
+    ["robot", "sql", SO100],
+    ["robot", "sql", SO100, "SELECT 1", "--format", "xml"],
+    ["robot", "sql", SO100, "SELECT 1", "--csv", "--format", "jsonl"],
+    ["robot", "decode", SO100, "--times", "0"],
+    ["robot", "decode", SO100, "--episode", "x", "--times", "0", "--out", "f.npy"],
+    ["robot", "decode", SO100, "--episode", "1", "--times", "0,abc", "--out", "f.npy"],
+    ["robot", "decode", SO100, "--episode", "1", "--times", "0"],
+    ["robot", "search", "idx.parquet"],
+    ["robot", "search", "idx.parquet", "--like", "a:1", "--param", "1,2"],
+    ["robot", "search", "idx.parquet", "--like", "a:1", "--unit", "row"],
+    ["robot", "search", "idx.parquet", "--like", "a:1", "-k", "0"],
+    ["robot", "search", "idx.parquet", "--like", "a:1", "-k", "513"],
+    ["robot", "search", "idx.parquet", "--like", "a:1", "--device", "tpu"],
+    ["robot", "export", SO100, "--episodes", "1"],
+    ["robot", "export", SO100, "--out", "x"],
+    ["robot", "export", SO100, "--out", "x", "--episodes", "1", "--ranges", "1:0:1"],
+    ["robot", "export", SO100, "--out", "x", "--ranges", "1:0"],
+    ["robot", "export", SO100, "--out", "x", "--episodes", "1,a"],
+])
+def test_usage_errors_exit_2_with_the_arg_code(mx, args):
+    e = error(mx, args, "OMX_E_ARG", status=2)
+    assert e["hint"] == "`mx robot help`" and e["message"]
+
+
+def test_help(mx):
+    for h in ("help", "--help"):
+        p = subprocess.run([str(mx), "robot", h], capture_output=True, text=True)
+        assert p.returncode == 0 and "mx robot describe <dataset>" in p.stdout and "mx robot search" in p.stdout
+    p = subprocess.run([str(mx), "help"], capture_output=True, text=True)
+    assert "mx robot" in p.stdout and "--vector" in p.stdout
+
+
+# ---- sql ----------------------------------------------------------------------------------------------------------
+
+SQL = ["SELECT task, count(*) AS n, sum(length) AS frames FROM episodes GROUP BY task ORDER BY task",
+       "SELECT episode_index, length, seconds, robot FROM episodes WHERE seconds > 13 ORDER BY episode_index",
+       "SELECT count(*), min(timestamp), max(\"index\") FROM frames",
+       "SELECT * FROM tasks"]
+
+
+def rows_of(arrow):
+    return [list(r.values()) for r in arrow.to_pylist()]
+
+
+@pytest.mark.parametrize("query", SQL)
+def test_sql_equals_the_c_api(mx, native, query):
+    root = snapshot(SO100)
+    got, _, _ = run(mx, ["robot", "sql", SO100, query, "--json"])
+    with native.Dataset(str(root)) as ds:
+        want = ds.sql(query)
+    assert [c["name"] for c in got["columns"]] == want.column_names
+    assert got["rows"] == rows_of(want) and got["row_count"] == want.num_rows and got["truncated"] is False
+    assert any("dataset lerobot/svla_so100_pickplace: tables episodes (50 rows)" in n for n in got["notes"])
+    p = subprocess.run([str(mx), "robot", "sql", SO100, query, "--csv"], capture_output=True, text=True, check=True)
+    lines = list(csv.reader(io.StringIO(p.stdout)))
+    assert lines[0] == want.column_names and len(lines) == want.num_rows + 1
+
+
+def test_sql_with_query_vectors_equals_sql_params(mx, native, tmp_path):
+    root = snapshot(SO100)
+    q = np.array([0.5, -1.0, 2.0, 0.25, 1.0, -0.5], np.float32)
+    f32 = tmp_path / "q.f32"
+    q.astype("<f4").tofile(f32)
+    npy = tmp_path / "q.npy"
+    np.save(npy, q)
+    queries = ['SELECT episode_index, frame_index, dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 7',
+               'SELECT episode_index, max(dot("observation.state", ?)) AS s FROM frames GROUP BY episode_index ORDER BY s DESC LIMIT 5',
+               'SELECT frame_index, dot(action, ?) AS s FROM frames WHERE episode_index = 3 ORDER BY s DESC LIMIT 4']
+    with native.Dataset(str(root)) as ds:
+        for query in queries:
+            want = rows_of(ds.sql(query, [q]))
+            for flag in (["--vector", f32], ["--vector", npy], ["--param", ",".join(str(float(x)) for x in q)]):
+                got, _, _ = run(mx, ["robot", "sql", SO100, query] + flag)
+                assert got["rows"] == want, (query, flag)
+    e = error(mx, ["robot", "sql", SO100, queries[0]], "OMX_E_ARG")      # no vector for the `?`
+    assert e["message"]
+    e = error(mx, ["robot", "sql", SO100, queries[0], "--vector", tmp_path / "missing.f32"], "OMX_E_IO")
+    assert "missing.f32" in e["message"]
+    (tmp_path / "odd.f32").write_bytes(b"\x00\x00\x80?\x00")
+    assert error(mx, ["robot", "sql", SO100, queries[0], "--vector", tmp_path / "odd.f32"], "OMX_E_FORMAT")
+
+
+def test_sql_errors(mx):
+    snapshot(SO100)
+    e = error(mx, ["robot", "sql", SO100, "SELECT nope FROM episodes"], "OMX_E_ARG")
+    assert e["message"].startswith("SQL error at line 1, column 8") and "nope" in e["message"]
+    error(mx, ["robot", "sql", "lerobot/omx_not_in_the_cache", "SELECT 1"], "OMX_E_IO")
+
+
+@pytest.fixture(scope="module")
+def pool():
+    if not INDEX.exists():
+        pytest.skip("no build/robotics/index.parquet (scripts/robotics/build_index.sh)")
+    t = pq.read_table(INDEX)
+    v = t["vector"].combine_chunks()
+    vec = v.values.to_numpy(zero_copy_only=False).reshape(len(t), v.type.list_size).astype(np.float32)
+    return t, vec
+
+
+def test_mx_sql_binds_vectors_over_an_index_file(mx, pool, tmp_path):
+    t, vec = pool
+    q = vec[1234] * 0.6 + vec[20000] * 0.4
+    q = (q / np.linalg.norm(q)).astype(np.float32)
+    f = tmp_path / "q.f32"
+    q.tofile(f)
+    query = "SELECT episode, t, dot(vector, ?) AS s FROM idx ORDER BY s DESC LIMIT 10"       # nearest-k reads a registered table (-t)
+    reg = ["-t", f"idx={INDEX}"]
+    p = subprocess.run([str(mx), "sql", query, "--vector", str(f)] + reg, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    got = json.loads(p.stdout)
+    assert any("it holds a VECTOR column" in n for n in got["notes"])
+    s = vec @ q
+    order = np.argsort(-s, kind="stable")[:10]
+    assert np.allclose([r[2] for r in got["rows"]], s[order], atol=1e-5)
+    assert [r[0] for r in got["rows"]][:3] == t["episode"].to_numpy()[order][:3].tolist()
+    p2 = subprocess.run([str(mx), "sql", query, "--param", ",".join(repr(float(x)) for x in q)] + reg, capture_output=True, text=True)
+    assert json.loads(p2.stdout)["rows"] == got["rows"]
+    bad = subprocess.run([str(mx), "sql", query, "--vector", str(tmp_path / "none.f32")] + reg, capture_output=True, text=True)
+    assert bad.returncode == 1 and "none.f32" in json.loads(bad.stdout)["error"]["message"]
+
+
+# ---- search -------------------------------------------------------------------------------------------------------
+
+def reference(t, vec, like=None, q=None, where=None, k=10, unit="episode"):
+    """NumPy brute force of robot/search.py `Index.search` (the oracle): episodes in first-seen order, like = the mean of the examples'
+    normalised mean vectors (examples left out), a vector = each episode's best moment; ties to the lower row."""
+    keys = list(zip(t["dataset"].to_pylist(), t["episode"].to_pylist()))
+    pos, ep_of = {}, np.empty(len(keys), np.int64)
+    for i, key in enumerate(keys):
+        ep_of[i] = pos.setdefault(key, len(pos))
+    G = len(pos)
+    sums = np.zeros((G, vec.shape[1]), np.float64)
+    np.add.at(sums, ep_of, vec)
+    ep_v = sums / np.linalg.norm(sums, axis=1, keepdims=True)
+    first = np.unique(ep_of, return_index=True)[1]
+    exclude = []
+    if like is not None:
+        exclude = [pos[x] for x in like]
+        qq = ep_v[exclude].mean(0)
+        qq /= np.linalg.norm(qq)
+        s = vec @ qq if unit == "moment" else ep_v @ qq
+    else:
+        s = vec.astype(np.float64) @ q.astype(np.float64)
+        if unit == "episode":
+            m = np.full(G, -np.inf)
+            np.maximum.at(m, ep_of, s)
+            s = m
+    rows = np.arange(len(t)) if unit == "moment" else first
+    if where is not None:
+        s = np.where(where(rows), s, -np.inf)
+    for g in exclude:
+        if unit == "moment":
+            s = np.where(ep_of == g, -np.inf, s)
+        else:
+            s[g] = -np.inf
+    order = np.argsort(-s, kind="stable")
+    order = order[np.isfinite(s[order])][:k]
+    return [{"row": int(i), "score": float(s[i]), "dataset": keys[rows[i]][0], "episode": keys[rows[i]][1]} for i in order]
+
+
+def agree(got, want, label):
+    """Same scores in order (float sums in another order differ by ~1e-6), the same rows wherever the gap to the neighbours is clear."""
+    assert len(got) == len(want), (label, len(got), len(want))
+    ws = [w["score"] for w in want]
+    assert np.allclose([g["score"] for g in got], ws, atol=2e-4), label
+    for i, (g, w) in enumerate(zip(got, want)):
+        near = [abs(ws[i] - ws[j]) < 2e-4 for j in (i - 1, i + 1) if 0 <= j < len(ws)]
+        if not any(near):
+            assert (g["row"], g["dataset"], g["episode"]) == (w["row"], w["dataset"], w["episode"]), (label, i, g, w)
+
+
+@pytest.fixture(scope="module")
+def query_vector(pool, tmp_path_factory):
+    t, vec = pool
+    q = vec[1234] * 0.6 + vec[20000] * 0.4
+    q = (q / np.linalg.norm(q)).astype(np.float32)
+    f = tmp_path_factory.mktemp("q") / "q.f32"
+    q.tofile(f)
+    return q, f
+
+
+def search_cases(t, q_file):
+    robot = np.array(t["robot"].to_pylist())
+    seconds = t["seconds"].to_numpy()
+    tt = t["t"].to_numpy()
+    lib, so = "lerobot/libero", SO100
+    return [
+        ("one example", ["--like", f"{lib}:7", "-k", "24"], dict(like=[(lib, 7)], k=24)),
+        ("example, panda, long", ["--like", f"{lib}:7", "--where", "robot = 'panda' AND seconds > 10", "-k", "12"],
+         dict(like=[(lib, 7)], k=12, where=lambda r: (robot[r] == "panda") & (seconds[r] > 10))),
+        ("two examples", ["--like", f"{lib}:7,{so}:3", "-k", "15"], dict(like=[(lib, 7), (so, 3)], k=15)),
+        ("two examples, repeated flag", ["--like", f"{so}:3", "--like", f"{so}:5", "-k", "8"], dict(like=[(so, 3), (so, 5)], k=8)),
+        ("example, moments", ["--like", f"{so}:3", "--unit", "moment", "--where", "t >= 2", "-k", "30"],
+         dict(like=[(so, 3)], unit="moment", k=30, where=lambda r: tt[r] >= 2)),
+        ("vector, best moment", ["--vector", q_file, "-k", "10"], dict(k=10)),
+        ("vector, best moment, so100", ["--vector", q_file, "--where", "robot = 'so100'", "-k", "10"],
+         dict(k=10, where=lambda r: robot[r] == "so100")),
+        ("vector, moments", ["--vector", q_file, "--unit", "moment", "-k", "50"], dict(unit="moment", k=50)),
+    ]
+
+
+def test_search_equals_a_numpy_brute_force(mx, pool, query_vector):
+    t, vec = pool
+    q, f = query_vector
+    for label, flags, kw in search_cases(t, f):
+        got, _, _ = run(mx, ["robot", "search", INDEX] + flags + ["--json"])
+        assert set(got) == {"hits", "index", "unit", "k", "device", "ms", "notes"}, got.keys()
+        assert got["index"]["moments"] == len(t) and got["index"]["dim"] == vec.shape[1]
+        want = reference(t, vec, q=q if "like" not in kw else None, **kw)
+        agree(got["hits"], want, label)
+        for h in got["hits"]:
+            assert set(h) == ({"dataset", "episode", "task", "robot", "score", "row"} | ({"t"} if kw.get("unit") == "moment" else set()))
+
+
+@pytest.mark.skipif(not ROBOTICS_PY.exists(), reason="no robotics env (the Python search reference needs torch)")
+def test_search_equals_the_python_cli(mx, pool, query_vector, tmp_path):
+    t, vec = pool
+    q, f = query_vector
+    for label, flags, kw in search_cases(t, f):
+        if "--vector" in flags:
+            continue                                           # the Python CLI has no --vector: the brute force covers it
+        py_flags = []
+        for i in range(0, len(flags), 2):                      # the Python CLI takes one dataset:episode per --like
+            if flags[i] == "--like":
+                for x in flags[i + 1].split(","):
+                    py_flags += ["--like", x]
+            else:
+                py_flags += flags[i:i + 2]
+        want = py_cli(["search", "--index", INDEX] + py_flags + ["--json"], python=ROBOTICS_PY)
+        got, _, _ = run(mx, ["robot", "search", INDEX] + flags + ["--json"])
+        agree(got["hits"], want, label)
+        assert all(g["task"] == w["task"] and g["robot"] == w["robot"] for g, w in zip(got["hits"], want)), label
+        if len(got["hits"]) == len(want) and all(abs(g["score"] - w["score"]) < 5e-5 for g, w in zip(got["hits"], want)):
+            assert [g["row"] for g in got["hits"]][:3] == [w["row"] for w in want][:3], label
+
+
+def test_search_limited_to_a_dataset(mx, pool):
+    t, vec = pool
+    snapshot(SO100)
+    got, _, _ = run(mx, ["robot", "search", SO100, "--index", INDEX, "--like", "3", "-k", "60", "--json"])
+    assert len(got["hits"]) == 49 and {h["dataset"] for h in got["hits"]} == {SO100}
+    dsname = np.array(t["dataset"].to_pylist())
+    want = reference(t, vec, like=[(SO100, 3)], k=60, where=lambda r: dsname[r] == SO100)
+    agree(got["hits"], want, "dataset-limited")
+    assert "limited to dataset lerobot/svla_so100_pickplace" in got["notes"]
+
+
+def test_search_on_the_gpu_equals_the_cpu(mx, pool, query_vector):
+    from omxcore.robot import native
+    q, f = query_vector
+    try:
+        if not native.gpu_available():
+            pytest.skip("no GPU")
+    except OSError:
+        pytest.skip("no libomxcore_robot.so")
+    for flags in (["--like", "lerobot/libero:7"], ["--vector", f], ["--vector", f, "--unit", "moment"]):
+        a, _, _ = run(mx, ["robot", "search", INDEX, "-k", "20", "--device", "cpu"] + flags)
+        b, _, _ = run(mx, ["robot", "search", INDEX, "-k", "20", "--device", "gpu"] + flags)
+        assert a["device"] == "cpu" and b["device"] == "gpu"
+        agree(b["hits"], a["hits"], str(flags))
+
+
+def test_search_errors(mx, pool, tmp_path):
+    t, vec = pool
+    np.ones(5, np.float32).tofile(tmp_path / "short.f32")
+    e = error(mx, ["robot", "search", INDEX, "--vector", tmp_path / "short.f32"], "OMX_E_MISMATCH", status=2)
+    assert e["message"] == "a query vector of shape (5,); the pool holds 768-wide vectors"
+    e = error(mx, ["robot", "search", INDEX, "--like", "lerobot/libero:99999"], "OMX_E_ARG")
+    assert "no episode 99999 of dataset `lerobot/libero`" in e["message"]
+    error(mx, ["robot", "search", INDEX, "--like", "lerobot/libero:7", "--where", "nope > 1"], "OMX_E_ARG")
+    e = error(mx, ["robot", "search", INDEX, "--phrase", "pick up the cube"], "OMX_E_PLUGIN")
+    assert "python -m omxcore.robot search" in e["hint"] and "--vector" in e["hint"]
+    error(mx, ["robot", "search", INDEX, "--like", "lerobot/libero:7", "--embedder", "embeddinggemma"], "OMX_E_PLUGIN")
+    e = error(mx, ["robot", "search", tmp_path / "none.parquet", "--like", "a:1"], "OMX_E_IO")
+    assert "none.parquet" in e["message"]
+    snapshot(SO100)
+    e = error(mx, ["robot", "search", SO100, "--like", "3"], "OMX_E_STATE")
+    assert "--index" in e["hint"]
+    (tmp_path / "junk.parquet").write_bytes(b"PAR1 not really")
+    error(mx, ["robot", "search", tmp_path / "junk.parquet", "--like", "a:1"], "OMX_E_FORMAT")
+    pq.write_table(t.select(["dataset", "episode"]).slice(0, 10), tmp_path / "thin.parquet")
+    e = error(mx, ["robot", "search", tmp_path / "thin.parquet", "--like", "a:1"], "OMX_E_FORMAT")
+    assert "no TEXT column `robot`" in e["message"]
+
+
+# ---- decode -------------------------------------------------------------------------------------------------------
+
+def test_decode_equals_the_c_api(mx, native, tmp_path):
+    root = snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    if not native.nvdec_available():
+        e = error(mx, ["robot", "decode", SO100, "--episode", "3", "--times", "0", "--out", tmp_path / "f.npy"], "OMX_E_NO_GPU")
+        assert e["hint"]
+        return
+    times = [0.0, 0.5, 1.0, 2.25, 99.0]
+    with native.Dataset(str(root)) as ds:
+        cams = ds.cameras
+        want = ds.frames(3, times)
+        want_wrist = ds.frames(7, times[:2], cams[1])
+    got, _, err = run(mx, ["robot", "decode", SO100, "--episode", "3", "--times", ",".join(map(str, times)), "--out", tmp_path / "f.npy", "--json"])
+    assert err == ""
+    assert got["shape"] == list(want.shape) and got["camera"] == cams[0] and got["decoder"] == "nvdec" and got["sidecar"] is None
+    assert got["times"] == times and got["episode"] == 3 and got["dataset"] == SO100
+    a = np.load(tmp_path / "f.npy")
+    assert a.dtype == np.uint8 and np.array_equal(a, want)
+    got, _, _ = run(mx, ["robot", "decode", root, "--episode", "7", "--times", "0,0.5", "--camera", cams[1], "--out", tmp_path / "w.raw"])
+    raw = np.fromfile(tmp_path / "w.raw", np.uint8)
+    side = json.loads((tmp_path / "w.raw.json").read_text())
+    assert got["sidecar"] == str(tmp_path / "w.raw.json") and side["shape"] == list(want_wrist.shape) and side["layout"] == "NCHW"
+    assert np.array_equal(raw.reshape(side["shape"]), want_wrist)
+
+
+def test_decode_errors(mx, native, tmp_path):
+    snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    out = tmp_path / "f.npy"
+    e = error(mx, ["robot", "decode", SO100, "--episode", "999", "--times", "0", "--out", out], "OMX_E_ARG")
+    assert "no episode 999" in e["message"]
+    e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--camera", "nope", "--out", out], "OMX_E_ARG")
+    assert "has no camera `nope`" in e["message"]
+    error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--decoder", "dav1d", "--out", out], "OMX_E_PLUGIN")
+    if not native.nvdec_available():
+        pytest.skip("no NVDEC")
+    e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--out", tmp_path / "no" / "f.npy"], "OMX_E_IO")
+    assert "does not exist" in e["message"]
+    e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0,0.5,1", "--gpu-budget", "1M", "--out", out], "OMX_E_BUDGET")
+    assert "need 2.6 MB of device memory, 1.0 MB can be used" in e["message"] and e["hint"]
+    assert not out.exists()                                    # refused before anything was decoded or written
+
+
+# ---- export -------------------------------------------------------------------------------------------------------
+
+def files_of(d):
+    return sorted(str(p.relative_to(d)) for p in Path(d).rglob("*"))
+
+
+def same_bytes(a, b):
+    """Every file equal: byte for byte, except a Parquet file, whose tables must be equal (the C library and mx may link
+    different zstd builds, so the compressed pages can differ in size while holding the same values)."""
+    for rel in files_of(a):
+        pa_, pb = Path(a) / rel, Path(b) / rel
+        if not pa_.is_file():
+            continue
+        if rel.endswith(".parquet"):
+            ta, tb = pq.read_table(pa_), pq.read_table(pb)
+            assert ta.equals(tb) and ta.schema.metadata == tb.schema.metadata, rel
+        else:
+            assert pa_.read_bytes() == pb.read_bytes(), rel
+
+
+def test_export_equals_the_python_cli_and_the_c_api(mx, native, tmp_path):
+    root = snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    got, _, _ = run(mx, ["robot", "export", SO100, "--episodes", "3,1,7", "--out", tmp_path / "mx", "--json"])
+    want = py_cli(["export", SO100, "--episodes", "3,1,7", "--out", tmp_path / "py", "--json"])
+    assert {k: got[k] for k in want} == want | {"out": str(tmp_path / "mx")}
+    assert got["episodes"] == 3 and got["videos_linked"] + got["videos_copied"] == 2 and got["frames"] > 0
+    assert files_of(tmp_path / "mx") == files_of(tmp_path / "py")
+    for rel in files_of(tmp_path / "mx"):
+        if rel.endswith(".parquet") and rel.startswith("data/"):
+            a, b = pq.read_table(tmp_path / "mx" / rel), pq.read_table(tmp_path / "py" / rel)
+            assert a.num_rows == b.num_rows == got["frames"]
+            for c in ("episode_index", "frame_index", "index", "timestamp"):
+                assert a[c].to_pylist() == b[c].to_pylist(), c
+    with native.Dataset(str(root)) as ds:
+        ds.export(str(tmp_path / "c"), episodes=[3, 1, 7])
+        ds.export(str(tmp_path / "c2"), ranges=[(3, 1.5, 4.0), (1, 0.0, 2.0)])
+    same_bytes(tmp_path / "mx", tmp_path / "c")
+    got2, _, _ = run(mx, ["robot", "export", root, "--ranges", "3:1.5:4.0,1:0:2", "--out", tmp_path / "mx2"])
+    assert got2["episodes"] == 2 and files_of(tmp_path / "mx2") == files_of(tmp_path / "c2")
+    same_bytes(tmp_path / "mx2", tmp_path / "c2")
+
+
+def test_export_from_search(mx, pool, tmp_path):
+    snapshot(SO100)
+    if not has_videos(SO100):
+        pytest.skip("no SO-100 videos in the cache")
+    got, text, _ = run(mx, ["robot", "search", INDEX, "--like", f"{SO100}:3", "--like", "lerobot/libero:7", "-k", "40"])
+    (tmp_path / "hits.json").write_text(text)
+    mine = list(dict.fromkeys(h["episode"] for h in got["hits"] if h["dataset"] == SO100))
+    assert mine
+    out, _, _ = run(mx, ["robot", "export", SO100, "--from-search", tmp_path / "hits.json", "--out", tmp_path / "a"])
+    assert out["episodes"] == len(mine)
+    (tmp_path / "bare.json").write_text(json.dumps(got["hits"]))          # the Python CLI's bare list (before D-W13)
+    out2, _, _ = run(mx, ["robot", "export", SO100, "--from-search", tmp_path / "bare.json", "--out", tmp_path / "b"])
+    assert out2["episodes"] == len(mine)
+    same_bytes(tmp_path / "a", tmp_path / "b")
+    (tmp_path / "none.json").write_text(json.dumps({"hits": [h for h in got["hits"] if h["dataset"] != SO100]}))
+    e = error(mx, ["robot", "export", SO100, "--from-search", tmp_path / "none.json", "--out", tmp_path / "c"], "OMX_E_ARG")
+    assert "holds no hits of dataset `lerobot/svla_so100_pickplace`" in e["message"]
+    (tmp_path / "junk.json").write_text("[1, 2")
+    error(mx, ["robot", "export", SO100, "--from-search", tmp_path / "junk.json", "--out", tmp_path / "c"], "OMX_E_FORMAT")
+    error(mx, ["robot", "export", SO100, "--from-search", tmp_path / "missing.json", "--out", tmp_path / "c"], "OMX_E_IO")
+
+
+def test_export_errors(mx, tmp_path):
+    snapshot(SO100)
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "x").write_text("x")
+    e = error(mx, ["robot", "export", SO100, "--episodes", "1", "--out", tmp_path / "full"], "OMX_E_ARG")
+    assert "is not empty" in e["message"]
+    e = error(mx, ["robot", "export", SO100, "--episodes", "1,999", "--out", tmp_path / "o"], "OMX_E_ARG")
+    assert "999" in e["message"]
+    error(mx, ["robot", "export", SO100, "--episodes", "1,1", "--out", tmp_path / "o"], "OMX_E_ARG")
+    error(mx, ["robot", "export", SO100, "--ranges", "1:2:1", "--out", tmp_path / "o"], "OMX_E_ARG")
+    assert not (tmp_path / "o").exists() or not any((tmp_path / "o").iterdir())
+
+
+# ---- embed, plugins -----------------------------------------------------------------------------------------------
+
+def test_embed_needs_a_native_plugin(mx, tmp_path):
+    e = error(mx, ["robot", "embed", SO100, "--embedder", "meancolor", "--out", tmp_path / "i.parquet"], "OMX_E_PLUGIN")
+    assert "F-238" in e["message"] and "python -m omxcore.robot embed" in e["hint"]
+    assert not (tmp_path / "i.parquet").exists()
+
+
+def test_plugins(mx):
+    got, _, _ = run(mx, ["robot", "plugins", "--json"])
+    assert got["plugins"] == [] and "native plugins only" in got["notes"][0]

@@ -831,6 +831,55 @@ Things an agent should know:
   them`; an EXPLAIN of that run says `statistics not believed` where a file with no statistics says `the source has no statistics on it`.
 - Text order is the owner's (case-insensitive, bytes as the tie-break), so `min(s)` / `ORDER BY s` on text differ from DuckDB's byte order; DECIMAL `median` has one more digit of scale than DuckDB.
 
+### `mx robot` (F-231: `mojo/cli/mx.mojo`; design docs/design/robot-api.md 2.2)
+
+`mx sql` also binds query vectors: `--vector q.f32` (raw little-endian float32, or a 1-d float32 `.npy`) or `--param v1,v2,...`, repeatable, one
+per `?` in the order written (`sql_params`; section 8d). A Parquet file with a VECTOR column (an index) is read whole, since scans do not stream
+VECTORs yet (the note says `it holds a VECTOR column`); nearest-k reads a table registered with `-t idx=idx.parquet` (`FROM idx`), not a file
+named in FROM.
+
+`mx robot` is the robot verbs of section 8f with the JSON of `python -m omxcore.robot`, natively. `<dataset>` is a LeRobot v3 folder (named after
+its last part, as the Python CLI names it) or a Hugging Face repo id already in the cache (`HF_HUB_CACHE`, else `HF_HOME/hub`, else
+`~/.cache/huggingface/hub`; the snapshot `refs/main` names, else the last by name), named by the id. mx never downloads (D-W11).
+
+```
+mx robot describe <dataset> [--json]
+mx robot sql <dataset> "<SQL>" [--vector q.f32 | --param v1,v2,...]... [--json | --csv | --format json|jsonl|csv|parquet] [--out f] [--max-rows N] [--device cpu|gpu|auto]
+mx robot decode <dataset> --episode E --times t1,t2,... [--camera C] --out frames.npy|frames.raw [--gpu-budget 4G] [--decoder auto|nvdec] [--json]
+mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep[,ds:ep...] | --vector q.f32 | --param v1,...) [--where SQL] [-k 10] [--unit episode|moment] [--device cpu|gpu|auto] [--json]
+mx robot export <dataset> (--episodes 1,2,3 | --from-search hits.json | --ranges ep:t0:t1,...) --out DIR [--repo-id ID] [--json]
+mx robot embed ...        mx robot plugins [--json]        mx robot help
+```
+
+| verb | stdout (one JSON object) |
+| --- | --- |
+| describe | `{"repo","robot","fps","episodes","frames","hours","cameras","tasks":{text: count},"license","root","reader"}`: the Python CLI's object, then root and reader |
+| sql | `mx sql`'s object (`columns`, `rows`, `row_count`, `truncated`, `ms`, `device`, `notes`) over the tables `episodes`, `frames`, `tasks`; `--csv` / `--format` as `mx sql` |
+| decode | `{"shape":[n,3,h,w],"dtype":"uint8","layout":"NCHW","out","sidecar","dataset","episode","camera","times","decoder":"nvdec","device":"gpu","ms"}`. `.npy` out: a NumPy file (`np.load`); any other name: the raw bytes, with `<out>.json` beside it (`shape`, `dtype`, `layout`, `dataset`, `episode`, `camera`) |
+| search | `{"hits":[{"dataset","episode","task","robot","score","row"[, "t"]}],"index":{"path","moments","episodes","dim","embedder"},"unit","k","device","ms","notes"}` (D-W13: the hits are the Python CLI's list, score rounded to 4 places) |
+| export | `{"out","episodes","frames","videos_linked","videos_copied","ms"}` (the Python CLI's `out` and `episodes`, then export's counts) |
+| plugins | `{"plugins":[],"notes":[...]}` (native plugins only; the registry comes with F-238) |
+
+- **Search** reads an index the Python `embed` wrote (`build/robotics/index.parquet`: dataset, robot, episode, t, task, seconds, vector) with
+  `read_parquet` and ranks with `VectorIndex` as `robot/search.py` does: episodes in first-seen order; `--like` the normalised mean of the examples'
+  normalised mean vectors (`group_vector`), episodes by their mean (`VEC_GROUP_MEAN`) or moments (`--unit moment`), the examples left out; a
+  `--vector` scores each episode by its best moment (`VEC_GROUP_MAX`) or each moment. `--where` is SQL over dataset, robot, episode, task, seconds
+  (and t for moments), run by the engine (`SELECT _row FROM m WHERE ...`, as the Python CLI runs it in DuckDB). A dataset argument with `--index`
+  limits the search to that dataset's rows (a bare `--like 3` then means its episode 3). `--device auto` searches on the CPU below 1,000,000
+  moments (one call is faster there than an upload). Not yet: `--phrase` (needs a native embedder with `embed_text`: `OMX_E_PLUGIN`, hint:
+  `python -m omxcore.robot search --phrase` or `--vector`), reading the recorded embedder (`omxcore.embedder`; `index.embedder` is null).
+- **Decode** runs on NVDEC (`frames_at`, the C API's frames): times clamp into the episode; the call is checked against the GPU budget
+  (`--gpu-budget`, default 90% of free memory) before anything is decoded or written (`OMX_E_BUDGET`). No NVDEC: `OMX_E_NO_GPU`.
+- **Export** is `export` / `export_moments` (section 8f); `--from-search` takes a search answer (`{"hits":[...]}` or the bare list), the
+  hits of this dataset (by its name: open the dataset by the repo id the index names), each episode once, in order.
+- **Errors**: `{"error":{"code","message","hint"}}` (the hint is `""` when there is none) on stdout with `--json` and nothing on stderr;
+  without it one line on stderr, `mx robot: error: <message> (hint: <hint>)`, nothing on stdout. Exit 0; 1 an error; 2 a usage error
+  (`OMX_E_ARG`, hint `` `mx robot help` ``) or `OMX_E_MISMATCH` (a `--vector` of another width), as `python -m omxcore.robot`.
+- `embed` fails `OMX_E_PLUGIN` until a native embedder plugin exists (F-238 / F-239); the hint is the Python CLI command.
+
+Tests: tests/test_mx_robot.py: each verb against the Python CLI (describe, export; search through the robotics env), the C API (sql with
+vectors, decode bytes, export bytes) and a NumPy brute force (search); every error path's code, stream and exit status.
+
 ## 8b. Joins (F-153, F-154, F-155)
 
 The equi-join (inner, left, semi, anti) is an engine feature: a catalog of named sources (tables, Frames, Parquet scans), the PlanNode IR with two Scans under a Join, a hash join
