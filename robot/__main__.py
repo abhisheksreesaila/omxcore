@@ -10,6 +10,19 @@ def _ex(s):
 
 
 def main(argv=None):
+    try:
+        _main(argv)
+    except Exception as e:
+        # a model other than the one the index records: a one-line refusal, not a traceback (exit 2, as argparse).
+        # (.search imports torch, so it is only looked up when a verb has loaded it)
+        search = sys.modules.get(f"{__package__}.search")
+        if search is not None and isinstance(e, search.EmbedderMismatch):
+            print(f"python -m omxcore.robot: error: {e}", file=sys.stderr)
+            sys.exit(2)
+        raise
+
+
+def _main(argv=None):
     p = argparse.ArgumentParser(prog="python -m omxcore.robot")
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("describe", help="what a LeRobot v3 dataset holds")

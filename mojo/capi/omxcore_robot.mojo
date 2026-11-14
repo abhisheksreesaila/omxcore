@@ -27,7 +27,7 @@ from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K
 from omxcore.video import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
-from omxcore.gpu import gpu_available, gpu_budget, human_bytes
+from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile
 
 comptime ABI_VERSION: Int32 = 1
@@ -543,16 +543,35 @@ def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> I
     return OMX_OK
 
 
-def _fits_device(d: _DecP, n: Int, what: String) -> Int32:
-    """The output of n frames must fit the device before anything is allocated: a request past the free memory would
-    make MAX's allocator fail (and print its out-of-memory report to stderr). The budget is the engine's own
-    (`gpu_budget`, omxcore/gpu.mojo: 90% of what the runtime reports free, MXFRAME_GPU_MEM_BUDGET in tests)."""
-    var need = n * 3 * d[].height() * d[].width()
-    var budget: Int
+comptime UNKNOWN_GPU_FREE = 1 << 30   # what counts as free when the runtime cannot say (1 GiB: refuse rather than guess)
+
+
+def _device_budget(d: _DecP) -> Int:
+    """What one call's output may take on the device: GPU_USABLE_PERCENT (90%) of the memory the runtime reports
+    free, capped by MXFRAME_GPU_MEM_BUDGET (tests). When the runtime cannot report it, free counts as
+    UNKNOWN_GPU_FREE, so the check still protects (the engine's `gpu_budget` would count that as unlimited); a
+    malformed MXFRAME_GPU_MEM_BUDGET counts as 0 (every call refused, the message names the budget)."""
+    var free = UNKNOWN_GPU_FREE
     try:
-        budget = gpu_budget(d[].ctx)
-    except e:
-        return _set_error(OMX_E_FAILED, what + ": " + String(e))
+        free = Int(d[].ctx.get_memory_info()[0])
+    except:
+        pass
+    var o = -1
+    try:
+        o = gpu_budget_override(Int(d[].ctx.id()))
+    except:
+        o = 0
+    if o >= 0:
+        free = min(free, o)
+    return free // 100 * GPU_USABLE_PERCENT
+
+
+def _fits_device(d: _DecP, n: Int, what: String) -> Int32:
+    """The output of n frames, at the size the decoder gives now, must fit the device before anything is allocated:
+    a request past the free memory would make MAX's allocator fail (and print its out-of-memory report to stderr).
+    Run again whenever the size changes (`_resized`)."""
+    var need = n * 3 * d[].height() * d[].width()
+    var budget = _device_budget(d)
     if need > budget:
         return _set_error(OMX_E_ARG, what + ": " + String(n) + " frames of 3 x " + String(d[].height()) + " x " +
                           String(d[].width()) + " need " + human_bytes(need) + " of device memory, " +
@@ -568,10 +587,18 @@ def _host_size(d: _DecP, n: Int, dst_bytes: Int) -> Int32:
     return OMX_OK
 
 
+def _size_changed(d: _DecP, h0: Int, w0: Int) -> Int32:
+    return _set_error(OMX_E_ARG, "omx_video_frames: picture size changed: re-read width/height and retry (the file "
+                      "states " + String(w0) + "x" + String(h0) + ", its pictures are " + String(d[].width()) + "x" +
+                      String(d[].height()) + ")")
+
+
 @export
 def omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
     """The frame played at each time (seconds in the file), as uint8 (n, 3, H, W) planar RGB copied into the caller's
-    host buffer of dst_bytes (at least n * 3 * height * width, checked before and again after decoding: see the header)."""
+    host buffer of dst_bytes (at least n * 3 * height * width at the size read before the call). When the call learns
+    that the pictures are another size than the file states, nothing is copied and it is OMX_E_ARG ("picture size
+    changed"): the caller's layout is wrong whatever its buffer's size, so it re-reads the size and asks again."""
     var ts = List[Float64]()
     var rc = _times(h, times, n, "omx_video_frames", ts)
     if rc != OMX_OK:
@@ -585,16 +612,19 @@ def omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("
     rc = _fits_device(d, n, "omx_video_frames")
     if rc != OMX_OK:
         return rc
+    var h0 = d[].height()
+    var w0 = d[].width()
     try:
         var buf = d[].frames(ts)
-        rc = _host_size(d, n, dst_bytes)            # again: a file whose header states another size learns it here
-        if rc != OMX_OK:
-            return rc
+        if d[].height() != h0 or d[].width() != w0:   # the same bytes a frame, another shape: never hand it out
+            return _size_changed(d, h0, w0)
         d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), src_buf=buf)
         d[].ctx.synchronize()
         _ = buf^                                # the device buffer lives until the copy has finished
         return OMX_OK
     except e:
+        if d[].resized():
+            return _size_changed(d, h0, w0)
         return _set_error(OMX_E_FAILED, String(e))
 
 
@@ -614,9 +644,18 @@ struct _Frames(Movable):
 comptime _FramesP = UnsafePointer[_Frames, MutAnyOrigin]
 
 
+def _device_frames(d: _DecP, var buf: DeviceBuffer[DType.uint8], n: Int, out_handle: Int) raises:
+    d[].ctx.synchronize()                      # the frames are complete when the call returns, on any stream
+    var mem = unsafe_alloc[_Frames](1)
+    mem.unsafe_write(_Frames(buf^, n, d[].height(), d[].width()))
+    _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+
+
 @export
 def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C") -> Int32:
-    """As omx_video_frames, the frames left in device memory: *out gets an omx_frames handle (free with omx_frames_free)."""
+    """As omx_video_frames, the frames left in device memory: *out gets an omx_frames handle (free with omx_frames_free).
+    The shape is the handle's own, so a file whose pictures are another size than it states needs no retry by the
+    caller: the call learns the real size, checks the output still fits the device, and asks once more."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_video_frames_device: out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
@@ -629,11 +668,17 @@ def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C"
     if rc != OMX_OK:
         return rc
     try:
-        var buf = d[].frames(ts)
-        d[].ctx.synchronize()                  # the frames are complete when the call returns, on any stream
-        var mem = unsafe_alloc[_Frames](1)
-        mem.unsafe_write(_Frames(buf^, n, d[].height(), d[].width()))
-        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        _device_frames(d, d[].frames(ts), n, out_handle)
+        return OMX_OK
+    except e:
+        if not d[].resized():
+            return _set_error(OMX_E_FAILED, String(e))
+    # the first pictures showed the decoder's real size: the budget again at it, then once more (no retry in frames)
+    rc = _fits_device(d, n, "omx_video_frames_device")
+    if rc != OMX_OK:
+        return rc
+    try:
+        _device_frames(d, d[].frames(ts), n, out_handle)
         return OMX_OK
     except e:
         return _set_error(OMX_E_FAILED, String(e))

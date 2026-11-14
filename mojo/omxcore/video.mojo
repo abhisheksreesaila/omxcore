@@ -24,9 +24,9 @@ How it fits the engine:
 - Streams: NVDEC's post-processing (the mapped picture) runs on the engine's own stream (`CUVIDPROCPARAMS.output_stream`
   is `ctx`'s CUstream), so the conversion kernel enqueued on `ctx` after it is ordered behind it on any stream kind.
 - Safety: the demuxer refuses a sample table that points past the file (`mp4.mojo`), so the parser never reads past the
-  mapping; the conversion writes only inside the output buffer (a picture whose size differs from the sample
-  description's is refused, and `frames` retries once at the decoder's size); a failed batch leaves no picture mapped
-  and starts the next one on a fresh parser; a failed `VideoDecoder(...)` frees what it made.
+  mapping; the conversion writes only inside the output buffer (a picture whose size differs from the one the buffer
+  was made for is refused: `frames` raises RESIZED_MESSAGE, see there); a failed batch leaves no picture mapped and
+  starts the next one on a fresh parser; a failed `VideoDecoder(...)` frees what it made.
 - Without NVDEC (no NVIDIA driver, a Mac, a build without GPU code) every entry raises a clear error;
   `nvdec_available()` asks first.
 
@@ -41,12 +41,15 @@ from std.sys import CompilationTarget
 from max.gpu import thread_idx, block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host._nvidia_cuda import CUDA
-from .gpu import HAS_GPU
+from .gpu import HAS_GPU, gpu_budget, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from .mapped import _Mapped
 
 comptime NVDEC = HAS_GPU and CompilationTarget.is_linux()
 comptime NO_NVDEC_MESSAGE = "video decode on the GPU needs NVIDIA's decoder (NVDEC: libnvcuvid.so.1 from the NVIDIA driver) and a CUDA GPU"
+# raised by VideoDecoder.frames when the pictures are another size than the output buffer was made for (a file whose
+# sample description states another size): width() / height() now give the decoder's size; ask again
+comptime RESIZED_MESSAGE = "video: the decoder's pictures are another size than the sample description states"
 
 # NVDEC enums and flags (cuviddec.h / nvcuvid.h)
 comptime _CODEC_AV1: Int32 = 11
@@ -187,8 +190,9 @@ struct _DecState(Movable):
     var filled: List[Bool]       # per slot
     var out: Int                 # the output buffer's device address
     var out_len: Int             # its length in bytes: no slot is written past it
-    var frame_bytes: Int         # the 3 * w * h each slot of the output buffer was sized for
-    var resized: Bool            # a picture's size differed from frame_bytes (frames() retries at the decoder's size)
+    var frame_w: Int             # the width and height each slot of the output buffer was sized for
+    var frame_h: Int
+    var resized: Bool            # the last frames() call met pictures of another size (it raised RESIZED_MESSAGE)
     var decoded: Int             # pictures decoded (all of them, wanted or not)
     var shown: Int               # pictures displayed
     var proc: Int                # a CUVIDPROCPARAMS block, reused (output_stream: ctx's stream)
@@ -233,7 +237,8 @@ struct _DecState(Movable):
         self.filled = List[Bool]()
         self.out = 0
         self.out_len = 0
-        self.frame_bytes = 0
+        self.frame_w = 0
+        self.frame_h = 0
         self.resized = False
         self.decoded = 0
         self.shown = 0
@@ -360,10 +365,10 @@ def _on_display(user: Int, info: Int) -> Int32:
     var w = st[].width
     var h = st[].height
     var frame = 3 * w * h
-    if frame != st[].frame_bytes:                     # the output buffer was sized from the sample description
+    if w != st[].frame_w or h != st[].frame_h:        # the output buffer was sized from the sample description
         st[].resized = True
-        st[].err = ("video: the decoder's pictures are " + String(w) + "x" + String(h) +
-                    ", not the size the output buffer was made for")
+        st[].err = (RESIZED_MESSAGE + " (" + String(w) + "x" + String(h) + ", not " + String(st[].frame_w) + "x" +
+                    String(st[].frame_h) + "): re-read width() / height() and ask again")
         return 0
     var pp = _Bytes(unsafe_from_address=st[].proc)
     pp.bitcast[Int32]()[0] = d.bitcast[Int32]()[1]    # progressive_frame
@@ -552,19 +557,19 @@ struct VideoDecoder(Movable):
         self._next = key + 1
         self.seeks += 1
 
+    def resized(self) -> Bool:
+        """The last `frames` call raised RESIZED_MESSAGE: width() / height() changed during it."""
+        return self._state()[].resized
+
     def frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
         """The frame played at each time (seconds in the file), as uint8 (N, 3, H, W) in device memory on `ctx`, in the
-        order asked. A NaN time or one past the end of the video raises (`Mp4Video.played_at`)."""
-        try:
-            return self._frames(times)
-        except e:
-            var st = self._state()
-            if not st[].resized:
-                raise e^
-        # the first pictures showed the decoder's real size (the sample description said another): once more at it
-        return self._frames(times)
+        order asked, at the size width() / height() give before the call. A NaN time or one past the end of the video
+        raises (`Mp4Video.played_at`).
 
-    def _frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
+        In a file whose sample description states another size than its pictures, the first call learns the real one
+        and raises RESIZED_MESSAGE (and `resized()` is True): nothing was produced, width() / height() now give the
+        decoder's size. There is no retry inside, because the output at the new size may not fit the device: check it
+        and call again, or use `frames_within`, which does both. (The output buffer is allocated at the stated size.)"""
         var n = len(times)
         var st = self._state()
         st[].resized = False
@@ -590,7 +595,8 @@ struct VideoDecoder(Movable):
         st[].filled = List[Bool](length=n, fill=False)
         st[].out = Int(out.unsafe_ptr())
         st[].out_len = max(n, 1) * 3 * w * h
-        st[].frame_bytes = 3 * w * h
+        st[].frame_w = w
+        st[].frame_h = h
         with self.ctx.push_context():
             if self._parser == 0:              # a failed reset left the session without one
                 self._new_parser()
@@ -638,6 +644,26 @@ struct VideoDecoder(Movable):
         if missing > 0:
             raise Error("video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
         return out^
+
+    def frames_within(mut self, times: List[Float64], budget: Int) raises -> DeviceBuffer[DType.uint8]:
+        """`frames`, refusing an output past `budget` bytes of device memory before allocating it, and asking again
+        once (with the same check) when the first call learns the decoder's real size (RESIZED_MESSAGE). The size
+        the result has is width() / height() after the call."""
+        self._within(len(times), budget)
+        try:
+            return self.frames(times)
+        except e:
+            if not self.resized():
+                raise e^
+        self._within(len(times), budget)
+        return self.frames(times)
+
+    def _within(self, n: Int, budget: Int) raises:
+        var need = n * 3 * self.height() * self.width()
+        if need > budget:
+            raise Error("video: " + String(n) + " frames of 3 x " + String(self.height()) + " x " + String(self.width()) +
+                        " need " + human_bytes(need) + " of device memory, " + human_bytes(budget) +
+                        " can be used; ask for fewer frames a call")
 
     def __del__(deinit self):
         _release(self.ctx, self._st, self._parser)
@@ -691,9 +717,9 @@ def _release(ctx: DeviceContext, st_addr: Int, parser: Int):
 
 def decode_frames(path: String, times: List[Float64], ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
     """The frame played at each time (seconds in the file) of the video at `path`, decoded on the GPU of `ctx`:
-    uint8 (N, 3, H, W) in device memory, in the order asked."""
+    uint8 (N, 3, H, W) in device memory, in the order asked (`frames_within` the engine's GPU budget)."""
     var dec = VideoDecoder(path, ctx)
-    return dec.frames(times)
+    return dec.frames_within(times, gpu_budget(ctx))
 
 
 def _sort_ints(mut xs: List[Int]):

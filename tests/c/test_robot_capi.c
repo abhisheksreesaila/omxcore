@@ -11,6 +11,7 @@
  * AV1 MP4 and NVDEC; with "-" or without NVDEC it checks the error paths that need neither. Prints "ok <check>" per
  * check and "PASS" at the end; exits 1 on the first failure.
  */
+#define _POSIX_C_SOURCE 200809L  /* setenv */
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -388,6 +389,110 @@ static void write_file(const char *path, const void *data, size_t n) {
     fclose(f);
 }
 
+/* A copy of the MP4 whose sample description (the av01 entry of stsd) states sw x sh: the pictures keep their size. */
+static void write_resized(const uint8_t *bytes, long size, const char *path, int sw, int sh) {
+    uint8_t *b = malloc((size_t)size);
+    CHECK(b != NULL, "malloc");
+    memcpy(b, bytes, (size_t)size);
+    long i = 0, j = -1;
+    while (i + 4 <= size && memcmp(b + i, "stsd", 4) != 0) i++;
+    for (long k = i; k + 4 <= size; k++)
+        if (memcmp(b + k, "av01", 4) == 0) { j = k; break; }
+    CHECK(i + 4 <= size && j > 0 && j + 32 <= size, "an stsd box with an av01 entry");
+    b[j + 28] = (uint8_t)(sw >> 8); b[j + 29] = (uint8_t)sw;
+    b[j + 30] = (uint8_t)(sh >> 8); b[j + 31] = (uint8_t)sh;
+    write_file(path, b, (size_t)size);
+    free(b);
+}
+
+/* Files whose header states another size than their pictures (re-review A and B). `ref` holds the real file's frames
+ * at times[0..1] (w x h). The device path learns the size, checks the budget at it and retries; the host path never
+ * hands out frames of another shape than the caller sized for. Nothing may be printed (the pytest checks stderr). */
+static void test_resized(const uint8_t *bytes, long size, const char *scratch, const double *times, const uint8_t *ref,
+                         int64_t w, int64_t h) {
+    char small[4096], big[4096];
+    snprintf(small, sizeof small, "%s/stated-64.mp4", scratch);
+    snprintf(big, sizeof big, "%s/stated-512.mp4", scratch);
+    write_resized(bytes, size, small, 64, 64);
+    write_resized(bytes, size, big, 512, 512);
+    size_t two = (size_t)(2 * 3 * w * h);
+    uint8_t *got = malloc(two);
+    omx_video *v;
+    omx_frames *fr;
+    int64_t shape[4];
+
+    /* A: stated smaller. The first allocation fits at the stated size, the output at the real size does not:
+     * OMX_E_ARG from the budget check at the new size, no device allocation tried (MAX would print its OOM report) */
+    int64_t many = 20000;                     /* 245 MB at 64x64, 3.9 GB at 256x256 */
+    double *zeros = calloc((size_t)((int64_t)1 << 20), sizeof(double));
+    CHECK(zeros != NULL, "calloc");
+    OK(omx_video_open(small, &v));
+    CHECK(omx_video_width(v) == 64 && omx_video_height(v) == 64, "the stated size before decoding");
+    setenv("MXFRAME_GPU_MEM_BUDGET", "1G", 1);
+    fr = (omx_frames *)1;
+    FAILS(omx_video_frames_device(v, zeros, many, &fr), OMX_E_ARG, "ask for fewer frames");
+    CHECK(strstr(omx_last_error(), "3 x 256 x 256") != NULL, "the refusal is at the real size: %s", omx_last_error());
+    CHECK(fr == NULL, "out cleared");
+    unsetenv("MXFRAME_GPU_MEM_BUDGET");
+    CHECK(omx_video_width(v) == w && omx_video_height(v) == h, "the real size after the call");
+    omx_video_free(v);
+    /* the reviewer's case: 2^20 frames, 12 GB at the stated size (fits a 24 GB GPU), 192 GB at the real one */
+    int64_t huge = (int64_t)1 << 20;
+    OK(omx_video_open(small, &v));
+    FAILS(omx_video_frames_device(v, zeros, huge, &fr), OMX_E_ARG, "ask for fewer frames");
+    CHECK(fr == NULL, "out cleared");
+    omx_video_free(v);
+    OK(omx_video_open(small, &v));
+    FAILS(omx_video_frames(v, zeros, huge, got, INT64_MAX), OMX_E_ARG, "");   /* nothing is copied into `got` */
+    CHECK(strstr(omx_last_error(), "picture size changed") || strstr(omx_last_error(), "of device memory"),
+          "refused for the size change or the budget: %s", omx_last_error());
+    omx_video_free(v);
+    free(zeros);
+    /* within the budget the device path retries by itself and its shape is the real one */
+    OK(omx_video_open(small, &v));
+    OK(omx_video_frames_device(v, times, 2, &fr));
+    OK(omx_frames_shape(fr, shape));
+    CHECK(shape[0] == 2 && shape[2] == h && shape[3] == w, "device shape at the real size: %lld x %lld",
+          (long long)shape[2], (long long)shape[3]);
+    OK(omx_frames_copy_to_host(fr, got, (int64_t)two));
+    CHECK(memcmp(got, ref, two) == 0, "stated 64x64: device frames equal the real file's");
+    omx_frames_free(fr);
+    omx_video_free(v);
+    /* the host path: OMX_E_ARG, re-read the size, retry */
+    OK(omx_video_open(small, &v));
+    FAILS(omx_video_frames(v, times, 2, got, 2 * 3 * 64 * 64), OMX_E_ARG, "picture size changed: re-read width/height and retry");
+    CHECK(omx_video_width(v) == w && omx_video_height(v) == h, "the real size after the call");
+    OK(omx_video_frames(v, times, 2, got, (int64_t)two));
+    CHECK(memcmp(got, ref, two) == 0, "stated 64x64: host frames after the retry equal the real file's");
+    omx_video_free(v);
+    printf("ok video: a file stating 64x64 for %lldx%lld pictures (budget checked at the real size)\n", (long long)w,
+           (long long)h);
+
+    /* B: stated larger. The caller's buffer is big enough, but its layout is the stated one: OMX_E_ARG, not frames
+     * packed at another size into it */
+    size_t stated = (size_t)2 * 3 * 512 * 512;
+    uint8_t *wide = malloc(stated);
+    OK(omx_video_open(big, &v));
+    CHECK(omx_video_width(v) == 512 && omx_video_height(v) == 512, "the stated size before decoding");
+    FAILS(omx_video_frames(v, times, 2, wide, (int64_t)stated), OMX_E_ARG, "picture size changed: re-read width/height and retry");
+    CHECK(omx_video_width(v) == w && omx_video_height(v) == h, "the real size after the call");
+    OK(omx_video_frames(v, times, 2, got, (int64_t)two));
+    CHECK(memcmp(got, ref, two) == 0, "stated 512x512: host frames after the retry equal the real file's");
+    omx_video_free(v);
+    OK(omx_video_open(big, &v));
+    OK(omx_video_frames_device(v, times, 2, &fr));
+    OK(omx_frames_shape(fr, shape));
+    CHECK(shape[0] == 2 && shape[2] == h && shape[3] == w, "device shape at the real size");
+    OK(omx_frames_copy_to_host(fr, got, (int64_t)two));
+    CHECK(memcmp(got, ref, two) == 0, "stated 512x512: device frames equal the real file's");
+    omx_frames_free(fr);
+    omx_video_free(v);
+    free(wide);
+    free(got);
+    printf("ok video: a file stating 512x512 for %lldx%lld pictures (refused, then right after re-reading the size)\n",
+           (long long)w, (long long)h);
+}
+
 static void test_video(const char *mp4, const char *scratch) {
     char path[4096];
     omx_video *v = (omx_video *)1;
@@ -449,7 +554,6 @@ static void test_video(const char *mp4, const char *scratch) {
         CHECK(v == NULL, "out cleared");
         printf("ok video: truncated to %ld of %ld bytes -> OMX_E_FORMAT (%s)\n", cuts[i], size, omx_last_error());
     }
-    free(bytes);
 
     OK(omx_video_open(mp4, &v));
     int64_t w = omx_video_width(v), h = omx_video_height(v), nf = omx_video_frame_count(v);
@@ -488,6 +592,8 @@ static void test_video(const char *mp4, const char *scratch) {
     OK(omx_video_frames(v, &neg, 1, back, (int64_t)need));            /* before the first frame: the first */
     CHECK(memcmp(back, host, one_frame) == 0, "a negative time shows the first frame");
     printf("ok video: frames at times, and their errors\n");
+    test_resized(bytes, size, scratch, times, host, w, h);
+    free(bytes);
 
     /* the device path: same bytes, a device pointer, valid after the video is freed */
     OK(omx_video_frames_device(v, times, 4, &fr));

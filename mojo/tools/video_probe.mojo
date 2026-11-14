@@ -7,6 +7,7 @@ from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from omxcore.mp4 import open_mp4_video
 from omxcore.video import VideoDecoder, nvdec_available
+from omxcore.gpu import gpu_budget
 
 
 def _times(path: String) raises -> List[Float64]:
@@ -38,7 +39,7 @@ def main() raises:
     var ctx = DeviceContext()
     var dec = VideoDecoder(path, ctx)
     if cmd == "frames":
-        var buf = dec.frames(times)
+        var buf = dec.frames_within(times, gpu_budget(ctx))     # a file stating another size: asks again at the real one
         var n = len(times)
         var bytes = n * 3 * dec.height() * dec.width()
         var host = List[UInt8](length=bytes, fill=0)
