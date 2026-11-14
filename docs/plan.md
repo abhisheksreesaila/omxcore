@@ -116,6 +116,7 @@ Needs: none
 
 ## F-229 export a LeRobot v3 dataset from the engine [todo]
 Needs: F-227, F-228
+- Design (2026-11-14, docs/design/robot-api.md 1.2, 2.1, 5): wave 3, after F-236, parallel-safe with F-237 / F-238. Verbs: Mojo `robot/export.mojo`, C `omx_dataset_export(d, out, const omx_export_options *)` (episodes, or ranges (episode, t0, t1), repo_id), Python `ds.export(out, episodes= | ranges=)` (episodes may be a search result table), `mx robot export` (F-231). Errors through F-234's codes; an `OWN_FRAMES` source is `OMX_E_UNSUPPORTED`.
 - [ ] the native `export(table, episodes, out)` with D-R11's rules (source video kept byte for byte, rows renumbered, stats from the rows); `lerobot` loads it bit for bit like `tests/test_robot_export.py`
 
 ## F-230 the public API and the plugin interface, documented [doing]
@@ -128,6 +129,7 @@ Needs: F-224, F-225
 
 ## F-231 `mx robot` on the command line [todo]
 Needs: F-225, F-227
+- Design (2026-11-14, docs/design/robot-api.md 2.2): wave 5, after F-237, F-229, F-239 (and F-240 for `--decoder`); verbs describe | sql | decode | embed | search | export | plugins, JSON shapes and error object as the design says; `python -m omxcore.robot` gives the same JSON (one test); `--phrase` with a Python-plugin index fails `OMX_E_PLUGIN` with the hint.
 - [ ] `mx robot describe | search | export ... --json`, answers equal the Python CLI's
 
 ## F-232 side by side with today's stack (robotics M6) [todo]
@@ -140,6 +142,86 @@ Needs: F-225..F-229
   - the fused path (decode -> embed plugin on the GPU -> filter -> rank -> export, no host copy) against the best assembled stack
   - pool past 100 hours of community LeRobot data; Linux 3090 first, the M4 when VideoToolbox lands
 - [ ] where we lose, a ticket to win it; the claim waits until we lead or the gap is explained
+
+## Robot API: easy interface, modular code, plugin model (W6-W8; design docs/design/robot-api.md, 2026-11-14)
+Goal: docs/goals/engine-world-class/GOAL.md W6-W8 · Decisions D-W03..D-W14. Order and parallel safety: design section 5 (waves 1-6). Shared files (`include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`, `robot/_lib.py`, `robot/__init__.py`, `docs/c-api.md`): each ticket writes its own marked section only; "alone" tickets run with no other robot ticket in flight.
+Every ticket: `pixi run pytest`, `pixi run mojo-test`, the C tests and the oracle tests (native equals `omxcore.robot`'s reference) pass; docs/c-api.md and the design doc updated; reviewer PASS.
+
+## F-233 the robot code as a Mojo subpackage `omxcore.robot`, the capi's helpers split out [todo] (wave 1, alone)
+Design: docs/design/robot-api.md 3.1 · Needs: none · Touches: mojo/omxcore/{lerobot,video,mp4,json,__init__}.mojo, mojo/capi/, scripts/build_mojo_pkg.sh, mojo/tests imports
+- [ ] `mojo/omxcore/robot/` holds `dataset.mojo`, `readers/lerobot.mojo`, `video/{mp4,nvdec,convert,decode}.mojo`, `json.mojo`, `errors.mojo` (empty until F-234), `__init__.mojo`; the LeRobot struct splits into `Dataset` (reader-agnostic) + the reader that fills it; no behaviour change
+- [ ] `from omxcore import open_lerobot, frames, frames_at, LeRobotDataset, VideoDecoder, Mp4Video, decode_frames, nvdec_available, parse_json` still compiles (re-exports), and `from omxcore.robot import ...` gives the same
+- [ ] capi helpers (thread-local error, C strings, handle boxes) in `mojo/capi/_handles.mojo`; every `@export` still defined in `omxcore_robot.mojo` (`nm -D build/libomxcore_robot.so` lists the same symbols as before: a test)
+- [ ] a check that no module in `robot/` imports one above it in the design's diagram (`scripts/check_robot_layers.py`, run by pytest)
+
+## F-234 one error model: status codes, `errors.mojo`, `omxcore.robot.errors` [todo] (wave 1, alone)
+Design: 1.4 · Needs: F-233 · Touches: header, capi (every function's error path), robot/native.py -> robot/_lib.py, new robot/errors.py
+- [ ] `OMX_E_BUDGET` (-9), `OMX_E_MISMATCH` (-10), `OMX_E_PLUGIN` (-11), `omx_status_name`, `omx_last_error_hint`; `OMX_ROBOT_ABI_VERSION` 2; the budget refusals that were `OMX_E_ARG` return `OMX_E_BUDGET` (C test for each)
+- [ ] Mojo raises through `fail(code, message, hint)`; the capi maps by the message's code prefix; a test greps capi for classification by message text other than the prefix (none left)
+- [ ] Python: the hierarchy of the design's table, each also its builtin (`ArgError` is a `ValueError`, `FileError` a `FileNotFoundError`, `BudgetError` a `MemoryError` with `.needed` / `.available` / `.max_frames`); `EngineError` / `native.NoGPUError` aliases kept; one test per status code from a real failing call
+- [ ] existing tests that expect `ValueError` / `FileNotFoundError` / `EngineError` still pass unchanged
+
+## F-235 the Arrow C Data Interface in and out; zero-copy tables in Python [todo] (wave 2, parallel-safe with F-236)
+Design: 1.3, 4.5 · Needs: F-234 · Touches: new mojo/omxcore/arrowc.mojo, header + capi (own section), robot/_lib.py Result
+- [ ] `omx_result_arrow_stream` / `omx_result_arrow` export every kind (INT, FLOAT, VECTOR, TEXT as dictionary zero copy; BOOL, DATE, DECIMAL converted); the release callback keeps the SharedTable alive (a test frees the dataset and the result, then reads the arrays)
+- [ ] `omx_result_from_arrow_stream` imports a stream into a SharedTable (the reader plugins' path), every kind, nulls, chunked
+- [ ] `ds.episodes` / `ds.frames` / `ds.sql(...)` come back through it: equal to today's copies on the four cached datasets; the frames table's `observation.state` buffer address equals the engine's (zero copy proven)
+- [ ] `nanoarrow`-free: the C test builds the structs from the header alone
+
+## F-236 the Python entry point: `robot.open` over the native library; the reference becomes the oracle [todo] (wave 2, parallel-safe with F-235)
+Design: 1.1, 1.2, 3.2 · Needs: F-234 · Touches: robot/ (new dataset.py, frames.py, hub.py, __init__.py), robot/_ref/ (the reference moved), tests that import the reference, header + capi (own section)
+- [ ] `robot.open(folder | cached repo id | repo id to download)` returns the native-backed `Dataset`; `episodes` / `frames` / `tasks` / `sql(q, *vectors)` / `describe()` / `episode(e)` / `decode(...)` -> `Frames` as the design says; `device` and `gpu_budget` defaults
+- [ ] C: `omx_dataset_open_with`, `_root`, `_repo`, `_reader`, `_info_json`, `_describe`, `_set_budget`, `_set_device`, `omx_dataset_decode[_device]` (old names aliased), `omx_resolve_hf`; describe equals the reference's `describe` on the four datasets
+- [ ] `Frames`: `numpy()`, `torch()`, `__dlpack__` (torch.from_dlpack shares the device pointer: a test), `__cuda_array_interface__`, `to()`; host frames when NVDEC is absent fail with `NoGPUError` and the plugin hint (until F-240)
+- [ ] the reference (dataset.py, decode.py, search.py, exporter.py) moves to `robot/_ref/`; deprecated aliases (`open_lerobot`, `frames`, `frames_at`, `Index`, `embed`, `export`, `describe`) keep their old return types and warn; `tests/test_robot_verbs.py` and the demo still pass unchanged
+- [ ] `import omxcore.robot` with torch, torchcodec and duckdb blocked works, and `robot.open(...).sql(...)` runs (a test)
+
+## F-237 the moments index and search, native [todo] (wave 3, parallel-safe with F-229, F-238)
+Design: 1.2 (Index), 2.1, 3.4 items 4-5 · Needs: F-236 · Touches: new mojo/omxcore/robot/index.mojo, parquet.mojo (arbitrary key-value metadata, read and write), vecsql.mojo (`where_mask`), header + capi (own section), robot/index.py
+- [ ] `omx_index_*` and `omx_search_query` as the design lists; Python `Index`, `robot.load_index`, `ds.use_index`, `ds.search`, `index.search(like= / phrase= / vector=, where=, k=, unit=)` -> pyarrow table
+- [ ] an index saved by the reference (`omxcore.embedder` metadata, and one saved before F-230 with none) loads, and its search answers equal the reference's for phrase, one example, several examples, a vector, with and without `where`, both units, on CPU and GPU (`tests/test_robot_search_native.py` extended); the reference's DuckDB `where` is replaced by the engine's filter with equal masks
+- [ ] another model than the index records is `EmbedderMismatch` / `OMX_E_MISMATCH`; the embedder info gains `plugin`, `plugin_version`
+- [ ] an attached index is SQL table `moments`: `SELECT episode, max(dot(vector, ?)) ... GROUP BY episode` equals `search(vector=..., unit="episode")`
+- [ ] multi-dataset index (`robot.embed([ds1, ds2], ...)` or two `omx_index_add`s) searches as the reference's concatenated pool
+
+## F-238 the plugin registry: one discovery and registration for embedders, readers and decoders [todo] (wave 3, parallel-safe with F-237, F-229)
+Design: 4.1, 4.2 · Needs: F-234 · Touches: new mojo/omxcore/robot/plugins.mojo, header + capi (own section), robot/plugins.py, plugins/embeddinggemma/pyproject.toml
+- [ ] `omx_plugin` header, `OMX_PLUGIN_ABI_VERSION` 1, `omx_plugin_register / load / count / at / find / info_json`, `omx_plugin_entry` loading, `OMXCORE_PLUGIN_PATH` + library-dir + checkout scan, precedence and duplicate refusal (`OMX_E_PLUGIN` with the reason); built-ins `lerobot` (reader) and `nvdec` (decoder) listed
+- [ ] a test plugin library (tests/c/plugin_fixture.c) with one entry of each kind: found by path, by `OMXCORE_PLUGIN_PATH`, refused for another ABI major and for a `size` smaller than the header
+- [ ] Python: entry point group `omxcore.plugins` (factory or native library path), `omxcore.embedders` still read; `robot.plugins.list / get / register`; Python embedders adapted into the native registry through ctypes callbacks (a test calls a Python embedder from the C side)
+- [ ] embeddinggemma declares `omxcore.plugins`; `load_embedder("embeddinggemma")` unchanged
+
+## F-239 the embed pipeline in the engine, with an embedder function table; the meancolor example [todo] (wave 4, parallel-safe with F-240, F-241)
+Design: 4.3 · Needs: F-237, F-238 · Touches: new mojo/omxcore/robot/embed.mojo, header + capi (own section), robot/dataset.py `embed`, plugins/embeddinggemma/, new plugins/meancolor/
+- [ ] `omx_embedder`, `omx_dataset_embed` (fps, camera, episodes, per_task), Python `ds.embed(name | object)` / `robot.embed([...])`: sample times, decode within the budget, call the plugin, add rows; device frames to `DEVICE_INPUT` embedders with no host copy
+- [ ] embeddinggemma moves its resize into `embed_frames` and drops its imports of the reference; its moments table (episodes, times, vectors) equals the one its old `embed_dataset` made on SO-100 pickplace (vectors within float32 rounding: same frames in)
+- [ ] `plugins/meancolor/` (C, ~80 lines, built by its own script into plugins/meancolor/build/): `mx`-free test embeds a dataset through the C API alone; vectors equal a NumPy mean over the same decoded frames
+- [ ] `python -m omxcore.robot embed` runs on the engine pipeline; its index searches as before
+
+## F-240 the video decoder contract; NVDEC behind it; the dav1d CPU example [todo] (wave 4, parallel-safe with F-239, F-241)
+Design: 4.4 · Needs: F-238 · Touches: mojo/omxcore/robot/video/, header + capi (own section), new plugins/dav1d/, pixi.toml (robotics: dav1d)
+- [ ] `omx_decoder`, `omx_picture`; the engine's decode path (seek plan, batches, order, clamp, budget, YUV -> RGB in `convert.mojo`) drives any decoder; NVDEC refactored behind it with frames bit-equal to before on the four datasets
+- [ ] `plugins/dav1d/` (C over libdav1d, ~200 lines): frames equal NVDEC's bit for bit on SO-100 and LIBERO files; `ds.decode(...)` with `CUDA_VISIBLE_DEVICES=""` returns host `Frames`; `decoder="auto"` picks as the design says; `omx_dataset_set_decoder`, `omx_video_open_with`
+- [ ] the oracle test `tests/test_robot_frames_native.py` passes through either decoder
+- [ ] follow-up recorded (not built here): H.264 / HEVC on NVDEC; VideoToolbox decoder plugin for the M4
+
+## F-241 the dataset reader contract; the ALOHA HDF5 example reader [todo] (wave 4, parallel-safe with F-239, F-240)
+Design: 4.5 · Needs: F-235, F-238 · Touches: mojo/omxcore/robot/readers/, header + capi (own section), robot/plugins.py (reader adapter), new plugins/aloha_hdf5/, pixi.toml (robotics: h5py)
+- [ ] `omx_reader`; `robot.open(path, reader="auto" | name)` probes registered readers; the engine checks the required columns and names the reader, table and column on a miss; the built-in LeRobot reader goes through the same checks
+- [ ] `plugins/aloha_hdf5/` (Python, h5py, ~150 lines, caps `OWN_FRAMES`): a test-made two-episode file opens; `sql`, `decode` (equal to the arrays in the file), `embed` with meancolor and `search` work on it; export refuses it with `UnsupportedError` (no video to keep)
+- [ ] a reader with `VECTORS` (test fixture) builds an index with no model (`omx_index_add`)
+
+## F-242 the quick start, typed signatures, docstrings and a surface check [todo] (wave 6, parallel-safe with F-243)
+Design: 0, 2.3 · Needs: F-231 · Touches: examples/robot/, robot/*.py docstrings, robot/py.typed, new scripts/check_robot_surface.py, tests/test_robot_examples.py
+- [ ] `examples/robot/quickstart.py` (the design's 10 lines), `quickstart.c`, `quickstart.sh` run from a fresh checkout (`pixi run` tasks) and are tested
+- [ ] every public name has type hints and a docstring with an example; `py.typed` shipped; `help(robot)` lists the verbs
+- [ ] `scripts/check_robot_surface.py`: every row of the design's verb table exists in Python (`__all__`), the header and `mx robot --help`, and every header function is in docs/c-api.md (run by pytest: the line-up stays one to one)
+
+## F-243 the reference leaves the package: an oracle in tests, every consumer on the public API [todo] (wave 6, parallel-safe with F-242)
+Design: 1.1 · Needs: F-237, F-229, F-239 · Touches: robot/_ref/ -> tests/reference/robot_ref/, robot/native.py, scripts/robotics/, tests importing the reference
+- [ ] `robot/_ref/` moves to `tests/reference/robot_ref/`; the oracle tests import it from there; the deprecated aliases route to native (each already proven equal by its ticket)
+- [ ] `scripts/robotics/demo_server.py` and `m0_*` use `robot.open`, `ds.decode`, `robot.load_index`, `ds.export`; the demo flow (show a clip, find like it, export) works on the running demo
+- [ ] the installed package (`pip install .` into a scratch env) has no torch / torchcodec / duckdb import anywhere in `omxcore.robot`
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.

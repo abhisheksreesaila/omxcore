@@ -2,3 +2,4 @@
 
 ## 2026-11-14
 - Owner asleep, autopilot on. Main at 40e3e56 (F-227/F-228 merged, review FAIL on folder trust). Mojo suite re-run on main (the last run was cut off by the session end).
+- Design sub-agent: docs/design/robot-api.md (W6-W8: Python entry point over the native ABI, verb table Python x C x mx x SQL, Mojo subpackage layout, one plugin registry for embedders / readers / decoders); tickets F-233..F-243 added to docs/plan.md after F-232, F-229 / F-231 fitted; decisions D-W03..D-W14.
