@@ -4,7 +4,7 @@
 
 The flow, timed stage by stage, from nothing open to an exported dataset (every run opens the dataset afresh; the page
 cache is warm after the warm-up run):
-  open      engine: omxcore.robot.native.Dataset(path)        stack: lerobot LeRobotDatasetMetadata(repo, root)
+  open      engine: omxcore.robot._lib.Dataset(path)          stack: lerobot LeRobotDatasetMetadata(repo, root)
   select    engine: SQL over its episodes table                stack: Polars over the metadata's episodes table
             (episodes longer than the median, a slice of the dataset by episode_index)
   decode    1 frame every 0.5 s (mid-frame) of every selected episode, uint8 (N,3,H,W) left on the GPU
@@ -15,11 +15,12 @@ cache is warm after the warm-up run):
             engine: VectorIndex(add_rows, build on the GPU, group_vector, search group_mean, exclude the example)
             stack: torch index_add group means on the GPU + faiss GpuIndexFlatIP over torch tensors (torch_utils);
             its StandardGpuResources made once a process (the engine's GPU context is also kept)
-  export    the k episodes + the example as a LeRobot v3 dataset: tests/reference/robot_ref/exporter.py (Python) in BOTH stacks, with its
-            own Python open of the dataset: F-229 (the engine's native export) is not merged yet, so this stage is
-            the same code on both sides and marked "python export"
+  export    the k episodes + the example as a LeRobot v3 dataset
+            engine: Dataset.export (F-229, the engine's native export)
+            stack: tests/reference/robot_ref/exporter.py (pyarrow + Python, with its own open of the dataset; LeRobot
+            has no exporter of a subset, so this is the assembled stack's best)
 Answers checked equal before any time counts: the same selected episodes; frames within 3/255 MAD; the same k episodes
-(from each stack's own frames and vectors); the exported data Parquet byte for byte.
+(from each stack's own frames and vectors); the exported data rows (types and values: each side writes its own Parquet bytes).
 """
 from __future__ import annotations
 
@@ -82,6 +83,18 @@ def _export(cfg, episodes, out: Path):
     return out
 
 
+def _data_sha1(out: Path) -> str:
+    """The exported data rows (types and values, the file metadata aside), as the export tests compare them: the engine and
+    the reference write their own Parquet bytes, so the table is what must be equal."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    t = pq.read_table(sorted(str(p) for p in (out / "data").rglob("*.parquet"))).replace_schema_metadata(None).combine_chunks()
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, t.schema) as w:
+        w.write_table(t)
+    return hashlib.sha1(sink.getvalue().to_pybytes()).hexdigest()
+
+
 def _stage(times, name, t0):
     import torch
     torch.cuda.synchronize()
@@ -116,8 +129,10 @@ def flow_engine(cfg, out: Path, times: dict, keep: dict | None):
     ex = eps[0][0]
     ids, _ = idx.search(idx.group_vector([ex]), k=cfg["k"], unit="group_mean", exclude=[ex], device="gpu")
     t = _stage(times, "search", t)
-    _export(cfg, [ex] + ids.tolist(), out)
-    t = _stage(times, "export (python, both stacks)", t)
+    if out.exists():
+        shutil.rmtree(out)                    # the harness's own scratch output under ~/.cache/f232-bench/fused
+    ds.export(out, episodes=[ex] + ids.tolist())
+    t = _stage(times, "export", t)
     ds.close()
     idx.close()
     return {"episodes": [e for e, _ in eps], "frames": len(rows), "topk": ids.tolist(), "example": ex}
@@ -176,7 +191,7 @@ def flow_stack(cfg, out: Path, times: dict, keep: dict | None):
     topk = [eps[i][0] for i in I[0].tolist() if i != 0][:cfg["k"]]
     t = _stage(times, "search", t)
     _export(cfg, [eps[0][0]] + topk, out)
-    t = _stage(times, "export (python, both stacks)", t)
+    t = _stage(times, "export", t)
     return {"episodes": [e for e, _ in eps], "frames": len(rows), "topk": topk, "example": eps[0][0]}
 
 
@@ -188,8 +203,7 @@ def _worker(flow, name):
         d = C.CACHE / "answers" / "fused" / cfg["dataset"].replace("/", "_")
         d.mkdir(parents=True, exist_ok=True)
         np.save(d / f"{name}.npy", keep["frames"])
-        data = sorted((out / "data").rglob("*.parquet"))
-        ans["export_sha1"] = hashlib.sha1(b"".join(p.read_bytes() for p in data)).hexdigest()
+        ans["export_sha1"] = _data_sha1(out)
         ans["frames_path"] = str(d / f"{name}.npy")
         times = {}
         flow(cfg, out, times, None)                          # warm-up
@@ -241,7 +255,7 @@ def main():
         payload["datasets"].append({"dataset": ds, "plan": cfg, "check": check, "results": res})
     payload["state_after"] = C.machine_state()
     notes += ["every run opens the dataset afresh; ms = median (min-max) over repeats after one warm-up run",
-              "export is tests/reference/robot_ref/exporter.py in both stacks (F-229 native export not merged): equal by construction",
+              "export: the engine's Dataset.export (F-229) vs tests/reference/robot_ref/exporter.py for the stack; their data Parquet checked equal",
               "engine search includes a host round trip of the vectors (VectorIndex takes host rows only)"]
     C.write_report("fused", payload, rows, ["dataset", "stack", "stage", "ms median (min-max)", "check"], notes, a.quick)
 

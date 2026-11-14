@@ -1151,8 +1151,8 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 
 Models stay outside (ADR 0001): an **embedder plugin** (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`)
 turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGemma is the example plugin in
-`plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot.native` (ctypes) and finds plugins
-with `omxcore.robot.plugins.load_embedder(name)`.
+`plugins/embeddinggemma/`. Python reaches the same library through `omxcore.robot` (the facade over the ctypes layer
+`omxcore.robot._lib`) and finds plugins with `robot.plugins.get("embedder", name)`.
 
 
 **Errors (F-234, `omxcore/robot/errors.mojo`).** Robot code raises through `fail(code, message, hint="")`, which writes the
@@ -1176,7 +1176,7 @@ robot/; the C binding codes its errors. The rules for C callers: docs/c-api.md, 
 ## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `robot/json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
-Python. The Python reference `omxcore.robot._ref.dataset.open_lerobot` (robot/_ref/dataset.py) is the oracle whose tables these equal; the
+Python. The Python reference `open_lerobot` in tests/reference/robot_ref/dataset.py (the tests' oracle, not packaged) is what these tables equal; the
 Python entry point over this reader is `omxcore.robot.open` (section "The Python facade" below).
 
 The reader fills a `Dataset` (`robot/dataset.mojo`, F-233b: the tables, cameras, fps, robot, the video refs, the files it may open, the
@@ -1224,7 +1224,7 @@ and again; the reference's `rglob` does not follow them either), at most `PARQUE
 resolve inside the folder. What it does not do: it does not check what the files hold beyond parsing them (a malformed file raises), and
 it trusts the user's own Hugging Face cache (a file reached through a snapshot's blobs is that download).
 
-**The tables in Python and C** go out through the Arrow C Data Interface (F-235, section 8e): `native.Dataset.table("frames")` is a
+**The tables in Python and C** go out through the Arrow C Data Interface (F-235, section 8e): `robot.open(...).table("frames")` (over `_lib.Dataset.table`) is a
 pyarrow table whose `observation.state` floats, INT / FLOAT slots and TEXT codes are the dataset's own buffers (zero copy), alive after
 the dataset is closed.
 

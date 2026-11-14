@@ -9,7 +9,7 @@ anything that can call C) connects through the same documented interface. Models
 | The header (the contract: every function, ownership, threads) | `include/omxcore_robot.h` |
 | The library | `build/libomxcore_robot.so`, built by `pixi run bash scripts/build_robot_capi.sh` (with `-D MXFRAME_NO_CODECS`: Parquet is decompressed by the engine's Mojo codecs, so no libzstd / libsnappy is needed) |
 | Its source (Mojo, `@export` functions over the engine's own types) | `mojo/capi/omxcore_robot.mojo` |
-| Python over it (ctypes, no torch) | `omxcore.robot.native` (`robot/native.py`) |
+| Python over it (ctypes, no torch) | `omxcore.robot` (`robot.open`, the facade) over the ctypes layer `omxcore.robot._lib` (`robot/_lib.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
 | The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/robot/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
 | Example plugins | `plugins/embeddinggemma/` (EmbeddingGemma 2, Python, package `omx_embeddinggemma`), `plugins/meancolor/` (a native C embedder with no model: [The embed pipeline](#the-embed-pipeline-f-239)) |
@@ -254,15 +254,17 @@ cannot create hard links to outside files). The library does not judge what a fi
 and it trusts the links inside the caller's own Hugging Face cache (huggingface_hub writes them). `omx_dataset_frames_device` keeps the frames on the GPU as an
 `omx_frames` handle (the rules above).
 
-From Python (`omxcore.robot.native.Dataset`):
+From Python (`robot.open(folder)`, the facade over `omxcore.robot._lib.Dataset`):
 
 ```python
-with native.Dataset(folder) as ds:
+import omxcore.robot as robot
+
+with robot.open(folder) as ds:
     ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")           # a pyarrow Table
-    ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 10', [q])
+    ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 10', q)
     ds.table("frames")                                                         # the whole table, zero copy (F-235; VECTOR as fixed_size_list)
-    ds.frames(17, [0.0, 0.5])                                                  # uint8 (2, 3, H, W), first camera
-    ds.frames_at([(0, 1.0), (49, 2.5)], "observation.images.wrist")
+    ds.decode(17, [0.0, 0.5])                                                  # Frames uint8 (2, 3, H, W), first camera
+    ds.decode([(0, 1.0), (49, 2.5)], camera="observation.images.wrist")
 ```
 
 **Export** (F-229). `omx_dataset_export(d, episodes, n, out_dir)` writes n whole episodes (int64 `episode_index`
@@ -291,8 +293,9 @@ rows) and `ds.export(out, ranges=[(4, 1.0, 3.0)])` return the folder; a non-empt
 other refusals `ValueError`.
 
 Tests: `tests/c/test_robot_capi.c` (every function and its error paths on SO-100 pick-place),
-`tests/test_robot_export_native.py` (lerobot loads the export), `tests/test_robot_dataset_native.py` (robotics env: the tables equal `omxcore.robot.open_lerobot` column by column on
-SO-100 and LIBERO, SQL equals DuckDB over the reference's tables, frames within 3/255 of `robot/decode.py`).
+`tests/test_robot_export_native.py` (lerobot loads the export), `tests/test_robot_dataset_native.py` (robotics env: the tables equal the oracle's,
+`tests/reference/robot_ref/dataset.py`, column by column on SO-100 and LIBERO, SQL equals DuckDB over the oracle's tables, frames within 3/255
+of `tests/reference/robot_ref/decode.py`).
 
 ## Tables through the Arrow C Data Interface (F-235)
 
@@ -402,13 +405,13 @@ embedder metadata byte-stable; two datasets added equal the reference's concaten
 
 ## A worked example in Python
 
-`omxcore.robot.native` is a thin ctypes layer over the same library (no torch needed):
+The engine's primitives `robot.VectorIndex` and `robot.Video` (from the ctypes layer `omxcore.robot._lib`; no torch needed):
 
 ```python
 import numpy as np
-from omxcore.robot import native
+import omxcore.robot as robot
 
-idx = native.VectorIndex(768, model_id="google/embeddinggemma-2", normalized=True)
+idx = robot.VectorIndex(768, model_id="google/embeddinggemma-2", normalized=True)
 idx.add_rows(vectors, groups)          # float32 (n, 768), int64 (n,) or None; unit-length rows are checked
 idx.build(gpu=True)
 
@@ -416,7 +419,7 @@ q = idx.group_vector([3, 9])           # "like episodes 3 and 9"
 ids, scores = idx.search(q, k=24, unit="group_mean", exclude=[3, 9])
 ids, scores = idx.search(phrase_vec, k=10, unit="group_max", keep=robot_is_panda)   # boolean mask over rows
 
-with native.Video("file-000.mp4") as v:
+with robot.Video("file-000.mp4") as v:
     frames = v.frames([0.0, 1.5])      # NumPy uint8 (2, 3, H, W)
     dev = v.frames_device([0.0, 1.5])  # stays on the GPU
 
@@ -428,28 +431,29 @@ dev.release(stream=s)                      # or wait on just the stream (or even
 ```
 
 `keep=` is a boolean mask (one entry an id); a filter already packed as the engine's bitmap goes in `bitmap=`
-(`native.bitmap(mask)` packs one). A `keep` of any other dtype raises `TypeError`, since a uint8 array of 0 / 1 and a
+(`omxcore.robot._lib.bitmap(mask)` packs one). A `keep` of any other dtype raises `TypeError`, since a uint8 array of 0 / 1 and a
 packed bitmap look alike. Its length must be the unit's id count exactly (rows for `rows` and `group_max`, groups for
 `group_mean`; `ceil(ids / 8)` bytes for `bitmap=`), else `ValueError`: a mask one short packs into the same bytes and
-would drop the last id silently. A closed `VectorIndex`, `Video` or `DeviceFrames` raises `native.ClosedError` (a
+would drop the last id silently. A closed `VectorIndex`, `Video` or `DeviceFrames` raises `robot.ClosedError` (a
 `ValueError`) from every method.
 
 Errors raise the `omxcore.robot.errors` class of the status (the table above): each is an `OmxError` with `.status`
 (-6), `.code` ("OMX_E_FORMAT"), `.message` and `.hint`, and also the builtin it was before ABI 2 (`ArgError` a
 `ValueError`, `FileError` a `FileNotFoundError` ...), so `except ValueError` still catches a bad argument. `BudgetError`
-(a `MemoryError`) has `.needed`, `.available` and `.max_frames`. `native.EngineError` is `OmxError` and
-`native.NoGPUError` the errors module's, kept for one release. `str(e)` is "OMX_E_FORMAT: message", then the hint. The
+(a `MemoryError`) has `.needed`, `.available` and `.max_frames`. `_lib.EngineError` is `OmxError` and
+`_lib.NoGPUError` the errors module's, kept for one release. `str(e)` is "OMX_E_FORMAT: message", then the hint. The
 library is found at `$OMXCORE_ROBOT_LIB`, else `build/libomxcore_robot.so`.
 
-The torch implementation (`omxcore.robot.Index`, `robot/search.py`) stays as the reference:
+The torch implementation (`tests/reference/robot_ref/search.py`, the tests' oracle since F-243) is the reference:
 `tests/test_robot_native_capi.py` checks the C interface gives its answers on the 29,124-moment pool in every unit, on
 the CPU and the GPU, and that frames equal PyAV's (mean absolute difference under 1/255 on the LeRobot files).
 
-A saved pool (`Index.save`, `python -m omxcore.robot embed`) records its embedder (`model_id`, `dim`, `normalized`)
-in the Parquet key-value metadata under `omxcore.embedder` (JSON). `Index.load` reads it, and a phrase embedded by a
-plugin of another model, width or normalisation (`search --embedder`, `Index(..., embedder=...)`, `idx.embedder =
-plugin`) is refused with `EmbedderMismatch` (`OMX_E_MISMATCH`, a `ValueError`; importable from `omxcore.robot.errors`
-and `omxcore.robot.search`), as is a query vector of another width. The native reader (F-227) will read the same key.
+A saved pool (`idx.save(path)`, `python -m omxcore.robot embed`) records its embedder (`model_id`, `dim`, `normalized`)
+in the Parquet key-value metadata under `omxcore.embedder` (JSON). `robot.load_index(path)` reads it, and a phrase embedded
+by a plugin of another model, width or normalisation (`search --embedder`, `idx.search(phrase=..., embedder=plugin)`,
+`idx.check_embedder(plugin)`) is refused with `EmbedderMismatch` (`OMX_E_MISMATCH`, a `ValueError`; `robot.EmbedderMismatch`,
+also in `omxcore.robot.errors`), as is a query vector of another width. With no `embedder=`, a phrase is embedded by the
+plugin the index records (`robot.plugins.get("embedder", name)`: made once, then reused).
 
 `python -m omxcore.robot` answers every error the same way: with `--json`, `{"error": {"code": "OMX_E_UNSUPPORTED",
 "message": "...", "hint": "..."}}` on stdout and nothing on stderr; otherwise one line on stderr, `python -m
@@ -485,10 +489,9 @@ In Python a plugin is any object with those attributes and methods (`omxcore.rob
 
 ```python
 import omxcore.robot as robot
-from omxcore.robot import native
 
 gemma = robot.plugins.get("embedder", "embeddinggemma")   # the model loads on first use, not here
-idx = native.VectorIndex.for_embedder(gemma)    # records model_id, dim, normalized
+idx = robot.VectorIndex.for_embedder(gemma)    # records model_id, dim, normalized
 idx.add_rows(gemma.embed_frames(frames_on_gpu), episode_ids)
 idx.build()
 ids, scores = idx.search(gemma.embed_text(["put the mug in the microwave"])[0], k=10, unit="group_max")

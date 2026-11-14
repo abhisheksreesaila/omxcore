@@ -13,31 +13,87 @@ The package's deprecation warnings come from `omxcore.robot` (the names) and fro
 """
 from __future__ import annotations
 
+import atexit
 import json
 import tempfile
+import threading
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .dataset import Dataset
 from .errors import EmbedderMismatch, FormatError  # noqa: F401  (the old search module exported both)
 
 DIM = 768
 EMBEDDER_KEY = b"omxcore.embedder"
 
 
+_OPENED: dict = {}                 # root -> the native Dataset opened for an old reference dataset (F-243b: one per root)
+_OPENED_LOCK = threading.Lock()
+
+
 def _dataset(ds):
     """A `robot.open` Dataset for `ds`: itself, or the same folder opened natively (an object with `.root`, e.g. an old
-    reference Dataset a caller still holds)."""
+    reference Dataset a caller still holds). The folder is opened once per root and kept (closed at exit), so a loop of
+    `frames(ref_ds, ...)` does not reopen it."""
     from .dataset import Dataset, open
     if isinstance(ds, Dataset):
         return ds
     root = getattr(ds, "root", None)
     if root is None:
         raise TypeError(f"expected a robot.open Dataset, not {type(ds).__name__}")
-    d = open(root)
+    key = str(Path(root).resolve())
+    with _OPENED_LOCK:
+        d = _OPENED.get(key)
+        if d is None or d.closed:
+            d = _OPENED[key] = open(root)
+            if len(_OPENED) == 1:
+                atexit.register(_close_opened)
     d.repo = getattr(ds, "repo", None) or d.repo
+    return d
+
+
+def _close_opened():
+    with _OPENED_LOCK:
+        for d in _OPENED.values():
+            try:
+                d.close()
+            except Exception:
+                pass
+        _OPENED.clear()
+
+
+class LegacyDataset(Dataset):
+    """What the deprecated `open_lerobot` returns (F-243b): the facade Dataset (`robot.open`), plus the reference Dataset's
+    other names with their old meanings: `tasks` as a dict {task_index: task}, `task_of(e)`, `data_files()` and the old
+    `video_path(camera, chunk, file)` form (the facade's `video_path(episode, camera=None)` works too). Each is computed
+    from the native tables or is the path arithmetic the reference did; nothing here reads a dataset file."""
+
+    @property
+    def tasks(self) -> dict:
+        t = self.table("tasks")
+        return dict(zip(t.column("task_index").to_pylist(), t.column("task").cast(pa.string()).to_pylist()))
+
+    def task_of(self, e: int) -> str:
+        return self.episode(e)["task"]
+
+    def data_files(self) -> list:
+        return sorted((self.root / "data").rglob("*.parquet"))
+
+    def video_path(self, e_or_camera, camera_or_chunk=None, file: int | None = None) -> Path:
+        if isinstance(e_or_camera, str):                 # the reference's form: (camera, chunk, file) -> the file's path
+            return self.root / self.info["video_path"].format(video_key=e_or_camera, chunk_index=int(camera_or_chunk),
+                                                             file_index=int(file))
+        return super().video_path(e_or_camera, camera_or_chunk)
+
+
+def open_lerobot(path_or_repo, revision: str | None = None) -> LegacyDataset:
+    """`robot.open(path_or_repo, revision=revision)` as a LegacyDataset (no warning: `robot.open_lerobot` warns)."""
+    from .dataset import open
+    d = open(path_or_repo, revision=revision)
+    d.__class__ = LegacyDataset                         # the same handle and state; only the old names added
     return d
 
 

@@ -78,6 +78,9 @@ test (most exist: `tests/test_robot_dataset_native.py`, `test_robot_search_nativ
 **As built in F-243 (D-W243-1..8):** the reference is `tests/reference/robot_ref/` (not packaged); every deprecated name runs the native
 verb through robot/_compat.py (`open_lerobot` is `robot.open`; `Index` keeps `load` / `search(query, k, where, unit)` -> list of dicts
 over `MomentIndex`); the CLI and the demo use the facade only; tests/test_robot_no_torch.py proves no torch / torchcodec / DuckDB import.
+F-243b: the facade Dataset has `episode_frames(e)` and `video_path(e, camera=None)` (an episode's video file, as the engine resolved it);
+`open_lerobot` returns a facade Dataset that also keeps the reference's `tasks` dict, `task_of(e)`, `data_files()` and the old
+`video_path(camera, chunk, file)` form (D-W243b-2, -3).
 
 ### 1.2 The verbs
 

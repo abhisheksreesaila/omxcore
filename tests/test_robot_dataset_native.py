@@ -14,7 +14,7 @@ import pyarrow.compute as pc
 import pytest
 
 from robot_common import SO100, torch
-from capi_common import build_lib
+from capi_common import build_lib, same_column
 from omxcore import robot
 from robot_ref.dataset import open_lerobot as ref_open
 from robot_ref.decode import frames as ref_frames, frames_at as ref_frames_at
@@ -46,27 +46,6 @@ def so100(native):
     ref, ds, _ = _open_both(native, SO100)
     yield ref, ds
     ds.close()
-
-
-def same_column(got: pa.Array, want: pa.Array, name: str):
-    want = want.combine_chunks() if isinstance(want, pa.ChunkedArray) else want
-    got = got.combine_chunks() if isinstance(got, pa.ChunkedArray) else got
-    if pa.types.is_list(want.type) or pa.types.is_large_list(want.type) or pa.types.is_fixed_size_list(want.type):
-        if pa.types.is_string(want.type.value_type):              # LeRobot's `tasks`: one string a row, read as TEXT
-            assert got.to_pylist() == [None if v is None else v[0] for v in want.to_pylist()], name
-            return
-        assert pa.types.is_fixed_size_list(got.type), (name, got.type)
-        d = got.type.list_size
-        w = np.asarray(want.flatten(), dtype=np.float32).reshape(-1, d)
-        g = np.asarray(got.flatten()).reshape(-1, d)
-        assert g.view(np.uint32).tolist() == w.view(np.uint32).tolist(), name
-        return
-    if pa.types.is_floating(want.type):
-        w = np.asarray(want.cast(pa.float64()), dtype=np.float64)
-        g = np.asarray(got, dtype=np.float64)
-        assert g.view(np.int64).tolist() == w.view(np.int64).tolist(), name       # bit for bit
-        return
-    assert got.to_pylist() == want.to_pylist(), name
 
 
 def check_tables(ref, ds):

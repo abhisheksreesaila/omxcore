@@ -4,6 +4,9 @@ import os
 import subprocess
 from pathlib import Path
 
+import numpy as np
+import pyarrow as pa
+
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "build" / "libomxcore_robot.so"
 HEADER = ROOT / "include" / "omxcore_robot.h"
@@ -37,3 +40,24 @@ def so100_root():
     if not snaps or not (Path(snaps[-1]) / "meta" / "info.json").exists() or not (Path(snaps[-1]) / "videos").exists():
         return None
     return Path(snaps[-1])
+
+
+def same_column(got: pa.Array, want: pa.Array, name: str):
+    want = want.combine_chunks() if isinstance(want, pa.ChunkedArray) else want
+    got = got.combine_chunks() if isinstance(got, pa.ChunkedArray) else got
+    if pa.types.is_list(want.type) or pa.types.is_large_list(want.type) or pa.types.is_fixed_size_list(want.type):
+        if pa.types.is_string(want.type.value_type):              # LeRobot's `tasks`: one string a row, read as TEXT
+            assert got.to_pylist() == [None if v is None else v[0] for v in want.to_pylist()], name
+            return
+        assert pa.types.is_fixed_size_list(got.type), (name, got.type)
+        d = got.type.list_size
+        w = np.asarray(want.flatten(), dtype=np.float32).reshape(-1, d)
+        g = np.asarray(got.flatten()).reshape(-1, d)
+        assert g.view(np.uint32).tolist() == w.view(np.uint32).tolist(), name
+        return
+    if pa.types.is_floating(want.type):
+        w = np.asarray(want.cast(pa.float64()), dtype=np.float64)
+        g = np.asarray(got, dtype=np.float64)
+        assert g.view(np.int64).tolist() == w.view(np.int64).tolist(), name       # bit for bit
+        return
+    assert got.to_pylist() == want.to_pylist(), name
