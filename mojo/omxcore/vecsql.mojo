@@ -25,7 +25,12 @@ from .bind import Catalog, SRC_TABLE, SRC_FRAME, SRC_SCAN, bind_statement, DOT_R
 from .planner import Planner, PlannerOptions, commas
 from .query import CPU, GPU, AUTO
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable
-from .vector import (Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_MAX_K, search_host, search_device_grouped, group_order, upload_vectors)
+from .vector import (Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_MAX_K, search_host, search_device, search_device_grouped, upload_vectors, check_query)
+from .vgroups import GroupLayout
+from .holistic import float_key
+from .kernels._fpenv import core_count, par_n
+from std.bit import pop_count
+from std.memory import ArcPointer
 from .sqlexec import SqlResult, run_sql
 
 comptime SCORE_COL = "__vec_score"
@@ -123,9 +128,13 @@ def _shape(st: SqlStatement, t: SharedTable, params: List[List[Float32]]) raises
             raise _err(st, oe, "ORDER BY " + ox.text + ": the select list has no such item")
         target = st.items[n - 1].expr
     elif ox.kind == X_COL and ox.text2.byte_length() == 0:          # ORDER BY an alias
+        var named = 0
         for it in st.items:
             if it.has_alias and lower_ascii(it.alias) == lower_ascii(ox.text):
                 target = it.expr
+                named += 1
+        if named > 1:
+            raise _err(st, oe, "ORDER BY " + ox.text + " is ambiguous: " + String(named) + " items of the select list are called `" + ox.text + "`")
     ref tx = st.exprs[target]
     var grouped = len(st.group_by) > 0
     if grouped:
@@ -161,6 +170,11 @@ def _shape(st: SqlStatement, t: SharedTable, params: List[List[Float32]]) raises
     if ce < 0 or pe < 0:
         raise _err(st, sh.dot, "dot() takes a VECTOR column and a parameter `?` (the query vector): dot(v, ?)")
     var cname = st.exprs[ce].text
+    var qual = st.exprs[ce].text2
+    if qual.byte_length() > 0:                                       # dot(x.v, ?): x names the table (its alias, or its name when it has none)
+        var shown = st.table_alias if st.table_alias.byte_length() > 0 else st.table
+        if lower_ascii(qual) != lower_ascii(shown):
+            raise _err(st, ce, "no table `" + qual + "` in FROM (the query reads `" + shown + "`)")
     var c = -1
     for i in range(t.columns()):
         if lower_ascii(t.name(i)) == lower_ascii(cname):
@@ -177,6 +191,10 @@ def _shape(st: SqlStatement, t: SharedTable, params: List[List[Float32]]) raises
     if len(params[sh.param]) != t.dim(c):
         raise _err(st, pe, "dot(" + t.name(c) + ", ?): the query vector has " + String(len(params[sh.param])) + " values, column `" + t.name(c) +
                    "` is a VECTOR of " + String(t.dim(c)))
+    try:
+        check_query(params[sh.param])
+    except e:
+        raise _err(st, pe, "dot(" + t.name(c) + ", ?): " + String(e))
     # every other dot() must be the same call (one search a query)
     for i in range(len(st.exprs)):
         if st.exprs[i].kind == X_CALL and st.exprs[i].text == "DOT" and i != sh.dot:
@@ -233,47 +251,133 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
         var r = run_sql(mut_cat, q, planner, o2)
         for nt in r.notes:
             notes.append("filter: " + nt)
-        keep = List[UInt8](length=(n + 7) // 8, fill=0)
-        for i in range(n):
-            if flags[i] != 0:
-                keep[i >> 3] |= UInt8(1) << UInt8(i & 7)
+        var bk = _bits_from_flags(flags, n, valid)
         _ = flags^
-        if len(valid) > 0:
-            for b in range(len(keep)):
-                keep[b] &= valid[b]
-    elif len(valid) > 0:
-        keep = valid^
-    var kept = n
-    if len(keep) > 0:
-        kept = 0
-        for i in range(n):
-            if (keep[i >> 3] >> UInt8(i & 7)) & 1 == 1:
-                kept += 1
+        return bk^
+    if len(valid) > 0:
+        var kept = _count_bits(valid, n)
+        return (valid^, kept)
+    return (keep^, n)
+
+
+def _count_bits(bits: List[UInt8], n: Int) -> Int:
+    var full = n // 8
+    var c = 0
+    for b in range(full):
+        c += Int(pop_count(bits[b]))
+    if n & 7 != 0:
+        c += Int(pop_count(bits[full] & ((UInt8(1) << UInt8(n & 7)) - 1)))
+    return c
+
+
+def _bits_from_flags(flags: List[UInt8], n: Int, valid: List[UInt8]) -> Tuple[List[UInt8], Int]:
+    """The filter's flags (a byte a row) as a row bitmap ANDed with the validity, and its count: one pass, a thread per slice of bytes
+    (F-225 review: two serial passes were 13 ms of a 15 ms query over 2M rows)."""
+    var nb = (n + 7) // 8
+    var keep = List[UInt8](length=max(nb, 1), fill=0)
+    var tasks = max(1, min(core_count(), nb // 8192))
+    var cnt = List[Int](length=tasks, fill=0)
+    var f_a = Int(flags.unsafe_ptr())
+    var k_a = Int(keep.unsafe_ptr())
+    var v_a = Int(valid.unsafe_ptr()) if len(valid) > 0 else 0
+    var c_a = Int(cnt.unsafe_ptr())
+
+    def work(t: Int) {imm}:
+        var lo = nb * t // tasks
+        var hi = nb * (t + 1) // tasks
+        var fp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=f_a)
+        var kp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=k_a)
+        var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=v_a)
+        var c = 0
+        for b in range(lo, hi):
+            var byte = UInt8(0)
+            var r0 = b * 8
+            for j in range(min(8, n - r0)):
+                if fp[r0 + j] != 0:
+                    byte |= UInt8(1) << UInt8(j)
+            if v_a != 0:
+                byte &= vp[b]
+            kp[b] = byte
+            c += Int(pop_count(byte))
+        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c_a)[t] = c
+
+    if tasks == 1:
+        work(0)
+    else:
+        par_n(work, tasks, tasks)
+    var kept = 0
+    for t in range(tasks):
+        kept += cnt[t]
+    _ = cnt^
+    if nb == 0:
+        keep = List[UInt8]()
     return (keep^, kept)
 
 
-def _group_ids(t: SharedTable, c: Int) -> Tuple[List[Int], Int]:
-    """A dense id per row for GROUP BY column c (first seen first; NULL is a group of its own)."""
+def _group_layout(t: SharedTable, c: Int) raises -> ArcPointer[GroupLayout]:
+    """The groups of GROUP BY column c (vgroups.mojo): built on the first query and kept with the table, so later queries reuse them."""
+    var hit = t._table[].groups[].find(c)
+    if hit and len(hit.value()[].ids) == t.rows():
+        return hit.value()
+    if hit:                                                          # (a shared table never changes: built fresh, not kept, if one did)
+        return ArcPointer(_build_groups(t, c))
+    return t._table[].groups[].put(c, _build_groups(t, c))
+
+
+def _build_groups(t: SharedTable, c: Int) raises -> GroupLayout:
+    """A dense id per row for column c, first seen first; NULL is a group of its own; a FLOAT's -0.0 and 0.0 are one group and every NaN one
+    (`float_key`, as the engine's GROUP BY). Keys in a range up to a few times the row count are looked up in an array, others in a Dict."""
+    if t.is_wide(c):
+        raise Error("nearest-k per group: GROUP BY a DECIMAL column holding values past int64 (`" + t.name(c) + "`) is not supported yet")
     var n = t.rows()
-    var ids = List[Int](length=n, fill=0)
-    var seen = Dict[Int64, Int]()
+    var vals = t.values(c)
+    var validity = t._table[].cols[c].validity.copy()
+    var nullable = len(validity) > 0
+    var is_float = t.kind(c) == FLOAT
+    var ids = List[Int32](length=n, fill=0)
+    var lo = Int64.MAX
+    var hi = Int64.MIN
+    for r in range(n):
+        if nullable and (validity[r >> 3] >> UInt8(r & 7)) & 1 == 0:
+            continue
+        var v = float_key(vals[r]) if is_float else vals[r]
+        lo = min(lo, v)
+        hi = max(hi, v)
     var null_id = -1
     var next = 0
-    for r in range(n):
-        if t.is_null(c, r):
-            if null_id < 0:
-                null_id = next
+    var span = Int(hi - lo) if hi >= lo and hi - lo >= 0 and hi - lo < Int64(4 * n + 4096) else -1
+    if span >= 0:
+        var slot = List[Int32](length=span + 1, fill=-1)
+        for r in range(n):
+            if nullable and (validity[r >> 3] >> UInt8(r & 7)) & 1 == 0:
+                if null_id < 0:
+                    null_id = next
+                    next += 1
+                ids[r] = Int32(null_id)
+                continue
+            var v = float_key(vals[r]) if is_float else vals[r]
+            var at = Int(v - lo)
+            if slot[at] < 0:
+                slot[at] = Int32(next)
                 next += 1
-            ids[r] = null_id
-            continue
-        var v = t.get(c, r)
-        var g = seen.get(v, -1)
-        if g < 0:
-            g = next
-            seen[v] = g
-            next += 1
-        ids[r] = g
-    return (ids^, next)
+            ids[r] = slot[at]
+    else:
+        var seen = Dict[Int64, Int]()
+        for r in range(n):
+            if nullable and (validity[r >> 3] >> UInt8(r & 7)) & 1 == 0:
+                if null_id < 0:
+                    null_id = next
+                    next += 1
+                ids[r] = Int32(null_id)
+                continue
+            var v = float_key(vals[r]) if is_float else vals[r]
+            var g = seen.get(v, -1)
+            if g < 0:
+                g = next
+                seen[v] = g
+                next += 1
+            ids[r] = Int32(g)
+    return GroupLayout(ids^, next)
 
 
 def _device_for(t: SharedTable, vcol: Int, opts: PlannerOptions) raises -> Tuple[Int, String]:
@@ -295,30 +399,38 @@ def _device_for(t: SharedTable, vcol: Int, opts: PlannerOptions) raises -> Tuple
     return (CPU, "AUTO: " + _commas(t.rows()) + " rows (the GPU is used from " + _commas(opts.gpu_min_rows) + " rows, or with a DeviceTable attached)")
 
 
-def _search(t: SharedTable, sh: _Shape, q: List[Float32], keep: List[UInt8], group: List[Int], n_groups: Int, device: Int,
+def _search(t: SharedTable, sh: _Shape, q: List[Float32], keep: List[UInt8], layout: Optional[ArcPointer[GroupLayout]], device: Int,
             opts: PlannerOptions) raises -> List[Hit]:
     var n = t.rows()
     var dim = t.dim(sh.vcol)
     var data = t._table[].cols[sh.vcol].vecs.unsafe_ptr()
+    var grouped = sh.unit == VEC_GROUP_MAX
     if device == CPU:
-        var order = List[Int32]()
-        var offs = List[Int32]()
-        if sh.unit == VEC_GROUP_MAX:
-            var lay = group_order(group, n_groups)
-            order = lay[0].copy()
-            offs = lay[1].copy()
-        var hits = search_host(data.unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin](), n, dim, q, sh.k, sh.unit, keep, List[UInt8](),
-                               group, order, offs, n_groups)
-        return hits^
+        if grouped:
+            ref lay = layout.value()[]
+            return search_host(data.unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin](), n, dim, q, sh.k, sh.unit, keep, List[UInt8](),
+                               List[Int](), lay.order, lay.offs, lay.n_groups)
+        return search_host(data.unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin](), n, dim, q, sh.k, sh.unit, keep, List[UInt8](),
+                           List[Int](), List[Int32](), List[Int32](), 0)
     comptime if HAS_GPU:
         if opts.device_table:
             var dt = opts.device_table.value()
             if dt.mirrors(t) and dt.vector_address(sh.vcol) != 0:
                 var ctx = dt.context()
-                return search_device_grouped(ctx, dt.vector_address(sh.vcol), n, dim, q, sh.k, sh.unit, keep, group, n_groups)
+                if grouped:                                          # the groups stay on the device with the table (F-225 review)
+                    ref lay = layout.value()[]
+                    var gb = dt.group_buffers(sh.gcol, lay)
+                    return search_device(ctx, dt.vector_address(sh.vcol), n, dim, q, sh.k, sh.unit, keep, List[UInt8](), gb[0], gb[1], gb[2],
+                                         lay.n_groups)
+                return search_device(ctx, dt.vector_address(sh.vcol), n, dim, q, sh.k, sh.unit, keep, List[UInt8](), 0, 0, 0, 0)
         var ctx = DeviceContext()
         var buf = upload_vectors(ctx, data, n * dim)
-        var hits = search_device_grouped(ctx, Int(buf.unsafe_ptr()), n, dim, q, sh.k, sh.unit, keep, group, n_groups)
+        var hits = List[Hit]()
+        if grouped:
+            ref lay = layout.value()[]
+            hits = search_device_grouped(ctx, Int(buf.unsafe_ptr()), n, dim, q, sh.k, sh.unit, keep, lay.ids, lay.order, lay.offs, lay.n_groups)
+        else:
+            hits = search_device(ctx, Int(buf.unsafe_ptr()), n, dim, q, sh.k, sh.unit, keep, List[UInt8](), 0, 0, 0, 0)
         _ = buf^
         return hits^
     else:
@@ -428,7 +540,7 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
                 String(t.dim(sh.vcol)) + " float32")
     plan.append("  unit: " + unit_text)
     plan.append("  filter: " + (("WHERE " + st.render(st.where) + " -> a row bitmap by the engine's row filter (F-205 flags, CPU)") if st.where >= 0 else
-                String("none")) + "; rows with a NULL vector never answer")
+                String("none")) + "; rows with a NULL vector never answer, nor rows whose score is NaN or -inf (a NaN or infinite value in the vector)")
     if dev[0] == GPU:
         plan.append("  search: GPU, VectorIndex kernels (one warp a row, exact top-k by bitonic 2,048-entry tiles); " + dev[1])
     else:
@@ -449,28 +561,19 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
         r.notes.append("vector: nearest-k on the " + ("GPU" if dev[0] == GPU else "CPU"))
         return r^
     var kk = _keep_from_where(catalog, st, t, sh.vcol, text, planner, opts, notes)
-    var group = List[Int]()
-    var n_groups = 0
+    var layout = Optional[ArcPointer[GroupLayout]]()
     if sh.unit == VEC_GROUP_MAX:
-        var gi = _group_ids(t, sh.gcol)
-        group = gi[0].copy()
-        n_groups = gi[1]
+        layout = _group_layout(t, sh.gcol)
     var t_s = perf_counter_ns()
     var hits = List[Hit]()
     if kk[1] > 0 and t.rows() > 0:
-        hits = _search(t, sh, opts.params[sh.param], kk[0], group, n_groups, dev[0], opts)
+        hits = _search(t, sh, opts.params[sh.param], kk[0], layout, dev[0], opts)
     var search_ms = Float64(perf_counter_ns() - t_s) / 1e6
     # the rows the select list reads: the hits after OFFSET (a group's first row stands for it)
     var rows = List[Int]()
     var scores = List[Float32]()
-    var first = List[Int]()
-    if sh.unit == VEC_GROUP_MAX:
-        first = List[Int](length=n_groups, fill=-1)
-        for r in range(t.rows()):
-            if first[group[r]] < 0:
-                first[group[r]] = r
     for j in range(sh.offset, len(hits)):
-        rows.append(hits[j].id if sh.unit == VEC_ROWS else first[hits[j].id])
+        rows.append(hits[j].id if sh.unit == VEC_ROWS else layout.value()[].first_row(hits[j].id))
         scores.append(hits[j].score)
     var g = take_rows(t, rows)
     var sc = g.add_column(SCORE_COL, FLOAT)

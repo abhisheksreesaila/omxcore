@@ -196,6 +196,12 @@ REFUSALS = [
     ("SELECT v FROM t WHERE id < 3", 0, "column `v` is a VECTOR"),
     ("SELECT id FROM t WHERE v IS NULL ORDER BY dot(v, ?) DESC LIMIT 3", 1, "column `v` is a VECTOR"),
     ("SELECT a.id FROM t a JOIN t b ON a.id = b.id ORDER BY dot(a.v, ?) DESC LIMIT 3", 1, "one table"),
+    # F-224 review: join and IN keys are bound without value(); a VECTOR key was refused only because K_NULL shared VECTOR's number
+    ("SELECT a.id FROM t a JOIN t b ON a.v = b.id", 0, "column `v` is a VECTOR"),
+    ("SELECT a.id FROM t a JOIN t b USING (v)", 0, "column `v` is a VECTOR"),
+    ("SELECT id FROM t WHERE id IN (SELECT v FROM t)", 0, "column `v` is a VECTOR"),
+    ("SELECT id, dot(x.v, ?) AS s FROM t ORDER BY s DESC LIMIT 3", 1, "no table `x`"),
+    ("SELECT id AS s, dot(v, ?) AS s FROM t ORDER BY s DESC LIMIT 3", 1, "ambiguous"),
 ]
 
 
@@ -208,3 +214,66 @@ def test_refusals_say_what_is_supported(probe, pool, sql, nparams, words):
 def test_a_query_vector_of_the_wrong_size_is_refused(probe, pool):
     out = run(probe, "SELECT id FROM t ORDER BY dot(v, ?) DESC LIMIT 3", pool["path"], [np.ones(D + 1, np.float32)], "cpu", expect_error=True)
     assert "has 25 values" in out["error"] and "VECTOR of 24" in out["error"], out["error"]
+
+
+def test_a_qualified_dot_column_names_its_table(probe, pool):
+    q = query_vectors(2)
+    a = run(probe, "SELECT id, dot(t.v, ?) AS s FROM t ORDER BY s DESC LIMIT 5", pool["path"], [q], "cpu")
+    b = run(probe, "SELECT id, dot(x.v, ?) AS s FROM t x ORDER BY s DESC LIMIT 5", pool["path"], [q], "cpu")
+    c = run(probe, "SELECT id, dot(v, ?) AS s FROM t ORDER BY s DESC LIMIT 5", pool["path"], [q], "cpu")
+    assert values(a) == values(b) == values(c)
+
+
+def test_exists_reads_no_vector(probe, pool):
+    """EXISTS asks only whether rows come back: `SELECT *` over a table with a VECTOR is not read (DuckDB accepts it)."""
+    out = run(probe, "SELECT id FROM t WHERE EXISTS (SELECT * FROM t u) ORDER BY id LIMIT 3", pool["path"])
+    assert values(out) == [[0], [1], [2]]
+    out = run(probe, "SELECT id FROM t WHERE NOT EXISTS (SELECT * FROM t u WHERE u.id < 0) ORDER BY id LIMIT 2", pool["path"])
+    assert values(out) == [[0], [1]]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_query_vector_holding_nan_or_infinity_is_refused(probe, pool, bad):
+    q = query_vectors(1).astype(np.float64)
+    q[3] = bad
+    out = run(probe, "SELECT id FROM t ORDER BY dot(v, ?) DESC LIMIT 3", pool["path"], [q], "cpu", expect_error=True)
+    assert ("NaN" if bad != bad else "infinity") in out["error"], out["error"]
+
+
+@pytest.fixture(scope="module")
+def specials(tmp_path_factory):
+    inf, nan = float("inf"), float("nan")
+    rows = [[1, 0], [nan, 1], [inf, 0], [-inf, 0], [inf, -inf], [0, 1], [2, -1]]
+    t = pa.table({"id": pa.array(range(len(rows)), pa.int64()), "g": pa.array([0, 0, 1, 1, 2, 2, 3], pa.int64()),
+                  "v": pa.array(rows, pa.list_(pa.float32(), 2))})
+    path = tmp_path_factory.mktemp("vec") / "specials.parquet"
+    pq.write_table(t, path)
+    return path
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_nan_and_minus_infinity_scores_never_answer(probe, specials, device):
+    """Documented (docs §8d): a row whose score is NaN (a NaN in its vector, or inf - inf) or -inf never answers, on every device; +inf ranks
+    first. DuckDB would rank NaN first and -inf last: the engine leaves both out (-inf is also the mark of a row filtered out)."""
+    out = run(probe, "SELECT id, dot(v, ?) AS s FROM t ORDER BY s DESC LIMIT 10", specials, [[1.0, 1.0]], device)
+    assert values(out) == [[2, float("inf")], [0, 1.0], [5, 1.0], [6, 1.0]]
+    out = run(probe, "SELECT g, max(dot(v, ?)) AS s FROM t GROUP BY g ORDER BY s DESC LIMIT 10", specials, [[1.0, 1.0]], device)
+    assert values(out) == [[1, float("inf")], [0, 1.0], [2, 1.0], [3, 1.0]]
+
+
+def test_explain_says_which_rows_never_answer(probe, pool):
+    out = run(probe, "EXPLAIN SELECT id FROM t ORDER BY dot(v, ?) DESC LIMIT 3", pool["path"], [query_vectors(1)], "cpu")
+    assert "NULL vector never answer" in out["explain"] and "NaN or -inf" in out["explain"], out["explain"]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_second_per_group_query_answers_the_same(probe, pool, device):
+    """The group layout is kept with the table after the first per-group query (and on the DeviceTable): the repeats answer the same."""
+    q = query_vectors(4)
+    sql = "SELECT episode, max(dot(v, ?)) AS s FROM t WHERE w < 70 GROUP BY episode ORDER BY s DESC LIMIT 20"
+    once = run(probe, sql, pool["path"], [q], device)
+    cmd = [str(probe), "--mode", "table", "--param", ",".join(repr(float(x)) for x in q)]
+    cmd += ["--device", "gpu", "--attach"] if device == "attach" else ["--device", device]
+    p = subprocess.run(cmd + ["--repeat", "3", sql, f"t={pool['path']}"], capture_output=True)
+    again = json.loads(p.stdout.decode("utf-8"))
+    assert values(again) == values(once)

@@ -30,6 +30,7 @@ from std.sys import is_defined, CompilationTarget, has_apple_gpu_accelerator
 from std.os import getenv
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
 from .table import SharedTable
+from .vgroups import GroupLayout
 
 comptime HAS_GPU = (CompilationTarget.is_linux() or (CompilationTarget.is_macos() and has_apple_gpu_accelerator())) and not is_defined["MXFRAME_NO_GPU"]()
 comptime NO_GPU_MESSAGE = "no GPU on this build"
@@ -219,12 +220,16 @@ struct _GpuMemory(Movable):
     var data: List[DeviceBuffer[DType.int64]]
     var valid: List[DeviceBuffer[DType.uint8]]       # only the columns that have nulls
     var vecs: List[DeviceBuffer[DType.float32]]      # F-224: only the VECTOR columns, rows * dim float32 each
+    var grp_cols: List[Int]                          # F-225 review: columns whose group layout (vgroups.mojo) is on the device ...
+    var grp: List[DeviceBuffer[DType.int32]]         # ... three buffers each: ids, order, offs
 
     def __init__(out self, var ctx: DeviceContext):
         self.ctx = ctx^
         self.data = List[DeviceBuffer[DType.int64]]()
         self.valid = List[DeviceBuffer[DType.uint8]]()
         self.vecs = List[DeviceBuffer[DType.float32]]()
+        self.grp_cols = List[Int]()
+        self.grp = List[DeviceBuffer[DType.int32]]()
 
 
 struct _Resident(Movable):
@@ -492,6 +497,32 @@ struct DeviceTable(ImplicitlyCopyable):
         if not self.is_resident() or c >= len(self._s[].vec_addr):
             return 0
         return self._s[].vec_addr[c]
+
+    def group_buffers(self, c: Int, layout: GroupLayout) raises -> Tuple[Int, Int, Int]:
+        """F-225 review: the device addresses of column `c`'s group layout (ids, order, offs as int32; `layout` is the table's, vgroups.mojo),
+        uploaded the first time a query asks and kept with the table's other buffers until the handle is released. One thread at a time, as
+        the residency state (see the struct's note). Raises when the table is not resident."""
+        comptime if HAS_GPU:
+            if not self.is_resident() or self._s[].gpu == 0:
+                raise Error("the DeviceTable is not resident")
+            var mem = UnsafePointer[_GpuMemory, MutAnyOrigin](unsafe_from_address=self._s[].gpu)
+            for i in range(len(mem[].grp_cols)):
+                if mem[].grp_cols[i] == c:
+                    return (Int(mem[].grp[3 * i].unsafe_ptr()), Int(mem[].grp[3 * i + 1].unsafe_ptr()), Int(mem[].grp[3 * i + 2].unsafe_ptr()))
+            var lists: List[Int] = [Int(layout.ids.unsafe_ptr()), Int(layout.order.unsafe_ptr()), Int(layout.offs.unsafe_ptr())]
+            var sizes: List[Int] = [len(layout.ids), len(layout.order), len(layout.offs)]
+            for j in range(3):
+                var b = mem[].ctx.enqueue_create_buffer[DType.int32](max(sizes[j], 1))
+                if sizes[j] > 0:
+                    mem[].ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=lists[j]))
+                mem[].grp.append(b^)
+            mem[].ctx.synchronize()
+            mem[].grp_cols.append(c)
+            self._s[].bytes += 4 * (sizes[0] + sizes[1] + sizes[2])
+            var i = len(mem[].grp_cols) - 1
+            return (Int(mem[].grp[3 * i].unsafe_ptr()), Int(mem[].grp[3 * i + 1].unsafe_ptr()), Int(mem[].grp[3 * i + 2].unsafe_ptr()))
+        else:
+            raise Error(NO_GPU_MESSAGE)
 
     def copy_vectors_to(self, c: Int, mut out: List[Float32]) raises:
         """F-224: copies VECTOR column `c` back from the device into `out` (resized to rows * dim): a check that the upload is the column."""
