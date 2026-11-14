@@ -1,0 +1,642 @@
+"""The engine's one decode path over any decoder (F-240, docs/design/robot-api.md 4.4, D-W08).
+
+    var dec = FrameDecoder(path, ctx, "auto")         # "auto", "nvdec", or a registered decoder plugin's name ("dav1d")
+    dec.name                                         # the decoder that runs
+    var buf = dec.frames_within(times, budget)       # uint8 (N, 3, H, W) on `ctx` (a GPU, or the CPU context of a GPU-less process)
+
+The engine keeps the MP4 container (mp4.mojo), the plan (plan.mojo: the samples each call needs, keyframe seeks, pts matching),
+budgets and the YUV -> RGB conversion (convert.mojo). A decoder only turns packets into pictures:
+  - `nvdec`, built in (nvdec.mojo): NVIDIA's decoder runs the plan inside its parser's callbacks and converts each mapped picture on
+    the GPU as it is shown (its pipelining, 4 pictures mapped at once, is where its speed comes from, so it keeps them);
+  - a decoder plugin (the `omx_decoder` table of include/omxcore_robot.h, e.g. plugins/dav1d): the engine sends the plan's packets
+    (`send`), takes every picture out after each one (`receive` until OMX_DECODER_AGAIN), ends each run with `flush` and takes
+    the pictures it still holds, and converts each wanted host picture at once: uploaded and converted by the GPU kernel when
+    the context is a GPU, converted on the CPU otherwise. The colour (matrix, range) comes from the stream's sequence header
+    (av1.mojo), the same facts NVDEC reads, so every decoder's frames are the same bytes.
+
+Choice (`choose_decoder`): "auto" is `nvdec` when the context is a GPU, NVDEC works and the codec is one it decodes, else the first
+registered decoder plugin (registration order: libraries in the scan's order) whose codecs hold the file's and that gives host
+pictures; none is OMX_E_NO_GPU for AV1 (with the hint to build plugins/dav1d) or OMX_E_UNSUPPORTED for another codec. A name picks
+that decoder or fails (OMX_E_PLUGIN: none of that name; OMX_E_UNSUPPORTED: not the file's codec, or device pictures only).
+
+A plugin is checked, not trusted (it is someone else's code): every status it returns must be one of the contract's (else
+OMX_E_PLUGIN), its message is copied at once, every picture's layout, size and pitches are checked before a byte is read (the
+first picture may set the size once, as NVDEC's sequence does, within the stream's largest; a later change is refused), a call
+yields at most a few pictures more than the packets it sent (a decoder returning pictures forever is refused, one returning
+OMX_DECODER_AGAIN forever is a call with frames missing: an error, never a hang of the engine's loop). Plane addresses are the
+one thing the engine cannot check. A failed call leaves the session closed; the next call opens a fresh one.
+"""
+from std.memory import Pointer, UnsafePointer
+from std.memory.alloc import unsafe_alloc
+from std.math import ceildiv
+from max.gpu.host import DeviceContext, DeviceBuffer
+from ...gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
+from ...mapped import _Mapped, file_seek
+from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
+from .nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
+from .plan import want_frames, seek_plan, first_wanted, Wanted
+from .convert import yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, _BLOCK
+from .av1 import av1_colour, Av1Colour
+from ..plugins import decoder_entries, decodes, DecoderEntry, CAP_HOST_OUTPUT, CAP_DEVICE_OUTPUT, NVDEC_CODECS, plugin_call_begin, plugin_call_end
+from ..errors import (fail, coded, budget_fail, code_of, OMX_E_ARG, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED,
+                      OMX_E_FAILED, OMX_E_PLUGIN)
+
+comptime CPU_DECODER_HINT = "build a CPU decoder plugin: `bash plugins/dav1d/build.sh` (AV1 through libdav1d), then decoder \"auto\" or \"dav1d\""
+comptime DECODER_AGAIN: Int32 = 1
+comptime YUV_I420: Int32 = 0
+comptime YUV_NV12: Int32 = 1
+comptime PICTURE_SIZE = 96          # sizeof(omx_picture): width 0, height 8, on_device 16, device_id 24, plane 32/40/48,
+comptime _PIC_W = 0                 #   pitch 56/64/72, layout 80, pts 88 (tests/c checks it with offsetof)
+comptime _PIC_H = 8
+comptime _PIC_ON_DEVICE = 16
+comptime _PIC_PLANE = 32
+comptime _PIC_PITCH = 56
+comptime _PIC_LAYOUT = 80
+comptime _PIC_PTS = 88
+comptime _EXTRA_PICTURES = 8        # pictures a call may yield beyond the packets it sent before the plugin is refused
+comptime _MAX_PITCH = 1 << 20
+
+# the decoder table (omx_decoder: header 56 bytes, then codecs 56, open 64, send 72, receive 80, flush 88, close 96)
+comptime _FnOpen = def(Int, Int, Int, Int64, Int64, Int64, Int64, UnsafePointer[Int, MutAnyOrigin]) thin abi("C") -> Int32
+comptime _FnSend = def(Int, Int, Int, Int64, Int64, Int32) thin abi("C") -> Int32
+comptime _FnRecv = def(Int, Int, UnsafePointer[UInt8, MutAnyOrigin]) thin abi("C") -> Int32
+comptime _FnFlush = def(Int, Int) thin abi("C") -> Int32
+comptime _FnClose = def(Int, Int) thin abi("C") -> Int32      # void in C: the register's value is never read
+comptime _FnErr = def(Int) thin abi("C") -> Int
+
+
+def engine_context() raises -> DeviceContext:
+    """The context decoding runs on: the GPU when this process can use one, else MAX's CPU context (host memory)."""
+    if gpu_available():
+        return DeviceContext()
+    return DeviceContext(api="cpu")
+
+
+def on_gpu(ctx: DeviceContext) -> Bool:
+    return ctx.api() != "cpu"
+
+
+def memory_budget(ctx: DeviceContext) raises -> Int:
+    """What one call's frames may hold at once on `ctx`: the engine's GPU budget (`gpu_budget`), or on the CPU context 90% of the
+    host memory MAX reports free (MXFRAME_GPU_MEM_BUDGET applies to both, as tests use it)."""
+    if on_gpu(ctx):
+        return gpu_budget(ctx)
+    var free = Int.MAX
+    try:
+        free = Int(ctx.get_memory_info()[0])
+    except:
+        pass
+    var o = gpu_budget_override(0)
+    if o >= 0:
+        free = min(free, o)
+    return free // 100 * GPU_USABLE_PERCENT
+
+
+def _word(a: Int) -> Int:
+    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+
+
+def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
+    var a = addr
+    return UnsafePointer(to=a).bitcast[FT]()[]   # lifetime: ok (read here, at once)
+
+
+def _decoder_names(es: List[DecoderEntry]) -> String:
+    var s = String()
+    for i in range(len(es)):
+        s += (", " if i > 0 else "") + es[i].name + " (" + (es[i].codecs if es[i].codecs.byte_length() > 0 else String("?")) + ")"
+    return s if s.byte_length() > 0 else String("none")
+
+
+def choose_decoder(choice: String, codec: String, ctx: DeviceContext) raises -> DecoderEntry:
+    """The decoder that runs for a file of `codec` on `ctx` (the rules in the module's docstring)."""
+    var es = decoder_entries()
+    var want = choice if choice.byte_length() > 0 else String("auto")
+    if want == "auto":
+        if decodes(NVDEC_CODECS, codec) and on_gpu(ctx) and nvdec_available():
+            for e in es:
+                if e.name == "nvdec":
+                    return e.copy()
+        for e in es:
+            if e.name != "nvdec" and e.table and decodes(e.codecs, codec) and e.caps & CAP_HOST_OUTPUT != 0:
+                return e.copy()
+        if decodes(NVDEC_CODECS, codec):
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ", and no CPU decoder plugin for `" + codec + "` is registered (decoders: " +
+                       _decoder_names(es) + ")", hint=CPU_DECODER_HINT)
+        raise fail(OMX_E_UNSUPPORTED, "video codec `" + codec + "` is not supported: no registered decoder decodes it (decoders: " +
+                   _decoder_names(es) + ")", hint="re-encode the video as AV1 (e.g. ffmpeg -c:v libsvtav1)")
+    for e in es:
+        if e.name != want:
+            continue
+        if want == "nvdec":
+            if not on_gpu(ctx) or not nvdec_available():
+                raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
+            return e.copy()
+        if not e.table:
+            raise fail(OMX_E_PLUGIN, "decoder `" + want + "` is registered without its function table (a header-only entry): the "
+                       "engine cannot run it", hint="register an omx_decoder whose size covers the table")
+        if not decodes(e.codecs, codec):
+            raise fail(OMX_E_UNSUPPORTED, "decoder `" + want + "` does not decode `" + codec + "` (it decodes: " + e.codecs + ")")
+        if e.caps & CAP_HOST_OUTPUT == 0:
+            raise fail(OMX_E_UNSUPPORTED, "decoder `" + want + "` gives pictures in device memory only; the engine reads a plugin's "
+                       "host pictures (OMX_CAP_HOST_OUTPUT) for now")
+        return e.copy()
+    raise fail(OMX_E_PLUGIN, "no decoder `" + want + "` is registered (decoders: " + _decoder_names(es) + ")",
+               hint="decoder \"auto\" or \"nvdec\", or a plugin's name (`mx robot plugins` lists them; " + CPU_DECODER_HINT + ")")
+
+
+def decoder_possible(choice: String, ctx: DeviceContext) raises:
+    """Raises (before any file is opened) when no decoder can run for `choice` on `ctx`: "auto" with neither NVDEC (on a GPU) nor
+    any registered decoder plugin that gives host pictures, or "nvdec" without NVDEC (OMX_E_NO_GPU, the hint naming plugins/dav1d);
+    an unknown name (OMX_E_PLUGIN). Whether the chosen decoder takes the file's codec is known once the file is read."""
+    var want = choice if choice.byte_length() > 0 else String("auto")
+    if want == "nvdec" or want == "auto":
+        if on_gpu(ctx) and nvdec_available():
+            return
+        if want == "nvdec":
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
+        for e in decoder_entries():
+            if e.name != "nvdec" and e.table and e.caps & CAP_HOST_OUTPUT != 0:
+                return
+        raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ", and no CPU decoder plugin is registered", hint=CPU_DECODER_HINT)
+    check_decoder_name(want)
+
+
+def check_decoder_name(choice: String) raises:
+    """Raises OMX_E_PLUGIN unless `choice` is "auto" or a registered decoder's name (a choice is checked when it is made)."""
+    if choice == "auto" or choice.byte_length() == 0:
+        return
+    var es = decoder_entries()
+    for e in es:
+        if e.name == choice:
+            return
+    raise fail(OMX_E_PLUGIN, "no decoder `" + choice + "` is registered (decoders: " + _decoder_names(es) + ")",
+               hint="decoder \"auto\" or \"nvdec\", or a plugin's name (`mx robot plugins` lists them; " + CPU_DECODER_HINT + ")")
+
+
+# ---- a decoder plugin's session over one file -------------------------------------------------------------------------
+
+def _c_text(p: Int, limit: Int) -> String:
+    """A plugin's C string for a message: at most `limit` bytes, non-printable bytes as `?` ("" for NULL)."""
+    if p == 0:
+        return String()
+    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var out = List[UInt8]()
+    var i = 0
+    while i < limit and b[i] != 0:
+        var c = b[i]
+        out.append(c if c >= 32 and c < 127 else UInt8(63))
+        i += 1
+    return String(unsafe_from_utf8=Span(out))
+
+
+struct PluginDecoder(Movable):
+    """One video file decoded by a decoder plugin: the sample table, the mapped file, one plugin session (opened on first use)."""
+    var video: Mp4Video
+    var ctx: DeviceContext
+    var name: String
+    var _file: _Mapped
+    var _desc: Int
+    var _self: Int
+    var _open: _FnOpen
+    var _send: _FnSend
+    var _recv: _FnRecv
+    var _flush: _FnFlush
+    var _close: _FnClose
+    var _err: Int                   # last_error's address (0: the plugin gives no message)
+    var _session: Int
+    var _opened: Bool
+    var _codec: List[UInt8]         # the codec's NUL-terminated name, passed to open
+    var _pic: Int                   # an omx_picture block the plugin writes (heap, PICTURE_SIZE bytes)
+    var _w: Int                     # the pictures' size once one was seen (0 before)
+    var _h: Int
+    var _max_w: Int                 # the stream's largest picture (sequence header), 0 when unknown
+    var _max_h: Int
+    var _resized: Bool
+    var bt709: Int
+    var full: Int
+    var _stage: Int                 # a device buffer for one uploaded picture (GPU context), heap, 0 until needed
+    var _stage_len: Int
+    var seeks: Int
+    var fed: Int
+    var pictures: Int               # pictures received (all, wanted or not)
+
+    def __init__(out self, path: String, ctx: DeviceContext, entry: DecoderEntry, var video: Mp4Video) raises:
+        self.video = video^
+        self.ctx = ctx
+        self.name = entry.name.copy()
+        self._desc = entry.addr
+        self._self = _word(entry.addr + 40)
+        self._open = _fn[_FnOpen](_word(entry.addr + 64))
+        self._send = _fn[_FnSend](_word(entry.addr + 72))
+        self._recv = _fn[_FnRecv](_word(entry.addr + 80))
+        self._flush = _fn[_FnFlush](_word(entry.addr + 88))
+        self._close = _fn[_FnClose](_word(entry.addr + 96))
+        self._err = _word(entry.addr + 48)
+        self._session = 0
+        self._opened = False
+        self._codec = List[UInt8]()
+        for b in self.video.codec.as_bytes():
+            self._codec.append(b)
+        self._codec.append(0)
+        self._w = 0
+        self._h = 0
+        self._resized = False
+        self.seeks = 0
+        self.fed = 0
+        self.pictures = 0
+        self._stage = 0
+        self._stage_len = 0
+        self._pic = 0
+        if self.video.samples() == 0:
+            raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
+        var f = open(path, "r")
+        var size = file_seek(f._get_raw_fd(), 0, 2)
+        if size < self.video.file_size:
+            f.close()
+            raise fail(OMX_E_IO, "`" + path + "` became shorter while it was opened (" + String(size) + " bytes)")
+        self._file = _Mapped(f._get_raw_fd(), 0, size, path)
+        f.close()
+        # the colour (and the largest picture) the stream states: av1C's sequence header, else the first keyframe's
+        var col = Av1Colour(False, 0, 0, 8, False, True, 0, 0)
+        if self.video.codec == CODEC_AV1:
+            if len(self.video.config) > 0:
+                col = av1_colour(Int(self.video.config.unsafe_ptr()), len(self.video.config))
+            if not col.found:
+                var k = self.video.key_before(0)
+                col = av1_colour(self._file.data + self.video.offset[k], self.video.size[k])
+            if col.found and (col.bit_depth != 8 or col.mono or not col.subsampled):
+                raise fail(OMX_E_UNSUPPORTED, "video: only 8-bit 4:2:0 video is supported (bit depth " + String(col.bit_depth) + ")")
+        self.bt709 = col.bt709
+        self.full = col.full
+        self._max_w = col.max_w
+        self._max_h = col.max_h
+        self._pic = Int(unsafe_alloc[UInt8](PICTURE_SIZE))
+
+    def __del__(deinit self):
+        if self._opened:
+            var token = 0
+            try:
+                token = plugin_call_begin(self._desc)          # (F-238: one thread at a time in a plugin without OMX_CAP_THREAD_SAFE)
+            except:
+                token = 0
+            _ = self._close(self._self, self._session)
+            plugin_call_end(token)
+        if self._pic != 0:
+            UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self._pic).free()
+        _free_stage(self._stage)
+
+    def width(self) -> Int:
+        return self._w if self._w > 0 else self.video.width
+
+    def height(self) -> Int:
+        return self._h if self._h > 0 else self.video.height
+
+    def resized(self) -> Bool:
+        return self._resized
+
+    # -- calls into the plugin, each status checked --
+
+    def _status(self, rc: Int32, call: String, top: Int32) raises:
+        """Raises for a failing status (the plugin's code and message) or one outside the contract (OMX_E_PLUGIN)."""
+        if rc >= 0 and rc <= top:
+            return
+        if rc > top or rc < -11:
+            raise fail(OMX_E_PLUGIN, "decoder `" + self.name + "`: " + call + " returned " + String(rc) + ", not a status of the decoder "
+                       "contract (OMX_OK, " + (String("OMX_DECODER_AGAIN, ") if top > 0 else String()) + "or a negative OMX_E_* code): refused")
+        var msg = String()
+        if self._err != 0:
+            msg = _c_text(_fn[_FnErr](self._err)(self._self), 4096)
+        raise fail(rc, "decoder `" + self.name + "`: " + call + " failed" + (String(": ") + msg if msg.byte_length() > 0 else String()) +
+                   " (`" + self.video.path + "`)")
+
+    def _ensure_open(mut self) raises:
+        if self._opened:
+            return
+        var s = Int(0)
+        var cfg = Int(self.video.config.unsafe_ptr()) if len(self.video.config) > 0 else 0
+        var rc = self._open(self._self, Int(self._codec.unsafe_ptr()), cfg, Int64(len(self.video.config)), Int64(self.video.width),
+                            Int64(self.video.height), Int64(-1), UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=s))))
+        _ = len(self._codec)                                  # the name and config are read during the call
+        self._status(rc, "open", 0)
+        self._session = s
+        self._opened = True
+
+    def _reset(mut self):
+        """After a failure: close the session (the next call opens a fresh one)."""
+        if self._opened:
+            _ = self._close(self._self, self._session)
+        self._opened = False
+        self._session = 0
+
+    def frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
+        """The plugin's mutex held around the whole batch (open, send, receive, flush, and a reset's close inside it): a plugin
+        without OMX_CAP_THREAD_SAFE is called by one thread at a time (F-238)."""
+        var token = plugin_call_begin(self._desc)
+        try:
+            var out = self._frames(times)
+            plugin_call_end(token)
+            return out^
+        except e:
+            plugin_call_end(token)
+            raise e^
+
+    def _frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
+        """As `VideoDecoder.frames`: uint8 (N, 3, H, W) on `ctx` in the order asked, at the size width() / height() give before the
+        call; RESIZED_MESSAGE (and `resized()`) when the first pictures show another size than the file states."""
+        var n = len(times)
+        self._resized = False
+        var want = want_frames(self.video, times)
+        var w = self.width()
+        var h = self.height()
+        var frame = 3 * w * h
+        var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * frame)
+        if n == 0:
+            return out^
+        var filled = List[Bool](length=n, fill=False)
+        var plan = seek_plan(self.video, want.need)
+        var sent = 0
+        var got = 0
+        try:
+            self._ensure_open()
+            for k in range(len(plan.sample)):
+                var s = plan.sample[k]
+                if plan.seek[k]:
+                    if k > 0:                                     # end the run: its held pictures may be wanted
+                        self._status(self._flush(self._self, self._session), "flush", 0)
+                        got = self._drain(want, filled, out, w, h, sent, got)
+                    self.seeks += 1
+                # in the mapping: open_mp4_video checked offset + size <= the file's size, and the mapping covers the file
+                var rc = self._send(self._self, self._session, self._file.data + self.video.offset[s], Int64(self.video.size[s]),
+                                    Int64(self.video.pts[s]), Int32(1 if self.video.key[s] else 0))
+                self._status(rc, "send", 0)
+                sent += 1
+                self.fed += 1
+                got = self._drain(want, filled, out, w, h, sent, got)
+            self._status(self._flush(self._self, self._session), "flush", 0)
+            got = self._drain(want, filled, out, w, h, sent, got)
+            if on_gpu(self.ctx):
+                self.ctx.synchronize()                            # the uploads and conversions are done
+        except e:
+            self._reset()
+            raise e^
+        var missing = 0
+        for i in range(n):
+            if not filled[i]:
+                missing += 1
+        if missing > 0:
+            raise fail(OMX_E_PLUGIN, "decoder `" + self.name + "`: " + String(missing) + " of " + String(n) + " frames were not produced (" +
+                       String(sent) + " packets sent, " + String(got) + " pictures received) from `" + self.video.path + "`")
+        return out^
+
+    def _drain(mut self, want: Wanted, mut filled: List[Bool], buf: DeviceBuffer[DType.uint8], w: Int, h: Int, sent: Int,
+               got0: Int) raises -> Int:
+        """Every picture the plugin has now (receive until OMX_DECODER_AGAIN), each wanted one converted into its slots."""
+        var got = got0
+        var pic = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self._pic)
+        while True:
+            for i in range(PICTURE_SIZE):
+                pic[i] = 0
+            var rc = self._recv(self._self, self._session, pic)
+            self._status(rc, "receive", DECODER_AGAIN)
+            if rc == DECODER_AGAIN:
+                return got
+            got += 1
+            self.pictures += 1
+            if got > sent + _EXTRA_PICTURES:
+                raise fail(OMX_E_PLUGIN, "decoder `" + self.name + "` returned " + String(got) + " pictures for " + String(sent) +
+                           " packets: refused (a decoder returns one picture a packet at most, and OMX_DECODER_AGAIN when it has none)")
+            var pts = Int((pic + _PIC_PTS).bitcast[Int64]()[])
+            var k = first_wanted(want.pts, pts)
+            self._check_picture(pic, w, h)                    # every picture, wanted or not: a size change is seen at once
+            if k < 0:
+                continue
+            var frame = 3 * w * h
+            while k < len(want.pts) and want.pts[k] == pts:
+                var slot = want.slot[k]
+                self._convert(pic, Int(buf.unsafe_ptr()) + slot * frame, w, h)
+                filled[slot] = True
+                k += 1
+
+    def _check_picture(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int) raises:
+        var pw = Int((pic + _PIC_W).bitcast[Int64]()[])
+        var ph = Int((pic + _PIC_H).bitcast[Int64]()[])
+        var who = "decoder `" + self.name + "` "
+        if (pic + _PIC_ON_DEVICE).bitcast[Int32]()[] != 0:
+            raise fail(OMX_E_PLUGIN, who + "returned a picture in device memory: the engine reads a plugin's host pictures for now")
+        var layout = (pic + _PIC_LAYOUT).bitcast[Int32]()[]
+        if layout != YUV_I420 and layout != YUV_NV12:
+            raise fail(OMX_E_PLUGIN, who + "returned a picture of layout " + String(layout) + " (OMX_YUV_I420 0 or OMX_YUV_NV12 1): refused")
+        if pw < 1 or ph < 1 or pw > 8192 or ph > 8192 or (self._max_w > 0 and (pw > self._max_w or ph > self._max_h)):
+            raise fail(OMX_E_PLUGIN, who + "returned a " + String(pw) + "x" + String(ph) + " picture; the stream's pictures are at most " +
+                       (String(self._max_w) + "x" + String(self._max_h) if self._max_w > 0 else String("8192x8192")) + ": refused")
+        if pw != w or ph != h:
+            if self._w == 0:                                  # the first picture sets the size, once (as NVDEC's sequence does)
+                self._w = pw
+                self._h = ph
+                if pw != self.video.width or ph != self.video.height:
+                    self._resized = True
+                    raise fail(OMX_E_ARG, RESIZED_MESSAGE + " (" + String(pw) + "x" + String(ph) + ", not " + String(w) + "x" + String(h) +
+                               "): re-read width() / height() and ask again")
+            else:
+                raise fail(OMX_E_UNSUPPORTED, "video: the picture size changes inside the file (" + String(self._w) + "x" + String(self._h) +
+                           " to " + String(pw) + "x" + String(ph) + ", decoder `" + self.name + "`)")
+        self._w = pw
+        self._h = ph
+        var cw = (pw + 1) // 2
+        var p = (pic + _PIC_PLANE).bitcast[Int]()
+        var q = (pic + _PIC_PITCH).bitcast[Int64]()
+        var need_c = cw if layout == YUV_I420 else 2 * cw
+        if p[0] == 0 or p[1] == 0 or (layout == YUV_I420 and p[2] == 0):
+            raise fail(OMX_E_PLUGIN, who + "returned a picture with a NULL plane: refused")
+        if Int(q[0]) < pw or Int(q[1]) < need_c or (layout == YUV_I420 and Int(q[2]) < need_c) or Int(q[0]) > _MAX_PITCH or \
+           Int(q[1]) > _MAX_PITCH or (layout == YUV_I420 and Int(q[2]) > _MAX_PITCH):
+            raise fail(OMX_E_PLUGIN, who + "returned a " + String(pw) + "x" + String(ph) + " picture with pitches " + String(q[0]) + ", " +
+                       String(q[1]) + ", " + String(q[2]) + " (bytes a row; at least " + String(pw) + " and " + String(need_c) + "): refused")
+
+    def _convert(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], dst: Int, w: Int, h: Int) raises:
+        """One checked host picture to planar RGB at `dst` (on the context: device or host memory)."""
+        var p = (pic + _PIC_PLANE).bitcast[Int]()
+        var q = (pic + _PIC_PITCH).bitcast[Int64]()
+        var nv12 = (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12
+        var yp = Int(q[0])
+        var cp = Int(q[1])
+        var ch = (h + 1) // 2
+        var cw = (w + 1) // 2
+        var u = p[1]
+        var v = p[1] + 1 if nv12 else p[2]
+        var step = 2 if nv12 else 1
+        if not on_gpu(self.ctx):
+            yuv420_to_rgb_cpu(p[0], yp, u, v, cp, step, dst, w, h, self.bt709 != 0, self.full != 0)
+            return
+        # upload the bytes the picture covers (the last row only as wide as the picture), then the kernel on the same stream: the
+        # next upload into the staging buffer is ordered after it, and a copy from host memory returns once the bytes are taken
+        var y_len = yp * (h - 1) + w
+        var c_len = cp * (ch - 1) + (2 * cw if nv12 else cw)
+        var v_len = 0 if nv12 else Int(q[2]) * (ch - 1) + cw
+        var total = y_len + c_len + v_len
+        if total > self._stage_len:
+            _free_stage(self._stage)
+            self._stage = 0
+            self._stage_len = 0
+            var mem = unsafe_alloc[DeviceBuffer[DType.uint8]](1)
+            mem.unsafe_write(self.ctx.enqueue_create_buffer[DType.uint8](total))
+            self._stage = Int(mem)
+            self._stage_len = total
+        ref stage = UnsafePointer[DeviceBuffer[DType.uint8], MutAnyOrigin](unsafe_from_address=self._stage)[]
+        self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](0, y_len),
+                              src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p[0]))
+        self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](y_len, c_len),
+                              src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p[1]))
+        if not nv12:
+            self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](y_len + c_len, v_len),
+                                  src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p[2]))
+        var base = Int(stage.unsafe_ptr())
+        var du = base + y_len
+        var dv = base + y_len + 1 if nv12 else base + y_len + c_len
+        var dcp = cp
+        if not nv12 and Int(q[2]) != cp:
+            raise fail(OMX_E_PLUGIN, "decoder `" + self.name + "` returned U and V planes of different pitches (" + String(cp) + ", " +
+                       String(q[2]) + "): refused")
+        self.ctx.enqueue_function[yuv420_to_rgb_kernel](
+            Int64(base), Int64(yp), Int64(du), Int64(dv), Int64(dcp), Int64(step), Int64(dst), Int64(w), Int64(h),
+            Int64(self.bt709), Int64(self.full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
+
+
+def _free_stage(addr: Int):
+    if addr == 0:
+        return
+    var p = UnsafePointer[DeviceBuffer[DType.uint8], MutAnyOrigin](unsafe_from_address=addr)
+    _ = p.take_pointee()
+    p.free()
+
+
+
+# ---- one file, whichever decoder runs ----------------------------------------------------------------------------------
+
+struct FrameDecoder(Movable):
+    """One video file opened for decoding by the chosen decoder (`name`): the built-in NVDEC session, or a decoder plugin's."""
+    var name: String
+    var ctx: DeviceContext
+    var _cname: List[UInt8]         # `name`, NUL-terminated (omx_video_decoder hands out its address)
+    var _nv: Int                    # a heap VideoDecoder, or 0
+    var _pl: Int                    # a heap PluginDecoder, or 0
+
+    def __init__(out self, path: String, ctx: DeviceContext, choice: String = "auto") raises:
+        self.ctx = ctx
+        self._cname = List[UInt8]()
+        self._nv = 0
+        self._pl = 0
+        var want = choice if choice.byte_length() > 0 else String("auto")
+        if want == "nvdec":                                   # NVDEC as before: it opens the file itself
+            _ = choose_decoder(want, CODEC_AV1, ctx)
+            self.name = String("nvdec")
+            self._nv = _new_nvdec(path, ctx)
+            return
+        var video = open_mp4_video(path)                       # refuses a sample table that points past the file
+        var e = choose_decoder(want, video.codec, ctx)
+        self.name = e.name.copy()
+        if e.name == "nvdec":
+            self._nv = _new_nvdec(path, ctx)
+            return
+        var mem = unsafe_alloc[PluginDecoder](1)
+        try:
+            mem.unsafe_write(PluginDecoder(path, ctx, e, video^))
+        except err:
+            mem.free()
+            raise err^
+        self._pl = Int(mem)
+
+    def __del__(deinit self):
+        if self._nv != 0:
+            var p = UnsafePointer[VideoDecoder, MutAnyOrigin](unsafe_from_address=self._nv)
+            _ = p.take_pointee()
+            p.free()
+        if self._pl != 0:
+            var p = UnsafePointer[PluginDecoder, MutAnyOrigin](unsafe_from_address=self._pl)
+            _ = p.take_pointee()
+            p.free()
+
+    def c_name(mut self) -> Int:
+        """The decoder's name as a NUL-terminated C string, valid while this decoder lives."""
+        if len(self._cname) == 0:
+            for b in self.name.as_bytes():
+                self._cname.append(b)
+            self._cname.append(0)
+        return Int(self._cname.unsafe_ptr())
+
+    def _n(self) -> UnsafePointer[VideoDecoder, MutAnyOrigin]:
+        return UnsafePointer[VideoDecoder, MutAnyOrigin](unsafe_from_address=self._nv)
+
+    def _p(self) -> UnsafePointer[PluginDecoder, MutAnyOrigin]:
+        return UnsafePointer[PluginDecoder, MutAnyOrigin](unsafe_from_address=self._pl)
+
+    def width(self) -> Int:
+        return self._n()[].width() if self._nv != 0 else self._p()[].width()
+
+    def height(self) -> Int:
+        return self._n()[].height() if self._nv != 0 else self._p()[].height()
+
+    def resized(self) -> Bool:
+        return self._n()[].resized() if self._nv != 0 else self._p()[].resized()
+
+    def seeks(self) -> Int:
+        return self._n()[].seeks if self._nv != 0 else self._p()[].seeks
+
+    def fed(self) -> Int:
+        return self._n()[].fed if self._nv != 0 else self._p()[].fed
+
+    def samples(self) -> Int:
+        return self._n()[].video.samples() if self._nv != 0 else self._p()[].video.samples()
+
+    def duration(self) -> Float64:
+        """Seconds until the last frame's interval ends (the latest time `frames` accepts)."""
+        if self._nv != 0:
+            return self._n()[].video.seconds(self._n()[].video.end)
+        return self._p()[].video.seconds(self._p()[].video.end)
+
+    def played_at(self, t: Float64) raises -> Int:
+        return self._n()[].video.played_at(t) if self._nv != 0 else self._p()[].video.played_at(t)
+
+    def set_path(mut self, path: String):
+        """The path messages name (the dataset's, before links were resolved)."""
+        if self._nv != 0:
+            self._n()[].video.path = path
+        else:
+            self._p()[].video.path = path
+
+    def frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
+        if self._nv != 0:
+            return self._n()[].frames(times)
+        return self._p()[].frames(times)
+
+    def frames_within(mut self, times: List[Float64], budget: Int) raises -> DeviceBuffer[DType.uint8]:
+        """`frames`, refusing an output past `budget` bytes before allocating it, and asking again once (with the same check) when
+        the first call learns the real picture size (RESIZED_MESSAGE)."""
+        self._within(len(times), budget)
+        try:
+            return self.frames(times)
+        except e:
+            if not self.resized():
+                raise e^
+        self._within(len(times), budget)
+        return self.frames(times)
+
+    def _within(self, n: Int, budget: Int) raises:
+        var need = n * 3 * self.height() * self.width()
+        if need > budget:
+            var frame = 3 * self.height() * self.width()
+            raise budget_fail("video: " + String(n) + " frames of 3 x " + String(self.height()) + " x " + String(self.width()) +
+                              " need " + human_bytes(need) + " of " + (String("device") if on_gpu(self.ctx) else String("host")) +
+                              " memory, " + human_bytes(budget) + " can be used; ask for fewer frames a call", need, budget,
+                              budget // frame if frame > 0 else 0)
+
+
+def _new_nvdec(path: String, ctx: DeviceContext) raises -> Int:
+    var mem = unsafe_alloc[VideoDecoder](1)
+    try:
+        mem.unsafe_write(VideoDecoder(path, ctx))
+    except e:
+        mem.free()
+        raise e^
+    return Int(mem)

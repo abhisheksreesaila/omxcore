@@ -5,7 +5,7 @@ functions over opaque handles. No Python is linked. The header is the contract; 
 types behind handles and turns every raised error into a status code plus a message:
 
     omx_vec    a `VectorIndex` (vector.mojo) and the embedder metadata recorded with it (model id, normalisation)
-    omx_video  a `VideoDecoder` (robot/video/nvdec.mojo over robot/video/mp4.mojo) on its own `DeviceContext`
+    omx_video  a `FrameDecoder` (robot/video/decoder.mojo: NVDEC, or a decoder plugin, F-240) on its own `DeviceContext`
     omx_frames decoded frames kept in device memory (`omx_video_frames_device`), for zero-copy consumers
     omx_dataset a `Dataset` (robot/dataset.mojo, filled by robot/readers/lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
 
@@ -30,7 +30,8 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query
-from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE
+from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
+from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of
@@ -385,7 +386,7 @@ def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, kee
 
 # ---- video -------------------------------------------------------------------------------------------------------
 
-comptime _DecP = UnsafePointer[VideoDecoder, MutAnyOrigin]
+comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
 
 
 def _readable(path: String) -> Bool:
@@ -415,9 +416,9 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
     _runtime()
     try:
         var ctx = DeviceContext()                     # the GPU / driver failing is no fault of the file: OMX_E_FAILED
-        var mem = unsafe_alloc[VideoDecoder](1)
+        var mem = unsafe_alloc[FrameDecoder](1)
         try:
-            mem.unsafe_write(VideoDecoder(p, ctx))
+            mem.unsafe_write(FrameDecoder(p, ctx, "nvdec"))
         except e:
             mem.free()
             return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, IO); the rest: the file
@@ -454,7 +455,7 @@ def omx_video_height(h: Int) abi("C") -> Int:
 def omx_video_frame_count(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_video_frame_count: NULL handle"))
-    return _DecP(unsafe_from_address=h)[].video.samples()
+    return _DecP(unsafe_from_address=h)[].samples()
 
 
 @export
@@ -463,8 +464,7 @@ def omx_video_duration(h: Int) abi("C") -> Float64:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_video_duration: NULL handle")
         return -1.0
-    ref v = _DecP(unsafe_from_address=h)[].video
-    return v.seconds(v.end)
+    return _DecP(unsafe_from_address=h)[].duration()
 
 
 def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> Int32:
@@ -478,7 +478,7 @@ def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> I
     for i in range(n):
         ts[i] = t[i]
         try:
-            _ = d[].video.played_at(t[i])
+            _ = d[].played_at(t[i])
         except e:
             return _fail(e, OMX_E_ARG, what + ": time " + String(i))
     return OMX_OK
@@ -608,6 +608,9 @@ def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C"
     if rc != OMX_OK:
         return rc
     var d = _DecP(unsafe_from_address=h)
+    if not on_gpu(d[].ctx):
+        return _set_error(OMX_E_NO_GPU, "omx_video_frames_device: frames in device memory need a GPU; this video decodes on the CPU "
+                          "(decoder `" + d[].name + "`)", "use omx_video_frames (host memory)")
     rc = _fits_device(d, n, "omx_video_frames_device")
     if rc != OMX_OK:
         return rc
@@ -720,7 +723,7 @@ struct _Dataset(Movable):
     def device(mut self) raises -> _CtxP:
         if self.ctx == 0:
             var mem = unsafe_alloc[DeviceContext](1)
-            mem.unsafe_write(DeviceContext())
+            mem.unsafe_write(engine_context())          # the GPU, or MAX's CPU context when this process has none (F-240)
             self.ctx = Int(mem)
         return _CtxP(unsafe_from_address=self.ctx)
 
@@ -947,9 +950,11 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
         return _fail(e, OMX_E_FORMAT, "omx_dataset_frame_size")
     if not _readable(path):
         return _set_error(OMX_E_IO, "omx_dataset_frame_size: `" + path + "` cannot be opened for reading")
-    if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
     _runtime()
+    try:
+        decoder_possible(d[].ds.decoder, d[].device()[])
+    except e:
+        return _fail(e, OMX_E_NO_GPU, "omx_dataset_frame_size")
     try:
         var hw = d[].ds.frame_size(cam, episode, d[].device()[])
         var o = _I64(unsafe_from_address=out2)
@@ -996,11 +1001,16 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
             return _fail(e, OMX_E_FORMAT, what)
         if not _readable(f):
             return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading")
-    if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
     _runtime()
     try:
+        decoder_possible(d[].ds.decoder, d[].device()[])         # a decoder can run here (NVDEC, or a CPU plugin), before any file opens
+    except e:
+        return _fail(e, OMX_E_NO_GPU, what)
+    try:
         ref ctx = d[].device()[]
+        if out_handle != 0 and not on_gpu(ctx):
+            return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none (the frames decode on "
+                              "the CPU)", "use omx_dataset_frames (host memory)")
         var hw = d[].ds._size_of(files, cam, ctx)              # info.json's size (or the first file's decoder's); checked per file when decoded
         var need = n * 3 * hw[0] * hw[1]
         if out_handle == 0 and dst_bytes < need:
@@ -1808,3 +1818,59 @@ def omx_plugin_registry_json() abi("C") -> Int:
     except e:
         _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_registry_json")
         return 0
+
+
+
+# ---- decoders (F-240): its own block (robot/video/decoder.mojo does the work; this block checks and codes) -------------
+# omx_dataset_set_decoder picks the decoder a dataset's frames calls use ("auto", "nvdec", or a decoder plugin's name);
+# omx_video_open_with opens one file with a chosen decoder; omx_video_decoder names the decoder a video handle runs.
+
+@export
+def omx_dataset_set_decoder(h: Int, name: Int) abi("C") -> Int32:
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_set_decoder: NULL handle")
+    if name == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_set_decoder: name is NULL")
+    try:
+        _DsP(unsafe_from_address=h)[].ds.set_decoder(_c_text(name))
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_PLUGIN, "omx_dataset_set_decoder")
+
+
+@export
+def omx_video_open_with(path: Int, decoder: Int, out_handle: Int) abi("C") -> Int32:
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_video_open_with: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if path == 0:
+        return _set_error(OMX_E_ARG, "omx_video_open_with: path is NULL")
+    var choice = String("auto") if decoder == 0 else _c_text(decoder)
+    var p = _c_text(path)
+    if not _readable(p):
+        return _set_error(OMX_E_IO, "omx_video_open_with: `" + p + "` cannot be opened for reading (missing, not a regular file, or no permission)")
+    try:
+        check_decoder_name(choice)
+    except e:
+        return _fail(e, OMX_E_PLUGIN, "omx_video_open_with")
+    _runtime()
+    try:
+        var ctx = engine_context()                    # the GPU, or MAX's CPU context
+        var mem = unsafe_alloc[FrameDecoder](1)
+        try:
+            mem.unsafe_write(FrameDecoder(p, ctx, choice))
+        except e:
+            mem.free()
+            return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, PLUGIN, IO); the rest: the file
+        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FAILED)
+
+
+@export
+def omx_video_decoder(h: Int) abi("C") -> Int:
+    if h == 0:
+        _ = _set_error(OMX_E_HANDLE, "omx_video_decoder: NULL handle")
+        return 0
+    return _DecP(unsafe_from_address=h)[].c_name()

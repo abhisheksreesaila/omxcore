@@ -21,8 +21,10 @@ LAYERS = {
     "readers/__init__": 5, "readers/reader": 5, "readers/lerobot": 5,   # a reader fills a Dataset: it imports dataset.mojo
     "dataset": 4,
     "video/__init__": 4, "video/decode": 4,
-    "video/decoder": 3, "video/nvdec": 3,
-    "video/mp4": 2, "video/convert": 2,
+    "video/decoder": 3.5,             # F-240: the one decode path, over nvdec or a decoder plugin
+    "video/nvdec": 3,
+    "video/plan": 2.5,                # the plan every decoder runs (over mp4's sample table)
+    "video/mp4": 2, "video/convert": 2, "video/av1": 2,
     "plugins": 1,
     "json": 0, "trust": 0,
     "errors": -1,                     # below everything: every robot module raises through it

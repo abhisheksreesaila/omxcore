@@ -241,12 +241,13 @@ Design: 4.3 · Needs: F-237, F-238 · Touches: new mojo/omxcore/robot/embed.mojo
 - [ ] `python -m omxcore.robot embed` runs on the engine pipeline; its index searches as before
 - [ ] export the engine's plugin call guard (plugin_call_begin / end) to Python, so Python and engine calls into one plugin without OMX_CAP_THREAD_SAFE never overlap (D-W238-12)
 
-## F-240 the video decoder contract; NVDEC behind it; the dav1d CPU example [todo] (wave 4, parallel-safe with F-239, F-241)
+## F-240 the video decoder contract; NVDEC behind it; the dav1d CPU example [review] (wave 4, parallel-safe with F-239, F-241)
 Design: 4.4 · Needs: F-238 · Touches: mojo/omxcore/robot/video/, header + capi (own section), new plugins/dav1d/, pixi.toml (robotics: dav1d)
-- [ ] `omx_decoder`, `omx_picture`; the engine's decode path (seek plan, batches, order, clamp, budget, YUV -> RGB in `convert.mojo`) drives any decoder; NVDEC refactored behind it with frames bit-equal to before on the four datasets
-- [ ] `plugins/dav1d/` (C over libdav1d, ~200 lines): frames equal NVDEC's bit for bit on SO-100 and LIBERO files; `ds.decode(...)` with `CUDA_VISIBLE_DEVICES=""` returns host `Frames`; `decoder="auto"` picks as the design says; `omx_dataset_set_decoder`, `omx_video_open_with`
-- [ ] the oracle test `tests/test_robot_frames_native.py` passes through either decoder
-- [ ] follow-up recorded (not built here): H.264 / HEVC on NVDEC; VideoToolbox decoder plugin for the M4
+- [x] `omx_decoder`, `omx_picture`; the engine's decode path (seek plan, batches, order, clamp, budget, YUV -> RGB in `convert.mojo`) drives any decoder; NVDEC refactored behind it with frames bit-equal to before on the four datasets
+- [x] `plugins/dav1d/` (C over libdav1d, ~200 lines): frames equal NVDEC's bit for bit on SO-100 and LIBERO files; `ds.decode(...)` with `CUDA_VISIBLE_DEVICES=""` returns host `Frames`; `decoder="auto"` picks as the design says; `omx_dataset_set_decoder`, `omx_video_open_with`
+- [x] the oracle test `tests/test_robot_frames_native.py` passes through either decoder
+- [x] follow-up recorded (not built here): H.264 / HEVC on NVDEC; VideoToolbox decoder plugin for the M4; device pictures from a plugin (D-W240-2); the CPU YUV -> RGB on one core (parallelise); Python decoder adapters (robot/plugins.py registers decoders header-only)
+- 2026-11-14 built (t3/54640c44): video/plan.mojo (the shared plan), video/decoder.mojo (FrameDecoder, choice, plugin sessions with every picture checked), video/av1.mojo (colour from the sequence header), convert.mojo (generic kernel + CPU twin), plugins/dav1d; C `omx_dataset_set_decoder`, `omx_video_open_with`, `omx_video_decoder` (91 symbols); Python `ds.decode(decoder=)`, `Video(path, decoder=)`; `mx robot decode --decoder --device cpu`. dav1d == NVDEC byte for byte on SO-100 and LIBERO (sparse, dense, seeks, hidden frames; CPU and GPU conversion); NVDEC 2,198 / 6,319 frames/s (before 2,087 / 6,105); decisions D-W240-1..7
 
 ## F-241 the dataset reader contract; the ALOHA HDF5 example reader [todo] (wave 4, parallel-safe with F-239, F-240)
 Design: 4.5 · Needs: F-235, F-238 · Touches: mojo/omxcore/robot/readers/, header + capi (own section), robot/plugins.py (reader adapter), new plugins/aloha_hdf5/, pixi.toml (robotics: h5py)

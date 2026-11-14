@@ -20,6 +20,7 @@ from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, V
 from omxcore.robot import Dataset, open_lerobot, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
 from omxcore.robot.json import J_ARR, J_OBJ, J_STR, J_NUM
 from omxcore.robot.video.nvdec import NO_NVDEC_MESSAGE
+from omxcore.robot.video.decoder import engine_context, on_gpu, decoder_possible
 from omxcore.robot.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
                                   OMX_E_MISMATCH, OMX_E_PLUGIN, OMX_E_FAILED, OMX_E_UNSUPPORTED)
 from std.collections.string import atof
@@ -1083,14 +1084,14 @@ def cmd_robot_decode() raises:
     var out = a.get("--out")
     if out.byte_length() == 0:
         robot_usage("mx robot decode needs --out frames.npy (or frames.raw: the raw bytes, with a .json sidecar)", a.json)
-    var decoder = a.get("--decoder")
-    if decoder.byte_length() > 0 and decoder != "auto" and decoder != "nvdec":
-        if decoder == "dav1d":
-            robot_exit(OMX_E_PLUGIN, "decoder `dav1d` is not available: decoder plugins come with F-240", "use --decoder nvdec (an NVIDIA GPU)", a.json, 1)
-        robot_usage("--decoder is auto or nvdec, found `" + decoder + "`", a.json)
+    var decoder = a.get("--decoder")                        # auto | nvdec | a decoder plugin's name (F-240), checked once the dataset is open
+    if decoder.byte_length() == 0:
+        decoder = String("auto")
     var dev = a.get("--device")
-    if dev.byte_length() > 0 and dev != "auto" and dev != "gpu":
-        robot_exit(OMX_E_UNSUPPORTED, "--device " + dev + ": decode runs on the GPU (NVDEC) only until the CPU decoder plugin (F-240)", "", a.json, 1)
+    if dev.byte_length() > 0 and dev != "auto" and dev != "gpu" and dev != "cpu":
+        robot_usage("--device is auto, gpu or cpu, found `" + dev + "`", a.json)
+    if dev == "gpu" and not gpu_available():
+        robot_exit(OMX_E_NO_GPU, "--device gpu: this machine (or build) has no GPU the engine can use", "use --device cpu (a CPU decoder plugin, plugins/dav1d)", a.json, 1)
     var episode = robot_int("--episode", a.get("--episode"), a.json)
     var times = List[Float64]()
     for part in a.get("--times").split(","):
@@ -1107,12 +1108,20 @@ def cmd_robot_decode() raises:
             robot_exit(OMX_E_ARG, "dataset `" + ds.repo + "` has no cameras", "", a.json, 1)
         cam = ds.cameras[0]
     try:
-        _ = ds.video_file(cam, episode)                  # the camera and the episode exist, before any GPU work
+        _ = ds.video_file(cam, episode)                  # the camera and the episode exist, before any decoding work
     except e:
         robot_raise(e, OMX_E_ARG, a.json)
-    if not nvdec_available():
-        robot_exit(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, "decode needs an NVIDIA GPU and its driver (libnvcuvid.so.1); without one use `python -m omxcore.robot` " +
-                   "(omxcore.robot.frames, torchcodec); a CPU decoder plugin comes with F-240", a.json, 1)
+    try:
+        ds.set_decoder(decoder)                          # OMX_E_PLUGIN for a name no registered decoder has
+    except e:
+        robot_raise(e, OMX_E_PLUGIN, a.json)
+    var ctx: DeviceContext
+    try:
+        ctx = DeviceContext(api="cpu") if dev == "cpu" else engine_context()    # --device auto: the GPU when there is one
+        decoder_possible(decoder, ctx)                   # a decoder can run here (NVDEC on the GPU, or a CPU plugin)
+    except e:
+        robot_raise(e, OMX_E_NO_GPU, a.json)
+        return
     try:
         check_out_directory(out)
     except e:
@@ -1121,10 +1130,11 @@ def cmd_robot_decode() raises:
     var eps = List[Int](length=n, fill=episode)
     var shape = List[Int]()
     var sidecar = String()
+    var used = String()
     try:
-        var ctx = DeviceContext()
         var buf = frames_at(ds, eps, times, cam, ctx, budget)     # checked against the budget before anything is decoded (OMX_E_BUDGET)
         var hw = ds.frames_size(eps, cam, ctx)
+        used = ds.decoder_name(cam, episode, ctx)
         shape = [n, 3, hw[0], hw[1]]
         var host = List[UInt8](length=n * 3 * hw[0] * hw[1], fill=0)
         ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host.unsafe_ptr())), src_buf=buf)
@@ -1151,7 +1161,8 @@ def cmd_robot_decode() raises:
         ts += ("," if i > 0 else "") + jfloat(times[i])
     print('{"shape":[' + String(shape[0]) + "," + String(shape[1]) + "," + String(shape[2]) + "," + String(shape[3]) + '],"dtype":"uint8","layout":"NCHW","out":' +
           json_string(out) + ',"sidecar":' + (json_string(sidecar) if sidecar.byte_length() > 0 else "null") + ',"dataset":' + json_string(ds.repo) +
-          ',"episode":' + String(episode) + ',"camera":' + json_string(cam) + ',"times":' + ts + '],"decoder":"nvdec","device":"gpu","ms":' +
+          ',"episode":' + String(episode) + ',"camera":' + json_string(cam) + ',"times":' + ts + '],"decoder":' + json_string(used) + ',"device":' +
+          (String('"gpu"') if on_gpu(ctx) else String('"cpu"')) + ',"ms":' +
           String(Float64(perf_counter_ns() - t0) / 1e6) + "}")
 
 

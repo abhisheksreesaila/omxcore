@@ -434,6 +434,9 @@ def test_decode_equals_the_c_api(mx, native, tmp_path):
     if not has_videos(SO100):
         pytest.skip("no SO-100 videos in the cache")
     if not native.nvdec_available():
+        from omxcore.robot import plugins
+        if "dav1d" in [p.name for p in plugins.list("decoder")]:
+            pytest.skip("no NVDEC: decode runs on dav1d here (tests/test_robot_decoders.py::test_mx_decode_with_dav1d)")
         e = error(mx, ["robot", "decode", SO100, "--episode", "3", "--times", "0", "--out", tmp_path / "f.npy"], "OMX_E_NO_GPU")
         assert e["hint"]
         return
@@ -464,7 +467,10 @@ def test_decode_errors(mx, native, tmp_path):
     assert "no episode 999" in e["message"]
     e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--camera", "nope", "--out", out], "OMX_E_ARG")
     assert "has no camera `nope`" in e["message"]
-    error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--decoder", "dav1d", "--out", out], "OMX_E_PLUGIN")
+    e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--decoder", "no_such_decoder", "--out", out], "OMX_E_PLUGIN")
+    assert "no decoder `no_such_decoder`" in e["message"] and "plugins/dav1d" in e["hint"]   # dav1d itself: tests/test_robot_decoders.py
+    e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--device", "tpu", "--out", out], "OMX_E_ARG", status=2)
+    assert "--device is auto, gpu or cpu" in e["message"]
     if not native.nvdec_available():
         pytest.skip("no NVDEC")
     e = error(mx, ["robot", "decode", SO100, "--episode", "1", "--times", "0", "--out", tmp_path / "no" / "f.npy"], "OMX_E_IO")

@@ -87,6 +87,12 @@ _PLUGIN_SIG = {
     "omx_plugin_info_json": (C.c_char_p, [C.c_void_p]),
     "omx_plugin_registry_json": (C.c_char_p, []),
 }
+# ---- decoders (F-240): the decoder choice; a library built before F-240 lacks them (NVDEC only then)
+_DECODER_SIG = {
+    "omx_dataset_set_decoder": (C.c_int32, [C.c_void_p, C.c_char_p]),
+    "omx_video_open_with": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_void_p]),
+    "omx_video_decoder": (C.c_char_p, [C.c_void_p]),
+}
 
 
 def has_arrow() -> bool:
@@ -160,7 +166,7 @@ def lib() -> C.CDLL:
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
-    for name, (res, args) in _PLUGIN_SIG.items():      # F-238
+    for name, (res, args) in list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()):      # F-238, F-240
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
@@ -392,13 +398,24 @@ class DeviceFrames(_Handle):
 
 
 class Video(_Handle):
-    """`omx_video`: one MP4 file, decoded on the GPU (NVDEC); the session is kept between calls."""
+    """`omx_video`: one MP4 file, decoded on the GPU (NVDEC), or by `decoder` ("auto", "nvdec", a decoder plugin's name such as
+    "dav1d": omx_video_open_with, F-240); the session is kept between calls."""
 
-    def __init__(self, path):
+    def __init__(self, path, decoder: str | None = None):
         h = C.c_void_p()
-        _check(lib().omx_video_open(str(path).encode(), C.byref(h)))
+        if decoder is None:
+            _check(lib().omx_video_open(str(path).encode(), C.byref(h)))
+        else:
+            _check(lib().omx_video_open_with(str(path).encode(), str(decoder).encode(), C.byref(h)))
         self._h = h
         self.path = str(path)
+
+    @property
+    def decoder(self) -> str:
+        """The decoder this video runs ("nvdec", "dav1d", ...)."""
+        if not hasattr(lib(), "omx_video_decoder"):
+            return "nvdec"
+        return lib().omx_video_decoder(self._live()).decode()
 
     def close(self):
         if not self.closed:
@@ -590,6 +607,16 @@ class Dataset(_Handle):
     def decoders_open(self) -> int:
         """Video decoders held open now (at most 16: one more closes the least recently used)."""
         return lib().omx_dataset_decoders_open(self._live())
+
+    def set_decoder(self, name: str):
+        """The decoder the frames calls use: "auto" (NVDEC on the GPU, else the best registered plugin), "nvdec", or a decoder
+        plugin's name (PluginNotFoundError for none of that name). A new choice closes the decoders open (F-240)."""
+        h = self._live()
+        if not hasattr(lib(), "omx_dataset_set_decoder"):
+            if name not in ("auto", "nvdec"):
+                raise ArgError(f"this library predates decoder plugins (F-240): decoder `{name}`")
+            return
+        _check(lib().omx_dataset_set_decoder(h, str(name).encode()))
 
     def result(self, query: str, params=None) -> Result:
         h = self._live()

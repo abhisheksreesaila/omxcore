@@ -282,13 +282,12 @@ def test_decode_refusals(robot, ds, monkeypatch):
         ds.decode(3, [])
     with pytest.raises(robot.ArgError, match="needs columns episode_index and timestamp"):
         ds.decode(ds.sql("SELECT episode_index FROM episodes"))
-    with pytest.raises(robot.PluginError, match="no decoder `dav1d`"):
-        ds.decode(3, [0.0], decoder="dav1d")
-    from omxcore.robot import _lib
-    monkeypatch.setattr(_lib, "nvdec_available", lambda: False)
-    with pytest.raises(robot.NoGPUError, match="NVDEC") as e:
-        ds.decode(3, [0.0])
+    with pytest.raises(robot.PluginError, match="no decoder `no_such_decoder`") as e:
+        ds.decode(3, [0.0], decoder="no_such_decoder")
     assert "plugins/dav1d" in e.value.hint
+    # F-240: without NVDEC the decode runs on a CPU decoder plugin (dav1d) when one is registered; with none at all it is
+    # NoGPUError naming plugins/dav1d (tests/test_robot_decoders.py: test_python_decode_without_a_gpu and
+    # test_no_decoder_at_all_is_no_gpu_with_the_hint, with the GPU hidden and an installed library without plugins)
 
 
 def test_decode_over_the_gpu_budget(robot, ds):
