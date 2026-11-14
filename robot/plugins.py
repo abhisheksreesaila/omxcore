@@ -10,6 +10,11 @@ everything, one call gets a plugin by kind and name:
     robot.plugins.register(MyEmbedder())       # an object of your own, adapted into the engine's registry
     robot.plugins.load_library("build/libmyplugin.so")       # a native library now (else found on OMXCORE_PLUGIN_PATH)
 
+>>> robot.plugins.get("embedder", "meancolor").model_id
+'omxcore/meancolor-grid4@1'
+>>> sorted({p.kind for p in robot.plugins.list()})
+['decoder', 'embedder', 'reader']
+
 Where plugins come from:
 - native: the engine's built-ins (reader `lerobot`, decoder `nvdec`) and shared libraries exporting `omx_plugin_entry`,
   found in the folders of OMXCORE_PLUGIN_PATH, `<library folder>/omxcore/plugins/` and a checkout's `plugins/*/build/`
@@ -65,7 +70,10 @@ import threading
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from .dataset import Dataset
 
 import numpy as np
 
@@ -148,7 +156,12 @@ TABLES = {"embedder": EmbedderTable, "reader": ReaderTable, "decoder": DecoderTa
 class PluginInfo:
     """One registry entry. `source`: "builtin", "library" (a native shared library), "registered" (a C program's in-process
     descriptor) or "python" (a Python object adapted into the registry). `facts`: the kind's (embedder model_id / dim /
-    normalized, decoder codecs). `address`: the C descriptor (`const omx_plugin *`)."""
+    normalized, decoder codecs). `address`: the C descriptor (`const omx_plugin *`).
+
+    >>> info = next(p for p in robot.plugins.list("embedder") if p.name == "meancolor")
+    >>> info.source, info.facts["dim"], sorted(info.caps)
+    ('library', 48, ['host_input', 'thread_safe'])
+    """
     kind: str
     name: str
     version: str
@@ -163,7 +176,11 @@ class PluginInfo:
 
 @dataclass(frozen=True)
 class Refusal:
-    """A plugin the registry refused, with the reason (a library on the path, an entry point, a registration)."""
+    """A plugin the registry refused, with the reason (a library on the path, an entry point, a registration).
+
+    >>> all(isinstance(r, robot.plugins.Refusal) and r.reason for r in robot.plugins.refused())
+    True
+    """
     path: str | None
     kind: str | None
     name: str | None
@@ -320,9 +337,18 @@ def _addresses(L) -> dict:
     return out
 
 
-def load_library(path) -> list:
+def load_library(path: str | Path) -> "_builtin_list[PluginInfo]":
     """Load a native plugin library now (every descriptor it returns, or none); returns the PluginInfo of its plugins.
-    `FileError` for a missing file, `PluginError` (the reason from the engine) for one that does not load or breaks a rule."""
+    `FileError` for a missing file, `PluginError` (the reason from the engine) for one that does not load or breaks a rule.
+    A library already registered (the same real path) loads once.
+
+    >>> path = robot.plugins.get("embedder", "meancolor").info.path      # plugins/meancolor/build/libomx_meancolor.so
+    >>> [p.name for p in robot.plugins.load_library(path)]
+    ['meancolor']
+    >>> robot.plugins.load_library("/no/such/libplugin.so")
+    Traceback (most recent call last):
+    omxcore.robot.errors.FileError: OMX_E_IO: ...
+    """
     L = _require_native()
     with _lock:
         _check(L.omx_plugin_load(str(path).encode()))
@@ -334,17 +360,30 @@ def load_library(path) -> list:
 
 @runtime_checkable
 class Embedder(Protocol):
+    """The embedder contract (F-230): `model_id`, `dim`, `normalized`, `embed_frames(frames) -> float32 (n, dim)` for uint8
+    (n, 3, H, W) frames, `embed_text(texts) -> float32 (n, dim)`. A Protocol: `isinstance` checks the names.
+
+    >>> isinstance(robot.plugins.get("embedder", "meancolor"), robot.plugins.Embedder)
+    True
+    """
     model_id: str
     dim: int
     normalized: bool
 
-    def embed_frames(self, frames) -> np.ndarray: ...
+    def embed_frames(self, frames: np.ndarray) -> np.ndarray: ...
 
-    def embed_text(self, texts) -> np.ndarray: ...
+    def embed_text(self, texts: "_builtin_list[str]") -> np.ndarray: ...
 
 
-def check_embedder(e):
-    """Refuse an embedder that does not meet the contract, with the reason."""
+def check_embedder(e: Any) -> Any:
+    """Refuse an embedder that does not meet the contract, with the reason (PluginContractError); returns it unchanged.
+
+    >>> robot.plugins.check_embedder(robot.plugins.get("embedder", "meancolor")).dim
+    48
+    >>> robot.plugins.check_embedder(object())
+    Traceback (most recent call last):
+    omxcore.robot.errors.PluginContractError: OMX_E_PLUGIN: embedder <object object at ...> has no `model_id` ...
+    """
     for attr in ("model_id", "dim", "normalized", "embed_frames", "embed_text"):
         if not hasattr(e, attr):
             raise PluginContractError(f"embedder {e!r} has no `{attr}` (see omxcore.robot.plugins)")
@@ -625,10 +664,22 @@ class _DeviceView:
         return {"shape": self.shape, "typestr": "|u1", "data": (self.ptr, False), "version": 3, "strides": None}
 
 
-def register(obj, *, kind: str | None = None, name: str | None = None):
+def register(obj: Any, *, kind: str | None = None, name: str | None = None) -> Any:
     """Adapt a Python plugin object into the engine's registry (so C and the engine's pipelines call it) and return it.
     `kind` / `name` default to the object's own (needed only for an F-230 embedder without them). `PluginContractError`
-    when it breaks the contract, `PluginError` when the engine refuses it (a kind and name already registered)."""
+    when it breaks the contract, `PluginError` when the engine refuses it (a kind and name already registered).
+
+    >>> class Ones:                                   # an embedder of your own: every frame -> (1, 1, 1)
+    ...     kind, name, version, abi, caps = "embedder", "ones_example", "0.1", 1, {"host_input"}
+    ...     model_id, dim, normalized = "example/ones@1", 3, False
+    ...     def embed_frames(self, frames): return np.ones((len(frames), 3), np.float32)
+    ...     def embed_text(self, texts): raise NotImplementedError
+    >>> e = robot.plugins.register(Ones())
+    >>> robot.plugins.get("embedder", "ones_example") is e
+    True
+    >>> ds.embed(e, episodes=[3]).embedder["model_id"]               # the engine's pipeline calls it
+    'example/ones@1'
+    """
     meta = _meta(obj, kind, name)
     key = (meta["kind"], meta["name"])
     with _lock:
@@ -642,10 +693,15 @@ def register(obj, *, kind: str | None = None, name: str | None = None):
     return obj
 
 
-def descriptor(obj) -> int:
+def descriptor(obj: Any) -> int:
     """F-239: the address of `obj`'s descriptor in the engine's registry, what the engine's pipelines call (`omx_dataset_embed`):
     a NativePlugin's own, or a Python plugin's adapter (registered now when it is not yet). `PluginError` when another plugin of
-    that kind and name is registered (the engine would call that one)."""
+    that kind and name is registered (the engine would call that one).
+
+    >>> m = robot.plugins.get("embedder", "meancolor")
+    >>> robot.plugins.descriptor(m) == m.address
+    True
+    """
     if isinstance(obj, NativePlugin):
         return obj.address
     register(obj)
@@ -661,7 +717,14 @@ def descriptor(obj) -> int:
 class NativePlugin:
     """A plugin in the engine's registry (built in, a library, or a C program's registration): its facts, its descriptor's
     function table (`.table`, the ctypes struct, when `info.table`), and for embedders the Embedder contract over that table
-    (`model_id`, `dim`, `normalized`, `embed_frames(frames)` for uint8 (n, 3, H, W) host arrays, `embed_text(texts)`)."""
+    (`model_id`, `dim`, `normalized`, `embed_frames(frames)` for uint8 (n, 3, H, W) host arrays, `embed_text(texts)`).
+
+    >>> m = robot.plugins.get("embedder", "meancolor")
+    >>> m
+    <NativePlugin embedder meancolor 1.0.0 (library)>
+    >>> m.embed_frames(ds.decode(3, [0.0, 0.5], device="cpu").numpy()).shape
+    (2, 48)
+    """
 
     def __init__(self, info: PluginInfo):
         self.info = info
@@ -673,10 +736,10 @@ class NativePlugin:
             self.dim = int(self.table.info.dim)
             self.normalized = bool(self.table.info.normalized)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<NativePlugin {self.kind} {self.name} {self.version} ({self.info.source})>"
 
-    def lock(self):
+    def lock(self) -> Any:
         """A context manager held around every call into this plugin's table unless it declares thread_safe: the engine's own
         call guard of the plugin (omx_plugin_call_begin / _end), the one its embed and decode calls hold, so Python's calls
         (embed_frames / embed_text take it) and the engine's never overlap inside the plugin. Hold it when calling `.table`
@@ -695,7 +758,8 @@ class NativePlugin:
             msg = _c_message(p.last_error(p.self) or 0)       # read under the call's lock, before another call replaces it
         raise from_status(status, f"{self.kind} plugin `{self.name}`: {msg or 'failed (no message)'}")
 
-    def embed_frames(self, frames) -> np.ndarray:
+    def embed_frames(self, frames: np.ndarray) -> np.ndarray:
+        """The plugin's embed_frames over uint8 (n, 3, H, W) host frames: float32 (n, dim), checked as the engine checks."""
         if self.kind != "embedder" or self.table is None:
             raise PluginContractError(f"{self.kind} plugin `{self.name}` has no embed_frames")
         f = np.ascontiguousarray(frames, dtype=np.uint8)
@@ -734,7 +798,8 @@ class NativePlugin:
                                        f"{norms.min():.4g} .. {norms.max():.4g})")
         _checked.add(self.address)
 
-    def embed_text(self, texts) -> np.ndarray:
+    def embed_text(self, texts: "_builtin_list[str]") -> np.ndarray:
+        """The plugin's embed_text: float32 (n, dim); NotImplementedError for a frames-only plugin (meancolor)."""
         if self.kind != "embedder" or self.table is None or "text" not in self.caps or not self.table.embed_text:
             raise NotImplementedError(f"{self.kind} plugin `{self.name}` does not embed text")
         enc = [t.encode() for t in texts]
@@ -770,8 +835,12 @@ def _checkout_plugin(name: str):
     return importlib.import_module(mod).plugin
 
 
-def import_plugin(name: str = DEFAULT):
-    """The plugin's package (module `omx_<name>`): installed, or from this checkout's plugins/<name>/ (F-230)."""
+def import_plugin(name: str = DEFAULT) -> Any:
+    """The plugin's package (module `omx_<name>`): installed, or from this checkout's plugins/<name>/ (F-230).
+
+    >>> robot.plugins.import_plugin("embeddinggemma").MODEL_ID
+    'google/embeddinggemma-2'
+    """
     if _checkout_plugin(name) is None:
         raise PluginNotFoundError(_not_found_message("embedder", name))
     return importlib.import_module(f"omx_{name}")
@@ -857,10 +926,16 @@ def _native_plugin(kind: str, name: str):
     return NativePlugin(_info_from_json(d, a, set(_python)))
 
 
-def get(kind: str, name: str, **options):
+def get(kind: str, name: str, **options: Any) -> Any:
     """The plugin of `kind` ("embedder", "reader", "decoder") named `name`: a Python plugin object (made from its factory with
     `options` the first time, or again whenever options are given; the first one made is the one the registry holds), or a
-    NativePlugin for one in the engine. `PluginNotFoundError` (a ModuleNotFoundError) when nothing has that name."""
+    NativePlugin for one in the engine. `PluginNotFoundError` (a ModuleNotFoundError) when nothing has that name.
+
+    >>> robot.plugins.get("embedder", "meancolor")
+    <NativePlugin embedder meancolor 1.0.0 (library)>
+    >>> robot.plugins.get("reader", "lerobot").info.source
+    'builtin'
+    """
     if kind not in KINDS:
         raise PluginContractError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     with _lock:
@@ -919,9 +994,15 @@ def _scan_python():
                     _refused.append(Refusal(str(d), None, d.name, f"checkout plugins/{d.name}: {type(e).__name__}: {e}"))
 
 
-def list(kind: str | None = None) -> _builtin_list:
+def list(kind: str | None = None) -> "_builtin_list[PluginInfo]":
     """Every plugin in the registry (built-ins, libraries, C registrations, and the Python plugins, made and registered on
-    the first call), in registration order; `kind` keeps one kind."""
+    the first call), in registration order; `kind` keeps one kind.
+
+    >>> [p.name for p in robot.plugins.list("decoder")][:1]          # the built-in first
+    ['nvdec']
+    >>> "meancolor" in [p.name for p in robot.plugins.list("embedder")]
+    True
+    """
     if kind is not None and kind not in KINDS:
         raise PluginContractError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     _scan_python()
@@ -933,8 +1014,13 @@ def list(kind: str | None = None) -> _builtin_list:
     return [p for p in out if kind is None or p.kind == kind]
 
 
-def refused() -> _builtin_list:
-    """What the registry refused, with the reason: libraries on the path, registrations, and Python entry points."""
+def refused() -> "_builtin_list[Refusal]":
+    """What the registry refused, with the reason: libraries on the path, registrations, and Python entry points
+    (`mx robot plugins` prints the native ones under "refused").
+
+    >>> [r.reason for r in robot.plugins.refused() if not r.reason]
+    []
+    """
     out = []
     L = _native()
     if L is not None:
@@ -943,8 +1029,12 @@ def refused() -> _builtin_list:
     return out + _builtin_list(_refused)
 
 
-def search_path() -> _builtin_list:
-    """The folders the engine scans for plugin libraries, in order."""
+def search_path() -> "_builtin_list[str]":
+    """The folders the engine scans for plugin libraries, in order (OMXCORE_PLUGIN_PATH first, a checkout's plugins/*/build).
+
+    >>> any(p.endswith("plugins/meancolor/build") for p in robot.plugins.search_path())
+    True
+    """
     return _builtin_list(_registry()["search_path"])
 
 
@@ -961,16 +1051,33 @@ def _embedder(name: str = DEFAULT, **kwargs):
     return check_embedder(obj)
 
 
-def load_embedder(name: str = DEFAULT, **kwargs):
+def load_embedder(name: str = DEFAULT, **kwargs: Any) -> Any:
     """Deprecated (one release): `robot.plugins.get("embedder", name)`. A plugin instance by name, made fresh each call:
-    the `omxcore.plugins` entry point, else the older `omxcore.embedders` one, else the checkout's copy."""
+    the `omxcore.plugins` entry point, else the older `omxcore.embedders` one, else the checkout's copy.
+
+    >>> robot.load_embedder("meancolor").model_id                    # warns DeprecationWarning
+    'omxcore/meancolor-grid4@1'
+    """
     warnings.warn("omxcore.robot.plugins.load_embedder is deprecated and goes in the next release: use "
                   "robot.plugins.get(\"embedder\", name)", DeprecationWarning, stacklevel=2)
     return _embedder(name, **kwargs)
 
 
-def embed(ds, episodes=None, fps: float = 1.0, camera=None, model=None, log=print):
-    """The robot pipeline through the default plugin (EmbeddingGemma): a moments table and stats. `model`: a loaded
-    sentence-transformers model to reuse (as before F-230)."""
-    plugin = _embedder(DEFAULT, model=model) if model is not None else _embedder(DEFAULT)
+def embed(ds: "Dataset", episodes: "_builtin_list[int] | None" = None, fps: float = 1.0, camera: str | None = None,
+          model: Any = None, log: Any = print) -> "tuple[Any, dict]":
+    """Deprecated (one release): `ds.embed("embeddinggemma")`. The robot pipeline through the default plugin (EmbeddingGemma):
+    a moments table and stats. `model`: a loaded sentence-transformers model to reuse (as before F-230).
+
+    >>> import torch                                                 # the model runs in the robotics env
+    >>> table, stats = robot.plugins.embed(ds, episodes=[3], log=lambda *a: None)
+    >>> table.num_rows, table.schema.field("vector").type.list_size
+    (13, 768)
+    """
+    # F-242: the registry's instance (a fresh one is refused as a duplicate once list() or get() registered the plugin, and the
+    # engine's pipeline only calls registered descriptors); a caller's own `model` still makes a fresh one
+    plugin = _embedder(DEFAULT, model=model) if model is not None else check_embedder(get("embedder", DEFAULT))
     return plugin.embed_dataset(ds, episodes, fps=fps, camera=camera, log=log)
+
+
+__all__ = ["list", "get", "register", "load_library", "refused", "search_path", "check_embedder", "descriptor",
+           "import_plugin", "load_embedder", "embed", "NativePlugin", "PluginInfo", "Refusal", "Embedder"]

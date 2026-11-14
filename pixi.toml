@@ -32,6 +32,13 @@ test = "bash scripts/run_tests.sh"
 mojo-test = "bash scripts/mojo_test.sh"
 check-gpu = { cmd = "python scripts/_check_gpu.py",           depends-on = ["setup-omxcore"] }
 
+# F-242: the robot quick starts (examples/robot/, docs/design/robot-api.md section 0) from a fresh checkout, on
+# lerobot/svla_so100_pickplace in the Hugging Face cache; each writes its export into build/quickstart/<py|c|sh> (cleared first)
+robot-quickstart-build = "bash examples/robot/build.sh"
+robot-quickstart-py = { cmd = "rm -rf build/quickstart/py && python examples/robot/quickstart.py build/quickstart/py", depends-on = ["robot-quickstart-build"] }
+robot-quickstart-c = { cmd = '''rm -rf build/quickstart/c && build/quickstart/quickstart_c "$(python -c 'import omxcore.robot.hub as h; print(h.resolve("lerobot/svla_so100_pickplace")[0])')" build/quickstart/c''', depends-on = ["robot-quickstart-build"] }
+robot-quickstart-sh = { cmd = "rm -rf build/quickstart/sh && bash examples/robot/quickstart.sh build/quickstart/sh", depends-on = ["robot-quickstart-build"] }
+
 # `import omxcore` from this checkout in every `pixi run`, whatever the folder's name (F-236c: the robotics env had no omxcore)
 [activation]
 scripts = ["scripts/activate_shim.sh"]

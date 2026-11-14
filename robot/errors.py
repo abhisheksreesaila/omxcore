@@ -23,10 +23,19 @@ STATUS = {0: "OMX_OK", -1: "OMX_E_ARG", -2: "OMX_E_HANDLE", -3: "OMX_E_STATE", -
 
 class OmxError(Exception):
     """Every engine failure. `.status` the C status (negative), `.code` its name, `.message` without the code, `.hint` the
-    fix when it is obvious ("" otherwise)."""
+    fix when it is obvious ("" otherwise).
+
+    >>> try:
+    ...     robot.open("/no/such/folder")
+    ... except robot.OmxError as e:          # every engine failure; here a FileError, also a FileNotFoundError
+    ...     print(e.status, e.code, type(e).__name__, isinstance(e, FileNotFoundError))
+    ...     print(e.to_json()["error"]["code"])
+    -5 OMX_E_IO FileError True
+    OMX_E_IO
+    """
     status = -8
 
-    def __init__(self, *args, hint: str = "", status: int | None = None):
+    def __init__(self, *args: object, hint: str = "", status: int | None = None):
         # OmxError(message, hint=..., status=...); EngineError(status, message), the pre-F-234 form, still works
         if len(args) >= 2 and isinstance(args[0], int):
             status, args = args[0], args[1:]
@@ -38,9 +47,10 @@ class OmxError(Exception):
 
     @property
     def code(self) -> str:
+        """The C status's name: "OMX_E_ARG", "OMX_E_IO", ..."""
         return STATUS.get(self.status, str(self.status))
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.code}: {self.message}" + (f"\nhint: {self.hint}" if self.hint else "")
 
     def to_json(self) -> dict:
@@ -49,80 +59,174 @@ class OmxError(Exception):
 
 
 class ArgError(OmxError, ValueError):
-    """OMX_E_ARG: a bad argument (a range, a size, NULL data, a NaN, a time past the end, SQL the engine refuses)."""
+    """OMX_E_ARG: a bad argument (a range, a size, NULL data, a NaN, a time past the end, SQL the engine refuses).
+
+    >>> robot.MomentIndex()
+    Traceback (most recent call last):
+    omxcore.robot.errors.ArgError: OMX_E_ARG: Index(dim=...) or Index(embedder=...): the vectors' width is needed
+    >>> issubclass(robot.ArgError, ValueError)
+    True
+    """
     status = -1
 
 
 class ClosedError(OmxError, ValueError):
-    """OMX_E_HANDLE: a method of a closed object (Python never passes NULL otherwise)."""
+    """OMX_E_HANDLE: a method of a closed object (Python never passes NULL otherwise).
+
+    >>> idx = robot.MomentIndex(dim=4)
+    >>> idx.close()
+    >>> len(idx)
+    Traceback (most recent call last):
+    omxcore.robot.errors.ClosedError: OMX_E_HANDLE: this Index is closed
+    """
     status = -2
 
 
 class StateError(OmxError, RuntimeError):
-    """OMX_E_STATE: the object is not ready for the call (an index not built, not on the GPU)."""
+    """OMX_E_STATE: the object is not ready for the call (an index not built, not on the GPU).
+
+    >>> try:
+    ...     robot.open("lerobot/svla_so100_pickplace").search(like=3)      # no index attached: NoIndexError
+    ... except robot.StateError as e:
+    ...     print(e.code, isinstance(e, RuntimeError))
+    OMX_E_STATE True
+    """
     status = -3
 
 
 class NoIndexError(StateError):
-    """OMX_E_STATE: a dataset with no index attached was asked to search."""
+    """OMX_E_STATE: a dataset with no index attached was asked to search.
+
+    >>> robot.open("lerobot/svla_so100_pickplace").search(like=3)
+    Traceback (most recent call last):
+    omxcore.robot.errors.NoIndexError: OMX_E_STATE: lerobot/svla_so100_pickplace: no index attached
+    hint: ds.use_index(path) (an index saved by `python -m omxcore.robot embed`)
+    """
 
 
 class NoGPUError(OmxError, RuntimeError):
-    """OMX_E_NO_GPU: a GPU or NVDEC was asked for and this machine (or build) has none."""
+    """OMX_E_NO_GPU: a GPU or NVDEC was asked for and this machine (or build) has none.
+
+    Raised by `ds.decode(..., device="cuda")` on a machine without a GPU (the hint names the CPU decoder plugin):
+
+    >>> e = robot.NoGPUError("device `cuda:0`: this machine has no GPU the engine can use")
+    >>> e.code, isinstance(e, RuntimeError)
+    ('OMX_E_NO_GPU', True)
+    """
     status = -4
 
 
 class FileError(OmxError, FileNotFoundError):
-    """OMX_E_IO: a file or folder is missing or unreadable."""
+    """OMX_E_IO: a file or folder is missing or unreadable.
+
+    >>> robot.open("/no/such/folder")
+    Traceback (most recent call last):
+    omxcore.robot.errors.FileError: OMX_E_IO: `/no/such/folder` is not a folder (nor a Hugging Face repo id `org/name`)
+    """
     status = -5
 
 
 class FormatError(OmxError, ValueError):
-    """OMX_E_FORMAT: a malformed or truncated file (MP4, JSON, Parquet), an inconsistent dataset."""
+    """OMX_E_FORMAT: a malformed or truncated file (MP4, JSON, Parquet), an inconsistent dataset.
+
+    >>> import os
+    >>> os.makedirs("bad/meta"); _ = open("bad/meta/info.json", "w").write("{")
+    >>> robot.open("bad")
+    Traceback (most recent call last):
+    omxcore.robot.errors.FormatError: OMX_E_FORMAT: `bad/meta/info.json`: JSON: expected a member name at byte 1
+    """
     status = -6
 
 
 class UnsupportedError(OmxError, NotImplementedError):
-    """OMX_E_UNSUPPORTED: valid input the engine does not handle yet (a codec other than AV1, LeRobot before v3)."""
+    """OMX_E_UNSUPPORTED: valid input the engine does not handle yet (a codec other than AV1, LeRobot before v3).
+
+    >>> robot.open("lerobot/svla_so100_pickplace", device="cuda:1")
+    Traceback (most recent call last):
+    omxcore.robot.errors.UnsupportedError: OMX_E_UNSUPPORTED: device `cuda:1`: the engine runs on its first GPU only ...
+    """
     status = -7
 
 
 class VersionError(UnsupportedError, ValueError):
     """OMX_E_UNSUPPORTED: a LeRobot dataset of another version than v3 (also the ValueError the Python reader raised before
-    F-234)."""
+    F-234).
+
+    >>> import json, os
+    >>> os.makedirs("v2/meta"); _ = open("v2/meta/info.json", "w").write(json.dumps({"codebase_version": "v2.1", "fps": 30}))
+    >>> robot.open("v2")
+    Traceback (most recent call last):
+    omxcore.robot.errors.VersionError: OMX_E_UNSUPPORTED: `v2`: LeRobot v2.1 is not v3
+    hint: convert it with LeRobot's v2.1 -> v3.0 script (lerobot.datasets.v30.convert_dataset_v21_to_v30)
+    """
 
 
 class InternalError(OmxError, RuntimeError):
-    """OMX_E_FAILED: the engine raised past its checks; the message says why."""
+    """OMX_E_FAILED: the engine raised past its checks; the message says why.
+
+    >>> e = robot.InternalError("out of memory for the dictionaries")
+    >>> str(e), isinstance(e, RuntimeError)
+    ('OMX_E_FAILED: out of memory for the dictionaries', True)
+    """
     status = -8
 
 
 class BudgetError(OmxError, MemoryError, ValueError):
     """OMX_E_BUDGET: the call does not fit the GPU memory that can be used now (also the ValueError it was before F-234). `.needed` / `.available` bytes and
-    `.max_frames` (how many frames of this size one call can surely ask for; 0 when not even one fits), -1 when unknown."""
+    `.max_frames` (how many frames of this size one call can surely ask for; 0 when not even one fits), -1 when unknown.
+
+    >>> small = robot.open("lerobot/svla_so100_pickplace", gpu_budget="1M")
+    >>> try:
+    ...     small.decode(3, [0.0, 0.5])
+    ... except robot.BudgetError as e:
+    ...     print(e.needed, e.available, e.max_frames)
+    1843200 1048576 1
+    """
     status = -9
 
-    def __init__(self, *args, needed: int = -1, available: int = -1, max_frames: int = -1, **kw):
+    def __init__(self, *args: object, needed: int = -1, available: int = -1, max_frames: int = -1, **kw: object):
         super().__init__(*args, **kw)
         self.needed, self.available, self.max_frames = int(needed), int(available), int(max_frames)
 
 
 class EmbedderMismatch(OmxError, ValueError):
-    """OMX_E_MISMATCH: an embedder other than the one an index records, or vectors of another width."""
+    """OMX_E_MISMATCH: an embedder other than the one an index records, or vectors of another width.
+
+    >>> robot.MomentIndex(dim=4).search(vector=[1.0, 0.0, 0.0], k=1)
+    Traceback (most recent call last):
+    omxcore.robot.errors.EmbedderMismatch: OMX_E_MISMATCH: a query vector of shape (3,); the index holds 4-wide vectors
+    """
     status = -10
 
 
 class PluginError(OmxError, LookupError):
-    """OMX_E_PLUGIN: a plugin not found, of another ABI, or breaking its contract."""
+    """OMX_E_PLUGIN: a plugin not found, of another ABI, or breaking its contract.
+
+    >>> try:
+    ...     robot.plugins.get("embedder", "no_such_plugin")
+    ... except robot.PluginError as e:          # PluginNotFoundError here
+    ...     print(e.code, type(e).__name__)
+    OMX_E_PLUGIN PluginNotFoundError
+    """
     status = -11
 
 
 class PluginNotFoundError(PluginError, ModuleNotFoundError):
-    """No plugin of that name (also the ModuleNotFoundError it was before F-234)."""
+    """No plugin of that name (also the ModuleNotFoundError it was before F-234).
+
+    >>> robot.plugins.get("embedder", "no_such_plugin")
+    Traceback (most recent call last):
+    omxcore.robot.errors.PluginNotFoundError: OMX_E_PLUGIN: no embedder plugin `no_such_plugin`: ...
+    """
 
 
 class PluginContractError(PluginError, TypeError):
-    """A plugin that does not meet its contract (also the TypeError it was before F-234)."""
+    """A plugin that does not meet its contract (also the TypeError it was before F-234).
+
+    >>> robot.plugins.check_embedder(object())
+    Traceback (most recent call last):
+    omxcore.robot.errors.PluginContractError: OMX_E_PLUGIN: embedder <object object at ...> has no `model_id` ...
+    """
 
 
 MismatchError = EmbedderMismatch
