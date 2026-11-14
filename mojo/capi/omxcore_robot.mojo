@@ -1054,6 +1054,8 @@ def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C"
 def _video_error(m: String) -> Int32:
     if NO_NVDEC_MESSAGE in m:
         return _set_error(OMX_E_NO_GPU, m)
+    if "is outside the dataset folder" in m:                   # the file opened was not the one checked (FileTrust.open)
+        return _set_error(OMX_E_FORMAT, m)
     if "is not supported yet" in m:
         return _set_error(OMX_E_UNSUPPORTED, m)
     return _set_error(OMX_E_FAILED, m)

@@ -655,15 +655,31 @@ static void make_dir(const char *path) {
     CHECK(system(cmd) == 0, "mkdir %s", path);
 }
 
-/* F-227 review: a folder built from SO-100's files (linked), info.json written here. `video_path` NULL: the real template. */
+/* F-227 review: a folder built from SO-100's files, info.json written here. `video_path` NULL: the real template. Each file is a hard
+   link to the cached file (a copy across filesystems), so it is inside the copy: a symbolic link to the cache would be a file outside
+   the dataset folder, which open refuses (F-227 S1, tested below). */
+static void place(const char *src, const char *dst) {
+    char cmd[9000];
+    snprintf(cmd, sizeof cmd, "rm -f '%s' && { ln \"$(realpath '%s')\" '%s' 2>/dev/null || cp -L '%s' '%s'; }", dst, src, dst, src, dst);
+    CHECK(system(cmd) == 0, "place %s", dst);
+}
+
+static void link_to(const char *target, const char *at) {
+    char cmd[9000];
+    snprintf(cmd, sizeof cmd, "rm -f '%s' && mkdir -p \"$(dirname '%s')\" && ln -s \"$(realpath '%s')\" '%s'", at, at, target, at);
+    CHECK(system(cmd) == 0, "link %s", at);
+}
+
 static void make_copy(const char *root, const char *dst, const char *video_path, const char *robot, int link_videos_dir) {
-    char path[4200], cmd[9000];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s' && mkdir -p '%s/meta/episodes/chunk-000' '%s/data/chunk-000' && "
-             "ln -s \"$(realpath '%s/meta/tasks.parquet')\" '%s/meta/tasks.parquet' && "
-             "ln -s \"$(realpath '%s/meta/episodes/chunk-000/file-000.parquet')\" '%s/meta/episodes/chunk-000/file-000.parquet' && "
-             "ln -s \"$(realpath '%s/data/chunk-000/file-000.parquet')\" '%s/data/chunk-000/file-000.parquet'",
-             dst, dst, dst, root, dst, root, dst, root, dst);
+    char path[4200], cmd[9000], a[4200], b[4200];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s' && mkdir -p '%s/meta/episodes/chunk-000' '%s/data/chunk-000'", dst, dst, dst);
     CHECK(system(cmd) == 0, "copy %s", dst);
+    const char *files[] = {"meta/tasks.parquet", "meta/episodes/chunk-000/file-000.parquet", "data/chunk-000/file-000.parquet"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(a, sizeof a, "%s/%s", root, files[i]);
+        snprintf(b, sizeof b, "%s/%s", dst, files[i]);
+        place(a, b);
+    }
     if (link_videos_dir) {                                   /* videos/ a link to a folder outside the copy */
         snprintf(cmd, sizeof cmd, "ln -s \"$(realpath '%s/videos')\" '%s/videos'", root, dst);
         CHECK(system(cmd) == 0, "link videos");
@@ -677,8 +693,8 @@ static void make_copy(const char *root, const char *dst, const char *video_path,
     write_file(path, json, strlen(json));
 }
 
-static void test_broken_datasets(const char *root, const char *scratch) {
-    char dst[4096], path[4200], cmd[9000];
+static void test_broken_datasets(const char *root, const char *scratch, const char *other_mp4) {
+    char dst[4096], path[4200], cmd[9000], a[4200], b[4200];
     omx_dataset *d = NULL;
     snprintf(dst, sizeof dst, "%s/broken", scratch);
     make_copy(root, dst, "../../outside/{video_key}/x.mp4", "so100", 0);
@@ -705,12 +721,45 @@ static void test_broken_datasets(const char *root, const char *scratch) {
     CHECK(omx_dataset_decoders_open(d) == 0, "nothing opened outside the folder");
     FAILS(omx_dataset_sql(d, "SELEC nonsense", NULL, NULL, 0, &(omx_result *){NULL}), OMX_E_ARG, "SQL error at line 1");
     omx_dataset_free(d);
+
+    /* F-227 S1: a file that is itself a link must resolve inside the folder: a Parquet linked to the cached original (outside the copy) is
+       refused at open, a link inside the copy is read, and a video file linked to another dataset's MP4 is refused before NVDEC */
+    const char *pq[] = {"meta/tasks.parquet", "meta/episodes/chunk-000/file-000.parquet", "data/chunk-000/file-000.parquet"};
+    for (int i = 0; i < 3; i++) {
+        make_copy(root, dst, NULL, "so100", 0);
+        snprintf(a, sizeof a, "%s/%s", root, pq[i]);
+        snprintf(b, sizeof b, "%s/%s", dst, pq[i]);
+        link_to(a, b);
+        FAILS(omx_dataset_open(dst, &d), OMX_E_FORMAT, "is outside the dataset folder");
+        CHECK(d == NULL && strstr(omx_last_error(), pq[i]) != NULL, "the refusal names %s: %s", pq[i], omx_last_error());
+    }
+    make_copy(root, dst, NULL, "so100", 0);
+    snprintf(a, sizeof a, "%s/data/chunk-000/file-000.parquet", root);
+    snprintf(b, sizeof b, "%s/store.parquet", dst);
+    place(a, b);
+    snprintf(a, sizeof a, "%s/data/chunk-000/file-000.parquet", dst);
+    link_to(b, a);
+    OK(omx_dataset_open(dst, &d));
+    CHECK(omx_dataset_frame_count(d) == 19631, "a link inside the folder is read");
+    omx_dataset_free(d);
+    if (strcmp(other_mp4, "-") != 0) {
+        snprintf(b, sizeof b, "%s/videos/observation.images.top/chunk-000/file-000.mp4", dst);
+        link_to(other_mp4, b);
+        OK(omx_dataset_open(dst, &d));                      /* open reads no video */
+        FAILS(omx_dataset_frames(d, "observation.images.top", &ep0, &t0, 1, &one, 1), OMX_E_FORMAT, "is outside the dataset folder");
+        FAILS(omx_dataset_frame_size(d, "observation.images.top", 0, hw), OMX_E_FORMAT, "is outside the dataset folder");
+        CHECK(omx_dataset_decoders_open(d) == 0, "no decoder opened on another dataset's MP4");
+        omx_dataset_free(d);
+    }
+    FAILS(omx_dataset_open("/", &d), OMX_E_FORMAT, "root folder");
+    CHECK(d == NULL, "out cleared");
     snprintf(path, sizeof path, "rm -rf '%s'", dst);
     CHECK(system(path) == 0, "clean up");
     printf("ok dataset: paths out of the folder, a NUL, a folder link loop, one C string per value\n");
+    printf("ok dataset: files linked outside the folder, another dataset's MP4, a root of /\n");
 }
 
-static void test_dataset(const char *root, const char *scratch) {
+static void test_dataset(const char *root, const char *scratch, const char *other_mp4) {
     char path[4096];
     omx_dataset *d = (omx_dataset *)1;
     snprintf(path, sizeof path, "%s/no-such-dataset", scratch);
@@ -751,7 +800,7 @@ static void test_dataset(const char *root, const char *scratch) {
         return;
     }
 
-    test_broken_datasets(root, scratch);
+    test_broken_datasets(root, scratch, other_mp4);
     OK(omx_dataset_open(root, &d));
     CHECK(omx_dataset_episodes(d) == 50 && omx_dataset_frame_count(d) == 19631, "SO-100 pick-place: 50 episodes, 19,631 frames");
     CHECK(omx_dataset_fps(d) == 30.0 && strcmp(omx_dataset_robot(d), "so100") == 0, "fps and robot");
@@ -880,7 +929,7 @@ int main(int argc, char **argv) {
     }
     test_vectors();
     test_video(argv[1], argv[2]);
-    test_dataset(argc == 4 ? argv[3] : "-", argv[2]);
+    test_dataset(argc == 4 ? argv[3] : "-", argv[2], argv[1]);
     printf("PASS %d checks (gpu %d, nvdec %d)\n", checks, omx_gpu_available(), omx_nvdec_available());
     return 0;
 }

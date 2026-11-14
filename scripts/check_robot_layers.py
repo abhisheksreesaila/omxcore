@@ -24,7 +24,7 @@ LAYERS = {
     "video/decoder": 3, "video/nvdec": 3,
     "video/mp4": 2, "video/convert": 2,
     "plugins": 1,
-    "json": 0, "errors": 0,
+    "json": 0, "errors": 0, "trust": 0,
 }
 # (importer, imported) the design forbids, still needed by today's code: the ticket that removes each
 PENDING = {

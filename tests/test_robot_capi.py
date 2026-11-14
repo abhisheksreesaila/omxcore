@@ -74,6 +74,7 @@ def test_c_program_exercises_every_function(c_test, tmp_path):
         assert "device frames equal the host frames" in r.stdout and "truncated to" in r.stdout
     if so is not None:
         assert "ok dataset: SQL per task" in r.stdout and "ok dataset: paths out of the folder" in r.stdout
+        assert "ok dataset: files linked outside the folder" in r.stdout
 
 
 def test_header_compiles_as_cpp(lib, tmp_path):

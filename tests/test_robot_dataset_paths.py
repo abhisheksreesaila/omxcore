@@ -1,8 +1,11 @@
 """F-227 review: a LeRobot dataset folder is untrusted input. Broken folders are built at test time in tmp_path from the
-SO-100 pick-place snapshot (its files linked, as a Hugging Face snapshot links its files into blobs/; nothing is written to
-the cache), and opened through the C interface (omxcore.robot.native.Dataset):
+SO-100 pick-place snapshot (its files hard-linked, or copied across filesystems, so they are inside the copy; nothing is
+written to the cache), and opened through the C interface (omxcore.robot.native.Dataset):
 - paths from info.json (video_path with each camera key, data_path) that are absolute or have a `..` part, a backslash or
   a NUL are OMX_E_FORMAT at open; a video file whose folder resolves outside the dataset folder is OMX_E_FORMAT at frames;
+- F-227 S1: a file that is itself a symbolic link is read only when it resolves inside the dataset folder, or, for a
+  Hugging Face snapshot, into that repo's blobs/: info.json or a Parquet file linked outside is OMX_E_FORMAT at open, a
+  video file linked to another dataset's MP4 is OMX_E_FORMAT at frames; a root of `/` is refused;
 - a folder that is a link is not entered when the Parquet files are found (a link back up read the same file 41 times);
   the walk is capped in depth and in files;
 - a \\u0000 or bad UTF-8 in info.json is OMX_E_FORMAT naming the file;
@@ -12,6 +15,7 @@ the cache), and opened through the C interface (omxcore.robot.native.Dataset):
 """
 import json
 import os
+import shutil
 
 import numpy as np
 import pyarrow as pa
@@ -43,24 +47,34 @@ def info_of(snap):
 
 
 def link(src, dst):
+    """`dst` a symbolic link to `src`'s real file."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     os.symlink(os.path.realpath(src), dst)
 
 
+def place(src, dst):
+    """`dst` a hard link to `src`'s real file (a copy across filesystems): a file inside the folder `dst` is in."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(os.path.realpath(src), dst)
+    except OSError:
+        shutil.copyfile(os.path.realpath(src), dst)
+
+
 def make(snap, root, info=None, videos=True, data=True):
-    """A copy of the snapshot in `root`: real folders, every file a link to the cached one, info.json written from `info`."""
+    """A copy of the snapshot in `root`: real folders, every file placed (hard-linked), info.json written from `info`."""
     (root / "meta").mkdir(parents=True)
     text = info if isinstance(info, (str, bytes)) else json.dumps(info if info is not None else info_of(snap))
     (root / "meta" / "info.json").write_bytes(text.encode() if isinstance(text, str) else text)
-    link(snap / "meta" / "tasks.parquet", root / "meta" / "tasks.parquet")
+    place(snap / "meta" / "tasks.parquet", root / "meta" / "tasks.parquet")
     for f in (snap / "meta" / "episodes").rglob("*.parquet"):
-        link(f, root / f.relative_to(snap))
+        place(f, root / f.relative_to(snap))
     if data:
         for f in (snap / "data").rglob("*.parquet"):
-            link(f, root / f.relative_to(snap))
+            place(f, root / f.relative_to(snap))
     if videos:
         for f in (snap / "videos").rglob("*.mp4"):
-            link(f, root / f.relative_to(snap))
+            place(f, root / f.relative_to(snap))
     return root
 
 
@@ -252,10 +266,12 @@ def test_at_most_16_decoders_and_more_files_than_that(native, snap, tmp_path):
     os.unlink(dst)
     pq.write_table(ep.set_column(k, ep.schema.field(k), files), dst)
     (mp4,) = sorted((snap / "videos" / TOP).rglob("*.mp4"))
-    for i in range(20):
-        link(mp4, root / "videos" / TOP / "chunk-000" / f"file-{i:03d}.mp4")
+    first = root / "videos" / TOP / "chunk-000" / "file-000.mp4"
+    place(mp4, first)                                       # one file inside the copy, the other 19 links to it (inside too)
+    for i in range(1, 20):
+        os.symlink(first, root / "videos" / TOP / "chunk-000" / f"file-{i:03d}.mp4")
     for cam_mp4 in sorted((snap / "videos" / "observation.images.wrist").rglob("*.mp4")):
-        link(cam_mp4, root / cam_mp4.relative_to(snap))
+        place(cam_mp4, root / cam_mp4.relative_to(snap))
     many = native.Dataset(root)
     one = native.Dataset(snap)
     rows = [(e, 0.3 * (e % 4)) for e in range(40)]
@@ -266,3 +282,107 @@ def test_at_most_16_decoders_and_more_files_than_that(native, snap, tmp_path):
     assert many.decoders_open == 16 and np.array_equal(got2, got[::-1])
     many.close()
     one.close()
+
+
+# ---- F-227 S1: files that are links ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("rel", ["meta/info.json", "meta/tasks.parquet", "meta/episodes/chunk-000/file-000.parquet",
+                                 "data/chunk-000/file-000.parquet"])
+def test_a_file_linked_outside_the_folder_is_refused(native, snap, tmp_path, rel):
+    """The file a link (here to the cached original, outside the copy; an extracted tarball's link could name any file the user
+    can read): OMX_E_FORMAT at open, naming the file."""
+    root = make(snap, tmp_path / "d")
+    os.unlink(root / rel)
+    link(snap / rel, root / rel)
+    msg = refused(native, root, "is outside the dataset folder", "refused")
+    assert rel in msg, msg
+
+
+def test_an_outside_parquet_reached_through_a_link_chain_is_refused(native, snap, tmp_path):
+    """A link to a link inside the folder that itself points outside: the real path decides, not the first link."""
+    root = make(snap, tmp_path / "d")
+    rel = "data/chunk-000/file-000.parquet"
+    link(snap / rel, tmp_path / "outside.parquet")
+    os.unlink(root / rel)
+    os.symlink(tmp_path / "outside.parquet", root / "data" / "chunk-000" / "hop.parquet.lnk")
+    os.symlink(root / "data" / "chunk-000" / "hop.parquet.lnk", root / rel)
+    refused(native, root, "is outside the dataset folder")
+
+
+def test_a_link_inside_the_folder_is_read(native, snap, tmp_path):
+    root = make(snap, tmp_path / "d")
+    rel = "data/chunk-000/file-000.parquet"
+    os.rename(root / rel, root / "store.parquet")
+    os.symlink(root / "store.parquet", root / rel)
+    ds = native.Dataset(root)
+    assert ds.frame_count == 19631
+    ds.close()
+
+
+def other_mp4():
+    from capi_common import libero_mp4
+    return libero_mp4()
+
+
+def test_a_video_linked_to_another_datasets_mp4_is_refused(native, snap, tmp_path):
+    """videos/<top>/chunk-000/file-000.mp4 a link to LIBERO's MP4: open reads no video, so it opens; frames and frame_size are
+    OMX_E_FORMAT before a decoder is opened (no NVDEC needed)."""
+    mp4 = other_mp4()
+    if mp4 is None:
+        pytest.skip("LeRobot LIBERO is not in the Hugging Face cache")
+    root = make(snap, tmp_path / "d", videos=False)
+    link(mp4, root / "videos" / TOP / "chunk-000" / "file-000.mp4")
+    ds = native.Dataset(root)
+    for call in (lambda: ds.frames(0, [0.0], TOP), lambda: ds.frame_size(TOP, 0)):
+        with pytest.raises(native.EngineError, match="OMX_E_FORMAT") as e:
+            call()
+        assert "is outside the dataset folder" in str(e.value) and "file-000.mp4" in str(e.value)
+    assert ds.decoders_open == 0
+    ds.close()
+
+
+def hf_layout(snap, hub, name="datasets--test--so100"):
+    """`snap` rebuilt as a Hugging Face snapshot under `hub`: every file a link `../../blobs/<n>` into the repo's blobs/, which hold
+    the files (placed). Returns the snapshot folder."""
+    repo = hub / name
+    root = repo / "snapshots" / "rev1"
+    (repo / "blobs").mkdir(parents=True)
+    n = 0
+    for f in sorted(p for p in snap.rglob("*") if p.is_file() and not p.is_dir()):
+        rel = f.relative_to(snap)
+        if rel.parts[0] not in ("meta", "data", "videos"):
+            continue
+        n += 1
+        place(f, repo / "blobs" / f"b{n:04d}")
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(os.path.relpath(repo / "blobs" / f"b{n:04d}", dst.parent), dst)
+    return root
+
+
+def test_a_hugging_face_snapshot_layout_opens_and_its_links_are_checked(native, snap, tmp_path):
+    """Files linked into the same repo's blobs/ are read (a real snapshot); a file linked into another repo's blobs/ is refused."""
+    root = hf_layout(snap, tmp_path / "hub")
+    ds = native.Dataset(root)
+    assert (ds.frame_count, ds.episodes) == (19631, 50)
+    ds.close()
+    other = tmp_path / "hub" / "datasets--other--set" / "blobs"
+    other.mkdir(parents=True)
+    rel = "data/chunk-000/file-000.parquet"
+    place(snap / rel, other / "x")
+    os.unlink(root / rel)
+    os.symlink(os.path.relpath(other / "x", (root / rel).parent), root / rel)
+    refused(native, root, "is outside the dataset folder")
+
+
+def test_the_real_snapshot_opens(native, snap):
+    """The Hugging Face cache's own snapshot (each file a link into blobs/, on some installs on into the hub-wide store)."""
+    ds = native.Dataset(snap)
+    assert (ds.frame_count, ds.episodes, ds.robot) == (19631, 50, "so100")
+    ds.close()
+
+
+def test_a_root_of_slash_is_refused(native, tmp_path):
+    os.symlink("/", tmp_path / "slash")
+    for p in ("/", tmp_path / "slash"):
+        refused(native, p, "root folder")
