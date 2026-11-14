@@ -33,6 +33,7 @@ No module of robot/ is imported (the core sits below it, scripts/check_robot_lay
 ("out of memory ..."), and the C binding codes them.
 """
 from std.ffi import external_call
+from std.sys import CompilationTarget
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN, VECTOR_MAX_DIM
@@ -567,12 +568,20 @@ def column_data(t: SharedTable, c: Int) -> Int:
 # streams cannot be read); a schema returned without one is refused (and cannot be freed). End of stream is a batch returned
 # released (release NULL), as the spec says. Bounds: IMPORT_MAX_BATCHES batches, IMPORT_MAX_ROWS rows, IMPORT_MAX_COLUMNS columns,
 # IMPORT_MAX_WORD bytes a text value: a producer that never ends is cut off.
+#
+# The memory budget (F-241b): before any value of a batch is read, the rows so far plus the batch's, times the bytes a row of
+# the stream's columns takes in the engine (`_row_bytes`: 8 a value and 1 of validity a column, 8 more for a DECIMAL, 4 a float
+# of a vector), must fit `import_budget()` (half the host's memory, at most IMPORT_MAX_BYTES); text bytes, a list's values and a
+# dictionary's words are checked against it too once their offsets are known. A length is all a producer states about its
+# buffers, so a stream claiming more is refused as malformed (IMPORT_MALFORMED): either its lengths run past its buffers (a
+# 3-row null column relabelled 2^31 rows) or the table is too large to import whole, which no reader table should be.
 
 comptime IMPORT_MALFORMED = 1
 comptime IMPORT_PRODUCER = 2
 comptime IMPORT_UNSUPPORTED = 3
 comptime IMPORT_MAX_BATCHES = 1 << 24
-comptime IMPORT_MAX_ROWS = 1 << 36
+comptime IMPORT_MAX_ROWS = 1 << 31
+comptime IMPORT_MAX_BYTES = 1 << 34            # 16 GiB: the most memory one imported table may take (import_budget)
 comptime IMPORT_MAX_COLUMNS = 65536
 comptime IMPORT_MAX_WORD = 1 << 30
 comptime _MAX_LEN = 1 << 40               # any length or offset beyond is refused: no sum below can overflow
@@ -604,6 +613,36 @@ comptime _F_LIST = 12
 def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
     var a = addr
     return UnsafePointer(to=a).bitcast[FT]()[]      # lifetime: ok (read here, at once)
+
+
+def import_budget() -> Int:
+    """The bytes one imported table may take in the engine's columns: half the host's physical memory, at most IMPORT_MAX_BYTES
+    (IMPORT_MAX_BYTES when the memory cannot be told)."""
+    var pages: Int
+    var size: Int
+    comptime if CompilationTarget.is_linux():
+        pages = external_call["sysconf", Int](Int32(85))         # _SC_PHYS_PAGES
+        size = external_call["sysconf", Int](Int32(30))          # _SC_PAGESIZE
+    else:
+        pages = external_call["sysconf", Int](Int32(200))        # Darwin's _SC_PHYS_PAGES
+        size = external_call["sysconf", Int](Int32(29))          # Darwin's _SC_PAGESIZE
+    if pages <= 0 or size <= 0:
+        return IMPORT_MAX_BYTES
+    return min(Int(Float64(pages) * Float64(size) / 2.0), IMPORT_MAX_BYTES)
+
+
+def _gb(b: Float64) -> String:
+    return String(Float64(Int(b / 1e7)) / 100.0) + " GB"
+
+
+def _over_budget(what: String, bytes: Float64, mut why: Int) raises:
+    """Refuses (IMPORT_MALFORMED) `bytes` past import_budget() before anything of them is read."""
+    var budget = import_budget()
+    if bytes > Float64(budget):
+        why = IMPORT_MALFORMED
+        raise Error(what + " would take " + _gb(bytes) + " in the engine's columns, more than the import's budget of " +
+                    _gb(Float64(budget)) + " (half this machine's memory, at most 16 GiB): lengths past their buffers, or a table " +
+                    "too large to import whole")
 
 
 def _u8(p: Int) -> Int:
@@ -1032,6 +1071,8 @@ def _column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut why: Int
         var w = 8 if sp.text_wide else 4
         var offs = nd.buffer(1)
         var last = _offsets(offs, w, base, n, _MAX_LEN, what, why)
+        _over_budget(what + "'s " + String(last - Int(_int_at(offs, base, w, True))) + " text bytes",
+                     Float64(last - Int(_int_at(offs, base, w, True))), why)
         var data = nd.data(2, last - Int(_int_at(offs, base, w, True)), what, why)
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
@@ -1045,7 +1086,12 @@ def _column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut why: Int
         var d = _Node(nd.dictionary, what + "'s dictionary", 3, 0, why)
         var dw = 8 if sp.text_wide else 4
         var doffs = d.buffer(1)
-        _ = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, what + "'s dictionary", why)
+        if d.length > IMPORT_MAX_ROWS:
+            why = IMPORT_MALFORMED
+            raise Error(what + "'s dictionary holds " + String(d.length) + " words (at most " + String(IMPORT_MAX_ROWS) + ")")
+        _over_budget(what + "'s dictionary of " + String(d.length) + " words", Float64(d.length) * Float64(8 + dw), why)
+        var dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, what + "'s dictionary", why)
+        _over_budget(what + "'s dictionary's " + String(dlast) + " text bytes", Float64(dlast - Int(_int_at(doffs, d.offset, dw, True))), why)
         var ddata = d.data(2, d.length, what + "'s dictionary", why)
         var dvalid = d.validity(what + "'s dictionary", why)
         var remap = List[Int](length=d.length, fill=-1)
@@ -1074,7 +1120,9 @@ def _column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut why: Int
             kid.need((base + n) * sp.dim, what + "'s values", why)
         else:
             offs = nd.buffer(1)
-            _ = _offsets(offs, sp.width, base, n, kid.length, what, why)
+            var vlast = _offsets(offs, sp.width, base, n, kid.length, what, why)
+            _over_budget(what + "'s " + String(vlast - Int(_int_at(offs, base, sp.width, True))) + " vector values",
+                         Float64(len(t.cols[c].vecs) + vlast - Int(_int_at(offs, base, sp.width, True))) * 4.0, why)
         if vals == 0 and kid.length > 0:
             why = IMPORT_MALFORMED
             raise Error(what + "'s values: buffer 1 is NULL")
@@ -1146,6 +1194,17 @@ def _column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut why: Int
             _push_wide(t, c, lo, hi, True)
 
 
+def _row_bytes(sp: _Spec) -> Int:
+    """The bytes one row of the column takes in the engine (a value, its validity, a DECIMAL's high word, a vector's floats; text
+    and a list's values whose width is not known yet are checked against the budget once their offsets are read)."""
+    var b = 9
+    if sp.src == _F_DEC:
+        b += 8
+    elif sp.src == _F_FSL or sp.src == _F_LIST:
+        b += 4 * sp.dim
+    return b
+
+
 def _batch(mut t: Table, mut specs: List[_Spec], a: Int, rows_before: Int, mut why: Int) raises -> Int:
     """One batch (a struct array, one child a column) appended; returns its rows."""
     var nd = _Node(a, "a batch", 1, len(specs), why)
@@ -1156,6 +1215,11 @@ def _batch(mut t: Table, mut specs: List[_Spec], a: Int, rows_before: Int, mut w
     if rows_before + n > IMPORT_MAX_ROWS:
         why = IMPORT_MALFORMED
         raise Error("the stream holds more than " + String(IMPORT_MAX_ROWS) + " rows: refused")
+    var per_row = 0
+    for c in range(len(specs)):
+        per_row += _row_bytes(specs[c])
+    _over_budget("the stream's " + String(rows_before + n) + " rows of " + String(len(specs)) + " columns", Float64(rows_before + n) *
+                 Float64(per_row), why)
     for c in range(len(specs)):
         ref sp = specs[c]
         _column(t, sp, nd.child(c), nd.offset, n, why)

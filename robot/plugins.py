@@ -464,6 +464,12 @@ class _Adapter:
         C.memmove(self._err(), msg + b"\0", len(msg) + 1)
         return _status_of(e)
 
+    def _fail_reader(self, e: BaseException) -> int:
+        """A reader callback's failure (F-241b): an OmxError keeps its own code (a reader raises FormatError for a bad file,
+        ArgError for a bad option), anything else is the plugin's fault (OMX_E_PLUGIN), never ARG or FAILED by its type."""
+        self._fail(e)
+        return e.status if isinstance(e, OmxError) else PluginError.status
+
     def _embed_frames(self, _self, view, out) -> int:
         try:
             v = view.contents
@@ -529,7 +535,7 @@ class _Adapter:
             out[0] = h
             return 0
         except BaseException as e:
-            return self._fail(e)
+            return self._fail_reader(e)
 
     def _info(self, _self, source, out) -> int:
         try:
@@ -541,7 +547,7 @@ class _Adapter:
             out[0] = entry[1]
             return 0
         except BaseException as e:
-            return self._fail(e)
+            return self._fail_reader(e)
 
     def _table(self, _self, source, name, out) -> int:
         try:
@@ -560,7 +566,7 @@ class _Adapter:
             t._export_to_c(int(out))
             return 0
         except BaseException as e:
-            return self._fail(e)
+            return self._fail_reader(e)
 
     def _decode(self, _self, source, camera, episodes, times, n, dst, dst_bytes) -> int:
         try:
@@ -569,13 +575,15 @@ class _Adapter:
             eps = np.ctypeslib.as_array((C.c_int64 * n).from_address(episodes)).copy() if n else np.empty(0, np.int64)
             ts = np.ctypeslib.as_array((C.c_double * n).from_address(times)).copy() if n else np.empty(0, np.float64)
             px = np.ascontiguousarray(entry[0].decode(camera.decode(), eps, ts), dtype=np.uint8)
-            if px.ndim != 4 or px.shape[0] != n or px.shape[1] != 3 or px.nbytes != int(dst_bytes):
-                raise PluginContractError(f"reader `{self.meta['name']}`: decode returned shape {px.shape}, not ({n}, 3, H, W) "
+            h, w = entry[0].frame_size(camera.decode(), int(eps[0])) if n else (0, 0)
+            if px.ndim != 4 or px.shape[0] != n or px.shape[1] != 3 or px.nbytes != int(dst_bytes) or \
+                    (n and tuple(px.shape[2:]) != (int(h), int(w))):
+                raise PluginContractError(f"reader `{self.meta['name']}`: decode returned shape {px.shape}, not ({n}, 3, {h}, {w}) "
                                           f"of {int(dst_bytes)} bytes (H, W as frame_size gives)")
             C.memmove(dst, px.ctypes.data, px.nbytes)
             return 0
         except BaseException as e:
-            return self._fail(e)
+            return self._fail_reader(e)
 
     def _frame_size(self, _self, source, camera, episode, out) -> int:
         try:
@@ -584,7 +592,7 @@ class _Adapter:
             out[0], out[1] = int(h), int(w)
             return 0
         except BaseException as e:
-            return self._fail(e)
+            return self._fail_reader(e)
 
     def _close(self, _self, source):
         try:

@@ -200,3 +200,62 @@ def test_probe_options_and_bad_files(robot, tmp_path):
         f["observations/images/other"] = np.zeros((2, H, W, 3), np.uint8)
     with pytest.raises(ValueError, match="other cameras"):
         robot.open(str(good), reader="aloha_hdf5")
+
+
+# ---- F-241b: malformed files are FormatErrors naming the file; a refused folder leaves no file open -------------------
+
+def _second_episode(folder: Path, kind: str):
+    """A good episode_0 and a malformed episode_1 of `kind`."""
+    make_aloha(folder, lengths=(4,))
+    p = folder / "episode_1.hdf5"
+    if kind == "junk":
+        p.write_bytes(b"\x89HDF\r\n\x1a\n" + b"\0" * 64)             # HDF5's signature, then nothing
+        return
+    with h5py.File(p, "w") as f:
+        T = 4
+        f["observations/images/angle"] = np.zeros((T, H, W, 3), np.uint8)
+        f["observations/images/top"] = np.zeros((T, H, W, 3), np.uint8)
+        f["observations/qvel"] = np.zeros((T, 14))
+        if kind != "no_action":
+            f["action"] = np.zeros((T, 14))
+        if kind == "short_qpos":
+            f["observations/qpos"] = np.zeros((T - 1, 14))
+        elif kind == "square_qpos":
+            f["observations/qpos"] = np.zeros((T, 7, 7))               # 49 a frame next to episode_0's 14
+        elif kind == "narrow_qpos":
+            f["observations/qpos"] = np.zeros((T, 7))
+        else:
+            f["observations/qpos"] = np.zeros((T, 14))
+
+
+@pytest.mark.parametrize("kind, word", [("no_action", "episode_1.hdf5: no /action"), ("short_qpos", "episode_1.hdf5: observations/qpos has 3 rows"),
+                                        ("junk", "episode_1.hdf5: not an HDF5 file"),
+                                        ("square_qpos", r"episode_1.hdf5: observations/qpos is \(T, 7, 7\) a frame, episode_0.hdf5's is \(T, 14\)"),
+                                        ("narrow_qpos", r"episode_1.hdf5: observations/qpos is \(T, 7\) a frame")])
+def test_a_malformed_episode_file_is_a_format_error_naming_it(robot, tmp_path, kind, word):
+    d = tmp_path / f"bad_{kind}"
+    _second_episode(d, kind)
+    with pytest.raises(robot.FormatError, match=word) as ei:
+        robot.open(str(d), reader="aloha_hdf5")
+    assert ei.value.status == -6                                       # not ARG / FAILED: the file's fault
+
+
+def test_a_refused_folder_closes_its_files(tmp_path):
+    sys.path.insert(0, str(ROOT / "plugins" / "aloha_hdf5"))
+    import omx_aloha_hdf5 as aloha_mod
+    from omxcore.robot.errors import FormatError
+    d = tmp_path / "bad_close"
+    _second_episode(d, "short_qpos")
+    opened = []
+    real = h5py.File
+
+    def spy(*a, **k):
+        f = real(*a, **k)
+        opened.append(f)
+        return f
+    r = aloha_mod.plugin()
+    import unittest.mock as mock
+    with mock.patch.object(h5py, "File", spy):
+        with pytest.raises(FormatError):
+            r.open(str(d), None)
+    assert len(opened) == 2 and not any(bool(f.id.valid) for f in opened)      # both files closed

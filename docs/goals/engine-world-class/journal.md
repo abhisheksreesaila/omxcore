@@ -59,3 +59,4 @@
 - F-231b merged (cc34c5f): mx rebuilt; 400 default + 125 robotics CLI / robot tests pass on main; review started.
 - F-236c review FAIL (exit crash with an export in a reference cycle); fixed in main with an atexit pin + 3 should-fixes; 374 default + 72 robotics tests pass; re-review started.
 - F-231b review FAIL (--phrase unwritten row passes; temp files on Ctrl-C; SELECT ? SIGILL from F-225); F-231c started.
+- 2026-11-14 · F-241b (t3/3e1ec93c): reader tables checked against each other for every reader incl. lerobot (unlisted episode, length != frame count / < 0 / NULL, non-finite timestamp or <camera>.ts; no real HF LeRobot set tripped it); Arrow import capped at 2^31 rows and a host budget (half the RAM, <= 16 GiB) before any value is read; Python reader exceptions -> OMX_E_PLUGIN unless an OmxError; aloha_hdf5 FormatErrors naming the file, whole shape compared, files closed on refusal; decode checks H x W; docs: hanging probe, unclamped own-frames times.

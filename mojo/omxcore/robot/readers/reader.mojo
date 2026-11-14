@@ -14,12 +14,16 @@ column type the engine does not hold OMX_E_UNSUPPORTED). `check_tables` then req
   frames    episode_index INT, frame_index INT, timestamp FLOAT, index INT, task_index INT; with OMX_CAP_VIDEO_REFS, per camera
             `<camera>.file` TEXT and `<camera>.ts` FLOAT;
   tasks     task_index INT, task TEXT.
+and `check_consistency` the tables against each other (F-241b; OMX_E_FORMAT naming the reader): every frame's episode_index listed
+in `episodes`; each episode's `length` present, 0 or more, and equal to its frames' count; every `timestamp` present and finite;
+a frame with a `<camera>.file` has a present, finite `<camera>.ts`.
 
 Video: a VIDEO_REFS reader's `<camera>.file` paths become the Dataset's video refs (one file per episode and camera; the span from
 `<camera>.ts - timestamp` of the episode's first frame, for length / fps seconds), decoded by the engine's decoders like LeRobot's.
 Every path a reader reports must be relative without a `..` part, a backslash or a NUL, or absolute; either way, links resolved, it
 must be inside the dataset folder (`FileTrust`, robot/trust.mojo, the LeRobot rule): anything else is refused at open (OMX_E_FORMAT).
-An OWN_FRAMES reader keeps its source open in the Dataset, whose frames calls ask its `decode` (robot/dataset.mojo). A reader with
+An OWN_FRAMES reader keeps its source open in the Dataset, whose frames calls ask its `decode` (robot/dataset.mojo) with the
+caller's times as given (not clamped into the episode: the reader picks a frame for any time, as aloha_hdf5 clamps). A reader with
 neither cap and cameras in its info is refused.
 
 Every call into a plugin goes between plugin_call_begin / end (one thread at a time unless OMX_CAP_THREAD_SAFE, F-238), the stream's
@@ -210,6 +214,61 @@ def check_tables(ds: Dataset, reader: String) raises:
     if tc >= 0:
         _ = _need(ep, reader, "episodes", "task", "TEXT", "the episode's task")
     check_frames_tasks(ds.frames, ds.tasks, reader)
+    check_consistency(ds, reader)
+
+
+def _finite(x: Float64) -> Bool:
+    return x - x == 0.0                                  # NaN and +-inf give NaN
+
+
+def check_consistency(ds: Dataset, reader: String) raises:
+    """The rules that tie a reader's tables together, for every reader (the built-in LeRobot one too; F-241b), OMX_E_FORMAT naming
+    the reader: every frame names an episode its `episodes` table lists; each episode's `length` is present, 0 or more, and its
+    frames' count; every frame's `timestamp` is present and finite; per camera, a frame with a `<camera>.file` has a present,
+    finite `<camera>.ts`. Needs the columns check_tables asks for and `ds._ep_index` (episode_index -> episodes row)."""
+    var who = "reader `" + reader + "`: "
+    var ep = ds.episodes
+    var fr = ds.frames
+    var ei = ep.index("episode_index")
+    var lc = ep.index("length")
+    var fe = fr.index("episode_index")
+    var ft = fr.index("timestamp")
+    var ne = ep.rows()
+    var count = List[Int](length=ne, fill=0)
+    for r in range(fr.rows()):
+        if fr.is_null(fe, r):
+            raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " has no episode_index (every frame is in an episode)")
+        var e = Int(fr.get(fe, r))
+        var row = ds._ep_index.get(e, -1)
+        if row < 0:
+            raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " names episode " + String(e) + ", which its episodes table does not list")
+        count[row] += 1
+        if fr.is_null(ft, r) or not _finite(fr.get_float(ft, r)):
+            raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(e) + ") has timestamp " +
+                       (String("NULL") if fr.is_null(ft, r) else String(fr.get_float(ft, r))) + " (seconds from the episode's start: a finite number)")
+    for r in range(ne):
+        var e = ep.get(ei, r)
+        if ep.is_null(lc, r):
+            raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has no length (its frames: " + String(count[r]) + ")")
+        var n = ep.get(lc, r)
+        if n < 0:
+            raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has length " + String(n) + " (frames: 0 or more)")
+        if Int(n) != count[r]:
+            raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has length " + String(n) + " but its frames table holds " +
+                       String(count[r]) + " of its frames (a length is the episode's frame count)")
+    for k in range(len(ds.cameras)):
+        var cam = ds.cameras[k]
+        var fc = fr.index(cam + ".file")
+        var tc = fr.index(cam + ".ts")
+        if fc < 0 or tc < 0 or fr.kind(tc) != FLOAT:
+            continue                                     # (a VIDEO_REFS reader without them is refused by _video_refs; OWN_FRAMES has none)
+        for r in range(fr.rows()):
+            if fr.is_null(fc, r):
+                continue
+            if fr.is_null(tc, r) or not _finite(fr.get_float(tc, r)):
+                raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(fr.get(fe, r)) + ") names a `" + cam +
+                           ".file` with `" + cam + ".ts` " + (String("NULL") if fr.is_null(tc, r) else String(fr.get_float(tc, r))) +
+                           " (the frame's time in that file: a finite number)")
 
 
 # ---- a plugin's dataset -----------------------------------------------------------------------------------------------
@@ -412,6 +471,7 @@ def open_with_plugin(e: ReaderEntry, path: String, options_json: String) raises 
         check_episodes(ep, e.name)                      # before the engine's own columns go in: a miss names what the reader gave
         check_frames_tasks(ds.frames, ds.tasks, e.name)
         _episode_columns(ds, ep^)
+        check_consistency(ds, e.name)                   # the tables against each other, before any span is made from them
         ds.total_episodes = ds.episodes.rows()
         ds.total_frames = ds.frames.rows()
         if own:

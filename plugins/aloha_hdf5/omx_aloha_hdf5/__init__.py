@@ -16,7 +16,9 @@ Tables: episodes (episode_index, length, task, file), frames (episode_index, fra
 task_index, then observation.state = qpos, observation.velocity = qvel, observation.effort, action, base_action as float32
 vectors when the files hold them), tasks (task_index 0, the task). Options (`robot.plugins.get("reader", "aloha_hdf5", fps=...)`
 or the open's options JSON): `fps` (default 50, ALOHA's), `task` (default: the folder's name), `robot` (default "aloha", or
-"aloha_sim" for sim files). A time decodes the frame nearest to it, clamped into the episode.
+"aloha_sim" for sim files). A time decodes the frame nearest to it, clamped into the episode (the engine passes the caller's
+times as given). A malformed episode file (not HDF5, no /action, a signal of other rows or another shape a frame than the first
+file's) is a FormatError naming the file, a bad option an ArgError; a refused folder leaves no file open.
 """
 from __future__ import annotations
 
@@ -34,6 +36,13 @@ _MAGIC = b"\x89HDF\r\n\x1a\n"
 SIGNALS = (("observations/qpos", "observation.state"), ("observations/qvel", "observation.velocity"),
            ("observations/effort", "observation.effort"), ("action", "action"), ("base_action", "base_action"))
 OPEN_FILES = 8                                  # h5py files kept open at once by a source
+
+
+def _errors():
+    """omxcore's error classes (the engine keeps an OmxError's code: FormatError for a bad file, ArgError for a bad option; any
+    other exception from a reader is OMX_E_PLUGIN). Imported late: the package is imported to probe, before any folder opens."""
+    from omxcore.robot import errors
+    return errors
 
 
 def episode_files(folder: Path) -> list:
@@ -66,38 +75,65 @@ class AlohaSource:
 
     def __init__(self, root: Path, fps: float, task: str | None, robot: str | None):
         import h5py
+        E = _errors()
         self._h5py = h5py
         self.root, self.fps = root, float(fps)
         if not self.fps > 0:
-            raise ValueError(f"fps must be above 0, not {fps!r}")
+            raise E.ArgError(f"fps must be above 0, not {fps!r}")
         self.files = episode_files(root)
         if not self.files:
-            raise FileNotFoundError(f"{root} holds no episode_<N>.hdf5 files")
+            raise E.FileError(f"{root} holds no episode_<N>.hdf5 files")
         self._open: dict = {}
         self.lengths, self.cameras, self.signals, self.shapes = {}, None, None, {}
+        try:
+            self._scan(E)
+        except BaseException:
+            self.close()                                # a refused folder leaves no file open
+            raise
+        self.task = task or root.name
+        self.robot = robot or ("aloha_sim" if self.sim else "aloha")
+        self._tables = None
+
+    def _scan(self, E):
+        """Every episode file read for its length, signals and cameras (FormatError naming the file on anything malformed)."""
         sim = compress = False
         for e, path in self.files:
-            f = self._file(e)
-            T = int(f["action"].shape[0])
-            sig = [(k, n, int(np.prod(f[k].shape[1:]))) for k, n in SIGNALS if k in f]
-            cams = sorted(f["observations/images"].keys()) if "observations/images" in f else []
-            for k, n, d in sig:
-                if f[k].shape[0] != T:
-                    raise ValueError(f"{path.name}: {k} has {f[k].shape[0]} rows, action has {T}")
+            try:
+                f = self._file(e)
+            except OSError as x:
+                raise E.FormatError(f"{path.name}: not an HDF5 file h5py can open ({x})") from x
+            try:
+                if "action" not in f:
+                    raise E.FormatError(f"{path.name}: no /action dataset (an ALOHA episode holds /action (T, d))")
+                if len(f["action"].shape) < 1:
+                    raise E.FormatError(f"{path.name}: /action is a scalar, not (T, d)")
+                T = int(f["action"].shape[0])
+                # the whole shape a signal has after its rows (and its width): (7, 7) and (14,) are not one signal
+                sig = [(k, n, int(np.prod(f[k].shape[1:])), tuple(int(x) for x in f[k].shape[1:])) for k, n in SIGNALS if k in f]
+                cams = sorted(f["observations/images"].keys()) if "observations/images" in f else []
+                for k, n, d, _ in sig:
+                    if f[k].shape[0] != T:
+                        raise E.FormatError(f"{path.name}: {k} has {f[k].shape[0]} rows, action has {T}")
+                for c in cams:
+                    if f["observations/images/" + c].shape[0] != T:
+                        raise E.FormatError(f"{path.name}: camera {c} has {f['observations/images/' + c].shape[0]} frames, action {T}")
+            except (KeyError, TypeError, ValueError, OSError) as x:
+                if isinstance(x, E.OmxError):
+                    raise
+                raise E.FormatError(f"{path.name}: {type(x).__name__}: {x}") from x
             if self.cameras is None:
                 self.cameras, self.signals = cams, sig
             elif cams != self.cameras or [s[:2] for s in sig] != [s[:2] for s in self.signals]:
-                raise ValueError(f"{path.name} holds other cameras or signals than {self.files[0][1].name}")
-            for c in cams:
-                if f["observations/images/" + c].shape[0] != T:
-                    raise ValueError(f"{path.name}: camera {c} has {f['observations/images/' + c].shape[0]} frames, action {T}")
+                raise E.FormatError(f"{path.name} holds other cameras or signals than {self.files[0][1].name}")
+            else:
+                for (k, n, d, shape), (_, _, d0, shape0) in zip(sig, self.signals):
+                    if shape != shape0:
+                        raise E.FormatError(f"{path.name}: {k} is (T, {', '.join(map(str, shape))}) a frame, "
+                                            f"{self.files[0][1].name}'s is (T, {', '.join(map(str, shape0))}): one shape a signal")
             self.lengths[e] = T
             sim = sim or bool(f.attrs.get("sim", False))
             compress = compress or bool(f.attrs.get("compress", False))
         self.sim, self.compress = sim, compress
-        self.task = task or root.name
-        self.robot = robot or ("aloha_sim" if sim else "aloha")
-        self._tables = None
 
     def _file(self, e: int):
         f = self._open.get(e)
@@ -116,7 +152,7 @@ class AlohaSource:
     def _make_tables(self):
         import pyarrow as pa
         eps, frames = [], {"episode_index": [], "frame_index": [], "timestamp": [], "index": [], "task_index": []}
-        vectors = {n: [] for _, n, _ in self.signals}
+        vectors = {n: [] for _, n, _, _ in self.signals}
         at = 0
         for e, path in self.files:
             T = self.lengths[e]
@@ -127,11 +163,11 @@ class AlohaSource:
             frames["index"].append(np.arange(at, at + T, dtype=np.int64))
             frames["task_index"].append(np.zeros(T, np.int64))
             f = self._file(e)
-            for k, n, d in self.signals:
+            for k, n, d, _ in self.signals:
                 vectors[n].append(np.asarray(f[k][()], np.float32).reshape(T, d))
             at += T
         cols = {k: pa.array(np.concatenate(v)) for k, v in frames.items()}
-        for k, n, d in self.signals:
+        for k, n, d, _ in self.signals:
             flat = np.concatenate(vectors[n]).reshape(-1)
             cols[n] = pa.FixedSizeListArray.from_arrays(pa.array(flat, pa.float32()), d)
         episodes = pa.table({"episode_index": pa.array([x[0] for x in eps], pa.int64()),
