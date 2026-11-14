@@ -6,10 +6,12 @@
  *   test_robot_plugins path <dir>        OMXCORE_PLUGIN_PATH names <dir> (libfixture.so in it): found by the scan, from four
  *                                        threads at once, then the tables called
  *   test_robot_plugins load <dir>        no path: every variant loaded by omx_plugin_load, each refusal checked, the
- *                                        tables called, the built-ins and in-process registration
+ *                                        tables called, the built-ins and in-process registration, and two plugins
+ *                                        exporting the same symbol each calling their own (libraries open RTLD_LOCAL)
  * Prints "ok ..." lines and PASS last; exits 1 on the first failed check.
  */
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -41,6 +43,8 @@ static void layout(void) {
     F(omx_plugin, size); F(omx_plugin, abi); F(omx_plugin, kind); F(omx_plugin, name); F(omx_plugin, version);
     F(omx_plugin, caps); F(omx_plugin, self); F(omx_plugin, last_error);
     F(omx_embedder, info); F(omx_embedder, embed_frames); F(omx_embedder, embed_text);
+    F(omx_embedder_info, model_id); F(omx_embedder_info, dim); F(omx_embedder_info, normalized); F(omx_embedder_info, plugin);
+    F(omx_embedder_info, plugin_version);
     F(omx_frames_view, n); F(omx_frames_view, channels); F(omx_frames_view, height); F(omx_frames_view, width);
     F(omx_frames_view, on_device); F(omx_frames_view, device_id); F(omx_frames_view, data);
     F(omx_reader, probe); F(omx_reader, open); F(omx_reader, info); F(omx_reader, table); F(omx_reader, decode);
@@ -50,8 +54,9 @@ static void layout(void) {
     F(omx_picture, width); F(omx_picture, height); F(omx_picture, on_device); F(omx_picture, device_id);
     F(omx_picture, plane); F(omx_picture, pitch); F(omx_picture, layout); F(omx_picture, pts);
     printf("\"sizeof.omx_plugin\": %zu, \"sizeof.omx_embedder\": %zu, \"sizeof.omx_reader\": %zu, \"sizeof.omx_decoder\": %zu, "
-           "\"sizeof.omx_frames_view\": %zu, \"sizeof.omx_picture\": %zu}\n", sizeof(omx_plugin), sizeof(omx_embedder),
-           sizeof(omx_reader), sizeof(omx_decoder), sizeof(omx_frames_view), sizeof(omx_picture));
+           "\"sizeof.omx_frames_view\": %zu, \"sizeof.omx_picture\": %zu, \"sizeof.omx_embedder_info\": %zu}\n", sizeof(omx_plugin),
+           sizeof(omx_embedder), sizeof(omx_reader), sizeof(omx_decoder), sizeof(omx_frames_view), sizeof(omx_picture),
+           sizeof(omx_embedder_info));
 #undef F
 }
 
@@ -232,6 +237,21 @@ int main(int argc, char **argv) {
     CHECK(omx_plugin_load(path_in(dir, "libreenter.so")) == OMX_OK, "the re-entering library loads");
     CHECK(omx_plugin_find(OMX_PLUGIN_EMBEDDER, "reentry_refused") != NULL, "its call back into the registry was refused");
     printf("ok a call back into the registry during a load is refused\n");
+
+    /* plugins open RTLD_LOCAL: libhelper1 and libhelper2 both export fixture_helper(), and each one's call reaches its own */
+    CHECK(omx_plugin_load(path_in(dir, "libhelper1.so")) == OMX_OK && omx_plugin_load(path_in(dir, "libhelper2.so")) == OMX_OK,
+          "two libraries exporting the same symbol load");
+    const omx_plugin *h1 = omx_plugin_find(OMX_PLUGIN_EMBEDDER, "helper_1"), *h2 = omx_plugin_find(OMX_PLUGIN_EMBEDDER, "helper_2");
+    CHECK(h1 != NULL && h2 != NULL && strcmp(h1->version, "own-helper") == 0 && strcmp(h2->version, "own-helper") == 0,
+          "each called its own fixture_helper: %s / %s", h1 ? h1->version : "-", h2 ? h2->version : "-");
+    /* the control: a library this program opens RTLD_GLOBAL does bind the next one's call (so the probe can see it) */
+    void *g = dlopen(path_in(dir, "libhelper3.so"), RTLD_NOW | RTLD_GLOBAL);
+    CHECK(g != NULL, "dlopen libhelper3 RTLD_GLOBAL: %s", dlerror());
+    CHECK(omx_plugin_load(path_in(dir, "libhelper4.so")) == OMX_OK, "libhelper4 loads");
+    const omx_plugin *h4 = omx_plugin_find(OMX_PLUGIN_EMBEDDER, "helper_4");
+    CHECK(h4 != NULL && strcmp(h4->version, "interposed-helper-3") == 0, "a global library interposes (control): %s",
+          h4 ? h4->version : "-");
+    printf("ok libraries open RTLD_LOCAL: %s, %s (control with a global library: %s)\n", h1->version, h2->version, h4->version);
 
     /* in-process registration */
     static omx_embedder mine;

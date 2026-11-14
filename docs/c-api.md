@@ -516,13 +516,14 @@ plugins into it. The rules in full are in the header's "plugins" section; the de
 ### The descriptor
 
 A plugin is a **descriptor**: a C struct that starts with the common header `omx_plugin`, then its kind's function table.
-Offsets on a 64-bit machine (`tests/c/test_robot_plugins.c` checks each with `offsetof`; the engine reads these offsets, and
-`omxcore.robot.plugins`' ctypes structs are checked against the same numbers):
+Offsets on a 64-bit machine (`tests/c/test_robot_plugins.c` checks each with `offsetof`; the engine reads these offsets,
+`omxcore.robot.plugins`' ctypes structs are checked against the same numbers, and so is this table:
+`tests/test_robot_plugin_registry.py::test_the_docs_layout_table_matches_c`):
 
 | struct (size) | fields (byte offset) |
 | --- | --- |
 | `omx_plugin` (56) | `size` 0 (int64: sizeof the kind's struct), `abi` 8 (int32: `OMX_PLUGIN_ABI_VERSION`, 1), `kind` 12 (int32: `OMX_PLUGIN_EMBEDDER` 1, `_READER` 2, `_DECODER` 3), `name` 16, `version` 24, `caps` 32 (uint64 `OMX_CAP_*`), `self` 40 (passed back to every function), `last_error` 48 (`const char *(*)(void *self)`, may be NULL) |
-| `omx_embedder` (96) | `base` 0, `info` 56 (`omx_embedder_info`: `model_id` 56, `dim` 64, `normalized` 72), `embed_frames` 80, `embed_text` 88 (NULL without `OMX_CAP_TEXT`) |
+| `omx_embedder` (112) | `base` 0, `info` 56 (`omx_embedder_info`, 40 bytes, at 56 .. 95: `model_id` 56, `dim` 64, `normalized` 72, `plugin` 80, `plugin_version` 88), `embed_frames` 96, `embed_text` 104 (NULL without `OMX_CAP_TEXT`) |
 | `omx_reader` (112) | `base` 0, `probe` 56, `open` 64, `info` 72, `table` 80 (an Arrow C stream), `decode` 88 and `frame_size` 96 (`OMX_CAP_OWN_FRAMES` only), `close` 104 |
 | `omx_decoder` (104) | `base` 0, `codecs` 56 (`"av01"`, `"avc1,hvc1"`), `open` 64, `send` 72, `receive` 80 (`OMX_DECODER_AGAIN` when it needs more input), `flush` 88, `close` 96 |
 | `omx_frames_view` (56) | what `embed_frames` reads: `n`, `channels`, `height`, `width`, `on_device`, `device_id`, `data` (uint8 planar RGB) |
@@ -546,17 +547,37 @@ the library and the rule): `size` at least the header (56) and, for a library, t
 an embedder's `info` (`model_id` 1 .. 4096 bytes, `dim` 1 .. 65536, `normalized` 0 / 1); no plugin of the same kind and
 name already registered. A plugin's functions return `omx_status`, never abort or print, and leave the reason for
 `last_error(self)`, which the engine copies at once. The engine calls one plugin session from one thread at a time unless
-the plugin sets `OMX_CAP_THREAD_SAFE`.
+the plugin sets `OMX_CAP_THREAD_SAFE`: the engine holds a mutex of that plugin's around each call into it, and Python's
+`NativePlugin` a lock of its own per descriptor (`with plugin.lock(): ...` when you call `.table` yourself).
 
 ### Where plugins come from
+
+**Trust.** A plugin is code running inside your process, with your rights: there is no sandbox. Opening a library runs its
+constructors at once, before the engine reads `omx_plugin_entry` or checks a single field, so every check on a descriptor
+protects against mistakes, not against a hostile library. What the engine controls is which files it opens, and so anyone who
+can write to a folder it scans can run code in every program that uses the engine. The scan therefore refuses (each listed
+under `refused` with the reason, nothing in it opened):
+
+- a relative folder in `OMXCORE_PLUGIN_PATH` (`.`, `build/plugins`): it would be read against whatever the current directory
+  happens to be; empty entries are skipped (never "the current directory");
+- a folder owned by neither you nor root, or writable by group or others unless it is sticky (a `/tmp`-like folder, where
+  others can add files but each file is then judged by its owner);
+- a library file, scanned or passed to `omx_plugin_load`, owned by neither you nor root, writable by group or others, or named
+  by a link owned by someone else.
+
+Libraries open `RTLD_NOW | RTLD_LOCAL`, so one plugin's exported symbols never bind another's (a refused library's neither;
+it stays loaded, since its constructors may have left threads or handlers behind). The checks run just before `dlopen`: a
+folder you own and keep `go-w` is what makes them mean anything.
 
 In this order of precedence (a later plugin with a kind and name already taken is refused, and listed with the reason):
 
 1. **Built in**: reader `lerobot`, decoder `nvdec`. Their descriptors are header-only (`size` 56: the engine runs them
    itself; F-240 / F-241 put them behind the same tables).
 2. **Libraries**: on the registry's first use in a process (any `omx_plugin_*` call), every `*.so` / `*.dylib` in, in order,
-   the folders of **`OMXCORE_PLUGIN_PATH`** (colon-separated), `<the folder of libomxcore_robot.so>/omxcore/plugins/`, and in a
-   source checkout `plugins/<name>/build/` (sorted). A library that does not load, exports no `omx_plugin_entry`, serves no
+   the folders of **`OMXCORE_PLUGIN_PATH`** (colon-separated, absolute), `<the folder of libomxcore_robot.so>/omxcore/plugins/`,
+   and in a source checkout `plugins/<name>/build/` (sorted). A checkout is the library's parent folder holding
+   `include/omxcore_robot.h`, `plugins/` *and* a `.git` (folder, or a worktree's file): the header and `plugins/` alone also
+   match a conda / pixi prefix that installs the header, which must not scan `$PREFIX/plugins/*/build`. A library that does not load, exports no `omx_plugin_entry`, serves no
    descriptor for this ABI or returns one that breaks a rule is refused whole; during this scan a refusal is not an error of
    the call that triggered it (`omx_plugin_registry_json` lists it). `omx_plugin_load(path)` loads one more at any time and
    returns the refusal as its status (`OMX_E_IO` for a missing file). A library is read once (the same real path again is

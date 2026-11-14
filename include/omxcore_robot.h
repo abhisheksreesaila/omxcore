@@ -555,11 +555,20 @@ omx_status  omx_dataset_attach_index(omx_dataset *d, omx_index *idx, const char 
  * with OMX_E_PLUGIN, and listed under "refused" by omx_plugin_registry_json):
  *   1. built in: reader "lerobot", decoder "nvdec" (header-only descriptors, size == sizeof(omx_plugin): the engine runs them);
  *   2. libraries: on the registry's first use (any omx_plugin_* call), once a process, every *.so / *.dylib in the folders of
- *      OMXCORE_PLUGIN_PATH (colon-separated, in order), then <the folder of libomxcore_robot.so>/omxcore/plugins/, then, in a
- *      source checkout, plugins/<name>/build/ (sorted by name); and omx_plugin_load(path) at any time. A library that cannot be
+ *      OMXCORE_PLUGIN_PATH (colon-separated, in order, absolute folders only), then <the folder of libomxcore_robot.so>/
+ *      omxcore/plugins/, then, in a source checkout (the library folder's parent holds include/omxcore_robot.h, plugins/ and
+ *      a .git, so an installed prefix with the header is not one), plugins/<name>/build/ (sorted by name); and
+ *      omx_plugin_load(path) at any time. Libraries open RTLD_NOW | RTLD_LOCAL. A library that cannot be
  *      loaded, exports no omx_plugin_entry, or returns a descriptor that breaks the rules is refused whole (none of its
  *      descriptors registered); during the scan that is not an error of the call that triggered it (it is listed);
  *   3. in-process: omx_plugin_register(descriptor), for a program that links a plugin, and for Python's adapters.
+ *
+ * Trust: a plugin is code in this process with its rights. Opening a library runs its constructors before any check below,
+ * so the checks guard against mistakes, not hostile code, and anyone who can write to a scanned folder can run code in the
+ * engine. What the engine decides is what it opens; refused (listed with the reason, never opened): a relative folder in
+ * OMXCORE_PLUGIN_PATH (it would be read against the current directory); a folder owned by neither you nor root, or writable
+ * by group or others unless sticky; a library file (scanned or omx_plugin_load's) owned by neither you nor root, writable by
+ * group or others, or named by a link someone else owns. docs/c-api.md, "Where plugins come from".
  *
  * The rules a descriptor is checked against when registered (each a refusal with OMX_E_PLUGIN naming the plugin and the rule):
  *   - size >= sizeof(omx_plugin); abi == OMX_PLUGIN_ABI_VERSION (another plugin ABI is refused); kind one of OMX_PLUGIN_*;
@@ -575,8 +584,8 @@ omx_status  omx_dataset_attach_index(omx_dataset *d, omx_index *idx, const char 
  *   - no other plugin of the same kind and name, and no descriptor registered twice.
  * Plugin functions: return omx_status (OMX_OK, or a negative OMX_E_* code with the reason from last_error(self), which the
  * engine copies at once); never abort, never print; the engine passes `self` back to every function; buffers are the
- * caller's, sized as each function says; the engine calls one plugin session from one thread at a time unless the plugin
- * sets OMX_CAP_THREAD_SAFE. The registry calls themselves are thread safe; a plugin library must not call them while it is
+ * caller's, sized as each function says; the engine calls into a plugin from one thread at a time (it holds a mutex of
+ * that plugin's around each call) unless the plugin sets OMX_CAP_THREAD_SAFE. The registry calls themselves are thread safe; a plugin library must not call them while it is
  * being loaded (from a constructor or omx_plugin_entry): that is refused (OMX_E_PLUGIN). */
 #define OMX_PLUGIN_ABI_VERSION 1
 

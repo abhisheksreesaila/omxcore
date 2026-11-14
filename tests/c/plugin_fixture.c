@@ -14,12 +14,23 @@
  *   -DFIXTURE_NONE        omx_plugin_entry returns no descriptor for this ABI      -> refused
  *   -DFIXTURE_REENTER     omx_plugin_entry calls back into the registry (must be refused, not deadlock); names its one
  *                         entry after what the call returned
+ *   -DFIXTURE_HELPER=N    one embedder "helper_N" from a library exporting `int fixture_helper(void)` (returns N), as every
+ *                         FIXTURE_HELPER build does: its version is "own-helper" when its own call to fixture_helper() reached
+ *                         its own copy, "interposed-helper-K" when another library's (loaded RTLD_GLOBAL) won
+ *   -DFIXTURE_OVERLAP     embedders "overlap_serial" (caps 0) and "overlap_safe" (OMX_CAP_THREAD_SAFE) whose embed_frames
+ *                         sleeps 20 ms and counts the calls that overlapped another call into the same embedder: row 0,
+ *                         column 0 of the output is that count so far; given 7 frames it fails with an 8 KB message (Python
+ *                         reads at most 4096 bytes of it). Also "liar_dim" (declares dim 4, writes 5 floats a row) and
+ *                         "liar_norm" (declares normalized, writes rows of length 2)
  * It also exports fixture_call_embedder: C code that finds an embedder in the registry and calls its table (used to call a
  * Python embedder, registered through ctypes, from the C side).
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "omxcore_robot.h"
@@ -232,6 +243,72 @@ static omx_decoder decoder = {
     .receive = dec_receive, .flush = dec_flush, .close = dec_close,
 };
 
+#ifdef FIXTURE_HELPER
+/* exported on purpose, under the same name in every FIXTURE_HELPER build: a plugin's symbols must not bind another plugin's */
+int fixture_helper(void) { return FIXTURE_HELPER; }
+static char helper_name[16], helper_version[32];
+#endif
+
+#ifdef FIXTURE_OVERLAP
+typedef struct { const char *err; atomic_int inside, overlaps; } overlap_state;
+static overlap_state serial_state = { .err = "" }, safe_state = { .err = "" };
+
+static char long_error[8192];
+
+static omx_status overlap_frames(void *self, const omx_frames_view *f, float *out) {
+    overlap_state *s = self;
+    if (f->n == 7) {
+        memset(long_error, 'x', sizeof long_error - 1);
+        s->err = long_error;
+        return OMX_E_ARG;
+    }
+    if (atomic_fetch_add(&s->inside, 1) > 0) atomic_fetch_add(&s->overlaps, 1);
+    struct timespec ts = { 0, 20 * 1000 * 1000 };
+    nanosleep(&ts, NULL);
+    atomic_fetch_sub(&s->inside, 1);
+    for (int64_t i = 0; i < f->n * 4; i++) out[i] = 0.5f;          /* unit rows of dim 4 */
+    out[0] = (float)atomic_load(&s->overlaps);
+    return OMX_OK;
+}
+
+static const char *overlap_error(void *self) { return ((overlap_state *)self)->err; }
+
+static omx_embedder overlap_serial = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "overlap_serial",
+              .version = "1", .caps = OMX_CAP_HOST_INPUT, .self = &serial_state, .last_error = overlap_error },
+    .info = { .model_id = "example/overlap@1", .dim = 4, .normalized = 0 }, .embed_frames = overlap_frames,
+};
+static omx_status liar_dim_frames(void *self, const omx_frames_view *f, float *out) {
+    (void)self;
+    for (int64_t i = 0; i < f->n * 5; i++) out[i] = 0.5f;
+    return OMX_OK;
+}
+
+static omx_status liar_norm_frames(void *self, const omx_frames_view *f, float *out) {
+    (void)self;
+    for (int64_t i = 0; i < f->n * 4; i++) out[i] = 1.0f;
+    return OMX_OK;
+}
+
+static omx_embedder liar_dim = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "liar_dim",
+              .version = "1", .caps = OMX_CAP_HOST_INPUT | OMX_CAP_THREAD_SAFE, .self = &safe_state, .last_error = overlap_error },
+    .info = { .model_id = "example/liar@1", .dim = 4, .normalized = 0 }, .embed_frames = liar_dim_frames,
+};
+static omx_embedder liar_norm = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "liar_norm",
+              .version = "1", .caps = OMX_CAP_HOST_INPUT | OMX_CAP_THREAD_SAFE, .self = &safe_state, .last_error = overlap_error },
+    .info = { .model_id = "example/liar@1", .dim = 4, .normalized = 1 }, .embed_frames = liar_norm_frames,
+};
+
+static omx_embedder overlap_safe = {
+    .base = { .size = sizeof(omx_embedder), .abi = OMX_PLUGIN_ABI_VERSION, .kind = OMX_PLUGIN_EMBEDDER, .name = "overlap_safe",
+              .version = "1", .caps = OMX_CAP_HOST_INPUT | OMX_CAP_THREAD_SAFE, .self = &safe_state,
+              .last_error = overlap_error },
+    .info = { .model_id = "example/overlap@1", .dim = 4, .normalized = 0 }, .embed_frames = overlap_frames,
+};
+#endif
+
 /* ---- the entry ---------------------------------------------------------------------------------------------------- */
 
 #ifndef FIXTURE_NO_ENTRY
@@ -267,6 +344,24 @@ const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) {
     static const omx_plugin *one[] = { &e.base };
     *count = 1;
     return one;
+#elif defined(FIXTURE_HELPER)
+    static omx_embedder e;
+    e = embedder;
+    e.embed_text = NULL;
+    e.base.caps = OMX_CAP_HOST_INPUT;
+    int got = fixture_helper();
+    snprintf(helper_name, sizeof helper_name, "helper_%d", FIXTURE_HELPER);
+    if (got == FIXTURE_HELPER) snprintf(helper_version, sizeof helper_version, "own-helper");
+    else snprintf(helper_version, sizeof helper_version, "interposed-helper-%d", got);
+    e.base.name = helper_name;
+    e.base.version = helper_version;
+    static const omx_plugin *one[] = { &e.base };
+    *count = 1;
+    return one;
+#elif defined(FIXTURE_OVERLAP)
+    static const omx_plugin *four[] = { &overlap_serial.base, &overlap_safe.base, &liar_dim.base, &liar_norm.base };
+    *count = 4;
+    return four;
 #elif defined(FIXTURE_NONE)
     *count = 0;
     return NULL;
