@@ -69,13 +69,25 @@ def download(repo_id: str, revision: str | None = None) -> Path:
                         hint="check the repo id and the network (or HF_HUB_OFFLINE), or pass a local folder") from e
 
 
+def repo_of_folder(folder) -> str:
+    """The name a dataset folder goes by: `org/name` for a Hugging Face snapshot (`.../datasets--org--name/snapshots/<commit>`,
+    as given or once links are resolved), else the folder's own name (F-236c: never the snapshot's commit hash)."""
+    p = Path(os.fspath(folder)).expanduser()
+    for q in (p, p.resolve()):
+        if q.parent.name == "snapshots" and q.parent.parent.name.startswith("datasets--"):
+            org, sep, name = q.parent.parent.name[len("datasets--"):].partition("--")
+            if sep and is_repo_id(f"{org}/{name}"):
+                return f"{org}/{name}"
+    return p.name or str(p)
+
+
 def resolve(source, revision: str | None = None, download_missing: bool = True) -> tuple[Path, str]:
     """(folder, repo name) for a local folder or a repo id. A folder wins over a repo id of the same spelling; a folder's
-    repo name is its own name. Raises FileError when neither exists (and, for a repo id, `download_missing` is False or
-    the download fails)."""
+    repo name is `org/name` when it is a Hugging Face snapshot, else its own name (`repo_of_folder`). Raises FileError when
+    neither exists (and, for a repo id, `download_missing` is False or the download fails)."""
     p = Path(os.fspath(source)).expanduser()
     if p.is_dir():
-        return p, p.name
+        return p, repo_of_folder(p)
     s = os.fspath(source)
     if not isinstance(s, str) or not is_repo_id(s):
         raise FileError(f"`{s}` is not a folder (nor a Hugging Face repo id `org/name`)")

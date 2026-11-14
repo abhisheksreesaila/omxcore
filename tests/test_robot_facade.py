@@ -9,6 +9,9 @@ deprecated names, and the quick start of the package docstring.
 - `Frames`: torch.from_dlpack and __cuda_array_interface__ share the engine's device pointer; the memory outlives close()
   while a tensor holds it; numpy() copies;
 - the deprecated names warn and keep their old types; `omxcore.robot.native` is `omxcore.robot._lib`.
+F-236c (the first five minutes): the quick start through `pixi run` in both environments with no PYTHONPATH (the activation
+shim), no traceback at exit when a tensor outlives closed Frames, repr and errors naming `org/name`, `dir(robot)` and every
+error class, sql() TEXT as plain strings, decode(episode) as the whole episode (or at fps=), export refusals like the engine's.
 Runs in both environments: the torch parts skip in the default one (`pixi run test`), all run in robotics.
 """
 import json
@@ -120,19 +123,47 @@ def test_quick_start_runs_from_a_fresh_interpreter(robot, tmp_path):
     _nvdec(robot)
     r = _run(_quickstart(robot), cwd=tmp_path)
     assert r.returncode == 0, r.stderr[-3000:]
+    _quickstart_output_is_right(r, tmp_path)
+
+
+def _quickstart_output_is_right(r, tmp_path):
     out = r.stdout.splitlines()
     assert out[0].startswith("<Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames")
+    assert "task: string" in out and 'task: [["Pick up the cube and place it in the box."]]' in out   # prints as text
     assert any(x.startswith("(4, 3, 480, 640) ") for x in out)
+    assert "(70, 3, 480, 640)" in out                    # episode 3: 416 frames at 30 fps (13.87 s), every 0.2 s
     info = json.loads((tmp_path / "out" / "picked" / "meta" / "info.json").read_text())
     assert info["total_episodes"] == 2
     assert "Warning" not in r.stderr, r.stderr                                 # no deprecation noise from the new names
 
 
+@pytest.mark.parametrize("env", ["default", "robotics"])
+def test_quick_start_runs_in_both_pixi_envs(robot, tmp_path, env):
+    """`pixi run [-e robotics] python` with no PYTHONPATH imports this checkout's package (scripts/activate_shim.sh, pixi
+    activation): before F-236c `import omxcore.robot` failed in the robotics environment."""
+    import shutil
+    if shutil.which("pixi") is None:
+        pytest.skip("no pixi")
+    if so100_root() is None:
+        pytest.skip("SO-100 pick-place is not in the Hugging Face cache")
+    _nvdec(robot)
+    e = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PIXI_ENVIRONMENT_NAME", "PIXI_PROJECT_ROOT",
+                                                          "CONDA_PREFIX", "PIXI_IN_SHELL")}
+    code = "import omxcore.robot as _r; print(_r.__file__)\n" + _quickstart(robot)
+    r = subprocess.run(["pixi", "run", "--manifest-path", str(ROOT / "pixi.toml"), "-e", env, "python", "-c", code],
+                       cwd=tmp_path, env=e, capture_output=True, text=True, timeout=900)
+    assert r.returncode == 0, r.stderr[-3000:]
+    first, rest = r.stdout.split("\n", 1)
+    assert Path(first).resolve() == (ROOT / "robot" / "__init__.py").resolve()        # this checkout, not another one
+    r.stdout = rest
+    _quickstart_output_is_right(r, tmp_path)
+
+
 # ---- open ------------------------------------------------------------------------------------------------------------
 
 def test_open_folder_and_repo_id_are_the_same_dataset(robot, ds):
-    with robot.open(ds.root) as by_folder:
-        assert by_folder.root == ds.root and by_folder.repo == ds.root.name
+    with robot.open(ds.root) as by_folder:               # a snapshot folder goes by its repo id, not its commit hash (F-236c)
+        assert by_folder.root == ds.root and by_folder.repo == SO100 and repr(by_folder).startswith(f"<Dataset {SO100}: ")
         assert by_folder.episodes.num_rows == ds.episodes.num_rows == 50
     assert ds.repo == SO100 and ds.reader == "lerobot"
     assert ds.device in ("cpu", "cuda:0")
@@ -276,8 +307,22 @@ def test_decode_refusals(robot, ds, monkeypatch):
         ds.decode(3, [0.0], camera="observation.images.side")
     with pytest.raises(robot.ArgError, match="2 episodes but 3 times"):
         ds.decode([3, 4], [0.0, 1.0, 2.0])
-    with pytest.raises(robot.ArgError, match="times .* are missing"):
-        ds.decode(3)
+    with pytest.raises(robot.ArgError, match=r"episodes=3.7 \(float\) is not one of the accepted forms") as e:
+        ds.decode(3.7, [0.0])                                                # F-236c: was a TypeError from list(3.7)
+    assert all(f in str(e.value) for f in ("decode(3)", "decode(3, fps=5)", "decode(3, [0.0, 0.5])", "decode(table)"))
+    with pytest.raises(robot.ArgError, match=r"episode 3.7 \(float\) is not an episode index"):
+        ds.decode([3.7], [0.0])                                              # never truncated to episode 3
+    with pytest.raises(robot.ArgError, match="accepted forms"):
+        ds.decode("3", [0.0])
+    with pytest.raises(robot.ArgError, match="without times"):
+        ds.decode([3, 7])
+    with pytest.raises(robot.ArgError, match="fps= samples a whole episode"):
+        ds.decode(3, [0.0], fps=5)
+    for bad in (0, -1, 31, float("nan"), "5"):
+        with pytest.raises(robot.ArgError, match="at most the dataset's 30"):
+            ds.decode(3, fps=bad)
+    with pytest.raises(robot.ArgError, match=f"dataset `{SO100}` has no episode 999"):
+        ds.decode(999)
     with pytest.raises(robot.ArgError, match="no frames"):
         ds.decode(3, [])
     with pytest.raises(robot.ArgError, match="needs columns episode_index and timestamp"):
@@ -288,6 +333,38 @@ def test_decode_refusals(robot, ds, monkeypatch):
     # F-240: without NVDEC the decode runs on a CPU decoder plugin (dav1d) when one is registered; with none at all it is
     # NoGPUError naming plugins/dav1d (tests/test_robot_decoders.py: test_python_decode_without_a_gpu and
     # test_no_decoder_at_all_is_no_gpu_with_the_hint, with the GPU hidden and an installed library without plugins)
+
+
+def test_decode_a_whole_episode(robot, ds):
+    """decode(episode) with no times is every frame of it, as LeRobotDataset / torchcodec users expect (F-236c): the frames
+    at the frames table's timestamps; fps= samples it every 1 / fps seconds."""
+    _nvdec(robot)
+    rows = ds.sql("SELECT episode_index, timestamp FROM frames WHERE episode_index = 3 ORDER BY frame_index")
+    with ds.decode(3, device="cpu") as every, ds.decode(rows, device="cpu") as want:
+        assert every.shape == (ds.episode(3)["length"], 3, 480, 640) == (416, 3, 480, 640)
+        assert np.array_equal(every.numpy(), want.numpy())
+        with ds.decode(3, fps=5, device="cpu") as five:
+            assert five.shape[0] == 70                                       # 416 frames at 30 fps = 13.87 s: 0 .. 13.8 s
+            assert np.array_equal(five.numpy(), every.numpy()[::6])          # k / 5 s is frame 6k
+        with ds.decode(3, fps=30, device="cpu") as all30:
+            assert np.array_equal(all30.numpy(), every.numpy())
+    with ds.decode(np.int64(3), fps=1) as one:                                # the dataset's device
+        assert one.shape[0] == 14
+
+
+def test_decode_over_the_host_budget(robot, ds, monkeypatch):
+    """A decode to the host that would not fit the memory available now is a BudgetError before any work, with the numbers
+    (a whole episode of a long, high-resolution camera can be gigabytes)."""
+    from omxcore.robot import dataset
+    per = 3 * 480 * 640
+    monkeypatch.setattr(dataset, "_host_available", lambda: int(100 * per / 0.9) + 10)
+    with pytest.raises(robot.BudgetError, match="need .* bytes of host memory") as e:
+        ds.decode(3, device="cpu")
+    assert (e.value.needed, e.value.max_frames) == (416 * per, 100) and "fps=" in e.value.hint
+    monkeypatch.setattr(dataset, "_host_available", lambda: None)            # the OS does not say: no check
+    _nvdec(robot)
+    with ds.decode(3, [0.0], device="cpu") as f:
+        assert len(f) == 1
 
 
 def test_decode_over_the_gpu_budget(robot, ds):
@@ -405,6 +482,11 @@ def test_search_equals_the_reference(robot, ds):
     with pytest.raises(robot.ArgError, match="no moments"):
         ds.search(like=4000)
     assert ds.search(like=3, where="seconds > 1e9").num_rows == 0
+    # `where` on a moment's time t runs in the engine's filter (F-237): equals the reference (F-236c)
+    _close(ds.search(like=3, k=20, unit="moment", where="t > 5"),
+           ref.search((SO100, 3), k=20, unit="moment", where=mine + " AND t > 5"), "moment")
+    got = ds.search(like=3, k=20, unit="moment", where="t > 5")
+    assert got.num_rows == 20 and min(got.column("t").to_pylist()) > 5
 
 
 # ---- export ----------------------------------------------------------------------------------------------------------
@@ -424,6 +506,105 @@ def test_export_episodes_ranges_and_tables(robot, ds, tmp_path):
         ds.export(tmp_path / "e", episodes=pa.table({"dataset": ["x/y"], "episode": [1]}))
     with pytest.raises(FileExistsError):
         ds.export(tmp_path / "a", episodes=[1])
+    # F-236c: refused as the engine refuses them (only a search table is reduced to each episode once)
+    with pytest.raises(robot.ArgError, match="episode 3 is listed twice"):
+        ds.export(tmp_path / "f", episodes=[3, 3])
+    with pytest.raises(robot.ArgError, match="listed twice"):
+        ds.export(tmp_path / "f", episodes=pa.table({"episode_index": [3, 3]}))
+    with pytest.raises(robot.ArgError, match="no episodes to export"):
+        ds.export(tmp_path / "f", episodes=[])
+    with pytest.raises(robot.ArgError, match="no ranges to export"):
+        ds.export(tmp_path / "f", ranges=[])
+    assert not (tmp_path / "f").exists()
+
+
+# ---- F-236c: names, errors, dir, sql printing, interpreter exit ------------------------------------------------------
+
+def test_a_snapshot_folder_goes_by_its_repo_id(tmp_path):
+    from omxcore.robot.hub import repo_of_folder
+    snap = tmp_path / "datasets--org-a--set_b.v2" / "snapshots" / "0123abcd"
+    snap.mkdir(parents=True)
+    assert repo_of_folder(snap) == "org-a/set_b.v2"
+    (tmp_path / "link").symlink_to(snap)
+    assert repo_of_folder(tmp_path / "link") == "org-a/set_b.v2"            # a link to a snapshot
+    plain = tmp_path / "my_set"
+    plain.mkdir()
+    assert repo_of_folder(plain) == "my_set"
+    odd = tmp_path / "models--x--y" / "snapshots" / "c0ffee"                 # a model snapshot, a bad name: the folder's name
+    odd.mkdir(parents=True)
+    bad = tmp_path / "datasets--nodash" / "snapshots" / "c0ffee"
+    bad.mkdir(parents=True)
+    assert repo_of_folder(odd) == "c0ffee" and repo_of_folder(bad) == "c0ffee"
+
+
+def test_errors_name_the_repo_never_the_snapshot_hash(robot, ds, tmp_path):
+    """The engine names a dataset by its folder; for a snapshot that is the commit hash. Every error says `org/name`."""
+    commit = ds.root.name
+    with robot.open(ds.root) as d:                                           # opened by folder: named by its repo id too
+        for f in (lambda: d.decode(999, [0.0], device="cpu"), lambda: d.export(tmp_path / "x", episodes=[999]),
+                  lambda: d.export(tmp_path / "y", ranges=[(999, 0.0, 1.0)]), lambda: d.native.frame_size(None, 999),
+                  lambda: d.decode(999)):
+            with pytest.raises(robot.ArgError) as e:
+                f()
+            assert f"dataset `{SO100}`" in str(e.value) and f"`{commit}`" not in str(e.value), str(e.value)
+            assert e.value.args == (e.value.message,)
+        with pytest.raises(robot.ArgError, match=f"inside the dataset `{SO100}`"):
+            d.export(d.root / "out", episodes=[3])
+    with robot.open(ds.root) as d, pytest.raises(robot.ArgError, match=f"dataset `{commit}`"):
+        d.native.name = None                                                 # the engine's own words without a name
+        d.native.frame_size(None, 999)
+
+
+def test_dir_lists_the_lazy_names_and_every_error_class(robot):
+    import omxcore.robot.errors as errors
+    names = dir(robot)
+    for n in ("plugins", "VectorIndex", "Video", "load_embedder", "open", "Dataset", "Frames", "MomentIndex", "embed"):
+        assert n in names, n
+    classes = {n for n, v in vars(errors).items() if isinstance(v, type) and issubclass(v, errors.OmxError)
+               and v.__name__ == n and n != "EngineError"}                   # EngineError: the deprecated name of OmxError
+    assert {"PluginNotFoundError", "PluginContractError", "NoIndexError", "VersionError"} <= classes
+    for n in classes:
+        assert getattr(robot, n) is getattr(errors, n) and n in robot.__all__ and n in names, n
+    assert set(robot.__all__) <= set(names)
+    with pytest.raises(robot.PluginNotFoundError):
+        robot.plugins.get("embedder", "no_such_embedder_f236c")
+
+
+def test_sql_text_prints_as_strings(robot, ds):
+    """sql() gives TEXT as plain strings (prints, compares and converts as text); dictionary=True keeps the zero-copy codes."""
+    t = ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task")
+    assert t.schema.field("task").type == pa.string() and t.column("task").to_pylist() == [
+        "Pick up the cube and place it in the box."]
+    assert 'task: [["Pick up the cube and place it in the box."]]' in str(t) and "dictionary" not in str(t)
+    z = ds.sql("SELECT task, count(*) AS n FROM episodes GROUP BY task", dictionary=True)
+    assert pa.types.is_dictionary(z.schema.field("task").type) and z.column("task").to_pylist() == t.column("task").to_pylist()
+    assert z.column("n").equals(t.column("n"))
+    nums = ds.sql('SELECT "index", timestamp FROM frames WHERE episode_index = 2')      # no TEXT: the engine's buffers as they are
+    assert nums.equals(ds.native.sql('SELECT "index", timestamp FROM frames WHERE episode_index = 2'))
+    nulls = ds.sql("SELECT CASE WHEN episode_index = 0 THEN task END AS t FROM episodes ORDER BY episode_index LIMIT 2")
+    assert nulls.schema.field("t").type == pa.string() and nulls.column("t").to_pylist()[1] is None
+
+
+def test_no_traceback_at_exit_when_a_tensor_outlives_its_frames(robot):
+    """A torch tensor from closed device Frames still alive at interpreter exit: its DLPack deleter runs while the interpreter
+    finalizes and must print nothing (it printed an ImportError traceback: sys.meta_path is None)."""
+    pytest.importorskip("torch")
+    _nvdec(robot)
+    from omxcore.robot import _lib
+    if not _lib.gpu_available():
+        pytest.skip("needs the GPU")
+    r = _run(f"""
+import torch, omxcore.robot as robot
+ds = robot.open({SO100!r})
+px = ds.decode(3, [0.0, 0.5], device="cuda")
+keep = torch.from_dlpack(px)                     # outlives px to the end of the interpreter
+px.close()
+q = ds.decode(3, [0.0], device="cuda")
+unconsumed = q.__dlpack__()                      # a capsule nobody consumed, also alive at exit
+print(int(keep.sum() > 0))
+""")
+    assert r.returncode == 0 and r.stdout.strip() == "1", r.stderr[-3000:]
+    assert r.stderr == "", r.stderr
 
 
 # ---- closed datasets, deprecated names -------------------------------------------------------------------------------

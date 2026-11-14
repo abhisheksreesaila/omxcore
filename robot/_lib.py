@@ -347,7 +347,6 @@ def _wait_for_consumers(device_id: int):
     """Wait for the work torch and CuPy queued on this device, when either has started CUDA in this process (neither
     is imported here). torch.cuda.synchronize waits for every stream of the device, so a kernel still reading the
     frames on a side stream finishes before the memory goes back to the engine."""
-    import sys
     t = sys.modules.get("torch")
     if t is not None and t.cuda.is_initialized():
         t.cuda.synchronize(device_id)
@@ -611,6 +610,7 @@ class Dataset(_Handle):
             _check(lib().omx_dataset_open_with(str(path).encode(), str(reader).encode(), C.byref(h)))
         self._h = h
         self.path = str(path)
+        self.name = None                      # the name errors use for the dataset (the facade's repo id), else the folder's
         self._reader_name = self.reader
 
     @property
@@ -633,7 +633,25 @@ class Dataset(_Handle):
     def locked(self):
         """Hold the handle's lock and give the live handle (ClosedError once closed): wrap every C call on it."""
         with self._mutex:
-            yield self._live()
+            h = self._live()
+            try:
+                yield h
+            except OmxError as e:
+                self._rename(e)
+                raise
+
+    def _rename(self, e: OmxError):
+        """The engine names a dataset by its folder (`dataset `<commit hash>``for a Hugging Face snapshot): say `name` instead
+        (F-236c; omx_dataset_* takes no name to report, so the message is re-worded here)."""
+        folder = Path(self.path).name
+        if not self.name or self.name == folder:
+            return
+        for attr in ("message", "hint"):
+            text = getattr(e, attr, "")
+            if text and f"`{folder}`" in text:
+                text = text.replace(f"dataset `{folder}`", f"dataset `{self.name}`")
+                setattr(e, attr, text)
+        e.args = (e.message,)
 
     def close(self):
         with self._mutex:                     # waits for a call in another thread (F-236c: close during a C call)
@@ -686,7 +704,7 @@ class Dataset(_Handle):
             return camera
         cams = self.cameras
         if not cams:
-            raise ArgError(f"{self.path}: the dataset has no camera (no video feature)")
+            raise ArgError(f"{self.name or self.path}: the dataset has no camera (no video feature)")
         return cams[0]
 
     @property
