@@ -263,10 +263,23 @@ def prose(comment: str) -> str:
                 paras.append(cur); cur = []
         else:
             cur.append(ln)
-    out = []
+    aligned = lambda ln: re.search(r"\S {3,}\S", ln) is not None
+    split = []                               # only a run of lines aligned in columns stays as written; prose around it wraps
     for p in paras:
-        if any(re.search(r"\S {3,}\S", ln) for ln in p):
-            out.append(f'<pre class="hdoc">{esc(chr(10).join(p))}</pre>')
+        if not any(aligned(ln) for ln in p):
+            split.append(p); continue
+        runs, cur, cur_al = [], [], None
+        for ln in p:
+            a = aligned(ln) or (cur_al and ln.startswith(" "))      # an indented continuation stays with its table row
+            if cur and a != cur_al:
+                runs.append((cur_al, cur)); cur = []
+            cur.append(ln); cur_al = a
+        runs.append((cur_al, cur))
+        split.extend(("pre", r) if al else r for al, r in runs)
+    out = []
+    for p in split:
+        if isinstance(p, tuple):
+            out.append(f'<pre class="hdoc">{esc(chr(10).join(p[1]))}</pre>')
             continue
         items, cur = [], []
         for ln in p:

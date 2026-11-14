@@ -37,16 +37,12 @@
 <section class="hsec" id="h-conventions"><h2>Conventions</h2>
 
 <div class="hprose"><p>omxcore_robot.h: the C interface to omxcore's robot-data primitives.</p>
-<pre class="hdoc">The library is libomxcore_robot.so (build: `bash scripts/build_robot_capi.sh`, output build/libomxcore_robot.so).
-It holds:
-  - omx_vec    a vector index: float32 rows with an optional group id per row (an episode), exact nearest-k by dot
+<p>The library is libomxcore_robot.so (build: `bash scripts/build_robot_capi.sh`, output build/libomxcore_robot.so). It holds:</p>
+<pre class="hdoc">  - omx_vec    a vector index: float32 rows with an optional group id per row (an episode), exact nearest-k by dot
                product on the GPU or the CPU, three ranking units (rows, a group's best row, a group's mean)
   - omx_video  an MP4 video file decoded on the GPU by NVIDIA's hardware decoder (NVDEC; AV1 today), frames at times
-  - omx_frames decoded frames kept in device memory, for a consumer on the same CUDA device (zero copy)
-Models stay outside the engine (docs/adr/0001-engine-owns-multimodal-data.md): an embedder plugin turns frames or
-text into float32 rows; the engine calls its function table (omx_dataset_embed: sample, decode, batch, check, index)
-or takes rows made outside (omx_vec_add_rows, omx_index_add); see "Embedder plugins", "plugins" and "the embed pipeline"
-below and docs/c-api.md.</pre>
+  - omx_frames decoded frames kept in device memory, for a consumer on the same CUDA device (zero copy)</pre>
+<p>Models stay outside the engine (docs/adr/0001-engine-owns-multimodal-data.md): an embedder plugin turns frames or text into float32 rows; the engine calls its function table (omx_dataset_embed: sample, decode, batch, check, index) or takes rows made outside (omx_vec_add_rows, omx_index_add); see "Embedder plugins", "plugins" and "the embed pipeline" below and docs/c-api.md.</p>
 <p>Linking: <code>cc app.c -I include -L build -lomxcore_robot -Wl,-rpath,&lt;dir of the library&gt;</code>. The library needs the Mojo runtime libraries (libKGENCompilerRTShared.so, libAsyncRTMojoBindings.so and what they load), found through its RUNPATH: $ORIGIN/../.pixi/envs/default/lib (build/ in a checkout) and $ORIGIN (an install: put the library in one directory with those runtime libraries, see docs/c-api.md). No Python is linked. Unloading: the per-thread error message is freed by a destructor that lives in the library, so do not dlclose it while any thread that called it is still alive.</p>
 <p>Conventions, for every function:</p><ul><li>Status: functions return omx_status, 0 (<code>OMX_OK</code>) on success and a negative <code>OMX_E_</code>* code on failure.</li><li>Getters (one rule): given a NULL handle a getter sets the last error and returns a value no real answer has that is false in C where the getter is a flag: counts and sizes <code>OMX_E_HANDLE</code> (negative), flags (omx_vec_normalized, omx_vec_on_gpu) 0, pointers NULL / 0, omx_video_duration -1.0.</li><li>Errors: a failing call sets the calling thread's last error: omx_last_error the message, omx_last_error_hint the fix when it is obvious ("" otherwise), omx_last_error_budget the numbers of an <code>OMX_E_BUDGET</code> refusal, and <a href="#omx_status_name"><code>omx_status_name</code></a>(status) names the code. A successful call leaves them unchanged, so read them right after the failing call. Nothing is printed and nothing aborts the process: bad arguments, missing files and malformed or truncated MP4 files come back as codes.</li><li>Ownership: every array you pass in is borrowed for the call and copied when it must outlive it (omx_vec_add_rows copies the rows). Every output buffer is yours, sized as each function says. A handle you get from omx_*_create / omx_*_open / omx_video_frames_device is yours until you pass it to its omx_*_free, exactly once. omx_*_free(NULL) does nothing. Using a handle after its free is undefined behaviour.</li><li>Threads: a handle is not locked: use each handle from one thread at a time (calls on one handle from several threads at once need your own lock). Different handles may be used from different threads at the same time. omx_last_error is per thread. (tests/c/test_robot_capi.c searches two indexes from two threads at once.)</li><li>Integers: every count, index and flag is int64_t (it is a machine word in the engine); statuses are int32_t.</li></ul></div>
 <pre class="decl" data-header>#ifndef OMXCORE_ROBOT_H
@@ -175,17 +171,16 @@ int32_t omx_vec_on_gpu(const omx_vec *h);   <span class="c">/* 1 when the last b
 <pre class="decl" data-header>omx_status omx_vec_group_vector(omx_vec *h, const int64_t *groups, int64_t n, float *out_q);
 </pre>
 <span class="anchor" id="omx_vec_search"></span>
-<div class="hprose"><pre class="hdoc"> The exact top k (1 .. OMX_VEC_MAX_K), best first; ties go to the lower id, a NaN score or a group without usable
-rows is never an answer.
-  q, q_len     the query, q_len must equal the index's dim (cosine similarity when rows and q are unit length)
+<div class="hprose"><p>The exact top k (1 .. <code>OMX_VEC_MAX_K</code>), best first; ties go to the lower id, a NaN score or a group without usable rows is never an answer.</p>
+<pre class="hdoc">  q, q_len     the query, q_len must equal the index's dim (cosine similarity when rows and q are unit length)
   unit         OMX_VEC_ROWS / OMX_VEC_GROUP_MAX / OMX_VEC_GROUP_MEAN (the group units need group ids)
   keep         optional filter bitmap (NULL: everything), Arrow layout: id i is kept when bit (i % 8) of byte
                i / 8 is set. Over rows for OMX_VEC_ROWS and OMX_VEC_GROUP_MAX (a group's best is over its kept
                rows), over groups for OMX_VEC_GROUP_MEAN. keep_bytes must cover every id (ceil(ids / 8)).
   exclude      optional list of n_exclude group ids never to answer (the examples of a "like these" query)
   device       OMX_DEVICE_AUTO / _CPU / _GPU (OMX_E_NO_GPU without a GPU, OMX_E_STATE when built for the CPU)
-  out_ids      int64[k]: row or group ids;  out_scores float[k];  *out_count: how many were written (&lt;= k)
-The CPU and GPU answers are equal (scores within float32 rounding of the sum order). </pre></div>
+  out_ids      int64[k]: row or group ids;  out_scores float[k];  *out_count: how many were written (&lt;= k)</pre>
+<p>The CPU and GPU answers are equal (scores within float32 rounding of the sum order).</p></div>
 <pre class="decl" data-header>omx_status omx_vec_search(omx_vec *h, const float *q, int64_t q_len, int64_t k, int64_t unit,
                           const uint8_t *keep, int64_t keep_bytes, const int64_t *exclude, int64_t n_exclude,
                           int64_t device, int64_t *out_ids, float *out_scores, int64_t *out_count);
@@ -252,16 +247,11 @@ void       omx_frames_free(omx_frames *f);
 </section>
 <section class="hsec" id="h-lerobot-v3-datasets-and-sql-results"><h2>LeRobot v3 datasets and SQL results</h2>
 
-<div class="hprose"><pre class="hdoc">omx_dataset: a LeRobot v3 dataset opened where it sits (meta/info.json, meta/tasks.parquet, meta/episodes/ and data/
-Parquet; video stays in its MP4 files). Its tables, as the engine's Mojo API has them (docs/omxcore-mojo-api.md, LeRobot):
-  episodes  every non-`stats/` column of the episodes files, sorted by episode_index, then task (TEXT), seconds (FLOAT:
-            length / fps), robot (TEXT)
-  frames    every column of the data files (state / action as VECTOR), then per camera `&lt;camera&gt;.file` (TEXT: the MP4 path)
+<div class="hprose"><p>omx_dataset: a LeRobot v3 dataset opened where it sits (meta/info.json, meta/tasks.parquet, meta/episodes/ and data/ Parquet; video stays in its MP4 files). Its tables, as the engine's Mojo API has them (docs/omxcore-mojo-api.md, LeRobot): episodes  every non-`stats/` column of the episodes files, sorted by episode_index, then task (TEXT), seconds (FLOAT: length / fps), robot (TEXT)</p>
+<pre class="hdoc">  frames    every column of the data files (state / action as VECTOR), then per camera `&lt;camera&gt;.file` (TEXT: the MP4 path)
             and `&lt;camera&gt;.ts` (FLOAT: from_timestamp + timestamp)
-  tasks     task_index (INT), task (TEXT)
-omx_result: a table of results (SQL, or one of the dataset's tables), read column by column into your buffers: no
-format to parse. A column has a kind (OMX_KIND_*); every reader takes a buffer of at least rows (or rows * dim) values
-and is OMX_E_ARG for a smaller one or a column of another kind. A result is independent of its dataset (free either first). </pre></div>
+  tasks     task_index (INT), task (TEXT)</pre>
+<p>omx_result: a table of results (SQL, or one of the dataset's tables), read column by column into your buffers: no format to parse. A column has a kind (<code>OMX_KIND_</code>*); every reader takes a buffer of at least rows (or rows * dim) values and is <code>OMX_E_ARG</code> for a smaller one or a column of another kind. A result is independent of its dataset (free either first).</p></div>
 <pre class="decl" data-header>typedef struct omx_dataset omx_dataset;
 typedef struct omx_result omx_result;
 </pre>
@@ -335,8 +325,8 @@ omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, c
 <section class="hsec" id="h-tables-through-the-arrow-c-data-interface"><h2>tables through the Arrow C Data Interface</h2>
 
 <div class="hprose"><p>A result, or a dataset's table, handed to any Arrow consumer (pyarrow, Polars, DuckDB, arrow-rs, nanoarrow ...) without copying its big columns. The structs are the Arrow project's (<a href="https://arrow.apache.org/docs/format/CDataInterface.html">https://arrow.apache.org/docs/format/CDataInterface.html</a> and CStreamInterface.html), declared here under their standard guards, so no Arrow header or library is needed; a program that includes Arrow's own declarations first gets the same structs.</p>
-<pre class="hdoc">A table is a struct array ("+s"), one child a column, its name the column's, every child nullable. The kinds:
-  OMX_KIND_INT      int64 ("l")                         zero copy
+<p>A table is a struct array ("+s"), one child a column, its name the column's, every child nullable. The kinds:</p>
+<pre class="hdoc">  OMX_KIND_INT      int64 ("l")                         zero copy
   OMX_KIND_FLOAT    float64 ("g")                       zero copy
   OMX_KIND_TEXT     dictionary: int64 indices ("l"),    the indices zero copy (the engine's codes); the words copied once a
                     utf8 words ("u")                    call (large_utf8 "U" when they hold more than 2^31 - 1 bytes)
@@ -345,10 +335,8 @@ omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, c
   OMX_KIND_BOOL     boolean ("b")                       converted: bits from the engine's 0 / 1 values
   OMX_KIND_DATE     date32 ("tdD")                      converted: int32 days since 1970-01-01
   OMX_KIND_DECIMAL  decimal128(18, scale) ("d:18,s")    converted: 16-byte little-endian integers
-  a total past int64 (a wide SUM): decimal128(38, scale) ("d:38,s"; scale 0 for an INT), converted
-Validity bitmaps are the engine's own for zero-copy columns (Arrow's layout already); a column with no NULL in the rows
-exported has none (buffer NULL, null_count 0). A zero-copy column of a batch that does not start at row 0 has `offset` set
-to its first row; converted columns start at offset 0.</pre>
+  a total past int64 (a wide SUM): decimal128(38, scale) ("d:38,s"; scale 0 for an INT), converted</pre>
+<p>Validity bitmaps are the engine's own for zero-copy columns (Arrow's layout already); a column with no NULL in the rows exported has none (buffer NULL, null_count 0). A zero-copy column of a batch that does not start at row 0 has `offset` set to its first row; converted columns start at offset 0.</p>
 <p>Ownership, the spec's rules: what these calls write is yours to release, once, with its own `release` callback (a struct whose `release` is NULL is released already; calling it twice is not allowed by the spec, but this library's callbacks do nothing the second time). Every exported array keeps the engine's columns alive itself, so free the omx_result and the omx_dataset whenever you like: the arrays stay valid until released. Children may be moved out of an array (the spec's "moving child arrays") and released after their parent. Release may be called from any thread. The data is read-only. On a failure the output structs are left released (their `release` NULL): nothing to free. Errors: <code>OMX_E_HANDLE</code> (a NULL result or dataset), <code>OMX_E_ARG</code> (NULL outputs, a negative chunk_rows, no such table name), <code>OMX_E_FAILED</code> (out of memory for the dictionaries or converted buffers). A stream's get_schema / get_next return 0 or ENOMEM (12) and its get_last_error says why. Nothing is printed.</p></div>
 <pre class="decl" data-header>#ifndef ARROW_C_DATA_INTERFACE
 #define ARROW_C_DATA_INTERFACE

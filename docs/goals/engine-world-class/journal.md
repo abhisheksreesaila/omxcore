@@ -89,3 +89,4 @@
 - F-231d review FAIL (mx sql --out replaces /dev/stdout / FIFOs, drops file mode; env-var cleanup lists); F-231e started.
 - 2026-11-14 · W9b (t3/494fb8ff): W9 review fixes: pages fit a true 375 / 360 px phone (the old test measured 500 px; now an iframe, D-W9-7 amended), mx robot errors / torch / line count / path check as the code behaves, no tickets in prose, status codes as cards on a phone, Parquet decode called word-wide not SIMD; 353 default + 127 robotics tests pass.
 - W9b merged (da02afa): 282 site / example tests pass on main; re-review started.
+- W9b re-review PASS (true 375/360 px on every page; the phone test fails on the old CSS); fixed in main: only aligned header runs stay as <pre>, Parquet decode worded as SIMD loads for plain numeric columns (parquet.mojo:2752; the SQL CPU kernels' SIMD is in kernels_aot/pipeline_cpu.mojo). W9 done.

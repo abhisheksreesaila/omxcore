@@ -43,7 +43,7 @@ the native verb since F-243 (robot/_compat.py; proven equal to the reference by 
 form), `export(ds, episodes, out)`; the modules `omxcore.robot.search`, `.decode`, `.exporter` and `.native` (= `._lib`) warn on
 import. The torch reference they replaced is the tests' oracle (tests/reference/robot_ref/), not part of the package.
 
-The package never imports torch, torchcodec or DuckDB (a test blocks them). CLI: `python -m omxcore.robot --help`.
+The package never imports torchcodec or DuckDB, and imports torch only inside `Frames.torch()` (a test checks). CLI: `python -m omxcore.robot --help`.
 """
 from __future__ import annotations
 
