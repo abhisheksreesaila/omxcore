@@ -2,6 +2,7 @@
 #
 #   sql_probe [--mode table|scan|frame|framescan] [--edits FILE] [--redits FILE] [--group auto|dense|hashed] [--dense-limit N]
 #             [--threads N] [--repeat N] [--group-rows N] [--block-bytes N] [--infer-rows N]
+#             [--param v1,v2,... (F-225: a float32 query vector for the next `?`; repeat for more)] [--device cpu|gpu|auto] [--attach]
 #             "<SQL>" name=path.parquet|path.csv [name=path ...]
 # A path ending in .csv or .tsv is read with read_csv (table, frame) or streamed with scan_csv (scan, framescan; F-178: --group-rows,
 # --block-bytes and --infer-rows are its CsvOptions).
@@ -13,12 +14,13 @@
 #         `merge COL INTO W1,W2,...` (words folded into INTO).
 # Output, one JSON object: {"columns":[{"name","kind","scale"}], "rows":[[...]], "notes":[...], "explain":"...", "ms":x, "times":[...]}
 # values: INT a number, DECIMAL / DATE / TEXT a string (a decimal as exact text, a date as yyyy-mm-dd), BOOL true / false,
-# FLOAT the float64's bits as "0x....", NULL null. On a SQL error: {"error": "the message"} and exit status 1.
+# FLOAT the float64's bits as "0x....", VECTOR a list of numbers (each float32 exact), NULL null. On a SQL error: {"error": "the message"} and exit status 1.
+# --attach (table mode): the first table's DeviceTable is attached to the query (PlannerOptions.device_table), as an app keeps one.
 from std.sys import argv
 from std.time import perf_counter_ns
 from omxcore.wide import wide_text, wide_make
-from omxcore import (Catalog, sql, PlannerOptions, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, Frame, Table, SharedTable, read_parquet,
-                     scan_parquet, scan_csv, read_csv, CsvOptions, ParquetScan, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT)
+from omxcore import (Catalog, sql, sql_params, DeviceTable, CPU, GPU, AUTO, PlannerOptions, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, Frame, Table, SharedTable, read_parquet,
+                     scan_parquet, scan_csv, read_csv, CsvOptions, ParquetScan, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR)
 
 
 def is_csv(path: String) -> Bool:
@@ -106,7 +108,7 @@ def hex64(v: Int64) -> String:
 
 
 def kind_text(k: Int) -> String:
-    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT"]
+    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
     return names[k]
 
 
@@ -124,7 +126,14 @@ def json_result(t: Table, notes: List[String], explain: String, ms: Float64, tim
                 continue
             var k = t.kind(c).value
             var v = t.get(c, r)
-            if t.is_wide(c):                                     # F-192: a total past int64
+            if k == VECTOR.value:                                # F-224: the float32 values, each exact as a float64 number
+                var row = t.vector(c, r)
+                out += "["
+                for d in range(len(row)):
+                    var x = Float64(row[d])
+                    out += (", " if d > 0 else "") + (String(x) if x == x and x - x == 0.0 else '"' + String(x) + '"')
+                out += "]"
+            elif t.is_wide(c):                                     # F-192: a total past int64
                 var text = wide_text(wide_make(v, t.get_high(c, r)), t.scale(c))
                 out += text if k == INT.value else '"' + text + '"'
             elif k == INT.value:
@@ -196,6 +205,8 @@ def main() raises:
     var opts = PlannerOptions()
     var repeat = 1
     var csv = CsvOptions()
+    var params = List[List[Float32]]()
+    var attach = False
     var positional = List[String]()
     var i = 1
     while i < len(args):
@@ -228,6 +239,19 @@ def main() raises:
         elif a == "--infer-rows":
             csv.infer_rows = Int(String(args[i + 1]))
             i += 2
+        elif a == "--param":
+            var v = List[Float32]()
+            for part in String(args[i + 1]).split(","):
+                v.append(Float32(atof(String(part))))
+            params.append(v^)
+            i += 2
+        elif a == "--device":
+            var d = String(args[i + 1])
+            opts.device = CPU if d == "cpu" else GPU if d == "gpu" else AUTO
+            i += 2
+        elif a == "--attach":
+            attach = True
+            i += 1
         elif a == "--repeat":
             repeat = Int(String(args[i + 1]))
             i += 2
@@ -245,7 +269,10 @@ def main() raises:
             apply_edits(f2, redits)
             cat.add_frame(name, f2)
         elif mode == "table" or (mode == "frame" and k > 1):
-            cat.add_table(name, read_whole(path, csv))
+            var shared = read_whole(path, csv)
+            if attach and k == 1:
+                opts.device_table = DeviceTable(shared)
+            cat.add_table(name, shared)
         elif mode == "scan" or (mode == "framescan" and k > 1):
             cat.add_scan(name, open_scan(path, csv))
         elif mode == "frame":
@@ -260,10 +287,10 @@ def main() raises:
             cat.add_frame(name, f)
     try:
         var times = List[Float64]()
-        var last = sql(cat, text, opts)
+        var last = sql_params(cat, text, params, opts)
         times.append(last.ms)
         for _ in range(1, repeat):
-            last = sql(cat, text, opts)
+            last = sql_params(cat, text, params, opts)
             times.append(last.ms)
         print(json_result(last.table, last.notes, last.explain, last.ms, times))
     except e:

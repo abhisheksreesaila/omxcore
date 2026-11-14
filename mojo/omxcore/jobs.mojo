@@ -22,7 +22,7 @@ from .sqlquery import sql_with
 from .csv import read_csv, CsvOptions, CsvResult
 from .parquet import ParquetResult, ParquetScan, read_parquet, scan_csv, write_parquet, ZSTD, DEFAULT_ROW_GROUP
 from .table import SharedTable
-from .frame import Frame, _ChunkCache
+from .frame import Frame, _ChunkCache, _Checked
 from std.memory import ArcPointer
 
 
@@ -124,7 +124,7 @@ def frame_snapshot(f: Frame) -> Frame:
     """A frame of its own with `f`'s edits as they are now (cells, appended and removed rows, words, merges, log and what was undone, formulas): the
     caller may go on editing and reading `f` while a job works on the snapshot. A frame over a file shares the file (a
     `ParquetScan` is a shared handle), not its chunk cache."""
-    var out = Frame(f.base)
+    var out = Frame(f.base, _Checked())
     out.scan = f.scan.copy()
     out.nbase = f.nbase
     out.starts = f.starts.copy()

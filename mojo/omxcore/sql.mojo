@@ -237,6 +237,7 @@ comptime X_ISBOOL = 23      # a IS [NOT] TRUE / FALSE: a: the operand; text: TRU
 comptime X_SCALAR_Q = 24    # (SELECT ...) as a value (F-159): items[0]: the subquery's statement in the query's store
 comptime X_IN_Q = 25        # a IN (SELECT ...): a: the left side; items[0]: the subquery's statement; flag: NOT IN
 comptime X_EXISTS_Q = 26    # EXISTS (SELECT ...): items[0]: the subquery's statement; flag: NOT EXISTS
+comptime X_PARAM = 27       # F-225: a parameter `?`: a: its number from 0, in the order the `?`s are written in the text (only nearest-k reads one: vecsql.mojo)
 
 comptime JK_INNER = 0       # the kinds of join (F-154); the semi and anti joins keep only the left table's rows and columns
 comptime JK_LEFT = 1
@@ -547,6 +548,8 @@ struct SqlStatement(Movable):
             return "INTERVAL " + self.render_operand(x.a) + " " + x.text
         if x.kind == X_ISBOOL:
             return self.render_operand(x.a) + (" IS NOT " if x.flag else " IS ") + x.text
+        if x.kind == X_PARAM:
+            return "?"
         var s = x.text.lower() + "("
         if x.a == 1:
             s += "*"
@@ -1635,7 +1638,12 @@ struct _Parser(Movable):
                 _ = self.expect_sym(")")
                 return e
             if t.text == "?":
-                raise _tok_error(t, "parameters (`?`) are not supported")
+                var nth = 0
+                for i in range(self.pos):
+                    if self.toks[i].kind == T_SYM and self.toks[i].text == "?":
+                        nth += 1
+                _ = self.advance()
+                return self.node(X_PARAM, "?", nth, -1, -1, t)
             if t.text == "*":
                 raise _tok_error(t, "`*` can only be used as COUNT(*)")
             raise self.expected("an expression")

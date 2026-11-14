@@ -116,6 +116,14 @@ far. MAX's context is the CUDA primary context, so the decoder and the engine sh
 D-R13 and the journal in `docs/goals/robotics/`. Tests: `mojo/tests/test_video_decode.mojo` (kernel, demux, every route
 to a frame gives the same bytes), `tests/test_robot_frames_native.py` (against PyAV, through `mojo/tools/video_probe.mojo`).
 
+## Vectors (F-224, F-225)
+
+A `VECTOR` column (`Table.add_vector_column(name, dim)`: float32 rows, contiguous beside the slot; `table.mojo`) round-trips through Parquet as Arrow's
+`fixed_size_list<float32, d>` (`parquet.mojo`, the fixed size in `ARROW:schema`: `arrowschema.mojo`), goes to the GPU once in a `DeviceTable`, and SQL ranks it:
+`sql_params(catalog, "SELECT id, dot(v, ?) s FROM t WHERE ... ORDER BY s DESC LIMIT k", params)` and the per-group `max(dot(v, ?)) ... GROUP BY g` run through
+VectorIndex's kernels (`vector.mojo`: `search_host`, `search_device`) from `vecsql.mojo`, WHERE through the engine's row filter. Rules and limits: `docs/omxcore-mojo-api.md`
+section 8d. Tests: `mojo/tests/test_vector_column.mojo`, `mojo/tests/test_vector.mojo`, `tests/test_mojo_vector_parquet.py`, `tests/test_mojo_vector_sql.py`.
+
 ## Build switches (F-138b): the package on an app with no GPU, thread pool or C codecs
 
 Three compile-time switches, read when the app builds (`mojo build ... -D NAME`), not when the package is built. Each

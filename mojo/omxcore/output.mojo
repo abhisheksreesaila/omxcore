@@ -3,10 +3,11 @@
 Values are written exactly: an INT as its digits, a DECIMAL as its digits with the point in place (`12.50`, a JSON number whose text is
 exact: read it with a decimal parser, not a float one), a DATE as "yyyy-mm-dd", TEXT as the word, BOOL as true / false, NULL as null
 (CSV: an empty cell). A FLOAT is its shortest round-trip text; inf, -inf and NaN, which JSON cannot hold, are the strings "Infinity",
-"-Infinity" and "NaN".
+"-Infinity" and "NaN". A VECTOR row (F-224) is a JSON array of its float32 values, each its shortest float32 text (CSV: the array in
+quotes, `"[1.0, 2.5]"`, as DuckDB writes a FLOAT[n]).
 """
 from .utf8 import utf8_seq_len
-from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from .wide import wide_text, wide_make
 from .floatfmt import float_text
 
@@ -123,10 +124,31 @@ def _float_text(v: Int64, quote_special: Bool) -> String:
     return float_text(x)
 
 
+def _f32_text(x: Float32, quote_special: Bool) -> String:
+    if x != x:
+        return '"NaN"' if quote_special else "NaN"
+    if x - x != 0.0:
+        if x > 0.0:
+            return '"Infinity"' if quote_special else "inf"
+        return '"-Infinity"' if quote_special else "-inf"
+    return String(x)
+
+
+def vector_text(t: Table, c: Int, r: Int, quote_special: Bool, sep: String = ",") -> String:
+    """F-224: a VECTOR row as `[v0,v1,...]`, each value its shortest float32 text."""
+    var out = String("[")
+    var row = t.vector(c, r)
+    for d in range(len(row)):
+        out += (sep if d > 0 else "") + _f32_text(row[d], quote_special)
+    return out + "]"
+
+
 def cell_json(t: Table, c: Int, r: Int) -> String:
     if t.is_null(c, r):
         return "null"
     var k = t.kind(c).value
+    if k == VECTOR.value:
+        return vector_text(t, c, r, True)
     var v = t.get(c, r)
     if t.is_wide(c):                                            # F-192: a total past int64
         return wide_text(wide_make(v, t.get_high(c, r)), t.scale(c))
@@ -147,6 +169,8 @@ def cell_csv(t: Table, c: Int, r: Int) -> String:
     if t.is_null(c, r):
         return String()
     var k = t.kind(c).value
+    if k == VECTOR.value:
+        return '"' + vector_text(t, c, r, False, ", ") + '"'
     var v = t.get(c, r)
     if t.is_wide(c):
         return wide_text(wide_make(v, t.get_high(c, r)), t.scale(c))
@@ -179,7 +203,7 @@ def csv_quote(text: String) -> String:
 
 
 def kind_text(k: Int) -> String:
-    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT"]
+    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
     return names[k]
 
 

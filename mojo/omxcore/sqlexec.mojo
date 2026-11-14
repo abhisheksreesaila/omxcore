@@ -43,6 +43,7 @@ from std.memory import ArcPointer
 from .gpu import DeviceTable, HAS_GPU, gpu_available
 from .rows import RowStage, prepare_rows, execute_rows, _Item
 from .sink import ResultSink                  # F-167
+from .vecsql import calls_dot, run_nearest     # F-225
 from .parquet import write_parquet, ZSTD, DEFAULT_ROW_GROUP
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
@@ -3391,6 +3392,8 @@ def _explain_analyze[P: Planner](mut catalog: Catalog, q0: BoundQuery, planner: 
 
 def run_plain[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: String, planner: P, options: PlannerOptions) raises -> SqlResult:
     """Runs one statement that reads only named sources (F-159's sqlquery.mojo takes the rest apart first): window functions, or bind and run."""
+    if calls_dot(st):                                    # F-225: nearest-k over a VECTOR column (vecsql.mojo)
+        return run_nearest(catalog, st^, text, planner, options)
     if len(st.wins) > 0:
         return _run_windows(catalog, st^, text, planner, options)
     var q = bind_statement(catalog, st^, text)

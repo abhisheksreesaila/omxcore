@@ -976,7 +976,71 @@ Tests: `mojo/tests/test_job.mojo` (the handle with made-up work: state, error, c
 monotonic and ending at the total, a cancel storm with the memory watched, cancelled saves keeping the old file byte for byte, jobs at once, a job over an edited Frame while the caller reads cells),
 `mojo/tests/switches/test_switches.mojo` (the serial build).
 
-## 8d. C interface and plugins (F-230: `include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`)
+## 8d. Vectors (F-224, F-225: `table.mojo`, `vector.mojo`, `vecsql.mojo`, `arrowschema.mojo`)
+
+Embeddings live in the engine beside the rows they describe. Models stay outside: vectors come in, ranked rows come out.
+
+**The column kind.** `VECTOR` holds `dim` float32 values a row (1 .. `VECTOR_MAX_DIM`, 65,536), row-major in one contiguous buffer beside the
+per-row slot (which holds 0 and keeps the row count). A NULL row is a cleared validity bit (the other kinds' layout); its values read as zeros.
+
+```mojo
+var t = Table.empty()
+var id = t.add_column("id", INT)
+var v = t.add_vector_column("v", 768)
+t.append(id, 0); t.append_vector(v, values)           # one row: exactly 768 values (List[Float32], copied)
+t.append_vectors(v, ptr, count)                         # count rows from a raw row-major float32 buffer (one copy into the column)
+t.append_null(v)                                        # a NULL vector
+t.vector(v, row)                                        # Span[Float32] of one row, no copy
+t.vectors(v)                                            # Span[Float32] of rows * dim values, no copy; SharedTable has the same readers
+t.dim(v)                                                # 768 (0 for any other kind)
+take_rows(shared, rows)                                 # a new table of those rows, every kind (VECTOR included), dictionaries shared
+```
+
+`DeviceTable(shared)` uploads a VECTOR column once, as one float32 buffer (`vector_address(c)`, counted in `bytes()`); attach it to SQL with
+`PlannerOptions.device_table` and nearest-k reads it there with no upload per query.
+
+**What reads a VECTOR and what refuses it.** Nearest-k SQL (below), Parquet, `DeviceTable`, `take_rows` and the text outputs (`mx` and
+`output.mojo`: JSON writes a row as an array of its shortest float32 texts, CSV as the same array in quotes, as DuckDB writes a FLOAT[n]). Every
+other path raises `column `v` is a VECTOR: ...`: the column in any other SQL expression, `WHERE`, `GROUP BY` or aggregate; `SELECT *` outside
+nearest-k (name the other columns); `append` on it; a `Frame` over a table that has one; `scan_parquet` of a file that has one (use `read_parquet`).
+
+**Parquet.** Written as Arrow's `fixed_size_list<float32, d>` the way pyarrow writes it: an optional LIST group, a repeated `list` group, an
+optional FLOAT `element` (repetition and definition levels, PLAIN values), plus an `ARROW:schema` key-value pair that states the fixed size
+(written only when the table has a VECTOR column), so pyarrow reads the file back as `fixed_size_list<item: float, d>` and DuckDB as `FLOAT[]`.
+Read: any one-level LIST of FLOAT whose rows all hold d values (d from the Arrow schema, else from the first row): PLAIN, dictionary or byte-stream-split
+values, v1 or v2 pages, any codec. A NULL value inside a vector, lists of varying length, lists of other types and structs raise naming the column
+(F-228 adds lists of other numbers). Tests: `tests/test_mojo_vector_parquet.py` (pyarrow both ways, DuckDB, special floats keep their bits).
+
+**SQL: nearest-k.** The query vector is a bound parameter: `sql_params(catalog, text, params)` with one `List[Float32]` per `?`, in the order the `?`s are written
+(`PlannerOptions.params` is the same list; `mojo/tools/sql_probe.mojo --param v1,v2,...`). `dot(v, ?)` (or `dot(?, v)`) is the score:
+
+```sql
+SELECT id, dot(v, ?) AS s FROM t WHERE robot = 'aloha' AND day >= DATE '2026-01-01' ORDER BY s DESC LIMIT 10      -- rows (VEC_ROWS)
+SELECT *, 1 - dot(v, ?) AS dist FROM t ORDER BY dot(v, ?) DESC LIMIT 20 OFFSET 20                                   -- any select list
+SELECT episode, max(dot(v, ?)) AS s FROM t WHERE ... GROUP BY episode ORDER BY s DESC LIMIT 5                        -- each group's best row (VEC_GROUP_MAX)
+```
+
+How it runs (`vecsql.mojo`, called by `run_plain` for any statement that calls `dot`): WHERE runs through the engine's own row filter (F-205's
+flags: one byte a row, no rows copied) and, with the column's validity, becomes the row bitmap the search masks with; rows with a NULL vector never
+answer. The search is VectorIndex's: on the CPU `search_host` (SIMD dot products, the top k), on the GPU `search_device` (one warp a row,
+exact top-k by bitonic sorts of 2,048-entry tiles in shared memory), per group `_segmax_kernel` over the rows of each group. Ties go to the lower row
+(for groups, the group seen first in row order). The k rows found (a group's first row stands for the group) are gathered with their scores and the select
+list runs as an ordinary query over them, so any expression of ordinary columns works and `dot(v, ?)` / `max(dot(v, ?))` is the score (a FLOAT, the float32 dot
+product exactly); a bare VECTOR column, or `*`, comes back as a VECTOR column. The ORDER BY may name the call, its alias or its position.
+
+The device: `PlannerOptions.device` CPU runs the CPU path; GPU runs the GPU path (the attached DeviceTable's vectors, else one upload for the query;
+no GPU raises); AUTO uses the GPU when a DeviceTable with the vectors is attached, or the table has `gpu_min_rows` rows (an upload a query), else the CPU
+(the CPU answers small tables faster than an upload). `EXPLAIN` says the unit, the filter and the device and why; the notes say `vector: nearest-k on the GPU (...)`
+with the rows searchable, found, and the search's milliseconds.
+
+**Limits.** k = LIMIT + OFFSET is at most 512 (`VEC_MAX_K`); float32 only; one table registered with `add_table` (no join, subquery, scan or Frame in a
+query that calls dot); one search a query (every `dot()` is the ORDER BY's, the same column and vector); ORDER BY descending only; per group: GROUP BY
+one column, the select list holds that column and `max(dot(v, ?))` (no other aggregate, no HAVING); dot product only (cosine when the vectors are
+unit length: normalise them before they come in). Tests: `mojo/tests/test_vector_column.mojo` (the kind, the refusals, the device upload),
+`mojo/tests/test_vector.mojo` (the kernels against a brute force), `tests/test_mojo_vector_sql.py` (every form against DuckDB's `list_dot_product` and a
+NumPy brute force, CPU, GPU and an attached DeviceTable; EXPLAIN; the refusals).
+
+## 8e. C interface and plugins (F-230: `include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`)
 
 The robot-data primitives are also a stable C interface, so a program in any language uses the engine without Mojo or
 Python: `libomxcore_robot.so` (`pixi run bash scripts/build_robot_capi.sh`) over opaque handles, status codes and a
