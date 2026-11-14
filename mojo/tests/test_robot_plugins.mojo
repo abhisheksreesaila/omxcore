@@ -1,12 +1,16 @@
 # F-238: the plugin registry (omxcore/robot/plugins.mojo) from Mojo: the built-ins, in-process registration of descriptors made
 # here in memory (an embedder with its table, a header-only reader), every rule a descriptor is checked against, the duplicate
-# refusal, the facts as JSON, and a missing library (OMX_E_IO). Libraries (dlopen, omx_plugin_entry, OMXCORE_PLUGIN_PATH) are
+# refusal, the facts as JSON, a missing library (OMX_E_IO); the call guard (a plugin without OMX_CAP_THREAD_SAFE is called by
+# one thread at a time: plugin_call_begin holds its mutex), the source-checkout test (needs a .git) and UTF-8 cleaning. Libraries (dlopen, omx_plugin_entry, OMXCORE_PLUGIN_PATH) are
 # tested from C: tests/c/test_robot_plugins.c (tests/test_robot_plugin_registry.py).
 from std.ffi import external_call
+from std.os import getenv
 from std.memory import Pointer
 from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json, KIND_EMBEDDER, KIND_READER, KIND_DECODER, CAP_TEXT, CAP_OWN_FRAMES,
-                                   HEADER_SIZE, EMBEDDER_SIZE, PLUGIN_ABI_VERSION, cap_names)
+                                   HEADER_SIZE, EMBEDDER_SIZE, PLUGIN_ABI_VERSION, cap_names, CAP_THREAD_SAFE, plugin_call_begin,
+                                   plugin_call_end, is_checkout, utf8_clean)
+from std.os import makedirs
 from omxcore.robot.errors import code_of, OMX_E_PLUGIN, OMX_E_IO, OMX_E_ARG
 
 
@@ -72,7 +76,7 @@ def main() raises:
     expect("\"source\": \"builtin\"" in json_at(plugin_info_json(plugin_find(KIND_DECODER, "nvdec"))), "nvdec built in")
     var n0 = plugin_count(0)
 
-    # an embedder with its table: model_id at 56, dim 64, normalized 72, embed_frames 80, embed_text 88
+    # an embedder with its table: model_id at 56, dim 64, normalized 72 (plugin 80, plugin_version 88), embed_frames 96, embed_text 104
     var emb = descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "mojo_embedder", "2.0", CAP_TEXT)
     put(emb + 56, c_str("example/mojo@2"))
     put(emb + 64, 8)
@@ -133,4 +137,49 @@ def main() raises:
     expect("\"name\": \"mojo_reader\"" in reg and "\"kind\": \"embedder\", \"name\": \"notext\", \"reason\": " in reg and
            "/no/such/plugin.so" in reg, reg)
     expect(len(cap_names(0xFFFFFFFFFFFFFFFF)) == 9, "nine named caps")
+
+    # the call guard: mojo_embedder (caps TEXT only) is serialised, a thread-safe one is not
+    var tok = plugin_call_begin(emb)
+    expect(tok != 0, "a plugin without OMX_CAP_THREAD_SAFE has a call mutex")
+    expect(external_call["pthread_mutex_trylock", Int32](tok) != 0, "held while the call runs (another thread would wait)")
+    plugin_call_end(tok)
+    expect(external_call["pthread_mutex_trylock", Int32](tok) == 0, "released after the call")
+    _ = external_call["pthread_mutex_unlock", Int32](tok)
+    var safe = descriptor(EMBEDDER_SIZE, KIND_EMBEDDER, "mojo_safe", "1", CAP_THREAD_SAFE)
+    put(safe + 56, c_str("m"))
+    put(safe + 64, 2)
+    put(safe + 72, 0)
+    plugin_register(safe)
+    expect(plugin_call_begin(safe) == 0, "a thread-safe plugin: nothing held")
+    try:
+        _ = plugin_call_begin(4096)
+        raise Error("FAILED: an unregistered address guarded")
+    except e:
+        expect(code_of(e) == OMX_E_ARG and "no registered plugin" in String(e), String(e))
+
+    # a source checkout needs a .git beside include/ and plugins/ (an installed prefix with the header is not one)
+    var root = String("/tmp/f238_checkout_") + String(Int(external_call["getpid", Int32]()))
+    var tmpd = getenv("TMPDIR")
+    if tmpd.byte_length() > 0:
+        root = tmpd + "/f238_checkout_" + String(Int(external_call["getpid", Int32]()))
+    makedirs(root + "/include", exist_ok=True)
+    makedirs(root + "/plugins", exist_ok=True)
+    with open(root + "/include/omxcore_robot.h", "w") as f:
+        f.write("/* */\n")
+    expect(not is_checkout(root), "header + plugins/ without .git: a prefix, not a checkout")
+    with open(root + "/.git", "w") as f:
+        f.write("gitdir: elsewhere\n")
+    expect(is_checkout(root), "with a .git (a worktree's file): a checkout")
+
+    # file names are bytes: what is not UTF-8 becomes U+FFFD in the registry's JSON
+    var raw: List[UInt8] = [97, 0xFF, 98, 0xE2, 0x82, 0xAC, 0xC0, 0x80, 0xED, 0xA0, 0x80, 0xE2, 0x82]
+    var want: List[UInt8] = [97, 0xEF, 0xBF, 0xBD, 98, 0xE2, 0x82, 0xAC]
+    for _ in range(7):              # C0 80 (overlong), ED A0 80 (a surrogate), E2 82 (cut short): one U+FFFD a byte
+        want.append(0xEF)
+        want.append(0xBF)
+        want.append(0xBD)
+    var clean = utf8_clean(String(unsafe_from_utf8=Span(raw)))
+    expect(clean == String(unsafe_from_utf8=Span(want)), "utf8_clean: " + clean)
+    var ok: List[UInt8] = [112, 0xC3, 0xA9, 0xF0, 0x9F, 0x98, 0x80]       # p, e-acute, an emoji: valid, unchanged
+    expect(utf8_clean(String(unsafe_from_utf8=Span(ok))) == String(unsafe_from_utf8=Span(ok)), "valid text unchanged")
     print("ok plugin registry:", plugin_count(0), "plugins")

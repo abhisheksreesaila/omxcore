@@ -28,6 +28,12 @@ and `text` is in its caps. Factories should be cheap (load a model on first use)
 Python plugins are registered into the engine's registry when first made (by `get`, `list` or `register`), so C and the
 engine's pipelines see them too: an embedder through a full function table (`omx_embedder`) whose functions are ctypes
 callbacks into the object; readers and decoders as header-only entries for now (their adapters come with F-241 / F-240).
+
+Calls into a native plugin: one thread at a time unless it declares `thread_safe` (ctypes releases the GIL around a C call,
+so without this, threads overlapped inside a plugin that never promised to cope). NativePlugin's methods take one lock per
+descriptor (`NativePlugin.lock()`, a context manager, for code calling `.table` directly); the engine's own calls into a
+plugin hold the plugin's mutex the same way (plugin_call_begin in mojo/omxcore/robot/plugins.mojo). A library's constructors
+run when it is opened, before any check: plugins are code you trust (docs/c-api.md, "Where plugins come from").
 `mx` (no Python) sees native plugins only.
 
 The embedder contract (unchanged from F-230; the C side is `omx_embedder` and `omx_embedder_info`):
@@ -192,6 +198,38 @@ _python: dict = {}            # (kind, name) -> the Python object registered int
 _keep: _builtin_list = []     # ctypes descriptors and callbacks handed to C: alive for the process (C keeps their addresses)
 _refused: _builtin_list = []  # Refusal of Python plugins (entry points that failed, contracts broken)
 _scanned = False
+_call_locks: dict = {}        # descriptor address -> threading.Lock: calls into a plugin without thread_safe, one at a time
+_call_locks_guard = threading.Lock()
+_checked: set = set()         # descriptor addresses whose first embed_frames batch was checked (dim, finite, unit length)
+_libc = C.CDLL(None)
+_libc.strnlen.restype = C.c_size_t
+_libc.strnlen.argtypes = [C.c_void_p, C.c_size_t]
+MAX_PLUGIN_MESSAGE = 4096     # bytes of a plugin's last_error read (it is the plugin's memory: never read unbounded)
+
+
+def _call_lock(address: int):
+    """The lock serialising calls into the plugin at `address` (one per descriptor, shared by every NativePlugin of it)."""
+    with _call_locks_guard:
+        lk = _call_locks.get(address)
+        if lk is None:
+            lk = _call_locks[address] = threading.Lock()
+        return lk
+
+
+class _NoLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _c_message(address: int, limit: int = MAX_PLUGIN_MESSAGE) -> str:
+    """A C string from a plugin, at most `limit` bytes (strnlen: a missing NUL never reads past them)."""
+    if not address:
+        return ""
+    n = _libc.strnlen(address, limit)
+    return C.string_at(address, n).decode("utf-8", "replace")
 
 
 def _native():
@@ -332,10 +370,10 @@ class _Adapter:
 
     def __init__(self, obj, meta: dict):
         self.obj, self.meta = obj, meta
-        self.err = C.create_string_buffer(b"", 4096)
+        self._errs = threading.local()      # one message buffer per thread: a failure on one thread never overwrites another's
         self.strings = []                   # the C strings the descriptor points at
         kind = meta["kind"]
-        self.last_error = LAST_ERROR(lambda _self: C.addressof(self.err))
+        self.last_error = LAST_ERROR(lambda _self: C.addressof(self._err()))
         if kind == "embedder":
             d = EmbedderTable()
             d.base = self._header(C.sizeof(EmbedderTable))
@@ -359,9 +397,15 @@ class _Adapter:
         return PluginHeader(size, ABI_VERSION, KINDS[m["kind"]], self._c(m["name"]), self._c(m["version"]), _caps_bits(m["caps"]),
                       None, self.last_error)
 
+    def _err(self):
+        b = getattr(self._errs, "buf", None)
+        if b is None:
+            b = self._errs.buf = C.create_string_buffer(b"", 4096)
+        return b
+
     def _fail(self, e: BaseException) -> int:
         msg = f"{type(e).__name__}: {e}".encode("utf-8", "replace")[:4095]
-        C.memmove(self.err, msg + b"\0", len(msg) + 1)
+        C.memmove(self._err(), msg + b"\0", len(msg) + 1)
         return _status_of(e)
 
     def _embed_frames(self, _self, view, out) -> int:
@@ -445,12 +489,18 @@ class NativePlugin:
     def __repr__(self):
         return f"<NativePlugin {self.kind} {self.name} {self.version} ({self.info.source})>"
 
+    def lock(self):
+        """A context manager held around every call into this plugin's table: the plugin's lock (one per descriptor, the
+        one embed_frames / embed_text take) unless it declares thread_safe. Hold it when calling `.table` yourself."""
+        if "thread_safe" in self.caps:
+            return _NoLock()
+        return _call_lock(self.address)
+
     def _raise(self, status: int):
         p = self.table.base
         msg = ""
         if p.last_error:
-            a = p.last_error(p.self)
-            msg = C.string_at(a).decode("utf-8", "replace") if a else ""
+            msg = _c_message(p.last_error(p.self) or 0)       # read under the call's lock, before another call replaces it
         raise from_status(status, f"{self.kind} plugin `{self.name}`: {msg or 'failed (no message)'}")
 
     def embed_frames(self, frames) -> np.ndarray:
@@ -459,12 +509,36 @@ class NativePlugin:
         f = np.ascontiguousarray(frames, dtype=np.uint8)
         if f.ndim != 4:
             raise PluginContractError(f"frames must be uint8 (n, 3, H, W), not shape {f.shape}")
-        out = np.empty((f.shape[0], self.dim), np.float32)
-        v = FramesView(f.shape[0], f.shape[1], f.shape[2], f.shape[3], 0, -1, f.ctypes.data)
-        st = self.table.embed_frames(self.table.base.self, C.byref(v), out.ctypes.data_as(C.POINTER(C.c_float)))
-        if st != 0:
-            self._raise(st)
+        n = f.shape[0]
+        first = self.address not in _checked and n > 0
+        # the first batch gets a guard row past the n the plugin may write, and NaN everywhere: a plugin writing another
+        # width, too few values or non-finite ones is named here instead of corrupting an index later
+        out = np.full((n + 1, self.dim), np.nan, np.float32) if first else np.empty((n, self.dim), np.float32)
+        v = FramesView(n, f.shape[1], f.shape[2], f.shape[3], 0, -1, f.ctypes.data)
+        with self.lock():
+            st = self.table.embed_frames(self.table.base.self, C.byref(v), out.ctypes.data_as(C.POINTER(C.c_float)))
+            if st != 0:
+                self._raise(st)
+        if first:
+            self._check_first_batch(out)
+            out = out[:n]
         return out
+
+    def _check_first_batch(self, out: np.ndarray):
+        n, who = out.shape[0] - 1, f"embedder plugin `{self.name}`"
+        if not np.isnan(out[n]).all():
+            raise from_status(-11, f"{who}: embed_frames wrote past {n} rows of info.dim {self.dim} floats (does it use "
+                                   f"another dim than it declares?)")
+        rows = out[:n]
+        if not np.isfinite(rows).all():
+            raise from_status(-11, f"{who}: embed_frames left rows unwritten or wrote NaN / inf (want {n} x {self.dim} finite "
+                                   f"floats; does it use another dim than it declares?)")
+        if self.normalized:
+            norms = np.linalg.norm(rows.astype(np.float64), axis=1)
+            if np.abs(norms - 1).max() > 1e-3:
+                raise from_status(-11, f"{who} declares info.normalized but its rows are not unit length (norms "
+                                       f"{norms.min():.4g} .. {norms.max():.4g})")
+        _checked.add(self.address)
 
     def embed_text(self, texts) -> np.ndarray:
         if self.kind != "embedder" or self.table is None or "text" not in self.caps or not self.table.embed_text:
@@ -472,9 +546,10 @@ class NativePlugin:
         enc = [t.encode() for t in texts]
         arr = (C.c_char_p * len(enc))(*enc)
         out = np.empty((len(enc), self.dim), np.float32)
-        st = self.table.embed_text(self.table.base.self, arr, len(enc), out.ctypes.data_as(C.POINTER(C.c_float)))
-        if st != 0:
-            self._raise(st)
+        with self.lock():
+            st = self.table.embed_text(self.table.base.self, arr, len(enc), out.ctypes.data_as(C.POINTER(C.c_float)))
+            if st != 0:
+                self._raise(st)
         return out
 
 
@@ -520,11 +595,28 @@ def _warn_old_group(name: str):
                   DeprecationWarning, stacklevel=4)
 
 
+def _ep_library(ep, target) -> Path:
+    """An entry point's native library path: an absolute path as it is; a relative one against the folder of the entry point's
+    module (never the current directory, which would let whatever folder Python was started in choose the code loaded)."""
+    p = Path(target)
+    if p.is_absolute():
+        return p
+    mod = sys.modules.get(ep.module) or importlib.import_module(ep.module)
+    origin = getattr(mod, "__file__", None)
+    if not origin:
+        raise PluginContractError(f"entry point {ep.group}:{ep.name} names the relative library path {str(target)!r} and its "
+                                  f"module {ep.module} has no file to resolve it against: give an absolute path")
+    return Path(origin).resolve().parent / p
+
+
 def _python_factory(kind: str, name: str):
     """(factory or library path, how it was found) for a Python-side plugin of that kind and name, or (None, None)."""
     for ep in _entry_points(GROUP):
         if ep.name == name:
-            return ep.load(), f"entry point {GROUP}:{name}"
+            target = ep.load()
+            if isinstance(target, (str, Path)):
+                target = _ep_library(ep, target)
+            return target, f"entry point {GROUP}:{name}"
     if kind == "embedder":
         for ep in _entry_points(OLD_GROUP):
             if ep.name == name:
@@ -610,7 +702,7 @@ def _scan_python():
                     _warn_old_group(ep.name)
                 target = ep.load()
                 if isinstance(target, (str, Path)):
-                    load_library(target)
+                    load_library(_ep_library(ep, target))
                     continue
                 obj = target()
                 meta = _meta(obj, "embedder" if group == OLD_GROUP else None, ep.name if not hasattr(obj, "name") else None)

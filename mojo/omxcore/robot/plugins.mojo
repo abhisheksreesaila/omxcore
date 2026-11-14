@@ -10,9 +10,11 @@ a later entry with a (kind, name) already registered is refused (OMX_E_PLUGIN), 
   1. built in: reader `lerobot`, decoder `nvdec` (header-only entries: the engine runs them itself; their tables come with
      F-240 / F-241);
   2. native shared libraries: `plugin_load(path)`, or found once a process, on the registry's first use, as `*.so` / `*.dylib` in
-     the folders of OMXCORE_PLUGIN_PATH (colon-separated), then `<this library's folder>/omxcore/plugins/`, then, in a source
-     checkout (`<library folder>/../include/omxcore_robot.h` exists), `<checkout>/plugins/*/build/`. A library exports one function,
-     `const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count)`, returning its entries (several allowed);
+     the folders of OMXCORE_PLUGIN_PATH (colon-separated, absolute folders only), then `<this library's folder>/omxcore/plugins/`,
+     then, in a source checkout (`<library folder>/..` holds include/omxcore_robot.h, plugins/ and a `.git`), `<checkout>/plugins/
+     */build/`. A library exports one function, `const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count)`,
+     returning its entries (several allowed). Libraries are opened RTLD_NOW | RTLD_LOCAL: one plugin's symbols never bind
+     another's;
   3. in-process registration: `plugin_register(address)` (C programs that link a plugin, and Python's adapters).
 
 Every check names the plugin and what is wrong (`fail(OMX_E_PLUGIN, ...)`): a library that does not load (dlopen's message), one
@@ -20,13 +22,24 @@ without `omx_plugin_entry`, an entry of another plugin ABI, a `size` smaller tha
 library), an unknown kind, a bad name, a NULL function the kind needs, a duplicate. A library refused while scanning does not fail
 the call that triggered the scan: it is listed under "refused" in `plugin_registry_json`. Libraries are never unloaded (their
 descriptors stay valid for the process). One recursive lock guards the registry; a plugin library whose constructor calls back
-into the registry while it is being loaded is refused (OMX_E_PLUGIN) instead of deadlocking.
+into the registry while it is being loaded is refused (OMX_E_PLUGIN) instead of deadlocking (a constructor that starts a thread
+which calls the registry and waits for it still deadlocks: that thread blocks on the lock the loading thread holds).
+
+Trust: opening a library runs its constructors before any check, so what may be opened is decided first (`_trust_problem`): a
+relative folder in OMXCORE_PLUGIN_PATH is refused (it would be read against the current directory); a scanned folder must be
+owned by you or root and not writable by group or others unless it is sticky (/tmp-like: then each file's owner decides); a
+library file (scanned or passed to plugin_load), and the link naming it, must be owned by you or root and not writable by group
+or others. Each refusal is listed with its reason; nothing refused is opened.
+
+Calls into a plugin: a plugin without OMX_CAP_THREAD_SAFE is called by one thread at a time. Every engine call into a plugin's
+table goes between `plugin_call_begin(addr)` and `plugin_call_end(token)`, which hold that plugin's own mutex unless it declares
+OMX_CAP_THREAD_SAFE (Python's NativePlugin does the same with a lock of its own per descriptor).
 """
-from std.ffi import external_call, _get_global, OwnedDLHandle
+from std.ffi import external_call, _get_global, OwnedDLHandle, RTLD
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
-from std.os import getenv, listdir
+from std.os import getenv, listdir, stat, lstat
 from std.os.path import realpath, isdir, isfile, exists
 from .errors import fail, failure, OMX_E_ARG, OMX_E_IO, OMX_E_PLUGIN
 from .json import json_string
@@ -234,6 +247,7 @@ struct PluginEntry(Copyable, Movable):
     var normalized: Int
     var codecs: String      # decoder facts
     var json: Int           # its info JSON, a malloc'd C string kept for the process
+    var lock: Int           # its call mutex (pthread_mutex_t *, kept for the process); 0 when it declares OMX_CAP_THREAD_SAFE
 
 
 @fieldwise_init
@@ -320,8 +334,8 @@ def _check_descriptor(addr: Int, source: String, path: String) raises -> PluginE
             if caps & (CAP_HOST_OUTPUT | CAP_DEVICE_OUTPUT) == 0:
                 raise fail(OMX_E_PLUGIN, who + ": a decoder declares OMX_CAP_HOST_OUTPUT, OMX_CAP_DEVICE_OUTPUT or both")
     var e = PluginEntry(addr, kind, _own(vname), _own(version), abi, size, caps, _own(source), _own(path), _own(model_id), dim,
-                        normalized, _own(codecs), 0)
-    e.json = _c_copy(_info_json(e))
+                        normalized, _own(codecs), 0, 0)
+    e.json = _c_copy(utf8_clean(_info_json(e)))
     return e^
 
 
@@ -359,6 +373,65 @@ def _c_copy(s: String) -> Int:
         dst[i] = src[i]
     dst[n] = 0
     return p
+
+
+def utf8_clean(s: String) -> String:
+    """`s` with every byte that is not part of a well-formed UTF-8 sequence replaced by U+FFFD: file names are bytes, and the
+    registry's JSON must be valid UTF-8 for its readers."""
+    var b = s.as_bytes()
+    var n = len(b)
+    var out = List[UInt8](capacity=n + 1)
+    var i = 0
+    while i < n:
+        var c = Int(b[i])
+        if c < 0x80:
+            out.append(b[i])
+            i += 1
+            continue
+        var need = 0
+        var lo = 0x80
+        var hi = 0xBF
+        if c >= 0xC2 and c <= 0xDF:
+            need = 1
+        elif c >= 0xE0 and c <= 0xEF:
+            need = 2
+            if c == 0xE0:
+                lo = 0xA0
+            elif c == 0xED:
+                hi = 0x9F
+        elif c >= 0xF0 and c <= 0xF4:
+            need = 3
+            if c == 0xF0:
+                lo = 0x90
+            elif c == 0xF4:
+                hi = 0x8F
+        var ok = need > 0 and i + need < n
+        if ok:
+            for k in range(1, need + 1):
+                var d = Int(b[i + k])
+                var a = lo if k == 1 else 0x80
+                var z = hi if k == 1 else 0xBF
+                if d < a or d > z:
+                    ok = False
+                    break
+        if ok:
+            for k in range(need + 1):
+                out.append(b[i + k])
+            i += need + 1
+        else:
+            out.append(0xEF)
+            out.append(0xBF)
+            out.append(0xBD)
+            i += 1
+    return String(unsafe_from_utf8=Span(out))
+
+
+def _new_mutex() -> Int:
+    """A default (non-recursive) pthread mutex kept for the process."""
+    var m = external_call["calloc", Int](1, 128)          # pthread_mutex_t: 40 bytes on Linux, 64 on macOS
+    if m != 0:
+        _ = external_call["pthread_mutex_init", Int32](m, 0)
+    return m
 
 
 # ---- the registry (one a process) ------------------------------------------------------------------------------
@@ -480,6 +553,10 @@ def _add(r: _RegP, var e: PluginEntry) raises:
         if old.addr == e.addr:
             raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "`: this descriptor is already registered (as `" +
                        old.name + "`)")
+    if e.caps & CAP_THREAD_SAFE == 0:
+        e.lock = _new_mutex()
+        if e.lock == 0:
+            raise fail(OMX_E_PLUGIN, kind_name(e.kind) + " plugin `" + e.name + "`: out of memory")
     r[].entries.append(e^)
     r[].generation += 1
 
@@ -520,9 +597,55 @@ def _library_dir() -> String:
         return _dirname(path)
 
 
-def search_path() -> List[String]:
-    """The folders the scan reads, in order: OMXCORE_PLUGIN_PATH's, then <library folder>/omxcore/plugins, then a checkout's
-    plugins/*/build (those that exist)."""
+def _getuid() -> Int:
+    return Int(external_call["getuid", UInt32]())
+
+
+def _octal(m: Int) -> String:
+    var out = String()
+    var v = m
+    for _ in range(4):
+        out = String(v % 8) + out
+        v //= 8
+    return out
+
+
+def _trust_problem(p: String, what: String) -> String:
+    """Why `p` (a folder to scan or a library file) must not be opened, or "" when it may. Opening a library runs its
+    constructors before any check, so this is the only gate: a file (and a link naming it) owned by you or root and not
+    writable by group or others; a folder owned by you or root, not writable by group or others unless sticky (a /tmp-like
+    folder: others may add files there but each is then judged by its own owner)."""
+    var uid = _getuid()
+    var mode: Int
+    var owner: Int
+    try:
+        var st = stat(p)
+        mode = Int(st.st_mode)
+        owner = Int(st.st_uid)
+    except:
+        return what + " `" + p + "` cannot be inspected (stat failed): refused"
+    if owner != uid and owner != 0:
+        return (what + " `" + p + "` is owned by uid " + String(owner) + ", neither you (uid " + String(uid) +
+                ") nor root: refused (whoever owns it could change what the engine runs)")
+    var is_dir = (mode & 0o170000) == 0o040000
+    var sticky = (mode & 0o1000) != 0
+    if mode & 0o022 != 0 and not (is_dir and sticky):
+        return (what + " `" + p + "` is writable by group or others (mode " + _octal(mode & 0o7777) +
+                "): refused (anyone who can write there could run code in this process; chmod go-w)")
+    if not is_dir:
+        try:
+            var ln = lstat(p)
+            var lmode = Int(ln.st_mode)
+            if (lmode & 0o170000) == 0o120000 and Int(ln.st_uid) != uid and Int(ln.st_uid) != 0:
+                return (what + " `" + p + "` is a link owned by uid " + String(Int(ln.st_uid)) +
+                        ", neither you nor root: refused")
+        except:
+            return what + " `" + p + "` cannot be inspected (lstat failed): refused"
+    return String()
+
+
+def _env_entries() -> List[String]:
+    """OMXCORE_PLUGIN_PATH's non-empty entries, in order (relative ones included: the scan refuses them)."""
     var out = List[String]()
     var env = getenv(PATH_VAR)
     if env.byte_length() > 0:
@@ -530,11 +653,27 @@ def search_path() -> List[String]:
             var d = String(part)
             if d.byte_length() > 0:
                 out.append(d)
+    return out^
+
+
+def is_checkout(root: String) -> Bool:
+    """`root` is an omxcore source checkout: include/omxcore_robot.h, plugins/ and a `.git` (a folder, or a worktree's file).
+    The header and plugins/ alone also match a conda / pixi prefix that installs the header; no installed prefix has a .git."""
+    return isfile(root + "/include/omxcore_robot.h") and isdir(root + "/plugins") and exists(root + "/.git")
+
+
+def search_path() -> List[String]:
+    """The folders the scan reads, in order: OMXCORE_PLUGIN_PATH's absolute ones, then <library folder>/omxcore/plugins, then a
+    checkout's plugins/*/build (those that exist). Relative entries of OMXCORE_PLUGIN_PATH are not here: the scan refuses them."""
+    var out = List[String]()
+    for d in _env_entries():
+        if d.startswith("/"):
+            out.append(d)
     var lib = _library_dir()
     if lib.byte_length() > 0:
         out.append(lib + "/omxcore/plugins")
         var root = _dirname(lib)
-        if isfile(root + "/include/omxcore_robot.h") and isdir(root + "/plugins"):
+        if is_checkout(root):
             try:
                 var names = listdir(root + "/plugins")
                 sort(names)
@@ -548,10 +687,20 @@ def search_path() -> List[String]:
 
 
 def _scan(r: _RegP):
+    for d in _env_entries():
+        if not d.startswith("/"):
+            r[].refused.append(Refusal(_own(d), 0, String(), PATH_VAR + " entry `" + d + "` is a relative folder (it would be "
+                               "read against the current directory): refused, nothing in it is loaded; use an absolute path"))
+            r[].generation += 1
     var dirs = search_path()
     for d in dirs:
         r[].dirs.append(d)
         if not isdir(d):
+            continue
+        var why = _trust_problem(d, "plugin folder")
+        if why.byte_length() > 0:
+            r[].refused.append(Refusal(_own(d), 0, String(), why))
+            r[].generation += 1
             continue
         var names: List[String]
         try:
@@ -582,14 +731,23 @@ def _load(r: _RegP, path: String) raises:
         raise fail(OMX_E_IO, "plugin library `" + path + "` does not exist")
     if not isfile(path):
         raise fail(OMX_E_IO, "plugin library `" + path + "` is not a file")
+    var why = _trust_problem(path, "plugin library")
+    if why.byte_length() > 0:
+        raise fail(OMX_E_PLUGIN, why)
     var real = realpath(path)
     for i in range(len(r[].libraries)):
         if r[].libraries[i] == real:
             return
+    if real != path:
+        why = _trust_problem(real, "plugin library")
+        if why.byte_length() > 0:
+            raise fail(OMX_E_PLUGIN, why)
     r[].busy = True
+    # RTLD_LOCAL, not OwnedDLHandle's default (RTLD_GLOBAL): a global library's symbols bind every library opened after it, so
+    # two plugins exporting `helper` ran the first one's from inside the second. Never closed: its descriptors live on.
     var mem = unsafe_alloc[OwnedDLHandle](1)              # never freed: the library stays loaded for the process
     try:
-        mem.unsafe_write(OwnedDLHandle(real))
+        mem.unsafe_write(OwnedDLHandle(real, RTLD.NOW | RTLD.LOCAL))
     except e:
         mem.free()
         r[].busy = False
@@ -766,10 +924,35 @@ def plugin_registry_json() raises -> Int:
             s += (", " if i > 0 else "") + "{\"path\": " + path_j + ", \"kind\": " + kind_j + ", \"name\": " + name_j + \
                  ", \"reason\": " + json_string(f.reason) + "}"
         s += "]}"
-        r[].report = _c_copy(s)
+        r[].report = _c_copy(utf8_clean(s))
         r[].report_gen = r[].generation
     var p = r[].report
     _leave()
     if p == 0:
         raise fail(OMX_E_PLUGIN, "omx_plugin_registry_json: out of memory")
     return p
+
+
+def plugin_call_begin(addr: Int) raises -> Int:
+    """Call before any function of the registered plugin at `addr` (and plugin_call_end after it): a plugin without
+    OMX_CAP_THREAD_SAFE is called by one thread at a time, so this takes its mutex (the calling thread waits for another's call
+    to end). Returns the token for plugin_call_end (0 when the plugin is thread safe: nothing is held). OMX_E_ARG when `addr` is
+    no registered plugin. Not re-entrant: a plugin function that calls the same plugin through the engine deadlocks."""
+    var r = _enter()
+    var m = -1
+    for i in range(len(r[].entries)):
+        if r[].entries[i].addr == addr:
+            m = r[].entries[i].lock
+            break
+    _leave()
+    if m < 0:
+        raise fail(OMX_E_ARG, "plugin_call_begin: that address is no registered plugin")
+    if m != 0:
+        _ = external_call["pthread_mutex_lock", Int32](m)
+    return m
+
+
+def plugin_call_end(token: Int):
+    """Ends a call begun with plugin_call_begin (releases the plugin's mutex when one was taken)."""
+    if token != 0:
+        _ = external_call["pthread_mutex_unlock", Int32](token)

@@ -11,7 +11,12 @@
   folder on sys.path: `omxcore.plugins` factories, a native library path, the old `omxcore.embedders` group with its
   DeprecationWarning, a broken entry point listed as refused), the contract's refusals;
 - the old path: load_embedder("embeddinggemma") works and warns; embeddinggemma declares both groups;
-- docs/c-api.md's minimal C plugin compiles, loads and embeds.
+- docs/c-api.md's minimal C plugin compiles, loads and embeds; its descriptor table matches C's offsets;
+- trust (F-238 review): libraries open RTLD_LOCAL (two exporting one symbol each call their own: the C test), relative
+  OMXCORE_PLUGIN_PATH folders and folders / files others can write are refused and never opened, a filename that is not
+  UTF-8 is U+FFFD in the registry JSON, an entry point's relative library path resolves against its module;
+- calls: Python serialises calls into a native plugin without thread_safe (an overlap counter), reads last_error bounded,
+  checks an embedder's first batch, and keeps an adapted Python plugin's last error per thread.
 Every Python check that needs a fresh registry runs in its own interpreter (the registry is one a process).
 """
 import json
@@ -30,7 +35,9 @@ from capi_common import ROOT, build_lib
 
 VARIANTS = {"fixture": [], "abi2": ["-DFIXTURE_ABI=2"], "small": ["-DFIXTURE_SMALL"], "noentry": ["-DFIXTURE_NO_ENTRY"],
             "nullfn": ["-DFIXTURE_NULL_FN"], "headeronly": ["-DFIXTURE_HEADER_ONLY"], "badname": ["-DFIXTURE_BAD_NAME"],
-            "none": ["-DFIXTURE_NONE"], "reenter": ["-DFIXTURE_REENTER"], "dup": []}
+            "none": ["-DFIXTURE_NONE"], "reenter": ["-DFIXTURE_REENTER"], "dup": [],
+            "helper1": ["-DFIXTURE_HELPER=1"], "helper2": ["-DFIXTURE_HELPER=2"], "helper3": ["-DFIXTURE_HELPER=3"],
+            "helper4": ["-DFIXTURE_HELPER=4"], "overlap": ["-DFIXTURE_OVERLAP"]}
 
 
 def _cc():
@@ -65,7 +72,7 @@ def c_prog(lib, tmp_path_factory):
     out = tmp_path_factory.mktemp("cplug") / "test_robot_plugins"
     r = subprocess.run([_cc(), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", str(ROOT / "tests/c/test_robot_plugins.c"),
                         "-I", str(ROOT / "include"), "-L", str(lib.parent), "-lomxcore_robot", f"-Wl,-rpath,{lib.parent}",
-                        "-lpthread", "-o", str(out)], capture_output=True, text=True)
+                        "-lpthread", "-ldl", "-o", str(out)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return out
 
@@ -81,10 +88,10 @@ def _shim_path() -> str:
     return str(Path(omxcore.__file__).parent.parent)
 
 
-def _py(code: str, env=None, args=(), timeout=300):
+def _py(code: str, env=None, args=(), timeout=300, cwd=ROOT):
     e = _env(**(env or {}))
     e["PYTHONPATH"] = os.pathsep.join([_shim_path()] + ([env["PYTHONPATH"]] if env and "PYTHONPATH" in env else []))
-    return subprocess.run([sys.executable, "-c", textwrap.dedent(code), *map(str, args)], cwd=ROOT, env=e, capture_output=True,
+    return subprocess.run([sys.executable, "-c", textwrap.dedent(code), *map(str, args)], cwd=cwd, env=e, capture_output=True,
                           text=True, timeout=timeout)
 
 
@@ -99,7 +106,8 @@ def test_descriptor_layout_agrees_in_c_ctypes_and_the_engine(c_prog):
     lay = json.loads(subprocess.run([str(c_prog), "layout"], capture_output=True, text=True, check=True).stdout)
     from omxcore.robot import plugins as P
     mirror = {"omx_plugin": P.PluginHeader, "omx_embedder": P.EmbedderTable, "omx_reader": P.ReaderTable,
-              "omx_decoder": P.DecoderTable, "omx_frames_view": P.FramesView, "omx_picture": P.Picture}
+              "omx_decoder": P.DecoderTable, "omx_frames_view": P.FramesView, "omx_picture": P.Picture,
+              "omx_embedder_info": P.EmbedderInfo}
     for key, off in lay.items():
         struct, f = key.split(".")
         if struct == "sizeof":
@@ -127,6 +135,30 @@ def test_descriptor_layout_agrees_in_c_ctypes_and_the_engine(c_prog):
     assert "_word(addr + 56), MAX_CODECS" in src and lay["omx_decoder.codecs"] == 56
 
 
+def test_the_docs_layout_table_matches_c(c_prog):
+    """docs/c-api.md's descriptor table states every size and offset C prints (it kept F-230's 96-byte embedder for a while)."""
+    lay = json.loads(subprocess.run([str(c_prog), "layout"], capture_output=True, text=True, check=True).stdout)
+    doc = (ROOT / "docs" / "c-api.md").read_text()
+    section = doc[doc.index("### The descriptor"):doc.index("Capability flags")]
+    rows = re.findall(r"^\| `(omx_\w+)` \((\d+)\) \| (.*) \|$", section, flags=re.M)
+    assert {r[0] for r in rows} == {"omx_plugin", "omx_embedder", "omx_reader", "omx_decoder", "omx_frames_view", "omx_picture"}
+    checked = 0
+    for struct, size, fields in rows:
+        assert int(size) == lay[f"sizeof.{struct}"], (struct, size)
+        for name, off in re.findall(r"`([a-z][a-z0-9_]*)` (\d+)\b", fields):
+            if f"{struct}.{name}" in lay:
+                want = lay[f"{struct}.{name}"]
+            elif name == "base":
+                want = 0
+            else:                                   # a field of the embedded omx_embedder_info, at its absolute offset
+                assert struct == "omx_embedder" and f"omx_embedder_info.{name}" in lay, (struct, name)
+                want = lay["omx_embedder.info"] + lay[f"omx_embedder_info.{name}"]
+            assert int(off) == want, (struct, name, off, want)
+            checked += 1
+    assert checked >= 30, checked
+    assert "40 bytes, at 56 .. 95" in section and lay["sizeof.omx_embedder_info"] == 40
+
+
 # ---- C alone --------------------------------------------------------------------------------------------------------------
 
 def test_c_finds_plugins_on_the_path_from_four_threads(c_prog, fixtures):
@@ -146,7 +178,8 @@ def test_c_loads_refuses_and_calls_every_table(c_prog, fixtures):
     assert out.strip().splitlines()[-1].startswith("PASS") and r.stderr == ""     # nothing printed by the library
     assert len(re.findall(r"^ok refused ", out, flags=re.M)) == 10
     for part in ("ok tables: embedder", "ok tables: reader", "ok tables: decoder", "ok a call back into the registry",
-                 "ok in-process registration", "ok registry json", "ok built in"):
+                 "ok in-process registration", "ok registry json", "ok built in",
+                 "ok libraries open RTLD_LOCAL: own-helper, own-helper (control with a global library: interposed-helper-3)"):
         assert part in out, part
 
 
@@ -496,3 +529,213 @@ def test_the_minimal_c_plugin_in_the_docs_builds_and_loads(lib, tmp_path):
         print(json.dumps([m.info.source, m.model_id, m.dim, m.embed_frames(f).astype(float).round(4).tolist()]))
         """, env={"OMXCORE_PLUGIN_PATH": str(tmp_path / "plugins")}))
     assert got == ["library", "example/meanrgb@1", 4, [[0.7071, 0.0, 0.0, 0.7071]]]
+
+
+# ---- trust (F-238 review) ---------------------------------------------------------------------------------------------
+
+CTOR_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "omxcore_robot.h"
+__attribute__((constructor)) static void ran(void) {
+    const char *m = getenv("F238_CTOR_MARK");
+    FILE *f = m ? fopen(m, "a") : NULL;
+    if (f) { fputs("constructor ran\n", f); fclose(f); }
+}
+const omx_plugin *const *omx_plugin_entry(int32_t abi, int64_t *n) { (void)abi; *n = 0; return NULL; }
+"""
+
+
+def _build_ctor(path: Path):
+    src = path.parent / "ctor.c"
+    src.write_text(CTOR_C)
+    r = subprocess.run([_cc(), "-std=c11", "-shared", "-fPIC", "-I", str(ROOT / "include"), str(src), "-o", str(path)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    src.unlink()
+
+
+REGISTRY = """
+    import json
+    from omxcore.robot import _lib
+    L = _lib.lib()
+    raw = L.omx_plugin_registry_json()                 # bytes (restype c_char_p)
+    reg = json.loads(raw.decode("utf-8"))          # strict: the engine's JSON must be valid UTF-8
+    print(json.dumps({"path": reg["search_path"], "plugins": [p["name"] for p in reg["plugins"]],
+                      "refused": [[r["path"], r["reason"]] for r in reg["refused"]], "fffd": "\ufffd" in raw.decode("utf-8")}))
+"""
+
+
+def test_relative_plugin_path_entries_are_refused_and_never_opened(fixtures, tmp_path):
+    """OMXCORE_PLUGIN_PATH=".:..." from a folder holding a library ran its constructor: a relative entry is now refused
+    (listed with the reason) and nothing in it is opened, while an absolute folder after it still loads."""
+    here = tmp_path / "cwd"
+    here.mkdir()
+    _build_ctor(here / "libctor.so")
+    (here / "build").mkdir()
+    shutil.copy(here / "libctor.so", here / "build" / "libctor.so")
+    mark = tmp_path / "mark"
+    got = _last_json(_py(REGISTRY, cwd=here, env={"OMXCORE_PLUGIN_PATH": f".:build::{fixtures / 'path'}",
+                                                  "F238_CTOR_MARK": str(mark)}))
+    assert not mark.exists(), "a library in a relative folder was opened"
+    reasons = dict((p, why) for p, why in got["refused"])
+    for rel in (".", "build"):
+        assert "is a relative folder" in reasons[rel] and "nothing in it is loaded" in reasons[rel], reasons
+    assert got["path"][0] == str(fixtures / "path") and "." not in got["path"] and "build" not in got["path"]
+    assert "fixture_embedder" in got["plugins"]                          # the absolute folder still loads
+    # the control: the same library from an absolute folder does run its constructor (so the mark would have shown it)
+    _last_json(_py(REGISTRY, cwd=here, env={"OMXCORE_PLUGIN_PATH": str(here), "F238_CTOR_MARK": str(mark)}))
+    assert mark.read_text() == "constructor ran\n"
+
+
+def test_folders_and_files_others_can_write_are_refused(fixtures, tmp_path):
+    """A scanned folder writable by group or others (not sticky), and a library file writable by them, are refused with the
+    reason and never opened; a sticky shared folder is scanned (its files judged one by one); omx_plugin_load refuses such a
+    file too. A file name that is not UTF-8 comes out as U+FFFD in the registry's JSON."""
+    mark = tmp_path / "mark"
+    open_ = tmp_path / "open"                 # drwxrwxrwx: anyone may drop a library here
+    open_.mkdir()
+    _build_ctor(open_ / "libctor.so")
+    shared = tmp_path / "shared"              # drwxrwxrwt: /tmp-like, my own 0644 file in it is fine
+    shared.mkdir()
+    shutil.copy(fixtures / "libfixture.so", shared / "libfixture.so")
+    mine = tmp_path / "mine"                  # drwxr-xr-x, but one file in it is group-writable
+    mine.mkdir()
+    _build_ctor(mine / "libgw.so")
+    (mine / "libgw.so").chmod(0o664)
+    (mine / os.fsdecode(b"lib\xffname.so")).write_text("not a library\n")
+    os.chmod(open_, 0o777)
+    os.chmod(shared, 0o1777)
+    try:
+        got = _last_json(_py(REGISTRY, env={"OMXCORE_PLUGIN_PATH": f"{open_}:{shared}:{mine}", "F238_CTOR_MARK": str(mark)}))
+        loaded = _py("""
+            import sys
+            from omxcore.robot import plugins, errors
+            try:
+                plugins.load_library(sys.argv[1])
+                print("loaded")
+            except errors.PluginError as e:
+                print("refused:", e.message)
+            """, args=[mine / "libgw.so"], env={"F238_CTOR_MARK": str(mark)})
+    finally:
+        os.chmod(open_, 0o755)
+        os.chmod(shared, 0o755)
+    assert not mark.exists(), "a library others could write was opened"
+    reasons = dict((p, why) for p, why in got["refused"])
+    assert "is writable by group or others (mode 0777)" in reasons[str(open_)], reasons
+    assert "is writable by group or others (mode 0664)" in reasons[str(mine / "libgw.so")], reasons
+    assert "fixture_embedder" in got["plugins"]                           # from the sticky folder
+    assert got["fffd"] and any(p.endswith("lib\ufffdname.so") for p in reasons), reasons
+    assert loaded.returncode == 0 and "refused: omx_plugin_load: plugin library" in loaded.stdout and "(mode 0664)" in loaded.stdout, loaded.stdout
+
+
+def test_an_entry_point_library_path_resolves_against_its_module(fixtures, tmp_path):
+    """A string entry point naming a relative library path was read against the current directory; it now resolves against
+    the folder of the entry point's module."""
+    site = tmp_path / "site"
+    (site / "relplug" / "native").mkdir(parents=True)
+    shutil.copy(fixtures / "libfixture.so", site / "relplug" / "native" / "libfixture.so")
+    (site / "relplug" / "__init__.py").write_text('LIB = "native/libfixture.so"\n')
+    info = site / "relplug-0.1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: relplug\nVersion: 0.1\n")
+    (info / "entry_points.txt").write_text("[omxcore.plugins]\nfixture_embedder = relplug:LIB\n")
+    (info / "RECORD").write_text("")
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "native").mkdir(parents=True)
+    _build_ctor(elsewhere / "native" / "libfixture.so")          # what a CWD-relative read would open
+    mark = tmp_path / "mark"
+    got = _last_json(_py("""
+        import json
+        from omxcore.robot import plugins
+        e = plugins.get("embedder", "fixture_embedder")
+        print(json.dumps([type(e).__name__, e.info.path]))
+        """, cwd=elsewhere, env={"PYTHONPATH": str(site), "F238_CTOR_MARK": str(mark)}))
+    assert got == ["NativePlugin", str((site / "relplug" / "native" / "libfixture.so").resolve())]
+    assert not mark.exists()
+
+
+# ---- calls into a plugin ----------------------------------------------------------------------------------------------
+
+def test_python_serialises_calls_into_a_plugin_without_thread_safe(fixtures, tmp_path):
+    """ctypes releases the GIL around a C call: four threads calling embed_frames on a caps-0 plugin overlapped inside it.
+    Now one lock per descriptor (NativePlugin objects are made per call) keeps them apart; a thread_safe plugin still overlaps
+    (the control: the counter does see overlaps)."""
+    d = tmp_path / "ov"
+    d.mkdir()
+    shutil.copy(fixtures / "liboverlap.so", d / "liboverlap.so")
+    got = _last_json(_py("""
+        import json, threading
+        import numpy as np
+        from omxcore.robot import plugins, errors
+        f = np.zeros((1, 3, 2, 2), np.uint8)
+        out = {}
+        for name in ("overlap_serial", "overlap_safe"):
+            seen = []
+            def run():
+                for _ in range(3):
+                    seen.append(float(plugins.get("embedder", name).embed_frames(f)[0, 0]))   # a new NativePlugin each call
+            ts = [threading.Thread(target=run) for _ in range(4)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            out[name] = max(seen)
+        try:
+            plugins.get("embedder", "overlap_serial").embed_frames(np.zeros((7, 3, 2, 2), np.uint8))
+        except errors.ArgError as e:
+            out["long"] = len(str(e.message))
+        for liar in ("liar_dim", "liar_norm"):
+            try:
+                plugins.get("embedder", liar).embed_frames(f)
+                out[liar] = None
+            except errors.PluginError as e:
+                out[liar] = [e.code, e.message]
+        print(json.dumps(out))
+        """, env={"OMXCORE_PLUGIN_PATH": str(d)}))
+    assert got["overlap_serial"] == 0.0, got
+    assert got["overlap_safe"] > 0, got                                   # the control
+    assert 4096 <= got["long"] < 4096 + 200, got["long"]                  # last_error read bounded (the plugin's is 8 KB)
+    assert got["liar_dim"][0] == "OMX_E_PLUGIN" and "wrote past 1 rows of info.dim 4" in got["liar_dim"][1]
+    assert got["liar_norm"][0] == "OMX_E_PLUGIN" and "declares info.normalized but its rows are not unit length" in got["liar_norm"][1]
+
+
+def test_an_adapted_python_plugin_keeps_its_last_error_per_thread(fixtures):
+    """The adapter's message buffer was one for the plugin: a failure on another thread between a call and its last_error
+    replaced the message. Each thread now reads its own."""
+    got = _last_json(_py("""
+        import ctypes as C, json, sys, threading
+        import numpy as np
+        import omxcore.robot as robot
+        from omxcore.robot import _lib
+
+        class Moody:
+            kind, name, version, abi, caps = "embedder", "moody", "1", 1, {"host_input", "thread_safe"}
+            model_id, dim, normalized = "example/moody@1", 2, False
+            def embed_frames(self, frames):
+                raise ValueError("failed on " + threading.current_thread().name)
+            def embed_text(self, texts):
+                raise NotImplementedError
+
+        robot.plugins.register(Moody())
+        fx = C.CDLL(sys.argv[1])
+        find = C.cast(_lib.lib().omx_plugin_find, C.c_void_p)
+        fx.fixture_call_embedder.restype = C.c_int32
+        fx.fixture_call_embedder.argtypes = [C.c_void_p, C.c_char_p, C.c_void_p, C.c_int64, C.c_int64, C.c_int64, C.c_char_p,
+                                             C.c_void_p, C.c_void_p, C.POINTER(C.c_int64)]
+        fx.fixture_plugin_error.restype = C.c_char_p
+        fx.fixture_plugin_error.argtypes = [C.c_void_p, C.c_int32, C.c_char_p]
+        frames = np.zeros((1, 3, 2, 2), np.uint8)
+        wrong = []
+        def run():
+            me = threading.current_thread().name
+            out, dim = np.zeros((1, 2), np.float32), C.c_int64()
+            for _ in range(200):
+                st = fx.fixture_call_embedder(find, b"moody", frames.ctypes.data, 1, 2, 2, None, out.ctypes.data, None, C.byref(dim))
+                msg = fx.fixture_plugin_error(find, 1, b"moody").decode()
+                if st != -1 or msg != "ValueError: failed on " + me:
+                    wrong.append(msg)
+        ts = [threading.Thread(target=run, name=f"t{i}") for i in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        print(json.dumps({"wrong": len(wrong), "example": wrong[:1]}))
+        """, args=[fixtures / "libfixture.so"]))
+    assert got["wrong"] == 0, got
