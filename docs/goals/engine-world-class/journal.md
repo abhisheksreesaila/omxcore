@@ -95,3 +95,4 @@
 - F-241d re-review FAIL (held batches double the real peak vs the count); F-241e started; F-247 to be written (realloc-grown columns).
 - F-231e: review fixes for F-231d (mx sql --out in place for pipes/devices, kept file mode, robot refuses pipes, env cleanup lists ignored, mkdir race + Ctrl-C folders, export writes checked, macOS F_FULLFSYNC); waiting on review.
 - F-231e merged (1c498c5): mx + library rebuilt; 826 default tests pass on main (agent's full suite 60/60); re-review started.
+- F-231f: F-231e re-review fixes (--out naming a descriptor written through it / refused by robot, 0600 until in place, folders and unwritable files refused, stop block in process memory, EPIPE/ENXIO, lifetime check follows held pointers: found and fixed sqlexec._route); full Mojo suite 60/60, 231 mx/export tests + 114 robotics pass; waiting on review.
