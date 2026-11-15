@@ -301,7 +301,8 @@ Needs: F-225
 - [ ] SQL over any table or Parquet file through the C interface (today only a LeRobot dataset's three tables)
 - [ ] vectors handed to the index from GPU memory (a device pointer on the engine's context), no host round trip
 
-## F-247 the Arrow import copies each batch on arrival: peak = engine + one batch [todo] (found by the F-241d re-review)
+## F-247 the Arrow import copies each batch on arrival: peak = engine + one batch [in progress 2026-11-14] (found by the F-241d re-review)
+- F-241e re-review (2026-11-14): FAIL. Slices of larger buffers are counted at slice size (4M int64 in 1/8 slices: peak 348 MB vs 68 counted, unbounded); pq.iter_batches peaks 1.12-1.16x the count; DuckDB one-row batches ~1.6 KB an array; in-memory int64 now ~17 B a row (largest table under 16 GiB: 1.9 B -> 1.0 B rows). No third counting round: F-247 removes holding and rewrites the promise to what is measured.
 Needs: F-241e · Touches: mojo/omxcore/arrowc.mojo · Decision: D-W241e-1 (the measured table this ticket must beat)
 - Why: F-241d / F-241e hold every producer batch until the stream ends (each column allocated once), so the real peak is producer + engine (int64 50M in 50 batches: ~800 MB for 400 MB of values) and F-241e counts both.
 - [ ] the Arrow import copies each batch on arrival into realloc-grown column storage (mremap for large blocks: no copy, no old buffer kept), so the peak is the engine's columns plus one batch, and held batches are no longer needed (the producer's buffers leave the count once their batch is released)
