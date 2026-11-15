@@ -97,3 +97,4 @@
 - F-231e merged (1c498c5): mx + library rebuilt; 826 default tests pass on main (agent's full suite 60/60); re-review started.
 - F-231e re-review FAIL (/dev/stdout to a file replaced; temp file 644 during the write); F-231f started.
 - 2026-11-14 · F-241e (t3/7ab9fd11): F-241d re-review fixes: held batches count their stated buffers + 1.5 KB an array (peak <= counted in all 11 producer rows, was up to 2.97x / 15x for one-row batches, D-W241e-1); each batch checked whole on arrival (bad batch 7 of 20 stops at 7 get_next calls, every batch released once); D-W241d-2's rationale corrected; F-247 (copy on arrival) written. 233 + 80 robotics + 60/60 Mojo pass.
+- F-241e merged (dadb1da): library rebuilt, docs page current; 602 default + 165 robotics tests pass on main (agent's full suite 60/60); re-review started. Grant doc written: https://claude.ai/artifact/AFTgsL2AHVgsau7uJW2V1J
