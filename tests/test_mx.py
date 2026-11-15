@@ -593,7 +593,7 @@ def test_out_naming_a_descriptor_open_on_a_file_writes_through_it(mx, files, tmp
     """F-231f: `--out /dev/stdout > f` (and /proc/self/fd/N, /dev/fd/N, a link to one) followed the link to the regular file f, so
     mx wrote a temp file in /dev and exited 1 ("no permission to write in its folder"). A descriptor's name is written through that
     descriptor, at its offset: the rows land in f, then the summary object after them; `>>` appends. Parquet to stdout is refused
-    (the summary would follow it); to another descriptor it is a whole Parquet file."""
+    (the summary would follow it); F-231g: to any descriptor (test_parquet_to_a_descriptor_is_refused_and_nothing_is_cut)."""
     import os
     q = ["sql", "SELECT DISTINCT k FROM t ORDER BY k", "--format", "csv", "-t", f"t={files['parquet']}"]
     f = tmp_path / "f.txt"
@@ -620,12 +620,6 @@ def test_out_naming_a_descriptor_open_on_a_file_writes_through_it(mx, files, tmp
     with open(f, "w") as fh:
         p = _mx_to(mx, ["sql", "SELECT k FROM t", "--format", "parquet", "--out", "/dev/stdout", "-t", f"t={files['parquet']}"], fh)
     assert p.returncode == 1 and "stdout" in json.loads(f.read_text())["error"]["message"], f.read_text()
-    h = tmp_path / "h.parquet"
-    with open(h, "w") as hh, open(tmp_path / "summary.txt", "w") as sh:
-        p = subprocess.run([str(mx), "sql", "SELECT k FROM t", "--format", "parquet", "--out", "/dev/fd/3", "-t", f"t={files['parquet']}"],
-                           stdout=sh, stderr=subprocess.PIPE, text=True, pass_fds=(3,), preexec_fn=lambda fd=hh.fileno(): os.dup2(fd, 3))
-    assert p.returncode == 0, p.stderr
-    assert pq.read_table(h).num_rows == 5000
     assert sorted(x.name for x in tmp_path.iterdir() if ".mx-" in x.name or x.name.endswith(".tmp")) == []
 
 
@@ -781,3 +775,159 @@ def test_a_fifo_whose_reader_goes_away_is_a_clean_error(mx, files, tmp_path):
     e = json.loads(p.stdout)["error"]
     assert "EPIPE" in e["message"] and f"`{fifo}`" in e["message"], e
     assert fifo.is_fifo()
+
+
+def _mx_fds(mx, args, fds, stdin=None, stdout=None, stderr=None):
+    """`mx <args>` with descriptor N of the child dup'ed from `fds[N]` (an open file object), as `N<f` / `N>f` / `N>>f` would."""
+    import os
+    keep = {n: f.fileno() for n, f in fds.items()}
+    def setup():
+        for n, fd in keep.items():
+            os.dup2(fd, n)
+    return subprocess.run([str(mx)] + [str(a) for a in args], stdin=stdin, stdout=stdout if stdout is not None else subprocess.PIPE,
+                          stderr=stderr if stderr is not None else subprocess.PIPE, pass_fds=tuple(keep), preexec_fn=setup)
+
+
+def test_parquet_to_a_descriptor_is_refused_and_nothing_is_cut(mx, files, tmp_path):
+    """F-231g: Parquet to a descriptor's name reopened it by name (a fresh handle at offset 0) and the writer truncated the file
+    behind it: `--out /dev/stdin < keep.csv` turned keep.csv into Parquet, `2>>log` cut the log, `3>>pq` lost what was there, and
+    `3>&1 > p8` put the summary over the file's first bytes. Parquet to any descriptor is refused now (OMX_E_ARG); nothing changes."""
+    q = ["sql", "SELECT 1 AS x", "--format", "parquet"]
+    keep = tmp_path / "keep.csv"
+    keep.write_text("a,b\n1,2\n")
+    with open(keep) as k:
+        p = subprocess.run([str(mx)] + q + ["--out", "/dev/stdin"], stdin=k, capture_output=True, text=True)
+    assert p.returncode == 1 and "descriptor" in json.loads(p.stdout)["error"]["message"], (p.stdout, p.stderr)
+    with open(keep) as k:
+        p = _mx_fds(mx, q + ["--out", "/dev/fd/3"], {3: k})
+    assert p.returncode == 1 and keep.read_text() == "a,b\n1,2\n", (p.stdout, keep.read_bytes()[:20])
+    log = tmp_path / "log"
+    log.write_text("".join(f"{i}\n" for i in range(1, 1001)))
+    before = log.read_bytes()
+    with open(log, "a") as lg:
+        p = subprocess.run([str(mx)] + q + ["--out", "/dev/stderr"], stdout=subprocess.PIPE, stderr=lg)
+    assert p.returncode == 1 and log.read_bytes() == before, (p.stdout, len(log.read_bytes()))
+    pqf = tmp_path / "pq"
+    pqf.write_text("what was here\n")
+    with open(pqf, "a") as a:
+        p = _mx_fds(mx, q + ["--out", "/dev/fd/3"], {3: a})
+    assert p.returncode == 1 and pqf.read_text() == "what was here\n", pqf.read_bytes()[:40]
+    p8 = tmp_path / "p8"
+    with open(p8, "w") as o:
+        p = _mx_fds(mx, q + ["--out", "/dev/fd/3"], {3: o}, stdout=o)
+    assert p.returncode == 1 and "error" in json.loads(p8.read_text()), p8.read_bytes()[:40]
+    assert sorted(x.name for x in tmp_path.iterdir() if ".mx-" in x.name or x.name.endswith(".tmp")) == []
+
+
+def test_text_to_a_descriptor_that_cannot_hold_it_is_refused(mx, files, tmp_path):
+    """F-231g: text to `3<file` (open for reading) is a clean error and the file stays; to a descriptor open on stdout's file through
+    another open (`3>f >f`: two offsets) the summary would land inside the rows, so it is refused; through the same open (`3>&1`) the
+    rows come first and the summary after them, as with --out /dev/stdout."""
+    q = ["sql", "SELECT DISTINCT k FROM t ORDER BY k", "--format", "csv", "-t", f"t={files['parquet']}", "--out", "/dev/fd/3"]
+    keep = tmp_path / "keep.csv"
+    keep.write_text("a,b\n1,2\n")
+    with open(keep) as k:
+        p = _mx_fds(mx, q, {3: k})
+    e = json.loads(p.stdout)["error"]["message"]
+    assert p.returncode == 1 and "reading" in e and keep.read_text() == "a,b\n1,2\n", e
+    f = tmp_path / "f.txt"
+    with open(f, "w") as a, open(f, "w") as b:
+        p = _mx_fds(mx, q, {3: a}, stdout=b)
+    assert p.returncode == 1 and "error" in json.loads(f.read_text()), f.read_text()
+    with open(f, "w") as a:
+        p = _mx_fds(mx, q, {3: a}, stdout=a)
+    lines = f.read_text().splitlines()
+    assert p.returncode == 0 and lines[:8] == ["k"] + [str(i) for i in range(7)] and json.loads(lines[8])["out"] == "/dev/fd/3", lines
+
+
+def test_replacing_a_file_with_an_acl_never_widens_the_group(mx, files, tmp_path):
+    """F-231g: a replaced file's mode came from st_mode, whose group bits are the ACL mask: `chmod 600; setfacl -m u:nobody:r` made
+    group::r-- on the new file. The ACL is copied (system.posix_acl_access), so group stays --- and the named user keeps r."""
+    import shutil
+    if not shutil.which("setfacl") or not shutil.which("getfacl"):
+        pytest.skip("no setfacl")
+    for fmt in ("csv", "parquet"):
+        for hook in ("", "no-tmpfile"):
+            a = tmp_path / f"a{hook}.{fmt}"
+            a.write_text("s\n")
+            a.chmod(0o600)
+            if subprocess.run(["setfacl", "-m", "u:nobody:r", str(a)], capture_output=True).returncode != 0:
+                pytest.skip("this file system has no ACLs")
+            p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--format", fmt, "--out", str(a)], capture_output=True, text=True,
+                               env=dict(__import__("os").environ, OMXCORE_MX_TEST_HOOK=hook))
+            assert p.returncode == 0, p.stdout
+            acl = subprocess.run(["getfacl", "-cp", str(a)], capture_output=True, text=True).stdout
+            assert "group::---" in acl and "user:nobody:r--" in acl and a.read_bytes() != b"s\n", (fmt, hook, acl)
+
+
+def test_a_ctrl_c_during_a_parquet_write_on_the_temp_name_path_leaves_nothing(mx, tmp_path_factory, tmp_path):
+    """F-231g: on the temp-name path (macOS; here the no-tmpfile hook) the Parquet writer wrote its own temp file beside mx's and a
+    Ctrl-C left it (`.w.parquet.mx-<pid>-<ns>.tmp.<pid>.<n>.<ns>.tmp`). The writer now writes through mx's own descriptor: one temp
+    file, the one the stop handler unlinks."""
+    import os
+    import signal
+    import time
+    big = _big_parquet(tmp_path_factory)
+    out = tmp_path / "w.parquet"
+    proc = subprocess.Popen([str(mx), "sql", f"SELECT c FROM '{big}'", "--format", "parquet", "--out", str(out)], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=dict(os.environ, OMXCORE_MX_TEST_HOOK="no-tmpfile"))
+    seen = set()
+    sent = False
+    t0 = time.time()
+    while proc.poll() is None and time.time() - t0 < 120:
+        names = [e for e in os.scandir(tmp_path) if ".mx-" in e.name]
+        seen.update(e.name for e in names)
+        try:
+            writing = len(names) > 1 or any(e.stat().st_size > 0 for e in names)
+        except FileNotFoundError:
+            writing = False
+        if writing:
+            proc.send_signal(signal.SIGINT)
+            sent = True
+            break
+    proc.communicate(timeout=120)
+    assert sent, "the write was never seen: make the table bigger"
+    assert proc.returncode == -signal.SIGINT, proc.returncode
+    assert sorted(x.name for x in tmp_path.iterdir()) == [], (sorted(x.name for x in tmp_path.iterdir()), seen)
+
+
+def test_a_reader_of_stdout_that_goes_away_is_exit_1_not_sigpipe(mx, tmp_path_factory):
+    """F-231g: `mx sql ... --out /dev/stdout | head` died of SIGPIPE (141): the write's EPIPE was handled, then SIGPIPE was restored
+    before the error object was printed to that same pipe. It stays ignored: exit 1."""
+    big = _big_parquet(tmp_path_factory)
+    proc = subprocess.Popen([str(mx), "sql", f"SELECT c FROM '{big}'", "--format", "csv", "--out", "/dev/stdout"], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    proc.stdout.read(10)
+    proc.stdout.close()
+    proc.wait(timeout=120)
+    assert proc.returncode == 1, proc.returncode
+
+
+def test_out_dev_stdout_on_a_socket_writes_through_it(mx, files):
+    """F-231g: `--out /dev/stdout` with stdout a socket (a service's socket activation, `ssh`) was refused (ENXIO: no reader, the
+    socket cannot be opened by name). Its own descriptor is written through: the rows, then the summary, arrive."""
+    import socket
+    a, b = socket.socketpair()
+    with a, b:
+        p = subprocess.run([str(mx), "sql", "SELECT DISTINCT k FROM t ORDER BY k", "--format", "csv", "--out", "/dev/stdout",
+                            "-t", f"t={files['parquet']}"], stdout=a.fileno(), stderr=subprocess.PIPE, timeout=60)
+        a.close()
+        got = b""
+        while chunk := b.recv(65536):
+            got += chunk
+    lines = got.decode().splitlines()
+    assert p.returncode == 0 and lines[:8] == ["k"] + [str(i) for i in range(7)] and json.loads(lines[8])["out"] == "/dev/stdout", (p.stderr, lines)
+
+
+@pytest.mark.parametrize("mode", [None, "no-tmpfile"])
+def test_a_ctrl_c_between_link_and_rename_leaves_the_old_file_and_no_temp(mx, files, tmp_path, mode):
+    """F-231g: replacing a file (mx sql's --force path) links the written file at a temp name and renames it over --out; a Ctrl-C in
+    between left that name (on the O_TMPFILE path it was not in the stop block). Now it is."""
+    import os
+    import signal
+    out = tmp_path / "r.json"
+    out.write_text("old\n")
+    p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--out", str(out)], capture_output=True,
+                       env=dict(os.environ, OMXCORE_MX_TEST_HOOK=",".join(filter(None, [mode, "sigint-after-link"]))))
+    assert p.returncode == -signal.SIGINT, p.returncode
+    assert out.read_text() == "old\n" and sorted(x.name for x in tmp_path.iterdir()) == ["r.json"], sorted(x.name for x in tmp_path.iterdir())
