@@ -18,7 +18,10 @@ and a field it is stored in (`s.ptr = p`). A
 keyword argument named like the list (`g(b=1)`) and a field (`x.b`) are not uses. A field's address (`f.acl.unsafe_ptr()`)
 is the owner's, except when its next mention after the call (before a return) replaces it (`f.acl = List()`): that frees the old buffer
 before the call reads it (F-231g); F-231h: when the field's address is kept in a variable, after the last call that uses it or
-a copy of it. A mention in a comment or a string does not count. Parameters, fields
+a copy of it. F-231i: an address written straight into a tuple / constructor element (`var t = (2, Int(b.unsafe_ptr()))`) is held
+by it, a list it is appended to (`ptrs.append(p)`) is a copy, the list or field replaced (`b = List(...)`, `f.acl = List()`) between a
+held address and the call that reads it frees the old buffer first, and `s.as_c_string_slice().unsafe_ptr()` is an address of `s`.
+Not followed: an address taken inside a helper and returned (`var p = helper(b)`). A mention in a comment or a string does not count. Parameters, fields
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
 
@@ -30,9 +33,9 @@ import re
 import sys
 
 # an address taken from a local: `xs.unsafe_ptr()`, `xs[i].unsafe_ptr()`, `run.i64(`, `UnsafePointer(to=x)`,
-# `s.as_bytes().unsafe_ptr()` (groups 1, 4, 5, 6 name the local)
+# `s.as_bytes().unsafe_ptr()`, F-231i: `s.as_c_string_slice().unsafe_ptr()` (groups 1, 4, 5, 6 name the local)
 TAKE = re.compile(r"(?<![\w.\])])([A-Za-z_]\w*)((?:\.\w+)*)((?:\[[^\]]*\])*)\.unsafe_ptr\(\)|(?<![\w.])([A-Za-z_]\w*)\.(?:i64|i32|u8)\("
-                  r"|UnsafePointer\(to=([A-Za-z_]\w*)\)|(?<![\w.])([A-Za-z_]\w*)\.as_bytes\(\)\.unsafe_ptr\(\)")
+                  r"|UnsafePointer\(to=([A-Za-z_]\w*)\)|(?<![\w.])([A-Za-z_]\w*)\.(?:as_bytes|as_bytes_mut|as_c_string_slice|as_string_slice)\(\)\.unsafe_ptr\(\)")
 DEF = re.compile(r"^(\s*)def \w+")
 
 
@@ -119,8 +122,14 @@ def held_in(line, start, end):
     m = ASSIGN.match(line)
     if not m or m.end() > start or m.group(1) == "_":
         return None
+    take = line[start:end].strip()
     rhs = unwrap(line[m.end():])
-    return m.group(1) if rhs.startswith(line[start:end].strip()) else None
+    if rhs.startswith(take):
+        return m.group(1)
+    for x in parts(rhs):                            # F-231i: an element of a tuple / list / constructed struct (`(2, Int(b.unsafe_ptr()))`,
+        if unwrap(x).startswith(take):              # `Task(addr=Int(b.unsafe_ptr()))`): the tuple holds the address
+            return m.group(1)
+    return None
 
 
 def last_use_of(cbody, var, at, col):
@@ -135,6 +144,9 @@ def last_use_of(cbody, var, at, col):
                 continue                           # a keyword argument named like it (`List(length=n, fill=0)` is not `fill`)
             found = (i, m.end())
     return found
+
+
+APPEND = re.compile(r"^\s*([A-Za-z_]\w*(?:\.\w+)*)\.(?:append|insert|extend)\((.*)\)\s*$")
 
 
 ALIAS = re.compile(r"^([A-Za-z_]\w*(?:\.\w+)*)(?:\s*[+-][^,]*|\.bitcast\[[^\]]*\]\(\))?$")
@@ -187,6 +199,11 @@ def holders(cbody, held, at):
     while grew:
         grew = False
         for line in cbody[at + 1:]:
+            a = APPEND.match(line)                  # F-231i: `ptrs.append(p)`: the list holds a copy
+            if a and a.group(1) not in names and any(aliases(x, names) for x in parts("(" + a.group(2) + ")")):
+                names.add(a.group(1))
+                grew = True
+                continue
             m = ASSIGN.match(line)
             if not m or m.group(1) == "_" or m.group(1) in names:
                 continue
@@ -203,7 +220,8 @@ def last_run(cbody, held, at, col):
     for h in holders(cbody, held, at):
         u = last_use_of(cbody, h, at, col)
         if u is not None:
-            uses.append(run_site(cbody, u, defs))
+            uses.append(run_site(cbody, u, [d for d in defs if not d[1] < at < d[2]]))   # (F-231i: not out of the closure
+                                                                                        # that takes the address itself)
     return max(uses) if uses else None
 
 
@@ -245,6 +263,17 @@ def used_in(name, text):
     return False
 
 
+def replaced_between(cbody, name, at, end):
+    """F-231i: whether `name` (a local or a field) is assigned anew (`b = List(...)`, `f.acl = List()`) on a line after `at`, up to and
+    including line `end`'s start: a held address of its old buffer is then dead before the call that reads it."""
+    for line in cbody[at + 1:end + 1]:
+        if re.match(r"\s*(return|raise)\b", line):
+            break                                   # (a branch that ends here: what follows is another path, as for fields)
+        if re.match(rf"^\s*(?:var\s+)?{re.escape(name)}\s*(?::\s*[^=]+)?=(?!=)", line):
+            return True
+    return False
+
+
 def check(path):
     raw = open(path).read().split("\n")
     code = strip(raw)
@@ -269,6 +298,9 @@ def check(path):
                 u = last_run(cbody, held, at, col)  # that uses it or a copy of it
                 if u is None:
                     continue
+                if replaced_between(cbody, field, at, u[0]):     # F-231i: or replaced before that call
+                    bad.append((path, start + at + 1, field))
+                    continue
                 later = after_call(cbody, *u)
             for line in later.split("\n"):
                 if re.match(r"\s*(return|raise)\b", line):
@@ -290,6 +322,9 @@ def check(path):
                 u = last_run(cbody, held, at, col) # F-231g: and of every copy of it (`var q = p`), a use inside a closure counting at the
                 if u is not None:                  # call that runs the closure
                     later = after_call(cbody, *u)
+                    if replaced_between(cbody, name, at, u[0]):  # F-231i: the list replaced (`b = List(...)`) while its old address is
+                        bad.append((path, start + at + 1, name)) # held: the old buffer is freed before the call reads it
+                        continue
             if not used_in(name, later):
                 bad.append((path, start + at + 1, name))
     return bad

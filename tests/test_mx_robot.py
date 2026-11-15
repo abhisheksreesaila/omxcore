@@ -338,6 +338,57 @@ def test_sql_out_is_fresh_or_forced_and_never_written_through_a_link(mx, tmp_pat
     assert sorted(p.name for p in tmp_path.rglob("*") if ".mx-" in p.name) == []          # no temporary file left behind
 
 
+def _getfacl(path):
+    return subprocess.run(["getfacl", "-cp", str(path)], capture_output=True, text=True).stdout
+
+
+def test_robot_sql_out_replacing_a_file_never_widens_it_whatever_the_acls(mx, tmp_path):
+    """F-231i: `mx robot sql --out f --force` over every ACL combination (old file with / without an ACL, folder with / without a default
+    ACL): the new file's getfacl is the old file's (the folder's inherited entries are removed when the old file had none)."""
+    from test_mx import acl_cases
+    snapshot(SO100)
+    q = "SELECT episode_index FROM episodes ORDER BY episode_index LIMIT 2"
+    for hook in ("", "no-tmpfile"):
+        for label, f in acl_cases(tmp_path / f"h{hook}"):
+            want = _getfacl(f)
+            run(mx, ["robot", "sql", SO100, q, "--csv", "--out", f, "--force"], env=dict(os.environ, OMXCORE_MX_TEST_HOOK=hook))
+            assert f.read_text().startswith("episode_index") and _getfacl(f) == want, (hook, label, want, _getfacl(f))
+
+
+@pytest.mark.parametrize("hooks", ["no-tmpfile,temp-swapped-after-check", "no-tmpfile,no-proc-link,temp-swapped-after-check",
+                                   "no-tmpfile,no-proc-link,temp-swapped-at-link"])
+def test_robot_sql_out_never_links_a_swapped_temp_name(mx, tmp_path, hooks):
+    """F-231h / F-231i: `mx robot sql --out` without --force links the temp-name file into place (`mx sql` replaces, so it never takes
+    this path). A link swapped in at the temp name after the (dev, ino) check must never land at --out: on Linux the open file is
+    linked through /proc/self/fd/N (the file lost its name: ENOENT, refused); with no /proc (`no-proc-link`) the temp name is checked
+    again right before the by-name link, and a swap between that check and the link (`temp-swapped-at-link`) is seen at --out after
+    it, taken back and refused. Nothing at --out, the decoy untouched."""
+    snapshot(SO100)
+    out = tmp_path / "o.json"
+    p = subprocess.run([str(mx), "robot", "sql", SO100, "SELECT 1 AS x", "--out", str(out), "--json"], capture_output=True, text=True,
+                       env=dict(os.environ, OMXCORE_MX_TEST_HOOK=hooks))
+    assert not out.is_symlink() and not out.exists(), (p.stdout, out.is_symlink())
+    assert p.returncode == 1 and "was replaced" in json.loads(p.stdout)["error"]["message"], p.stdout
+    assert (tmp_path / "o.json.decoy").read_text() == "decoy\n"
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["o.json.decoy"], sorted(x.name for x in tmp_path.iterdir())
+
+
+def test_robot_sql_out_whose_folder_goes_away_is_not_called_a_replaced_temp_name(mx, tmp_path):
+    """F-231i: ENOENT from the link because --out's folder was removed (renamed away here, with the temp name in it) said "its temp
+    name ... was replaced while mx was writing"; it says the folder now."""
+    snapshot(SO100)
+    d = tmp_path / "d"
+    d.mkdir()
+    for hooks in ("no-tmpfile,out-folder-moved", "no-tmpfile,no-proc-link,out-folder-moved"):
+        p = subprocess.run([str(mx), "robot", "sql", SO100, "SELECT 1 AS x", "--out", str(d / "o.json"), "--json"], capture_output=True,
+                           text=True, env=dict(os.environ, OMXCORE_MX_TEST_HOOK=hooks))
+        msg = json.loads(p.stdout)["error"]["message"]
+        assert p.returncode == 1 and "was replaced" not in msg and "folder" in msg, (hooks, msg)
+        (tmp_path / "d.moved").rename(d)
+        for x in d.iterdir():
+            x.unlink()
+
+
 @pytest.fixture(scope="module")
 def pool():
     if not INDEX.exists():

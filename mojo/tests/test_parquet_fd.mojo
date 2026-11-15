@@ -3,6 +3,7 @@
 # ("bad varint"), an O_APPEND one on a non-empty file put the rows after the old bytes ("no PAR1 magic"). Now a descriptor's file
 # must be empty (D-W231h-1); a non-empty one is refused and left as it is.
 from omxcore import Table, INT, write_parquet, read_parquet
+from omxcore.parquet import _descriptor_changed
 from std.ffi import external_call
 from std.sys import CompilationTarget
 
@@ -62,6 +63,42 @@ def refused(path: String, what: String, want: String) raises:
     raise Error(what + ": written, wanted a refusal")
 
 
+def size_of(path: String) raises -> Int:
+    return len(file_bytes(path))
+
+
+def streams_and_second_writers(pre: String) raises:
+    """F-231i: /dev/null and /dev/zero answer 0 to every lseek, so F-231h's finish check (the offset must be past the footer) failed
+    them after every byte was written: a descriptor that does not seek is a stream now, written with no end check. And the end check
+    reads the file's end (SEEK_END), not the descriptor's own offset, which a second writer never moves; a file cut and written again
+    past the cut keeps its size but loses its magic (pread when the descriptor reads, else a hole at byte 0: SEEK_DATA)."""
+    for dev in ["/dev/null", "/dev/zero"]:
+        var d = open_fd(dev, _O_WRONLY)
+        write_parquet(pre + String(d), tbl(3))         # (raised "changed while it was written" before)
+        close_fd(d)
+    write_parquet("w2.parquet", tbl(200000))
+    var n = size_of("w2.parquet")
+    var tail = file_bytes("w2.parquet")
+    for mode in [_O_RDWR, _O_WRONLY]:
+        var fd = open_fd("w2.parquet", mode)
+        if _descriptor_changed(Int(fd), n).byte_length() != 0:
+            raise Error(pre + ": a file as written was taken for changed: " + _descriptor_changed(Int(fd), n))
+        var junk = List[UInt8](length=7, fill=0x47)                # a second writer extends it
+        _ = external_call["pwrite", Int](fd, junk.unsafe_ptr(), 7, n + 100)
+        _ = len(junk)
+        var why = _descriptor_changed(Int(fd), n)
+        if "its end is at byte" not in why:
+            raise Error(pre + ": an extended file was not seen (" + why + ")")
+        _ = external_call["ftruncate", Int32](fd, Int(0))          # cut, then the writer's last bytes land past the cut: same size
+        _ = external_call["pwrite", Int](fd, tail.unsafe_ptr() + (n - 8), 8, n - 8)
+        _ = len(tail)
+        why = _descriptor_changed(Int(fd), n)
+        if "cut and written again" not in why:
+            raise Error(pre + ": a file cut and written again past the cut was not seen (mode " + String(mode) + ": `" + why + "`)")
+        close_fd(fd)
+        write_parquet("w2.parquet", tbl(200000))
+
+
 def main() raises:
     var names = List[String]()
     names.append("/dev/fd/")
@@ -118,4 +155,5 @@ def main() raises:
         close_fd(ro)
         if len(file_bytes("ro.parquet")) != 0:
             raise Error(pre + ": a read-only descriptor's file got bytes")
+        streams_and_second_writers(pre)
     print("parquet to a descriptor: ok")
