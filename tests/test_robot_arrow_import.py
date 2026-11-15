@@ -515,7 +515,7 @@ def test_text_bytes_add_up_over_batches_against_one_budget(lib, monkeypatch):
     assert type(ei.value).__name__ == "FormatError", ei.value
     msg = str(ei.value)
     assert "column `w`'s " in msg and "more than the import's budget of 0.0 GiB (1048576 bytes) (lowered by OMXCORE_IMPORT_BUDGET)" in msg, msg
-    assert "in the engine's columns in all" in msg and "(half this machine's memory" not in msg, msg
+    assert "in all (the producer's batches held until the stream ends and the engine's columns)" in msg and "(half this machine's memory" not in msg, msg
     # the same rows of one repeated word keep one word: they fit
     assert roundtrip(lib, _text_batches(10, 100, 1000, distinct=False)).num_rows == 1000
 
@@ -618,8 +618,129 @@ def test_an_import_budget_variable_that_is_not_a_lower_budget_is_ignored(lib, mo
 def test_the_dictionary_message_counts_its_bytes_not_its_offset(lib, monkeypatch):
     """F-241c nit: the dictionary refusal printed its last offset (an absolute position) as its byte count."""
     sliced = pa.DictionaryArray.from_arrays(pa.array([0, 1], pa.int32()), pa.array(["z" * 5000, "b" * 300, "c" * 300]).slice(1))
-    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", "400")
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", "5000")     # F-241e: the batch's 3 arrays (4,736 bytes held) fit, its 600 text bytes do not
     with pytest.raises(Exception) as ei:
         roundtrip(lib, pa.table({"d": sliced}))
     msg = str(ei.value)
     assert "dictionary's 600 text bytes" in msg, msg
+
+
+# ---- F-241e: each held batch counts its buffers; each batch is checked as it arrives ------------------------------------
+
+_HELD_PEAK = r"""
+import os, sys
+import numpy as np, pyarrow as pa, pyarrow.compute as pc
+from omxcore.robot import _lib
+per, nb = int(sys.argv[1]), int(sys.argv[2])
+def st(k):
+    return int([l for l in open("/proc/self/status") if l.startswith(k)][0].split()[1]) * 1024
+SRC = pa.array(np.arange(per, dtype=np.int64))
+def batches():          # an ordinary producer: each batch made in pyarrow's pool when pulled, freed when released (its
+    for b in range(nb):  # mimalloc pool keeps freed memory resident, as a glibc heap does)
+        yield pa.record_batch([pc.add(SRC, b * per)], names=["i"])
+with _lib.result_from_arrow(pa.table({"w": [1]})):
+    pass
+base = st("VmRSS")
+open("/proc/self/clear_refs", "w").write("5")
+try:
+    with _lib.result_from_arrow(pa.RecordBatchReader.from_batches(pa.schema([("i", pa.int64())]), batches())) as r:
+        print("IMPORTED", r.to_arrow().num_rows, st("VmHWM") - base)
+except Exception as e:
+    print("REFUSED", type(e).__name__, str(e))
+"""
+
+
+def _held_peak(budget=None, per=250_000, nb=16):
+    import subprocess
+    import sys
+    env = dict(os.environ, PYTHONPATH=_shim())
+    env.pop("OMXCORE_IMPORT_BUDGET", None)
+    if budget is not None:
+        env["OMXCORE_IMPORT_BUDGET"] = str(budget)
+    p = subprocess.run([sys.executable, "-c", _HELD_PEAK, str(per), str(nb)], capture_output=True, text=True, timeout=300, env=env)
+    assert p.returncode == 0, (p.returncode, p.stdout[-2000:], p.stderr[-3000:])
+    return p.stdout.strip().splitlines()[-1]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="Linux: the peak is read from /proc")
+def test_held_batches_count_so_no_budget_below_the_real_peak_imports(lib):
+    """The F-241d re-review's MUST-FIX: every batch is alive until the stream ends, beside the engine's columns, but only the
+    engine's 9 bytes a row were counted. 4M int64 rows from a generator of pyarrow-pool batches, 16 of them: F-241d counted 36 MB and peaked at ~68 MB
+    (producer + engine), so a 50 MB budget imported. The held buffers now count: 50 MB is refused, and so is any budget
+    below the measured peak."""
+    rows = 16 * 250_000
+    old_count = rows * 9 + 16 * 128
+    out = _held_peak()
+    assert out.startswith("IMPORTED " + str(rows)), out
+    peak = int(out.split()[2])
+    assert peak > 50_000_000 > old_count, (peak, old_count)      # the old count passed a budget the real peak runs past
+    out = _held_peak(50_000_000)
+    assert out.startswith("REFUSED FormatError") and "held until the stream ends" in out, out
+    out = _held_peak(int(peak * 0.97))
+    assert out.startswith("REFUSED FormatError"), (peak, out)     # peak <= counted
+    assert _held_peak(2 * peak).startswith("IMPORTED"), peak
+
+
+class _Counted(Tampered):
+    """A Tampered stream that counts its get_next calls and each batch's releases; `hook` tampers with the `bad_at`-th batch."""
+
+    def __init__(self, table, bad_at, hook):
+        self.calls, self.batch_released = 0, []
+
+        def array_hook(ts, a):
+            if self.calls == bad_at:
+                hook(ts, a)
+        super().__init__(table, array_hook=array_hook)
+
+    def _next(self, st, out):
+        self.calls += 1
+        rc = super()._next(st, out)
+        a = ArrowArray.from_address(out)
+        if rc == 0 and a.release:
+            k = len(self.batch_released)
+            self.batch_released.append(0)
+            orig = a.release
+
+            def release(addr, k=k, orig=orig):
+                self.batch_released[k] += 1
+                RELEASE(orig)(addr)
+            cb = RELEASE(release)
+            self.keep.append(cb)
+            a.release = C.cast(cb, C.c_void_p).value
+        return rc
+
+
+def _bad_utf8_7(ts, a):
+    c = ts.child(a, 0)
+    data = np.frombuffer(b"ab\xffdefg", np.uint8).copy()           # "abc", "d", "efg" with a byte that is never UTF-8
+    ts.keep.append(data)
+    old = C.cast(c.buffers, C.POINTER(C.c_void_p))
+    ts.buffers(c, [old[0], old[1], data.ctypes.data])
+
+
+@pytest.mark.parametrize("table, hook, word", [(TEXT, _bad_utf8_7, "not UTF-8"), (TEXT, _bad_offsets, "offsets go down"),
+                                               (DICT, _bad_index, "outside its dictionary"), (LISTS, _past_child, "past its 6 values"),
+                                               (INTS, lambda ts, a: ts.set(ts.child(a, 0), "n_buffers", 1), "n_buffers is 1")])
+def test_a_bad_batch_stops_the_pull_where_it_is(lib, table, hook, word):
+    """The F-241d re-review's SHOULD-FIX: a malformed batch 7 of 20 was refused only after all 20 were pulled. Each batch is now
+    checked whole as it arrives: the pull stops at 7 (7 get_next calls), each of the 7 released exactly once, the stream once."""
+    src = pa.Table.from_batches(table.to_batches() * 20)
+    good = _Counted(src, None, hook)
+    assert run_stream(lib, good) == 0
+    assert good.calls == 21 and good.batch_released == [1] * 20 and good.released == 1
+    ts = _Counted(src, 7, hook)
+    status = run_stream(lib, ts)
+    msg = lib.lib().omx_last_error().decode()
+    assert status == -6 and word in msg, (status, msg)
+    assert ts.calls == 7, ts.calls
+    assert ts.batch_released == [1] * 7 and ts.released == 1, (ts.batch_released, ts.released)
+
+
+def test_batches_sharing_a_dictionary_count_it_once(lib, monkeypatch):
+    """pyarrow's batches of one table share their dictionary: it is counted (and checked) once, not once a batch."""
+    words = pa.array([f"{i:06d}".ljust(200, "x") for i in range(2000)])                 # a 400 KB dictionary
+    t = pa.Table.from_batches(pa.table({"d": pa.DictionaryArray.from_arrays(pa.array(np.arange(2000) % 2000, pa.int32()), words)})
+                              .to_batches(max_chunksize=100))                        # 20 batches, one dictionary
+    assert len(t.to_batches()) == 20
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(3 << 20))                         # one dictionary + its 2000 words fit, 20 would not
+    assert roundtrip(lib, t).num_rows == 2000

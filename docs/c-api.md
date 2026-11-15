@@ -815,18 +815,25 @@ header lists them and the refusals. The C Data Interface carries no buffer sizes
 addresses and nothing else: lengths, offsets, null counts, buffer and child counts, offsets buffers, dictionary indices
 and UTF-8 are all checked before a value is read, and a struct that breaks the spec is refused (`OMX_E_FORMAT`), a
 failing or missing callback is `OMX_E_PLUGIN` with the producer's `get_last_error`. Values are copied into the engine's
-columns (they are its own Lists). The importer reads every batch of the stream before it copies any, so each column is
+columns (they are its own Lists). The importer pulls every batch of the stream before it copies any, so each column is
 allocated once for all its rows (grown batch by batch, the freed buffers stayed with the allocator: 1.2 to 1.9 times the
-values), then copies and releases the batches one by one. Since only lengths are stated, the import keeps one running total for the whole stream of the memory it makes the engine hold, and
-refuses the stream before an allocation that would take the total past the budget, half the machine's memory, at most
-16 GiB (`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total is never below the import's real peak. It counts each
-batch held (128 bytes) and each row (8 bytes a value and 1 of validity a column, a DECIMAL 8 more), checked before a batch's
-values are read; each vector row's floats, 4 bytes a float, NULL rows too (they hold zeros), checked once the width is known
-(the schema's, or a list's first non-NULL row); and each distinct word a TEXT column keeps, its bytes twice plus 192 (the
-word list's slot and the lookup map's entry, both grown by doubling). What a batch holds only while it is read (its text, a
-dictionary and its remap) must fit what is left. A stream is also capped at 2^31 rows: a 3-row column relabelled 2^31 rows cannot be told from a table
-too large to import whole, and neither is a reader table. `OMXCORE_IMPORT_BUDGET` (bytes) lowers the budget for tests;
-it never raises it.
+values), then copies and releases the batches one by one. Each batch is checked whole as it arrives, before the next is
+pulled, so a malformed batch 7 of 20 stops the pull at 7 (every batch pulled is released once). Since only lengths are
+stated, the import keeps one running total for the whole stream of the memory it keeps alive, and refuses the stream
+before an allocation that would take the total past the budget, half the machine's memory, at most 16 GiB
+(`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total is never below the import's real peak. As each batch
+arrives, before any of its values is read, it counts the batch's struct (128 bytes) and the producer's own state for each
+of its arrays (1.5 KB an array: the struct, each column, a list's child, a dictionary); its rows in the engine (8 bytes a
+value and 1 of validity a column, a DECIMAL 8 more); the producer's buffers the batch holds until the stream ends (what
+its rows state: values, validity, offsets, text bytes, a vector's floats; a dictionary once while batches share it),
+because every batch is alive with the engine's columns at the end of the stream and a producer's freed memory usually
+stays resident (glibc's heap, pyarrow's mimalloc pool); and each vector row's floats in the engine, 4 bytes a float,
+NULL rows too (they hold zeros), once the width is known (the schema's, or a list's first non-NULL row). While copying it
+counts each distinct word a TEXT column keeps, its bytes twice plus 192 (the word list's slot and the lookup map's entry,
+both grown by doubling); a dictionary's remap (8 bytes a word, held while its batch is copied) must fit what is left. A
+table that was in memory anyway (a pyarrow `Table`) is over-counted by its own buffers: its memory is alive either way. A
+stream is also capped at 2^31 rows: a 3-row column relabelled 2^31 rows cannot be told from a table too large to import
+whole, and neither is a reader table. `OMXCORE_IMPORT_BUDGET` (bytes) lowers the budget for tests; it never raises it.
 
 **Trust.** A reader is a plugin: code in the process (section "Where plugins come from"). The checks above guard against
 mistakes, a reader that answers its probe outside 0 .. 100 is skipped by "auto", and every call into one (its stream's
