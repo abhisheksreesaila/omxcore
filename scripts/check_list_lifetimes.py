@@ -12,10 +12,13 @@ function too) it finds each local value whose address is taken --
 after the call that takes the address (another argument of that same call is evaluated before it: `f(Int(xs.unsafe_ptr()), len(xs))`
 does not keep xs alive, F-231e) or, when the address is kept in a variable, after the last call that uses that variable
 (`var p = Int(b.unsafe_ptr()); _ = write_all(3, p, len(b))` frees b first, F-231f), or of any copy of it (`var q = p`), a use inside
-a closure counting where the closure is run (`par_n(work, ...)`), F-231g: a real use, or the keep-alive `_ = xs^`. A
+a closure counting where the closure is run (`par_n(work, ...)`), F-231g: a real use, or the keep-alive `_ = xs^`. F-231h: a copy
+is also `UnsafePointer(unsafe_from_address=p)`, `p + k`, an element of a tuple / list / constructed struct (`(p, n)`, `Task(addr=p)`)
+and a field it is stored in (`s.ptr = p`). A
 keyword argument named like the list (`g(b=1)`) and a field (`x.b`) are not uses. A field's address (`f.acl.unsafe_ptr()`)
 is the owner's, except when its next mention after the call (before a return) replaces it (`f.acl = List()`): that frees the old buffer
-before the call reads it (F-231g). A mention in a comment or a string does not count. Parameters, fields
+before the call reads it (F-231g); F-231h: when the field's address is kept in a variable, after the last call that uses it or
+a copy of it. A mention in a comment or a string does not count. Parameters, fields
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
 
@@ -103,10 +106,10 @@ def after_call(cbody, at, col):
     return cbody[i][j:] + "\n" + "\n".join(cbody[i + 1:])
 
 
-ASSIGN = re.compile(r"^\s*(?:var\s+)?([A-Za-z_]\w*)\s*(?::\s*[^=]+)?=(?!=)")
+ASSIGN = re.compile(r"^\s*(?:var\s+)?([A-Za-z_]\w*(?:\.\w+)*)\s*(?::\s*[^=]+)?=(?!=)")   # (F-231h: a field too: `s.ptr = p`)
 
 
-WRAP = re.compile(r"^(?:Int|UInt|Int64|UInt64)\(")
+WRAP = re.compile(r"^(?:(?:Int|UInt|Int64|UInt64)\(|UnsafePointer(?:\[[^\]]*\])?\(unsafe_from_address=)")   # (F-231h: and a pointer made from it)
 
 
 def held_in(line, start, end):
@@ -116,9 +119,7 @@ def held_in(line, start, end):
     m = ASSIGN.match(line)
     if not m or m.end() > start or m.group(1) == "_":
         return None
-    rhs = line[m.end():].strip()
-    while WRAP.match(rhs) and rhs.endswith(")"):
-        rhs = rhs[WRAP.match(rhs).end():-1].strip()
+    rhs = unwrap(line[m.end():])
     return m.group(1) if rhs.startswith(line[start:end].strip()) else None
 
 
@@ -136,12 +137,51 @@ def last_use_of(cbody, var, at, col):
     return found
 
 
-ALIAS = re.compile(r"^([A-Za-z_]\w*)(?:\.bitcast\[[^\]]*\]\(\))?$")
+ALIAS = re.compile(r"^([A-Za-z_]\w*(?:\.\w+)*)(?:\s*[+-][^,]*|\.bitcast\[[^\]]*\]\(\))?$")
+
+
+def unwrap(rhs):
+    """`rhs` without the Int(...) / UnsafePointer(unsafe_from_address=...) around it."""
+    rhs = rhs.strip()
+    while WRAP.match(rhs) and rhs.endswith(")"):
+        rhs = rhs[WRAP.match(rhs).end():-1].strip()
+    return rhs
+
+
+def parts(rhs):
+    """The top-level elements of a tuple / list literal or of a constructor's arguments (`(p, 2)`, `[p]`, `Holder(p, n)`), else [rhs]."""
+    m = re.match(r"^(?:[A-Z]\w*(?:\[[^\]]*\])?)?([(\[])", rhs)
+    if not m or not rhs.endswith(")" if m.group(1) == "(" else "]"):
+        return [rhs]
+    inner, out, depth, cur = rhs[m.end():-1], [], 0, ""
+    for c in inner:
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += c
+    out.append(cur)
+    return [re.sub(r"^\s*\w+\s*=(?!=)", "", x) for x in out]      # (a keyword argument's value)
+
+
+def aliases(rhs, names):
+    """Whether `rhs` keeps (a copy of) one of `names`: itself, through Int(...), a bitcast, UnsafePointer(unsafe_from_address=...),
+    an offset (`p + k`), or as an element of a tuple, a list or a constructed struct (F-231h)."""
+    for x in parts(unwrap(rhs)):
+        a = ALIAS.match(unwrap(x))
+        if a and a.group(1) in names:
+            return True
+    return False
 
 
 def holders(cbody, held, at):
-    """F-231g: `held` and every variable a copy of it is kept in after line `at` (`var q = p`, `q = Int(p)`, `q = p.bitcast[T]()`),
-    to any depth: the list must outlive the last use of any of them."""
+    """F-231g: `held` and every variable a copy of it is kept in after line `at` (`var q = p`, `q = Int(p)`, `q = p.bitcast[T]()`;
+    F-231h: `UnsafePointer(unsafe_from_address=p)`, `p + 8`, `(p, n)`, `s.ptr = p`), to any depth: the list must outlive the last use
+    of any of them."""
     names = {held}
     grew = True
     while grew:
@@ -150,14 +190,21 @@ def holders(cbody, held, at):
             m = ASSIGN.match(line)
             if not m or m.group(1) == "_" or m.group(1) in names:
                 continue
-            rhs = line[m.end():].strip()
-            while WRAP.match(rhs) and rhs.endswith(")"):
-                rhs = rhs[WRAP.match(rhs).end():-1].strip()
-            a = ALIAS.match(rhs)
-            if a and a.group(1) in names:
+            if aliases(line[m.end():], names):
                 names.add(m.group(1))
                 grew = True
     return names
+
+
+def last_run(cbody, held, at, col):
+    """(line, column) of the last use of `held` or a copy of it after (`at`, `col`), a use in a closure at the call that runs it."""
+    defs = nested_defs(cbody)
+    uses = []
+    for h in holders(cbody, held, at):
+        u = last_use_of(cbody, h, at, col)
+        if u is not None:
+            uses.append(run_site(cbody, u, defs))
+    return max(uses) if uses else None
 
 
 def nested_defs(cbody):
@@ -216,9 +263,14 @@ def check(path):
                     continue
                 last[root] = (i, m.start(), m.end())
         for field, at, start_col, col in fields:   # F-231g: a field's address handed to a call, and the field's next mention after the call
-            if held_in(cbody[at], start_col, col):  # replacing it (`f.acl = List()`, before any return): its old buffer is dead after the
-                continue                            # arguments are read, and was freed before fsetxattr read it
-            for line in after_call(cbody, at, col).split("\n"):
+            later = after_call(cbody, at, col)     # replacing it (`f.acl = List()`, before any return): its old buffer is dead after the
+            held = held_in(cbody[at], start_col, col)    # arguments are read, and was freed before fsetxattr read it. F-231h: the
+            if held:                                # address kept in a variable (`var a = Int(f.acl.unsafe_ptr())`): after the last call
+                u = last_run(cbody, held, at, col)  # that uses it or a copy of it
+                if u is None:
+                    continue
+                later = after_call(cbody, *u)
+            for line in later.split("\n"):
                 if re.match(r"\s*(return|raise)\b", line):
                     break
                 m = re.search(rf"(?<![\w.]){re.escape(field)}\b(?!\.)", line)
@@ -235,14 +287,9 @@ def check(path):
             later = after_call(cbody, at, col)     # a use after the call counts (`f(UnsafePointer(to=n)) or n != 0`), one among its arguments not
             held = held_in(cbody[at], start_col, col)
             if held:                               # F-231f: the address kept in a variable: the list must outlive the last call that uses it
-                defs = nested_defs(cbody)          # F-231g: and of every copy of it (`var q = p`), a use inside a closure counting at the
-                uses = []                          # call that runs the closure
-                for h in holders(cbody, held, at):
-                    u = last_use_of(cbody, h, at, col)
-                    if u is not None:
-                        uses.append(run_site(cbody, u, defs))
-                if uses:
-                    later = after_call(cbody, *max(uses))
+                u = last_run(cbody, held, at, col) # F-231g: and of every copy of it (`var q = p`), a use inside a closure counting at the
+                if u is not None:                  # call that runs the closure
+                    later = after_call(cbody, *u)
             if not used_in(name, later):
                 bad.append((path, start + at + 1, name))
     return bad

@@ -860,6 +860,85 @@ def test_replacing_a_file_with_an_acl_never_widens_the_group(mx, files, tmp_path
             assert "group::---" in acl and "user:nobody:r--" in acl and a.read_bytes() != b"s\n", (fmt, hook, acl)
 
 
+def _getfacl(path):
+    return subprocess.run(["getfacl", "-cp", str(path)], capture_output=True, text=True).stdout
+
+
+def test_replacing_a_file_with_a_large_acl_keeps_it_and_never_widens(mx, tmp_path):
+    """F-231h: the ACL was read into 8192 bytes; a larger one (1,100 named users, 8,804 bytes) was taken for no ACL, and the group
+    bits came from st_mode (the mask: group::r--). It is read whatever its size now: kept, group::---."""
+    import shutil
+    if not shutil.which("setfacl") or not shutil.which("getfacl"):
+        pytest.skip("no setfacl")
+    entries = ",".join(f"u:{30000 + i}:r" for i in range(1100))
+    for fmt in ("json", "parquet"):
+        for hook in ("", "no-tmpfile"):
+            a = tmp_path / f"big{hook}.{fmt}"
+            a.write_text("x\n")
+            a.chmod(0o600)
+            if subprocess.run(["setfacl", "-m", entries, str(a)], capture_output=True).returncode != 0:
+                pytest.skip("this file system holds no ACL that large")
+            p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--format", fmt, "--out", str(a)], capture_output=True, text=True,
+                               env=dict(__import__("os").environ, OMXCORE_MX_TEST_HOOK=hook))
+            assert p.returncode == 0, p.stdout
+            acl = _getfacl(a)
+            assert "group::---" in acl and sum(l.startswith("user:") for l in acl.splitlines()) == 1101 and a.read_bytes() != b"x\n", (fmt, hook, acl[:300])
+
+
+def test_a_new_file_in_a_folder_with_a_default_acl_is_what_the_shell_makes(mx, tmp_path):
+    """F-231h: a new --out got 0666 & ~umask where the kernel ignores the umask for a folder with a default ACL: other::r--, mask::r--
+    where `echo > dacl/f` gives other::--- and mask::rw-. The new file now gets the ACL a shell's file gets, for mx sql and mx robot."""
+    import shutil
+    if not shutil.which("setfacl") or not shutil.which("getfacl"):
+        pytest.skip("no setfacl")
+    d = tmp_path / "dacl"
+    d.mkdir()
+    if subprocess.run(["setfacl", "-m", "d:u::rw,d:g::---,d:o::---,d:u:nobody:rw,d:m::rw", str(d)], capture_output=True).returncode != 0:
+        pytest.skip("this file system has no ACLs")
+    (d / "shell").write_text("\n")
+    want = _getfacl(d / "shell")
+    assert "mask::rw-" in want and "other::---" in want, want
+    for fmt in ("json", "parquet"):
+        for hook in ("", "no-tmpfile"):
+            out = d / f"mx{hook}.{fmt}"
+            p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--format", fmt, "--out", str(out)], capture_output=True, text=True,
+                               env=dict(__import__("os").environ, OMXCORE_MX_TEST_HOOK=hook))
+            assert p.returncode == 0, p.stdout
+            assert _getfacl(out) == want, (fmt, hook, _getfacl(out))
+            assert oct(out.stat().st_mode & 0o777) == oct((d / "shell").stat().st_mode & 0o777)
+
+
+def test_a_temp_name_replaced_while_writing_is_named_in_the_error(mx, tmp_path):
+    """F-231h: the message said "its temp name `` was replaced": discard cleared the name before the message was built."""
+    out = tmp_path / "o.json"
+    p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--out", str(out)], capture_output=True, text=True,
+                       env=dict(__import__("os").environ, OMXCORE_MX_TEST_HOOK="no-tmpfile,temp-swapped"))
+    msg = json.loads(p.stdout)["error"]["message"]
+    assert p.returncode == 1 and "temp name `" + str(tmp_path) in msg and "``" not in msg and not out.exists(), msg
+
+
+def test_a_link_put_at_the_temp_name_after_the_check_never_lands_at_out(mx, tmp_path):
+    """F-231h (D-W231g-4's residual race): without --force the temp name was linked by name, so a link swapped in between the (dev, ino)
+    check and the link was what landed at --out (renamed in when the link failed). On Linux the open file is linked through
+    /proc/self/fd/N now: the file lost its name, so the link is refused (ENOENT) and so is the write, nothing at --out."""
+    import os
+    out = tmp_path / "o.json"
+    p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--out", str(out)], capture_output=True, text=True,
+                       env=dict(os.environ, OMXCORE_MX_TEST_HOOK="no-tmpfile,temp-swapped-after-check"))
+    assert not out.is_symlink() and not out.exists(), (p.stdout, out.is_symlink())
+    assert p.returncode == 1 and "was replaced" in json.loads(p.stdout)["error"]["message"], p.stdout
+    assert (tmp_path / "o.json.decoy").read_text() == "decoy\n"
+
+
+def test_a_descriptor_name_with_a_slash_is_refused_as_a_descriptor(mx, tmp_path):
+    """F-231h: `--out /dev/fd/3/` was refused as "a folder"; it names a descriptor."""
+    with open(tmp_path / "f", "w") as a:
+        for verb in (["sql", "SELECT 1 AS x"],):
+            p = _mx_fds(mx, verb + ["--out", "/dev/fd/3/"], {3: a})
+            msg = json.loads(p.stdout)["error"]["message"]
+            assert p.returncode == 1 and "descriptor" in msg and "folder (or a link" not in msg, msg
+
+
 def test_a_ctrl_c_during_a_parquet_write_on_the_temp_name_path_leaves_nothing(mx, tmp_path_factory, tmp_path):
     """F-231g: on the temp-name path (macOS; here the no-tmpfile hook) the Parquet writer wrote its own temp file beside mx's and a
     Ctrl-C left it (`.w.parquet.mx-<pid>-<ns>.tmp.<pid>.<n>.<ns>.tmp`). The writer now writes through mx's own descriptor: one temp
