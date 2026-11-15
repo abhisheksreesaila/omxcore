@@ -299,6 +299,13 @@ Needs: F-225
 - [ ] SQL over any table or Parquet file through the C interface (today only a LeRobot dataset's three tables)
 - [ ] vectors handed to the index from GPU memory (a device pointer on the engine's context), no host round trip
 
+## F-247 the Arrow import copies each batch on arrival: peak = engine + one batch [todo] (found by the F-241d re-review)
+Needs: F-241e · Touches: mojo/omxcore/arrowc.mojo · Decision: D-W241e-1 (the measured table this ticket must beat)
+- Why: F-241d / F-241e hold every producer batch until the stream ends (each column allocated once), so the real peak is producer + engine (int64 50M in 50 batches: ~800 MB for 400 MB of values) and F-241e counts both.
+- [ ] the Arrow import copies each batch on arrival into realloc-grown column storage (mremap for large blocks: no copy, no old buffer kept), so the peak is the engine's columns plus one batch, and held batches are no longer needed (the producer's buffers leave the count once their batch is released)
+- [ ] the reviewer's peak table (generator, pyarrow pool, OS-returning producer, DuckDB, 1M x 768 vectors, words, an in-memory table; budget searched for the smallest that imports, peak = VmHWM after clear_refs) shows peak <= counted for every row and peak ~ engine + one batch
+- [ ] every test of tests/test_robot_arrow_import.py unchanged and passing (a bad batch still stops the pull where it is; every batch released once)
+
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
 - Paused (owner 2026-11-13): performance is close enough to DuckDB to stand on; robotics comes first. Held, not dropped: the Q8/Q9 big-table probe (the memory-bound item below: radix-partitioned builds, prefetching the probe's bucket a block ahead). It is days of work across the probe and build code with a full sweep on both machines, and a bitmap prefilter alone would barely help Q9, where nearly every probe finds a partner (the cost is cache misses, not rejected rows). Resume here, then the baseline scorecard (TPC-H + random, CPU and GPU, Linux and M4, against DuckDB) and the deeper Linux / Mac work (NVDEC, io_uring, pinned memory; unified memory, VideoToolbox). Measure before tuning, kernel by kernel (lessons: "profile before tuning, and measure by the thing that is actually the limit").
