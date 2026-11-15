@@ -204,6 +204,62 @@ def run():
     var w = work
     par_n(w, 4)
 """,
+    "the address written straight into a tuple, the tuple used after the list (F-231i)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var t = (2, Int(b.unsafe_ptr()))
+    _ = len(b)
+    _ = write_all(3, t[1], t[0])
+""",
+    "the address as the tuple's first element (F-231i)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var t = (Int(b.unsafe_ptr()), 2)
+    _ = len(b)
+    _ = write_all(3, t[0], t[1])
+""",
+    "the address written straight into a constructor's keyword argument (F-231i)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var t = Task(addr=Int(b.unsafe_ptr()), n=2)
+    _ = len(b)
+    run_it(t)
+""",
+    "a held address appended to a list (F-231i)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var ptrs = List[Int]()
+    ptrs.append(p)
+    _ = len(b)
+    _ = write_all(3, ptrs[0], 2)
+""",
+    "a field's held address, the field replaced before the call (F-231i)": """
+def placed(mut f: Out):
+    var a = Int(f.acl.unsafe_ptr())
+    f.acl = List[UInt8]()
+    _ = fsetxattr(f.fd, a, 4)
+""",
+    "a local list replaced while its address is held (F-231i)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    b = List[UInt8](length=20, fill=0)
+    _ = write_all(3, p, 2)
+    _ = len(b)
+""",
+    "a string's C slice pointer held, the string's last use before the call (F-231i)": """
+def run():
+    var s = String("hello")
+    var p = s.as_c_string_slice().unsafe_ptr()
+    _ = len(s)
+    _ = external_call["puts", Int32](p)
+""",
+    "a string's C slice pointer as an argument, the string never named again (F-231i)": """
+def run():
+    var s = String("hello")
+    _ = external_call["puts", Int32](s.as_c_string_slice().unsafe_ptr())
+""",
 }
 
 GOOD = {
@@ -300,6 +356,33 @@ def run() -> Int:
     var run = KernelRun(p, sb, sm, t, 0)
     var r = run.region(4)
     return read_it(run, r)
+""",
+    "a list made inside the closure that reads it, kept alive inside it (blocks.mojo's work, F-231i)": """
+def run(n: Int) -> Int:
+    def work(t: Int) {imm}:
+        var vb = List[Int64](unsafe_uninit_length=8)
+        var vp = LP(unsafe_from_address=Int(vb.unsafe_ptr()))
+        for m in range(4):
+            _ = fill(vp, m)
+        _ = vb^
+
+    par_n(work, n, 4)
+    return 0
+""",
+    "a field's address kept in a field, the field replaced only on another path after a return (joincore's keys, F-231i)": """
+def build(mut keys: Keys, one: Bool):
+    if one:
+        keys.bkeys = other.copy()
+        keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
+        return
+    keys.bkeys = List[Int64](length=4, fill=0)
+    keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
+""",
+    "a string's C slice pointer with the string kept alive after the call": """
+def run():
+    var s = String("hello")
+    _ = external_call["puts", Int32](s.as_c_string_slice().unsafe_ptr())
+    _ = s^
 """,
 }
 

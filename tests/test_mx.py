@@ -908,6 +908,43 @@ def test_a_new_file_in_a_folder_with_a_default_acl_is_what_the_shell_makes(mx, t
             assert oct(out.stat().st_mode & 0o777) == oct((d / "shell").stat().st_mode & 0o777)
 
 
+def acl_cases(tmp_path):
+    """F-231i: every ACL combination of a replaced file: (old file with no ACL / with one) x (its folder with no default ACL / with
+    one). Yields (label, old file); each old file's getfacl is what the new one must show (a replaced file never widens, nor narrows)."""
+    import shutil
+    if not shutil.which("setfacl") or not shutil.which("getfacl"):
+        pytest.skip("no setfacl")
+    k = 0
+    for old_acl in (False, True):
+        for dacl in (False, True):
+            k += 1
+            d = tmp_path / f"case{k}"
+            d.mkdir(parents=True)
+            f = d / "f"
+            f.write_text("old\n")                       # (made before the default ACL: a file with no ACL in that folder)
+            f.chmod(0o640)
+            if old_acl and subprocess.run(["setfacl", "-m", "u:nobody:r,g:nobody:r", str(f)], capture_output=True).returncode != 0:
+                pytest.skip("this file system has no ACLs")
+            if dacl and subprocess.run(["setfacl", "-d", "-m", "u:65534:rwx,g:65534:r-x,m::rwx,o::r--", str(d)], capture_output=True).returncode != 0:
+                pytest.skip("this file system has no ACLs")
+            yield f"old {'with' if old_acl else 'without'} an ACL, folder {'with' if dacl else 'without'} a default ACL", f
+
+
+def test_replacing_a_file_never_widens_it_whatever_the_acls(mx, tmp_path):
+    """F-231i: in a folder with a default ACL the new file inherits the folder's entries (created 0600, so masked while written), and
+    replacing an old 0640 file with no ACL only fchmod-ed it: the mask became r-- and user:nobody:rwx, group:nobody:r-x stayed. The new
+    file now ends with exactly the old file's ACL, or none: getfacl shows the old file's lines for every combination, both write paths."""
+    import os
+    for fmt in ("csv", "parquet"):
+        for hook in ("", "no-tmpfile"):
+            for label, f in acl_cases(tmp_path / f"{fmt}{hook}"):
+                want = _getfacl(f)
+                p = subprocess.run([str(mx), "sql", "SELECT 1 AS a", "--format", fmt, "--out", str(f)], capture_output=True, text=True,
+                                   env=dict(os.environ, OMXCORE_MX_TEST_HOOK=hook))
+                assert p.returncode == 0, p.stdout
+                assert f.read_bytes() != b"old\n" and _getfacl(f) == want, (fmt, hook, label, want, _getfacl(f))
+
+
 def test_a_temp_name_replaced_while_writing_is_named_in_the_error(mx, tmp_path):
     """F-231h: the message said "its temp name `` was replaced": discard cleared the name before the message was built."""
     out = tmp_path / "o.json"
@@ -918,9 +955,9 @@ def test_a_temp_name_replaced_while_writing_is_named_in_the_error(mx, tmp_path):
 
 
 def test_a_link_put_at_the_temp_name_after_the_check_never_lands_at_out(mx, tmp_path):
-    """F-231h (D-W231g-4's residual race): without --force the temp name was linked by name, so a link swapped in between the (dev, ino)
-    check and the link was what landed at --out (renamed in when the link failed). On Linux the open file is linked through
-    /proc/self/fd/N now: the file lost its name, so the link is refused (ENOENT) and so is the write, nothing at --out."""
+    """F-231h (D-W231g-4's residual race): a link swapped in at the temp name after the (dev, ino) check must never land at --out.
+    `mx sql` always takes the replace (--force) path, so this checks the second (dev, ino) check right before the rename; the
+    /proc link without --force is `mx robot sql`'s, tests/test_mx_robot.py::test_robot_sql_out_never_links_a_swapped_temp_name (F-231i)."""
     import os
     out = tmp_path / "o.json"
     p = subprocess.run([str(mx), "sql", "SELECT 1 AS x", "--out", str(out)], capture_output=True, text=True,

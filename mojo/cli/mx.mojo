@@ -1782,20 +1782,41 @@ def _swap_temp(name: String, path: String):
     _ = b^
 
 
+def _folder_there(path: String) -> Bool:
+    var dir = dirname(path)
+    return lexists(dir if dir.byte_length() > 0 else ".")
+
+
+comptime _REPLACED = -1     # _link_fd: the temp name is no longer the written file (a link put there)
+
+
 def _link_fd(f: FreshOut) -> Int:
-    """F-231h: the temp-name file linked at `f.path` without --force: 0, or linkat's errno. On Linux through /proc/self/fd/N
-    (AT_SYMLINK_FOLLOW links the open file itself, so a link swapped in at the temp name after the (dev, ino) check is never what lands
-    at --out: D-W231g-4's residual race; a file whose name was taken away has no links left and is refused, ENOENT); elsewhere, or
-    with no /proc, by the temp name."""
-    var a = String(f.name)
-    var follow = False
+    """F-231h: the temp-name file linked at `f.path` without --force: 0, linkat's errno, or _REPLACED. On Linux through
+    /proc/self/fd/N (AT_SYMLINK_FOLLOW links the open file itself, so a link swapped in at the temp name after the (dev, ino) check is
+    never what lands at --out: D-W231g-4's residual race; a file whose name was taken away has no links left and is refused, ENOENT);
+    elsewhere, or with no /proc, by the temp name. F-231i: by name, the temp name is checked to be the file again right before the link,
+    and what the link put at --out right after it (not the file: it is unlinked again and the write refused, _REPLACED)."""
+    var ids = _file_ids(f.fd)
     comptime if CompilationTarget.is_linux():
         var p = "/proc/self/fd/" + String(f.fd)
-        if _proc_path_opens(p):
-            a = p
-            follow = True
-    if _link(a, f.path, follow):
-        return 0
+        if not test_hook("no-proc-link") and _proc_path_opens(p):
+            if _link(p, f.path, True):
+                return 0
+            var err = last_errno()
+            if err == 2 and _folder_there(f.path) and not _same_ids(ids, _file_ids(-1, f.name)):
+                return _REPLACED                         # (F-231i: a removed folder is ENOENT too, and takes the temp name with it)
+            return err if err != 0 else 5
+    if not _same_ids(ids, _file_ids(-1, f.name)):
+        return _REPLACED if _folder_there(f.path) else 2
+    if test_hook("temp-swapped-at-link"):                # (tests: a swap between that check and the link)
+        _swap_temp(f.name, f.path)
+    if _link(f.name, f.path, False):
+        if _same_ids(ids, _file_ids(-1, f.path)):
+            return 0
+        var c = String(f.path)                           # (what landed at --out is the swapped link, made by this link: taken back)
+        _ = external_call["unlink", Int32](c.as_c_string_slice().unsafe_ptr())
+        _ = c^
+        return _REPLACED
     var err = last_errno()
     return err if err != 0 else 5
 
@@ -1940,7 +1961,7 @@ def _final_mode(mut f: FreshOut) raises -> Int:
     if st_mode < 0:
         return _new_file_mode(f, mode)                  # (nothing there, or a link to nothing: a new file's mode)
     if (st_mode & 0o170000) != 0o100000:
-        return mode
+        return _new_file_mode(f, mode)                  # F-231i: (a device or a socket replaced with --force) a new file's mode and ACL
     mode = st_mode & 0o1777
     var acl = List[UInt8]()
     var got = _xattr(f.path, _ACL_XATTR, acl)
@@ -1981,16 +2002,33 @@ def _new_file_mode(mut f: FreshOut, mode: Int) -> Int:
 
 def _placed(mut f: FreshOut, mode: Int):
     """The file is at `f.path`: its final mode through the descriptor (a failure leaves it 0600, narrower, never wider), the old file's
-    ACL (F-231g) or the one its folder's default ACL gives a new file (F-231h), then the writer's names dropped and the descriptor closed."""
-    _ = external_call["fchmod", Int32](f.fd, UInt32(mode))
+    ACL (F-231g) or the one its folder's default ACL gives a new file (F-231h), then the writer's names dropped and the descriptor closed.
+    F-231i: the file ends with exactly `f.acl` as its access ACL, or none: in a folder with a default ACL the file was created with the
+    folder's entries (masked by 0600 while written), and an fchmod only sets the mask, so a replaced 0640 file with no ACL came out with
+    the folder's named users and groups (user:nobody:rwx under mask::r--). With no ACL to give, the inherited one is removed first; an
+    ACL that could not be removed or set leaves the file with no group or other bits (narrower, never wider)."""
+    var m = mode
     comptime if CompilationTarget.is_linux():
-        if len(f.acl) > 0:
-            var name = String(_ACL_XATTR)
+        var name = String(_ACL_XATTR)
+        if len(f.acl) == 0:
+            if external_call["fremovexattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr()) != 0:
+                var err = last_errno()
+                if err != 61 and err != 95:              # (ENODATA: it had none; ENOTSUP: a file system without ACLs)
+                    m &= ~0o077                          # (the mask then hides every named entry)
+            _ = name^
+            _ = external_call["fchmod", Int32](f.fd, UInt32(m))
+        else:
+            _ = external_call["fchmod", Int32](f.fd, UInt32(m))
             var acl = f.acl.copy()                       # (a local kept alive past the call: the field, reassigned below, was freed
                                                          # before fsetxattr read it and the ACL never reached the file)
-            _ = external_call["fsetxattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
+            var rc = external_call["fsetxattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
             _ = acl^
+            if rc != 0:                                  # (the inherited ACL is still there: removed, and no group or other bits)
+                _ = external_call["fremovexattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr())
+                _ = external_call["fchmod", Int32](f.fd, UInt32(m & ~0o077))
             _ = name^
+    else:
+        _ = external_call["fchmod", Int32](f.fd, UInt32(m))
     f.acl = List[UInt8]()
     if f.name.byte_length() > 0:
         unguard_temp(f.slot)
@@ -2057,6 +2095,13 @@ def commit(mut f: FreshOut) raises:
         raise fail(OMX_E_IO, msg)
     if test_hook("temp-swapped-after-check"):            # F-231h: the same after the check (D-W231g-4's race): never what lands at --out
         _swap_temp(f.name, f.path)
+    if test_hook("out-folder-moved"):                    # F-231i (tests): --out's folder renamed away (with the temp name) before the link
+        var dir = dirname(f.path)
+        var x = String(dir)
+        var y = dir + ".moved"
+        _ = external_call["rename", Int32](x.as_c_string_slice().unsafe_ptr(), y.as_c_string_slice().unsafe_ptr())
+        _ = x^
+        _ = y^
     if not f.force:
         var err = _link_fd(f)
         if err == 0:
@@ -2066,10 +2111,14 @@ def commit(mut f: FreshOut) raises:
         if lexists(f.path):
             discard(f)
             raise _appeared(f.path)
-        if err == 2:                                     # F-231h: the file lost its temp name (a link put there): never renamed in
+        if err == _REPLACED:                             # F-231h: the file lost its temp name (a link put there): never renamed in
             var gone = "couldn't put the new file at `" + f.path + "`: its temp name `" + f.name + "` was replaced while mx was writing"
             discard(f)
             raise fail(OMX_E_IO, gone)
+        if err == 2:                                     # F-231i: ENOENT for another reason (its folder removed): said as it is
+            var nodir = write_error(f.path, err) + " (its folder was removed while mx was writing?)"
+            discard(f)
+            raise fail(OMX_E_IO, nodir)
     if test_hook("sigint-after-link"):                   # (the temp name is in the stop block: a Ctrl-C here leaves nothing)
         _ = external_call["raise", Int32](Int32(2))
     if not _same_ids(_file_ids(f.fd), _file_ids(-1, f.name)):    # F-231h: checked again right before the rename (D-W231h-5)

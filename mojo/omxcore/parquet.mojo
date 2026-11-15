@@ -819,17 +819,30 @@ def descriptor_named(path: String) -> Int:
     return n
 
 
-def _descriptor_ready(fd: Int, path: String) raises:
+def _descriptor_ready(fd: Int, path: String) raises -> Bool:
     """F-231h: a descriptor the writer writes through (`/dev/fd/N`, `/proc/self/fd/N`) is an empty file (or a pipe or a device with no
     size), and is written from byte 0. A file with bytes in it is refused, left as it is (its offset too): written from the start it
     would keep its old tail past the footer (`bad varint` on read), and with O_APPEND the rows go after the old bytes and the footer's
     offsets miss them (`no PAR1 magic`). Only lseek, no fcntl / fstat / ftruncate: the Mac app's libSystem stub has lseek (D-W231h-1).
-    A descriptor not open for writing fails at the first write (EBADF), before any byte is written."""
+    A descriptor not open for writing fails at the first write (EBADF), before any byte is written. F-231i: True when it is a stream
+    (a pipe, a socket, or a device whose offset does not move: /dev/null and /dev/zero answer 0 to every lseek), which `finish` does not
+    check; seekable means lseek(fd, 1, SEEK_SET) lands on 1."""
     var at = -1
     try:
         at = file_seek(fd, 0, 1)
     except:
-        return                                           # (a pipe or a socket: no offset, written as a stream)
+        return True                                      # (a pipe or a socket: no offset, written as a stream)
+    var moved = -1
+    try:
+        moved = file_seek(fd, 1, 0)
+    except:
+        moved = -1
+    if moved != 1:
+        try:
+            _ = file_seek(fd, at, 0)
+        except:
+            pass
+        return True                                      # (a device that does not seek: written as a stream)
     var size = 0
     try:
         size = file_seek(fd, 0, 2)
@@ -844,6 +857,37 @@ def _descriptor_ready(fd: Int, path: String) raises:
                     " bytes); the Parquet writer writes a descriptor's file only when it is empty: open it truncated (O_TRUNC, `3>file`), " +
                     "or name the file itself")
     _ = file_seek(fd, 0, 0)
+    return False
+
+
+def _descriptor_changed(fd: Int, end: Int) -> String:
+    """F-231i: why a seekable descriptor's file is not the one written (empty when it is): its end must be where the footer says
+    (lseek SEEK_END: another writer that extended it; F-231h read the descriptor's own offset, which another writer never moves), and
+    its first bytes the magic: read back with pread on Linux when the descriptor is readable; else (write-only, or macOS, whose stub has
+    no pread) the first byte must not be in a hole (SEEK_DATA: a truncation followed by this writer's later bytes leaves one, on a file
+    system that reports holes). What no check sees: another writer's bytes inside the file that leave its size and its first bytes alone."""
+    var size = -1
+    try:
+        size = file_seek(fd, 0, 2)
+    except:
+        return String()
+    if size != end:
+        return "its end is at byte " + String(size) + ", the footer's at " + String(end)
+    comptime if CompilationTarget.is_linux():
+        var head = List[UInt8](length=4, fill=0)
+        var n = external_call["pread", Int](fd, head.unsafe_ptr(), 4, 0)
+        if n >= 0:
+            if n != 4 or head[0] != 0x50 or head[1] != 0x41 or head[2] != 0x52 or head[3] != 0x31:
+                return "its first bytes are not the PAR1 magic this writer wrote (it was cut and written again past the cut)"
+            return String()
+    var data = 0
+    try:
+        data = file_seek(fd, 0, 3 if CompilationTarget.is_linux() else 4)      # SEEK_DATA
+    except:
+        data = 0                                         # (no hole support: nothing to say)
+    if data > 0:
+        return "its first " + String(data) + " bytes are a hole (it was cut and written again past the cut)"
+    return String()
 
 
 struct ParquetWriter(Movable):
@@ -862,6 +906,7 @@ struct ParquetWriter(Movable):
     var file: FileHandle
     var fd: Int                          # what is written: the file's descriptor, or the descriptor `path` names (F-231g)
     var dup: Bool
+    var stream: Bool                     # F-231i: the descriptor is a pipe, a socket or a device that does not seek: finish checks no end
     var offset: Int
     var codec: Int
     var schema: Table                    # the columns (name, kind, scale), no rows
@@ -889,6 +934,7 @@ struct ParquetWriter(Movable):
         # (it was reopened by name, a fresh handle with O_TRUNC: a descriptor open on another file cut that file), never opened by name.
         var named_fd = descriptor_named(path)
         self.dup = named_fd >= 0
+        self.stream = False
         self.fd = -1
         if self.dup:
             self.tmp = path
@@ -910,7 +956,7 @@ struct ParquetWriter(Movable):
         if self.dup:
             self.file = FileHandle()
             self.fd = named_fd                           # (the caller's: written through, never closed here; a closed one fails the first write)
-            _descriptor_ready(self.fd, path)
+            self.stream = _descriptor_ready(self.fd, path)
         else:
             try:
                 self.file = open(self.tmp, "w")
@@ -1020,15 +1066,11 @@ struct ParquetWriter(Movable):
         _put32(tail, footer)
         tail.extend([UInt8(0x50), UInt8(0x41), UInt8(0x52), UInt8(0x31)])
         _put_bytes(self.fd, tail, self.path)
-        if self.dup:                                     # F-231h: every byte went where the footer says (another writer on the file, or
-            var at = -1                                  # an O_APPEND set after the check, moves the end)
-            try:
-                at = file_seek(self.fd, 0, 1)
-            except:
-                pass                                     # (a pipe: no offset)
-            if at >= 0 and at != self.offset + len(tail):
-                raise Error("couldn't write `" + self.path + "`: descriptor " + String(self.fd) + "'s file changed while it was written " +
-                            "(its end is at byte " + String(at) + ", the footer's at " + String(self.offset + len(tail)) + ")")
+        if self.dup and not self.stream:                 # F-231h: every byte went where the footer says (another writer on the file, or
+            var why = _descriptor_changed(self.fd, self.offset + len(tail))     # an O_APPEND set after the check, moves the end)
+            if why.byte_length() > 0:
+                raise Error("couldn't write `" + self.path + "`: descriptor " + String(self.fd) + "'s file changed while it was written (" +
+                            why + ")")
         self._close()
         var dest = self.path
         if self.tmp != self.path and external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:
