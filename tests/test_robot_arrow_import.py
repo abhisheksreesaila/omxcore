@@ -24,6 +24,8 @@ plugins' path into the engine.
 - F-247: each batch is copied and released on arrival (the columns regrow, handing old pages back), so the peak is the engine's
   columns and one batch; a batch counts each buffer to its reach (offset + length), so a slice counts the array it slices;
   offset slices over many batches, A/B/A dictionaries, an in-memory table at ~9.5 bytes a row, pq.iter_batches in a tight budget.
+- F-247b: a dictionary is moved out of the batch that brings it and held until another comes (told by its addresses), so a
+  shared one costs a batch its rows only, with or without NULL entries; the held one is released once on every path.
 Runs in both environments.
 """
 import ctypes as C
@@ -666,12 +668,12 @@ def _held_peak(budget=None, per=250_000, nb=16):
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="Linux: the peak is read from /proc")
-def test_held_batches_count_so_no_budget_below_the_real_peak_imports(lib):
-    """The F-241d re-review's MUST-FIX: every batch is alive until the stream ends, beside the engine's columns, but only the
-    engine's 9 bytes a row were counted. 4M int64 rows from a generator of pyarrow-pool batches, 16 of them: F-241d counted 36 MB and peaked at ~68 MB
-    (producer + engine), so a 50 MB budget imported. F-247: no batch is held any more (each is copied and released on
-    arrival), so the real peak is the engine's columns and one batch, under 50 MB, and 50 MB imports; still no budget below
-    the measured peak imports."""
+def test_a_stream_of_pool_batches_imports_under_no_budget_below_its_real_peak(lib):
+    """4M int64 rows from a generator of pyarrow-pool batches, 16 of them. F-241d held every batch until the stream ended and
+    counted only the engine's 9 bytes a row: 36 MB counted, ~68 MB peak, so a 50 MB budget imported below the real peak (the
+    F-241d re-review's MUST-FIX). Since F-247 each batch is copied and released on arrival, so the peak is the engine's
+    columns and one batch, under 50 MB; 50 MB imports, a budget 3% under the measured peak is refused (peak <= counted)
+    and twice the peak imports."""
     rows = 16 * 250_000
     old_count = rows * 9 + 16 * 128
     out = _held_peak()
@@ -887,3 +889,132 @@ def test_parquet_iter_batches_imports_under_a_tight_budget(lib, tmp_path):
     reader = int(child(alone=True).split()[2])
     assert rows * 8 <= peak <= budget + reader, (peak, budget, reader)
     assert child(rows * 9).startswith("REFUSED FormatError")          # the engine's own 9 bytes a row leave no room
+
+
+# ---- F-247b: a dictionary shared by batches is held (moved out of its batch) until a batch brings another ------------------
+
+def _dict_table(words, nb, rows=1000, nulls=False):
+    """`nb` batches of `rows` indices over one dictionary of `words` words (its last entry NULL when `nulls`)."""
+    w = pa.array(np.char.add("w", np.char.zfill(np.arange(words).astype("U9"), 9)), pa.string())
+    if nulls:
+        w = pa.array(w.to_pylist()[:-1] + [None])
+    idx = pa.array(np.arange(rows, dtype=np.int32) * 7919 % words, pa.int32())
+    b = pa.record_batch([pa.DictionaryArray.from_arrays(idx, w)], names=["d"])
+    return pa.Table.from_batches([b] * nb)
+
+
+def _best(lib, t, k=3):
+    import time
+    best = 1e9
+    for _ in range(k):
+        t0 = time.perf_counter()
+        with lib.result_from_arrow(t):
+            pass
+        best = min(best, time.perf_counter() - t0)
+    return best
+
+
+@pytest.mark.parametrize("nulls", [False, True])
+def test_a_shared_dictionary_costs_the_same_each_batch_with_or_without_null_entries(lib, nulls):
+    """The F-247 re-review: a dictionary with a NULL entry was checked again with every batch (100k words x 1,000 batches 0.14 ->
+    1.22 s) and one without was compared byte for byte (2M words x 500 batches 0.18 -> 1.44 s). The dictionary is now moved out
+    of the first batch and held, its remap with it, so a batch handing the same one costs its rows only: 10x the batches over
+    a 400k-word dictionary take well under 10x the time (was ~9x: the whole dictionary each batch). NULL entries stay NULL."""
+    few, many = _dict_table(400_000, 20, nulls=nulls), _dict_table(400_000, 200, nulls=nulls)
+    got = roundtrip(lib, few).column("d").cast(pa.string())
+    assert got.to_pylist() == few.column("d").cast(pa.string()).to_pylist()
+    t_few, t_many = _best(lib, few), _best(lib, many)
+    assert t_many < 4 * t_few, (t_few, t_many)
+
+
+def test_a_dictionary_with_null_entries_over_batches_a_b_a(lib):
+    """Dictionaries A (a NULL entry), B, A again, B again, and a copy of A at other addresses: each batch's indices read its own
+    dictionary; a NULL entry is a NULL row in every batch that uses it."""
+    a = pa.array(["x", None, "z"])
+    b = pa.array(["z", "q"])
+    a2 = pa.array(["x", None, "z"])                                     # A's words in new buffers: compared, then held as A
+    da = pa.DictionaryArray.from_arrays(pa.array([0, 1, 2, 1], pa.int8()), a)
+    db = pa.DictionaryArray.from_arrays(pa.array([1, 0, None, 1], pa.int8()), b)
+    da2 = pa.DictionaryArray.from_arrays(pa.array([2, 1, 0, 0], pa.int8()), a2)
+    schema = pa.schema([("d", da.type)])
+    t = pa.Table.from_batches([pa.record_batch([x], schema=schema) for x in (da, da, db, da, da2, da2, db)])
+    got = roundtrip(lib, t).column("d").cast(pa.string()).to_pylist()
+    assert got == t.column("d").cast(pa.string()).to_pylist()
+    assert got[:4] == ["x", None, "z", None] and got[16:20] == ["z", None, "x", "x"]
+
+
+class _DictCounted(_Counted):
+    """A _Counted stream that also counts each batch's dictionary releases (column 0): moved out and held by the import, or
+    released with its batch, each must be released exactly once."""
+
+    def __init__(self, source, bad_at=None, hook=None):
+        self.dict_released = []
+        super().__init__(source, bad_at, hook)
+
+    def _next(self, st, out):
+        rc = super()._next(st, out)
+        a = ArrowArray.from_address(out)
+        if rc == 0 and a.release:
+            d = ArrowArray.from_address(self.child(a, 0).dictionary)
+            k = len(self.dict_released)
+            self.dict_released.append(0)
+            orig = d.release
+
+            def release(addr, k=k, orig=orig):
+                self.dict_released[k] += 1
+                RELEASE(orig)(addr)
+            cb = RELEASE(release)
+            self.keep.append(cb)
+            d.release = C.cast(cb, C.c_void_p).value                  # not ts.set: a moved dictionary must not get it back
+        return rc
+
+
+class _Reader:
+    def __init__(self, reader):
+        self.reader = reader
+
+    def to_reader(self):
+        return self.reader
+
+
+def _bad_index_1000(ts, a):
+    c = ts.child(a, 0)
+    idx = np.zeros(1000, np.int32)
+    idx[500] = 1 << 30
+    ts.keep.append(idx)
+    old = C.cast(c.buffers, C.POINTER(C.c_void_p))
+    ts.buffers(c, [old[0], idx.ctypes.data])
+
+
+@pytest.mark.parametrize("path", ["end", "producer_error", "interrupt", "malformed", "budget"])
+def test_a_held_dictionary_is_released_once_on_every_path(lib, monkeypatch, path):
+    """A 200k-word dictionary shared by 30 batches is moved out of batch 1 and held until a batch brings another (batch 21's,
+    then held to the end). Whatever ends the stream (its end, get_next failing, a KeyboardInterrupt in the producer, a
+    malformed batch 12 (its 12th get_next), a batch 21 whose dictionary does not fit beside the held one), every batch and every batch's
+    dictionary is released exactly once, and the stream once."""
+    big = _dict_table(200_000, 1).to_batches()[0]
+    other = pa.record_batch([pa.DictionaryArray.from_arrays(pa.array(np.zeros(1000, np.int32)),
+                                                            pa.array(["y" * 40] * 150_000))], schema=big.schema)
+
+    def gen():
+        for k in range(30):
+            if k == 12 and path == "producer_error":
+                raise ValueError("producer broke")
+            if k == 12 and path == "interrupt":
+                raise KeyboardInterrupt
+            yield other if k >= 20 else big
+    hold = []
+    if path == "budget":                                               # one dictionary and its words fit, not two dictionaries
+        monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(10 << 20))   # held 2.8 MB + remap 1.6, the other 6.6 + remap 1.2
+    ts = _DictCounted(_Reader(pa.RecordBatchReader.from_batches(big.schema, gen())), 12 if path == "malformed" else None,
+                      _bad_index_1000)
+    hold.append(ts)
+    status = run_stream(lib, ts)
+    msg = lib.lib().omx_last_error().decode() if status else ""
+    pulled = {"end": 30, "producer_error": 12, "interrupt": 12, "malformed": 12, "budget": 21}[path]
+    assert (status == 0) == (path == "end"), (status, msg)
+    if path == "budget":
+        assert status == -6 and "dictionary" in msg and "budget" in msg, msg
+    assert len(ts.batch_released) == pulled, (len(ts.batch_released), msg)
+    assert ts.batch_released == [1] * pulled and ts.released == 1, (ts.batch_released, ts.released)
+    assert ts.dict_released == [1] * pulled, ts.dict_released

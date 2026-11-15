@@ -586,14 +586,18 @@ def column_data(t: SharedTable, c: Int) -> Int:
 # gives the width, `_first_width`). The batch's share is given back when it is released. The engine's columns are Lists
 # grown as batches arrive (`_grow`): a regrow copies the old buffer in pieces of GROW_PIECE bytes (4 MB) and hands each copied
 # piece's pages back to the OS before the old buffer is freed (Mojo's allocator keeps freed buffers resident, so a plain
-# regrow kept every old buffer: 1.2 .. 1.9x the values), and the piece in flight must fit what is left; a list past 2 MB
-# counts one huge page more (its last one, touched whole under transparent huge pages). Each new word a TEXT
-# column keeps counts its bytes twice and WORD_COST more (its List slot and Dict entry, both grown by doubling); a
-# dictionary's remap (8 bytes a word, held while its batch is copied) must fit what is left.
+# regrow kept every old buffer: 1.2 .. 1.9x the values), and the piece in flight must fit what is left; a list of GROW_FAST
+# (32 MB) or more regrows 8x, never past the budget (F-247b: fewer copies; its unwritten part is address space only), the
+# pages given back are the machine's (page_size); a list past 2 MB counts one huge page more (its last one, touched whole
+# under transparent huge pages). Each new word a TEXT column keeps counts its bytes twice and WORD_COST more (its List slot
+# and Dict entry, both grown by doubling). A dictionary (F-247b) is moved out of the batch that brings it, once checked
+# whole, and held until a batch brings a different one: its buffers, its producer state and its remap (8 bytes a word, the
+# column's code of each word looked up) stay counted while it is held, and a batch handing the same one (the same
+# addresses: sound, as we hold it) costs its indices only; the held one is released once on every path.
 #
 # What the count does not see: memory the batch's buffers do not state. A producer whose one batch is a view into a much
 # larger buffer of its own (a batch that is the first rows of a decoded chunk, offset 0) keeps that whole buffer alive, and
-# the import's real peak is then bounded by that buffer, not by the count; a producer's allocator may also keep the memory
+# the import's real peak then exceeds the count by up to that buffer; a producer's allocator may also keep the memory
 # of batches it freed (a pool), which is the producer's, before and after the import. A length is all a producer states
 # about its buffers, so a stream claiming more is refused as malformed (IMPORT_MALFORMED): either its lengths run past its
 # buffers (a 3-row null column relabelled 2^31 rows) or the table is too large to import whole, which no reader table
@@ -612,7 +616,8 @@ comptime PRODUCER_ARRAY_COST = 1640  # F-241e / F-247: the producer's memory for
                                     # DuckDB's ~1.6 KB (measured at the peak, 100k one-row batches held), counted as 1.6 KB
 comptime GROW_PIECE = 1 << 22      # F-247: bytes of a column's old buffer copied before their pages go back to the OS (_grow)
 comptime _HUGE = 1 << 21           # a transparent huge page (Linux, `always` here): a list past it is resident in such pages
-comptime _PAGE = 16384             # the pages given back are aligned to 16 KB (Apple arm64's page; a multiple of Linux's 4 KB)
+comptime GROW_FAST = 1 << 25       # F-247b: a list of 32 MB or more regrows 8x, not 2x (fewer copies; the unwritten part is address
+                                   # space only), at most to the import's budget
 comptime WORD_COST = 192   # F-241d: bytes a new word costs beside 2x its own (List[String] slot, Dict entry and index, both grown by doubling,
                            # their freed buffers kept by the allocator); measured at the peak, 0.5M .. 25M words (decision D-W241d-1)
 comptime IMPORT_MAX_WORD = 1 << 30
@@ -663,6 +668,19 @@ def import_budget() -> Int:
     return min(Int(Float64(pages) * Float64(size) / 2.0), IMPORT_MAX_BYTES)
 
 
+def page_size() -> Int:
+    """This machine's page size (sysconf _SC_PAGESIZE: 4 KB on x86-64 Linux, 16 KB on Apple arm64); 16 KB when it cannot be told
+    or is not a power of two (a multiple of both). The give-back (_give_back) aligns to it (F-247b)."""
+    var size: Int
+    comptime if CompilationTarget.is_linux():
+        size = external_call["sysconf", Int](Int32(30))          # _SC_PAGESIZE
+    else:
+        size = external_call["sysconf", Int](Int32(29))          # Darwin's _SC_PAGESIZE
+    if size < 4096 or size > (1 << 20) or (size & (size - 1)) != 0:
+        return 16384
+    return size
+
+
 def _gib(b: Float64) -> String:
     """Bytes as GiB (2^30) with two decimals, the exact count beside them."""
     return String(Float64(Int(b / Float64(1 << 30) * 100.0)) / 100.0) + " GiB (" + String(Int(b)) + " bytes)"
@@ -674,10 +692,12 @@ struct _Budget(Movable):
     var used: Float64
     var batch: Float64                                     # F-247: the share of `used` that is the batch in hand (given back on its release)
     var lowered: Bool                                      # by IMPORT_BUDGET_ENV
+    var page: Int                                          # F-247b: page_size(), read once a stream
 
     def __init__(out self):
         self.limit = import_budget()
         self.lowered = False
+        self.page = page_size()
         var raw = getenv(IMPORT_BUDGET_ENV, "")
         if raw.byte_length() > 0:
             try:
@@ -811,9 +831,10 @@ struct _Spec(Copyable, Movable):
     var col: Int
     var what: String        # "column `name`", for messages
     var what_kid: String    # "column `name`'s values" (a vector's child) / "'s dictionary"
-    var memo: List[UInt8]   # F-247: a copy of the last dictionary checked whole (its offsets, then its text bytes; one without
-    var memo_len: Int       # NULLs), its words (-1: none): a batch whose dictionary holds the same bytes skips the word checks
-    var memo_obytes: Int    # (compared by content, never by address: the batch that held it is released)
+    var held: Int           # F-247b: the last dictionary checked whole, moved out of its batch (our ArrowArray copy; 0: none)
+    var held_cost: Float64  # and kept until a batch brings another, so a batch handing the same one is told by its addresses
+    var remap: List[Int]    # (valid: we hold it, so they cannot come back holding another); its counted bytes; its words'
+                            # codes in the column (-1: not looked up yet), kept with it
 
     def __init__(out self, name: String, fmt: String):
         self.name = name
@@ -828,9 +849,9 @@ struct _Spec(Copyable, Movable):
         self.col = -1
         self.what = "column `" + name + "`"
         self.what_kid = self.what + "'s values"
-        self.memo = List[UInt8]()
-        self.memo_len = -1
-        self.memo_obytes = 0
+        self.held = 0
+        self.held_cost = 0.0
+        self.remap = List[Int]()
 
 
 def _int_format(f: String, mut sp: _Spec) -> Bool:
@@ -1125,23 +1146,79 @@ def _batch_bytes(mut bud: _Budget, sp: _Spec, shown: Int, bytes: Int, pre: Stati
     bud.batch += b
 
 
-def _remember(mut sp: _Spec, offs: Int, obytes: Int, data: Int, dbytes: Int, keep: Bool, words: Int, mut bud: _Budget):
-    """The dictionary just checked kept as the column's memo (counted while kept), when it has no NULLs and fits the budget;
-    otherwise the memo is dropped (it is only a shortcut: no refusal)."""
-    bud.used -= Float64(len(sp.memo))
-    sp.memo = List[UInt8]()
-    sp.memo_len = -1
-    sp.memo_obytes = 0
-    var size = obytes + dbytes
-    if not keep or bud.over(Float64(size)):
+def _same_place(h: Int, d: _Node) -> Bool:
+    """Whether dictionary `d` is the held one `h` (F-247b): the same length, offset, null count and buffer addresses. Sound
+    because `h` is held: its buffers stay alive (and, as the interface says, unchanged), so no other dictionary can be there."""
+    if _get(h, _A_LENGTH) != d.length or _get(h, _A_OFFSET) != d.offset or _get(h, _A_NULL_COUNT) != d.nulls:
+        return False
+    var hb = _get(h, _A_BUFFERS)
+    for i in range(3):
+        if _get(hb, i) != d.buffer(i):
+            return False
+    return True
+
+
+def _same_bytes(h: Int, d: _Node, dvalid: Int, dw: Int) -> Bool:
+    """Whether dictionary `d` (its buffers checked present) holds the held one's words at other addresses: the same offsets,
+    text bytes and NULL entries (F-247b: a producer that hands one dictionary in new buffers each batch keeps its remap)."""
+    var n = d.length
+    if _get(h, _A_LENGTH) != n:
+        return False
+    var hoff = _get(h, _A_OFFSET)
+    var hoffs = _get(_get(h, _A_BUFFERS), 1)
+    var hdata = _get(_get(h, _A_BUFFERS), 2)
+    var hvalid = _valid_of(h)
+    var doffs = d.buffer(1)
+    if (hvalid == 0) != (dvalid == 0):
+        return False
+    if external_call["memcmp", Int32](doffs + d.offset * dw, hoffs + hoff * dw, (n + 1) * dw) != 0:
+        return False
+    var first = Int(_int_at(doffs, d.offset, dw, True))
+    var last = Int(_int_at(doffs, d.offset + n, dw, True))
+    var hfirst = Int(_int_at(hoffs, hoff, dw, True))
+    if last > first and (d.buffer(2) == 0 or
+                         external_call["memcmp", Int32](d.buffer(2) + first, hdata + hfirst, last - first) != 0):
+        return False
+    if dvalid != 0:
+        for k in range(n):
+            if _bit_at(dvalid, d.offset + k) != _bit_at(hvalid, hoff + k):
+                return False
+    return True
+
+
+def _hold(mut sp: _Spec, dict: Int, cost: Float64, mut bud: _Budget, mut why: Int) raises:
+    """Dictionary `dict` (just checked whole) moved out of its batch and held as the column's (F-247b): the C Data Interface lets
+    a consumer move a child out of an array (copy the struct, mark the source released) before it releases the parent. The one
+    held before is released first; `cost` (its buffers and producer state, counted with the batch) stays counted while it is
+    held, and a fresh remap (8 bytes a word) is counted beside it."""
+    _drop_held(sp, bud)
+    var n = _get(dict, _A_LENGTH)
+    var rb = Float64(n) * 8.0
+    if bud.over(rb):
+        bud.refuse(sp.what + "'s dictionary of " + String(n) + " words (its remap, kept with it)", rb, why)
+    var h = external_call["calloc", Int](1, ARRAY_BYTES)
+    if h == 0:
+        raise Error("out of memory holding a dictionary of " + String(n) + " words")
+    unsafe_memcpy(dest=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=h),
+                  src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dict), count=ARRAY_BYTES)
+    _set(dict, _A_RELEASE, 0)                              # moved: its batch's release no longer reaches it
+    sp.held = h
+    sp.remap = List[Int](length=n, fill=-1)
+    sp.held_cost = cost + rb
+    bud.batch -= cost                                      # no longer the batch's: given back when it is released
+    bud.used += rb
+
+
+def _drop_held(mut sp: _Spec, mut bud: _Budget):
+    """The column's held dictionary released (once) and its count given back."""
+    if sp.held == 0:
         return
-    sp.memo = List[UInt8](unsafe_uninit_length=size)
-    unsafe_memcpy(dest=sp.memo.unsafe_ptr(), src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=offs), count=obytes)
-    if dbytes > 0:
-        unsafe_memcpy(dest=sp.memo.unsafe_ptr() + obytes, src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=data), count=dbytes)
-    sp.memo_len = words
-    sp.memo_obytes = obytes
-    bud.used += Float64(size)
+    _release_at(sp.held, _A_RELEASE)
+    _free(sp.held)
+    sp.held = 0
+    sp.remap = List[Int]()
+    bud.used -= sp.held_cost
+    sp.held_cost = 0.0
 
 
 def _vector_rows(mut bud: _Budget, sp: _Spec, rows: Int, mut why: Int) raises:
@@ -1168,8 +1245,7 @@ def _first_width(mut bud: _Budget, mut sp: _Spec, d: Int, before: Int, mut why: 
 def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, batch: Int, mut bud: _Budget, mut why: Int) raises:
     """Rows [poff, poff + n) of column array `a` (a child of batch `batch`, whose offset is poff) checked whole as the batch
     arrives, before any of it is copied (F-241e): structure, offsets, UTF-8, dictionary indices (its dictionary checked whole
-    unless its bytes equal the column's memo of the last one checked: never by address, as a released batch's addresses may
-    come back holding another), a list's widths, NULLs inside vectors, uint64
+    unless it is the column's held one, told by its addresses, or holds the held one's words, F-247b), a list's widths, NULLs inside vectors, uint64
     range; and the producer's buffers counted to their reach (F-247: each from its start to the end of the batch's rows,
     offset + length: values, validity, offsets, text bytes to the last offset, vector floats, the dictionary), then the
     engine's vector floats. Nothing is copied here."""
@@ -1211,39 +1287,40 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
         if d.length > IMPORT_MAX_ROWS:
             why = IMPORT_MALFORMED
             raise Error(what + "'s dictionary holds " + String(d.length) + " words (at most " + String(IMPORT_MAX_ROWS) + ")")
+        if _get(nd.dictionary, _A_RELEASE) == 0:
+            why = IMPORT_MALFORMED
+            raise Error(sp.what_kid + ": its dictionary is released (release is NULL)")
         var doffs = d.buffer(1)
         var dvalid = d.validity(sp.what_kid, why)
-        # counted with every batch, and checked unless it holds the same bytes as the column's memo of the last one checked
-        # (pyarrow's batches of one table share one): compared by content, as the batch that held it is released
-        var dheld = (d.offset + d.length + 1) * dw + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
-        if bud.over(Float64(dheld) + Float64(d.length) * 8.0):            # and room for its remap while the batch is copied
-            bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
-                       Float64(dheld) + Float64(d.length) * 8.0, why)
-        bud.used += Float64(dheld)
-        bud.batch += Float64(dheld)
-        if doffs == 0:
-            why = IMPORT_MALFORMED
-            raise Error(sp.what_kid + ": its offsets buffer is NULL")
-        var obytes = (d.length + 1) * dw
-        var same = False                                   # the dictionary checked last, byte for byte (no NULLs in either)
-        if dvalid == 0 and d.length == sp.memo_len and obytes == sp.memo_obytes and d.buffer(2) != 0:
-            var mp = Int(sp.memo.unsafe_ptr())
-            if external_call["memcmp", Int32](doffs + d.offset * dw, mp, obytes) == 0:
-                var first = Int(_int_at(doffs, d.offset, dw, True))
-                same = external_call["memcmp", Int32](d.buffer(2) + first, mp + obytes, len(sp.memo) - obytes) == 0
-        var dlast: Int
-        if same:                                           # its offsets and words are the ones checked: valid
-            dlast = Int(_int_at(doffs, d.offset + d.length, dw, True))
-        else:
-            dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
-        var dbytes = dlast - Int(_int_at(doffs, d.offset, dw, True))
-        _batch_bytes(bud, sp, dbytes, dlast, "dictionary's ", " text bytes", batch, why)
-        var ddata = d.data(2, d.length, sp.what_kid, why)
-        if not same:
-            for k in range(d.length):
-                if dvalid == 0 or _bit_at(dvalid, d.offset + k):
-                    _word_ok(doffs, ddata, sp.text_wide, d.offset + k, sp.what_kid, why)
-            _remember(sp, doffs + d.offset * dw, obytes, ddata + dlast - dbytes, dbytes, dvalid == 0, d.length, bud)
+        # F-247b: the held dictionary (moved out of the batch that brought it) handed again, told by its addresses: O(1), no
+        # check, no count (its memory is counted while it is held). Any other is counted with the batch and checked whole
+        # unless it holds the held one's words at other addresses (compared byte for byte); checked, it becomes the held one.
+        if sp.held == 0 or not _same_place(sp.held, d):
+            var dheld = (d.offset + d.length + 1) * dw + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
+            if bud.over(Float64(dheld) + Float64(d.length) * 8.0):        # and room for its remap
+                bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
+                           Float64(dheld) + Float64(d.length) * 8.0, why)
+            bud.used += Float64(dheld)
+            bud.batch += Float64(dheld)
+            if doffs == 0:
+                why = IMPORT_MALFORMED
+                raise Error(sp.what_kid + ": its offsets buffer is NULL")
+            var same = False                               # the held one's words at other addresses
+            if sp.held != 0 and d.length == _get(sp.held, _A_LENGTH) and (d.buffer(2) != 0 or d.length == 0):
+                same = _same_bytes(sp.held, d, dvalid, dw)
+            var dlast: Int
+            if same:                                       # its offsets and words are the ones checked: valid
+                dlast = Int(_int_at(doffs, d.offset + d.length, dw, True))
+            else:
+                dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
+            var dbytes = dlast - Int(_int_at(doffs, d.offset, dw, True))
+            _batch_bytes(bud, sp, dbytes, dlast, "dictionary's ", " text bytes", batch, why)
+            var ddata = d.data(2, d.length, sp.what_kid, why)
+            if not same:
+                for k in range(d.length):
+                    if dvalid == 0 or _bit_at(dvalid, d.offset + k):
+                        _word_ok(doffs, ddata, sp.text_wide, d.offset + k, sp.what_kid, why)
+                _hold(sp, nd.dictionary, Float64(dheld) + Float64(dlast) + Float64(PRODUCER_ARRAY_COST), bud, why)
         _batch_bytes(bud, sp, n, vbytes + (base + n) * sp.width, "", " dictionary indices (with validity)", batch, why)
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
@@ -1344,7 +1421,7 @@ def _valid_of(a: Int) -> Int:
     return _get(_get(a, _A_BUFFERS), 0)
 
 
-def _copy_column(mut t: Table, sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _Budget, mut why: Int) raises:
+def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _Budget, mut why: Int) raises:
     """Rows [poff, poff + n) of column array `a` appended to the table (its lists grown already, _make_room): checked whole by
     _check_column when its batch arrived, so only the budget (new words, a dictionary's remap) can refuse here."""
     var src = sp.src
@@ -1368,15 +1445,11 @@ def _copy_column(mut t: Table, sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _B
         return
     if src == _F_DICT:
         var idx = _get(bufs, 1)
-        var d = _get(a, _A_DICTIONARY)
-        var dlen = _get(d, _A_LENGTH)
+        var d = sp.held                                    # this batch's dictionary or one with the same words (_check_column)
         var doff = _get(d, _A_OFFSET)
         var doffs = _get(_get(d, _A_BUFFERS), 1)
         var ddata = _get(_get(d, _A_BUFFERS), 2)
         var dvalid = _valid_of(d)
-        if bud.over(Float64(dlen) * 8.0):
-            bud.refuse(sp.what + "'s dictionary of " + String(dlen) + " words (its remap while a batch is copied)", Float64(dlen) * 8.0, why)
-        var remap = List[Int](length=dlen, fill=-1)
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
                 t.cols[c].push(0, False)
@@ -1385,9 +1458,11 @@ def _copy_column(mut t: Table, sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _B
             if dvalid != 0 and not _bit_at(dvalid, doff + k):
                 t.cols[c].push(0, False)
                 continue
-            if remap[k] < 0:
-                remap[k] = _keep_word(t, c, _word_of(doffs, ddata, sp.text_wide, doff + k), sp, bud, why)
-            t.cols[c].push(Int64(remap[k]), True)
+            var code = sp.remap[k]
+            if code < 0:
+                code = _keep_word(t, c, _word_of(doffs, ddata, sp.text_wide, doff + k), sp, bud, why)
+                sp.remap[k] = code
+            t.cols[c].push(Int64(code), True)
         return
     if src == _F_FSL or src == _F_LIST:
         var kid = _get(_get(a, _A_CHILDREN), 0)
@@ -1485,11 +1560,11 @@ def _batch_rows(mut specs: List[_Spec], a: Int, rows_before: Int, batch: Int, pe
     return n
 
 
-def _give_back(lo: Int, hi: Int):
-    """The whole pages inside [lo, hi) handed back to the OS: their bytes are dead (a buffer about to be freed), and Mojo's
-    allocator would keep them resident (F-247)."""
-    var a = (lo + _PAGE - 1) // _PAGE * _PAGE
-    var b = hi // _PAGE * _PAGE
+def _give_back(lo: Int, hi: Int, page: Int):
+    """The whole pages (of `page` bytes, page_size()) inside [lo, hi) handed back to the OS: their bytes are dead (a buffer about
+    to be freed), and Mojo's allocator would keep them resident (F-247)."""
+    var a = (lo + page - 1) // page * page
+    var b = hi // page * page
     if b > a:
         comptime if CompilationTarget.is_linux():
             _ = external_call["madvise", Int32](a, b - a, Int32(4))           # MADV_DONTNEED
@@ -1498,7 +1573,7 @@ def _give_back(lo: Int, hi: Int):
 
 
 def _grow[dt: DType](mut xs: List[Scalar[dt]], need: Int, sp: _Spec, part: StaticString, mut bud: _Budget, mut why: Int) raises:
-    """`xs` with room for `need` values (F-247): a regrow (2x: the untouched half is not resident) copies the old buffer in GROW_PIECE pieces and
+    """`xs` with room for `need` values (F-247): a regrow (2x, 8x from GROW_FAST, F-247b: the untouched part is not resident) copies the old buffer in GROW_PIECE pieces and
     gives each copied piece's pages back before the old buffer is freed, so the peak is the values plus one piece, not the
     old buffer kept by the allocator beside the new one; the piece in flight must fit the budget (the values are counted
     already, with their rows)."""
@@ -1507,27 +1582,34 @@ def _grow[dt: DType](mut xs: List[Scalar[dt]], need: Int, sp: _Spec, part: Stati
         return
     var sz = size_of[Scalar[dt]]()
     var n = len(xs)
-    var flight = Float64(min(n * sz, GROW_PIECE) + 2 * _PAGE)
+    var page = bud.page
+    var flight = Float64(min(n * sz, GROW_PIECE) + 2 * page)
     if bud.over(flight):
         bud.refuse(sp.what + "'s " + String(part) + " grown past " + String(cap) + " (a piece of the old buffer in flight)", flight, why)
-    var nc = max(need, max(cap * 2, 16))
+    var nc = max(need, max(cap * (8 if cap * sz >= GROW_FAST else 2), 16))
+    nc = max(need, min(nc, bud.limit // sz))             # never past the budget: address space a column could never fill
     if cap * sz < _HUGE and nc * sz >= _HUGE:            # past 2 MB the list is touched in huge pages: its last one counted
         if bud.over(Float64(_HUGE)):                      # whole, once (a list's capacity crosses this once)
             bud.refuse(sp.what + "'s " + String(part) + " grown past " + String(cap) + " (its last huge page)", Float64(_HUGE), why)
+        bud.used += Float64(_HUGE)
+    if cap * sz >= GROW_FAST:                             # F-247b: an 8x regrow leaves up to one huge page more resident beside
+        if bud.over(Float64(_HUGE)):                      # the columns (the allocator's, outside the values: 1 .. 2 MB measured
+            bud.refuse(sp.what + "'s " + String(part) + " grown past " + String(cap) + " (a huge page beside its regrow)",
+                       Float64(_HUGE), why)               # with pagemap, 400k x 768 floats), counted for good
         bud.used += Float64(_HUGE)
     var old = xs^
     xs = List[Scalar[dt]](unsafe_uninit_length=nc)       # untouched pages are not resident
     xs.resize(n, 0)                                       # the length back to the values held (the capacity stays)
     var p = Int(old.unsafe_ptr())
     var per = max(GROW_PIECE // sz, 1)
-    var done = (p + _PAGE - 1) // _PAGE * _PAGE           # given back up to here
+    var done = (p + page - 1) // page * page              # given back up to here
     var i = 0
     while i < n:
         var k = min(per, n - i)
         unsafe_memcpy(dest=xs.unsafe_ptr() + i, src=old.unsafe_ptr() + i, count=k)
-        var upto = (p + (i + k) * sz) // _PAGE * _PAGE
+        var upto = (p + (i + k) * sz) // page * page
         if upto > done:
-            _give_back(done, upto)
+            _give_back(done, upto, page)
             done = upto
         i += k
     _ = old^
@@ -1551,7 +1633,7 @@ def _make_room(mut t: Table, specs: List[_Spec], a: Int, rows: Int, mut bud: _Bu
             _grow(col.vecs, rows * sp.dim, sp, "vector floats", bud, why)
 
 
-def _batch(mut t: Table, specs: List[_Spec], a: Int, mut bud: _Budget, mut why: Int) raises:
+def _batch(mut t: Table, mut specs: List[_Spec], a: Int, mut bud: _Budget, mut why: Int) raises:
     """One batch's values appended (checked whole by _batch_rows as it arrived)."""
     var poff = _get(a, _A_OFFSET)
     var n = _get(a, _A_LENGTH)
@@ -1608,6 +1690,8 @@ def _import(stream: Int, mut why: Int) raises -> Table:
         _free(a)
         why = IMPORT_MALFORMED
         raise Error("get_schema returned a schema without a release callback")
+    var specs = List[_Spec]()
+    var bud = _Budget()
     try:
         var top = _c_text_checked(_get(s, _S_FORMAT), _MAX_FORMAT, "the stream's schema format", why)
         if top != "+s":
@@ -1623,7 +1707,6 @@ def _import(stream: Int, mut why: Int) raises -> Table:
         if _get(s, _S_CHILDREN) == 0:
             why = IMPORT_MALFORMED
             raise Error("the stream's schema has " + String(ncol) + " columns and a NULL children array")
-        var specs = List[_Spec]()
         var t = Table.empty()
         var per_row = 0
         var arrays = 1                                     # a batch's arrays: its struct, each column, a list's child, a dictionary
@@ -1636,7 +1719,6 @@ def _import(stream: Int, mut why: Int) raises -> Table:
         var arrays_cost = Float64(arrays * PRODUCER_ARRAY_COST)
         var rows = 0
         var batches = 0
-        var bud = _Budget()
         # F-247: one batch at a time, in the one struct `a`: pulled, checked whole and counted (_batch_rows), the columns grown
         # (_make_room), copied (_batch) and released before the next is pulled, so what is alive is the engine's columns and
         # the batch in hand; its share of the count is given back on its release.
@@ -1669,6 +1751,8 @@ def _import(stream: Int, mut why: Int) raises -> Table:
             bud.used -= bud.batch
             bud.batch = 0.0
         for i in range(len(specs)):
+            _drop_held(specs[i], bud)                      # F-247b: each held dictionary released once, before the schema
+        for i in range(len(specs)):
             if specs[i].src == _F_LIST and specs[i].dim == 0:
                 if rows > 0:
                     why = IMPORT_MALFORMED
@@ -1682,6 +1766,8 @@ def _import(stream: Int, mut why: Int) raises -> Table:
     except e:
         if why == 0:
             why = IMPORT_MALFORMED
+        for i in range(len(specs)):
+            _drop_held(specs[i], bud)                      # on every path: a refusal, a producer's failure, a bad batch
         _release_at(s, _S_RELEASE)
         _free(s)
         _free(a)

@@ -829,8 +829,10 @@ list's slot and the lookup map's entry) and the batch in hand: 1.6 KB an array o
 struct, each column, a list's child, a dictionary) and each buffer it states, counted from the buffer's start to the end
 of its rows (offset + length: values, validity, offsets, text bytes to the last offset, a vector's floats, its
 dictionary), so a slice counts what it reaches into the array it slices. The batch's share is given back when it is
-released; a regrow's piece in flight and a dictionary's remap (8 bytes a word, while its batch is copied) must fit what is
-left. An in-memory int64 table counts about 9.5 bytes a row (the engine's 9 and its largest batch).
+released, except a dictionary's: a dictionary is moved out of the batch that brings it and held, counted (its buffers,
+1.6 KB and its remap, 8 bytes a word), until a batch brings a different one, so the batches sharing it cost their rows
+only. A regrow's piece in flight must fit what is left; a column of 32 MB or more regrows 8x (its unwritten part is
+address space only, never past the budget). An in-memory int64 table counts about 9.5 bytes a row (the engine's 9 and its largest batch).
 
 What the total cannot see is memory the producer keeps that no buffer of the batch in hand states, and the import's real
 peak is the engine's columns plus that. Measured (peak at the smallest budget that imports, decision D-W247-1): the peak is
@@ -839,8 +841,8 @@ with an offset (0.90 .. 0.94), words and dictionaries (0.64 .. 0.94), 768-float 
 0.98), polars' one-row batches, and Parquet read through `ParquetFile.iter_batches` from zstd files with 1M-row groups
 (0.90 .. 0.94). It is above the total by the producer's own
 working memory when that is larger than the slack in the count: a batch that is a view into a much larger buffer at
-offset 0 (the first rows of a decoded chunk: the whole chunk is alive, so the peak is bounded by that buffer, 1.20 for a
-1/8 view), Parquet's column chunk and pages for uncompressed files or 20M-row groups (1.03),
+offset 0 (the first rows of a decoded chunk: the whole chunk is alive, so the peak exceeds the total by up to that buffer,
+1.20 for a 1/8 view), Parquet's column chunk and pages for uncompressed files or 20M-row groups (1.03),
 a producer that keeps its previous chunk while it makes the next, and above all a producer that reads ahead of the consumer
 (`pyarrow.dataset` scanners queue batches while the import copies: 1.8). Budget a reader's own memory beside the import's.
 A
