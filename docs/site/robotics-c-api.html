@@ -625,15 +625,18 @@ const char *omx_dataset_info_json(omx_dataset *d);
  * length, offsets going down or past their values, a dictionary index outside its dictionary, text that is not UTF-8, a
  * null_count without a bitmap, a schema without a release callback, a released stream; a list column of two widths, a NULL
  * inside a vector), OMX_E_PLUGIN (a callback NULL or failing: get_last_error's text in the message). Only buffer addresses are
- * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^31 rows, 65,536 columns; and one running total a
- * stream of what the import keeps alive (each row's values and validity in the engine, each vector row's floats, NULL rows
- * included, each distinct word at 2 x its bytes + 192, and each batch held: its struct, 1.5 KB an array of it for the
- * producer's own state, and the buffers its rows state, a shared dictionary once) must stay within half this machine's memory, at most 16 GiB: it is checked before each
- * allocation and is never below the import's real peak (a table that was in memory anyway is over-counted by its own
- * buffers), and a batch's values are not read before its rows fit (OMX_E_FORMAT: lengths past their buffers cannot be told
- * from a table too large to import whole; OMXCORE_IMPORT_BUDGET, in bytes, lowers the budget, for tests). Each batch is
- * checked whole as it arrives, before the next is pulled; every batch is pulled before any is copied (each column is then
- * allocated once), and each is released once copied. */</span>
+ * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^31 rows, 65,536 columns. Each batch is pulled,
+ * checked whole, copied and released before the next is pulled (a malformed batch stops the pull there; every batch is
+ * released once). One running total a stream of what the import keeps alive must stay within half this machine's memory, at
+ * most 16 GiB, checked before each allocation: the engine's columns (each row's values and validity, each vector row's
+ * floats, NULL rows included, each distinct word at 2 x its bytes + 192) and the batch in hand (1.6 KB an array of it for
+ * the producer's state, and each buffer it states from the buffer's start to the end of its rows, offset + length, so a
+ * slice counts its reach), given back when the batch is released. A batch's values are not read before its rows fit
+ * (OMX_E_FORMAT: lengths past their buffers cannot be told from a table too large to import whole; OMXCORE_IMPORT_BUDGET, in
+ * bytes, lowers the budget, for tests). The total does not see memory the producer keeps that the batch in hand does not
+ * state: a batch that is a view into a much larger buffer (offset 0) keeps that buffer alive, so the peak is then bounded by
+ * that buffer, not the total; a reader's own chunks, pages and read-ahead are the producer's (docs/c-api.md has the
+ * measured peaks). */</span>
 omx_status  omx_result_from_arrow_stream(struct ArrowArrayStream *stream, omx_result **out);
 </pre>
 </section>

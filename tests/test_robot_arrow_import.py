@@ -21,6 +21,9 @@ plugins' path into the engine.
   bytes of every batch add up against one budget (OMXCORE_IMPORT_BUDGET lowers it for the test), repeated words count once.
 - F-241d: a new word counts its real cost (2 x its bytes + 192: distinct short words under an address-space limit are refused,
   never an abort); each column is allocated once for the stream's rows (the batches are held until the stream ends).
+- F-247: each batch is copied and released on arrival (the columns regrow, handing old pages back), so the peak is the engine's
+  columns and one batch; a batch counts each buffer to its reach (offset + length), so a slice counts the array it slices;
+  offset slices over many batches, A/B/A dictionaries, an in-memory table at ~9.5 bytes a row, pq.iter_batches in a tight budget.
 Runs in both environments.
 """
 import ctypes as C
@@ -515,7 +518,7 @@ def test_text_bytes_add_up_over_batches_against_one_budget(lib, monkeypatch):
     assert type(ei.value).__name__ == "FormatError", ei.value
     msg = str(ei.value)
     assert "column `w`'s " in msg and "more than the import's budget of 0.0 GiB (1048576 bytes) (lowered by OMXCORE_IMPORT_BUDGET)" in msg, msg
-    assert "in all (the producer's batches held until the stream ends and the engine's columns)" in msg and "(half this machine's memory" not in msg, msg
+    assert "in all (the engine's columns and the batch being copied)" in msg and "(half this machine's memory" not in msg, msg  # F-247
     # the same rows of one repeated word keep one word: they fit
     assert roundtrip(lib, _text_batches(10, 100, 1000, distinct=False)).num_rows == 1000
 
@@ -666,16 +669,16 @@ def _held_peak(budget=None, per=250_000, nb=16):
 def test_held_batches_count_so_no_budget_below_the_real_peak_imports(lib):
     """The F-241d re-review's MUST-FIX: every batch is alive until the stream ends, beside the engine's columns, but only the
     engine's 9 bytes a row were counted. 4M int64 rows from a generator of pyarrow-pool batches, 16 of them: F-241d counted 36 MB and peaked at ~68 MB
-    (producer + engine), so a 50 MB budget imported. The held buffers now count: 50 MB is refused, and so is any budget
-    below the measured peak."""
+    (producer + engine), so a 50 MB budget imported. F-247: no batch is held any more (each is copied and released on
+    arrival), so the real peak is the engine's columns and one batch, under 50 MB, and 50 MB imports; still no budget below
+    the measured peak imports."""
     rows = 16 * 250_000
     old_count = rows * 9 + 16 * 128
     out = _held_peak()
     assert out.startswith("IMPORTED " + str(rows)), out
     peak = int(out.split()[2])
-    assert peak > 50_000_000 > old_count, (peak, old_count)      # the old count passed a budget the real peak runs past
-    out = _held_peak(50_000_000)
-    assert out.startswith("REFUSED FormatError") and "held until the stream ends" in out, out
+    assert peak < 50_000_000, (peak, old_count)                  # F-247: engine (32 MB of values) + one 2 MB batch, was ~68 MB
+    assert _held_peak(50_000_000).startswith("IMPORTED"), peak
     out = _held_peak(int(peak * 0.97))
     assert out.startswith("REFUSED FormatError"), (peak, out)     # peak <= counted
     assert _held_peak(2 * peak).startswith("IMPORTED"), peak
@@ -744,3 +747,143 @@ def test_batches_sharing_a_dictionary_count_it_once(lib, monkeypatch):
     assert len(t.to_batches()) == 20
     monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(3 << 20))                         # one dictionary + its 2000 words fit, 20 would not
     assert roundtrip(lib, t).num_rows == 2000
+
+
+# ---- F-247: each batch copied on arrival; a batch counts what its buffers reach --------------------------------------------
+
+@pytest.mark.parametrize("kind", ["int", "text"])
+def test_a_slice_counts_its_reach_into_the_buffer_it_slices(lib, monkeypatch, kind):
+    """A batch that is 1,000 rows at the end of a much larger array states only offset + length; each of its buffers is counted
+    from its start to the end of its rows, so it counts the larger array it slices (8 MB of int64 / 2.2 MB of text and offsets),
+    not its own 1,000 rows (F-241e counted 8 KB / 11 KB, and a 1 MB budget imported). Imported, its values are the slice's."""
+    if kind == "int":
+        big = pa.array(np.arange(1_000_000, dtype=np.int64))
+        fits, refused, word = 16 << 20, 4 << 20, "values (with validity) in batch 1"
+    else:
+        big = pa.array(np.char.zfill(np.arange(200_000).astype("U7"), 7), pa.string())   # 1.4 MB of words, 0.8 MB of offsets
+        fits, refused, word = 8 << 20, 1 << 20, "text bytes (with offsets and validity) in batch 1"
+    part = big.slice(len(big) - 1000, 1000)
+    t = pa.Table.from_batches([pa.record_batch([part], names=["c"])])
+    assert t.column("c").chunk(0).offset == len(big) - 1000                         # exported as a slice, not a copy
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(refused))
+    with pytest.raises(Exception) as ei:
+        roundtrip(lib, t)
+    assert type(ei.value).__name__ == "FormatError" and word in str(ei.value), ei.value
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(fits))
+    got = roundtrip(lib, t).column("c")
+    want = pa.chunked_array([part])
+    assert (got.cast(pa.string()) if kind == "text" else got).to_pylist() == want.to_pylist()
+
+
+def test_offset_slices_over_many_batches_come_back_equal(lib):
+    """Every batch a slice at its own offset (int with NULLs, text, a dictionary, vectors, a list): copied on arrival, each row
+    is read from offset + row, batch after batch."""
+    n = 5000
+    ints = pa.array([None if i % 7 == 0 else i for i in range(n)], pa.int64())
+    words = pa.array([None if i % 5 == 0 else f"w{i % 300}" for i in range(n)])
+    vec = pa.FixedSizeListArray.from_arrays(pa.array(np.arange(n * 4, dtype=np.float32)), 4)
+    lst = pa.ListArray.from_arrays(pa.array(np.arange(n + 1, dtype=np.int32) * 2), pa.array(np.arange(n * 2, dtype=np.float32)))
+    full = pa.table({"i": ints, "w": words, "d": words.dictionary_encode(), "v": vec, "l": lst})
+    batches = [full.slice(k, 317).to_batches()[0] for k in range(13, n - 317, 389)]
+    assert all(b.column(0).offset > 0 for b in batches)
+    t = pa.Table.from_batches(batches)
+    got = roundtrip(lib, t)
+    assert got.column("i").to_pylist() == t.column("i").to_pylist()
+    assert got.column("w").cast(pa.string()).to_pylist() == t.column("w").to_pylist()
+    assert got.column("d").cast(pa.string()).to_pylist() == t.column("d").cast(pa.string()).to_pylist()
+    assert got.column("v").to_pylist() == t.column("v").to_pylist()
+    assert [list(x) for x in got.column("l").to_pylist()] == [list(x) for x in t.column("l").to_pylist()]
+
+
+def test_dictionaries_alternating_a_b_a(lib):
+    """Batches whose dictionary goes A, B, A, B (two dictionaries; pyarrow hands the same buffers again for A): each batch is
+    checked and remapped against its own dictionary, as no batch is kept to pin the last one's addresses."""
+    a = pa.array(["x", "y", "z"])
+    b = pa.array(["z", "q"])
+    da = pa.DictionaryArray.from_arrays(pa.array([0, 1, 2, 0], pa.int8()), a)
+    db = pa.DictionaryArray.from_arrays(pa.array([1, 0, None, 1], pa.int8()), b)
+    schema = pa.schema([("d", da.type)])
+    t = pa.Table.from_batches([pa.record_batch([x], schema=schema) for x in (da, db, da, db, da)])
+    got = roundtrip(lib, t).column("d").cast(pa.string()).to_pylist()
+    assert got == ["x", "y", "z", "x", "q", "z", None, "q"] * 2 + ["x", "y", "z", "x"]
+
+
+def test_an_in_memory_table_counts_about_9_bytes_a_row(lib, monkeypatch):
+    """An in-memory int64 table (its batches alive anyway) counts the engine's 9 bytes a row, the one batch being copied and
+    the column's last 2 MB huge page: 3M rows in 16 batches fit 27 MB + 4 MB (F-241e counted ~17 a row, 51 MB, as it held
+    every batch) and not 27 MB (the 9 bytes a row alone). The columns grow by regrowing past GROW_PIECE (4 MB): the values come back equal."""
+    rows, nb = 3_000_000, 16
+    per = rows // nb
+    t = pa.Table.from_batches([pa.record_batch([pa.array(np.arange(b * per, (b + 1) * per, dtype=np.int64))], names=["i"])
+                               for b in range(nb)])
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(rows * 9 + (4 << 20)))
+    got = roundtrip(lib, t).column("i")
+    assert np.array_equal(got.to_numpy(), np.arange(rows - rows % nb, dtype=np.int64))
+    monkeypatch.setenv("OMXCORE_IMPORT_BUDGET", str(rows * 9))
+    with pytest.raises(Exception, match="more than the import's budget"):
+        roundtrip(lib, t)
+
+
+_PQ_PEAK = r"""
+import io, os, sys
+import numpy as np, pyarrow as pa, pyarrow.parquet as pq
+from omxcore.robot import _lib
+def st(k):
+    return int([l for l in open("/proc/self/status") if l.startswith(k)][0].split()[1]) * 1024
+b = io.BytesIO(); pq.write_table(pa.table({"i": np.arange(10)}), b, compression="zstd"); b.seek(0)
+_ = list(pq.ParquetFile(b).iter_batches())                          # the reader's own start-up before the baseline
+with _lib.result_from_arrow(pa.table({"w": [1]})):
+    pass
+f = pq.ParquetFile(sys.argv[1])
+rd = pa.RecordBatchReader.from_batches(f.schema_arrow, f.iter_batches(batch_size=65536))
+base = st("VmRSS")
+open("/proc/self/clear_refs", "w").write("5")
+if len(sys.argv) > 2:                                               # the reader alone: drained, each batch dropped before the next
+    n = 0
+    while True:
+        try:
+            b = rd.read_next_batch()
+        except StopIteration:
+            break
+        n += b.num_rows
+        del b
+    print("DRAINED", n, st("VmHWM") - base)
+    sys.exit()
+try:
+    with _lib.result_from_arrow(rd) as r:
+        print("IMPORTED", r.to_arrow().num_rows, st("VmHWM") - base)
+except Exception as e:
+    print("REFUSED", type(e).__name__, str(e))
+"""
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="Linux: the peak is read from /proc")
+def test_parquet_iter_batches_imports_under_a_tight_budget(lib, tmp_path):
+    """The F-241e re-review's pyarrow Parquet case: 4M int64 rows in 1M-row zstd groups through ParquetFile.iter_batches. Each
+    batch is released before the next is pulled, so the import fits the engine's 9 bytes a row and 4 MB (F-241e held every
+    batch and counted ~17 a row), and is refused at the 9 bytes alone. The real peak is at most that count plus the reader's
+    own peak drained alone (its column chunk, pages and pool: memory no batch states, which the count cannot see)."""
+    import subprocess
+    import sys
+    import pyarrow.parquet as pq
+    rows = 4_000_000
+    path = tmp_path / "ints.parquet"
+    pq.write_table(pa.table({"i": np.arange(rows, dtype=np.int64)}), path, row_group_size=1_000_000, compression="zstd")
+
+    def child(budget=None, alone=False):
+        env = dict(os.environ, PYTHONPATH=_shim())
+        env.pop("OMXCORE_IMPORT_BUDGET", None)
+        if budget is not None:
+            env["OMXCORE_IMPORT_BUDGET"] = str(budget)
+        p = subprocess.run([sys.executable, "-c", _PQ_PEAK, str(path)] + (["alone"] if alone else []), capture_output=True,
+                           text=True, timeout=300, env=env)
+        assert p.returncode == 0, (p.returncode, p.stdout[-2000:], p.stderr[-3000:])
+        return p.stdout.strip().splitlines()[-1]
+
+    budget = rows * 9 + (4 << 20)
+    out = child(budget)
+    assert out.startswith("IMPORTED " + str(rows)), out
+    peak = int(out.split()[2])
+    reader = int(child(alone=True).split()[2])
+    assert rows * 8 <= peak <= budget + reader, (peak, budget, reader)
+    assert child(rows * 9).startswith("REFUSED FormatError")          # the engine's own 9 bytes a row leave no room
