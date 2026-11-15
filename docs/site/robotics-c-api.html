@@ -631,8 +631,14 @@ const char *omx_dataset_info_json(omx_dataset *d);
  * most 16 GiB, checked before each allocation: the engine's columns (each row's values and validity, each vector row's
  * floats, NULL rows included, each distinct word at 2 x its bytes + 192) and the batch in hand (1.6 KB an array of it for
  * the producer's state, and each buffer it states from the buffer's start to the end of its rows, offset + length, so a
- * slice counts its reach), given back when the batch is released (a dictionary is held, counted, until a batch brings
- * another: batches sharing one cost their rows only). A batch's values are not read before its rows fit
+ * slice counts its reach), given back when the batch is released. A batch that brings a dictionary is kept unreleased
+ * and counted (with 8 bytes a word of its remap) until a batch brings another for that column (dictionary columns share
+ * one kept batch, released once when the last lets go, at the end or on a refusal): batches sharing a dictionary cost
+ * their rows only, one batch more a dictionary column is alive. The producer must not change a kept batch's buffers while
+ * it is unreleased, and a dictionary's buffers must live as long as its batch (a later dictionary at the held one's
+ * length, offset and buffer addresses is taken for it unchecked); a producer that rewrites them is refused or read wrong,
+ * never read past what was checked. string_view (`vu`) is refused, as a column or a dictionary's values (Polars' native
+ * categoricals: export with an older compat level). A batch's values are not read before its rows fit
  * (OMX_E_FORMAT: lengths past their buffers cannot be told from a table too large to import whole; OMXCORE_IMPORT_BUDGET, in
  * bytes, lowers the budget, for tests). The total does not see memory the producer keeps that the batch in hand does not
  * state: a batch that is a view into a much larger buffer (offset 0) keeps that buffer alive, so the peak then exceeds the

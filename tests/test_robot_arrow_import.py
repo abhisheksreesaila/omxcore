@@ -24,8 +24,13 @@ plugins' path into the engine.
 - F-247: each batch is copied and released on arrival (the columns regrow, handing old pages back), so the peak is the engine's
   columns and one batch; a batch counts each buffer to its reach (offset + length), so a slice counts the array it slices;
   offset slices over many batches, A/B/A dictionaries, an in-memory table at ~9.5 bytes a row, pq.iter_batches in a tight budget.
-- F-247b: a dictionary is moved out of the batch that brings it and held until another comes (told by its addresses), so a
-  shared one costs a batch its rows only, with or without NULL entries; the held one is released once on every path.
+- F-247b: a dictionary is held until another comes (told by its addresses), so a shared one costs a batch its rows only, with
+  or without NULL entries.
+- F-247c: it is held by keeping the batch that brought it unreleased (not by moving the dictionary out: a producer may free
+  a dictionary's buffers with its parent), shared by dictionary columns by reference count and released once on every path;
+  hand-built arena producers (tests/arrow_arenas.py) read each batch's own words, a producer rewriting a kept batch's
+  offsets is refused (never read past what was checked), an already-released dictionary is refused, string_view
+  dictionaries (Polars' native export) are refused cleanly.
 Runs in both environments.
 """
 import ctypes as C
@@ -944,8 +949,8 @@ def test_a_dictionary_with_null_entries_over_batches_a_b_a(lib):
 
 
 class _DictCounted(_Counted):
-    """A _Counted stream that also counts each batch's dictionary releases (column 0): moved out and held by the import, or
-    released with its batch, each must be released exactly once."""
+    """A _Counted stream that also counts each batch's dictionary releases (column 0): released with its batch (kept while its
+    dictionary is held, F-247c), each must be released exactly once."""
 
     def __init__(self, source, bad_at=None, hook=None):
         self.dict_released = []
@@ -965,7 +970,7 @@ class _DictCounted(_Counted):
                 RELEASE(orig)(addr)
             cb = RELEASE(release)
             self.keep.append(cb)
-            d.release = C.cast(cb, C.c_void_p).value                  # not ts.set: a moved dictionary must not get it back
+            d.release = C.cast(cb, C.c_void_p).value
         return rc
 
 
@@ -988,8 +993,8 @@ def _bad_index_1000(ts, a):
 
 @pytest.mark.parametrize("path", ["end", "producer_error", "interrupt", "malformed", "budget"])
 def test_a_held_dictionary_is_released_once_on_every_path(lib, monkeypatch, path):
-    """A 200k-word dictionary shared by 30 batches is moved out of batch 1 and held until a batch brings another (batch 21's,
-    then held to the end). Whatever ends the stream (its end, get_next failing, a KeyboardInterrupt in the producer, a
+    """A 200k-word dictionary shared by 30 batches is held (batch 1 kept) until a batch brings another (batch 21's, then held
+    to the end). Whatever ends the stream (its end, get_next failing, a KeyboardInterrupt in the producer, a
     malformed batch 12 (its 12th get_next), a batch 21 whose dictionary does not fit beside the held one), every batch and every batch's
     dictionary is released exactly once, and the stream once."""
     big = _dict_table(200_000, 1).to_batches()[0]
@@ -1018,3 +1023,109 @@ def test_a_held_dictionary_is_released_once_on_every_path(lib, monkeypatch, path
     assert len(ts.batch_released) == pulled, (len(ts.batch_released), msg)
     assert ts.batch_released == [1] * pulled and ts.released == 1, (ts.batch_released, ts.released)
     assert ts.dict_released == [1] * pulled, ts.dict_released
+
+
+# ---- F-247c: a held dictionary's batch is kept, not its dictionary moved out ------------------------------------------------
+
+def _arenas():
+    import arrow_arenas
+    return arrow_arenas
+
+
+def _N(words, idx):
+    return ("new", words, idx)
+
+
+def test_an_arena_producer_reads_each_batchs_own_dictionary(lib):
+    """The F-247b re-review's MUST-FIX: a producer whose batch lives in one arena, freed by the parent's release (the
+    dictionary's release a marker), hands batch 2's dictionary in the freed arena: the same addresses as batch 1's, other
+    words. F-247b moved batch 1's dictionary out, released the batch, took batch 2's for the held one and read "aa" for
+    "xx". The batch is now kept while its dictionary is held, so its arena is not freed and batch 2 lands elsewhere; batch 3
+    lands in batch 1's arena once batch 1 is released (addresses only a released batch had: checked, never trusted)."""
+    A = _arenas()
+    ts = A.Arenas(1, [[_N(["aa", "bb", "cc"], [0, 0])], [_N(["xx", "yy", "zz"], [0, 1, 2])], [_N(["pp", "qq", "rr"], [2, 1, 0])]])
+    got = A.run(lib, ts)
+    assert got == ("OK", [["aa", "aa", "xx", "yy", "zz", "rr", "qq", "pp"]]), got
+    assert ts.released == [1, 1, 1] and ts.stream_released == 1, (ts.released, ts.stream_released)
+    assert ts.released_after == [2, 3, 4], ts.released_after          # batch 1 kept until batch 2 brought another
+    assert ts.all_free(), ts.refs
+
+
+@pytest.mark.parametrize("path", ["end", "producer_error", "malformed"])
+def test_dictionary_columns_share_a_kept_batch_by_reference_count(lib, path):
+    """Two dictionary columns: batch 1 brings both (kept for both); batch 2 a new c0, c1's again (batch 1 kept for c1 only);
+    batch 3 c0's again, a new c1 (batch 1 released, batch 3 kept for c1); batch 4 new ones in the freed arenas. Each column
+    reads its own words (F-247b read c1's batch 3 from batch 1's released arena); every batch is released exactly once,
+    whatever ends the stream (its end, get_next failing at batch 4, a bad index in batch 3), and every arena is freed."""
+    A = _arenas()
+    batches = [[_N(["aa", "bb"], [0, 1]), _N(["cc", "dd"], [1, 0])],
+               [_N(["ee", "ff"], [1, 0]), ("same", 0, [0, 0])],
+               [("same", 1, [0, 1]), _N(["gg", "hh"], [1, 1])],
+               [_N(["ii", "jj"], [0, 1]), _N(["kk", "ll"], [0, 1])]]
+    ts = A.Arenas(2, batches, fail_at=3 if path == "producer_error" else None, bad_index_at=2 if path == "malformed" else None)
+    got = A.run(lib, ts)
+    if path == "end":
+        assert got == ("OK", [["aa", "bb", "ff", "ee", "ee", "ff", "ii", "jj"], ["dd", "cc", "cc", "cc", "hh", "hh", "kk", "ll"]]), got
+        assert ts.released_after == [3, 4, 4, 5], ts.released_after   # batch 1 held by c1 until batch 3
+    else:
+        assert got[0] == "REFUSED" and got[1] == (-11 if path == "producer_error" else -6), got
+    n = {"end": 4, "producer_error": 3, "malformed": 3}[path]
+    assert ts.released == [1] * n and ts.stream_released == 1, (ts.released, ts.stream_released)
+    assert ts.all_free(), ts.refs
+
+
+_EVIL = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import arrow_arenas as A
+from omxcore.robot import _lib
+ts = A.Arenas(1, [[("new", ["aa", "bb", "cc"], [0, 0])], [("new", ["xx", "yy", "zz"], [0, 1, 2])]], single=True, evil=True)
+print(A.run(_lib, ts), ts.released, ts.stream_released)
+"""
+
+
+def test_a_producer_rewriting_a_kept_batch_is_refused_never_read_past_what_was_checked(lib):
+    """The re-review's `evil` producer: one arena rewritten for batch 2 at the same addresses, word 1's offsets now 2 GB past
+    the 6 text bytes. Rewriting buffers it handed out breaks the interface's immutability; F-247b took the same addresses for
+    the held dictionary and read 2 GB past the text (a segfault). A word looked up after its batch was checked is checked
+    again inside the checked bytes, so this is refused (run in a child: a regression crashes it, not the test run)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    p = subprocess.run([sys.executable, "-c", _EVIL, str(Path(__file__).parent)], capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, PYTHONPATH=_shim()))
+    assert p.returncode == 0, (p.returncode, p.stdout[-2000:], p.stderr[-3000:])
+    out = p.stdout.strip().splitlines()[-1]
+    assert out.startswith("('REFUSED', -6") and "word 1's offsets changed after it was checked" in out, out
+    assert out.endswith("[1, 1] 1"), out                               # both batches and the stream released once
+
+
+@pytest.mark.parametrize("at", [1, 3])
+def test_an_already_released_dictionary_is_refused(lib, at):
+    """A batch whose dictionary is handed released (release NULL), the first batch or a later one at the held dictionary's
+    addresses (pyarrow's batches of one table share it): refused as malformed, said once; every batch pulled is released once
+    and the stream once."""
+    def hook(ts, a):
+        ArrowArray.from_address(ts.child(a, 0).dictionary).release = None    # (leaks the dictionary: a test of the refusal)
+    t = pa.Table.from_batches([DICT.to_batches()[0]] * 4)
+    ts = _Counted(t, at, hook)
+    status = run_stream(lib, ts)
+    msg = lib.lib().omx_last_error().decode()
+    assert status == -6 and "column `s`'s dictionary is released (its release callback is NULL)" in msg, (status, msg)
+    assert msg.count("released") == 1, msg
+    assert ts.batch_released == [1] * at and ts.released == 1, (ts.batch_released, ts.released)
+
+
+def test_string_view_dictionaries_are_refused_cleanly(lib):
+    """string_view (`vu`) is not imported, as a column or a dictionary's values (Polars' native stream exports categoricals so):
+    refused as unsupported naming the column, the stream released, and the same data as utf8 imports (D-W247c-4)."""
+    from omxcore.robot.errors import UnsupportedError
+    words = pa.array(["a", "b", "a"])
+    for t in (pa.table({"s": words.cast(pa.string_view()).dictionary_encode()}), pa.table({"s": words.cast(pa.string_view())})):
+        with pytest.raises(UnsupportedError, match="column `s`.*`vu` is not imported"):
+            roundtrip(lib, t)
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame({"s": pl.Series(["a", "b", "a"], dtype=pl.Categorical)})
+    with pytest.raises(UnsupportedError, match="column `s`: a dictionary of `vu` is not imported"):
+        roundtrip(lib, df)
+    assert roundtrip(lib, df.to_arrow(compat_level=pl.CompatLevel.oldest())).column("s").cast(pa.string()).to_pylist() == ["a", "b", "a"]
