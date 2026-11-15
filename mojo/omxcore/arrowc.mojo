@@ -566,7 +566,8 @@ def column_data(t: SharedTable, c: Int) -> Int:
 #
 # Ownership: the importer releases what it was handed, on every path: the stream (its release callback) once read or refused,
 # the schema after the last batch, each batch right after it is copied (F-247: one batch is pulled, checked whole, copied and
-# released before the next is pulled; on a refusal the batch in hand is released once). A stream whose release callback is NULL
+# released before the next is pulled, unless a column now holds its dictionary: kept then until no column does, F-247c; on a
+# refusal the batch in hand is released once). A stream whose release callback is NULL
 # is refused (released streams cannot be read); a schema returned without one is refused (and cannot be freed). End of stream
 # is a batch returned released (release NULL), as the spec says. Each batch is checked whole as it arrives (F-241e: structure,
 # offsets, UTF-8, dictionary indices, a list's widths, NULLs inside vectors, uint64 range), so a malformed batch stops the
@@ -590,10 +591,16 @@ def column_data(t: SharedTable, c: Int) -> Int:
 # (32 MB) or more regrows 8x, never past the budget (F-247b: fewer copies; its unwritten part is address space only), the
 # pages given back are the machine's (page_size); a list past 2 MB counts one huge page more (its last one, touched whole
 # under transparent huge pages). Each new word a TEXT column keeps counts its bytes twice and WORD_COST more (its List slot
-# and Dict entry, both grown by doubling). A dictionary (F-247b) is moved out of the batch that brings it, once checked
-# whole, and held until a batch brings a different one: its buffers, its producer state and its remap (8 bytes a word, the
-# column's code of each word looked up) stay counted while it is held, and a batch handing the same one (the same
-# addresses: sound, as we hold it) costs its indices only; the held one is released once on every path.
+# and Dict entry, both grown by doubling). A dictionary (F-247c), once checked whole, is held by keeping the whole batch
+# that brought it unreleased until a batch brings a different one (the C Data Interface lets a consumer move a batch, not
+# its dictionary: a producer may free the dictionary's buffers with its parent); several dictionary columns share one kept
+# batch by reference count. The kept batch stays counted (its whole share: buffers, producer state) and so does the
+# dictionary's remap (8 bytes a word, the column's code of each word looked up); a batch handing the same dictionary (the
+# same length, offset, validity bitmap and buffer addresses: sound, as its owner is alive) costs its indices only, so at
+# most one batch more a dictionary column is alive. A kept batch is released once on every path (replaced, the end, a
+# refusal, get_next failing, an interrupt, a bad batch). The producer must not change a kept batch's buffers (the
+# interface's immutability): a word looked up after its batch was checked is checked again (its offsets inside the
+# checked bytes, UTF-8), so such a producer is refused or read wrong, never read past what was checked.
 #
 # What the count does not see: memory the batch's buffers do not state. A producer whose one batch is a view into a much
 # larger buffer of its own (a batch that is the first rows of a decoded chunk, offset 0) keeps that whole buffer alive, and
@@ -831,10 +838,23 @@ struct _Spec(Copyable, Movable):
     var col: Int
     var what: String        # "column `name`", for messages
     var what_kid: String    # "column `name`'s values" (a vector's child) / "'s dictionary"
-    var held: Int           # F-247b: the last dictionary checked whole, moved out of its batch (our ArrowArray copy; 0: none)
-    var held_cost: Float64  # and kept until a batch brings another, so a batch handing the same one is told by its addresses
-    var remap: List[Int]    # (valid: we hold it, so they cannot come back holding another); its counted bytes; its words'
-                            # codes in the column (-1: not looked up yet), kept with it
+    # F-247c: the last dictionary checked whole (the producer's struct; 0: none), held by keeping the batch that brought it
+    # unreleased (`keep`) until a batch brings another, so a batch handing the same one is told by its addresses (valid:
+    # its owner is alive, so they cannot come back holding another). Its fields as they were checked (a snapshot: the
+    # producer's struct is never read again), the extent of its checked text bytes, its words' codes in the column (-1: not
+    # looked up yet) and their counted bytes.
+    var held: Int
+    var keep: Int           # the kept batch (a _keep_batch block, shared by reference count; _KEEP_IN_HAND: the batch in hand)
+    var h_len: Int
+    var h_off: Int
+    var h_valid: Int        # the validity bitmap read (0: none: no bitmap or null_count 0)
+    var h_offs: Int
+    var h_data: Int
+    var h_first: Int        # its words' bytes, checked: [h_first, h_last) of h_data
+    var h_last: Int
+    var trusted: Bool       # checked whole in the batch in hand (a remap miss in a later batch re-checks its word, _dict_word)
+    var remap: List[Int]
+    var remap_cost: Float64
 
     def __init__(out self, name: String, fmt: String):
         self.name = name
@@ -850,8 +870,17 @@ struct _Spec(Copyable, Movable):
         self.what = "column `" + name + "`"
         self.what_kid = self.what + "'s values"
         self.held = 0
-        self.held_cost = 0.0
+        self.keep = 0
+        self.h_len = 0
+        self.h_off = 0
+        self.h_valid = 0
+        self.h_offs = 0
+        self.h_data = 0
+        self.h_first = 0
+        self.h_last = 0
+        self.trusted = False
         self.remap = List[Int]()
+        self.remap_cost = 0.0
 
 
 def _int_format(f: String, mut sp: _Spec) -> Bool:
@@ -1146,79 +1175,136 @@ def _batch_bytes(mut bud: _Budget, sp: _Spec, shown: Int, bytes: Int, pre: Stati
     bud.batch += b
 
 
-def _same_place(h: Int, d: _Node) -> Bool:
-    """Whether dictionary `d` is the held one `h` (F-247b): the same length, offset, null count and buffer addresses. Sound
-    because `h` is held: its buffers stay alive (and, as the interface says, unchanged), so no other dictionary can be there."""
-    if _get(h, _A_LENGTH) != d.length or _get(h, _A_OFFSET) != d.offset or _get(h, _A_NULL_COUNT) != d.nulls:
-        return False
-    var hb = _get(h, _A_BUFFERS)
-    for i in range(3):
-        if _get(hb, i) != d.buffer(i):
-            return False
-    return True
+comptime _KEEP_IN_HAND = -1           # F-247c: _Spec.keep of a dictionary held from the batch in hand (kept once it is copied)
+comptime _K_REFS = ARRAY_BYTES // 8    # a kept batch's block: its ArrowArray (moved), then the dictionary columns holding it
+comptime _K_COST = _K_REFS + 1         # and its counted bytes (whole: every count is an integer)
 
 
-def _same_bytes(h: Int, d: _Node, dvalid: Int, dw: Int) -> Bool:
+def _same_place(sp: _Spec, d: _Node, dvalid: Int) -> Bool:
+    """Whether dictionary `d` is the held one (F-247b/c): the same length, offset, validity bitmap read and buffer addresses.
+    Sound because the batch that brought the held one is kept unreleased: its buffers stay alive (and, as the interface asks,
+    unchanged), so no other dictionary can be at those addresses. A dictionary at addresses that only were the held one's
+    (its batch released) never matches: there is one held dictionary a column, and it is always from the kept batch."""
+    return (sp.held != 0 and sp.h_len == d.length and sp.h_off == d.offset and sp.h_valid == dvalid and
+            sp.h_offs == d.buffer(1) and sp.h_data == d.buffer(2))
+
+
+def _same_bytes(sp: _Spec, d: _Node, dvalid: Int, dw: Int) -> Bool:
     """Whether dictionary `d` (its buffers checked present) holds the held one's words at other addresses: the same offsets,
-    text bytes and NULL entries (F-247b: a producer that hands one dictionary in new buffers each batch keeps its remap)."""
+    text bytes and NULL entries (F-247b: a producer that hands one dictionary in new buffers each batch keeps its remap). Reads
+    the held one only inside what was checked (its first and last offsets must still be the checked ones)."""
     var n = d.length
-    if _get(h, _A_LENGTH) != n:
+    if sp.h_len != n or (sp.h_valid == 0) != (dvalid == 0):
         return False
-    var hoff = _get(h, _A_OFFSET)
-    var hoffs = _get(_get(h, _A_BUFFERS), 1)
-    var hdata = _get(_get(h, _A_BUFFERS), 2)
-    var hvalid = _valid_of(h)
     var doffs = d.buffer(1)
-    if (hvalid == 0) != (dvalid == 0):
+    if (Int(_int_at(sp.h_offs, sp.h_off, dw, True)) != sp.h_first or
+            Int(_int_at(sp.h_offs, sp.h_off + n, dw, True)) != sp.h_last):
         return False
-    if external_call["memcmp", Int32](doffs + d.offset * dw, hoffs + hoff * dw, (n + 1) * dw) != 0:
+    if external_call["memcmp", Int32](doffs + d.offset * dw, sp.h_offs + sp.h_off * dw, (n + 1) * dw) != 0:
         return False
-    var first = Int(_int_at(doffs, d.offset, dw, True))
-    var last = Int(_int_at(doffs, d.offset + n, dw, True))
-    var hfirst = Int(_int_at(hoffs, hoff, dw, True))
-    if last > first and (d.buffer(2) == 0 or
-                         external_call["memcmp", Int32](d.buffer(2) + first, hdata + hfirst, last - first) != 0):
+    if sp.h_last > sp.h_first and (d.buffer(2) == 0 or
+                                   external_call["memcmp", Int32](d.buffer(2) + sp.h_first, sp.h_data + sp.h_first,
+                                                                  sp.h_last - sp.h_first) != 0):
         return False
     if dvalid != 0:
         for k in range(n):
-            if _bit_at(dvalid, d.offset + k) != _bit_at(hvalid, hoff + k):
+            if _bit_at(dvalid, d.offset + k) != _bit_at(sp.h_valid, sp.h_off + k):
                 return False
     return True
 
 
-def _hold(mut sp: _Spec, dict: Int, cost: Float64, mut bud: _Budget, mut why: Int) raises:
-    """Dictionary `dict` (just checked whole) moved out of its batch and held as the column's (F-247b): the C Data Interface lets
-    a consumer move a child out of an array (copy the struct, mark the source released) before it releases the parent. The one
-    held before is released first; `cost` (its buffers and producer state, counted with the batch) stays counted while it is
-    held, and a fresh remap (8 bytes a word) is counted beside it."""
+def _hold_dict(mut sp: _Spec, d: _Node, dvalid: Int, first: Int, last: Int, mut bud: _Budget, mut why: Int) raises:
+    """Dictionary `d` (just checked whole, its words' bytes [first, last)) held as the column's (F-247c): the batch in hand
+    that brought it is kept unreleased once it is copied (the C Data Interface lets a consumer move a batch's top struct, not
+    its dictionary; a producer may free a dictionary's buffers with its parent). The one held before is let go first (its
+    kept batch released when no other column holds it); a fresh remap (8 bytes a word) is counted beside it."""
     _drop_held(sp, bud)
-    var n = _get(dict, _A_LENGTH)
+    var n = d.length
     var rb = Float64(n) * 8.0
     if bud.over(rb):
         bud.refuse(sp.what + "'s dictionary of " + String(n) + " words (its remap, kept with it)", rb, why)
-    var h = external_call["calloc", Int](1, ARRAY_BYTES)
-    if h == 0:
-        raise Error("out of memory holding a dictionary of " + String(n) + " words")
-    unsafe_memcpy(dest=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=h),
-                  src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dict), count=ARRAY_BYTES)
-    _set(dict, _A_RELEASE, 0)                              # moved: its batch's release no longer reaches it
-    sp.held = h
+    sp.held = d.addr
+    sp.keep = _KEEP_IN_HAND
+    sp.h_len = n
+    sp.h_off = d.offset
+    sp.h_valid = dvalid
+    sp.h_offs = d.buffer(1)
+    sp.h_data = d.buffer(2)
+    sp.h_first = first
+    sp.h_last = last
+    sp.trusted = True
     sp.remap = List[Int](length=n, fill=-1)
-    sp.held_cost = cost + rb
-    bud.batch -= cost                                      # no longer the batch's: given back when it is released
+    sp.remap_cost = rb
     bud.used += rb
 
 
+def _let_go(k: Int, mut bud: _Budget):
+    """One column's hold on kept batch `k` given up: the batch released (once) when it was the last, and its count given back."""
+    var refs = _get(k, _K_REFS) - 1
+    _set(k, _K_REFS, refs)
+    if refs > 0:
+        return
+    _release_at(k, _A_RELEASE)
+    bud.used -= Float64(_get(k, _K_COST))
+    _free(k)
+
+
 def _drop_held(mut sp: _Spec, mut bud: _Budget):
-    """The column's held dictionary released (once) and its count given back."""
+    """The column's held dictionary let go: its kept batch released when no other column holds it (one held from the batch in
+    hand is released with that batch, by its own path), its remap given back."""
     if sp.held == 0:
         return
-    _release_at(sp.held, _A_RELEASE)
-    _free(sp.held)
+    if sp.keep > 0:
+        _let_go(sp.keep, bud)
     sp.held = 0
+    sp.keep = 0
+    sp.trusted = False
     sp.remap = List[Int]()
-    bud.used -= sp.held_cost
-    sp.held_cost = 0.0
+    bud.used -= sp.remap_cost
+    sp.remap_cost = 0.0
+
+
+def _keep_or_release(mut specs: List[_Spec], a: Int, mut bud: _Budget) raises:
+    """The batch in hand, copied: kept when a column now holds its dictionary (F-247c: its ArrowArray moved to a block of our
+    own, shared by those columns, its count kept with it until the last lets go), else released and its count given back."""
+    var holders = 0
+    for i in range(len(specs)):
+        if specs[i].keep == _KEEP_IN_HAND:
+            holders += 1
+    if holders == 0:
+        _release_at(a, _A_RELEASE)
+        bud.used -= bud.batch
+        bud.batch = 0.0
+        return
+    var k = external_call["calloc", Int](1, ARRAY_BYTES + 16)
+    if k == 0:
+        raise Error("out of memory keeping a batch whose dictionary is held")
+    unsafe_memcpy(dest=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=k),
+                  src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=a), count=ARRAY_BYTES)
+    _set(a, _A_RELEASE, 0)                                 # moved: ours to release now
+    _set(k, _K_REFS, holders)
+    _set(k, _K_COST, Int(bud.batch))
+    for i in range(len(specs)):
+        if specs[i].keep == _KEEP_IN_HAND:
+            specs[i].keep = k
+    bud.batch = 0.0                                        # stays counted while kept
+
+
+def _dict_word(sp: _Spec, k: Int, mut why: Int) raises -> String:
+    """Word k of the held dictionary. Checked whole when it arrived; looked up in a later batch (a remap miss) its offsets are
+    checked again inside the checked bytes and its text again as UTF-8 (F-247c: a producer that rewrites a kept batch's
+    buffers breaks the interface's immutability, and is then refused or read wrong, never read outside what was checked)."""
+    var w = 8 if sp.text_wide else 4
+    var at = sp.h_off + k
+    if not sp.trusted:
+        var lo = Int(_int_at(sp.h_offs, at, w, True))
+        var hi = Int(_int_at(sp.h_offs, at + 1, w, True))
+        if lo < sp.h_first or hi < lo or hi > sp.h_last:
+            why = IMPORT_MALFORMED
+            raise Error(sp.what_kid + ": word " + String(k) + "'s offsets changed after it was checked (a kept batch's buffers " +
+                        "must not change)")
+        _word_ok(sp.h_offs, sp.h_data, sp.text_wide, at, sp.what_kid, why)
+    return _word_of(sp.h_offs, sp.h_data, sp.text_wide, at)
 
 
 def _vector_rows(mut bud: _Budget, sp: _Spec, rows: Int, mut why: Int) raises:
@@ -1289,13 +1375,14 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
             raise Error(what + "'s dictionary holds " + String(d.length) + " words (at most " + String(IMPORT_MAX_ROWS) + ")")
         if _get(nd.dictionary, _A_RELEASE) == 0:
             why = IMPORT_MALFORMED
-            raise Error(sp.what_kid + ": its dictionary is released (release is NULL)")
+            raise Error(sp.what_kid + " is released (its release callback is NULL)")
         var doffs = d.buffer(1)
         var dvalid = d.validity(sp.what_kid, why)
-        # F-247b: the held dictionary (moved out of the batch that brought it) handed again, told by its addresses: O(1), no
-        # check, no count (its memory is counted while it is held). Any other is counted with the batch and checked whole
-        # unless it holds the held one's words at other addresses (compared byte for byte); checked, it becomes the held one.
-        if sp.held == 0 or not _same_place(sp.held, d):
+        sp.trusted = False                                 # set again when this batch's dictionary is checked whole
+        # F-247c: the held dictionary (its batch kept unreleased) handed again, told by its addresses: O(1), no check, no
+        # count (its kept batch is counted). Any other is counted with the batch and checked whole unless it holds the held
+        # one's words at other addresses (compared byte for byte); checked, it becomes the held one and its batch is kept.
+        if not _same_place(sp, d, dvalid):
             var dheld = (d.offset + d.length + 1) * dw + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
             if bud.over(Float64(dheld) + Float64(d.length) * 8.0):        # and room for its remap
                 bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
@@ -1306,21 +1393,21 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
                 why = IMPORT_MALFORMED
                 raise Error(sp.what_kid + ": its offsets buffer is NULL")
             var same = False                               # the held one's words at other addresses
-            if sp.held != 0 and d.length == _get(sp.held, _A_LENGTH) and (d.buffer(2) != 0 or d.length == 0):
-                same = _same_bytes(sp.held, d, dvalid, dw)
+            if sp.held != 0 and d.length == sp.h_len and (d.buffer(2) != 0 or d.length == 0):
+                same = _same_bytes(sp, d, dvalid, dw)
             var dlast: Int
             if same:                                       # its offsets and words are the ones checked: valid
-                dlast = Int(_int_at(doffs, d.offset + d.length, dw, True))
+                dlast = sp.h_last
             else:
                 dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
-            var dbytes = dlast - Int(_int_at(doffs, d.offset, dw, True))
-            _batch_bytes(bud, sp, dbytes, dlast, "dictionary's ", " text bytes", batch, why)
+            var dfirst = Int(_int_at(doffs, d.offset, dw, True))
+            _batch_bytes(bud, sp, dlast - dfirst, dlast, "dictionary's ", " text bytes", batch, why)
             var ddata = d.data(2, d.length, sp.what_kid, why)
             if not same:
                 for k in range(d.length):
                     if dvalid == 0 or _bit_at(dvalid, d.offset + k):
                         _word_ok(doffs, ddata, sp.text_wide, d.offset + k, sp.what_kid, why)
-                _hold(sp, nd.dictionary, Float64(dheld) + Float64(dlast) + Float64(PRODUCER_ARRAY_COST), bud, why)
+                _hold_dict(sp, d, dvalid, dfirst, dlast, bud, why)
         _batch_bytes(bud, sp, n, vbytes + (base + n) * sp.width, "", " dictionary indices (with validity)", batch, why)
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
@@ -1445,11 +1532,8 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
         return
     if src == _F_DICT:
         var idx = _get(bufs, 1)
-        var d = sp.held                                    # this batch's dictionary or one with the same words (_check_column)
-        var doff = _get(d, _A_OFFSET)
-        var doffs = _get(_get(d, _A_BUFFERS), 1)
-        var ddata = _get(_get(d, _A_BUFFERS), 2)
-        var dvalid = _valid_of(d)
+        var doff = sp.h_off                                # the held dictionary: this batch's, or one with its words (_check_column)
+        var dvalid = sp.h_valid
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
                 t.cols[c].push(0, False)
@@ -1460,7 +1544,7 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
                 continue
             var code = sp.remap[k]
             if code < 0:
-                code = _keep_word(t, c, _word_of(doffs, ddata, sp.text_wide, doff + k), sp, bud, why)
+                code = _keep_word(t, c, _dict_word(sp, k, why), sp, bud, why)
                 sp.remap[k] = code
             t.cols[c].push(Int64(code), True)
         return
@@ -1744,14 +1828,12 @@ def _import(stream: Int, mut why: Int) raises -> Table:
                 _make_room(t, specs, a, rows + n, bud, why)
                 _batch(t, specs, a, bud, why)
                 rows += n
+                _keep_or_release(specs, a, bud)            # released once copied, before the next is pulled, or kept (F-247c)
             except e:
-                _release_at(a, _A_RELEASE)                 # the batch in hand, once (those before it are released already)
+                _release_at(a, _A_RELEASE)                 # the batch in hand, once (those before it are released or kept)
                 raise e^
-            _release_at(a, _A_RELEASE)                     # released once copied, before the next is pulled
-            bud.used -= bud.batch
-            bud.batch = 0.0
         for i in range(len(specs)):
-            _drop_held(specs[i], bud)                      # F-247b: each held dictionary released once, before the schema
+            _drop_held(specs[i], bud)                      # F-247c: each kept batch released once, before the schema
         for i in range(len(specs)):
             if specs[i].src == _F_LIST and specs[i].dim == 0:
                 if rows > 0:
@@ -1768,6 +1850,7 @@ def _import(stream: Int, mut why: Int) raises -> Table:
             why = IMPORT_MALFORMED
         for i in range(len(specs)):
             _drop_held(specs[i], bud)                      # on every path: a refusal, a producer's failure, a bad batch
+                                                           # (one held from the batch in hand was released with it)
         _release_at(s, _S_RELEASE)
         _free(s)
         _free(a)

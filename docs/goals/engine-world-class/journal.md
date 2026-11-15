@@ -114,3 +114,4 @@
 - F-247b re-review FAIL (address shortcut unsound when a producer frees the dictionary with its batch: wrong answer, segfault on a malformed batch); F-247c started. F-231h merged (0d6ba13), re-review running; main full test run in progress.
 - F-231h re-review FAIL (replace in a default-ACL folder widens; /dev/null via descriptor; finish check; untested /proc link); F-231i started. Main with F-247b + F-231h: 854 default tests, 179 robotics; mojo-test running.
 - Stable 5194d77 cut (2026-11-15): main with F-247b + F-231h, 854 default + 179 robotics tests, mojo-test 61/61; known in review: F-247c, F-231i. Pushed; omxcode issue opened for omxplorer.
+- F-247c built (branch t3/beb9d585, not merged): a held dictionary's batch is kept (refcounted across dictionary columns) instead of the dictionary moved out; arena producer right, `evil` refused (F-247b: wrong / SIGSEGV); dictcost unchanged; peaks unchanged; 107 import tests, 861 default, 187 robotics.

@@ -829,9 +829,17 @@ list's slot and the lookup map's entry) and the batch in hand: 1.6 KB an array o
 struct, each column, a list's child, a dictionary) and each buffer it states, counted from the buffer's start to the end
 of its rows (offset + length: values, validity, offsets, text bytes to the last offset, a vector's floats, its
 dictionary), so a slice counts what it reaches into the array it slices. The batch's share is given back when it is
-released, except a dictionary's: a dictionary is moved out of the batch that brings it and held, counted (its buffers,
-1.6 KB and its remap, 8 bytes a word), until a batch brings a different one, so the batches sharing it cost their rows
-only. A regrow's piece in flight must fit what is left; a column of 32 MB or more regrows 8x (its unwritten part is
+released, except when the batch brings a dictionary: then the whole batch is kept, unreleased and counted (its share, and
+the dictionary's remap at 8 bytes a word), until a batch brings a different dictionary for that column (several dictionary
+columns share one kept batch; it is released once, when the last lets go, or at the stream's end or refusal), so the
+batches sharing a dictionary cost their rows only and at most one batch more a dictionary column is alive. A later batch's
+dictionary is taken for the held one when its length, offset, validity bitmap and three buffer addresses equal it: sound
+only because its batch is alive. What this asks of a producer: a kept batch's buffers do not change while it is
+unreleased (the interface's immutability), and a dictionary's buffers live at least as long as its batch (they may be
+freed with it; a dictionary is never moved out of its batch). A producer that rewrites a kept batch's buffers is refused
+or read wrong, never read past what was checked: a word first looked up after its batch was checked is checked again.
+Dictionaries of `string_view` (`vu`: Polars' native export of a categorical) are refused as unsupported, like
+`string_view` columns: export Polars with `compat_level=pl.CompatLevel.oldest()` (utf8). A regrow's piece in flight must fit what is left; a column of 32 MB or more regrows 8x (its unwritten part is
 address space only, never past the budget). An in-memory int64 table counts about 9.5 bytes a row (the engine's 9 and its largest batch).
 
 What the total cannot see is memory the producer keeps that no buffer of the batch in hand states, and the import's real
