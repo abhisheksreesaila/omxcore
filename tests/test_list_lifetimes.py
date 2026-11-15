@@ -111,6 +111,31 @@ def run(n: Int) -> Int:
     par_n(work, 4, 4)
     return s
 """,
+    "a field's address handed to a call and the field replaced right after (F-231g: the ACL never reached the file)": """
+def placed(mut f: Out):
+    _ = fsetxattr(f.fd, Int(f.acl.unsafe_ptr()), len(f.acl), 0)
+    f.acl = List[UInt8]()
+""",
+    "the pointer copied to another variable, the copy used after the list's last mention (F-231g)": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var q = p
+    var n = len(b)
+    return write_all(3, q, n)
+""",
+    "the list mentioned after the closure is defined but before the call that runs it (F-231g)": """
+def run(n: Int) -> Int:
+    var hashes = List[UInt64](length=n, fill=0)
+    var hp = hashes.unsafe_ptr()
+
+    def work(t: Int) {imm}:
+        _ = hp[t]
+
+    var m = len(hashes)
+    par_n(work, m, 4)
+    return 0
+""",
 }
 
 GOOD = {
@@ -159,6 +184,33 @@ def run() -> Int:
     var b = List[UInt8](length=4, fill=0)
     var r = kernel(Int(b.unsafe_ptr()))
     return g(b=len(b)) + r
+""",
+    "a field's address handed to a call and the field read after it": """
+def placed(mut f: Out):
+    _ = fsetxattr(f.fd, Int(f.acl.unsafe_ptr()), len(f.acl), 0)
+    var n = len(f.acl)
+    f.acl = List[UInt8]()
+""",
+    "the pointer copied and the list kept alive after the copy's last use": """
+def run() -> Int:
+    var b = List[UInt8](length=4, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var q = p
+    var err = write_all(3, q, 4)
+    _ = b^
+    return err
+""",
+    "the list kept alive after the call that runs the closure": """
+def run(n: Int) -> Int:
+    var hashes = List[UInt64](length=n, fill=0)
+    var hp = hashes.unsafe_ptr()
+
+    def work(t: Int) {imm}:
+        _ = hp[t]
+
+    par_n(work, len(hashes), 4)
+    _ = hashes^
+    return 0
 """,
     "the owner passed to the function that reads the region": """
 def run() -> Int:

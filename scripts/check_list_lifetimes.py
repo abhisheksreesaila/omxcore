@@ -11,8 +11,11 @@ function too) it finds each local value whose address is taken --
 (also when the pointer is first held in a variable, or goes through Int(...)) -- and requires the name to appear again in the code
 after the call that takes the address (another argument of that same call is evaluated before it: `f(Int(xs.unsafe_ptr()), len(xs))`
 does not keep xs alive, F-231e) or, when the address is kept in a variable, after the last call that uses that variable
-(`var p = Int(b.unsafe_ptr()); _ = write_all(3, p, len(b))` frees b first, F-231f): a real use, or the keep-alive `_ = xs^`. A
-keyword argument named like the list (`g(b=1)`) and a field (`x.b`) are not uses. A mention in a comment or a string does not count. Parameters, fields
+(`var p = Int(b.unsafe_ptr()); _ = write_all(3, p, len(b))` frees b first, F-231f), or of any copy of it (`var q = p`), a use inside
+a closure counting where the closure is run (`par_n(work, ...)`), F-231g: a real use, or the keep-alive `_ = xs^`. A
+keyword argument named like the list (`g(b=1)`) and a field (`x.b`) are not uses. A field's address (`f.acl.unsafe_ptr()`)
+is the owner's, except when its next mention after the call (before a return) replaces it (`f.acl = List()`): that frees the old buffer
+before the call reads it (F-231g). A mention in a comment or a string does not count. Parameters, fields
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
 
@@ -127,8 +130,61 @@ def last_use_of(cbody, var, at, col):
         for m in re.finditer(rf"(?<![\w.]){re.escape(var)}\b", text):
             if i == at and m.start() < col:
                 continue
+            if text[:m.start()].rstrip().endswith(("(", ",")) and re.match(r"\s*=(?!=)", text[m.end():]):
+                continue                           # a keyword argument named like it (`List(length=n, fill=0)` is not `fill`)
             found = (i, m.end())
     return found
+
+
+ALIAS = re.compile(r"^([A-Za-z_]\w*)(?:\.bitcast\[[^\]]*\]\(\))?$")
+
+
+def holders(cbody, held, at):
+    """F-231g: `held` and every variable a copy of it is kept in after line `at` (`var q = p`, `q = Int(p)`, `q = p.bitcast[T]()`),
+    to any depth: the list must outlive the last use of any of them."""
+    names = {held}
+    grew = True
+    while grew:
+        grew = False
+        for line in cbody[at + 1:]:
+            m = ASSIGN.match(line)
+            if not m or m.group(1) == "_" or m.group(1) in names:
+                continue
+            rhs = line[m.end():].strip()
+            while WRAP.match(rhs) and rhs.endswith(")"):
+                rhs = rhs[WRAP.match(rhs).end():-1].strip()
+            a = ALIAS.match(rhs)
+            if a and a.group(1) in names:
+                names.add(m.group(1))
+                grew = True
+    return names
+
+
+def nested_defs(cbody):
+    """(name, first line, end line) of each function defined inside the body (a closure): its lines run when it is called, not where
+    they stand."""
+    out = []
+    for i in range(1, len(cbody)):
+        m = re.match(r"^(\s*)def (\w+)", cbody[i])
+        if not m:
+            continue
+        indent = len(m.group(1))
+        j = i + 1
+        while j < len(cbody) and (cbody[j].strip() == "" or len(cbody[j]) - len(cbody[j].lstrip()) > indent):
+            j += 1
+        out.append((m.group(2), i, j))
+    return out
+
+
+def run_site(cbody, pos, defs, depth=0):
+    """F-231g: where the code at `pos` runs. A line inside a closure runs at the last mention of the closure after its definition (the
+    call that runs it, `par_n(work, m, 4)`), not where it is written: a use of the list between the two is before the closure reads."""
+    inner = [d for d in defs if d[1] < pos[0] < d[2]]
+    if not inner or depth > 8:
+        return pos
+    name, _, end = max(inner, key=lambda d: d[1])                     # (the innermost)
+    call = last_use_of(cbody, name, end, 0) if end < len(cbody) else None
+    return run_site(cbody, call, defs, depth + 1) if call is not None else pos
 
 
 def used_in(name, text):
@@ -148,14 +204,28 @@ def check(path):
     bad = []
     for start, rbody, cbody in functions(raw, code):
         last = {}
+        fields = []
         for i, line in enumerate(cbody):
             if "# lifetime: ok" in rbody[i]:
                 continue
             for m in TAKE.finditer(line):
                 root = m.group(1) or m.group(4) or m.group(5) or m.group(6)
                 if m.group(1) and m.group(2):                        # a field of something: `self.x`, `look.table` (the owner keeps it)
+                    if not m.group(3):
+                        fields.append((m.group(1) + m.group(2), i, m.start(), m.end()))
                     continue
                 last[root] = (i, m.start(), m.end())
+        for field, at, start_col, col in fields:   # F-231g: a field's address handed to a call, and the field's next mention after the call
+            if held_in(cbody[at], start_col, col):  # replacing it (`f.acl = List()`, before any return): its old buffer is dead after the
+                continue                            # arguments are read, and was freed before fsetxattr read it
+            for line in after_call(cbody, at, col).split("\n"):
+                if re.match(r"\s*(return|raise)\b", line):
+                    break
+                m = re.search(rf"(?<![\w.]){re.escape(field)}\b(?!\.)", line)
+                if m:
+                    if re.match(r"\s*=(?!=)", line[m.end():]) and line[:m.start()].strip() == "":
+                        bad.append((path, start + at + 1, field))
+                    break
         for name, (at, start_col, col) in last.items():
             if name == "self":
                 continue
@@ -165,9 +235,14 @@ def check(path):
             later = after_call(cbody, at, col)     # a use after the call counts (`f(UnsafePointer(to=n)) or n != 0`), one among its arguments not
             held = held_in(cbody[at], start_col, col)
             if held:                               # F-231f: the address kept in a variable: the list must outlive the last call that uses it
-                last_use = last_use_of(cbody, held, at, col)
-                if last_use is not None:
-                    later = after_call(cbody, *last_use)
+                defs = nested_defs(cbody)          # F-231g: and of every copy of it (`var q = p`), a use inside a closure counting at the
+                uses = []                          # call that runs the closure
+                for h in holders(cbody, held, at):
+                    u = last_use_of(cbody, h, at, col)
+                    if u is not None:
+                        uses.append(run_site(cbody, u, defs))
+                if uses:
+                    later = after_call(cbody, *max(uses))
             if not used_in(name, later):
                 bad.append((path, start + at + 1, name))
     return bad

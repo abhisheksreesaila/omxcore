@@ -571,23 +571,6 @@ def put_fd_text(fd: Int, text: String, name: String) raises:
         raise fail(OMX_E_IO, write_error(name, err))
 
 
-def put_bytes(fh: FileHandle, data: List[UInt8], name: String) raises:
-    """All of `data` to `fh`, or OMX_E_IO naming `name` (the --out): F-231d, FileHandle.write cut a file on a full disk (and exited 0),
-    write_bytes aborted."""
-    put_fd_bytes(fh._get_raw_fd(), data, name)
-
-
-def put_text(fh: FileHandle, text: String, name: String) raises:
-    put_fd_text(fh._get_raw_fd(), text, name)
-
-
-def close_out(mut fh: FileHandle, name: String) raises:
-    try:
-        fh.close()
-    except:
-        raise fail(OMX_E_IO, "couldn't write `" + name + "`: closing it failed")
-
-
 def put(fd: Int, mut buf: String, piece: String, name: String) raises:
     """Adds to the buffer and writes it out in chunks of about a megabyte, so a big result never sits in one String."""
     buf += piece
@@ -596,22 +579,8 @@ def put(fd: Int, mut buf: String, piece: String, name: String) raises:
         buf = String()
 
 
-def write_rows(path: String, name: String, t: Table, fmt: String, to_fd: Int = -1) raises:
-    """All rows of `t` to `path` (the FreshOut's write path; `name`, the --out, is what an error names) as json, jsonl or csv; to the
-    open `to_fd` instead when it is given (F-231f: an in-place --out, written at the descriptor's own offset)."""
-    if to_fd >= 0:
-        rows_to_fd(to_fd, name, t, fmt)
-        return
-    var fh: FileHandle
-    try:
-        fh = open(path, "w")
-    except:
-        raise fail(OMX_E_IO, "couldn't write `" + name + "`: no permission to write in its folder")
-    rows_to_fd(fh._get_raw_fd(), name, t, fmt)
-    close_out(fh, name)
-
-
 def rows_to_fd(fd: Int, name: String, t: Table, fmt: String) raises:
+    """All rows of `t` to descriptor `fd` (`name`, the --out, is what an error names) as json, jsonl or csv."""
     var buf = String()
     var n = t.rows()
     if fmt == "csv":
@@ -725,13 +694,13 @@ def run_and_print(args: Args, mut cat: Catalog, text: String, mut notes: List[St
                 out_fails(Error(m.replace(dest, args.out)), robot, as_json)
         sql_fails(e, robot, as_json, tables)
     for n in r.notes:
-        notes.append(n)
+        notes.append(n.replace(dest, args.out) if to_file and dest != args.out else n)
     var total = r.rows_written if r.rows_written >= 0 else r.table.rows()
     var shown = total if (to_file or args.max_rows == 0) else min(total, args.max_rows)
     if to_file:
         try:
             if fmt != "parquet":                    # (a Parquet file was written by sql_to_parquet above)
-                write_rows(dest, args.out, r.table, fmt, Int(fo.fd) if fo.in_place else -1)
+                rows_to_fd(Int(fo.fd), args.out, r.table, fmt)     # (F-231g: always through the descriptor, never by name)
             commit(fo)
         except e:
             discard(fo)
@@ -1058,12 +1027,13 @@ struct RobotArgs(Movable):
         return out^
 
 
-def set_env(name: String, value: String):
+def set_env(name: String, value: String) -> Bool:
     var a = String(name)
     var b = String(value)
-    _ = external_call["setenv", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr(), Int32(1))
+    var rc = external_call["setenv", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr(), Int32(1))
     _ = a^
     _ = b^
+    return rc == 0
 
 
 def parse_robot(verb: String, allowed: String, as_json: Bool) -> RobotArgs:
@@ -1116,7 +1086,7 @@ def parse_robot(verb: String, allowed: String, as_json: Bool) -> RobotArgs:
                 robot_exit(OMX_E_IO, "--plugin-path `" + d + "` is not a folder", "", a.json, 1)
             joined += (":" if joined.byte_length() > 0 else "") + d
         var old = getenv(PATH_VAR)
-        set_env(PATH_VAR, joined + ((":" + old) if old.byte_length() > 0 else ""))
+        _ = set_env(PATH_VAR, joined + ((":" + old) if old.byte_length() > 0 else ""))
     return a^
 
 
@@ -1294,7 +1264,7 @@ def out_ready(path: String, force: Bool) raises:
 #   8192             Int64: how many folders out_ready made (each counted once its name is in place)
 #   8200             Int64: the bytes the folder names use
 #   8208             Int64: the umask mx started with
-#   8216             Int64: 1 while the umask is narrowed to 077 (a temp-name --out being written)
+#   8216             (unused: F-231f's narrowed-umask flag; F-231g, the Parquet writer makes no temp file of its own now)
 #   8224             Int64: 1 while SIGPIPE is ignored (an in-place --out being written)
 #   [8256, +32768)   the folder names, NUL-terminated, in the order they were made (the outermost first)
 comptime STOP_VAR = "OMXCORE_MX_STOP"
@@ -1302,7 +1272,6 @@ comptime _SLOT_BYTES = 4096
 comptime _MADE_COUNT = 8192
 comptime _MADE_USED = 8200
 comptime _UMASK_AT = 8208
-comptime _NARROWED_AT = 8216
 comptime _SIGPIPE_AT = 8224
 comptime _MADE_AT = 8256
 comptime _MADE_BYTES = 32768
@@ -1332,14 +1301,16 @@ def stop_state_init():
     rmdir a folder mx never made. A fresh zeroed block, its address in STOP_VAR (overwriting an inherited one). Called first in main."""
     for name in ["OMXCORE_MX_TMP_0", "OMXCORE_MX_TMP_1", "OMXCORE_MX_MADE"]:     # (F-231e's names: never read now, never passed on)
         _ = external_call["unsetenv", Int32](name.unsafe_ptr())
+    _ = external_call["unsetenv", Int32](STOP_VAR.unsafe_ptr())    # F-231g: first, so no path below leaves an inherited block in place
     var b = external_call["calloc", Int](1, _BLOCK_BYTES)
     if b == 0:
-        _ = external_call["unsetenv", Int32](STOP_VAR.unsafe_ptr())
         return
     var um = external_call["umask", UInt32](UInt32(0o022))
     _ = external_call["umask", UInt32](um)
     _word(b, _UMASK_AT)[] = Int64(um)
-    set_env(STOP_VAR, String(b))
+    if not set_env(STOP_VAR, String(b)):                 # (no block then: nothing is listed, the handler does nothing)
+        _ = external_call["unsetenv", Int32](STOP_VAR.unsafe_ptr())
+        external_call["free", NoneType](b)
 
 
 def _c_text(addr: Int) -> String:
@@ -1431,24 +1402,10 @@ def umask_at_start() -> Int:
     return Int(_word(b, _UMASK_AT)[]) if b != 0 else 0o022
 
 
-def _narrow_umask():
-    """F-231f: while a temp-name --out is written, every file the writers make beside it (the Parquet writer's own temp name) is 0600."""
-    var b = _block()
-    if b != 0 and _word(b, _NARROWED_AT)[] == 0:
-        _ = external_call["umask", UInt32](UInt32(0o077))
-        _word(b, _NARROWED_AT)[] = 1
-
-
-def _restore_umask():
-    var b = _block()
-    if b != 0 and _word(b, _NARROWED_AT)[] != 0:
-        _ = external_call["umask", UInt32](UInt32(_word(b, _UMASK_AT)[]))
-        _word(b, _NARROWED_AT)[] = 0
-
-
 def _ignore_sigpipe():
     """F-231f: an in-place --out whose reader goes away (a FIFO, /dev/stdout into `head`) is EPIPE, a clean error with exit 1, not a
-    death by SIGPIPE."""
+    death by SIGPIPE. F-231g: it stays ignored after a failed write (discard), through the error object printed to that same pipe;
+    only a commit restores it."""
     var b = _block()
     _ = external_call["signal", Int](Int32(13), 1)       # SIG_IGN
     if b != 0:
@@ -1493,7 +1450,8 @@ def drop_temp(tmp: String):
 # path in the stop block's slot) and `commit` puts in place with link (no replacing) or rename (--force). F-231d: every write is
 # checked (fdio.write_all: a full disk is OMX_E_IO naming --out, never a cut file or an abort) and `commit` fsyncs before linking.
 # F-231f: the file is mode 0600 until `commit` (it was 0644 for the whole write: a private file's rows readable by others meanwhile),
-# which gives it its final mode: the replaced file's (& 0o1777), or a new file's 0666 & ~umask.
+# which gives it its final mode: the replaced file's (& 0o1777), or a new file's 0666 & ~umask. F-231g: everything is written, synced,
+# chowned and chmodded through the one descriptor made here (the temp name's too); a name is used only to link or rename it into place.
 comptime _AT_FDCWD = Int32(-100) if CompilationTarget.is_linux() else Int32(-2)           # (macOS: -2)
 comptime _O_TMPFILE_WRONLY = Int32(0o20200000 | 0o2000000 | 1)     # Linux O_TMPFILE (it includes O_DIRECTORY) | O_CLOEXEC | O_WRONLY
 comptime _O_RDONLY_CLOEXEC = Int32(0o2000000)                     # Linux O_RDONLY | O_CLOEXEC (the /proc probe and the fsync before commit)
@@ -1548,25 +1506,32 @@ def unguard_temp(slot: Int):
 
 
 struct FreshOut(Movable):
-    """An --out being written: `write_path` is what the writer opens (/proc/self/fd/N of a nameless file, or a hidden temp name);
-    `commit` puts it at `path`, `discard` drops it."""
+    """An --out being written: `fd` is the file's descriptor, the one every write, fsync, fchown and fchmod goes through (F-231g);
+    `write_path` names it for a writer that takes a path (the Parquet writer writes through the fd it names: /proc/self/fd/N
+    of a nameless file, /dev/fd/N of a temp name); `commit` puts it at `path`, `discard` drops it."""
     var path: String
     var write_path: String
-    var fd: Int32           # the O_TMPFILE file, or -1 (a temp name); an in-place --out: the descriptor written (F-231f)
-    var slot: Int           # the stop block's slot of a temp name
+    var fd: Int32           # the O_TMPFILE file, the O_EXCL temp name's descriptor (F-231g: kept), or an in-place --out's descriptor
+    var name: String        # the temp name (the fallback), else empty: what link / rename / unlink use, never what is written through
+    var slot: Int           # the stop block's slot of a temp name (and, on --force, of the name linked before the rename)
     var force: Bool
     var in_place: Bool      # F-231e: `path` itself (a pipe or a device), written in place: commit and discard never link, rename or unlink
+    var acl: List[UInt8]    # F-231g: the replaced file's POSIX ACL (system.posix_acl_access), given to the new file once it is in place
 
     def __init__(out self, path: String, force: Bool, slot: Int):
         self.path = path
         self.write_path = String()
         self.fd = -1
+        self.name = String()
         self.slot = slot
         self.force = force
         self.in_place = False
+        self.acl = List[UInt8]()
 
 
 comptime _O_WRONLY_CLOEXEC = Int32(0o2000001) if CompilationTarget.is_linux() else Int32(0x1000001)   # O_WRONLY | O_CLOEXEC
+comptime _O_APPEND = 0o2000 if CompilationTarget.is_linux() else 0x8
+comptime _STAT_BYTES = 512
 
 
 def _open_w(path: String, flags: Int32) raises -> Int32:
@@ -1578,38 +1543,118 @@ def _open_w(path: String, flags: Int32) raises -> Int32:
     return fd
 
 
+def _file_ids(fd: Int32, path: String = "") -> Tuple[Int, Int]:
+    """F-231g: (st_dev, st_ino) of descriptor `fd` (fstat), or of `path` itself, its link not followed (lstat), when fd < 0; (-1, -1)
+    when it cannot be read. st_ino is the 8 bytes at offset 8 of struct stat on Linux (x86_64 and aarch64) and on macOS (64-bit inodes);
+    st_dev is 8 bytes at 0 on Linux, 4 on macOS."""
+    var buf = List[UInt8](length=_STAT_BYTES, fill=0)
+    var at = Int(buf.unsafe_ptr())
+    var rc = Int32(-1)
+    if fd >= 0:
+        rc = external_call["fstat", Int32](fd, at)
+    else:
+        var c = String(path)
+        rc = external_call["lstat", Int32](c.as_c_string_slice().unsafe_ptr(), at)
+        _ = c^
+    var dev = -1
+    var ino = -1
+    if rc == 0:
+        comptime if CompilationTarget.is_linux():
+            dev = Int(UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=at)[])
+        else:
+            dev = Int(UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=at)[])
+        ino = Int(UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=at + 8)[])
+    _ = buf^
+    return (dev, ino)
+
+
+def _same_ids(a: Tuple[Int, Int], b: Tuple[Int, Int]) -> Bool:
+    return a[1] != -1 and a[0] == b[0] and a[1] == b[1]
+
+
+def _fd_label(n: Int) -> String:
+    if n == 0:
+        return "this process's stdin"
+    if n == 1:
+        return "this process's stdout"
+    if n == 2:
+        return "this process's stderr"
+    return "descriptor " + String(n) + " of this process" if n >= 0 else "another process's descriptor"
+
+
+def _shares_stdout_offset(own: Int) -> Bool:
+    """F-231g: whether descriptor `own` and fd 1 are one open (`3>&1`: one offset, so the summary follows the rows). Seen by moving
+    own's offset one byte and reading fd 1's, then moving it back (both are a regular file's, so a seek is harmless)."""
+    var o = external_call["lseek", Int](Int(own), Int(0), Int32(1))
+    if o < 0 or external_call["lseek", Int](Int(1), Int(0), Int32(1)) != o:
+        return False
+    if external_call["lseek", Int](Int(own), o + 1, Int32(0)) != o + 1:
+        return False
+    var shared = external_call["lseek", Int](Int(1), Int(0), Int32(1)) == o + 1
+    _ = external_call["lseek", Int](Int(own), o, Int32(0))
+    return shared
+
+
+def _check_text_fd(own: Int, path: String) raises:
+    """F-231g: text through this process's descriptor `own`: it must be open for writing (`3<f` was a write error, errno 9), and when
+    it is open on stdout's regular file through another open (`3>f >f`: two offsets) the summary object printed to stdout would land
+    inside the rows: refused (one open, `3>&1`, or both appending, is fine: the summary follows)."""
+    var fl = external_call["fcntl", Int32](Int32(own), Int32(3), Int32(0))      # F_GETFL
+    if fl < 0:
+        raise fail(OMX_E_IO, "couldn't write `" + path + "`: " + _fd_label(own) + " is not open")
+    if (Int(fl) & 3) == 0:
+        raise fail(OMX_E_IO, "couldn't write `" + path + "`: " + _fd_label(own) + " is open for reading only", "open it for writing (3>f or 3>>f)")
+    if own == 1:
+        return
+    try:
+        if (Int(stat(path).st_mode) & 0o170000) != 0o100000:
+            return
+    except:
+        return
+    if not _same_ids(_file_ids(Int32(own)), _file_ids(Int32(1))):
+        return
+    var f1 = external_call["fcntl", Int32](Int32(1), Int32(3), Int32(0))
+    if (Int(fl) & _O_APPEND) != 0 and f1 >= 0 and (Int(f1) & _O_APPEND) != 0:
+        return
+    if not _shares_stdout_offset(own):
+        raise fail(OMX_E_ARG, "couldn't write `" + path + "`: " + _fd_label(own) + " is open on stdout's file through another open, so the " +
+                   "summary object printed to stdout would land inside the rows", "write the rows to stdout itself (--out /dev/stdout), or to another file")
+
+
 def in_place_out(path: String, parquet: Bool) raises -> FreshOut:
     """F-231e: `mx sql --out` naming a pipe, a device or a socket: written in place, never replaced. F-231f: and a descriptor's name
     (/dev/stdout, /dev/fd/N, /proc/<pid>/fd/N), even one open on a regular file (`--out /dev/stdout > f`). Text goes through a
-    descriptor opened here: a dup of this process's own fd N (so it writes at that fd's offset, after what the shell's `>` or `>>`
-    left), else `path` opened for writing (a regular file another process holds: truncated, as `>` would). Parquet: /proc/self/fd/N of
-    `path` opened here (its own temp name and rename would replace the pipe), refused on macOS, and refused for stdout (the summary
-    object follows it there). A socket is refused (ENXIO). SIGPIPE is ignored meanwhile: a reader that goes away is EPIPE, exit 1."""
+    descriptor: a dup of this process's own fd N (written at that fd's offset, after what the shell's `>` or `>>` left; F-231g: it must
+    be open for writing, and not stdout's file through another open, see _check_text_fd; a socket too), else `path` opened for writing
+    (another process's descriptor on a regular file: truncated, as `>` would). F-231g: Parquet to any descriptor's name is refused (it
+    was reopened by name and the writer truncated the file behind it: `--out /dev/stdin < keep.csv` made keep.csv Parquet); to a pipe or
+    a device it is written through the descriptor opened here (/dev/fd/N), on macOS too. A socket named by a path is
+    refused (ENXIO: it cannot be opened). SIGPIPE is ignored meanwhile: a reader that goes away is EPIPE, exit 1."""
     var f = FreshOut(path, True, 0)
     f.in_place = True
     f.write_path = path
     var own = fd_target(path)
-    try:
-        if (Int(stat(path).st_mode) & 0o170000) == 0o140000:
-            raise fail(OMX_E_IO, "couldn't write `" + path + "`: it is a socket, not a file mx can write (ENXIO: no reader)",
-                       "name a file, a pipe or a device")
-    except e:
-        if String(e).startswith("OMX_E_"):
-            raise e^
+    if parquet and own != -1:
+        raise fail(OMX_E_ARG, "--format parquet cannot be written to `" + path + "`: it names an open descriptor (" + _fd_label(own) +
+                   "); mx writes Parquet only to a file it makes, a pipe or a device, never through a descriptor's file (it would be cut, " +
+                   "or the summary object written into it)", "name a file (--out out.parquet)")
+    if own < 0:
+        try:
+            if (Int(stat(path).st_mode) & 0o170000) == 0o140000:
+                raise fail(OMX_E_IO, "couldn't write `" + path + "`: it is a socket, which cannot be opened by name (ENXIO: no reader)",
+                           "name a file, a pipe or a device (or pass the socket as stdout: --out /dev/stdout)")
+        except e:
+            if String(e).startswith("OMX_E_"):
+                raise e^
     if parquet:
-        if own == 1:
-            raise fail(OMX_E_ARG, "--format parquet cannot be written to `" + path + "` (this process's stdout): the summary object is printed there too",
-                       "name a file, or another descriptor (--out /dev/fd/3 3>f.parquet)")
-        comptime if CompilationTarget.is_linux():
-            var fd = _open_w(path, _O_WRONLY_CLOEXEC)
-            f.fd = fd
-            f.write_path = "/proc/self/fd/" + String(fd)
-        else:
-            raise fail(OMX_E_ARG, "--format parquet cannot be written to `" + path + "` (a pipe or a device) here: name a file")
+        var fd = _open_w(path, _O_WRONLY_CLOEXEC)
+        f.fd = fd
+        f.write_path = "/dev/fd/" + String(fd)
     elif own >= 0:
+        _check_text_fd(own, path)
         var fd = external_call["fcntl", Int32](Int32(own), _F_DUPFD_CLOEXEC, Int32(0))
         if fd < 0:
-            raise fail(OMX_E_IO, "couldn't write `" + path + "`: descriptor " + String(own) + " is not open")
+            raise fail(OMX_E_IO, "couldn't write `" + path + "`: " + _fd_label(own) + " is not open")
         f.fd = fd
     else:
         var regular = False
@@ -1641,8 +1686,10 @@ def _proc_path_opens(p: String) -> Bool:
 
 def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
     """The nameless file (or the guarded temp name) the writer writes for `path` (no checks of `path` itself). F-231f: mode 0600 (set
-    with fchmod, whatever the umask) until `commit` gives it its final mode; on the temp-name path the umask is 077 meanwhile, so a
-    writer's own temp file beside it (the Parquet writer's) is private too."""
+    with fchmod, whatever the umask) until `commit` gives it its final mode. F-231g: the temp name's O_EXCL descriptor is kept and is
+    what everything goes through (writes: the writers take `fd`, or /dev/fd/N, which the Parquet writer writes through; fsync, fchown, fchmod),
+    so a link swapped in at the temp name never redirects a write, a chown or a chmod; only the link / rename into place uses the name
+    (checked first to still be this file)."""
     var f = FreshOut(path, force, slot)
     comptime if CompilationTarget.is_linux():
         if not test_hook("no-tmpfile"):
@@ -1657,7 +1704,7 @@ def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
                     f.fd = fd
                     f.write_path = p
                     return f^
-                _ = external_call["close", Int32](fd)    # (the writers and linkat need that path: the temp name instead)
+                _ = external_call["close", Int32](fd)    # (linkat needs that path: the temp name instead)
     var t = temp_name(path)
     var c = String(t)
     var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_NEW_WRONLY, Int32(0o600))
@@ -1667,128 +1714,132 @@ def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
         if err == 13 or err == 1:
             raise fail(OMX_E_IO, "couldn't write `" + path + "`: no permission to write in its folder")
         raise fail(OMX_E_IO, write_error(path, err))
-    guard_temp(slot, t)                                  # (named once it is ours: O_EXCL made it)
-    var rc = external_call["fchmod", Int32](fd, UInt32(0o600))
-    _ = external_call["close", Int32](fd)
-    f.write_path = t
-    if rc != 0:
+    f.fd = fd
+    f.name = t
+    f.write_path = "/dev/fd/" + String(fd)
+    try:
+        guard_temp(slot, t)                              # (named once it is ours: O_EXCL made it)
+    except e:
+        discard(f)
+        raise e^
+    if external_call["fchmod", Int32](fd, UInt32(0o600)) != 0:
         discard(f)
         raise fail(OMX_E_IO, "couldn't write `" + path + "`: the new file's mode could not be set (fchmod failed)")
-    _narrow_umask()
     return f^
 
 
 def _sync(f: FreshOut) raises:
     """fsync the written file before it is put in place: a write error the file system reports only now is OMX_E_IO, not a file linked in."""
-    var err = 0
-    if f.fd >= 0:
-        err = sync_fd(Int(f.fd))
-    elif f.in_place:
+    if f.fd < 0:
         return
-    else:
-        var c = String(f.write_path)
-        var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_RDONLY_CLOEXEC if CompilationTarget.is_linux() else Int32(0), Int32(0))
-        _ = c^
-        if fd < 0:
-            err = last_errno()
-        else:
-            err = sync_fd(Int(fd))
-            if external_call["close", Int32](fd) != 0 and err == 0:
-                err = last_errno()
+    var err = sync_fd(Int(f.fd))
     if err != 0:
         raise fail(OMX_E_IO, write_error(f.path, err))
 
 
 def discard(mut f: FreshOut):
-    _restore_umask()
-    if f.in_place:                                       # (the pipe or device stays: nothing of mx's to drop)
-        if f.fd >= 0:
-            _ = external_call["close", Int32](f.fd)
-            f.fd = -1
-        f.write_path = String()
-        _default_sigpipe()
-        return
+    """Drops what mx made (an in-place --out stays: nothing of mx's to drop). F-231g: SIGPIPE stays ignored (the error object is printed
+    next, maybe to the pipe that broke); only commit restores it."""
     if f.fd >= 0:
         _ = external_call["close", Int32](f.fd)
         f.fd = -1
-    elif f.write_path.byte_length() > 0:
-        drop_temp(f.write_path)
+    if not f.in_place and f.name.byte_length() > 0:
+        drop_temp(f.name)
         unguard_temp(f.slot)
+        f.name = String()
     f.write_path = String()
 
 
-def _link(a: String, b: String) -> Bool:
+def _link(a: String, b: String, follow: Bool) -> Bool:
     var x = String(a)
     var y = String(b)
-    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_slice().unsafe_ptr(), _AT_FDCWD, y.as_c_string_slice().unsafe_ptr(), _AT_SYMLINK_FOLLOW)
+    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_slice().unsafe_ptr(), _AT_FDCWD, y.as_c_string_slice().unsafe_ptr(),
+                                            _AT_SYMLINK_FOLLOW if follow else Int32(0))
     _ = x^
     _ = y^
     return rc == 0
 
 
-def _final_mode(f: FreshOut) raises -> Int:
+comptime _ACL_XATTR = "system.posix_acl_access"
+
+
+def _acl_of(path: String) -> List[UInt8]:
+    """F-231g: `path`'s POSIX access ACL (the xattr's bytes; its link followed), empty when it has none (or not on Linux)."""
+    var out = List[UInt8]()
+    comptime if CompilationTarget.is_linux():
+        var c = String(path)
+        var name = String(_ACL_XATTR)
+        var buf = List[UInt8](length=8192, fill=0)
+        var n = external_call["getxattr", Int](c.as_c_string_slice().unsafe_ptr(), name.as_c_string_slice().unsafe_ptr(), Int(buf.unsafe_ptr()), 8192)
+        _ = c^
+        _ = name^
+        for i in range(n if n > 4 else 0):
+            out.append(buf[i])
+        _ = buf^
+    return out^
+
+
+def _acl_group_bits(acl: List[UInt8]) -> Int:
+    """F-231g: what an ACL gives the owning group: its group:: entry masked by its mask:: entry (rwx as 0..7). With an ACL st_mode's
+    group bits are the mask, wider than group:: when a named user or group has more."""
+    var grp = 0
+    var mask = 7
+    var at = 4                                           # (a u32 version, then entries: u16 tag, u16 perm, u32 id)
+    while at + 8 <= len(acl):
+        var tag = Int(acl[at]) | (Int(acl[at + 1]) << 8)
+        var perm = Int(acl[at + 2]) & 7
+        if tag == 0x04:
+            grp = perm
+        elif tag == 0x10:
+            mask = perm
+        at += 8
+    return grp & mask
+
+
+def _final_mode(mut f: FreshOut) raises -> Int:
     """F-231f: the mode the written file gets once it is in place (0600 until then). Replacing a regular file at `f.path` (its link
-    followed): that file's mode & 0o1777 (setuid and setgid dropped, as cp does) and, where allowed (root), its owner (set here, the
-    file still 0600), so a private file never becomes readable by others (F-231e); the group bits go when the group could not be kept.
-    A new file: 0666 & ~umask, as other tools make it. Read before the file is put in place (after, `f.path` is the new file)."""
+    followed): that file's mode & 0o1777 (setuid and setgid dropped, as cp does) and, where allowed (root), its owner (set here through
+    the descriptor, the file still 0600), so a private file never becomes readable by others (F-231e); the group bits go when the group
+    could not be kept. F-231g: a file with a POSIX ACL keeps it (copied once the file is in place, when the group was kept) and its group
+    bits are what the ACL gives the group, never the mask (`chmod 600; setfacl -m u:nobody:r` made group::r--). A new file: 0666 &
+    ~umask, as other tools make it. Read before the file is put in place (after, `f.path` is the new file)."""
     var mode = 0o666 & ~umask_at_start()
-    var replacing = False
-    var uid = 0
-    var gid = 0
     try:
         var st = stat(f.path)
-        if (Int(st.st_mode) & 0o170000) == 0o100000:
-            replacing = True
-            mode = Int(st.st_mode) & 0o1777
-            uid = Int(st.st_uid)
-            gid = Int(st.st_gid)
+        if (Int(st.st_mode) & 0o170000) != 0o100000:
+            return mode
+        mode = Int(st.st_mode) & 0o1777
+        var acl = _acl_of(f.path)
+        if len(acl) > 0:
+            mode = (mode & ~0o070) | (_acl_group_bits(acl) << 3)
+        var keep = UInt32(0xFFFFFFFF)                    # (chown's "leave it")
+        _ = external_call["fchown", Int32](f.fd, UInt32(Int(st.st_uid)), keep)        # (refused unless root, or already the owner: fine)
+        if external_call["fchown", Int32](f.fd, keep, UInt32(Int(st.st_gid))) != 0:   # (allowed when this user is in that group)
+            mode &= ~0o070
+            acl = List[UInt8]()                          # (its group:: entry would now be about another group)
+        f.acl = acl^
     except:
         pass                                             # (nothing there, or a link to nothing: a new file's mode)
-    if replacing:
-        var c = String(f.write_path)
-        try:
-            var now = stat(c)
-            if Int(now.st_uid) != uid or Int(now.st_gid) != gid:
-                if f.fd >= 0:
-                    _ = external_call["fchown", Int32](f.fd, UInt32(uid), UInt32(gid))      # (refused unless root: fine)
-                else:
-                    _ = external_call["chown", Int32](c.as_c_string_slice().unsafe_ptr(), UInt32(uid), UInt32(gid))
-                now = stat(c)
-            if Int(now.st_gid) != gid:
-                mode &= ~0o070
-        except:
-            mode &= 0o700
-        _ = c^
     return mode
 
 
-def _mode_fd(f: FreshOut) raises -> Int32:
-    """A descriptor of the written file that `commit` gives its final mode through once it is in place (the O_TMPFILE one, or the temp
-    name opened now: after the rename, a chmod by name could reach another file)."""
-    if f.fd >= 0:
-        return f.fd
-    var c = String(f.write_path)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_RDONLY_CLOEXEC if CompilationTarget.is_linux() else Int32(0x1000000), Int32(0))
-    _ = c^
-    if fd < 0:
-        raise fail(OMX_E_IO, "couldn't give the new `" + f.path + "` its mode (it could not be opened)")
-    return fd
-
-
-def _drop_mode_fd(f: FreshOut, mfd: Int32):
-    if mfd >= 0 and mfd != f.fd:
-        _ = external_call["close", Int32](mfd)
-
-
-def _placed(mut f: FreshOut, mfd: Int32, mode: Int):
-    """The file is at `f.path`: its final mode (a failure leaves it 0600, narrower, never wider), then the writer's names dropped."""
-    _ = external_call["fchmod", Int32](mfd, UInt32(mode))
-    _drop_mode_fd(f, mfd)
-    if f.fd >= 0:
-        discard(f)
-    else:
+def _placed(mut f: FreshOut, mode: Int):
+    """The file is at `f.path`: its final mode through the descriptor (a failure leaves it 0600, narrower, never wider), the old file's
+    ACL (F-231g), then the writer's names dropped and the descriptor closed."""
+    _ = external_call["fchmod", Int32](f.fd, UInt32(mode))
+    comptime if CompilationTarget.is_linux():
+        if len(f.acl) > 0:
+            var name = String(_ACL_XATTR)
+            var acl = f.acl.copy()                       # (a local kept alive past the call: the field, reassigned below, was freed
+                                                         # before fsetxattr read it and the ACL never reached the file)
+            _ = external_call["fsetxattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
+            _ = acl^
+            _ = name^
+    f.acl = List[UInt8]()
+    if f.name.byte_length() > 0:
         unguard_temp(f.slot)
-        f.write_path = String()
+        f.name = String()
+    discard(f)
 
 
 def _appeared(path: String) -> Error:
@@ -1799,62 +1850,70 @@ def _appeared(path: String) -> Error:
 def commit(mut f: FreshOut) raises:
     """Puts the written file at `f.path`: a name that exists by now is refused (OMX_E_ARG, nothing replaced) unless --force, which
     replaces it with the old file's mode (F-231e). F-231f: the file is 0600 until it is in place, then gets its final mode. An
-    in-place --out (a pipe or a device) is only synced and closed."""
-    _restore_umask()
+    in-place --out (a pipe or a device) is only synced and closed (and SIGPIPE restored)."""
     var mode = 0o600
-    var mfd = Int32(-1)
     try:
         _sync(f)
         if not f.in_place:
             mode = _final_mode(f)
-            mfd = _mode_fd(f)
     except e:
         discard(f)
         raise e^
     if f.in_place:
         discard(f)
+        _default_sigpipe()
         return
     if test_hook("sigint-before-commit"):               # F-231e: a Ctrl-C with the file written, before it has a name at --out
         _ = external_call["raise", Int32](Int32(2))
     if test_hook("out-appears") and not lexists(f.path):
         with open(f.path, "w") as h:
             h.write("appeared\n")
-    if f.fd >= 0:
+    if f.name.byte_length() == 0:                        # the nameless file: linked in through /proc/self/fd/N
         if not f.force:
-            if not _link(f.write_path, f.path):
+            if not _link(f.write_path, f.path, True):
                 discard(f)
                 if lexists(f.path):
                     raise _appeared(f.path)
                 raise fail(OMX_E_IO, "couldn't put the new file at `" + f.path + "` (link failed)")
         else:
             var t = temp_name(f.path)
-            if not _link(f.write_path, t):
+            if not _link(f.write_path, t, True):
                 discard(f)
                 raise fail(OMX_E_IO, "couldn't put the new file at `" + f.path + "` (link failed)")
             try:
+                guard_temp(f.slot, t)                    # F-231g: a Ctrl-C between the link and the rename unlinks it
+                if test_hook("sigint-after-link"):
+                    _ = external_call["raise", Int32](Int32(2))
                 move_into_place(t, f.path)
             except e:
                 drop_temp(t)
+                unguard_temp(f.slot)
                 discard(f)
                 raise e^
-        _placed(f, mfd, mode)
+            unguard_temp(f.slot)
+        _placed(f, mode)
         return
+    if not _same_ids(_file_ids(f.fd), _file_ids(-1, f.name)):    # F-231g: the temp name must still be this file (not a link put there)
+        discard(f)
+        raise fail(OMX_E_IO, "couldn't put the new file at `" + f.path + "`: its temp name `" + f.name + "` was replaced while mx was writing")
     if not f.force:
-        if _link(f.write_path, f.path):
-            drop_temp(f.write_path)                      # (the temp name goes; the file stays under f.path)
-            _placed(f, mfd, mode)
+        if _link(f.name, f.path, False):
+            drop_temp(f.name)                            # (the temp name goes; the file stays under f.path)
+            _placed(f, mode)
             return
         if lexists(f.path):
-            _drop_mode_fd(f, mfd)
             discard(f)
             raise _appeared(f.path)
+    if test_hook("sigint-after-link"):                   # (the temp name is in the stop block: a Ctrl-C here leaves nothing)
+        _ = external_call["raise", Int32](Int32(2))
     try:
-        move_into_place(f.write_path, f.path)            # --force, or a file system without hard links
+        move_into_place(f.name, f.path)                  # --force, or a file system without hard links
     except e:
-        _drop_mode_fd(f, mfd)
         discard(f)
         raise e^
-    _placed(f, mfd, mode)
+    f.name = String()                                    # (moved: it is `f.path` now, never unlinked by name)
+    unguard_temp(f.slot)
+    _placed(f, mode)
 
 
 def robot_int(what: String, text: String, as_json: Bool) -> Int:
@@ -2355,7 +2414,6 @@ def cmd_robot_decode() raises:
         discard(fo)
         robot_raise(e, OMX_E_IO, a.json)
     var tmp = fo.write_path
-    var tmp_side = fs.write_path
     var n = len(times)
     var shape = List[Int]()
     var used = String()
@@ -2367,9 +2425,9 @@ def cmd_robot_decode() raises:
         var frame_bytes = 3 * hw[0] * hw[1]
         var per = max(1, DECODE_CHUNK_BYTES // max(1, frame_bytes))   # F-231b: frames a step decodes and writes (host memory stays bounded)
         var host = List[UInt8](length=min(n, per) * frame_bytes, fill=0)
-        var fh = open(tmp, "w")
+        var fd = Int(fo.fd)                              # F-231g: written through the descriptor fresh_file made, never reopened by name
         if not raw:
-            put_bytes(fh, npy_header(shape), out)       # F-231d: every write checked (write_bytes aborted on a full disk)
+            put_fd_bytes(fd, npy_header(shape), out)    # F-231d: every write checked (write_bytes aborted on a full disk)
         var at = 0
         while at < n:
             var m = min(per, n - at)
@@ -2382,19 +2440,16 @@ def cmd_robot_decode() raises:
             ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host.unsafe_ptr())), src_buf=buf)
             ctx.synchronize()
             _ = buf^
-            var err = write_all(fh._get_raw_fd(), Int(host.unsafe_ptr()), m * frame_bytes)
+            var err = write_all(fd, Int(host.unsafe_ptr()), m * frame_bytes)
             if err != 0:
                 raise fail(OMX_E_IO, write_error(out, err))
             at += m
             steps += 1
-        close_out(fh, out)
         _ = host^
         if raw:
-            var sh = open(tmp_side, "w")
-            put_text(sh, '{"shape":[' + String(n) + ",3," + String(hw[0]) + "," + String(hw[1]) + '],"dtype":"uint8","layout":"NCHW","dataset":' +
+            put_fd_text(Int(fs.fd), '{"shape":[' + String(n) + ",3," + String(hw[0]) + "," + String(hw[1]) + '],"dtype":"uint8","layout":"NCHW","dataset":' +
                      json_string(ds.repo) + ',"episode":' + (String(distinct[0]) if len(distinct) == 1 else "null") + ',"episodes":' + ints_json(eps) +
                      ',"camera":' + json_string(cam) + "}\n", sidecar)
-            close_out(sh, sidecar)
             _sync(fs)                                    # (both synced before either is put in place: a failure here leaves no half pair)
         commit(fo)                                       # (the data before its sidecar: a sidecar never describes a missing file)
         if raw:

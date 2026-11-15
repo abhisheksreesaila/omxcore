@@ -28,7 +28,8 @@ TEXT columns named in `text_lists` as a LIST of one string a row (list<string>, 
 A column with nulls is OPTIONAL: its definition levels are the validity bitmap's bits (Parquet packs them the same
 way, least significant first), written as bit-packed runs. Pages are compressed with zstd (default), snappy or not
 at all; a column of a row group is cut into data pages of about 1 MB (PAGE_RAW_BYTES). `write_parquet` writes to `path + ".tmp"` and renames it into place,
-so a crash or a refused table never destroys an existing file.
+so a crash or a refused table never destroys an existing file. A descriptor's name (`/proc/self/fd/N`, `/dev/fd/N`) is written through
+fd N itself from its start, never reopened or renamed (F-231g: mx's own --out file).
 
 Reading takes what other writers produce: signed and unsigned integers of 8 to 64 bits (a UINT_64 past the int64 range
 is refused, naming the column), TEXT only for string types (a BYTE_ARRAY with no string type is BINARY and is refused,
@@ -56,7 +57,7 @@ from std.collections import Dict
 from std.memory import ArcPointer
 from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11
 from .arrowschema import arrow_fixed_sizes, arrow_schema_of
-from .mapped import _Mapped, _MAP_ALIGN
+from .mapped import _Mapped, _MAP_ALIGN, file_seek
 from .csv import CsvOptions
 from .fdio import write_all, write_error             # F-231d: a failed write is an error, never an abort or a cut file
 from .csvscan import CsvSource, CsvReport, csv_open, csv_parse_group, csv_table
@@ -776,7 +777,7 @@ struct _PageTask(ParTask):
                         ch.data_offset = wr[].offset
                     ch.uncompressed += outs[k].uncompressed
                     ch.compressed += len(outs[k].bytes)
-                    _put_bytes(wr[].file._get_raw_fd(), outs[k].bytes, wr[].path)
+                    _put_bytes(wr[].fd, outs[k].bytes, wr[].path)
                     wr[].offset += len(outs[k].bytes)
                     _ = _AI.fetch_add(w + _W_USED, Int64(-len(outs[k].bytes)))
                     outs[k].bytes = List[UInt8]()
@@ -798,6 +799,26 @@ def _put_bytes(fd: Int, data: List[UInt8], path: String) raises:
         raise Error(write_error(path, err))
 
 
+def descriptor_named(path: String) -> Int:
+    """F-231g: N when `path` is `/proc/self/fd/N` or `/dev/fd/N` (digits only), else -1."""
+    var rest = String()
+    if path.startswith("/proc/self/fd/"):
+        rest = String(path[byte=14:])
+    elif path.startswith("/dev/fd/"):
+        rest = String(path[byte=8:])
+    else:
+        return -1
+    var b = rest.as_bytes()
+    if len(b) == 0 or len(b) > 9:
+        return -1
+    var n = 0
+    for i in range(len(b)):
+        if b[i] < UInt8(48) or b[i] > UInt8(57):
+            return -1
+        n = n * 10 + Int(b[i]) - 48
+    return n
+
+
 struct ParquetWriter(Movable):
     """A Parquet file written one row group at a time (F-147): the row groups go to a temporary file as they are
     given, so the memory is one group, whatever the file's size; `finish` writes the footer and renames the file into
@@ -812,6 +833,8 @@ struct ParquetWriter(Movable):
     var path: String
     var tmp: String
     var file: FileHandle
+    var fd: Int                          # what is written: the file's descriptor, or the descriptor `path` names (F-231g)
+    var dup: Bool
     var offset: Int
     var codec: Int
     var schema: Table                    # the columns (name, kind, scale), no rows
@@ -835,8 +858,12 @@ struct ParquetWriter(Movable):
         # (F-175) and the address of a fresh allocation and the clock: two saves to one path in one process (a cancelled save that is
         # still unwinding beside the one that replaced it, two jobs at once) must never share a temporary file.
         # F-231c: a path under /proc/self/fd/ is a file the caller already holds open with no name (mx's O_TMPFILE --out) and links into
-        # place itself: written in place, never renamed.
-        if path.startswith("/proc/self/fd/"):
+        # place itself: written in place, never renamed. F-231g: it, and /dev/fd/N, is written through fd N itself (the caller's) from the file's start
+        # (it was reopened by name, a fresh handle with O_TRUNC: a descriptor open on another file cut that file), never opened by name.
+        var named_fd = descriptor_named(path)
+        self.dup = named_fd >= 0
+        self.fd = -1
+        if self.dup:
             self.tmp = path
         else:
             var uniq = unsafe_alloc[Int64](1)
@@ -853,12 +880,24 @@ struct ParquetWriter(Movable):
         self.groups = List[List[_Chunk]]()
         self.rows = List[Int]()
         self.total = 0
-        try:
-            self.file = open(self.tmp, "w")
-        except:
-            raise Error("couldn't write `" + path + "`: no such folder, or no permission to write there")
+        if self.dup:
+            self.file = FileHandle()
+            self.fd = named_fd                           # (the caller's: written through, never closed here; a closed one fails the first write)
+            var at = 0
+            try:
+                at = file_seek(self.fd, 0, 1)
+            except:
+                pass                                     # (a pipe: no offset, fine)
+            if at > 0:                                   # (a file: from its start, or the footer's offsets lie)
+                raise Error("couldn't write `" + path + "`: descriptor " + String(named_fd) + " is not at the start of its file")
+        else:
+            try:
+                self.file = open(self.tmp, "w")
+            except:
+                raise Error("couldn't write `" + path + "`: no such folder, or no permission to write there")
+            self.fd = self.file._get_raw_fd()
         var magic: List[UInt8] = [0x50, 0x41, 0x52, 0x31]                 # "PAR1"
-        _put_bytes(self.file._get_raw_fd(), magic, path)
+        _put_bytes(self.fd, magic, path)
         self.offset = 4
 
     def group_count(self) -> Int:
@@ -936,9 +975,15 @@ struct ParquetWriter(Movable):
         self.rows.append(hi - lo)
         self.total += hi - lo
 
+    def _close(mut self) raises:
+        if self.dup:                                     # (the caller's descriptor: it syncs and closes it)
+            self.fd = -1
+            return
+        self.file.close()
+
     def abort(mut self):
         try:
-            self.file.close()
+            self._close()
         except:
             pass
         if self.tmp != self.path:
@@ -953,8 +998,8 @@ struct ParquetWriter(Movable):
         tail.extend(meta^)
         _put32(tail, footer)
         tail.extend([UInt8(0x50), UInt8(0x41), UInt8(0x52), UInt8(0x31)])
-        _put_bytes(self.file._get_raw_fd(), tail, self.path)
-        self.file.close()
+        _put_bytes(self.fd, tail, self.path)
+        self._close()
         var dest = self.path
         if self.tmp != self.path and external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:
             _ = external_call["unlink", Int32](self.tmp.as_c_string_span().ptr())
@@ -4130,6 +4175,7 @@ struct _GroupReader(Movable):
                         for j in range(a0, a1):
                             if not _get_bit(bp, j):
                                 nulls += 1
+                        _ = len(p.bits)                  # F-231g: p.bits read through bp up to here (replaced below: else freed first)
                     if p.row + p.nvals <= b1:            # the page's last block
                         p.values = List[Int64]()
                         p.bits = List[UInt8]()
@@ -4157,6 +4203,7 @@ struct _GroupReader(Movable):
                     nulls += r1 - r0 - cnt
                     _copy_bits(vptr, p.row + r0 - b0, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr())),
                                r0, r1 - r0)
+                    _ = len(p.bits)                      # F-231g: alive through the copy (replaced below: else freed first)
                 p.sl.next = sidx + 1
                 if p.sl.next >= len(p.sl.v):             # the page's last block: let go of it
                     p.keep = List[UInt8]()
