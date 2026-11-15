@@ -815,23 +815,35 @@ header lists them and the refusals. The C Data Interface carries no buffer sizes
 addresses and nothing else: lengths, offsets, null counts, buffer and child counts, offsets buffers, dictionary indices
 and UTF-8 are all checked before a value is read, and a struct that breaks the spec is refused (`OMX_E_FORMAT`), a
 failing or missing callback is `OMX_E_PLUGIN` with the producer's `get_last_error`. Values are copied into the engine's
-columns (they are its own Lists). The importer pulls every batch of the stream before it copies any, so each column is
-allocated once for all its rows (grown batch by batch, the freed buffers stayed with the allocator: 1.2 to 1.9 times the
-values), then copies and releases the batches one by one. Each batch is checked whole as it arrives, before the next is
-pulled, so a malformed batch 7 of 20 stops the pull at 7 (every batch pulled is released once). Since only lengths are
-stated, the import keeps one running total for the whole stream of the memory it keeps alive, and refuses the stream
-before an allocation that would take the total past the budget, half the machine's memory, at most 16 GiB
-(`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total is never below the import's real peak. As each batch
-arrives, before any of its values is read, it counts the batch's struct (128 bytes) and the producer's own state for each
-of its arrays (1.5 KB an array: the struct, each column, a list's child, a dictionary); its rows in the engine (8 bytes a
-value and 1 of validity a column, a DECIMAL 8 more); the producer's buffers the batch holds until the stream ends (what
-its rows state: values, validity, offsets, text bytes, a vector's floats; a dictionary once while batches share it),
-because every batch is alive with the engine's columns at the end of the stream and a producer's freed memory usually
-stays resident (glibc's heap, pyarrow's mimalloc pool); and each vector row's floats in the engine, 4 bytes a float,
-NULL rows too (they hold zeros), once the width is known (the schema's, or a list's first non-NULL row). While copying it
-counts each distinct word a TEXT column keeps, its bytes twice plus 192 (the word list's slot and the lookup map's entry,
-both grown by doubling); a dictionary's remap (8 bytes a word, held while its batch is copied) must fit what is left. A
-table that was in memory anyway (a pyarrow `Table`) is over-counted by its own buffers: its memory is alive either way. A
+columns (they are its own Lists) as each batch arrives: the importer pulls one batch, checks it whole, copies it and
+releases it before it pulls the next, so a malformed batch 7 of 20 stops the pull at 7 (every batch pulled is released
+once, the stream once) and what the import keeps alive is the engine's columns and the one batch in hand. A column grows
+as batches arrive; a regrow copies its old buffer 4 MB at a time and hands each copied piece's pages back to the OS before
+the old buffer is freed (Mojo's allocator keeps freed buffers resident, so a plain regrow kept them all). Since only
+lengths are stated, the import keeps one running total for the whole stream of what it keeps alive, and refuses the
+stream before an allocation that would take the total past the budget, half the machine's memory, at most 16 GiB
+(`OMX_E_FORMAT`, inside a reader `OMX_E_PLUGIN`). The total is the engine's columns (8 bytes a value and 1 of validity a
+row of each column, a DECIMAL 8 more; each vector row's floats, 4 bytes a float, NULL rows too, once the width is known:
+the schema's, or a list's first non-NULL row; each distinct word a TEXT column keeps, its bytes twice plus 192, the word
+list's slot and the lookup map's entry) and the batch in hand: 1.6 KB an array of it for the producer's own state (the
+struct, each column, a list's child, a dictionary) and each buffer it states, counted from the buffer's start to the end
+of its rows (offset + length: values, validity, offsets, text bytes to the last offset, a vector's floats, its
+dictionary), so a slice counts what it reaches into the array it slices. The batch's share is given back when it is
+released; a regrow's piece in flight and a dictionary's remap (8 bytes a word, while its batch is copied) must fit what is
+left. An in-memory int64 table counts about 9.5 bytes a row (the engine's 9 and its largest batch).
+
+What the total cannot see is memory the producer keeps that no buffer of the batch in hand states, and the import's real
+peak is the engine's columns plus that. Measured (peak at the smallest budget that imports, decision D-W247-1): the peak is
+at most the total for streams made batch by batch (numpy or pyarrow's pool, 0.89 .. 0.90), in-memory tables (0.86), slices
+with an offset (0.90 .. 0.94), words and dictionaries (0.64 .. 0.94), 768-float vectors (1.00), DuckDB's batches (0.57 ..
+0.98), polars' one-row batches, and Parquet read through `ParquetFile.iter_batches` from zstd files with 1M-row groups
+(0.90 .. 0.94). It is above the total by the producer's own
+working memory when that is larger than the slack in the count: a batch that is a view into a much larger buffer at
+offset 0 (the first rows of a decoded chunk: the whole chunk is alive, so the peak is bounded by that buffer, 1.20 for a
+1/8 view), Parquet's column chunk and pages for uncompressed files or 20M-row groups (1.03),
+a producer that keeps its previous chunk while it makes the next, and above all a producer that reads ahead of the consumer
+(`pyarrow.dataset` scanners queue batches while the import copies: 1.8). Budget a reader's own memory beside the import's.
+A
 stream is also capped at 2^31 rows: a 3-row column relabelled 2^31 rows cannot be told from a table too large to import
 whole, and neither is a reader table. `OMXCORE_IMPORT_BUDGET` (bytes) lowers the budget for tests; it never raises it.
 

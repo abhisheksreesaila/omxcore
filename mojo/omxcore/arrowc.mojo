@@ -34,8 +34,8 @@ No module of robot/ is imported (the core sits below it, scripts/check_robot_lay
 """
 from std.ffi import external_call
 from std.os import getenv
-from std.sys import CompilationTarget
-from std.memory import Pointer, UnsafePointer
+from std.sys import CompilationTarget, size_of
+from std.memory import Pointer, UnsafePointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN, VECTOR_MAX_DIM
 
@@ -565,33 +565,39 @@ def column_data(t: SharedTable, c: Int) -> Int:
 # codes these (no robot/ module is imported here): OMX_E_FORMAT, OMX_E_PLUGIN, OMX_E_UNSUPPORTED.
 #
 # Ownership: the importer releases what it was handed, on every path: the stream (its release callback) once read or refused,
-# the schema after the last batch, each batch after it is copied (F-241d: all are pulled and checked first, then copied; on a
-# refusal every batch pulled so far is released once). A stream whose release callback is NULL is refused (released streams
-# cannot be read); a schema returned without one is refused (and cannot be freed). End of stream is a batch returned
-# released (release NULL), as the spec says. Each batch is checked whole as it arrives (F-241e: structure, offsets, UTF-8,
-# dictionary indices, a list's widths, NULLs inside vectors, uint64 range), so a malformed batch stops the pull there.
-# Bounds: IMPORT_MAX_BATCHES batches, IMPORT_MAX_ROWS rows, IMPORT_MAX_COLUMNS columns, IMPORT_MAX_WORD bytes a text value:
-# a producer that never ends is cut off.
+# the schema after the last batch, each batch right after it is copied (F-247: one batch is pulled, checked whole, copied and
+# released before the next is pulled; on a refusal the batch in hand is released once). A stream whose release callback is NULL
+# is refused (released streams cannot be read); a schema returned without one is refused (and cannot be freed). End of stream
+# is a batch returned released (release NULL), as the spec says. Each batch is checked whole as it arrives (F-241e: structure,
+# offsets, UTF-8, dictionary indices, a list's widths, NULLs inside vectors, uint64 range), so a malformed batch stops the
+# pull there, before any of its values is copied. Bounds: IMPORT_MAX_BATCHES batches, IMPORT_MAX_ROWS rows,
+# IMPORT_MAX_COLUMNS columns, IMPORT_MAX_WORD bytes a text value: a producer that never ends is cut off.
 #
-# The memory budget (F-241b, one total per stream since F-241c, the real costs since F-241d, the held batches since F-241e): a
+# The memory budget (F-241b, one total per stream since F-241c, the real costs since F-241d, copy on arrival since F-247): a
 # stream keeps one running count (`_Budget.used`) of the bytes the import keeps alive, and every allocation is checked against
 # `_Budget.limit` (import_budget(): half the host's memory, at most IMPORT_MAX_BYTES; OMXCORE_IMPORT_BUDGET lowers it, for
-# tests) before it is made, so the count is never below the import's real peak. As each batch arrives, before the next is
-# pulled and before any of its values is read: its struct (HELD_BATCH_COST, 128 bytes) and the producer's state for each of
-# its arrays (PRODUCER_ARRAY_COST, 1.5 KB), its rows in the engine (`_row_bytes`: 8 a value and 1 of validity a column, 8
-# more for a DECIMAL), the producer's buffers it holds until the stream ends
-# (`_held`: what its rows state, from lengths already checked: values, validity, offsets, text bytes from the first offset to
-# the last, a vector's child floats; a dictionary once while batches share it), and a vector column's floats in the engine,
-# 4 a float for every row, NULL rows included (a NULL row holds `dim` zeros; a list's rows before its first non-NULL row are
-# counted when that row gives the width, `_first_width`). The held buffers count because every batch is alive with the
-# engine's columns at the end of the stream (a producer's freed memory also stays resident: glibc's heap, pyarrow's mimalloc
-# pool); a producer whose batches were in memory anyway (a pyarrow Table) is over-counted by them. At the end of the stream
-# each column is allocated once for all its rows (`_reserve`: a list grown batch by batch left every freed buffer with the
-# allocator, 1.2 .. 1.9x the values), then the batches are copied and released one by one; each new word a TEXT column keeps
-# counts its bytes twice and WORD_COST more (its List slot and Dict entry, both grown by doubling), and a dictionary's remap
-# (8 bytes a word, held only while its batch is copied) must fit what is left. A length is all a producer states about its
-# buffers, so a stream claiming more is refused as malformed (IMPORT_MALFORMED): either its lengths run past its buffers (a
-# 3-row null column relabelled 2^31 rows) or the table is too large to import whole, which no reader table should be.
+# tests) before it is made. What it counts is what is alive while a batch is copied: the engine's columns so far and the one
+# batch in hand. As each batch arrives, before any of its values is read: the producer's state for each of its arrays
+# (PRODUCER_ARRAY_COST, 1.6 KB), the producer's buffers the batch reaches (`_batch_bytes`: each buffer from its start to the
+# end of the batch's rows, offset + length, so a slice counts its reach into the buffer it slices: values, validity, offsets,
+# text bytes to the last offset, a vector's child floats, its dictionary), its rows in the engine (`_row_bytes`: 8 a value
+# and 1 of validity a column, 8 more for a DECIMAL) and a vector column's floats in the engine, 4 a float for every row,
+# NULL rows included (a NULL row holds `dim` zeros; a list's rows before its first non-NULL row are counted when that row
+# gives the width, `_first_width`). The batch's share is given back when it is released. The engine's columns are Lists
+# grown as batches arrive (`_grow`): a regrow copies the old buffer in pieces of GROW_PIECE bytes (4 MB) and hands each copied
+# piece's pages back to the OS before the old buffer is freed (Mojo's allocator keeps freed buffers resident, so a plain
+# regrow kept every old buffer: 1.2 .. 1.9x the values), and the piece in flight must fit what is left; a list past 2 MB
+# counts one huge page more (its last one, touched whole under transparent huge pages). Each new word a TEXT
+# column keeps counts its bytes twice and WORD_COST more (its List slot and Dict entry, both grown by doubling); a
+# dictionary's remap (8 bytes a word, held while its batch is copied) must fit what is left.
+#
+# What the count does not see: memory the batch's buffers do not state. A producer whose one batch is a view into a much
+# larger buffer of its own (a batch that is the first rows of a decoded chunk, offset 0) keeps that whole buffer alive, and
+# the import's real peak is then bounded by that buffer, not by the count; a producer's allocator may also keep the memory
+# of batches it freed (a pool), which is the producer's, before and after the import. A length is all a producer states
+# about its buffers, so a stream claiming more is refused as malformed (IMPORT_MALFORMED): either its lengths run past its
+# buffers (a 3-row null column relabelled 2^31 rows) or the table is too large to import whole, which no reader table
+# should be.
 
 comptime IMPORT_MALFORMED = 1
 comptime IMPORT_PRODUCER = 2
@@ -601,11 +607,12 @@ comptime IMPORT_MAX_ROWS = 1 << 31
 comptime IMPORT_MAX_BYTES = 1 << 34            # 16 GiB: the most memory one imported table may take (import_budget)
 comptime IMPORT_BUDGET_ENV = "OMXCORE_IMPORT_BUDGET"  # for tests: a smaller budget in bytes (read once a stream; it never raises one)
 comptime IMPORT_MAX_COLUMNS = 65536
-comptime HELD_BATCH_COST = 128  # F-241d: a batch held until the stream ends: its calloc'd ArrowArray (80 bytes, 96 with malloc's header) and its
-                                # slot in the held list (8, grown by doubling: up to 24 with the freed buffers the allocator keeps)
-comptime PRODUCER_ARRAY_COST = 1536  # F-241e: the producer's memory for each array of a held batch beyond the buffers its rows state (its
-                                    # struct, export state, buffer objects and padding): pyarrow batches made on demand, 0.76 .. 1.21 KB an
-                                    # array measured at the peak (100k one-row batches), counted as 1.5 KB
+comptime PRODUCER_ARRAY_COST = 1640  # F-241e / F-247: the producer's memory for each array of the batch in hand beyond the buffers its rows
+                                    # state (its struct, export state, buffer objects and padding): pyarrow batches 0.76 .. 1.21 KB an array,
+                                    # DuckDB's ~1.6 KB (measured at the peak, 100k one-row batches held), counted as 1.6 KB
+comptime GROW_PIECE = 1 << 22      # F-247: bytes of a column's old buffer copied before their pages go back to the OS (_grow)
+comptime _HUGE = 1 << 21           # a transparent huge page (Linux, `always` here): a list past it is resident in such pages
+comptime _PAGE = 16384             # the pages given back are aligned to 16 KB (Apple arm64's page; a multiple of Linux's 4 KB)
 comptime WORD_COST = 192   # F-241d: bytes a new word costs beside 2x its own (List[String] slot, Dict entry and index, both grown by doubling,
                            # their freed buffers kept by the allocator); measured at the peak, 0.5M .. 25M words (decision D-W241d-1)
 comptime IMPORT_MAX_WORD = 1 << 30
@@ -665,6 +672,7 @@ struct _Budget(Movable):
     """One stream's memory budget: `limit` bytes in all, `used` of them taken so far (see "The memory budget" above)."""
     var limit: Int
     var used: Float64
+    var batch: Float64                                     # F-247: the share of `used` that is the batch in hand (given back on its release)
     var lowered: Bool                                      # by IMPORT_BUDGET_ENV
 
     def __init__(out self):
@@ -680,6 +688,7 @@ struct _Budget(Movable):
             except:
                 pass                                       # not a number: the real budget stands
         self.used = 0.0
+        self.batch = 0.0
 
     def over(self, bytes: Float64) -> Bool:
         """Whether `bytes` more would take the total past the limit (the caller then builds its message and refuses)."""
@@ -688,8 +697,8 @@ struct _Budget(Movable):
     def refuse(self, what: String, bytes: Float64, mut why: Int) raises:
         """Refuses (IMPORT_MALFORMED) `bytes` more: always raises."""
         why = IMPORT_MALFORMED
-        raise Error(what + " would take " + _gib(bytes) + " more, " + _gib(self.used + bytes) + " in all (the producer's " +
-                    "batches held until the stream ends and the engine's columns), more than the import's budget of " +
+        raise Error(what + " would take " + _gib(bytes) + " more, " + _gib(self.used + bytes) + " in all (the engine's " +
+                    "columns and the batch being copied), more than the import's budget of " +
                     _gib(Float64(self.limit)) +
                     (String(" (lowered by ") + IMPORT_BUDGET_ENV + ")" if self.lowered else
                      String(" (half this machine's memory, at most 16 GiB)")) +
@@ -802,11 +811,9 @@ struct _Spec(Copyable, Movable):
     var col: Int
     var what: String        # "column `name`", for messages
     var what_kid: String    # "column `name`'s values" (a vector's child) / "'s dictionary"
-    var dict_offs: Int      # F-241e: the last dictionary checked and counted (its offsets and data buffers, offset, length,
-    var dict_data: Int      # validity): a batch sharing it (pyarrow's batches of one table do) is not counted again
-    var dict_at: Int
-    var dict_len: Int
-    var dict_valid: Int
+    var memo: List[UInt8]   # F-247: a copy of the last dictionary checked whole (its offsets, then its text bytes; one without
+    var memo_len: Int       # NULLs), its words (-1: none): a batch whose dictionary holds the same bytes skips the word checks
+    var memo_obytes: Int    # (compared by content, never by address: the batch that held it is released)
 
     def __init__(out self, name: String, fmt: String):
         self.name = name
@@ -821,11 +828,9 @@ struct _Spec(Copyable, Movable):
         self.col = -1
         self.what = "column `" + name + "`"
         self.what_kid = self.what + "'s values"
-        self.dict_offs = -1
-        self.dict_data = -1
-        self.dict_at = -1
-        self.dict_len = -1
-        self.dict_valid = -1
+        self.memo = List[UInt8]()
+        self.memo_len = -1
+        self.memo_obytes = 0
 
 
 def _int_format(f: String, mut sp: _Spec) -> Bool:
@@ -1094,7 +1099,7 @@ def _word_of(offs: Int, data: Int, wide: Bool, k: Int) -> String:
 
 def _push_wide(mut t: Table, c: Int, lo: Int64, hi: Int64, valid: Bool):
     """A DECIMAL value of 128 bits: the column becomes wide (F-192: `high` one a row) on the first that int64 cannot hold (its
-    `high` then reserved once at `values`' capacity, the stream's rows: counted with the rows, _row_bytes)."""
+    `high` then reserved at `values`' capacity, grown with it after: counted with the rows, _row_bytes)."""
     ref col = t.cols[c]
     var wide = len(col.high) > 0
     if valid and hi != (lo >> 63) and not wide:
@@ -1107,15 +1112,36 @@ def _push_wide(mut t: Table, c: Int, lo: Int64, hi: Int64, valid: Bool):
         col.high.append(hi if valid else 0)
 
 
-def _held(mut bud: _Budget, sp: _Spec, shown: Int, bytes: Int, pre: StaticString, post: StaticString, batch: Int,
-          mut why: Int) raises:
-    """Counts `bytes` of the producer's buffers that batch `batch` keeps alive until the stream ends (F-241e); the message
-    (`column x's <pre><shown><post>`) is built only to refuse."""
+def _batch_bytes(mut bud: _Budget, sp: _Spec, shown: Int, bytes: Int, pre: StaticString, post: StaticString, batch: Int,
+                 mut why: Int) raises:
+    """Counts `bytes` of the producer's buffers that batch `batch` reaches (each from its start to the end of the batch's rows),
+    alive until the batch is released (F-247: given back then); the message (`column x's <pre><shown><post>`) is built only to
+    refuse."""
     var b = Float64(bytes)
     if bud.over(b):
         bud.refuse(sp.what + "'s " + String(pre) + String(shown) + String(post) + " in batch " + String(batch) +
-                   " (the producer's, held until the stream ends)", b, why)
+                   " (the producer's buffers it reaches, from their start)", b, why)
     bud.used += b
+    bud.batch += b
+
+
+def _remember(mut sp: _Spec, offs: Int, obytes: Int, data: Int, dbytes: Int, keep: Bool, words: Int, mut bud: _Budget):
+    """The dictionary just checked kept as the column's memo (counted while kept), when it has no NULLs and fits the budget;
+    otherwise the memo is dropped (it is only a shortcut: no refusal)."""
+    bud.used -= Float64(len(sp.memo))
+    sp.memo = List[UInt8]()
+    sp.memo_len = -1
+    sp.memo_obytes = 0
+    var size = obytes + dbytes
+    if not keep or bud.over(Float64(size)):
+        return
+    sp.memo = List[UInt8](unsafe_uninit_length=size)
+    unsafe_memcpy(dest=sp.memo.unsafe_ptr(), src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=offs), count=obytes)
+    if dbytes > 0:
+        unsafe_memcpy(dest=sp.memo.unsafe_ptr() + obytes, src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=data), count=dbytes)
+    sp.memo_len = words
+    sp.memo_obytes = obytes
+    bud.used += Float64(size)
 
 
 def _vector_rows(mut bud: _Budget, sp: _Spec, rows: Int, mut why: Int) raises:
@@ -1141,9 +1167,12 @@ def _first_width(mut bud: _Budget, mut sp: _Spec, d: Int, before: Int, mut why: 
 
 def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, batch: Int, mut bud: _Budget, mut why: Int) raises:
     """Rows [poff, poff + n) of column array `a` (a child of batch `batch`, whose offset is poff) checked whole as the batch
-    arrives, before the next is pulled (F-241e): structure, offsets, UTF-8, dictionary indices, a list's widths, NULLs inside
-    vectors, uint64 range; and its buffers counted as held (only what its rows state: values, validity, offsets, text bytes,
-    vector floats, a dictionary once while batches share it), then the engine's vector floats. Nothing is copied here."""
+    arrives, before any of it is copied (F-241e): structure, offsets, UTF-8, dictionary indices (its dictionary checked whole
+    unless its bytes equal the column's memo of the last one checked: never by address, as a released batch's addresses may
+    come back holding another), a list's widths, NULLs inside vectors, uint64
+    range; and the producer's buffers counted to their reach (F-247: each from its start to the end of the batch's rows,
+    offset + length: values, validity, offsets, text bytes to the last offset, vector floats, the dictionary), then the
+    engine's vector floats. Nothing is copied here."""
     ref what = sp.what
     var src = sp.src
     var nb = 2
@@ -1163,13 +1192,13 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
     if src == _F_NULL:
         return
     var valid = nd.validity(what, why)
-    var vbytes = (n + 7) // 8 if valid != 0 else 0
+    var vbytes = (base + n + 7) // 8 if valid != 0 else 0          # every buffer's reach: from its start to the batch's last row
     if src == _F_TEXT:
         var w = 8 if sp.text_wide else 4
         var offs = nd.buffer(1)
         var last = _offsets(offs, w, base, n, _MAX_LEN, what, why)
         var tbytes = last - Int(_int_at(offs, base, w, True))
-        _held(bud, sp, tbytes, vbytes + (n + 1) * w + tbytes, "", " text bytes (with offsets and validity)", batch, why)
+        _batch_bytes(bud, sp, tbytes, vbytes + (base + n + 1) * w + last, "", " text bytes (with offsets and validity)", batch, why)
         var data = nd.data(2, tbytes, what, why)
         for i in range(n):
             if valid == 0 or _bit_at(valid, base + i):
@@ -1183,28 +1212,39 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
             why = IMPORT_MALFORMED
             raise Error(what + "'s dictionary holds " + String(d.length) + " words (at most " + String(IMPORT_MAX_ROWS) + ")")
         var doffs = d.buffer(1)
-        var ddata = d.buffer(2)
         var dvalid = d.validity(sp.what_kid, why)
-        if doffs != sp.dict_offs or ddata != sp.dict_data or d.offset != sp.dict_at or d.length != sp.dict_len or dvalid != sp.dict_valid:
-            # a dictionary not seen yet (pyarrow shares one across batches: counted and checked once)
-            var dheld = (d.length + 1) * dw + ((d.length + 7) // 8 if dvalid != 0 else 0)
-            if bud.over(Float64(dheld) + Float64(d.length) * 8.0):            # and room for its remap while a batch is copied
-                bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
-                           Float64(dheld) + Float64(d.length) * 8.0, why)
-            bud.used += Float64(dheld)
-            var dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
-            var dbytes = dlast - Int(_int_at(doffs, d.offset, dw, True))
-            _held(bud, sp, dbytes, dbytes, "dictionary's ", " text bytes", batch, why)
-            ddata = d.data(2, d.length, sp.what_kid, why)
+        # counted with every batch, and checked unless it holds the same bytes as the column's memo of the last one checked
+        # (pyarrow's batches of one table share one): compared by content, as the batch that held it is released
+        var dheld = (d.offset + d.length + 1) * dw + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
+        if bud.over(Float64(dheld) + Float64(d.length) * 8.0):            # and room for its remap while the batch is copied
+            bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
+                       Float64(dheld) + Float64(d.length) * 8.0, why)
+        bud.used += Float64(dheld)
+        bud.batch += Float64(dheld)
+        if doffs == 0:
+            why = IMPORT_MALFORMED
+            raise Error(sp.what_kid + ": its offsets buffer is NULL")
+        var obytes = (d.length + 1) * dw
+        var same = False                                   # the dictionary checked last, byte for byte (no NULLs in either)
+        if dvalid == 0 and d.length == sp.memo_len and obytes == sp.memo_obytes and d.buffer(2) != 0:
+            var mp = Int(sp.memo.unsafe_ptr())
+            if external_call["memcmp", Int32](doffs + d.offset * dw, mp, obytes) == 0:
+                var first = Int(_int_at(doffs, d.offset, dw, True))
+                same = external_call["memcmp", Int32](d.buffer(2) + first, mp + obytes, len(sp.memo) - obytes) == 0
+        var dlast: Int
+        if same:                                           # its offsets and words are the ones checked: valid
+            dlast = Int(_int_at(doffs, d.offset + d.length, dw, True))
+        else:
+            dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
+        var dbytes = dlast - Int(_int_at(doffs, d.offset, dw, True))
+        _batch_bytes(bud, sp, dbytes, dlast, "dictionary's ", " text bytes", batch, why)
+        var ddata = d.data(2, d.length, sp.what_kid, why)
+        if not same:
             for k in range(d.length):
                 if dvalid == 0 or _bit_at(dvalid, d.offset + k):
                     _word_ok(doffs, ddata, sp.text_wide, d.offset + k, sp.what_kid, why)
-            sp.dict_offs = doffs
-            sp.dict_data = ddata
-            sp.dict_at = d.offset
-            sp.dict_len = d.length
-            sp.dict_valid = dvalid
-        _held(bud, sp, n, vbytes + n * sp.width, "", " dictionary indices (with validity)", batch, why)
+            _remember(sp, doffs + d.offset * dw, obytes, ddata + dlast - dbytes, dbytes, dvalid == 0, d.length, bud)
+        _batch_bytes(bud, sp, n, vbytes + (base + n) * sp.width, "", " dictionary indices (with validity)", batch, why)
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
                 continue
@@ -1221,16 +1261,19 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
         var offs = 0
         var floats: Int
         var obytes = 0
+        var kreach: Int                                     # the child's floats from its buffer's start to the batch's last
         if src == _F_FSL:
             kid.need((base + n) * sp.dim, sp.what_kid, why)
             floats = n * sp.dim
+            kreach = kid.offset + (base + n) * sp.dim
         else:
             offs = nd.buffer(1)
             var last = _offsets(offs, sp.width, base, n, kid.length, what, why)
             floats = last - Int(_int_at(offs, base, sp.width, True))
-            obytes = (n + 1) * sp.width
-        _held(bud, sp, floats, vbytes + obytes + floats * esize + ((floats + 7) // 8 if kvalid != 0 else 0), "",
-              " vector values (with offsets and validity)", batch, why)
+            obytes = (base + n + 1) * sp.width
+            kreach = kid.offset + last
+        _batch_bytes(bud, sp, floats, vbytes + obytes + kreach * esize + ((kreach + 7) // 8 if kvalid != 0 else 0), "",
+                     " vector values (with offsets and validity)", batch, why)
         if vals == 0 and kid.length > 0:
             why = IMPORT_MALFORMED
             raise Error(sp.what_kid + ": buffer 1 is NULL")
@@ -1261,17 +1304,18 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
         return
     var data = nd.data(1, n, what, why)
     var vb: Int
+    var reach = base + n
     if src == _F_BOOL:
-        vb = (n + 7) // 8
+        vb = (reach + 7) // 8
     elif src == _F_INT or src == _F_UINT:
-        vb = n * sp.width
+        vb = reach * sp.width
     elif src == _F_F32 or src == _F_DATE32:
-        vb = n * 4
+        vb = reach * 4
     elif src == _F_DEC:
-        vb = n * 16
+        vb = reach * 16
     else:
-        vb = n * 8
-    _held(bud, sp, n, vbytes + vb, "", " values (with validity)", batch, why)
+        vb = reach * 8
+    _batch_bytes(bud, sp, n, vbytes + vb, "", " values (with validity)", batch, why)
     if src == _F_UINT and sp.width == 8:
         for i in range(n):
             var k = base + i
@@ -1301,8 +1345,8 @@ def _valid_of(a: Int) -> Int:
 
 
 def _copy_column(mut t: Table, sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _Budget, mut why: Int) raises:
-    """Rows [poff, poff + n) of column array `a` appended to the table: checked whole by _check_column when its batch arrived,
-    so only the budget (new words, a dictionary's remap) can refuse here."""
+    """Rows [poff, poff + n) of column array `a` appended to the table (its lists grown already, _make_room): checked whole by
+    _check_column when its batch arrived, so only the budget (new words, a dictionary's remap) can refuse here."""
     var src = sp.src
     var c = sp.col
     if src == _F_NULL:
@@ -1352,13 +1396,23 @@ def _copy_column(mut t: Table, sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _B
         var esize = 8 if sp.f64 else 4
         var offs = _get(bufs, 1) if src == _F_LIST else 0
         ref col = t.cols[c]
+        if sp.dim > 0 and col.dim != sp.dim:                # a list's width, known from this batch on: the NULL rows before
+            col.dim = sp.dim                                # it (no width then) get their zeros now (counted by _first_width)
+            for _ in range(len(col.values) * sp.dim - len(col.vecs)):
+                col.vecs.append(0)
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
-                for _ in range(sp.dim):
-                    col.vecs.append(0)
+                col.vecs.resize(len(col.vecs) + sp.dim, 0)
                 col.push(0, False)
                 continue
             var at = (base + i) * sp.dim if src == _F_FSL else Int(_int_at(offs, base + i, sp.width, True))
+            if not sp.f64:                                  # float32 rows copied whole (the room was made: no regrow here)
+                var at_end = len(col.vecs)
+                col.vecs.resize(unsafe_uninit_length=at_end + sp.dim)
+                unsafe_memcpy(dest=col.vecs.unsafe_ptr() + at_end,
+                              src=UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=vals + 4 * (koff + at)), count=sp.dim)
+                col.push(0, True)
+                continue
             for j in range(sp.dim):
                 var e = koff + at + j
                 if sp.f64:
@@ -1411,7 +1465,7 @@ def _row_bytes(sp: _Spec) -> Int:
 def _batch_rows(mut specs: List[_Spec], a: Int, rows_before: Int, batch: Int, per_row: Int, mut bud: _Budget,
                 mut why: Int) raises -> Int:
     """Batch `batch` (a struct array, one child a column) checked whole as it arrives, before the next is pulled (F-241e), and
-    counted: its rows in the engine (`per_row`, the columns' _row_bytes), then each column's checks, its held buffers and its
+    counted: its rows in the engine (`per_row`, the columns' _row_bytes), then each column's checks, the producer buffers it reaches and its
     vector floats (_check_column). Returns its rows."""
     var nd = _Node(a, "a batch", 1, len(specs), why)
     if nd.nulls > 0:
@@ -1431,16 +1485,70 @@ def _batch_rows(mut specs: List[_Spec], a: Int, rows_before: Int, batch: Int, pe
     return n
 
 
-def _reserve(mut t: Table, specs: List[_Spec], rows: Int):
-    """Every column's lists allocated once for the stream's `rows` (all counted already, as each batch arrived): appends never
-    grow them (F-241d)."""
+def _give_back(lo: Int, hi: Int):
+    """The whole pages inside [lo, hi) handed back to the OS: their bytes are dead (a buffer about to be freed), and Mojo's
+    allocator would keep them resident (F-247)."""
+    var a = (lo + _PAGE - 1) // _PAGE * _PAGE
+    var b = hi // _PAGE * _PAGE
+    if b > a:
+        comptime if CompilationTarget.is_linux():
+            _ = external_call["madvise", Int32](a, b - a, Int32(4))           # MADV_DONTNEED
+        else:
+            _ = external_call["madvise", Int32](a, b - a, Int32(7))           # MADV_FREE_REUSABLE (Darwin)
+
+
+def _grow[dt: DType](mut xs: List[Scalar[dt]], need: Int, sp: _Spec, part: StaticString, mut bud: _Budget, mut why: Int) raises:
+    """`xs` with room for `need` values (F-247): a regrow (2x: the untouched half is not resident) copies the old buffer in GROW_PIECE pieces and
+    gives each copied piece's pages back before the old buffer is freed, so the peak is the values plus one piece, not the
+    old buffer kept by the allocator beside the new one; the piece in flight must fit the budget (the values are counted
+    already, with their rows)."""
+    var cap = xs.capacity()
+    if cap >= need:
+        return
+    var sz = size_of[Scalar[dt]]()
+    var n = len(xs)
+    var flight = Float64(min(n * sz, GROW_PIECE) + 2 * _PAGE)
+    if bud.over(flight):
+        bud.refuse(sp.what + "'s " + String(part) + " grown past " + String(cap) + " (a piece of the old buffer in flight)", flight, why)
+    var nc = max(need, max(cap * 2, 16))
+    if cap * sz < _HUGE and nc * sz >= _HUGE:            # past 2 MB the list is touched in huge pages: its last one counted
+        if bud.over(Float64(_HUGE)):                      # whole, once (a list's capacity crosses this once)
+            bud.refuse(sp.what + "'s " + String(part) + " grown past " + String(cap) + " (its last huge page)", Float64(_HUGE), why)
+        bud.used += Float64(_HUGE)
+    var old = xs^
+    xs = List[Scalar[dt]](unsafe_uninit_length=nc)       # untouched pages are not resident
+    xs.resize(n, 0)                                       # the length back to the values held (the capacity stays)
+    var p = Int(old.unsafe_ptr())
+    var per = max(GROW_PIECE // sz, 1)
+    var done = (p + _PAGE - 1) // _PAGE * _PAGE           # given back up to here
+    var i = 0
+    while i < n:
+        var k = min(per, n - i)
+        unsafe_memcpy(dest=xs.unsafe_ptr() + i, src=old.unsafe_ptr() + i, count=k)
+        var upto = (p + (i + k) * sz) // _PAGE * _PAGE
+        if upto > done:
+            _give_back(done, upto)
+            done = upto
+        i += k
+    _ = old^
+
+
+def _make_room(mut t: Table, specs: List[_Spec], a: Int, rows: Int, mut bud: _Budget, mut why: Int) raises:
+    """Every column's lists grown to hold the stream's first `rows` rows before batch `a` is copied (F-247): values, the
+    validity bitmap when the column has one or the batch may add a NULL, a wide DECIMAL's upper words, a vector's floats."""
+    var kids = _get(a, _A_CHILDREN)
     for i in range(len(specs)):
-        ref col = t.cols[specs[i].col]
-        col.values.reserve(rows)
-        col.validity.reserve((rows + 7) // 8)
-        if (specs[i].src == _F_FSL or specs[i].src == _F_LIST) and specs[i].dim > 0:
-            col.dim = specs[i].dim
-            col.vecs.reserve(rows * specs[i].dim)
+        ref sp = specs[i]
+        ref col = t.cols[sp.col]
+        _grow(col.values, rows, sp, "values", bud, why)
+        var kid = _get(kids, i)
+        var nullable = sp.src == _F_NULL or _valid_of(kid) != 0 or (sp.src == _F_DICT and _valid_of(_get(kid, _A_DICTIONARY)) != 0)
+        if len(col.validity) > 0 or nullable:
+            _grow(col.validity, (rows + 7) // 8, sp, "validity", bud, why)
+        if len(col.high) > 0:
+            _grow(col.high, rows, sp, "upper words", bud, why)
+        if (sp.src == _F_FSL or sp.src == _F_LIST) and sp.dim > 0:
+            _grow(col.vecs, rows * sp.dim, sp, "vector floats", bud, why)
 
 
 def _batch(mut t: Table, specs: List[_Spec], a: Int, mut bud: _Budget, mut why: Int) raises:
@@ -1450,15 +1558,6 @@ def _batch(mut t: Table, specs: List[_Spec], a: Int, mut bud: _Budget, mut why: 
     var kids = _get(a, _A_CHILDREN)
     for c in range(len(specs)):
         _copy_column(t, specs[c], _get(kids, c), poff, n, bud, why)
-
-
-def _release_held(mut held: List[Int]):
-    """Releases (when get_next filled it) and frees every batch still held (those not copied yet)."""
-    for i in range(len(held)):
-        if held[i] != 0:
-            _release_at(held[i], _A_RELEASE)
-            _free(held[i])
-            held[i] = 0
 
 
 def _last_error(stream: Int) -> String:
@@ -1534,50 +1633,47 @@ def _import(stream: Int, mut why: Int) raises -> Table:
             per_row += _row_bytes(sp)
             arrays += 2 if sp.src == _F_FSL or sp.src == _F_LIST or sp.src == _F_DICT else 1
             specs.append(sp^)
-        var held_cost = Float64(HELD_BATCH_COST + arrays * PRODUCER_ARRAY_COST)
+        var arrays_cost = Float64(arrays * PRODUCER_ARRAY_COST)
         var rows = 0
+        var batches = 0
         var bud = _Budget()
-        # F-241d: every batch is held (get_next fills a new struct each time) until the stream ends, so each column is allocated
-        # once at the stream's rows; growing it batch by batch left each freed buffer with the allocator (1.9x the values at 16).
-        # F-241e: each batch is checked whole and its buffers counted as it arrives, before the next is pulled: they are all
-        # alive together with the engine's columns, so the count covers producer + engine (F-247 copies on arrival instead).
-        var held = List[Int]()
-        try:
-            while True:
-                var keep = external_call["calloc", Int](1, ARRAY_BYTES)
-                if keep == 0:
-                    raise Error("out of memory importing an Arrow stream")
-                held.append(keep)                          # (freed by _release_held on a refusal)
-                var r2 = _fn[_FnNext](gn)(stream, keep)
-                if r2 != 0:
-                    raise _producer_failed(stream, "get_next", r2, why)
-                if _get(keep, _A_RELEASE) == 0:
-                    _free(keep)                            # the end of the stream
-                    _ = held.pop()
-                    break
-                if len(held) > IMPORT_MAX_BATCHES:
+        # F-247: one batch at a time, in the one struct `a`: pulled, checked whole and counted (_batch_rows), the columns grown
+        # (_make_room), copied (_batch) and released before the next is pulled, so what is alive is the engine's columns and
+        # the batch in hand; its share of the count is given back on its release.
+        while True:
+            for w in range(ARRAY_BYTES // 8):
+                _set(a, w, 0)                              # a failing get_next leaves nothing to release
+            var r2 = _fn[_FnNext](gn)(stream, a)
+            if r2 != 0:
+                raise _producer_failed(stream, "get_next", r2, why)
+            if _get(a, _A_RELEASE) == 0:
+                break                                      # the end of the stream
+            try:
+                batches += 1
+                if batches > IMPORT_MAX_BATCHES:
                     why = IMPORT_MALFORMED
                     raise Error("the stream holds more than " + String(IMPORT_MAX_BATCHES) + " batches: refused")
-                if bud.over(held_cost):
-                    bud.refuse("batch " + String(len(held)) + " held until the stream ends (its " + String(arrays) +
-                               " arrays' structs and the producer's state for them)", held_cost, why)
-                bud.used += held_cost
-                rows += _batch_rows(specs, keep, rows, len(held), per_row, bud, why)
-            for i in range(len(specs)):
-                if specs[i].src == _F_LIST and specs[i].dim == 0:
-                    if rows > 0:
-                        why = IMPORT_MALFORMED
-                        raise Error(specs[i].what + ": every row is NULL, so its vectors' width is unknown")
-                    t.cols[specs[i].col].dim = 1
-            _reserve(t, specs, rows)
-            for i in range(len(held)):
-                _batch(t, specs, held[i], bud, why)
-                _release_at(held[i], _A_RELEASE)               # released once copied (all were alive together until now)
-                _free(held[i])
-                held[i] = 0
-        except e:
-            _release_held(held)
-            raise e^
+                if bud.over(arrays_cost):
+                    bud.refuse("batch " + String(batches) + " (the producer's state for its " + String(arrays) + " arrays)",
+                               arrays_cost, why)
+                bud.used += arrays_cost
+                bud.batch += arrays_cost
+                var n = _batch_rows(specs, a, rows, batches, per_row, bud, why)
+                _make_room(t, specs, a, rows + n, bud, why)
+                _batch(t, specs, a, bud, why)
+                rows += n
+            except e:
+                _release_at(a, _A_RELEASE)                 # the batch in hand, once (those before it are released already)
+                raise e^
+            _release_at(a, _A_RELEASE)                     # released once copied, before the next is pulled
+            bud.used -= bud.batch
+            bud.batch = 0.0
+        for i in range(len(specs)):
+            if specs[i].src == _F_LIST and specs[i].dim == 0:
+                if rows > 0:
+                    why = IMPORT_MALFORMED
+                    raise Error(specs[i].what + ": every row is NULL, so its vectors' width is unknown")
+                t.cols[specs[i].col].dim = 1
         t.check()
         _release_at(s, _S_RELEASE)
         _free(s)
