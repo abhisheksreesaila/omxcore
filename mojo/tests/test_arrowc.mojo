@@ -7,7 +7,8 @@
 from std.ffi import external_call
 from std.memory import Pointer
 from omxcore.table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
-from omxcore.arrowc import export_schema, export_array, release_schema, release_array, column_data, SCHEMA_BYTES, ARRAY_BYTES
+from omxcore.arrowc import export_schema, export_array, release_schema, release_array, column_data, SCHEMA_BYTES, ARRAY_BYTES, page_size
+from std.sys import CompilationTarget
 
 
 def expect(cond: Bool, what: String) raises:
@@ -177,7 +178,19 @@ def test_chunks() raises:
     external_call["free", NoneType](b)
 
 
+def test_page_size() raises:
+    """F-247b: the import's give-back aligns to the machine's page (sysconf), never a fixed 16 KB: 4 KB on x86-64 Linux, 16 KB
+    on Apple arm64, a power of two either way."""
+    var p = page_size()
+    expect(p >= 4096 and (p & (p - 1)) == 0, "page size " + String(p) + " is a power of two of 4 KB or more")
+    comptime if CompilationTarget.is_linux() and CompilationTarget.is_x86():
+        expect(p == 4096, "x86-64 Linux pages are 4 KB, got " + String(p))
+    comptime if CompilationTarget.is_macos() and CompilationTarget.is_apple_silicon():
+        expect(p == 16384, "Apple arm64 pages are 16 KB, got " + String(p))
+
+
 def main() raises:
+    test_page_size()
     test_schema()
     test_array_and_lifetime()
     test_chunks()

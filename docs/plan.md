@@ -313,13 +313,13 @@ Needs: F-241e · Touches: mojo/omxcore/arrowc.mojo · Decisions: D-W247-1 .. D-W
 - [x] every test of tests/test_robot_arrow_import.py passing; two assertions that encoded F-241e's holding changed (the refusal's "held until the stream ends" text, and "peak > 50 MB" for a stream that now peaks at 36 MB: D-W247-4); 6 new tests (slices with offset count their reach, offset slices over many batches, A/B/A dictionaries, in-memory 9 bytes a row, pq.iter_batches under a tight budget): 91 pass.
 
 
-## F-247b the Arrow import: dictionaries memoised in O(1), the real page size, fewer regrows [in progress 2026-11-15] (from the F-247 re-review)
+## F-247b the Arrow import: dictionaries memoised in O(1), the real page size, fewer regrows [built 2026-11-15, awaiting review] (from the F-247 re-review)
 Needs: F-247 · Touches: mojo/omxcore/arrowc.mojo, tests/test_robot_arrow_import.py, docs/c-api.md, include/omxcore_robot.h
-- [ ] a dictionary with a NULL entry is memoised like one without (validity kept and compared): `dictcost.py 100000 1000 x` back near F-241e's 0.14 s (F-247: 1.22 s)
-- [ ] a large dictionary shared by many batches costs O(1) a batch, not a memcmp of the whole dictionary (e.g. keep the moved dictionary ArrowArray until it changes): `dictcost.py 2000000 500` back near 0.18 s (F-247: 1.44 s); memory still counted
-- [ ] the give-back uses the page size read with sysconf, never a hard-coded 16 KB
-- [ ] growth past a size grows by more than 2x (unwritten pages cost only address space): 1M x 768 in 50 batches back near F-241e's 0.56 s (F-247: 1.08 s), int64 50M near 0.79 s; peak <= counted still holds for the F-247 table
-- [ ] wording: "exceeds the total by up to that buffer" in the header, c-api.md and arrowc.mojo; `test_held_batches_count_...` renamed and its docstring fixed
+- [x] a dictionary with a NULL entry is memoised like one without (validity kept and compared): `dictcost.py 100000 1000 x` back near F-241e's 0.14 s (F-247: 1.22 s). Now 0.022 s (was 1.38 here): the dictionary is held and told by its addresses, its validity buffer among them (D-W247b-1)
+- [x] a large dictionary shared by many batches costs O(1) a batch, not a memcmp of the whole dictionary (e.g. keep the moved dictionary ArrowArray until it changes): `dictcost.py 2000000 500` back near 0.18 s (F-247: 1.44 s); memory still counted. Now 0.032 s (was 1.31 here): moved out and held with its remap, counted while held, released once on every path; byte-compare fallback kept against the held one (D-W247b-1, -2)
+- [x] the give-back uses the page size read with sysconf, never a hard-coded 16 KB (page_size(), test_arrowc.mojo; D-W247b-3)
+- [x] growth past a size grows by more than 2x (unwritten pages cost only address space): 1M x 768 in 50 batches back near F-241e's 0.56 s (F-247: 1.08 s), int64 50M near 0.79 s; peak <= counted still holds for the F-247 table. 8x from 32 MB, capped at the budget, one huge page counted per 8x regrow: vectors 1.09 -> 0.45 .. 0.51 s, int64 0.92 -> 0.84 .. 0.86 s; table rerun (D-W247b-4, -5)
+- [x] wording: "exceeds the total by up to that buffer" in the header, c-api.md and arrowc.mojo; `test_held_batches_count_...` renamed and its docstring fixed (now test_a_stream_of_pool_batches_imports_under_no_budget_below_its_real_peak; robotics-c-api.html regenerated)
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.

@@ -631,11 +631,12 @@ const char *omx_dataset_info_json(omx_dataset *d);
  * most 16 GiB, checked before each allocation: the engine's columns (each row's values and validity, each vector row's
  * floats, NULL rows included, each distinct word at 2 x its bytes + 192) and the batch in hand (1.6 KB an array of it for
  * the producer's state, and each buffer it states from the buffer's start to the end of its rows, offset + length, so a
- * slice counts its reach), given back when the batch is released. A batch's values are not read before its rows fit
+ * slice counts its reach), given back when the batch is released (a dictionary is held, counted, until a batch brings
+ * another: batches sharing one cost their rows only). A batch's values are not read before its rows fit
  * (OMX_E_FORMAT: lengths past their buffers cannot be told from a table too large to import whole; OMXCORE_IMPORT_BUDGET, in
  * bytes, lowers the budget, for tests). The total does not see memory the producer keeps that the batch in hand does not
- * state: a batch that is a view into a much larger buffer (offset 0) keeps that buffer alive, so the peak is then bounded by
- * that buffer, not the total; a reader's own chunks, pages and read-ahead are the producer's (docs/c-api.md has the
+ * state: a batch that is a view into a much larger buffer (offset 0) keeps that buffer alive, so the peak then exceeds the
+ * total by up to that buffer; a reader's own chunks, pages and read-ahead are the producer's (docs/c-api.md has the
  * measured peaks). */</span>
 omx_status  omx_result_from_arrow_stream(struct ArrowArrayStream *stream, omx_result **out);
 </pre>
