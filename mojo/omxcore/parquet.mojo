@@ -819,6 +819,33 @@ def descriptor_named(path: String) -> Int:
     return n
 
 
+def _descriptor_ready(fd: Int, path: String) raises:
+    """F-231h: a descriptor the writer writes through (`/dev/fd/N`, `/proc/self/fd/N`) is an empty file (or a pipe or a device with no
+    size), and is written from byte 0. A file with bytes in it is refused, left as it is (its offset too): written from the start it
+    would keep its old tail past the footer (`bad varint` on read), and with O_APPEND the rows go after the old bytes and the footer's
+    offsets miss them (`no PAR1 magic`). Only lseek, no fcntl / fstat / ftruncate: the Mac app's libSystem stub has lseek (D-W231h-1).
+    A descriptor not open for writing fails at the first write (EBADF), before any byte is written."""
+    var at = -1
+    try:
+        at = file_seek(fd, 0, 1)
+    except:
+        return                                           # (a pipe or a socket: no offset, written as a stream)
+    var size = 0
+    try:
+        size = file_seek(fd, 0, 2)
+    except:
+        size = 0
+    if size > 0:
+        try:
+            _ = file_seek(fd, at, 0)                     # (the caller's offset as it was)
+        except:
+            pass
+        raise Error("couldn't write `" + path + "`: descriptor " + String(fd) + " is open on a file that is not empty (" + String(size) +
+                    " bytes); the Parquet writer writes a descriptor's file only when it is empty: open it truncated (O_TRUNC, `3>file`), " +
+                    "or name the file itself")
+    _ = file_seek(fd, 0, 0)
+
+
 struct ParquetWriter(Movable):
     """A Parquet file written one row group at a time (F-147): the row groups go to a temporary file as they are
     given, so the memory is one group, whatever the file's size; `finish` writes the footer and renames the file into
@@ -883,13 +910,7 @@ struct ParquetWriter(Movable):
         if self.dup:
             self.file = FileHandle()
             self.fd = named_fd                           # (the caller's: written through, never closed here; a closed one fails the first write)
-            var at = 0
-            try:
-                at = file_seek(self.fd, 0, 1)
-            except:
-                pass                                     # (a pipe: no offset, fine)
-            if at > 0:                                   # (a file: from its start, or the footer's offsets lie)
-                raise Error("couldn't write `" + path + "`: descriptor " + String(named_fd) + " is not at the start of its file")
+            _descriptor_ready(self.fd, path)
         else:
             try:
                 self.file = open(self.tmp, "w")
@@ -999,6 +1020,15 @@ struct ParquetWriter(Movable):
         _put32(tail, footer)
         tail.extend([UInt8(0x50), UInt8(0x41), UInt8(0x52), UInt8(0x31)])
         _put_bytes(self.fd, tail, self.path)
+        if self.dup:                                     # F-231h: every byte went where the footer says (another writer on the file, or
+            var at = -1                                  # an O_APPEND set after the check, moves the end)
+            try:
+                at = file_seek(self.fd, 0, 1)
+            except:
+                pass                                     # (a pipe: no offset)
+            if at >= 0 and at != self.offset + len(tail):
+                raise Error("couldn't write `" + self.path + "`: descriptor " + String(self.fd) + "'s file changed while it was written " +
+                            "(its end is at byte " + String(at) + ", the footer's at " + String(self.offset + len(tail)) + ")")
         self._close()
         var dest = self.path
         if self.tmp != self.path and external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:
@@ -3099,7 +3129,8 @@ def _decode_page(mut p: _Page, ctx: _Ctx, leaf: _Leaf, dst: Int, tbl: Int) raise
                 k -= 1
             else:
                 dout[row] = 0
-    elif p.nulls == 0:
+    _ = len(p.bits)                                       # F-231h: read through bits_p up to here (replaced below: else freed first)
+    if p.nulls == 0:
         p.bits = List[UInt8]()
     if len(p.miss.at) > 0:
         p.keep = owner^                               # the missed words are read from it by the serial phase

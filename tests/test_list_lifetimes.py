@@ -136,6 +136,74 @@ def run(n: Int) -> Int:
     par_n(work, m, 4)
     return 0
 """,
+    "a field's address kept in a variable, the field replaced after the call that uses it (F-231h)": """
+def placed(mut f: Out):
+    var a = Int(f.acl.unsafe_ptr())
+    _ = fsetxattr(f.fd, n, a, len(f.acl), 0)
+    f.acl = List[UInt8]()
+""",
+    "a field's address kept as an UnsafePointer, the field replaced after (F-231h)": """
+def placed(mut f: Out):
+    var a = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(f.acl.unsafe_ptr()))
+    _ = fsetxattr(f.fd, n, a, 4, 0)
+    f.acl = List[UInt8]()
+""",
+    "a field's address handed to a call and the field replaced in a branch after (F-231h)": """
+def placed(mut f: Out):
+    _ = fsetxattr(f.fd, n, Int(f.acl.unsafe_ptr()), 4, 0)
+    if x:
+        f.acl = List[UInt8]()
+""",
+    "the pointer copied through UnsafePointer(unsafe_from_address=p) (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var u = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p)
+    _ = len(b)
+    _copy_bits(u, 0, 2)
+""",
+    "the pointer copied with an offset, p + k (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var q = p + 8
+    _ = len(b)
+    _ = write_all(3, q, 2)
+""",
+    "the pointer kept in a struct's field (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var s = Holder()
+    s.ptr = Int(b.unsafe_ptr())
+    _ = len(b)
+    _ = write_all(3, s.ptr, 2)
+""",
+    "the pointer kept in a tuple (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var t = (p, 2)
+    _ = len(b)
+    _ = write_all(3, t[0], t[1])
+""",
+    "the pointer handed to a struct's constructor (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var t = Task(n=4, addr=p)
+    _ = len(b)
+    run_tasks(t, 4)
+""",
+    "a closure stored in a variable and run through it (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    def work(i: Int) capturing:
+        _ = write_all(3, p, i)
+    _ = len(b)
+    var w = work
+    par_n(w, 4)
+""",
 }
 
 GOOD = {
@@ -211,6 +279,21 @@ def run(n: Int) -> Int:
     par_n(work, len(hashes), 4)
     _ = hashes^
     return 0
+""",
+    "an offset copy of the pointer, the list kept alive after its use (F-231h)": """
+def run():
+    var b = List[UInt8](length=10, fill=0)
+    var p = Int(b.unsafe_ptr())
+    var q = p + 8
+    _ = write_all(3, q, 2)
+    _ = b^
+""",
+    "a field's address kept in a variable, the field read after the call (F-231h)": """
+def placed(mut f: Out):
+    var a = Int(f.acl.unsafe_ptr())
+    _ = fsetxattr(f.fd, n, a, 4, 0)
+    _ = len(f.acl)
+    f.acl = List[UInt8]()
 """,
     "the owner passed to the function that reads the region": """
 def run() -> Int:

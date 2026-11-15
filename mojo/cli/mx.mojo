@@ -549,9 +549,24 @@ def notes_json(notes: List[String]) -> String:
 comptime FLUSH_AT = 1 << 20
 
 
+def _refuse_slashed_fd(path: String) raises:
+    """F-231h: `/dev/fd/3/` is a descriptor's name with a slash after it (was refused as "a folder")."""
+    if not path.endswith("/"):
+        return
+    var cut = path.byte_length()
+    while cut > 1 and path.as_bytes()[cut - 1] == UInt8(47):
+        cut -= 1
+    var p = String(path[byte=:cut])
+    var n = fd_target(p)
+    if n != -1:
+        raise fail(OMX_E_ARG, "--out `" + path + "` names an open descriptor (" + _fd_label(n) + ") with a `/` after it: a descriptor is not a folder",
+                   "name the descriptor without the slash (--out " + p + "), or a file")
+
+
 def check_out_directory(path: String) raises:
     """`path`'s directory must exist: mx never creates directories (Mojo's open would). F-231f: a folder at `path` (a link to one too)
     is refused here, before the query runs (it was replaced by a file, or failed late as "rename failed")."""
+    _refuse_slashed_fd(path)
     if path.endswith("/") or isdir(path):
         raise Error("couldn't write `" + path + "`: it is a folder (or a link to one): name a file")
     var dir = dirname(path)
@@ -1217,6 +1232,7 @@ def out_ready(path: String, force: Bool) raises:
     stop block, and robot_exit (every failure's way out) removes each that is still empty; F-231e: a pipe, device or socket at `path`
     is refused even with --force, and a Ctrl-C removes the folders too; F-231f: so is a descriptor's name (/dev/stdout), and with
     --force a regular file this user could not write."""
+    _refuse_slashed_fd(path)
     var kind = out_kind(path)
     if path.endswith("/") or kind == OUT_DIR:
         raise fail(OMX_E_ARG, "--out `" + path + "` is a folder (or a link to one): name a file (in it)")
@@ -1750,6 +1766,40 @@ def discard(mut f: FreshOut):
     f.write_path = String()
 
 
+def _swap_temp(name: String, path: String):
+    """Test hook (F-231h): the temp name replaced by a link to `<path>.decoy` (made here, holding `decoy`)."""
+    var decoy = path + ".decoy"
+    try:
+        with open(decoy, "w") as h:
+            h.write("decoy\n")
+    except:
+        pass
+    drop_temp(name)
+    var a = String(decoy)
+    var b = String(name)
+    _ = external_call["symlink", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr())
+    _ = a^
+    _ = b^
+
+
+def _link_fd(f: FreshOut) -> Int:
+    """F-231h: the temp-name file linked at `f.path` without --force: 0, or linkat's errno. On Linux through /proc/self/fd/N
+    (AT_SYMLINK_FOLLOW links the open file itself, so a link swapped in at the temp name after the (dev, ino) check is never what lands
+    at --out: D-W231g-4's residual race; a file whose name was taken away has no links left and is refused, ENOENT); elsewhere, or
+    with no /proc, by the temp name."""
+    var a = String(f.name)
+    var follow = False
+    comptime if CompilationTarget.is_linux():
+        var p = "/proc/self/fd/" + String(f.fd)
+        if _proc_path_opens(p):
+            a = p
+            follow = True
+    if _link(a, f.path, follow):
+        return 0
+    var err = last_errno()
+    return err if err != 0 else 5
+
+
 def _link(a: String, b: String, follow: Bool) -> Bool:
     var x = String(a)
     var y = String(b)
@@ -1763,20 +1813,93 @@ def _link(a: String, b: String, follow: Bool) -> Bool:
 comptime _ACL_XATTR = "system.posix_acl_access"
 
 
-def _acl_of(path: String) -> List[UInt8]:
-    """F-231g: `path`'s POSIX access ACL (the xattr's bytes; its link followed), empty when it has none (or not on Linux)."""
-    var out = List[UInt8]()
+comptime _ACL_DEFAULT_XATTR = "system.posix_acl_default"
+
+
+def _xattr(path: String, name: String, mut out: List[UInt8]) -> Int:
+    """F-231h: extended attribute `name` of `path` (its link followed) into `out`, whatever its size (getxattr asked for the size
+    first; F-231g read into 8192 bytes and took a larger ACL, ERANGE, for no ACL). 0: read; 1: there is none (ENODATA, or a file system
+    without them: ENOTSUP), or not on Linux; -1: it could not be read (the caller then narrows, never widens)."""
     comptime if CompilationTarget.is_linux():
         var c = String(path)
-        var name = String(_ACL_XATTR)
-        var buf = List[UInt8](length=8192, fill=0)
-        var n = external_call["getxattr", Int](c.as_c_string_slice().unsafe_ptr(), name.as_c_string_slice().unsafe_ptr(), Int(buf.unsafe_ptr()), 8192)
+        var nm = String(name)
+        var got = -1
+        for _ in range(8):                               # (it may grow between the two calls: ERANGE, asked again)
+            var n = external_call["getxattr", Int](c.as_c_string_slice().unsafe_ptr(), nm.as_c_string_slice().unsafe_ptr(), Int(0), Int(0))
+            if n < 0:
+                var err = last_errno()
+                got = 1 if err == 61 or err == 95 else -1
+                break
+            if n == 0:
+                got = 1
+                break
+            var buf = List[UInt8](length=n, fill=0)
+            var m = external_call["getxattr", Int](c.as_c_string_slice().unsafe_ptr(), nm.as_c_string_slice().unsafe_ptr(), Int(buf.unsafe_ptr()), n)
+            if m < 0:
+                var err = last_errno()
+                if err == 34:
+                    continue
+                got = 1 if err == 61 or err == 95 else -1
+                break
+            out = List[UInt8]()
+            for i in range(m):
+                out.append(buf[i])
+            _ = buf^
+            got = 0
+            break
         _ = c^
-        _ = name^
-        for i in range(n if n > 4 else 0):
-            out.append(buf[i])
-        _ = buf^
+        _ = nm^
+        return got
+    return 1
+
+
+def _inherited_acl(dacl: List[UInt8], create: Int) -> List[UInt8]:
+    """F-231h: the access ACL the kernel gives a file created with mode `create` in a folder whose default ACL is `dacl` (the umask
+    is not used then): the default's entries, the owner's, the mask's (the group's when there is no mask) and the other's masked by
+    `create`'s bits."""
+    var out = dacl.copy()
+    var has_mask = False
+    var at = 4
+    while at + 8 <= len(out):
+        if (Int(out[at]) | (Int(out[at + 1]) << 8)) == 0x10:
+            has_mask = True
+        at += 8
+    at = 4
+    while at + 8 <= len(out):
+        var tag = Int(out[at]) | (Int(out[at + 1]) << 8)
+        var keep = -1
+        if tag == 0x01:
+            keep = (create >> 6) & 7
+        elif tag == 0x20:
+            keep = create & 7
+        elif tag == 0x10 or (tag == 0x04 and not has_mask):
+            keep = (create >> 3) & 7
+        if keep >= 0:
+            out[at + 2] = UInt8(Int(out[at + 2]) & keep)
+        at += 8
     return out^
+
+
+def _acl_mode(acl: List[UInt8]) -> Int:
+    """F-231h: the mode bits an access ACL stands for: owner, mask (the group's entry when there is no mask), other."""
+    var u = 0
+    var g = 0
+    var m = -1
+    var o = 0
+    var at = 4
+    while at + 8 <= len(acl):
+        var tag = Int(acl[at]) | (Int(acl[at + 1]) << 8)
+        var perm = Int(acl[at + 2]) & 7
+        if tag == 0x01:
+            u = perm
+        elif tag == 0x04:
+            g = perm
+        elif tag == 0x10:
+            m = perm
+        elif tag == 0x20:
+            o = perm
+        at += 8
+    return (u << 6) | ((m if m >= 0 else g) << 3) | o
 
 
 def _acl_group_bits(acl: List[UInt8]) -> Int:
@@ -1802,30 +1925,63 @@ def _final_mode(mut f: FreshOut) raises -> Int:
     the descriptor, the file still 0600), so a private file never becomes readable by others (F-231e); the group bits go when the group
     could not be kept. F-231g: a file with a POSIX ACL keeps it (copied once the file is in place, when the group was kept) and its group
     bits are what the ACL gives the group, never the mask (`chmod 600; setfacl -m u:nobody:r` made group::r--). A new file: 0666 &
-    ~umask, as other tools make it. Read before the file is put in place (after, `f.path` is the new file)."""
+    ~umask, as other tools make it (F-231h: or the folder's default ACL, see _new_file_mode). Read before the file is put in place (after, `f.path` is the new file)."""
     var mode = 0o666 & ~umask_at_start()
+    var st_mode = -1
+    var st_uid = 0
+    var st_gid = 0
     try:
         var st = stat(f.path)
-        if (Int(st.st_mode) & 0o170000) != 0o100000:
-            return mode
-        mode = Int(st.st_mode) & 0o1777
-        var acl = _acl_of(f.path)
-        if len(acl) > 0:
-            mode = (mode & ~0o070) | (_acl_group_bits(acl) << 3)
-        var keep = UInt32(0xFFFFFFFF)                    # (chown's "leave it")
-        _ = external_call["fchown", Int32](f.fd, UInt32(Int(st.st_uid)), keep)        # (refused unless root, or already the owner: fine)
-        if external_call["fchown", Int32](f.fd, keep, UInt32(Int(st.st_gid))) != 0:   # (allowed when this user is in that group)
-            mode &= ~0o070
-            acl = List[UInt8]()                          # (its group:: entry would now be about another group)
-        f.acl = acl^
+        st_mode = Int(st.st_mode)
+        st_uid = Int(st.st_uid)
+        st_gid = Int(st.st_gid)
     except:
-        pass                                             # (nothing there, or a link to nothing: a new file's mode)
+        pass
+    if st_mode < 0:
+        return _new_file_mode(f, mode)                  # (nothing there, or a link to nothing: a new file's mode)
+    if (st_mode & 0o170000) != 0o100000:
+        return mode
+    mode = st_mode & 0o1777
+    var acl = List[UInt8]()
+    var got = _xattr(f.path, _ACL_XATTR, acl)
+    if got == 0 and len(acl) > 4:
+        mode = (mode & ~0o070) | (_acl_group_bits(acl) << 3)
+    else:
+        acl = List[UInt8]()
+        if got < 0:                                      # F-231h: an ACL that could not be read: no group bits (never the mask's)
+            mode &= ~0o070
+    var keep = UInt32(0xFFFFFFFF)                        # (chown's "leave it")
+    _ = external_call["fchown", Int32](f.fd, UInt32(st_uid), keep)               # (refused unless root, or already the owner: fine)
+    if external_call["fchown", Int32](f.fd, keep, UInt32(st_gid)) != 0:          # (allowed when this user is in that group)
+        mode &= ~0o070
+        acl = List[UInt8]()                              # (its group:: entry would now be about another group)
+    f.acl = acl^
+    return mode
+
+
+def _new_file_mode(mut f: FreshOut, mode: Int) -> Int:
+    """F-231h: a new file's mode: 0666 & ~umask, or, in a folder with a default ACL (Linux), what the kernel gives a file created with
+    0666 there (the umask unused: `echo > dacl/f`), its access ACL kept in `f.acl` for _placed. A default ACL that could not be read:
+    0666 & ~umask without the group's and others' bits (narrower, never wider)."""
+    comptime if CompilationTarget.is_linux():
+        var dir = dirname(f.path)
+        if dir.byte_length() == 0:
+            dir = "."
+        var dacl = List[UInt8]()
+        var got = _xattr(dir, _ACL_DEFAULT_XATTR, dacl)
+        if got < 0:
+            return mode & ~0o077
+        if got == 0 and len(dacl) > 4:
+            var acl = _inherited_acl(dacl, 0o666)
+            var m = _acl_mode(acl)
+            f.acl = acl^
+            return m
     return mode
 
 
 def _placed(mut f: FreshOut, mode: Int):
     """The file is at `f.path`: its final mode through the descriptor (a failure leaves it 0600, narrower, never wider), the old file's
-    ACL (F-231g), then the writer's names dropped and the descriptor closed."""
+    ACL (F-231g) or the one its folder's default ACL gives a new file (F-231h), then the writer's names dropped and the descriptor closed."""
     _ = external_call["fchmod", Int32](f.fd, UInt32(mode))
     comptime if CompilationTarget.is_linux():
         if len(f.acl) > 0:
@@ -1893,19 +2049,33 @@ def commit(mut f: FreshOut) raises:
             unguard_temp(f.slot)
         _placed(f, mode)
         return
+    if test_hook("temp-swapped"):                        # F-231h: a link put at the temp name while mx was writing
+        _swap_temp(f.name, f.path)
     if not _same_ids(_file_ids(f.fd), _file_ids(-1, f.name)):    # F-231g: the temp name must still be this file (not a link put there)
-        discard(f)
-        raise fail(OMX_E_IO, "couldn't put the new file at `" + f.path + "`: its temp name `" + f.name + "` was replaced while mx was writing")
+        var msg = "couldn't put the new file at `" + f.path + "`: its temp name `" + f.name + "` was replaced while mx was writing"
+        discard(f)                                       # (F-231h: the message first: discard clears the name)
+        raise fail(OMX_E_IO, msg)
+    if test_hook("temp-swapped-after-check"):            # F-231h: the same after the check (D-W231g-4's race): never what lands at --out
+        _swap_temp(f.name, f.path)
     if not f.force:
-        if _link(f.name, f.path, False):
+        var err = _link_fd(f)
+        if err == 0:
             drop_temp(f.name)                            # (the temp name goes; the file stays under f.path)
             _placed(f, mode)
             return
         if lexists(f.path):
             discard(f)
             raise _appeared(f.path)
+        if err == 2:                                     # F-231h: the file lost its temp name (a link put there): never renamed in
+            var gone = "couldn't put the new file at `" + f.path + "`: its temp name `" + f.name + "` was replaced while mx was writing"
+            discard(f)
+            raise fail(OMX_E_IO, gone)
     if test_hook("sigint-after-link"):                   # (the temp name is in the stop block: a Ctrl-C here leaves nothing)
         _ = external_call["raise", Int32](Int32(2))
+    if not _same_ids(_file_ids(f.fd), _file_ids(-1, f.name)):    # F-231h: checked again right before the rename (D-W231h-5)
+        var moved = "couldn't put the new file at `" + f.path + "`: its temp name `" + f.name + "` was replaced while mx was writing"
+        discard(f)
+        raise fail(OMX_E_IO, moved)
     try:
         move_into_place(f.name, f.path)                  # --force, or a file system without hard links
     except e:
