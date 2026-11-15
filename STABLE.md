@@ -8,6 +8,44 @@ green. Anything newer on `main` may still be in review: don't vendor it.
 
 ## Current stable
 
+**`5194d77`** (2026-11-15): **robot data in the engine** (search by example, GPU video decode, LeRobot export), plus
+`mx --out` hardening and the Arrow import that copies each batch on arrival. Includes everything in 834ef9a and earlier,
+and the F-204 breaking builder changes listed under "In 5194d77 (F-204)" below.
+
+```sh
+git -C <omxcore> archive 5194d77 | tar -x -C <scratch>
+cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/omxcore.mojoc
+cp build/omxcore.mojoc <app>/vendor/ && echo 5194d77 > <app>/vendor/OMXCORE_COMMIT
+pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh   # build/mx, build/libomxcore_robot.so (Linux)
+```
+
+Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL` (no new libSystem symbols).
+
+### For apps (omxplorer): the robot surface
+
+One surface, four doors (docs/design/robot-api.md section 2.3 is the full line-up, checked against the code):
+- **Mojo** (vendored package): `from omxcore.robot import open_dataset, frames_at, embed, MomentIndex, export`.
+- **C** (`include/omxcore_robot.h`, `libomxcore_robot.so`): `omx_dataset_open`, `omx_dataset_sql`, `omx_dataset_frames`,
+  `omx_index_open` / `omx_index_search` (`OMX_QUERY_LIKE`), `omx_dataset_export`; reference in `docs/c-api.md`.
+- **`mx robot`** (one JSON object on stdout): `describe`, `sql`, `decode`, `embed`, `search --like ds:ep`, `export --from-search`.
+- **Python** `omxcore.robot` (`robot.open`, `ds.search(like=...)`, `ds.export(...)`).
+
+The demo flow: open the pool -> show one clip -> `search --like` (episodes like it, ranked in ~1 ms on the GPU) -> pick a
+few -> "more like these" (several `--like`) -> `export` (LeRobot v3; `LeRobotDataset(root=...)` loads it).
+Search by example needs only the index's vectors: no model at run time. A typed phrase needs an embedder with `embed_text`
+(EmbeddingGemma is a Python plugin; `mx` links no Python). The demo index: `pixi run -e robotics bash scripts/robotics/build_index.sh`
+-> `build/robotics/index.parquet` (1,851 episodes, 4 datasets). Reference UI: `scripts/robotics/demo_server.py` + `demo.html`.
+Numbers for slides: `docs/goals/robotics/report.md`.
+
+Decode: NVDEC on an NVIDIA GPU; elsewhere the `dav1d` decoder plugin (CPU AV1, `plugins/dav1d`). VideoToolbox on the Mac is
+not built yet, so on the M4 decode goes through dav1d.
+
+Known, in review (fixed in the next stable, not on the demo path): a hand-built Arrow producer that frees a dictionary with
+its batch can get a wrong answer (F-247c); `mx sql --out` replacing a file in a folder with a default ACL keeps the folder's
+named entries (F-231i).
+
+## Previous stable
+
 **`834ef9a`** (2026-10-29): SQL CTEs, derived tables, views, subqueries (correlated ones too), UNION / INTERSECT /
 EXCEPT and QUALIFY; GPU shared memory bounded by the device (omxcore#19). Includes everything in 5e4cdb1 and earlier.
 
@@ -22,7 +60,7 @@ The Mac build commands are unchanged from 3d2455d (below). **No new libSystem sy
 OK). For parallel saves in the app (built with `-D MXFRAME_SERIAL`), add `-D MXFRAME_JOB_THREADS` (the pthread symbols listed under
 23edc59, nothing more); without it, the app's saves run on one thread. A default Mac build (F-210) runs saves on every thread.
 
-## Next stable (F-204, not yet stable), for apps: BREAKING builder changes
+## In 5194d77 (F-204), for apps: BREAKING builder changes
 
 | Area | What changes | Ticket |
 |---|---|---|
