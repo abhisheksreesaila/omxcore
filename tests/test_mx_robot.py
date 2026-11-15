@@ -1349,3 +1349,78 @@ def test_a_ctrl_c_removes_the_folders_mx_made(mx, tmp_path, mode):
                        capture_output=True, text=True, env=env)
     assert p.returncode == -2, (p.returncode, p.stdout[-300:], p.stderr[-300:])
     assert sorted(x.name for x in tmp_path.rglob("*")) == ["kept"]
+
+
+def test_robot_out_refuses_a_descriptor_open_on_a_file(mx, tmp_path):
+    """F-231f: `mx robot sql --out /dev/stdout > f` (stdout a regular file) followed the link to f and wrote a temp file in /dev (exit
+    1, "no permission"; as root, /dev/stdout replaced). A descriptor's name (/dev/stdout, /dev/fd/N, /proc/self/fd/N, a link to one)
+    is refused like a pipe, with or without --force, and the file it is open on is left alone."""
+    snapshot(SO100)
+    q = "SELECT episode_index FROM episodes ORDER BY episode_index LIMIT 3"
+    f = tmp_path / "f.txt"
+    link = tmp_path / "to_stdout"
+    link.symlink_to("/dev/stdout")
+    for name in ("/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", link):
+        for extra in ([], ["--force"]):
+            f.write_text("keep me\n")
+            with open(f, "a") as fh:
+                p = subprocess.run([str(mx), "robot", "sql", SO100, q, "--out", str(name), "--json"] + extra, stdout=fh,
+                                   stderr=subprocess.PIPE, text=True)
+            assert p.returncode == 1 and p.stderr == "", (p.returncode, p.stderr)
+            text = f.read_text()
+            assert text.startswith("keep me\n"), text
+            e = json.loads(text.splitlines()[1])["error"]
+            assert e["code"] == "OMX_E_ARG" and "descriptor" in e["message"] and "not a regular file" in e["message"], e
+    assert link.is_symlink() and _no_temp_left(tmp_path) == []
+
+
+def test_robot_out_force_refuses_a_folder_link_and_a_file_it_cannot_write(mx, tmp_path):
+    """F-231f: `--force` replaced a link to a folder with a file, and replaced a mode-444 file. A folder (a link to one too) is
+    OMX_E_ARG, a file this user cannot write OMX_E_IO (not writable); both are left as they were. A new --out file gets
+    0666 & ~umask (umask 027: 0640)."""
+    snapshot(SO100)
+    q = "SELECT episode_index FROM episodes ORDER BY episode_index LIMIT 3"
+    d = tmp_path / "dir"
+    d.mkdir()
+    link = tmp_path / "dlink"
+    link.symlink_to(d)
+    for target in (d, link):
+        e = error(mx, ["robot", "sql", SO100, q, "--out", target, "--force"], "OMX_E_ARG")
+        assert "is a folder" in e["message"], e
+    assert link.is_symlink() and list(d.iterdir()) == []
+    if os.geteuid() != 0:
+        ro = tmp_path / "ro.json"
+        ro.write_text("keep me")
+        ro.chmod(0o444)
+        e = error(mx, ["robot", "sql", SO100, q, "--out", ro, "--force"], "OMX_E_IO")
+        assert "not writable" in e["message"] and f"`{ro}`" in e["message"], e
+        assert ro.read_text() == "keep me" and ro.stat().st_mode & 0o7777 == 0o444
+    for fmt in ("json", "parquet"):
+        out = tmp_path / f"new.{fmt}"
+        p = subprocess.run([str(mx), "robot", "sql", SO100, q, "--format", fmt, "--out", str(out)], capture_output=True, text=True,
+                           preexec_fn=lambda: os.umask(0o027))
+        assert p.returncode == 0, p.stderr
+        assert out.stat().st_mode & 0o7777 == 0o640, oct(out.stat().st_mode)
+    assert _no_temp_left(tmp_path) == []
+
+
+def test_export_parquet_error_names_the_file_once(mx, tmp_path):
+    """F-231f: a full disk while export wrote a Parquet file said "writing `X`: couldn't write `X`: no space left": the writer's message
+    already names the file, so it is said once. (A copy of SO-100 without its video features, so the data file is written first.)"""
+    import shutil
+    from small_fs import run_small
+    snap = snapshot(SO100)
+    ds = tmp_path / "novideo"
+    for part in ("meta", "data"):
+        shutil.copytree(snap / part, ds / part, symlinks=False)
+    info = json.loads((ds / "meta" / "info.json").read_text())
+    info["features"] = {k: v for k, v in info["features"].items() if v.get("dtype") != "video"}
+    (ds / "meta" / "info.json").write_text(json.dumps(info))
+    small = tmp_path / "small"
+    out = small / "o"
+    p, left = run_small([mx, "robot", "export", ds, "--episodes", "0", "--out", out, "--json"], small, size="8k")
+    assert p.returncode == 1, (p.returncode, p.stdout[-400:], p.stderr[-400:])
+    e = json.loads(p.stdout)["error"]
+    bad = str(out / "data" / "chunk-000" / "file-000.parquet")
+    assert e["code"] == "OMX_E_IO" and "no space left" in e["message"] and e["message"].count(bad) == 1, e
+    assert left == [], left

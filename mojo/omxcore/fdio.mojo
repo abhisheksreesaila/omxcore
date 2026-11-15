@@ -32,6 +32,10 @@ def errno_text(err: Int) -> String:
         return "no permission to write it"
     if err == 30:
         return "the file system is read-only"
+    if err == 32:
+        return "the reader closed the pipe (EPIPE)"
+    if err == 6:
+        return "no reader (ENXIO): not a file mx can write"
     return "the write failed (errno " + String(err) + ")"
 
 

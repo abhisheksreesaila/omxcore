@@ -44,3 +44,30 @@ def run_small(cmd, folder, size="16k", hide_proc=False, env=None, cwd=None):
     left = sorted(l for l in listing.read_text().splitlines() if l) if listing.exists() else None
     assert left is not None, ("the command ran, but the folder was never listed", p.stderr[-600:])
     return p, left
+
+
+_DEV_SCRIPT = r'''
+old="$1"; shift
+mount --rbind /dev "$old" || exit 97
+mount -t tmpfs none /dev || exit 98
+for n in null zero urandom random full; do touch "/dev/$n" && mount --bind "$old/$n" "/dev/$n" || exit 98; done
+ln -s /proc/self/fd /dev/fd && ln -s /proc/self/fd/0 /dev/stdin && ln -s /proc/self/fd/1 /dev/stdout && ln -s /proc/self/fd/2 /dev/stderr || exit 98
+"$@"
+rc=$?
+ls -l /dev/stdout >&2
+exit $rc
+'''
+
+
+def run_private_dev(cmd, scratch, stdout, env=None, cwd=None):
+    """F-231f: `cmd` as root of a user + mount namespace with a private, writable /dev (a tmpfs holding the usual links and the
+    null / zero / urandom devices bound in): what root sees, where renaming over /dev/stdout would replace it. `stdout` is the
+    command's stdout (an open file). Its stderr ends with `ls -l /dev/stdout` run after it. Skips where unshare is not permitted."""
+    if shutil.which("unshare") is None or subprocess.run(["unshare", "-rm", "true"], capture_output=True).returncode != 0:
+        pytest.skip("unshare -rm (a user + mount namespace) is not permitted here")
+    old = scratch / "olddev"
+    old.mkdir(exist_ok=True)
+    p = subprocess.run(["unshare", "-rm", "sh", "-c", _DEV_SCRIPT, "sh", str(old)] + [str(c) for c in cmd], stdout=stdout,
+                       stderr=subprocess.PIPE, text=True, env=env, cwd=cwd)
+    assert p.returncode not in (97, 98), ("the namespace's mount failed", p.stderr)
+    return p

@@ -114,7 +114,8 @@ def test_export_parquet_write_is_io() raises:
         _write_new_parquet("errs/a_file/x.parquet", t, ParquetStyle.like_pyarrow())      # a folder that is a file: cannot be written
         raise Error("FAILED: wrote below a file")
     except e:
-        expect(code_of(e) == OMX_E_IO and String(e).startswith("OMX_E_IO: export: writing `errs/a_file/x.parquet`: "), "write: " + String(e))
+        expect(code_of(e) == OMX_E_IO and String(e).startswith("OMX_E_IO: export: couldn't write `errs/a_file/x.parquet`: ") and
+               String(e).count("errs/a_file/x.parquet") == 1, "write: " + String(e))     # (F-231f: the file named once)
 
 
 def test_modules_raise_with_codes() raises:

@@ -583,3 +583,201 @@ def test_out_replacing_a_file_keeps_its_mode_and_a_link_is_replaced(mx, files, t
     assert victim.read_text() == "keep me" and not link.is_symlink() and len(json.loads(link.read_text())["rows"]) == 7
     assert link.stat().st_mode & 0o7777 == 0o600                  # (the mode of the file the link named: never wider)
     assert sorted(p.name for p in tmp_path.iterdir() if ".mx-" in p.name or p.name.endswith(".tmp")) == []
+
+
+def _mx_to(mx, args, stdout, **kw):
+    return subprocess.run([str(mx)] + [str(a) for a in args], stdout=stdout, stderr=subprocess.PIPE, text=True, **kw)
+
+
+def test_out_naming_a_descriptor_open_on_a_file_writes_through_it(mx, files, tmp_path):
+    """F-231f: `--out /dev/stdout > f` (and /proc/self/fd/N, /dev/fd/N, a link to one) followed the link to the regular file f, so
+    mx wrote a temp file in /dev and exited 1 ("no permission to write in its folder"). A descriptor's name is written through that
+    descriptor, at its offset: the rows land in f, then the summary object after them; `>>` appends. Parquet to stdout is refused
+    (the summary would follow it); to another descriptor it is a whole Parquet file."""
+    import os
+    q = ["sql", "SELECT DISTINCT k FROM t ORDER BY k", "--format", "csv", "-t", f"t={files['parquet']}"]
+    f = tmp_path / "f.txt"
+    with open(f, "w") as fh:
+        p = _mx_to(mx, q + ["--out", "/dev/stdout"], fh)
+    assert p.returncode == 0, p.stderr
+    lines = f.read_text().splitlines()
+    assert lines[:8] == ["k"] + [str(i) for i in range(7)] and json.loads(lines[8])["out"] == "/dev/stdout" and len(lines) == 9, lines
+    link = tmp_path / "to_stdout"
+    link.symlink_to("/dev/stdout")
+    with open(f, "a") as fh:                             # (`>>`: after what is there)
+        p = _mx_to(mx, q + ["--out", link], fh)
+    assert p.returncode == 0, p.stderr
+    lines = f.read_text().splitlines()
+    assert len(lines) == 18 and lines[9:17] == ["k"] + [str(i) for i in range(7)] and link.is_symlink(), lines
+    for name in ("/proc/self/fd/3", "/dev/fd/3"):
+        g = tmp_path / "g.txt"
+        with open(g, "w") as gh, open(tmp_path / "summary.txt", "w") as sh:
+            p = subprocess.run([str(mx)] + q + ["--out", name], stdout=sh, stderr=subprocess.PIPE, text=True,
+                               pass_fds=(3,), preexec_fn=lambda fd=gh.fileno(): os.dup2(fd, 3))
+        assert p.returncode == 0, p.stderr
+        assert g.read_text().splitlines() == ["k"] + [str(i) for i in range(7)], g.read_text()
+        assert json.loads((tmp_path / "summary.txt").read_text())["out"] == name
+    with open(f, "w") as fh:
+        p = _mx_to(mx, ["sql", "SELECT k FROM t", "--format", "parquet", "--out", "/dev/stdout", "-t", f"t={files['parquet']}"], fh)
+    assert p.returncode == 1 and "stdout" in json.loads(f.read_text())["error"]["message"], f.read_text()
+    h = tmp_path / "h.parquet"
+    with open(h, "w") as hh, open(tmp_path / "summary.txt", "w") as sh:
+        p = subprocess.run([str(mx), "sql", "SELECT k FROM t", "--format", "parquet", "--out", "/dev/fd/3", "-t", f"t={files['parquet']}"],
+                           stdout=sh, stderr=subprocess.PIPE, text=True, pass_fds=(3,), preexec_fn=lambda fd=hh.fileno(): os.dup2(fd, 3))
+    assert p.returncode == 0, p.stderr
+    assert pq.read_table(h).num_rows == 5000
+    assert sorted(x.name for x in tmp_path.iterdir() if ".mx-" in x.name or x.name.endswith(".tmp")) == []
+
+
+def test_out_dev_stdout_as_root_is_never_replaced(mx, files, tmp_path):
+    """F-231f: as root (a private /dev in a user + mount namespace), `--out /dev/stdout > f` renamed a regular file over /dev/stdout:
+    the rows never reached f and /dev/stdout stopped being a link. Now the rows are in f and /dev/stdout is still the link."""
+    from small_fs import run_private_dev
+    f = tmp_path / "rootf.txt"
+    with open(f, "w") as fh:
+        p = run_private_dev([mx, "sql", "SELECT DISTINCT k FROM t ORDER BY k", "--format", "csv", "--out", "/dev/stdout",
+                             "-t", f"t={files['parquet']}"], tmp_path, fh)
+    assert p.returncode == 0, p.stderr
+    assert f.read_text().splitlines()[:8] == ["k"] + [str(i) for i in range(7)], f.read_text()
+    assert p.stderr.strip().splitlines()[-1].startswith("l") and "-> /proc/self/fd/1" in p.stderr, p.stderr
+
+
+def _big_parquet(tmp_path_factory):
+    d = tmp_path_factory.getbasetemp() / "bigtext"
+    p = d / "big.parquet"
+    if not p.exists():
+        d.mkdir(exist_ok=True)
+        n = 1_500_000
+        words = pa.array([f"comment number {i:08d} of the lineitem table, padded to be long enough" for i in range(1000)])
+        import numpy as np
+        pq.write_table(pa.table({"c": words.take(pa.array(np.arange(n) % 1000))}), p)
+    return p
+
+
+def _watch_modes(proc, folder, pattern):
+    """The modes seen while `proc` runs: of the files in `folder` whose name has `pattern`, and of the nameless files it holds open
+    there (O_TMPFILE: /proc/<pid>/fd/N -> `folder/#N (deleted)`)."""
+    import os
+    seen = []
+    while proc.poll() is None:
+        try:
+            for e in os.scandir(folder):
+                if pattern in e.name:
+                    try:
+                        seen.append((e.name, os.stat(e.path).st_mode & 0o7777))
+                    except FileNotFoundError:
+                        pass
+            fd_dir = f"/proc/{proc.pid}/fd"
+            for n in os.listdir(fd_dir):
+                try:
+                    target = os.readlink(f"{fd_dir}/{n}")
+                    if target.startswith(str(folder) + "/") and "(deleted)" in target or target.startswith(str(folder) + "/#"):
+                        seen.append((target, os.stat(f"{fd_dir}/{n}").st_mode & 0o7777))
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    pass
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return seen
+
+
+@pytest.mark.parametrize("mode", [None, "no-tmpfile"])
+@pytest.mark.parametrize("fmt", ["json", "parquet"])
+def test_the_out_file_is_private_until_it_is_in_place(mx, tmp_path_factory, tmp_path, fmt, mode):
+    """F-231f: on the temp-name path the file was 0644 for the whole write (the old file's mode came only at commit), so a mode-600
+    target's rows were readable by others meanwhile. Now the file being written (and the Parquet writer's own temp file) is 0600 until
+    commit, which gives a replaced file its mode and a new one 0666 & ~umask (umask 027 here: 0640)."""
+    import os
+    big = _big_parquet(tmp_path_factory)
+    env = dict(os.environ, OMXCORE_MX_TEST_HOOK=mode or "")
+    for name, before in (("g600." + fmt, 0o600), ("fresh." + fmt, None)):
+        out = tmp_path / name
+        if before is not None:
+            out.write_text("old")
+            out.chmod(before)
+        proc = subprocess.Popen([str(mx), "sql", f"SELECT c FROM '{big}'", "--format", fmt, "--out", str(out)], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, preexec_fn=lambda: os.umask(0o027))
+        seen = _watch_modes(proc, tmp_path, "." + name + ".mx-")
+        _, err = proc.communicate()
+        assert proc.returncode == 0, err
+        assert seen, "the write was never seen: make the table bigger"
+        assert all(m & 0o077 == 0 for _, m in seen), [(n[-30:], oct(m)) for n, m in seen if m & 0o077]
+        assert out.stat().st_mode & 0o7777 == (before if before is not None else 0o640), oct(out.stat().st_mode)
+    assert sorted(x.name for x in tmp_path.iterdir() if ".mx-" in x.name or x.name.endswith(".tmp")) == []
+
+
+def test_out_that_is_a_folder_or_a_link_to_one_is_refused_before_the_query(mx, files, tmp_path):
+    """F-231f: a link to a folder at --out was replaced by a file, and a real folder failed late ("rename failed"). Both are refused
+    first (the query below would fail, and it is not what is reported), and left as they were."""
+    d = tmp_path / "dir"
+    d.mkdir()
+    link = tmp_path / "dlink"
+    link.symlink_to(d)
+    for target in (d, link, str(d) + "/"):
+        for fmt in ("json", "parquet"):
+            out = run_mx(mx, ["sql", "SELECT nope FROM t", "--format", fmt, "--out", str(target)], {"t": files["parquet"]}, expect_exit=1)
+            assert "is a folder" in out["error"]["message"] and f"`{target}`" in out["error"]["message"], out
+    assert link.is_symlink() and d.is_dir() and list(d.iterdir()) == []
+
+
+def test_out_replaces_only_a_file_mx_could_write_and_drops_setuid(mx, files, tmp_path):
+    """F-231f: a mode-444 file at --out (or another user's file in a folder this user can write) was replaced by rename. It is now
+    refused (not writable) and left as it is. And a replaced file's mode keeps only & 0o1777: setuid and setgid go, as with cp."""
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    ro = tmp_path / "ro.json"
+    ro.write_text("keep me")
+    ro.chmod(0o444)
+    for fmt in ("json", "parquet"):
+        out = run_mx(mx, ["sql", "SELECT k FROM t", "--format", fmt, "--out", str(ro)], {"t": files["parquet"]}, expect_exit=1)
+        assert "not writable" in out["error"]["message"] and f"`{ro}`" in out["error"]["message"], out
+    assert ro.read_text() == "keep me" and ro.stat().st_mode & 0o7777 == 0o444
+    suid = tmp_path / "suid.json"
+    suid.write_text("old")
+    suid.chmod(0o6750)
+    run_mx(mx, ["sql", "SELECT k FROM t", "--out", str(suid)], {"t": files["parquet"]})
+    assert suid.stat().st_mode & 0o7777 == 0o750 and suid.read_text() != "old", oct(suid.stat().st_mode)
+    assert sorted(x.name for x in tmp_path.iterdir() if ".mx-" in x.name) == []
+
+
+def test_out_that_is_a_socket_says_no_reader(mx, files, tmp_path):
+    """F-231f: a socket at --out said "no permission to write in its folder" (text) or an errno number (Parquet): now both ENXIO,
+    no reader, not a file mx can write; the socket stays."""
+    import shutil
+    import socket
+    import tempfile
+    from pathlib import Path
+    short = Path(tempfile.mkdtemp(prefix="mxs", dir="/tmp"))     # (a socket's path has at most 107 bytes: tmp_path is longer)
+    path = short / "s.sock"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(str(path))
+    try:
+        for fmt in ("json", "csv", "parquet"):
+            out = run_mx(mx, ["sql", "SELECT k FROM t", "--format", fmt, "--out", str(path)], {"t": files["parquet"]}, expect_exit=1)
+            m = out["error"]["message"]
+            assert "ENXIO" in m and "socket" in m and m.count(str(path)) == 1, out
+        assert path.is_socket()
+    finally:
+        s.close()
+        shutil.rmtree(short)
+
+
+def test_a_fifo_whose_reader_goes_away_is_a_clean_error(mx, files, tmp_path):
+    """F-231f: a FIFO at --out whose reader exits mid-write killed mx with SIGPIPE (no error object). Now EPIPE: exit 1 and an
+    error naming --out."""
+    import os
+    import threading
+    fifo = tmp_path / "p.json"
+    os.mkfifo(fifo)
+    def short_reader():
+        with open(fifo, "rb") as f:
+            f.read(10)
+    t = threading.Thread(target=short_reader)
+    t.start()
+    p = subprocess.run([str(mx), "sql", "SELECT * FROM t", "--out", str(fifo), "-t", f"t={files['parquet']}"],
+                       capture_output=True, text=True, timeout=120)
+    t.join(timeout=30)
+    assert p.returncode == 1, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    e = json.loads(p.stdout)["error"]
+    assert "EPIPE" in e["message"] and f"`{fifo}`" in e["message"], e
+    assert fifo.is_fifo()

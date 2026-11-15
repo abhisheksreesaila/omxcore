@@ -467,7 +467,8 @@ def _write_new_parquet(path: String, t: Table, style: ParquetStyle) raises:
     try:
         write_parquet(path, t, style=style)
     except e:
-        raise fail(OMX_E_IO, E_IO + "writing `" + path + "`: " + String(e))
+        var m = String(e)                                # (F-231f: the writer's message names the file already: once, not twice)
+        raise fail(OMX_E_IO, E_IO + (m if ("`" + path + "`") in m else "writing `" + path + "`: " + m))
     _check_new_file(path)
 
 
