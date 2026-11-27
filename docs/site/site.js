@@ -1,3 +1,4 @@
+if (location.hostname === "abhisheksreesaila.github.io") { location.replace("https://omxlabs.tech" + location.pathname + location.search + location.hash); }
 // omxcore docs site: the omxqua shell (Top islands on desktop, tab bar and a "More" sheet on the phone), the light / night
 // choice shared by every page, tooltip, small SVG and CSV helpers. Every page includes this file (in <head>) and wraps its
 // content as <div class="screen"><main class="main">…</main></div>; the islands are built here. Pages are listed once, here.
@@ -64,7 +65,31 @@ function shellItems() {
   return PAGES.map(([href, label, icon, short], i) => ({ href, label, short: short || label, icon, on: inSection(href), i }));
 }
 
+function renderSuiteBar() {
+  if (document.querySelector(".ox-bar")) return;
+  const BASE = location.pathname.startsWith("/omxcore/") ? "" : "https://omxlabs.tech";
+  const items = [
+    { u: BASE + "/", n: "omxplorer", r: "", c: "#30d158", on: false },
+    null,
+    { u: BASE + "/omxcore/", n: "omxcore", r: "Engine", c: "#4aa8ff", on: true },
+    { u: BASE + "/omxcode/", n: "omxcode", r: "Framework", c: "#ff5d6c", on: false },
+    { u: BASE + "/omxqua/", n: "omxqua", r: "Design", c: "#c084fc", on: false },
+    null,
+    { u: BASE + "/omxcode/gallery/", n: "Gallery", r: "", c: "#ff9f40", on: false },
+  ];
+  const bar = document.createElement("div");
+  bar.className = "ox-bar";
+  bar.setAttribute("role", "navigation");
+  bar.setAttribute("aria-label", "omxlabs suite");
+  bar.innerHTML =
+    `<a class="ox-bar-brand" href="${BASE}/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>omxlabs</a>` +
+    `<div class="ox-bar-links">` + items.map(it => it ? `<a href="${it.u}" style="--ox:${it.c}"${it.on ? ' class="on" aria-current="page"' : ""}><i></i>${it.n}${it.r ? `<em>${it.r}</em>` : ""}</a>` : `<span class="ox-bar-sep" aria-hidden="true"></span>`).join("") + `</div>` +
+    `<a class="ox-bar-gh" href="${REPO}">GitHub ↗</a>`;
+  document.body.prepend(bar);
+}
+
 function renderShell() {
+  renderSuiteBar();
   const screen = document.querySelector(".screen");
   if (!screen || screen.querySelector(".topnav")) return;
   const items = shellItems(), here = location.pathname.split("/").pop() || "index.html";

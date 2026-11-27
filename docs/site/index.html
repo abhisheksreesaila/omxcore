@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<link rel="canonical" href="https://omxlabs.tech/omxcore/">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files</title>
 <meta name="description" content="omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files, compiled with Mojo. DataFrame and SQL front ends; every answer equal to DuckDB's, faster than DuckDB on most random SQL queries.">
@@ -18,16 +19,16 @@
 <div class="screen">
 <main class="main" id="main">
 
-  <span class="kick">omxcore docs · v0.6.0</span>
+  <span class="kick">omxlabs · Engine · omxcore v0.6.0</span>
   <h1>The data engine for <span class="tone2">the agent era.</span></h1>
-  <p class="lede">SQL on your CPU <em>and</em> your GPU, over the files you already have. Written in Mojo, with no Python inside.</p>
+  <p class="lede">SQL and DataFrames on your CPU <em>and</em> your GPU, over the Parquet and CSV files you already have. Written in Mojo — the engine powering <a href="https://omxlabs.tech/">omxplorer</a>.</p>
   <div class="btns cta"><a data-press class="btn fill" href="story.html">Read the story</a><a data-press class="btn tonal" href="deck.html">Watch it as slides ▶</a><a data-press class="btn tonal" href="benchmarks.html">See the numbers</a></div>
   <div class="read"><b>What you're looking at</b>The front page of the omxcore docs. The numbers below are computed in your browser from the benchmark files they came from (the <a href="bench/STATUS.md">2026-11-12 quiet-night run</a>). Each card further down is one page of the docs.</div>
 
   <div class="card" style="margin:22px 0">
     <div class="card-h">SF10 · Linux, 24-core CPU · engine only · 2026-11-12</div>
     <div class="card-b">
-      <div class="grid g3" id="totals"><div class="status">loading benchmark files…</div></div>
+      <div class="grid g2" id="totals"><div class="status">loading benchmark files…</div></div>
       <p style="font-size:13.5px;margin:12px 0 0" id="totals-note"></p>
     </div>
     <div class="src note">bench/2026-11-12-night/sf10-tpch.json · sf10-random-cpu.json · median of 3, summed</div>
@@ -44,7 +45,7 @@
   <div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start">
     <div class="card">
       <div class="card-h">quickstart.py</div>
-<pre><span class="c"># pip install "mxframe[runtime]"</span>
+<pre><span class="c"># pip install "mxframe[runtime]"  (PyPI package for omxcore)</span>
 <span class="k">import</span> omxcore <span class="k">as</span> mx
 
 lf = mx.scan_parquet(<span class="s">"lineitem.parquet"</span>)
