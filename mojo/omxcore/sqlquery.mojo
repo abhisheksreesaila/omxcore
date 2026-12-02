@@ -14,11 +14,11 @@ Each statement then goes to the engine as the one-SELECT statement it was before
 `subq.mojo`, set operations and QUALIFY below.
 """
 from std.time import perf_counter_ns
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN
 from .query import OVERFLOW_MESSAGE, GPU
 from .sql import (SqlStatement, SqlQuery, SqlExpr, SelectItem, TableRef, WinSpec, Cte, SubQuery, OrderItem, parse_query, sql_error, lower_ascii, EXPLAIN_NONE, EXPLAIN_ANALYZE,
                   SET_NONE, SET_UNION_ALL, SET_UNION, SET_INTERSECT, SET_EXCEPT, split_copy, CopyTo, CTE_AUTO, CTE_MATERIALIZED, CTE_INLINED,
-                  X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, JK_INNER, JK_LEFT)
+                  X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, X_PARAM, JK_INNER, JK_LEFT)
 from .bind import Catalog, SRC_TABLE, _split_and_expr, _and_chain, _has_aggregate
 from .subq import (SIDE_OUTER, side_of, Scope, scope_of, Flat, flatten, flat_source, clone_shell, collect, is_subquery_node, add_node, column_node, equal_node, and_node,
                    copy_expr, hidden_tag, find_entry, Correlation, set_items, set_literal, set_typed_null, literal_node, statement_is_correlated, analyze, build_exists_source, build_value_source, group_by_keys, key_name)
@@ -62,6 +62,7 @@ struct QueryRun(Movable):
     var next: Int
     var text: String
     var gpu_runs: Int                 # F-216: statements (the root too) whose result ran on the GPU
+    var extra_params: List[List[Float32]]  # F-245: scalar VECTOR subquery results bound as X_PARAM
 
     def __init__(out self, mut q: SqlQuery, text: String):
         self.stmts = List[SqlStatement]()
@@ -71,6 +72,7 @@ struct QueryRun(Movable):
         self.next = 0
         self.text = text
         self.gpu_runs = 0
+        self.extra_params = List[List[Float32]]()
 
     def fresh(mut self, prefix: String, catalog: Catalog) -> String:
         """The one place an internal name is made: a name no source or view of the catalog has (a user's table called `__d2` stays theirs)."""
@@ -404,7 +406,10 @@ def run_plain_explained[P: Planner](mut run: QueryRun, mut catalog: Catalog, var
                                     explain: Int) raises -> SqlResult:
     """The engine runs the statement; for EXPLAIN the steps that ran before it come first in the plan."""
     st.explain = explain
-    var r = run_plain(catalog, st^, run.text, planner, opts)
+    var o2 = opts.copy()
+    for p in run.extra_params:
+        o2.params.append(p.copy())
+    var r = run_plain(catalog, st^, run.text, planner, o2)
     if explain != EXPLAIN_NONE and len(run.steps) > 0:
         var shown = Table.empty()
         try:
@@ -845,6 +850,19 @@ def _substitute[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: Sql
     if kind == X_SCALAR_Q:
         if t.rows() > 1:
             raise sql_error(line, col, "the scalar subquery returned " + _commas(t.rows()) + " rows: a scalar subquery must return at most one row")
+        if t.kind(0) == VECTOR:
+            if t.rows() == 0 or t.is_null(0, 0):
+                raise sql_error(line, col, "the scalar VECTOR subquery returned NULL: dot() needs a finite query vector")
+            var dim = t.dim(0)
+            var vec = List[Float32](capacity=dim)
+            var vp = t.cols[0].vecs.unsafe_ptr()
+            for d in range(dim):
+                vec.append(vp[d])
+            var pidx = len(opts.params) + len(run.extra_params)
+            run.extra_params.append(vec^)
+            st.exprs[n] = SqlExpr(X_PARAM, "?", String(), pidx, -1, -1, List[Int](), False, line, col)
+            run.steps.append("scalar VECTOR subquery: " + String(dim) + "-d vector bound as query parameter" + _took(tm))
+            return
         if t.rows() == 0:
             set_typed_null(st, n, t.kind(0), t.scale(0), line, col)
         else:

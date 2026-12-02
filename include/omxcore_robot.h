@@ -145,6 +145,14 @@ void       omx_vec_free(omx_vec *h);
  * unbuilds the index: call omx_vec_build again before searching. */
 omx_status omx_vec_add_rows(omx_vec *h, const float *vectors, int64_t n, const int64_t *groups);
 
+/* As omx_vec_add_rows, with `vectors_device` a CUDA device address (CUdeviceptr) of n * dim float32 in the primary
+ * context of device `device_id` (0: the engine's GPU context; OMX_E_ARG for another ordinal, OMX_E_NO_GPU without a GPU).
+ * Copied device-to-device on the GPU (no host round trip); the caller's stream must have finished writing `vectors_device`
+ * before this call. When the index records a normalised embedder, unit length is checked on the GPU (OMX_E_ARG and nothing
+ * added when off 1 by more than 2e-3). */
+omx_status omx_vec_add_rows_device(omx_vec *h, uintptr_t vectors_device, int64_t device_id, int64_t n,
+                                   const int64_t *groups);
+
 /* Group order and per-group mean vectors; with use_gpu = 1 and a GPU present, one upload of everything a search
  * reads. use_gpu is a preference: without a GPU the index builds for the CPU (omx_vec_on_gpu says which). */
 omx_status omx_vec_build(omx_vec *h, int64_t use_gpu);
@@ -309,6 +317,13 @@ omx_status omx_dataset_sql(omx_dataset *d, const char *query, const float *param
                            omx_result **out);
 /* One of the tables itself as a result ("episodes", "frames" or "tasks"), shared with the dataset (no copy). */
 omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out);
+/* One SQL query over `n_tables` named result tables (0 .. 4096; `table_names[i]` -> `tables[i]`, shared without copying;
+ * pass an Arrow table in with omx_result_from_arrow_stream) and/or Parquet / CSV / TSV files named directly in FROM / JOIN
+ * (`FROM 'path.parquet'`). `params` / `param_lens` / `n_params` bind `?` vectors as omx_dataset_sql does. Errors: OMX_E_ARG
+ * (a bad argument, a duplicate or empty table name, SQL refused), OMX_E_HANDLE (a NULL `tables[i]`), OMX_E_IO (a file in FROM
+ * cannot be read), OMX_E_FORMAT (a malformed Parquet / CSV file), OMX_E_UNSUPPORTED, OMX_E_FAILED. *out = the result. */
+omx_status omx_sql(const char *query, const char *const *table_names, const omx_result *const *tables, int64_t n_tables,
+                   const float *params, const int64_t *param_lens, int64_t n_params, omx_result **out);
 
 /* Frames for n (episode, seconds) rows (1 <= n <= 1,048,576) from `camera`: seconds from the episode's start, clamped into
  * the episode as omxcore.robot.frames does ([0, to - from - 1 ms]); each row's file and time come from the episodes table.
@@ -525,6 +540,13 @@ omx_status  omx_index_save(omx_index *idx, const char *path);
  * length when the embedder is normalised: OMX_E_ARG) and nothing is added on a refusal. */
 omx_status  omx_index_add(omx_index *idx, omx_dataset *d, const char *dataset, const int64_t *episodes, const double *t,
                           int64_t n, const float *vectors);
+/* As omx_index_add, with `vectors_device` a CUDA device address (CUdeviceptr) of n * dim float32 in the primary context of
+ * device `device_id` (0: the engine's GPU context; OMX_E_ARG for another ordinal, OMX_E_NO_GPU without a GPU). Every row is
+ * checked on the GPU first (finiteness, and unit length when the embedder is normalised: OMX_E_ARG) and copied device-to-device
+ * into the index with no host round trip; the vectors are materialised to the host only when omx_index_table / omx_index_save /
+ * omx_dataset_attach_index / CPU search needs them. */
+omx_status  omx_index_add_device(omx_index *idx, omx_dataset *d, const char *dataset, const int64_t *episodes, const double *t,
+                                 int64_t n, uintptr_t vectors_device, int64_t device_id);
 int64_t     omx_index_rows(const omx_index *idx);       /* moments */
 int64_t     omx_index_episodes(const omx_index *idx);   /* (dataset, episode) groups */
 int64_t     omx_index_dim(const omx_index *idx);        /* the vectors' width */

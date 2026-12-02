@@ -70,6 +70,9 @@ def _L():
         for name, (res, args) in sig.items():
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
+        if hasattr(L, "omx_index_add_device"):
+            L.omx_index_add_device.restype = i32
+            L.omx_index_add_device.argtypes = [ptr, ptr, s, ptr, ptr, i64, C.c_size_t, i64]
         _SIG = sig
     return L
 
@@ -251,24 +254,36 @@ class Index(_lib._Handle):
 
     @_locked
     def add(self, ds: "Dataset", episodes: Sequence[int] | np.ndarray, t: Sequence[float] | np.ndarray,
-            vectors: np.ndarray, *, dataset: str | None = None) -> "Index":
-        """Append moments of `ds` (a `robot.open` Dataset, or a native one): episodes[i] at t[i] seconds with vectors[i]. The
-        `dataset` column is `dataset` (default: the repo id `robot.open` resolved). Returns self.
+            vectors: "np.ndarray | object", *, dataset: str | None = None) -> "Index":
+        """Append moments of `ds` (a `robot.open` Dataset, or a native one): episodes[i] at t[i] seconds with vectors[i] (host
+        array or CUDA `__cuda_array_interface__` tensor, copied D2D on the GPU with no host round trip). The `dataset` column is
+        `dataset` (default: the repo id `robot.open` resolved). Returns self.
 
         >>> idx = robot.MomentIndex(dim=2).add(ds, [3, 7], [0.0, 1.5], np.array([[1, 0], [0, 1]], np.float32))
         >>> idx.table.select(["dataset", "episode", "t"]).to_pylist()
         [{'dataset': 'lerobot/svla_so100_pickplace', 'episode': 3, 't': 0.0}, {'dataset': 'lerobot/svla_so100_pickplace', 'episode': 7, 't': 1.5}]
         """
+        h = self._live()
         native = getattr(ds, "native", ds)
+        nh = native._live()
         name = dataset or getattr(ds, "repo", None)
         e = np.ascontiguousarray(episodes, np.int64).reshape(-1)
         ts = np.ascontiguousarray(t, np.float64).reshape(-1)
+        dev = _lib._cuda_vectors(vectors, self.dim, mismatch_cls=EmbedderMismatch)
+        if dev is not None:
+            ptr, dev_id, n = dev
+            if n != e.size or ts.size != e.size:
+                raise ArgError(f"add: {e.size} episodes, {ts.size} times and vectors of CUDA shape ({n}, {self.dim}) (want ({e.size}, {self.dim}))")
+            _lib._check(_L().omx_index_add_device(h, nh, name.encode() if name else None, _lib._addr(e),
+                                                  _lib._addr(ts), e.size, ptr, dev_id))
+            self._meta = None
+            return self
         v = np.ascontiguousarray(vectors, np.float32)
         if v.ndim != 2 or v.shape[0] != e.size or ts.size != e.size:
             raise ArgError(f"add: {e.size} episodes, {ts.size} times and vectors of shape {v.shape} (want ({e.size}, {self.dim}))")
         if v.shape[1] != self.dim:
             raise EmbedderMismatch(f"add: {v.shape[1]}-wide vectors; the index holds {self.dim}-wide vectors")
-        _lib._check(_L().omx_index_add(self._live(), native._live(), name.encode() if name else None, _lib._addr(e),
+        _lib._check(_L().omx_index_add(h, nh, name.encode() if name else None, _lib._addr(e),
                                         _lib._addr(ts), e.size, _lib._addr(v)))
         self._meta = None
         return self

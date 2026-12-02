@@ -38,8 +38,9 @@ from std.os.path import isfile, isdir, dirname
 from std.bit import pop_count
 from ..table import Table, SharedTable, INT, TEXT, FLOAT, VECTOR, F32_COLUMN
 from ..parquet import read_parquet, write_parquet, parquet_columns, ParquetResult
-from ..vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query
+from ..vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
 from ..vecsql import where_mask
+from ..sql import lower_ascii
 from ..bind import Catalog
 from ..gpu import gpu_available
 from .json import parse_json, json_string, J_OBJ, J_STR, J_NUM, J_BOOL
@@ -202,6 +203,7 @@ struct MomentIndex(Movable):
     var _vi: VectorIndex
     var _vi_ok: Bool                  # _vi holds the current rows (built)
     var _gpu: Int                     # -1 not asked yet, 0 / 1: gpu_available()
+    var _vecs_on_host: Bool           # False while device-added vectors live only on the GPU in _vi
 
     def __init__(out self, info: EmbedderInfo) raises:
         """An empty index for vectors of info.dim (info.recorded False: no embedder recorded)."""
@@ -231,6 +233,7 @@ struct MomentIndex(Movable):
         self._vi = VectorIndex(info.dim)
         self._vi_ok = False
         self._gpu = -1
+        self._vecs_on_host = True
 
     def __init__(out self, var table: SharedTable, info: EmbedderInfo, where: String) raises:
         """An index over a moments table (checked: the seven columns and their kinds, no NULL dataset / episode / vector)."""
@@ -270,6 +273,7 @@ struct MomentIndex(Movable):
         self._vi = VectorIndex(dim)
         self._vi_ok = False
         self._gpu = -1
+        self._vecs_on_host = True
         self._regroup(where)
 
     @staticmethod
@@ -320,6 +324,15 @@ struct MomentIndex(Movable):
     def episodes(self) -> Int:
         return len(self.first)
 
+    def materialize_table(mut self) raises -> SharedTable:
+        """Ensures `self.table`'s `vector` column holds all rows on the host (downloading GPU-staged vectors once when needed)."""
+        if not self._vecs_on_host:
+            self._vi.ensure_host_data()
+            self.table._table[].cols[self.c_vector].vecs = self._vi.data.copy()
+            self.table._table[].check()
+            self._vecs_on_host = True
+        return self.table
+
     # ---- adding moments (vectors made outside: the plain "vectors in" path) ----------------------------------------------
     def add(mut self, ds: Dataset, name: String, episodes: List[Int], ts: List[Float64], vectors: UnsafePointer[Float32, ImmutAnyOrigin]) raises:
         """Appends len(episodes) moments of dataset `ds` under the name `name` (the `dataset` column; the reference uses the repo id):
@@ -356,6 +369,7 @@ struct MomentIndex(Movable):
             if self.info.recorded and self.info.normalized and not (abs(s - 1.0) <= NORM_TOLERANCE):
                 raise fail(OMX_E_ARG, "add: vector " + String(i) + " has length^2 " + String(s) + "; the embedder `" +
                            self.info.model_id + "` was recorded as normalised")
+        _ = self.materialize_table()
         # a new table: the old rows (their buffers copied once), then the new ones
         var old = self.table
         var t = Table()
@@ -397,7 +411,118 @@ struct MomentIndex(Movable):
         self.c_task = 4
         self.c_seconds = 5
         self.c_vector = 6
+        self._vi = VectorIndex(dim)
         self._regroup("add")
+
+    def add_device(mut self, ds: Dataset, name: String, episodes: List[Int], ts: List[Float64],
+                   device_ptr: Int, device_id: Int) raises:
+        """F-245: appends `len(episodes)` moments whose `n * dim` float32 vectors already sit on the GPU (`device_ptr` on
+        `device_id` 0, the engine's context), keeping them on the GPU with no host round trip. Every row is checked on the GPU
+        first (nothing is added on a refusal)."""
+        var n = len(episodes)
+        if len(ts) != n:
+            raise fail(OMX_E_ARG, "add_device: " + String(n) + " episodes but " + String(len(ts)) + " times")
+        if name.byte_length() == 0:
+            raise fail(OMX_E_ARG, "add_device: the dataset's name is empty")
+        if not gpu_available():
+            raise fail(OMX_E_NO_GPU, "add_device: no GPU on this machine or build",
+                       "pass host vectors to omx_index_add instead")
+        if device_id != 0:
+            raise fail(OMX_E_ARG, "add_device: device_id must be 0 (the engine's GPU context), not " + String(device_id))
+        if n > 0 and device_ptr == 0:
+            raise fail(OMX_E_ARG, "add_device: vectors_device is NULL")
+        var et = ds.episodes_table()
+        var c_task = et.index("task")
+        var c_sec = et.index("seconds")
+        if c_task < 0 or et.kind(c_task) != TEXT or c_sec < 0 or et.kind(c_sec) != FLOAT:
+            raise fail(OMX_E_FORMAT, "add_device: the dataset's episodes table has no TEXT task and FLOAT seconds columns")
+        var rows = List[Int](capacity=n)
+        for i in range(n):
+            var e = episodes[i]
+            if e < 0 or e >= _EP_LIMIT:
+                raise fail(OMX_E_ARG, "add_device: moment " + String(i) + ": episode " + String(e) + " is not 0 .. 2^40 - 1")
+            var r = ds._ep_index.get(e, -1)
+            if r < 0:
+                raise fail(OMX_E_ARG, "add_device: moment " + String(i) + ": the dataset has no episode " + String(e))
+            var x = ts[i]
+            if x != x or x - x != x - x:
+                raise fail(OMX_E_ARG, "add_device: moment " + String(i) + ": time " + String(x) + " is not finite")
+            rows.append(r)
+        if n == 0:
+            return
+        try:
+            check_device_vectors(device_ptr, device_id, n, self.dim, self.info.recorded and self.info.normalized,
+                                 NORM_TOLERANCE, self.info.model_id, "add_device")
+        except e:
+            if code_of(e) != OMX_OK:
+                raise e^
+            raise fail(OMX_E_ARG, String(e))
+        var old_n = self.table.rows()
+        if self._vi.rows() != old_n:
+            var vi = VectorIndex(self.dim)
+            var vp = self.table._table[].cols[self.c_vector].vecs.unsafe_ptr()
+            vi.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(vp)), old_n, self.group)
+            self._vi = vi^
+        var old = self.table
+        var t = Table()
+        var names = moment_columns()
+        var src_cols = [self.c_dataset, self.c_robot, self.c_episode, self.c_t, self.c_task, self.c_seconds, self.c_vector]
+        for i in range(7):
+            ref sc = old._table[].cols[src_cols[i]]
+            var oc = t.add_vector_column(names[i], self.dim) if i == 6 else t.add_column(names[i], sc.kind, scale=sc.scale)
+            ref dc = t.cols[oc]
+            dc.values = sc.values.copy()
+            dc.validity = sc.validity.copy()
+            dc.nulls = sc.nulls
+            if sc.kind == TEXT:
+                dc.dict = sc.dict
+        var robot = ds.robot
+        for i in range(n):
+            t.append_text(0, name)
+            t.append_text(1, robot)
+            t.append(2, Int64(episodes[i]))
+            t.append_float(3, ts[i])
+            var r = rows[i]
+            if et.is_null(c_task, r):
+                t.append_null(4)
+            else:
+                t.append_text(4, et.text_of(c_task, Int(et.get(c_task, r))))
+            if et.is_null(c_sec, r):
+                t.append_null(5)
+            else:
+                t.append_float(5, et.get_float(c_sec, r))
+            t.cols[6].push(0, True)
+        var new_ts = t^.share()
+        var total = old_n + n
+        var all_group = List[Int](length=total, fill=0)
+        var all_first = List[Int]()
+        var all_gkey = Dict[Int, Int]()
+        for r in range(total):
+            var e = Int(new_ts.get(2, r))
+            var key = Int(new_ts.get(0, r)) * _EP_LIMIT + e
+            var g = all_gkey.get(key, -1)
+            if g < 0:
+                g = len(all_first)
+                all_gkey[key] = g
+                all_first.append(r)
+            all_group[r] = g
+        var new_groups = List[Int](capacity=n)
+        for i in range(n):
+            new_groups.append(all_group[old_n + i])
+        self._vi.add_rows_device(device_ptr, device_id, n, new_groups, check_finite=False, check_unit=False, caller="add_device")
+        self.table = new_ts^
+        self.c_dataset = 0
+        self.c_robot = 1
+        self.c_episode = 2
+        self.c_t = 3
+        self.c_task = 4
+        self.c_seconds = 5
+        self.c_vector = 6
+        self.group = all_group^
+        self.first = all_first^
+        self.gkey = all_gkey^
+        self._vecs_on_host = False
+        self._vi_ok = False
 
     # ---- the embedder ------------------------------------------------------------------------------------------------
     def check_embedder(self, e: EmbedderInfo) raises:
@@ -411,26 +536,27 @@ struct MomentIndex(Movable):
                        "holds " + String(self.dim) + "-wide vectors")
 
     # ---- save --------------------------------------------------------------------------------------------------------
-    def save(self, path: String) raises:
+    def save(mut self, path: String) raises:
         """Parquet (written to a temporary name and renamed into place), the embedder under `omxcore.embedder` when recorded."""
         var parent = dirname(path)
         if parent.byte_length() > 0 and not isdir(parent):
             raise fail(OMX_E_IO, "save: the folder of `" + path + "` does not exist")
         if isdir(path):
             raise fail(OMX_E_IO, "save: `" + path + "` is a folder")
+        var tbl = self.materialize_table()
         var extra = List[String]()
         if self.info.recorded:
             extra.append(EMBEDDER_KEY)
             extra.append(self.info.json())
         try:
-            write_parquet(path, self.table, extra=extra)
+            write_parquet(path, tbl, extra=extra)
         except e:
             if code_of(e) != OMX_OK:
                 raise e^
             raise fail(OMX_E_IO, "save `" + path + "`: " + String(e))
 
     # ---- the moments of one dataset (SQL table `moments` once attached) ------------------------------------------------
-    def rows_of(self, name: String) raises -> SharedTable:
+    def rows_of(mut self, name: String) raises -> SharedTable:
         """The moments whose `dataset` is `name`, as their own table (columns in the index's order)."""
         var code = self.table.code_of(self.c_dataset, name)
         var keep = List[Int]()
@@ -445,8 +571,8 @@ struct MomentIndex(Movable):
                 held += (", " if i > 0 else "") + d[i]
             raise fail(OMX_E_ARG, "the index holds no moments of `" + name + "` (it holds " + held + ")",
                        "attach it under the name the index uses")
+        var src = self.materialize_table()
         var t = Table()
-        var src = self.table
         for c in range(src.columns()):
             ref sc = src._table[].cols[c]
             var oc = t.add_vector_column(sc.name, sc.dim) if sc.kind == VECTOR else t.add_column(sc.name, sc.kind, scale=sc.scale)
@@ -477,11 +603,14 @@ struct MomentIndex(Movable):
                        "search on the CPU: OMX_DEVICE_CPU or OMX_DEVICE_AUTO")
         var want_gpu = device == DEVICE_GPU or (device == DEVICE_AUTO and self._gpu == 1)
         if not self._vi_ok or (want_gpu and not self._vi.on_gpu()):
-            var vi = VectorIndex(self.dim)
-            var vp = self.table._table[].cols[self.c_vector].vecs.unsafe_ptr()
-            vi.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(vp)), self.table.rows(), self.group)
-            vi.build(want_gpu)
-            self._vi = vi^
+            if self._vi.rows() == self.table.rows():
+                self._vi.build(want_gpu)
+            else:
+                var vi = VectorIndex(self.dim)
+                var vp = self.table._table[].cols[self.c_vector].vecs.unsafe_ptr()
+                vi.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(vp)), self.table.rows(), self.group)
+                vi.build(want_gpu)
+                self._vi = vi^
             self._vi_ok = True
         return 1 if want_gpu else 0
 
@@ -524,6 +653,8 @@ struct MomentIndex(Movable):
             for i in range(len(rows_keep)):
                 rows_keep[i] = q.keep[i]
         if q.has_where and n > 0:
+            if not self._vecs_on_host and "vector" in lower_ascii(q.where):
+                _ = self.materialize_table()
             var cat = Catalog()
             cat.add_table(MOMENTS_TABLE, self.table)
             var m: List[UInt8]

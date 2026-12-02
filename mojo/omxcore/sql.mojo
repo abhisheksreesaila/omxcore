@@ -188,7 +188,7 @@ def lex_sql(text: String) raises -> List[Token]:
             continue
         var one = _sub(src, i, i + 1)
         if one == "(" or one == ")" or one == "," or one == "." or one == "*" or one == "+" or one == "-" or one == "/" or \
-           one == "%" or one == "=" or one == "<" or one == ">" or one == ";" or one == "?":
+           one == "%" or one == "=" or one == "<" or one == ">" or one == ";" or one == "?" or one == "[" or one == "]":
             out.append(Token(T_SYM, one, one, l0, c0))
             i += 1
             col += 1
@@ -550,6 +550,8 @@ struct SqlStatement(Movable):
             return self.render_operand(x.a) + (" IS NOT " if x.flag else " IS ") + x.text
         if x.kind == X_PARAM:
             return "?"
+        if x.kind == X_CALL and x.a == 2 and len(x.items) == 2:
+            return self.render_operand(x.items[0]) + "[" + self.render(x.items[1]) + "]"
         var s = x.text.lower() + "("
         if x.a == 1:
             s += "*"
@@ -1541,9 +1543,20 @@ struct _Parser(Movable):
 
     def postfix(mut self) raises -> Int:
         var e = self.primary()
-        while self.is_sym("::"):
-            var t = self.advance()
-            e = self.cast_node(e, t, False)
+        while self.is_sym("::") or self.is_sym("["):
+            if self.is_sym("::"):
+                var t = self.advance()
+                e = self.cast_node(e, t, False)
+            else:
+                var t = self.advance()
+                self.enter(t)
+                var idx = self.expr()
+                self.level -= 1
+                _ = self.expect_sym("]")
+                var id = self.node(X_CALL, "ARRAY_EXTRACT", 2, -1, -1, t)
+                self.st.exprs[id].items.append(e)
+                self.st.exprs[id].items.append(idx)
+                e = id
         return e
 
     def type_spec(mut self) raises -> Tuple[String, Int, Int]:

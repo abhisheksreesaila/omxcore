@@ -103,6 +103,11 @@ _DECODER_SIG = {
     "omx_video_open_with": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_void_p]),
     "omx_video_decoder": (C.c_char_p, [C.c_void_p]),
 }
+# ---- vectors in SQL & GPU vector handoff (F-245)
+_F245_SIG = {
+    "omx_vec_add_rows_device": (C.c_int32, [C.c_void_p, C.c_size_t, C.c_int64, C.c_int64, C.c_void_p]),
+    "omx_sql": (C.c_int32, [C.c_char_p, C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p]),
+}
 
 
 def has_readers() -> bool:
@@ -181,7 +186,8 @@ def lib() -> C.CDLL:
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
-    for name, (res, args) in list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()) + list(_READER_SIG.items()):  # F-238, F-240, F-241
+    for name, (res, args) in (list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()) + list(_READER_SIG.items())
+                              + list(_F245_SIG.items())):  # F-238, F-240, F-241, F-245
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
@@ -271,6 +277,46 @@ def _keep_bitmap(keep, packed, ids):
     return bitmap(m)
 
 
+def _cuda_vectors(vectors, dim: int, *, allow_1d: bool = False, mismatch_cls=ArgError):
+    """F-245: extract `(device_ptr, device_id, n_rows)` from an object exposing `__cuda_array_interface__` (e.g. a CUDA
+    `torch.Tensor` or `cupy.ndarray`) without importing torch or cupy, or `None` for host inputs."""
+    cai = getattr(vectors, "__cuda_array_interface__", None)
+    if cai is None or not isinstance(cai, dict):
+        return None
+    shape = tuple(int(x) for x in cai["shape"])
+    if allow_1d and len(shape) == 1:
+        shape = (1, shape[0])
+    if len(shape) != 2:
+        raise ArgError(f"rows of {dim} float32 wanted, got CUDA shape {shape}")
+    if shape[1] != dim:
+        raise mismatch_cls(f"rows of {dim} float32 wanted, got CUDA shape {shape}")
+    typestr = cai.get("typestr")
+    if typestr not in ("<f4", "=f4"):
+        raise ArgError(f"float32 device vectors wanted (typestr '<f4'), got {typestr!r}")
+    strides = cai.get("strides")
+    if strides is not None:
+        st = tuple(int(x) for x in strides)
+        ok = st == (dim * 4, 4) or (shape[0] <= 1 and (dim <= 1 or (len(st) == 2 and st[1] == 4) or (len(st) == 1 and st[0] == 4)))
+        if not ok:
+            raise ArgError(f"device vectors must be C-contiguous float32, got strides {st} for shape {shape}")
+    n = shape[0]
+    ptr = int(cai["data"][0]) if n > 0 else 0
+    dev_id = getattr(vectors, "device_id", None)
+    if dev_id is None:
+        dev = getattr(vectors, "device", None)
+        if dev is not None:
+            dev_id = getattr(dev, "index", None)
+            if dev_id is None:
+                dev_id = getattr(dev, "id", None)
+    dev_id = 0 if dev_id is None else int(dev_id)
+    stream = cai.get("stream")
+    if stream not in (None, 0, 1, 2) and hasattr(stream, "synchronize"):
+        stream.synchronize()
+    else:
+        _wait_for_consumers(dev_id)
+    return ptr, dev_id, n
+
+
 class VectorIndex(_Handle):
     """`omx_vec`: float32 rows, a group id per row (optional), exact top-k on the GPU or the CPU (`robot.VectorIndex`, the
     primitive under the moments index).
@@ -353,14 +399,24 @@ class VectorIndex(_Handle):
     def __len__(self) -> int:
         return lib().omx_vec_rows(self._live())
 
-    def add_rows(self, vectors: np.ndarray, groups: "np.ndarray | list[int] | None" = None) -> None:
-        """Append float32 rows (n, dim) (copied), each with a group id (an episode) when `groups` is given.
+    def add_rows(self, vectors: "np.ndarray | object", groups: "np.ndarray | list[int] | None" = None) -> None:
+        """Append float32 rows (n, dim) (copied on host, or D2D on GPU when `vectors` has `__cuda_array_interface__`), each
+        with a group id (an episode) when `groups` is given.
 
         >>> v = robot.VectorIndex(2)
         >>> v.add_rows(np.array([[1, 0], [0, 1]], np.float32), groups=[7, 9])
         >>> len(v)
         2
         """
+        h = self._live()
+        dev = _cuda_vectors(vectors, self.dim, allow_1d=True)
+        if dev is not None:
+            ptr, dev_id, n = dev
+            g = None if groups is None else np.ascontiguousarray(groups, dtype=np.int64)
+            if g is not None and g.shape != (n,):
+                raise ArgError(f"{n} rows but {g.shape} group ids")
+            _check(lib().omx_vec_add_rows_device(h, ptr, dev_id, n, None if g is None else _addr(g)))
+            return
         v = np.ascontiguousarray(vectors, dtype=np.float32)
         if v.ndim == 1:
             v = v.reshape(1, -1)
@@ -369,7 +425,7 @@ class VectorIndex(_Handle):
         g = None if groups is None else np.ascontiguousarray(groups, dtype=np.int64)
         if g is not None and g.shape != (len(v),):
             raise ArgError(f"{len(v)} rows but {g.shape} group ids")
-        _check(lib().omx_vec_add_rows(self._live(), _addr(v), len(v), None if g is None else _addr(g)))
+        _check(lib().omx_vec_add_rows(h, _addr(v), len(v), None if g is None else _addr(g)))
 
     def build(self, gpu: bool = True) -> None:
         """Make the index searchable after rows were added: on the GPU when `gpu` and there is one (`on_gpu` says).
@@ -701,6 +757,55 @@ def result_from_arrow(data) -> Result:
     r = C.c_void_p()
     _check(lib().omx_result_from_arrow_stream(C.addressof(st), C.byref(r)))     # the engine releases the stream either way
     return Result(r)
+
+
+def sql_result(query: str, tables: dict | None = None, params=None) -> Result:
+    """F-245: run one SQL query over named tables (`Result`, `pyarrow.Table` / `RecordBatch` / `RecordBatchReader`, or any object
+    with `__arrow_c_stream__`) and/or Parquet / CSV / TSV files named directly in FROM / JOIN (`omx_sql`)."""
+    L = lib()
+    if not hasattr(L, "omx_sql"):
+        raise ImportError(f"{library_path()} has no omx_sql (built before F-245): rebuild it with "
+                          "`pixi run bash scripts/build_robot_capi.sh`")
+    if not isinstance(query, str):
+        raise ArgError(f"query must be str, got {type(query).__name__}")
+    if tables is not None and not hasattr(tables, "items"):
+        raise ArgError(f"tables must be a dict mapping table names to Arrow tables or Results, got {type(tables).__name__}")
+    ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
+    flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
+    lens = np.array([p.size for p in ps], np.int64)
+    owned: list[Result] = []
+    kept: list = []
+    names_b: list[bytes] = []
+    handles: list[int] = []
+    try:
+        for raw_name, tbl in (tables or {}).items():
+            if not isinstance(raw_name, str) or not raw_name:
+                raise ArgError(f"table name must be a non-empty str, got {raw_name!r}")
+            names_b.append(raw_name.encode())
+            if isinstance(tbl, Result):
+                handles.append(int(tbl._live().value))
+                kept.append(tbl)
+            else:
+                res = result_from_arrow(tbl)
+                owned.append(res)
+                handles.append(int(res._live().value))
+        n_t = len(names_b)
+        c_names = (C.c_char_p * n_t)(*names_b) if n_t else None
+        c_tables = (C.c_void_p * n_t)(*handles) if n_t else None
+        out = C.c_void_p()
+        _check(L.omx_sql(query.encode(), C.cast(c_names, C.c_void_p) if n_t else None,
+                         C.cast(c_tables, C.c_void_p) if n_t else None, n_t,
+                         _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps), C.byref(out)))
+        return Result(out)
+    finally:
+        for res in owned:
+            res.close()
+
+
+def sql(query: str, tables: dict | None = None, params=None, copy: bool = False):
+    """F-245: run one SQL query through `omx_sql` and return a `pyarrow.Table` (zero copy where layouts match)."""
+    with sql_result(query, tables=tables, params=params) as r:
+        return r.to_arrow(copy=copy)
 
 
 class Dataset(_Handle):

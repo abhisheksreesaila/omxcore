@@ -60,6 +60,8 @@ from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, 
                      PluginNotFoundError, PluginContractError)
 
 if TYPE_CHECKING:                                    # (torch is named in annotations as a string only: never imported)
+    import numpy as np
+    import pyarrow as pa
     from .dataset import Episodes
     from .plugins import Embedder, NativePlugin
 
@@ -199,6 +201,23 @@ def _old_embed_call(datasets, embedder, old) -> bool:
     return not isinstance(embedder, str) and not hasattr(embedder, "embed_frames")    # a list of episodes in the second place
 
 
+def sql(query: str, *vectors: Sequence[float] | np.ndarray,
+        tables: dict[str, Any] | None = None, dictionary: bool = False) -> pa.Table:
+    """Run SQL in the engine over named Arrow tables (`tables={"t": arrow_table}`) and/or Parquet / CSV / TSV files named in
+    `FROM` / `JOIN` (`omx_sql`, F-245), returning a pyarrow Table. Each `?` binds the next of `vectors` (float32 array-likes).
+
+    >>> import pyarrow as pa
+    >>> t = pa.table({"ep": [0, 0, 1], "v": [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]},
+    ...              schema=pa.schema([("ep", pa.int64()), ("v", pa.list_(pa.float32(), 2))]))
+    >>> robot.sql("SELECT ep, v[1] AS x FROM t WHERE ep = 0", tables={"t": t}).to_pylist()
+    [{'ep': 0, 'x': 1.0}, {'ep': 0, 'x': 0.0}]
+    """
+    from . import _lib
+    from .dataset import _plain_text
+    out = _lib.sql(query, tables=tables, params=list(vectors) if vectors else None)
+    return out if dictionary else _plain_text(out)
+
+
 _DEPRECATED_ATTRS = {"Index": ("._compat", "Index", "robot.load_index / ds.use_index + ds.search (the native Index: F-237)"),
                      "moments_table": ("._compat", "moments_table", "the native Index (F-237)")}
 _LAZY = {"VectorIndex": "._lib", "Video": "._lib", "load_embedder": ".plugins"}
@@ -226,6 +245,7 @@ def __dir__():
 __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorIndex", "Video", "load_embedder",
            "plugins",                                                                      # F-238
            "embed",                                                                        # F-239
+           "sql",                                                                          # F-245
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            "PluginNotFoundError", "PluginContractError",                                   # F-236c

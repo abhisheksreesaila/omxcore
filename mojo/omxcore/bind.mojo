@@ -513,15 +513,16 @@ def kind_name(kind: Int, scale: Int = 0) -> String:
     return names[kind]
 
 
-comptime DOT_REFUSAL = ("dot(v, ?) is read only by nearest-k: `ORDER BY dot(v, ?) DESC LIMIT k` (k at most 512) over one table, the score in the select list, or " +
-                        "`max(dot(v, ?))` per group with GROUP BY one column (docs/omxcore-mojo-api.md, Vectors)")
+comptime DOT_REFUSAL = ("dot(v, ?) is read only by nearest-k: `ORDER BY dot(v, ?) DESC LIMIT k` (k at most 512) over one table, the score in the select list, " +
+                        "`max(dot(v, ?))` per group with GROUP BY one column, or `dot(mean_by(v, g), ?)` / `dot(unit_mean(v), ?)` for group means (docs/omxcore-mojo-api.md, Vectors)")
 comptime PARAM_REFUSAL = "a parameter `?` is read only as the query vector of nearest-k: dot(v, ?) (docs/omxcore-mojo-api.md, Vectors)"
 
 
 def vector_refusal(name: String) -> String:
-    """F-224: what every SQL path that cannot read a VECTOR column says."""
-    return ("column `" + name + "` is a VECTOR: SQL reads it only as nearest-k, `ORDER BY dot(" + name + ", ?) DESC LIMIT k` with the query vector " +
-            "as a parameter (docs/omxcore-mojo-api.md, Vectors); name the other columns instead of `*`")
+    """F-224 / F-245: what every SQL path that cannot read a bare VECTOR column says."""
+    return ("column `" + name + "` is a VECTOR: SQL reads it as nearest-k (`ORDER BY dot(" + name + ", ?) DESC LIMIT k`), " +
+            "elements (`" + name + "[i]`), dimensions (`length(" + name + ")`), or element-wise aggregates (`avg(" + name + ")`, `min(" + name + ")`, `max(" + name + ")`) " +
+            "(docs/omxcore-mojo-api.md, Vectors); name the other columns instead of `*`")
 
 
 def _is_number_constant(x: BExpr) -> Bool:
@@ -2118,6 +2119,12 @@ struct _Binder(Movable):
         var n = len(x.items)
         if name == "DOT":                                    # F-225: nearest-k (vecsql.mojo) takes dot() out before binding; anywhere else it is refused
             raise self.err(ast, DOT_REFUSAL)
+        if name == "ARRAY_EXTRACT":
+            if x.a == 2:
+                raise self.err(ast, "cannot subscript `" + (self.st.render(x.items[0]) if n > 0 else "") + "`: `v[i]` reads an element of a VECTOR column")
+            raise self.err(ast, "array_extract() takes a VECTOR column and an integer index (1-based), e.g. `v[1]`")
+        if name == "ARRAY_LENGTH" or name == "VECTOR_DIM" or name == "LIST_AVG" or name == "LIST_MEAN" or name == "LIST_MIN" or name == "LIST_MAX" or name == "LIST_SUM":
+            raise self.err(ast, name.lower() + "() takes one VECTOR column")
         if name == "COALESCE" or name == "IFNULL" or name == "NVL":
             if name != "COALESCE" and n != 2:
                 raise self.err(ast, name.lower() + "() takes two arguments, found " + String(n))
@@ -2397,6 +2404,10 @@ struct _Binder(Movable):
                     raise self.err(ast, "count() takes one argument or *, found " + String(nargs))
                 func = F_COUNT_DISTINCT if x.flag else F_COUNT
         else:
+            if name == "MEAN_BY":
+                raise self.err(ast, "mean_by(v, g) is read inside nearest-k by example: `ORDER BY dot(mean_by(v, g), ?) DESC LIMIT k`")
+            if name == "UNIT_MEAN" or name == "GROUP_VECTOR":
+                raise self.err(ast, name.lower() + "() takes a VECTOR column")
             if x.a == 1:
                 raise self.err(ast, name.lower() + "(*) is not valid: only COUNT takes *")
             if x.flag and name != "MIN" and name != "MAX":
@@ -2527,13 +2538,15 @@ struct _Binder(Movable):
 
 
 def _aggregate_names() -> List[String]:
-    return ["sum", "count", "min", "max", "avg", "median", "quantile_disc", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"]
+    return ["sum", "count", "min", "max", "avg", "median", "quantile_disc", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop",
+            "unit_mean", "mean_by", "group_vector"]
 
 
 def _scalar_names() -> List[String]:
     return ["coalesce", "ifnull", "nvl", "nullif", "lower", "upper", "trim", "ltrim", "rtrim", "substr", "substring", "length", "starts_with", "ends_with", "contains",
             "strpos", "instr", "left", "right", "reverse", "replace", "concat", "extract", "date_part", "year", "month", "day", "quarter", "dayofweek", "isodow",
-            "dayofyear", "date_trunc", "datediff", "date_diff", "week", "weekofyear", "isoyear", "quantile_bin"]
+            "dayofyear", "date_trunc", "datediff", "date_diff", "week", "weekofyear", "isoyear", "quantile_bin",
+            "array_extract", "array_length", "vector_dim", "list_avg", "list_mean", "list_min", "list_max", "list_sum"]
 
 
 def _is_scalar_name(up: String) -> Bool:
@@ -2546,8 +2559,9 @@ def _is_scalar_name(up: String) -> Bool:
 
 
 def _is_aggregate_name(up: String) -> Bool:
-    return up == "SUM" or up == "COUNT" or up == "MIN" or up == "MAX" or up == "AVG" or up == "MEAN" or up == "MEDIAN" or up == "QUANTILE_DISC" or
-           up == "STDDEV" or up == "STDDEV_SAMP" or up == "STDDEV_POP" or up == "VARIANCE" or up == "VAR_SAMP" or up == "VAR_POP"
+    return up == "SUM" or up == "COUNT" or up == "MIN" or up == "MAX" or up == "AVG" or up == "MEAN" or up == "MEDIAN" or up == "QUANTILE_DISC" or \
+           up == "STDDEV" or up == "STDDEV_SAMP" or up == "STDDEV_POP" or up == "VARIANCE" or up == "VAR_SAMP" or up == "VAR_POP" or \
+           up == "UNIT_MEAN" or up == "MEAN_BY" or up == "GROUP_VECTOR"
 
 
 def _has_aggregate(st: SqlStatement, e: Int) -> Bool:

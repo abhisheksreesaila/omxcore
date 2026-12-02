@@ -29,7 +29,7 @@ from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
-from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query
+from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
 from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
@@ -39,6 +39,9 @@ from omxcore.robot.readers.lerobot import open_lerobot
 from omxcore.robot.readers import open_dataset
 from omxcore.bind import Catalog
 from omxcore.sqlquery import sql, sql_params
+from omxcore.sql import parse_query, query_files, lower_ascii
+from omxcore.parquet import read_parquet, scan_parquet, ParquetScan, physical_memory
+from omxcore.csv import read_csv, CsvOptions
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
 from omxcore.gpu import gpu_budget_override
 from omxcore.robot.dataset import frames_that_fit
@@ -277,10 +280,54 @@ def omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) abi("C") -> Int3
 
 
 @export
+def omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int, groups: Int) abi("C") -> Int32:
+    """F-245: copy n rows of dim float32 directly from GPU memory (`vectors_device` on `device_id` 0) with no host round trip."""
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_vec_add_rows_device: NULL handle")
+    var v = _VecP(unsafe_from_address=h)
+    var dim = v[].dim
+    if n < 0 or v[].idx.rows() + n >= _MAX_ID:
+        return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: n must be 0 .. 2^31 - 1 rows in all, not " + String(n))
+    if n > 0 and vectors_device == 0:
+        return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: vectors_device is NULL")
+    var have = len(v[].idx.group) > 0
+    if v[].idx.rows() > 0 and have != (groups != 0) and n > 0:
+        return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: every row has a group id, or none does (the index " +
+                          ("has" if have else "has no") + " group ids)")
+    var gs = List[Int]()
+    if groups != 0 and n > 0:
+        var g = _I64(unsafe_from_address=groups)
+        gs = List[Int](length=n, fill=0)
+        for r in range(n):
+            if g[r] < 0 or g[r] >= Int64(_MAX_ID):
+                return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: group id " + String(g[r]) + " at row " + String(r) + " is not 0 .. 2^31 - 1")
+            gs[r] = Int(g[r])
+    if not gpu_available():
+        return _set_error(OMX_E_NO_GPU, "omx_vec_add_rows_device: no GPU on this machine or build")
+    if device_id != 0:
+        return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: device_id must be 0 (the engine's GPU context), got " + String(device_id))
+    _runtime()
+    if v[].normalized and n > 0:
+        try:
+            check_device_vectors(vectors_device, device_id, n, dim, True, 2e-3, v[].model, "omx_vec_add_rows_device")
+        except e:
+            var msg = String(e)
+            if "holds a NaN" in msg or "is not unit length" in msg:
+                return _set_error(OMX_E_ARG, msg)
+            return _fail(e, OMX_E_FAILED)
+    try:
+        v[].idx.add_rows_device(vectors_device, device_id, n, gs, caller="omx_vec_add_rows_device")
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FAILED)
+
+
+@export
 def omx_vec_build(h: Int, use_gpu: Int) abi("C") -> Int32:
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_build: NULL handle")
     var v = _VecP(unsafe_from_address=h)
+    _runtime()
     try:
         v[].idx.build(use_gpu != 0)
         return OMX_OK
@@ -931,6 +978,96 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
         return _fail(sql_failure(e), OMX_E_FAILED)
 
 
+@export
+def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
+            out_handle: Int) abi("C") -> Int32:
+    """F-245: runs one SQL query over `n_tables` named result tables and/or Parquet / CSV / TSV files named in FROM / JOIN."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_sql: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if query == 0:
+        return _set_error(OMX_E_ARG, "omx_sql: query is NULL")
+    if n_tables < 0 or n_tables > 4096 or (n_tables > 0 and (table_names == 0 or tables == 0)):
+        return _set_error(OMX_E_ARG, "omx_sql: 0 .. 4096 tables, with their names and handles, not " + String(n_tables))
+    if n_params < 0 or n_params > 64 or (n_params > 0 and (params == 0 or param_lens == 0)):
+        return _set_error(OMX_E_ARG, "omx_sql: 0 .. 64 parameters, with their values and lengths, not " + String(n_params))
+    var cat = Catalog()
+    if n_tables > 0:
+        var tnames = _I64(unsafe_from_address=table_names)
+        var thandles = _I64(unsafe_from_address=tables)
+        for i in range(n_tables):
+            if thandles[i] == 0:
+                return _set_error(OMX_E_HANDLE, "omx_sql: table " + String(i) + " handle is NULL")
+            if tnames[i] == 0:
+                return _set_error(OMX_E_ARG, "omx_sql: table " + String(i) + " name is NULL")
+            var nm = _c_text(Int(tnames[i]))
+            if nm.byte_length() == 0:
+                return _set_error(OMX_E_ARG, "omx_sql: table " + String(i) + " name is empty")
+            if cat.find(nm) >= 0:
+                return _set_error(OMX_E_ARG, "omx_sql: duplicate table name `" + nm + "`")
+            cat.add_table(nm, _ResP(unsafe_from_address=Int(thandles[i]))[].t)
+    var ps = List[List[Float32]]()
+    var at = 0
+    var lens = _I64(unsafe_from_address=param_lens)
+    var vals = _F32(unsafe_from_address=params)
+    for i in range(n_params):
+        var ln = Int(lens[i])
+        if ln < 1 or ln > 65536:
+            return _set_error(OMX_E_ARG, "omx_sql: parameter " + String(i) + " has " + String(ln) + " values (1 .. 65,536)")
+        var v = List[Float32](capacity=ln)
+        for k in range(ln):
+            v.append(vals[at + k])
+        at += ln
+        ps.append(v^)
+    var text = _c_text(query)
+    _runtime()
+    var files = List[String]()
+    try:
+        files = query_files(parse_query(text))
+    except:
+        pass
+    for f in files:
+        if cat.find(f) >= 0:
+            continue
+        if not _readable(f):
+            return _set_error(OMX_E_IO, "omx_sql: `" + f + "` cannot be opened for reading (missing, not a regular file, or no permission)")
+        var dot = f.rfind(".")
+        var ext = lower_ascii(String(f[byte=dot + 1:])) if dot >= 0 else String()
+        if ext == "parquet" or ext == "pq":
+            try:
+                var scan_or: Optional[ParquetScan] = None
+                try:
+                    scan_or = scan_parquet(f)
+                except e:
+                    if "does not stream VECTOR" not in String(e):
+                        raise e^
+                if scan_or:
+                    var scan = scan_or.take()
+                    var mem = physical_memory()
+                    if mem > 0 and scan.file_bytes() * 4 > mem:
+                        cat.add_scan(f, scan)
+                    else:
+                        var rp = read_parquet(f)
+                        cat.add_table(f, rp.take_table().share())
+                else:
+                    var rv = read_parquet(f)
+                    cat.add_table(f, rv.take_table().share())
+            except e:
+                return _fail(e, OMX_E_FORMAT, "omx_sql")
+        elif ext == "csv" or ext == "tsv" or ext == "tab" or ext == "txt":
+            try:
+                var rc = read_csv(f, CsvOptions())
+                cat.add_table(f, rc.take_table().share())
+            except e:
+                return _fail(e, OMX_E_FORMAT, "omx_sql")
+        else:
+            return _set_error(OMX_E_FORMAT, "omx_sql: cannot tell the format of `" + f + "`: use a .parquet, .csv or .tsv file")
+    try:
+        var r = sql_params(cat, text, ps) if n_params > 0 else sql(cat, text)
+        _new_result(r.take_table().share(), out_handle)
+        return OMX_OK
+    except e:
+        return _fail(sql_failure(e), OMX_E_FAILED)
 
 
 @export
@@ -1665,6 +1802,41 @@ def omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, v
 
 
 @export
+def omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, vectors_device: Int,
+                         device_id: Int) abi("C") -> Int32:
+    """F-245: appends n moments of dataset d whose vectors already sit on the GPU (`vectors_device` on `device_id` 0), keeping them
+    on the GPU with no host round trip."""
+    if h == 0 or d == 0:
+        return _set_error(OMX_E_HANDLE, "omx_index_add_device: NULL handle")
+    var x = _IdxP(unsafe_from_address=h)
+    if n < 0 or x[].idx.rows() + n >= _INDEX_ADD_MAX:
+        return _set_error(OMX_E_ARG, "omx_index_add_device: n must be 0 .. 2^31 - 1 moments in all, not " + String(n))
+    if n > 0 and (episodes == 0 or t == 0 or vectors_device == 0):
+        return _set_error(OMX_E_ARG, "omx_index_add_device: episodes, t and vectors_device must not be NULL")
+    if not gpu_available():
+        return _set_error(OMX_E_NO_GPU, "omx_index_add_device: no GPU on this machine or build",
+                          "pass host vectors to omx_index_add instead")
+    if device_id != 0:
+        return _set_error(OMX_E_ARG, "omx_index_add_device: device_id must be 0 (the engine's GPU context), got " + String(device_id))
+    var ds = _DsP(unsafe_from_address=d)
+    var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
+    var eps = List[Int](capacity=n)
+    var ts = List[Float64](capacity=n)
+    if n > 0:
+        var e = _I64(unsafe_from_address=episodes)
+        var tt = _F64(unsafe_from_address=t)
+        for i in range(n):
+            eps.append(Int(e[i]))
+            ts.append(tt[i])
+    _runtime()
+    try:
+        x[].idx.add_device(ds[].ds, name, eps, ts, vectors_device, device_id)
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FAILED, "omx_index_add_device")
+
+
+@export
 def omx_index_table(h: Int, out_handle: Int) abi("C") -> Int32:
     """The moments table as a result (shared, no copy; it outlives the index)."""
     if out_handle == 0:
@@ -1672,8 +1844,12 @@ def omx_index_table(h: Int, out_handle: Int) abi("C") -> Int32:
     _I64(unsafe_from_address=out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_index_table: NULL handle")
-    _new_result(_IdxP(unsafe_from_address=h)[].idx.table, out_handle)
-    return OMX_OK
+    _runtime()
+    try:
+        _new_result(_IdxP(unsafe_from_address=h)[].idx.materialize_table(), out_handle)
+        return OMX_OK
+    except err:
+        return _fail(err, OMX_E_FAILED, "omx_index_table")
 
 
 @export

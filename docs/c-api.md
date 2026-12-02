@@ -207,7 +207,14 @@ size, and from then on the getters report it:
 
 **SQL.** `omx_dataset_sql(d, query, params, param_lens, n_params, &r)` runs one query of the engine's SQL over them
 (quote names with dots: `"observation.state"`); `params` are the `?` vectors of a nearest-k query, float32, one after
-another. A query the SQL front end refuses (syntax, an unknown name, a parameter of the wrong length; the message starts
+another. `omx_sql(query, table_names, tables, n_tables, params, param_lens, n_params, &r)` (F-245; Python `robot.sql`) runs
+the same SQL without a dataset over `n_tables` named `omx_result` handles (imported via `omx_result_from_arrow_stream` or
+shared from an existing result) and/or Parquet, CSV and TSV files named directly in `FROM` / `JOIN` (`FROM 'moments.parquet'`).
+Vector columns support nearest-k by row (`dot(v, ?)`), best row per group (`max(dot(v, ?)) ... GROUP BY g`), and group mean
+(`dot(mean_by(v, g), ?)`, `dot(unit_mean(v), ?)`, and scalar `VECTOR` subqueries `(SELECT group_vector(v, g) FROM ...)`), plus
+1-based / negative element subscripting (`v[i]`, `array_extract(v, i)`), `length(v)` / `vector_dim(v)`, `list_avg` / `list_min` /
+`list_max` / `list_sum`, and element-wise `VECTOR(dim)` aggregates (`avg(v)`, `min(v)`, `max(v)`, `sum(v)`, `unit_mean(v)`).
+A query the SQL front end refuses (syntax, an unknown name, a parameter of the wrong length; the message starts
 `SQL error at line L, column C`) is `OMX_E_ARG`; a feature it does not have yet `OMX_E_UNSUPPORTED`; anything the engine
 raises while running the query `OMX_E_FAILED`. `omx_dataset_table(d, "frames", &r)` hands one of
 the tables itself out as a result, shared, no copy.
@@ -369,7 +376,9 @@ pyarrow reading the Parquet; the buffer addresses; many tables alive at once).
 An `omx_index` is a moments table (`dataset`, `robot`, `episode`, `t`, `task`, `seconds`, `vector`: the format
 `omxcore.robot` saves, so pools made by either side load in the other), the embedder that made its vectors, and the engine's
 ranking over them (CPU SIMD or the GPU kernels of `omx_vec`, built on the first search). Make one from a saved pool
-(`omx_index_open`) or from a dataset plus vectors you computed (`omx_index_create`, then `omx_index_add` per dataset); save it
+(`omx_index_open`) or from a dataset plus vectors you computed (`omx_index_create`, then `omx_index_add` for host vectors or
+`omx_index_add_device` for float32 vectors already in GPU memory on `device_id` 0 — `omx_vec_add_rows_device` is the matching
+GPU handoff on `omx_vec`, keeping vectors on the device with no host round trip; F-245); save it
 with `omx_index_save` (Parquet; the embedder's JSON under the key-value key `omxcore.embedder`, written back byte for byte as it
 was read).
 

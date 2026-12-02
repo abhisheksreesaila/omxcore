@@ -200,7 +200,176 @@ def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, m_i: Int64, k_i: Int64, out
         j += _BLOCK
 
 
+comptime _ACC_DT = DType.float32 if is_apple_gpu() else DType.float64
+comptime _ACC_MAX = Scalar[_ACC_DT](1e38) if is_apple_gpu() else Scalar[_ACC_DT](1e300)
+
+
+def _copy_f32_kernel(dst_i: Int64, src_i: Int64, n_i: Int64):
+    """Coalesced D2D copy of n float32 values on the device."""
+    var n = Int(n_i)
+    var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    if i < n:
+        _F32P(unsafe_from_address=Int(dst_i))[i] = _F32P(unsafe_from_address=Int(src_i))[i]
+
+
+def _check_vecs_kernel(vecs_i: Int64, n_i: Int64, dim_i: Int64, check_unit_i: Int64, tol_f32: Float32, out_flags_i: Int64):
+    """One warp per row: writes 0 (ok), 1 (NaN/inf), or 2 (not unit length within tol) to out_flags[r] (1 byte a row)."""
+    var n = Int(n_i)
+    var dim = Int(dim_i)
+    var tid = Int(thread_idx.x)
+    var warp_id = tid // _WARP
+    var lane = tid % _WARP
+    var r = Int(block_idx.x) * (_BLOCK // _WARP) + warp_id
+    var sh = stack_allocation[_BLOCK, Scalar[_ACC_DT], address_space=AddressSpace.SHARED]()
+    var acc = Scalar[_ACC_DT](0)
+    if r < n:
+        var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
+        var d = lane
+        while d < dim:
+            var x = Scalar[_ACC_DT](v[d])
+            acc += x * x
+            d += _WARP
+    sh[tid] = acc
+    barrier()
+    if r < n and lane == 0:
+        var base = warp_id * _WARP
+        var s = Scalar[_ACC_DT](0)
+        for k in range(_WARP):
+            s += sh[base + k]
+        var flag = UInt8(0)
+        if s != s or s - s != s - s:
+            flag = UInt8(1)
+        elif Int(check_unit_i) != 0:
+            var diff = s - Scalar[_ACC_DT](1.0)
+            if diff < Scalar[_ACC_DT](0):
+                diff = -diff
+            if not (diff <= Scalar[_ACC_DT](tol_f32)):
+                flag = UInt8(2)
+        _U8P(unsafe_from_address=Int(out_flags_i))[r] = flag
+
+
+@always_inline
+def _warp_sum_i32(v: Int32) -> Int32:
+    var x = SIMD[DType.int32, 1](v)
+    var off = _WARP // 2
+    while off > 0:
+        x += shuffle_down(x, UInt32(off))
+        off //= 2
+    return x[0]
+
+
+def _gmean_kernel(vecs_i: Int64, order_i: Int64, offs_i: Int64, keep_i: Int64, out_gmean_i: Int64, out_ok_i: Int64,
+                  g_i: Int64, dim_i: Int64):
+    """One warp a group: sums kept rows in float64 (float32 on Apple GPU), L2-normalises into out_gmean[g * dim ..], and writes
+    out_ok[g] = 1 when the group has >= 1 kept row and finite norm, else 0."""
+    var G = Int(g_i)
+    var dim = Int(dim_i)
+    var tid = Int(thread_idx.x)
+    var warp_id = tid // _WARP
+    var lane = tid % _WARP
+    var warp_base = warp_id * _WARP
+    var g = Int(block_idx.x) * (_BLOCK // _WARP) + warp_id
+    var active = g < G
+    var sh = stack_allocation[_BLOCK, Scalar[_ACC_DT], address_space=AddressSpace.SHARED]()
+    var sh_kept = stack_allocation[8, Int32, address_space=AddressSpace.SHARED]()
+    var sh_ok = stack_allocation[8, UInt8, address_space=AddressSpace.SHARED]()
+    var order = _I32P(unsafe_from_address=Int(order_i))
+    var offs = _I32P(unsafe_from_address=Int(offs_i))
+    var vecs = _F32P(unsafe_from_address=Int(vecs_i))
+    var j0 = Int(offs[g]) if active else 0
+    var j1 = Int(offs[g + 1]) if active else 0
+    var k_lane = Int32(0)
+    var j = j0 + lane
+    while j < j1:
+        if _bit(Int(keep_i), Int(order[j])):
+            k_lane += 1
+        j += _WARP
+    var k_tot = _warp_sum_i32(k_lane)
+    if lane == 0:
+        sh_kept[warp_id] = k_tot
+    barrier()
+    var kept = Int(sh_kept[warp_id])
+    var norm_sq_lane = Scalar[_ACC_DT](0)
+    var d = lane
+    while d < dim:
+        var acc_d = Scalar[_ACC_DT](0)
+        if active and kept > 0:
+            for jj in range(j0, j1):
+                var r = Int(order[jj])
+                if _bit(Int(keep_i), r):
+                    acc_d += Scalar[_ACC_DT](vecs[r * dim + d])
+        norm_sq_lane += acc_d * acc_d
+        d += _WARP
+    sh[tid] = norm_sq_lane
+    barrier()
+    if lane == 0:
+        var total_sq = Scalar[_ACC_DT](0)
+        for kk in range(_WARP):
+            total_sq += sh[warp_base + kk]
+        var norm = sqrt(total_sq)
+        var ok = active and kept > 0 and norm == norm and norm <= _ACC_MAX
+        sh[warp_base] = norm
+        sh_ok[warp_id] = UInt8(1) if ok else UInt8(0)
+    barrier()
+    var norm = sh[warp_base]
+    var ok = sh_ok[warp_id]
+    if active:
+        if lane == 0:
+            _U8P(unsafe_from_address=Int(out_ok_i))[g] = ok
+        var out_gm = _F32P(unsafe_from_address=Int(out_gmean_i) + g * dim * 4)
+        var d2 = lane
+        while d2 < dim:
+            if ok == 0 or norm == Scalar[_ACC_DT](0):
+                out_gm[d2] = Float32(0)
+            else:
+                var acc_d = Scalar[_ACC_DT](0)
+                for jj in range(j0, j1):
+                    var r = Int(order[jj])
+                    if _bit(Int(keep_i), r):
+                        acc_d += Scalar[_ACC_DT](vecs[r * dim + d2])
+                out_gm[d2] = Float32(acc_d / norm)
+            d2 += _WARP
+
+
+def _scores_ok_kernel(vecs_i: Int64, q_i: Int64, ok_i: Int64, out_s_i: Int64, out_id_i: Int64, n_i: Int64, dim_i: Int64):
+    """One warp a group row: out_s[g] = dot(vecs[g], q) when ok[g] != 0 and score is finite, else -inf."""
+    var n = Int(n_i)
+    var dim = Int(dim_i)
+    var t = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    var r = t // _WARP
+    var lane = t % _WARP
+    if r >= n:
+        return
+    var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
+    var q = _F32P(unsafe_from_address=Int(q_i))
+    var acc = Float32(0)
+    var d = lane
+    while d < dim:
+        acc += v[d] * q[d]
+        d += _WARP
+    var s = _warp_sum(acc)
+    if lane == 0:
+        var ok = _U8P(unsafe_from_address=Int(ok_i))[r] != 0 and s == s
+        _F32P(unsafe_from_address=Int(out_s_i))[r] = s if ok else _neg_inf()
+        _I32P(unsafe_from_address=Int(out_id_i))[r] = Int32(r)
+
+
 # ---- the device side -----------------------------------------------------------------------------------------------
+
+struct _VecStaging(Movable):
+    """Device-only vector buffer grown as `add_rows_device` batches arrive (no host round trip)."""
+    var ctx: DeviceContext
+    var buf: DeviceBuffer[DType.float32]
+    var cap: Int                         # capacity in float32 elements
+
+    def __init__(out self, var ctx: DeviceContext, var buf: DeviceBuffer[DType.float32], cap: Int):
+        self.ctx = ctx^
+        self.buf = buf^
+        self.cap = cap
+
+    def into_vec_device(deinit self, mut idx: VectorIndex) raises -> Int:
+        return _finish_build_from_vecs(self.ctx^, self.buf^, idx)
+
 
 struct _VecDevice(Movable):
     """What the index keeps on the GPU. Built and used only inside `comptime if HAS_GPU`."""
@@ -220,12 +389,17 @@ struct _VecDevice(Movable):
         self.offs = offs^
         self.group = group^
 
+    def rebuild_vec_device(deinit self, mut idx: VectorIndex) raises -> Int:
+        self.ctx.synchronize()
+        return _finish_build_from_vecs(self.ctx^, self.vecs^, idx)
+
 
 # ---- the index -----------------------------------------------------------------------------------------------------
 
 struct VectorIndex(Movable):
     var dim: Int
-    var data: List[Float32]          # n * dim, row-major, as given
+    var _rows: Int                   # total rows added (host or device)
+    var data: List[Float32]          # n * dim, row-major on host (empty while device-only until ensure_host_data)
     var group: List[Int]             # a group id per row (0 .. G-1), or empty: no groups
     var n_groups: Int
     var order: List[Int32]           # rows by group, stable (rows of a group in row order)
@@ -234,11 +408,13 @@ struct VectorIndex(Movable):
     var present: List[UInt8]         # groups that have rows (bitmap), empty when every id 0 .. G-1 has rows
     var built: Bool
     var _dev: Int                    # address of a _VecDevice, 0: CPU only
+    var _staging: Int                # address of a _VecStaging when vectors were handed in from GPU memory, 0 otherwise
 
     def __init__(out self, dim: Int) raises:
         if dim < 1:
             raise Error("a vector needs at least one dimension")
         self.dim = dim
+        self._rows = 0
         self.data = List[Float32]()
         self.group = List[Int]()
         self.n_groups = 0
@@ -248,15 +424,28 @@ struct VectorIndex(Movable):
         self.present = List[UInt8]()
         self.built = False
         self._dev = 0
+        self._staging = 0
 
     def __del__(deinit self):
         _free_device(self._dev)
+        _free_staging(self._staging)
 
     def rows(self) -> Int:
-        return len(self.data) // self.dim
+        return self._rows
 
     def on_gpu(self) -> Bool:
         return self._dev != 0
+
+    def has_host_data(self) -> Bool:
+        return len(self.data) == self._rows * self.dim
+
+    def ensure_host_data(mut self) raises:
+        """Materializes device-staged vectors to `self.data` when CPU search, Arrow export, or Parquet save needs them."""
+        if len(self.data) == self._rows * self.dim:
+            return
+        if self._rows == 0:
+            return
+        self.data = _download_staging_or_dev(self._staging, self._dev, self._rows * self.dim)
 
     def add_rows(mut self, vectors: List[Float32], groups: List[Int]) raises:
         """Appends n = len(vectors) / dim rows, with a group id each (or `groups` empty when the index has none)."""
@@ -270,8 +459,13 @@ struct VectorIndex(Movable):
         for g in groups:
             if g < 0:
                 raise Error("group ids start at 0")
+        if self._staging != 0:
+            self.ensure_host_data()
+            _free_staging(self._staging)
+            self._staging = 0
         self.data.extend(vectors.copy())
         self.group.extend(groups.copy())
+        self._rows += n
         self.built = False
 
     def add_rows_from(mut self, vectors: UnsafePointer[Float32, ImmutAnyOrigin], n: Int, groups: List[Int]) raises:
@@ -285,16 +479,50 @@ struct VectorIndex(Movable):
         for g in groups:
             if g < 0:
                 raise Error("group ids start at 0")
+        if self._staging != 0:
+            self.ensure_host_data()
+            _free_staging(self._staging)
+            self._staging = 0
         var at = len(self.data)
         self.data.resize(at + n * self.dim, 0)
         var dst = self.data.unsafe_ptr() + at
         for i in range(n * self.dim):
             dst[i] = vectors[i]
         self.group.extend(groups.copy())
+        self._rows += n
+        self.built = False
+
+    def add_rows_device(mut self, device_ptr: Int, device_id: Int, n: Int, groups: List[Int], check_finite: Bool = False,
+                        check_unit: Bool = False, norm_tol: Float64 = 2e-3, model: String = "",
+                        caller: String = "add_rows_device") raises:
+        """F-245: appends `n` row-major float32 vectors directly from GPU memory (`device_ptr` on `device_id` 0, the engine's
+        context) with no host round trip. Optional finiteness and unit-norm checks run on the GPU."""
+        if n < 0:
+            raise Error("a negative row count")
+        if len(groups) != 0 and len(groups) != n:
+            raise Error(String(n) + " vectors but " + String(len(groups)) + " group ids")
+        if (len(groups) == 0) != (len(self.group) == 0) and self.rows() > 0 and n > 0:
+            raise Error("every row has a group id, or none does")
+        for g in groups:
+            if g < 0:
+                raise Error("group ids start at 0")
+        if not gpu_available():
+            raise Error(NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build")
+        if device_id != 0:
+            raise Error(caller + ": device_id must be 0 (the engine's GPU context), got " + String(device_id))
+        if n == 0:
+            return
+        if device_ptr == 0:
+            raise Error(caller + ": device vectors pointer is NULL")
+        if check_finite or check_unit:
+            check_device_vectors(device_ptr, device_id, n, self.dim, check_unit, norm_tol, model, caller)
+        _stage_device_rows(self, device_ptr, n)
+        self.group.extend(groups.copy())
+        self._rows += n
         self.built = False
 
     def build(mut self, use_gpu: Bool = True) raises:
-        """Groups' order and mean vectors; then, with a GPU and `use_gpu`, one upload of everything a search reads."""
+        """Groups' order and mean vectors; then, with a GPU and `use_gpu`, one upload (or in-place GPU build) of everything a search reads."""
         var n = self.rows()
         self.n_groups = 0
         for g in self.group:
@@ -312,6 +540,17 @@ struct VectorIndex(Movable):
             var g = self.group[r]
             self.order[Int(at[g])] = Int32(r)
             at[g] += 1
+        if (self._staging != 0 or (self._dev != 0 and len(self.data) < n * self.dim)) and use_gpu and gpu_available() and n > 0:
+            self.gmean = List[Float32]()
+            self.present = List[UInt8]()
+            self._dev = _build_from_staging(self)
+            self.built = True
+            return
+        self.ensure_host_data()
+        _free_device(self._dev)
+        self._dev = 0
+        _free_staging(self._staging)
+        self._staging = 0
         self.gmean = List[Float32](length=G * self.dim, fill=0)
         var acc = List[Float64](length=self.dim, fill=0)
         var bad = List[Int]()
@@ -336,8 +575,6 @@ struct VectorIndex(Movable):
                 if len(self.present) == 0:
                     self.present = List[UInt8](length=ceildiv(G, 8), fill=0xFF)
                 self.present[g >> 3] &= ~(UInt8(1) << UInt8(g & 7))
-        _free_device(self._dev)
-        self._dev = 0
         if use_gpu and n > 0:
             self._dev = _upload(self)
         self.built = True
@@ -345,13 +582,18 @@ struct VectorIndex(Movable):
     def group_vector(self, groups: List[Int]) raises -> List[Float32]:
         """The query for "like these groups": the mean of their mean vectors, normalised."""
         self._check_built()
+        var gm_local = List[Float32]()
+        if len(self.gmean) < self.n_groups * self.dim and self._dev != 0 and self.n_groups > 0:
+            gm_local = _download_dev_gmean(self._dev, self.n_groups * self.dim)
+        var gmp = gm_local.unsafe_ptr() if len(gm_local) > 0 else self.gmean.unsafe_ptr()
         var q = List[Float32](length=self.dim, fill=0)
         var acc = List[Float64](length=self.dim, fill=0)
         for g in groups:
             if g < 0 or g >= self.n_groups:
                 raise Error("no group " + String(g))
             for d in range(self.dim):
-                acc[d] += Float64(self.gmean[g * self.dim + d])
+                acc[d] += Float64(gmp[g * self.dim + d])
+        _ = gm_local^
         var norm = Float64(0)
         for d in range(self.dim):
             norm += acc[d] * acc[d]
@@ -475,8 +717,20 @@ def _top(scores: List[Float32], k: Int) -> List[Hit]:
 
 def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8]) raises -> List[Hit]:
     if unit == VEC_GROUP_MEAN:
+        if len(idx.gmean) < idx.n_groups * idx.dim and idx._dev != 0 and idx.n_groups > 0:
+            var gm = _download_dev_gmean(idx._dev, idx.n_groups * idx.dim)
+            var hits = search_host(_FP(unsafe_from_address=Int(gm.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
+                                   idx.order, idx.offs, idx.n_groups)
+            _ = gm^
+            return hits^
         return search_host(_FP(unsafe_from_address=Int(idx.gmean.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
                            idx.order, idx.offs, idx.n_groups)
+    if len(idx.data) < idx.rows() * idx.dim and (idx._dev != 0 or idx._staging != 0) and idx.rows() > 0:
+        var hd = _download_staging_or_dev(idx._staging, idx._dev, idx.rows() * idx.dim)
+        var hits = search_host(_FP(unsafe_from_address=Int(hd.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
+                               idx.order, idx.offs, idx.n_groups)
+        _ = hd^
+        return hits^
     return search_host(_FP(unsafe_from_address=Int(idx.data.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
                        idx.order, idx.offs, idx.n_groups)
 
@@ -555,6 +809,95 @@ def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int
                 if cnt == k and not _before(s, Int32(r), sp[k - 1], ip[k - 1]):
                     continue
                 _offer(sp, ip, cnt, k, s, Int32(r))
+        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=bc_a)[t] = cnt
+
+    if tasks == 1:
+        work(0)
+    else:
+        par_n(work, tasks, tasks)
+    var ms = List[Float32](length=k, fill=0)
+    var mi = List[Int32](length=k, fill=0)
+    var msp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(ms.unsafe_ptr()))
+    var mip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(mi.unsafe_ptr()))
+    var cnt = 0
+    for t in range(tasks):
+        for j in range(bc[t]):
+            _offer(msp, mip, cnt, k, bs[t * k + j], bi[t * k + j])
+    _ = bs^
+    _ = bi^
+    _ = bc^
+    var out = List[Hit]()
+    for j in range(cnt):
+        out.append(Hit(Int(mi[j]), ms[j]))
+    _ = ms^
+    _ = mi^
+    return out^
+
+
+def search_host_group_mean(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
+                           order: List[Int32], offs: List[Int32], n_groups: Int) raises -> List[Hit]:
+    """F-245: CPU `VEC_GROUP_MEAN` over a table's raw `VECTOR` column: for each group `g` in `0 .. n_groups`, sums its kept rows in
+    float64, L2-normalises to float32 (zero mean stays zero; 0 kept rows or NaN/infinity in the sum never answers), and ranks by
+    `dot(unit_mean, q)` with lower-id tie-break — matching `VectorIndex` `VEC_GROUP_MEAN`."""
+    check_query(q)
+    if len(q) != dim:
+        raise Error("the query has " + String(len(q)) + " values, the vectors " + String(dim))
+    if k < 1 or n <= 0 or n_groups <= 0:
+        return List[Hit]()
+    var tasks = max(1, min(core_count(), n_groups // 512))
+    var bs = List[Float32](length=tasks * k, fill=0)
+    var bi = List[Int32](length=tasks * k, fill=0)
+    var bc = List[Int](length=tasks, fill=0)
+    var bs_a = Int(bs.unsafe_ptr())
+    var bi_a = Int(bi.unsafe_ptr())
+    var bc_a = Int(bc.unsafe_ptr())
+    var data_a = Int(data)
+    var q_a = Int(q.unsafe_ptr())
+    var keep_a = Int(keep.unsafe_ptr()) if len(keep) > 0 else 0
+    var order_a = Int(order.unsafe_ptr()) if len(order) > 0 else 0
+    var offs_a = Int(offs.unsafe_ptr()) if len(offs) > 0 else 0
+
+    def work(t: Int) {imm}:
+        var lo = n_groups * t // tasks
+        var hi = n_groups * (t + 1) // tasks
+        var sp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=bs_a + 4 * t * k)
+        var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=bi_a + 4 * t * k)
+        var dp = _FP(unsafe_from_address=data_a)
+        var qp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=q_a)
+        var od = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=order_a)
+        var of = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=offs_a)
+        var acc = List[Float64](length=dim, fill=0)
+        var gm = List[Float32](length=dim, fill=0)
+        var gmp = _FP(unsafe_from_address=Int(gm.unsafe_ptr()))
+        var ninf = _neg_inf()
+        var cnt = 0
+        for g in range(lo, hi):
+            var kept = 0
+            for d in range(dim):
+                acc[d] = 0
+            for j in range(Int(of[g]), Int(of[g + 1])):
+                var r = Int(od[j])
+                if _hbit(keep_a, r):
+                    kept += 1
+                    var base = r * dim
+                    for d in range(dim):
+                        acc[d] += Float64(dp[base + d])
+            if kept == 0:
+                continue
+            var norm = Float64(0)
+            for d in range(dim):
+                norm += acc[d] * acc[d]
+            norm = sqrt(norm)
+            if norm != norm or norm == Float64.MAX or norm > 1e300:
+                continue
+            for d in range(dim):
+                gm[d] = Float32(acc[d] / norm) if norm > 0 else Float32(0)
+            var s = _dotp(gmp, 0, qp, dim)
+            if s != s or s == ninf:
+                continue
+            _offer(sp, ip, cnt, k, s, Int32(g))
+        _ = acc^
+        _ = gm^
         UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=bc_a)[t] = cnt
 
     if tasks == 1:
@@ -763,5 +1106,308 @@ def upload_vectors(ctx: DeviceContext, data: UnsafePointer[Float32, _], count: I
             ctx.enqueue_copy(dst_buf=b, src_ptr=data)
         ctx.synchronize()
         return b^
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def _free_staging(addr: Int):
+    comptime if HAS_GPU:
+        if addr != 0:
+            var p = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=addr)
+            try:
+                p[].ctx.synchronize()
+            except:
+                pass
+            _ = p.take_pointee()
+            p.free()
+
+
+def _download_staging_or_dev(staging_addr: Int, dev_addr: Int, count: Int) raises -> List[Float32]:
+    comptime if HAS_GPU:
+        if count <= 0:
+            return List[Float32]()
+        if staging_addr != 0:
+            var stg = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=staging_addr)
+            var out = List[Float32](length=max(count, stg[].cap), fill=0)
+            stg[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=stg[].buf)
+            stg[].ctx.synchronize()
+            out.resize(count, 0)
+            return out^
+        if dev_addr != 0:
+            var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=dev_addr)
+            var cap = len(dev[].vecs)
+            var out = List[Float32](length=max(count, cap), fill=0)
+            dev[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=dev[].vecs)
+            dev[].ctx.synchronize()
+            out.resize(count, 0)
+            return out^
+        raise Error("ensure_host_data: vectors are neither staged nor built on the GPU")
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def _download_dev_gmean(dev_addr: Int, count: Int) raises -> List[Float32]:
+    comptime if HAS_GPU:
+        if count <= 0 or dev_addr == 0:
+            return List[Float32]()
+        var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=dev_addr)
+        var cap = len(dev[].gmean)
+        var out = List[Float32](length=max(count, cap), fill=0)
+        dev[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=dev[].gmean)
+        dev[].ctx.synchronize()
+        out.resize(count, 0)
+        return out^
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def check_device_vectors(device_ptr: Int, device_id: Int, n: Int, dim: Int, check_unit: Bool, norm_tol: Float64,
+                         model: String, caller: String) raises:
+    """F-245: validates `n * dim` float32 vectors at `device_ptr` on GPU `device_id` (0) without copying the vectors to the host:
+    1 byte per row is written on the GPU and checked on the host."""
+    if n <= 0:
+        return
+    if not gpu_available():
+        raise Error(NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build")
+    if device_id != 0:
+        raise Error(caller + ": device_id must be 0 (the engine's GPU context), got " + String(device_id))
+    if device_ptr == 0:
+        raise Error(caller + ": device vectors pointer is NULL")
+    comptime if HAS_GPU:
+        var ctx = DeviceContext()
+        var fb = ctx.enqueue_create_buffer[DType.uint8](n)
+        var wpb = _BLOCK // _WARP
+        ctx.enqueue_function[_check_vecs_kernel](
+            Int64(device_ptr), Int64(n), Int64(dim), Int64(1 if check_unit else 0), Float32(norm_tol),
+            Int64(Int(fb.unsafe_ptr())), grid_dim=ceildiv(n, wpb), block_dim=_BLOCK,
+        )
+        var flags = List[UInt8](length=n, fill=0)
+        ctx.enqueue_copy(dst_ptr=flags.unsafe_ptr(), src_buf=fb)
+        ctx.synchronize()
+        _ = fb^
+        for i in range(n):
+            if flags[i] == 1:
+                raise Error(caller + ": vector " + String(i) + " holds a NaN or an infinity")
+            if flags[i] == 2:
+                raise Error(caller + ": vector " + String(i) + " is not unit length (|length^2 - 1| > " + String(norm_tol) + ")" +
+                            (("; the embedder `" + model + "` was recorded as normalised") if model.byte_length() > 0 else ""))
+        _ = flags^
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def _stage_device_rows(mut idx: VectorIndex, device_ptr: Int, n: Int) raises:
+    """Appends `n * idx.dim` float32 values from `device_ptr` into `idx._staging` on the GPU (no host round trip)."""
+    comptime if HAS_GPU:
+        var old_elems = idx._rows * idx.dim
+        var add_elems = n * idx.dim
+        var need = old_elems + add_elems
+        if idx._staging != 0:
+            var stg = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=idx._staging)
+            if need > stg[].cap:
+                var new_cap = max(need, stg[].cap * 2)
+                var nb = stg[].ctx.enqueue_create_buffer[DType.float32](new_cap)
+                if old_elems > 0:
+                    stg[].ctx.enqueue_function[_copy_f32_kernel](
+                        Int64(Int(nb.unsafe_ptr())), Int64(Int(stg[].buf.unsafe_ptr())), Int64(old_elems),
+                        grid_dim=ceildiv(old_elems, _BLOCK), block_dim=_BLOCK,
+                    )
+                stg[].ctx.synchronize()
+                stg[].buf = nb^
+                stg[].cap = new_cap
+            stg[].ctx.enqueue_function[_copy_f32_kernel](
+                Int64(Int(stg[].buf.unsafe_ptr()) + old_elems * 4), Int64(device_ptr), Int64(add_elems),
+                grid_dim=ceildiv(add_elems, _BLOCK), block_dim=_BLOCK,
+            )
+            stg[].ctx.synchronize()
+            return
+        var ctx = DeviceContext()
+        var cap = max(need, 1)
+        var buf = ctx.enqueue_create_buffer[DType.float32](cap)
+        if old_elems > 0:
+            if idx._dev != 0:
+                var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=idx._dev)
+                dev[].ctx.synchronize()
+                ctx.enqueue_function[_copy_f32_kernel](
+                    Int64(Int(buf.unsafe_ptr())), Int64(Int(dev[].vecs.unsafe_ptr())), Int64(old_elems),
+                    grid_dim=ceildiv(old_elems, _BLOCK), block_dim=_BLOCK,
+                )
+                idx.data = List[Float32]()
+            else:
+                var old_data = idx.data^
+                idx.data = List[Float32]()
+                var hb = upload_vectors(ctx, old_data.unsafe_ptr(), old_elems)
+                _ = old_data^
+                ctx.enqueue_function[_copy_f32_kernel](
+                    Int64(Int(buf.unsafe_ptr())), Int64(Int(hb.unsafe_ptr())), Int64(old_elems),
+                    grid_dim=ceildiv(old_elems, _BLOCK), block_dim=_BLOCK,
+                )
+                ctx.synchronize()
+                _ = hb^
+        ctx.enqueue_function[_copy_f32_kernel](
+            Int64(Int(buf.unsafe_ptr()) + old_elems * 4), Int64(device_ptr), Int64(add_elems),
+            grid_dim=ceildiv(add_elems, _BLOCK), block_dim=_BLOCK,
+        )
+        ctx.synchronize()
+        if idx._dev != 0:
+            _free_device(idx._dev)
+            idx._dev = 0
+        var mem = unsafe_alloc[_VecStaging](1)
+        mem.unsafe_write(_VecStaging(ctx^, buf^, cap))
+        idx._staging = Int(mem)
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def _build_from_staging(mut idx: VectorIndex) raises -> Int:
+    """Builds `_VecDevice` directly from GPU-staged vectors (`idx._staging` or `idx._dev`) without copying vectors to the host."""
+    comptime if HAS_GPU:
+        if idx._staging != 0:
+            var p = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=idx._staging)
+            var stg = p.take_pointee()
+            p.free()
+            idx._staging = 0
+            if idx._dev != 0:
+                _free_device(idx._dev)
+                idx._dev = 0
+            return stg^.into_vec_device(idx)
+        var dp = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=idx._dev)
+        var old_dev = dp.take_pointee()
+        dp.free()
+        idx._dev = 0
+        return old_dev^.rebuild_vec_device(idx)
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def _finish_build_from_vecs(var ctx: DeviceContext, var vb: DeviceBuffer[DType.float32], mut idx: VectorIndex) raises -> Int:
+    comptime if HAS_GPU:
+        var G = idx.n_groups
+        var dim = idx.dim
+        var ob = ctx.enqueue_create_buffer[DType.int32](max(len(idx.order), 1))
+        if len(idx.order) > 0:
+            ctx.enqueue_copy(dst_buf=ob, src_ptr=idx.order.unsafe_ptr())
+        var fb = ctx.enqueue_create_buffer[DType.int32](max(len(idx.offs), 1))
+        if len(idx.offs) > 0:
+            ctx.enqueue_copy(dst_buf=fb, src_ptr=idx.offs.unsafe_ptr())
+        var g32 = List[Int32](length=len(idx.group), fill=0)
+        for r in range(len(idx.group)):
+            g32[r] = Int32(idx.group[r])
+        var grb = ctx.enqueue_create_buffer[DType.int32](max(len(g32), 1))
+        if len(g32) > 0:
+            ctx.enqueue_copy(dst_buf=grb, src_ptr=g32.unsafe_ptr())
+        var gb = ctx.enqueue_create_buffer[DType.float32](max(G * dim, 1))
+        if G > 0:
+            var ok_b = ctx.enqueue_create_buffer[DType.uint8](G)
+            var wpb = _BLOCK // _WARP
+            ctx.enqueue_function[_gmean_kernel](
+                Int64(Int(vb.unsafe_ptr())), Int64(Int(ob.unsafe_ptr())), Int64(Int(fb.unsafe_ptr())), Int64(0),
+                Int64(Int(gb.unsafe_ptr())), Int64(Int(ok_b.unsafe_ptr())), Int64(G), Int64(dim),
+                grid_dim=ceildiv(G, wpb), block_dim=_BLOCK,
+            )
+            var ok_h = List[UInt8](length=G, fill=0)
+            ctx.enqueue_copy(dst_ptr=ok_h.unsafe_ptr(), src_buf=ok_b)
+            ctx.synchronize()
+            for g in range(G):
+                if ok_h[g] == 0:
+                    if len(idx.present) == 0:
+                        idx.present = List[UInt8](length=ceildiv(G, 8), fill=0xFF)
+                    idx.present[g >> 3] &= ~(UInt8(1) << UInt8(g & 7))
+            _ = ok_h^
+            _ = ok_b^
+        else:
+            ctx.synchronize()
+        _ = g32^
+        var mem = unsafe_alloc[_VecDevice](1)
+        mem.unsafe_write(_VecDevice(ctx^, vb^, gb^, ob^, fb^, grb^))
+        return Int(mem)
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def search_device_group_mean(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
+                             order_a: Int, offs_a: Int, n_groups: Int) raises -> List[Hit]:
+    """F-245: GPU `VEC_GROUP_MEAN` over a table's raw `VECTOR` column at `vecs`, with group layout `order_a` / `offs_a` on the device."""
+    check_query(q)
+    comptime if HAS_GPU:
+        if k < 1 or n <= 0 or n_groups <= 0:
+            return List[Hit]()
+        var qb = ctx.enqueue_create_buffer[DType.float32](dim)
+        ctx.enqueue_copy(dst_buf=qb, src_ptr=q.unsafe_ptr())
+        var kb = ctx.enqueue_create_buffer[DType.uint8](max(len(keep), 1))
+        if len(keep) > 0:
+            ctx.enqueue_copy(dst_buf=kb, src_ptr=keep.unsafe_ptr())
+        var keep_a = Int64(Int(kb.unsafe_ptr())) if len(keep) > 0 else Int64(0)
+        var gm_b = ctx.enqueue_create_buffer[DType.float32](n_groups * dim)
+        var ok_b = ctx.enqueue_create_buffer[DType.uint8](n_groups)
+        var sb = ctx.enqueue_create_buffer[DType.float32](n_groups)
+        var ib = ctx.enqueue_create_buffer[DType.int32](n_groups)
+        var wpb = _BLOCK // _WARP
+        ctx.enqueue_function[_gmean_kernel](
+            Int64(vecs), Int64(order_a), Int64(offs_a), keep_a,
+            Int64(Int(gm_b.unsafe_ptr())), Int64(Int(ok_b.unsafe_ptr())), Int64(n_groups), Int64(dim),
+            grid_dim=ceildiv(n_groups, wpb), block_dim=_BLOCK,
+        )
+        ctx.enqueue_function[_scores_ok_kernel](
+            Int64(Int(gm_b.unsafe_ptr())), Int64(Int(qb.unsafe_ptr())), Int64(Int(ok_b.unsafe_ptr())),
+            Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), Int64(n_groups), Int64(dim),
+            grid_dim=ceildiv(n_groups, wpb), block_dim=_BLOCK,
+        )
+        var cur_s = sb^
+        var cur_i = ib^
+        var cur_m = n_groups
+        while True:
+            var tiles = ceildiv(cur_m, _TILE)
+            var kk = min(k, _TILE)
+            var ns = ctx.enqueue_create_buffer[DType.float32](tiles * kk)
+            var ni = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
+            ctx.enqueue_function[_tile_topk_kernel](
+                Int64(Int(cur_s.unsafe_ptr())), Int64(Int(cur_i.unsafe_ptr())), Int64(cur_m), Int64(kk),
+                Int64(Int(ns.unsafe_ptr())), Int64(Int(ni.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK,
+            )
+            cur_s = ns^
+            cur_i = ni^
+            cur_m = tiles * kk
+            if tiles == 1:
+                break
+        var hs = List[Float32](length=cur_m, fill=0)
+        var hi = List[Int32](length=cur_m, fill=0)
+        ctx.enqueue_copy(dst_ptr=hs.unsafe_ptr(), src_buf=cur_s)
+        ctx.enqueue_copy(dst_ptr=hi.unsafe_ptr(), src_buf=cur_i)
+        ctx.synchronize()
+        _ = qb^
+        _ = kb^
+        _ = gm_b^
+        _ = ok_b^
+        var out = List[Hit]()
+        var ninf = _neg_inf()
+        for j in range(min(k, cur_m)):
+            if hs[j] == ninf or hs[j] != hs[j] or hi[j] == _NONE_ID:
+                break
+            out.append(Hit(Int(hi[j]), hs[j]))
+        _ = hs^
+        _ = hi^
+        return out^
+    else:
+        raise Error(NO_GPU_MESSAGE)
+
+
+def search_device_group_mean_host_groups(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
+                                         order: List[Int32], offs: List[Int32], n_groups: Int) raises -> List[Hit]:
+    """`search_device_group_mean` when `order` / `offs` live on the host (uploaded for this search and freed)."""
+    comptime if HAS_GPU:
+        if n_groups <= 0 or n <= 0 or k < 1:
+            check_query(q)
+            return List[Hit]()
+        var ob = ctx.enqueue_create_buffer[DType.int32](max(len(order), 1))
+        if len(order) > 0:
+            ctx.enqueue_copy(dst_buf=ob, src_ptr=order.unsafe_ptr())
+        var fb = ctx.enqueue_create_buffer[DType.int32](max(len(offs), 1))
+        ctx.enqueue_copy(dst_buf=fb, src_ptr=offs.unsafe_ptr())
+        ctx.synchronize()
+        var hits = search_device_group_mean(ctx, vecs, n, dim, q, k, keep, Int(ob.unsafe_ptr()), Int(fb.unsafe_ptr()), n_groups)
+        _ = ob^
+        _ = fb^
+        return hits^
     else:
         raise Error(NO_GPU_MESSAGE)
