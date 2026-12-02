@@ -8,14 +8,15 @@ green. Anything newer on `main` may still be in review: don't vendor it.
 
 ## Current stable
 
-**`5194d77`** (2026-11-15): **robot data in the engine** (search by example, GPU video decode, LeRobot export), plus
-`mx --out` hardening and the Arrow import that copies each batch on arrival. Includes everything in 834ef9a and earlier,
-and the F-204 breaking builder changes listed under "In 5194d77 (F-204)" below.
+**`a1bf8b3`** (2026-12-02): **robot data in the engine** (search by example, GPU video decode, LeRobot export), plus
+`mx --out` ACL/descriptor hardening (`F-231i`) and the Arrow import that copies each batch on arrival while refcounting
+held dictionary batches (`F-247c`). Includes everything in `5194d77` / `834ef9a` and earlier, and the F-204 breaking
+builder changes listed under "In 5194d77 (F-204)" below.
 
 ```sh
-git -C <omxcore> archive 5194d77 | tar -x -C <scratch>
+git -C <omxcore> archive a1bf8b3 | tar -x -C <scratch>
 cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/omxcore.mojoc
-cp build/omxcore.mojoc <app>/vendor/ && echo 5194d77 > <app>/vendor/OMXCORE_COMMIT
+cp build/omxcore.mojoc <app>/vendor/ && echo a1bf8b3 > <app>/vendor/OMXCORE_COMMIT
 pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh   # build/mx, build/libomxcore_robot.so (Linux)
 ```
 
@@ -39,10 +40,6 @@ Numbers for slides: `docs/goals/robotics/report.md`.
 
 Decode: NVDEC on an NVIDIA GPU; elsewhere the `dav1d` decoder plugin (CPU AV1, `plugins/dav1d`). VideoToolbox on the Mac is
 not built yet, so on the M4 decode goes through dav1d.
-
-Known, in review (fixed in the next stable, not on the demo path): a hand-built Arrow producer that frees a dictionary with
-its batch can get a wrong answer (F-247c); `mx sql --out` replacing a file in a folder with a default ACL keeps the folder's
-named entries (F-231i).
 
 ## Previous stable
 
@@ -174,6 +171,7 @@ and a repro for a bug. Needs that are generic go into the engine; app-specific o
 ## History
 | Stable | Date | Highlights |
 |---|---|---|
+| `5194d77` | 2026-11-15 | robot data in the engine (search by example, GPU video decode, LeRobot export, plugins); Arrow C import copy-on-arrival |
 | `834ef9a` | 2026-10-29 | SQL CTEs, views, subqueries, set operations, QUALIFY; GPU shared memory bounded by the device |
 | `5e4cdb1` | 2026-10-28 | window functions; sort bigger than memory (SQL and `permutation`); the GPU never fails on data bigger than it |
 | `5053a44` | 2026-10-27 | a save's memory follows a byte budget (`budget=`) |

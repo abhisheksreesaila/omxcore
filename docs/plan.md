@@ -216,7 +216,7 @@ Needs: F-237, F-238 merged (they edit the same Python files)
 - Re-review (2026-11-14) of 1c498c5 (F-231e): FAIL: --out /dev/stdout (or /proc/self/fd/N) redirected to a regular file is still replaced; the temp-name path (always on macOS) holds a private file's data at mode 644 until commit. Should-fixes: a link to a folder replaced by a file, mx sql replacing an unwritable file, the lifetime check's held-pointer case. Pipes, devices, modes, export on a full disk all hold. F-231f merged 368ec32.
 - Re-review (2026-11-14) of 368ec32 (F-231f): FAIL: Parquet to a descriptor (/dev/fd/N, /dev/stdin, /dev/stderr) reopens it by name and truncates the file behind it (3<file, 2>>log, 3>&1: data lost; the old binary refused). Should-fixes: replacing a file with an ACL widens the group, the Parquet writer's temp left on Ctrl-C (temp-name path), reopen-by-name race on the temp path, two lifetime-check misses (copied pointer; closure run after a later mention), '| head' exits 141. Descriptors for text, modes under every umask, root with a private /dev, folders, signals all hold. F-231g merged 47d6b56.
 - Re-review (2026-11-15) of 47d6b56 (F-231g): FAIL: the library's Parquet writer to /dev/fd/N or /proc/self/fd/N writes a corrupt file and reports success (a longer existing file keeps its tail; O_APPEND puts the footer wrong); 368ec32 wrote a valid one. mx itself refuses these names. Should-fixes: an ACL over 8 KB falls back to the mask; a new file in a default-ACL folder is wider than the shell's; the lifetime check misses a field address kept in a variable and pointer copies through UnsafePointer / p + k. Every descriptor name refused for Parquet, text descriptors, Ctrl-C at every point, temp races, '| head' exit 1 and the ACL copy all hold. F-231h merged 0d6ba13.
-- Re-review (2026-11-15) of 0d6ba13 (F-231h): FAIL: replacing a file (no ACL) in a folder with a default ACL keeps the folder's named entries, so others can read it (since F-231g). Should-fixes: Parquet to /dev/null via a descriptor fails after writing (F-231h regression for library callers); the finish check reads our position, not the file's end; the '/proc link' test never runs _link_fd; more lifetime-check shapes. Empty check, ACL size-first read, new files in default-ACL folders, swapped temp names with /proc, Ctrl-C all hold. F-231i built and merged 753dcba (2026-11-15), awaiting review (held until after the weekend: owner asked to wrap).
+- Re-review (2026-11-15) of 0d6ba13 (F-231h): FAIL: replacing a file (no ACL) in a folder with a default ACL keeps the folder's named entries, so others can read it (since F-231g). Should-fixes: Parquet to /dev/null via a descriptor fails after writing (F-231h regression for library callers); the finish check reads our position, not the file's end; the '/proc link' test never runs _link_fd; more lifetime-check shapes. Empty check, ACL size-first read, new files in default-ACL folders, swapped temp names with /proc, Ctrl-C all hold. F-231i built and merged 753dcba (2026-11-15); review (2026-12-02): PASS (fremovexattr + mask fallback on replaced non-ACL files in default-ACL folders, non-seeking descriptor stream mode, SEEK_END + pread/SEEK_DATA finish check, /proc and by-name link TOCTOU checks, and 51/51 lifetime checks verified).
 - Review (2026-11-14) of cc34c5f: FAIL, one must-fix: --phrase accepted a row the plugin never wrote (guard fill is finite). Should-fixes: Ctrl-C leaves a temp file, a file appearing after the check is overwritten, FROM rewrite touches string literals, --kind hides folder refusals, ':' in --plugin-path; plus an F-225 engine bug: `SELECT ? AS a` SIGILL (sql.mojo:749). All in F-231c (running).
 Needs: F-231, F-237, F-238 merged
 - [x] (2026-11-14) `mx robot search` reads the index's recorded embedder natively (`omxcore.embedder` through index.mojo's `parse_embedder`; `index.embedder` in the JSON) and refuses another model or width (`--embedder`, OMX_E_MISMATCH exit 2) (test_search_reads_the_recorded_embedder_and_embeds_a_phrase, test_search_refuses_another_model; D-W231b-1)
@@ -323,7 +323,8 @@ Needs: F-247 · Touches: mojo/omxcore/arrowc.mojo, tests/test_robot_arrow_import
 - [x] growth past a size grows by more than 2x (unwritten pages cost only address space): 1M x 768 in 50 batches back near F-241e's 0.56 s (F-247: 1.08 s), int64 50M near 0.79 s; peak <= counted still holds for the F-247 table. 8x from 32 MB, capped at the budget, one huge page counted per 8x regrow: vectors 1.09 -> 0.45 .. 0.51 s, int64 0.92 -> 0.84 .. 0.86 s; table rerun (D-W247b-4, -5)
 - [x] wording: "exceeds the total by up to that buffer" in the header, c-api.md and arrowc.mojo; `test_held_batches_count_...` renamed and its docstring fixed (now test_a_stream_of_pool_batches_imports_under_no_budget_below_its_real_peak; robotics-c-api.html regenerated)
 
-## F-247c the Arrow import holds a dictionary by keeping its batch, not by moving the dictionary out [built and merged 4c40ab9 2026-11-15, awaiting review (after the weekend)] (from the F-247b re-review)
+## F-247c the Arrow import holds a dictionary by keeping its batch, not by moving the dictionary out [done 2026-11-15, review PASS 2026-12-02] (from the F-247b re-review)
+- Review (2026-12-02) of 4c40ab9: PASS (shared refcounted `_KEEP_IN_HAND` / `_K_REFS` batch ownership across dictionary columns, release-once on success/refusal/producer error/bad batch, `_dict_word` re-validation when `!sp.trusted` against `evil` buffer mutation, producer contract documented).
 Needs: F-247b · Touches: mojo/omxcore/arrowc.mojo, tests/test_robot_arrow_import.py, tests/arrow_arenas.py, docs/c-api.md, include/omxcore_robot.h · Decisions: D-W247c-1 .. D-W247c-6
 - Why: F-247b moved the dictionary ArrowArray out of its batch and released the batch; the C Data Interface allows moving children, not the dictionary, and a producer that frees one arena a batch with the parent then handed the next dictionary at the held one's addresses (wrong words; with bad offsets a segfault).
 - [x] the batch that brings a held dictionary is kept unreleased (shared by dictionary columns by reference count, counted whole while kept), released once when its last column lets go, at the end, on get_next failing, a bad batch, a refusal; only the kept owner's dictionary is compared by address (D-W247c-1). The re-review's arena producer reads each batch's words (tests/arrow_arenas.py; F-247b read "aa" for "xx")
@@ -331,6 +332,47 @@ Needs: F-247b · Touches: mojo/omxcore/arrowc.mojo, tests/test_robot_arrow_impor
 - [x] speed kept: dictcost 100k x 1,000 with NULL entries 0.025 s, 2M x 500 0.037 s (F-247b 0.026 / 0.035); peak rows unchanged, counted +2 MiB on the dictionary rows (D-W247c-5)
 - [x] producer requirements in include/omxcore_robot.h and docs/c-api.md (robotics-c-api.html regenerated); string_view dictionaries refused cleanly and tested (D-W247c-4)
 - [x] tests: an arena producer, two dictionary columns sharing a kept batch (end, producer error, bad index: every batch released once, every arena freed), the `evil` rewrite in a child (refused), an already-released dictionary at batch 1 and 3, string_view refusals; the arena, refcount and evil tests fail on F-247b's library (wrong words x2, SIGSEGV). Nits: the released message said once, `_hold` -> `_hold_dict`, D-W247b-4's overcommit note
+
+## Robotics v2 & GPU Unlock (owner 2026-12-02: "own robotics .. and unlock gpu"; brief: docs/briefs/robotics-gpu-v2.md)
+Guardrail while owner is away on mobile: **never run benchmarks, parallel `pytest -n` sweeps, or GPU stress tests** (PSU spike risk). Use single-threaded targeted tests on tiny fixtures (`pixi run test tests/test_<slice>.py`) and static checks (`check_list_lifetimes.py`, `check_robot_layers.py`, `check_robot_surface.py`).
+Order:
+- **Wave 1 (Instant Open, GPU Vector Handoff & Multi-Codec NVDEC):** F-244 (above) -> F-245 (above) -> F-248.
+- **Wave 2 (Time as a First-Class Key & Native ROS 2 MCAP):** F-249 -> F-250.
+- **Wave 3 (Zero-Copy GPU Training DataLoader):** F-251.
+- **Wave 4 (Resident GPU Session & Hardware Kernel Unlock):** F-252, F-253, F-213, F-215.
+
+## F-248 H.264 and HEVC on NVDEC behind the video decoder contract [todo]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-240 · Touches: mojo/omxcore/robot/video/{mp4,nvdec,decoder}.mojo, tests/test_robot_frames_native.py
+- [ ] `mp4.mojo` reads `avc1`/`avcC` (H.264) and `hvc1`/`hev1`/`hvcC` (HEVC) sample descriptions, extracting SPS/PPS/VPS and converting length-prefixed NAL units to Annex-B start codes for `cuvidParseVideoData`
+- [ ] `nvdec.mojo` maps H.264 (`cudaVideoCodec_H264`) and HEVC (`cudaVideoCodec_HEVC`), colour matrices and chroma formats cleanly through `convert.mojo`
+- [ ] decoded frames equal PyAV within 3/255 on small H.264 and HEVC test clips (B-frames / `ctts` composition offsets included); malformed `avcC`/`hvcC` boxes raise `OMX_E_FORMAT` and never crash
+
+## F-249 `TIMESTAMP[ns]` and GPU / SIMD `ASOF JOIN` with `delta_timestamps` windows [todo]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-222 · Touches: mojo/omxcore/{table,parquet,arrowc,sql,sqlexec,gpu}.mojo
+- [ ] `TIMESTAMP` column kind (int64 nanoseconds, Parquet `TIMESTAMP(NANOS/MICROS/MILLIS)`, Arrow `"tsn:*"` zero-copy) preserving sortedness metadata per table / row group
+- [ ] SQL & builder `ASOF JOIN ... ON ... [BY episode] [TOLERANCE ...]` (`BACKWARD`, `FORWARD`, `NEAREST`) via parallel binary search (`searchsorted`) on GPU and SIMD CPU with zero hash tables; unsorted right side raises with a clear hint or sorts under budget
+- [ ] `delta_timestamps` observation/action horizon gather (`[t - 0.2s, t - 0.1s, t]`, clamped at episode start/end as LeRobot does) equal to Polars `join_asof` / DuckDB `ASOF JOIN` on tiny multi-rate sensor fixtures
+
+## F-250 native Mojo ROS 2 MCAP reader and bag-to-LeRobot export [todo]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-241, F-249 · Touches: new mojo/omxcore/robot/readers/mcap.mojo, mojo/omxcore/robot/export.mojo
+- [ ] `readers/mcap.mojo` (`reader="mcap"` and `"auto"` probe on `.mcap` magic): reads MCAP summary (`Schema`, `Channel`, `ChunkIndex`, `MessageIndex`) in place with `FileTrust` and zstd/uncompressed chunk decode, pruning chunks outside requested time ranges
+- [ ] shreds standard ROS 2 CDR / JSON robotics messages (`sensor_msgs/JointState`, `sensor_msgs/Imu`, `geometry_msgs/Twist`, `sensor_msgs/CompressedImage`) into typed `TIMESTAMP` and `VECTOR` tables
+- [ ] aligns topics onto a spine frequency via `F-249` `ASOF JOIN` and exports curated slices to LeRobot v3 (`F-229`)
+
+## F-251 zero-copy GPU training `DataLoader` (`omx_loader`, `ds.loader`) [todo]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-244, F-248, F-249 · Touches: new mojo/omxcore/robot/loader.mojo, mojo/omxcore/robot/video/convert.mojo, include/omxcore_robot.h, robot/
+- [ ] fused GPU `resize + crop + normalize (uint8 -> float32/bfloat16 CHW)` kernel in `convert.mojo`
+- [ ] GOP-batched background prefetcher (`omx_loader_create / next / free`, Python `ds.loader(batch_size=, delta_timestamps=, resize=, where=, shuffle=, seed=)`) yielding zero-copy DLPack / PyTorch CUDA batches (`frames`, `state`, `action`, `pad_mask`) within `gpu_budget`
+- [ ] deterministic epoch order by seed; answers equal a reference PyTorch dataset item-for-item on tiny SO-100 fixtures
+
+## F-252 resident GPU session daemon & MCP server (`mx serve`, evolves F-169) [todo]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-191, F-231 · Touches: mojo/cli/mx.mojo, new mojo/cli/serve.mojo
+- [ ] `mx serve [--mcp | --socket PATH]` keeps `Catalog`, `ViewCache`, `DeviceTable`, `MomentIndex`, and open `Dataset` decoder pools resident in process & GPU memory across JSON-RPC / MCP tool calls (`sql`, `explain`, `schema`, `robot_describe`, `robot_search`, `robot_decode`, `evict`)
+- [ ] bounded by `--gpu-budget` with LRU eviction of resident `DeviceTable`s; zero Python dependencies; repeat GPU SQL and vector searches skip the ~200 ms cold context + upload cost
+
+## F-253 Apple `VideoToolbox` hardware decoder plugin (`plugins/videotoolbox/`) [todo]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-240 · Touches: new plugins/videotoolbox/
+- [ ] C / Objective-C `omx_decoder` plugin over `VTDecompressionSession` (AV1, H.264, HEVC) for macOS arm64, matching NVDEC and `dav1d` within 3/255 on the M4 when back at the Mac
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
