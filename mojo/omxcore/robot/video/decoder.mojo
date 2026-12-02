@@ -134,10 +134,12 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext) raises -> 
         if len(hp) > 0:
             return hp[0].copy()
         if decodes(NVDEC_CODECS, codec):
+            var hint = String(CPU_DECODER_HINT) if codec == CODEC_AV1 else (
+                String("enable a CUDA GPU with NVDEC, or register an omx_decoder plugin for `") + codec + "`")
             raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ", and no CPU decoder plugin for `" + codec + "` is registered (decoders: " +
-                       _decoder_names(es) + ")", hint=CPU_DECODER_HINT)
+                       _decoder_names(es) + ")", hint=hint)
         raise fail(OMX_E_UNSUPPORTED, "video codec `" + codec + "` is not supported: no registered decoder decodes it (decoders: " +
-                   _decoder_names(es) + ")", hint="re-encode the video as AV1 (e.g. ffmpeg -c:v libsvtav1)")
+                   _decoder_names(es) + ")", hint="re-encode the video as AV1, H.264, or HEVC (e.g. ffmpeg -c:v libsvtav1 or libx264)")
     for e in es:
         if e.name != want:
             continue

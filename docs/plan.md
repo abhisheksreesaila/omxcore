@@ -341,11 +341,11 @@ Order:
 - **Wave 3 (Zero-Copy GPU Training DataLoader):** F-251.
 - **Wave 4 (Resident GPU Session & Hardware Kernel Unlock):** F-252, F-253, F-213, F-215.
 
-## F-248 H.264 and HEVC on NVDEC behind the video decoder contract [todo]
-Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-240 · Touches: mojo/omxcore/robot/video/{mp4,nvdec,decoder}.mojo, tests/test_robot_frames_native.py
-- [ ] `mp4.mojo` reads `avc1`/`avcC` (H.264) and `hvc1`/`hev1`/`hvcC` (HEVC) sample descriptions, extracting SPS/PPS/VPS and converting length-prefixed NAL units to Annex-B start codes for `cuvidParseVideoData`
-- [ ] `nvdec.mojo` maps H.264 (`cudaVideoCodec_H264`) and HEVC (`cudaVideoCodec_HEVC`), colour matrices and chroma formats cleanly through `convert.mojo`
-- [ ] decoded frames equal PyAV within 3/255 on small H.264 and HEVC test clips (B-frames / `ctts` composition offsets included); malformed `avcC`/`hvcC` boxes raise `OMX_E_FORMAT` and never crash
+## F-248 H.264 and HEVC on NVDEC behind the video decoder contract [done 2026-12-02]
+Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-240 · Touches: mojo/omxcore/robot/video/{mp4,plan,nvdec,decoder}.mojo, mojo/omxcore/robot/plugins.mojo, tests/test_f248_codecs.py
+- [x] (2026-12-02) `mp4.mojo` reads `avc1`/`avc3`/`avcC` (H.264) and `hvc1`/`hev1`/`hvcC` (HEVC) sample descriptions, keeping raw `avcC`/`hvcC` box payloads in `Mp4Video.config` for `omx_decoder.open`, extracting bounds-checked SPS/PPS/SPSExt and VPS/SPS/PPS/SEI arrays into `Mp4Video.annexb_config`, converting length-prefixed (`1`/`2`/`4`-byte) NAL units via `sample_to_annexb`, and handling open-GOP `CRA` + leading `RASL` B-frames in `Mp4Video.key_before` and `plan.mojo`'s `seek_plan`
+- [x] (2026-12-02) `nvdec.mojo` maps H.264 (`cudaVideoCodec_H264 = 4`) and HEVC (`cudaVideoCodec_HEVC = 8`), advertises `av01,avc1,avc3,hvc1,hev1` on the built-in `nvdec` plugin entry (`plugins.mojo`), flushes DPB-held reference pictures before mid-batch seeks, aligns `ulTargetWidth`/`ulTargetHeight` to 2, and maps BT.709 / full-range VUI and cropped display rectangles cleanly through `convert.mojo`
+- [x] (2026-12-02) decoded frames equal PyAV within `3/255` on H.264 (`avc1`, `avc3`) and HEVC (`hvc1` closed-GOP, `hev1` open-GOP) clips with B-frames / `ctts` composition offsets, multi-GOP out-of-order seeks, `164x148` macroblock/CTU cropping, BT.709 + full-range VUI, and end-to-end `robot.open` LeRobot v3 GPU `decode(...)`; 10-bit 4:2:0 raises `OMX_E_UNSUPPORTED`, and 13 malformed `avcC`/`hvcC`/NAL-length cases raise `OMX_E_FORMAT` cleanly (`tests/test_f248_codecs.py`, 11 passed)
 
 ## F-249 `TIMESTAMP[ns]` and GPU / SIMD `ASOF JOIN` with `delta_timestamps` windows [todo]
 Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-222 · Touches: mojo/omxcore/{table,parquet,arrowc,sql,sqlexec,gpu}.mojo

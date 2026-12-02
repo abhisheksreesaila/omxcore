@@ -89,7 +89,13 @@ def test_registry_lists_nvdec_and_dav1d(dav1d):
         from omxcore.robot import plugins
         print(json.dumps({p.name: [p.source, sorted(p.caps), p.facts, p.table, p.version] for p in plugins.list("decoder")}))
         """.replace("\n        ", "\n")))
-    assert got["nvdec"] == ["builtin", ["device_output"], {"codecs": "av01"}, False, "builtin (NVIDIA NVDEC, av01)"]
+    assert got["nvdec"] == [
+        "builtin",
+        ["device_output"],
+        {"codecs": "av01,avc1,avc3,hvc1,hev1"},
+        False,
+        "builtin (NVIDIA NVDEC, av01,avc1,avc3,hvc1,hev1)",
+    ]
     src, caps, facts, table, version = got["dav1d"]
     assert src == "library" and caps == ["host_output", "thread_safe"] and facts == {"codecs": "av01"} and table, got["dav1d"]
     assert version.startswith("1.0 (libdav1d API 7")

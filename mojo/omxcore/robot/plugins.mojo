@@ -86,7 +86,7 @@ comptime MAX_VERSION = 256
 comptime MAX_MODEL_ID = 4096
 comptime MAX_CODECS = 256
 comptime ENTRY_SYMBOL = "omx_plugin_entry"
-comptime NVDEC_CODECS = "av01"     # what the built-in decoder decodes (F-240: listed among its facts)
+comptime NVDEC_CODECS = "av01,avc1,avc3,hvc1,hev1"  # what the built-in decoder decodes (F-240, F-248: listed among its facts)
 comptime PATH_VAR = "OMXCORE_PLUGIN_PATH"
 
 
@@ -528,7 +528,7 @@ def _add_builtins(r: _RegP):
     try:
         _add(r, _check_descriptor(_builtin(KIND_READER, "lerobot", "builtin (LeRobot v3)", CAP_VIDEO_REFS | CAP_THREAD_SAFE),
                                   "builtin", String()))
-        var nv = _check_descriptor(_builtin(KIND_DECODER, "nvdec", "builtin (NVIDIA NVDEC, av01)", CAP_DEVICE_OUTPUT),
+        var nv = _check_descriptor(_builtin(KIND_DECODER, "nvdec", "builtin (NVIDIA NVDEC, av01,avc1,avc3,hvc1,hev1)", CAP_DEVICE_OUTPUT),
                                    "builtin", String())
         nv.codecs = _own(NVDEC_CODECS)                    # a header-only entry has no table to read it from (F-240)
         nv.json = _c_copy(_info_json(nv))

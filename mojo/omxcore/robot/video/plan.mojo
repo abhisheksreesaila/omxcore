@@ -80,16 +80,18 @@ def seek_plan(video: Mp4Video, need: List[Int]) -> SeekPlan:
     """The plan for the sorted samples `need` (repeats allowed), from a decoder that holds no stream (a run starts with a seek)."""
     var p = SeekPlan()
     var next = -1                       # the next sample (decode order) the decoder expects; -1: the next send must seek
+    var run_key = -1                    # the sync sample the current run started at
     for j in range(len(need)):
         var s = need[j]
         if j > 0 and s == need[j - 1]:
             continue
         var key = video.key_before(s)
-        # carry on from where the decoder is when the samples between are the ones a seek would send anyway
-        if next < 0 or next < key or next > s:
+        # carry on from where the decoder is when the current run started at or before `key` and the samples between reach `s`
+        if next < 0 or run_key > key or next < key or next > s:
             p.sample.append(key)
             p.seek.append(True)
             p.seeks += 1
+            run_key = key
             next = key + 1
         while next <= s:
             p.sample.append(next)

@@ -22,22 +22,37 @@ Checked against PyAV's packet list (pts, size, keyframe) in tests/test_robot_fra
 from ...mapped import file_seek
 from ..errors import fail, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 from std.collections import List
+from std.memory import unsafe_memcpy
 
 
 comptime CODEC_AV1 = "av01"
+comptime CODEC_H264 = "avc1"
+comptime CODEC_AVC3 = "avc3"
+comptime CODEC_HEVC = "hvc1"
+comptime CODEC_HEV1 = "hev1"
+
+
+def is_h264(codec: String) -> Bool:
+    return codec == CODEC_H264 or codec == CODEC_AVC3
+
+
+def is_hevc(codec: String) -> Bool:
+    return codec == CODEC_HEVC or codec == CODEC_HEV1
 
 
 comptime MP4_MAX_SAMPLES = 1 << 22     # samples a track may hold (19 h at 60 fps; LeRobot files hold 10-20 thousand)
-comptime MP4_MAX_SIDE = 8192            # NVDEC's largest AV1 picture on Ampere (cuvidGetDecoderCaps)
+comptime MP4_MAX_SIDE = 8192            # NVDEC's largest AV1/HEVC picture on Ampere (cuvidGetDecoderCaps)
 
 struct Mp4Video(Movable):
     """One video track's sample table, in decode order (the order of the bytes)."""
     var path: String
-    var codec: String           # the sample entry's four characters: "av01", "avc1", "hvc1", ...
+    var codec: String           # the sample entry's four characters: "av01", "avc1", "avc3", "hvc1", "hev1", ...
     var width: Int
     var height: Int
     var timescale: Int          # ticks per second of `pts` / `dts`
-    var config: List[UInt8]     # AV1: av1C's configOBUs (the sequence header OBU); empty for other codecs
+    var config: List[UInt8]     # AV1: av1C's configOBUs; H.264 / HEVC: the avcC / hvcC box payload (for omx_decoder.open)
+    var annexb_config: List[UInt8]  # H.264 / HEVC: 00 00 00 01-prefixed VPS/SPS/PPS/SPSExt parameter sets for Annex-B parsers
+    var nal_length_size: Int    # H.264 / HEVC: bytes per sample NAL length prefix (1, 2, or 4); 0 for AV1 / non-NAL streams
     var offset: List[Int]       # each sample's byte offset in the file
     var size: List[Int]         # and its byte length
     var dts: List[Int]          # decode time (ticks)
@@ -54,6 +69,8 @@ struct Mp4Video(Movable):
         self.height = 0
         self.timescale = 0
         self.config = List[UInt8]()
+        self.annexb_config = List[UInt8]()
+        self.nal_length_size = 0
         self.offset = List[Int]()
         self.size = List[Int]()
         self.dts = List[Int]()
@@ -100,9 +117,11 @@ struct Mp4Video(Movable):
         return self.display[max(lo - 1, 0)]
 
     def key_before(self, sample: Int) -> Int:
-        """The last sync sample at or before `sample` in decode order (decoding starts there)."""
+        """The last sync sample at or before `sample` in decode order whose presentation time does not follow `sample`'s
+        (an open-GOP CRA keyframe has `pts > sample`'s for its leading RASL B-frames, which need the previous GOP)."""
+        var want_pts = self.pts[sample]
         var s = sample
-        while s > 0 and not self.key[s]:
+        while s > 0 and (not self.key[s] or self.pts[s] > want_pts):
             s -= 1
         return s
 
@@ -334,6 +353,26 @@ def _video_track(b: List[UInt8], trak: _Box, mdia: _Box, movie_scale: Int, path:
                 _need(kids[k], kids[k].body, 4)
                 for i in range(kids[k].body + 4, kids[k].end):
                     v.config.append(b[i])
+    elif is_h264(v.codec):
+        var kids = _boxes(b, entry.start + 86, entry.end)
+        var found_avcc = False
+        for k in range(len(kids)):
+            if kids[k].kind == "avcC":
+                _parse_avcc(b, kids[k], v)
+                found_avcc = True
+                break
+        if not found_avcc:
+            raise fail(OMX_E_FORMAT, "mp4: no `avcC` box inside `" + v.codec + "` (corrupt file)")
+    elif is_hevc(v.codec):
+        var kids = _boxes(b, entry.start + 86, entry.end)
+        var found_hvcc = False
+        for k in range(len(kids)):
+            if kids[k].kind == "hvcC":
+                _parse_hvcc(b, kids[k], v)
+                found_hvcc = True
+                break
+        if not found_hvcc:
+            raise fail(OMX_E_FORMAT, "mp4: no `hvcC` box inside `" + v.codec + "` (corrupt file)")
 
     # stsz: sizes. Every sample lies inside the file, so a uniform size bounds the count by the file's length
     var stsz = _child(b, stbl, "stsz")
@@ -547,3 +586,122 @@ def _sort_by(mut idx: List[Int], key: List[Int]):
         for i in range(n):
             idx[i] = tmp[i]
         width *= 2
+
+
+# ---- H.264 (avcC) and HEVC (hvcC) Annex-B framing (ISO/IEC 14496-15, F-248) ------------------------------------------
+
+def _append_annexb_nal(b: List[UInt8], at: Int, n: Int, mut out: List[UInt8]):
+    var cur = len(out)
+    out.resize(cur + 4 + n, 0)
+    out.unsafe_ptr()[cur + 3] = 1
+    unsafe_memcpy(dest=out.unsafe_ptr() + cur + 4, src=b.unsafe_ptr() + at, count=n)
+    _ = len(b)
+
+
+def _parse_avcc(b: List[UInt8], box: _Box, mut v: Mp4Video) raises:
+    """AVCDecoderConfigurationRecord (ISO 14496-15 5.2.4.1.1): bounds-checked SPS/PPS/SPSExt into Annex-B + raw payload."""
+    _need(box, box.body, 7)
+    var ver = _u8(b, box.body)
+    if ver != 1:
+        raise fail(OMX_E_FORMAT, "mp4: unsupported `avcC` version " + String(ver) + " (corrupt file)")
+    var profile_idc = _u8(b, box.body + 1)
+    var nal_len = (_u8(b, box.body + 4) & 3) + 1
+    if nal_len == 3:
+        raise fail(OMX_E_FORMAT, "mp4: invalid NAL length size 3 in `avcC` (corrupt file)")
+    var num_sps = _u8(b, box.body + 5) & 0x1F
+    var p = box.body + 6
+    for _ in range(num_sps):
+        _need(box, p, 2)
+        var slen = _u16(b, p)
+        p += 2
+        if slen <= 0 or slen > box.end - p:
+            raise fail(OMX_E_FORMAT, "mp4: an SPS in `avcC` runs past its box (corrupt file)")
+        _append_annexb_nal(b, p, slen, v.annexb_config)
+        p += slen
+    _need(box, p, 1)
+    var num_pps = _u8(b, p)
+    p += 1
+    for _ in range(num_pps):
+        _need(box, p, 2)
+        var plen = _u16(b, p)
+        p += 2
+        if plen <= 0 or plen > box.end - p:
+            raise fail(OMX_E_FORMAT, "mp4: a PPS in `avcC` runs past its box (corrupt file)")
+        _append_annexb_nal(b, p, plen, v.annexb_config)
+        p += plen
+    if (profile_idc == 100 or profile_idc == 110 or profile_idc == 122 or profile_idc == 144) and box.end - p >= 4:
+        var num_ext = _u8(b, p + 3)
+        p += 4
+        for _ in range(num_ext):
+            _need(box, p, 2)
+            var elen = _u16(b, p)
+            p += 2
+            if elen <= 0 or elen > box.end - p:
+                raise fail(OMX_E_FORMAT, "mp4: an SPS extension in `avcC` runs past its box (corrupt file)")
+            _append_annexb_nal(b, p, elen, v.annexb_config)
+            p += elen
+    if v.codec == CODEC_H264 and (num_sps == 0 or num_pps == 0):
+        raise fail(OMX_E_FORMAT, "mp4: the `avcC` box holds no SPS/PPS for `avc1` (corrupt file)")
+    v.nal_length_size = nal_len
+    v.config = List[UInt8](capacity=box.end - box.body)
+    for i in range(box.body, box.end):
+        v.config.append(b[i])
+
+
+def _parse_hvcc(b: List[UInt8], box: _Box, mut v: Mp4Video) raises:
+    """HEVCDecoderConfigurationRecord (ISO 14496-15 8.3.3.1.2): bounds-checked VPS/SPS/PPS/SEI arrays into Annex-B + raw payload."""
+    _need(box, box.body, 23)
+    var ver = _u8(b, box.body)
+    if ver != 1:
+        raise fail(OMX_E_FORMAT, "mp4: unsupported `hvcC` version " + String(ver) + " (corrupt file)")
+    var nal_len = (_u8(b, box.body + 21) & 3) + 1
+    if nal_len == 3:
+        raise fail(OMX_E_FORMAT, "mp4: invalid NAL length size 3 in `hvcC` (corrupt file)")
+    var num_arrays = _u8(b, box.body + 22)
+    var p = box.body + 23
+    for _ in range(num_arrays):
+        _need(box, p, 3)
+        var num_nalus = _u16(b, p + 1)
+        p += 3
+        for _ in range(num_nalus):
+            _need(box, p, 2)
+            var nlen = _u16(b, p)
+            p += 2
+            if nlen <= 0 or nlen > box.end - p:
+                raise fail(OMX_E_FORMAT, "mp4: a NAL unit in `hvcC` runs past its box (corrupt file)")
+            _append_annexb_nal(b, p, nlen, v.annexb_config)
+            p += nlen
+    if v.codec == CODEC_HEVC and len(v.annexb_config) == 0:
+        raise fail(OMX_E_FORMAT, "mp4: the `hvcC` box holds no parameter sets for `hvc1` (corrupt file)")
+    v.nal_length_size = nal_len
+    v.config = List[UInt8](capacity=box.end - box.body)
+    for i in range(box.body, box.end):
+        v.config.append(b[i])
+
+
+def sample_to_annexb(addr: Int, size: Int, nal_length_size: Int, mut out: List[UInt8]) raises:
+    """Convert a length-prefixed MP4 H.264/HEVC sample at `addr` (`size` bytes) into `00 00 00 01` Annex-B NAL units in `out`."""
+    out.clear()
+    if size <= 0:
+        raise fail(OMX_E_FORMAT, "mp4: an H.264/HEVC sample is empty (corrupt file)")
+    var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr)
+    var pos = 0
+    while pos < size:
+        if size - pos < nal_length_size:
+            raise fail(OMX_E_FORMAT, "mp4: truncated NAL length field in sample (corrupt file)")
+        var nal_len: Int
+        if nal_length_size == 4:
+            nal_len = (Int(src[pos]) << 24) | (Int(src[pos + 1]) << 16) | (Int(src[pos + 2]) << 8) | Int(src[pos + 3])
+        elif nal_length_size == 2:
+            nal_len = (Int(src[pos]) << 8) | Int(src[pos + 1])
+        else:
+            nal_len = Int(src[pos])
+        pos += nal_length_size
+        if nal_len <= 0 or nal_len > size - pos:
+            raise fail(OMX_E_FORMAT, "mp4: NAL unit of " + String(nal_len) + " bytes runs past sample of " + String(size) + " bytes (corrupt file)")
+        var cur = len(out)
+        out.resize(cur + 4 + nal_len, 0)
+        out.unsafe_ptr()[cur + 3] = 1
+        unsafe_memcpy(dest=out.unsafe_ptr() + cur + 4, src=src + pos, count=nal_len)
+        pos += nal_len
+

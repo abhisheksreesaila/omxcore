@@ -45,7 +45,7 @@ from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host._nvidia_cuda import CUDA
 from ...gpu import HAS_GPU, gpu_budget, human_bytes
-from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
+from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_to_annexb
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
 from .av1 import stream_colour
@@ -59,7 +59,21 @@ comptime NO_NVDEC_MESSAGE = "video decode on the GPU needs NVIDIA's decoder (NVD
 comptime RESIZED_MESSAGE = "video: the decoder's pictures are another size than the sample description states"
 
 # NVDEC enums and flags (cuviddec.h / nvcuvid.h)
+comptime _CODEC_H264: Int32 = 4
+comptime _CODEC_HEVC: Int32 = 8
 comptime _CODEC_AV1: Int32 = 11
+
+
+def _cuvid_codec(codec: String) -> Int32:
+    if codec == CODEC_AV1:
+        return _CODEC_AV1
+    if is_h264(codec):
+        return _CODEC_H264
+    if is_hevc(codec):
+        return _CODEC_HEVC
+    return -1
+
+
 comptime _CHROMA_420: Int32 = 1
 comptime _SURFACE_NV12: Int32 = 0
 comptime _CREATE_PREFER_CUVID: UInt64 = 4
@@ -128,6 +142,7 @@ def _sym[FT: TrivialRegisterPassable](lib: OwnedDLHandle, name: String) raises -
 struct _DecState(Movable):
     var cuvid: OwnedDLHandle
     var ctx: DeviceContext
+    var cuvid_codec: Int32       # cudaVideoCodec_AV1 / _H264 / _HEVC
     var lock: Int                # CUvideoctxlock
     var decoder: Int             # CUvideodecoder, made by the sequence callback
     var coded_w: Int
@@ -163,7 +178,7 @@ struct _DecState(Movable):
     var lock_create: _FnMake
     var lock_destroy: _Fn1
 
-    def __init__(out self, var cuvid: OwnedDLHandle, ctx: DeviceContext, stream: Int) raises:
+    def __init__(out self, var cuvid: OwnedDLHandle, ctx: DeviceContext, stream: Int, cuvid_codec: Int32) raises:
         self.create_decoder = _sym[_FnMake](cuvid, "cuvidCreateDecoder")
         self.decode_picture = _sym[_Fn2](cuvid, "cuvidDecodePicture")
         self.map_frame = _sym[_FnMap](cuvid, "cuvidMapVideoFrame64")
@@ -176,6 +191,7 @@ struct _DecState(Movable):
         self.lock_destroy = _sym[_Fn1](cuvid, "cuvidCtxLockDestroy")
         self.cuvid = cuvid^
         self.ctx = ctx
+        self.cuvid_codec = cuvid_codec
         self.lock = 0
         self.decoder = 0
         self.coded_w = 0
@@ -232,7 +248,7 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     var area = (fmt + _FMT_DISPLAY).bitcast[Int32]()
     var dw = Int(area[2] - area[0])
     var dh = Int(area[3] - area[1])
-    if fmt[_FMT_BITDEPTH] != 0 or fmt.bitcast[Int32]()[_FMT_CHROMA // 4] != _CHROMA_420:
+    if fmt[_FMT_BITDEPTH] != 0 or fmt[_FMT_BITDEPTH + 1] != 0 or fmt.bitcast[Int32]()[_FMT_CHROMA // 4] != _CHROMA_420:
         st[].err = coded(OMX_E_UNSUPPORTED, "video: only 8-bit 4:2:0 video is supported (bit depth " + String(8 + Int(fmt[_FMT_BITDEPTH])) + ")")
         return 0
     if st[].decoder != 0:
@@ -267,8 +283,8 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     da[3] = Int16(area[3])
     ci.bitcast[Int32]()[22] = _SURFACE_NV12   # OutputFormat
     ci.bitcast[Int32]()[23] = 0               # DeinterlaceMode: weave
-    q[12] = UInt64(dw)                    # ulTargetWidth
-    q[13] = UInt64(dh)                    # ulTargetHeight
+    q[12] = UInt64((dw + 1) & ~1)         # ulTargetWidth (aligned to 2 per cuviddec.h)
+    q[13] = UInt64((dh + 1) & ~1)         # ulTargetHeight (aligned to 2 per cuviddec.h)
     q[14] = UInt64(_OUTPUT_SURFACES)      # ulNumOutputSurfaces
     q[15] = UInt64(st[].lock)             # vidLock
     if dw <= 0 or dh <= 0 or cw <= 0 or ch <= 0:
@@ -387,6 +403,7 @@ struct VideoDecoder(Movable):
     var video: Mp4Video
     var ctx: DeviceContext
     var _file: _Mapped
+    var _annexb: List[UInt8]     # reusable Annex-B conversion buffer for length-prefixed H.264/HEVC samples
     var _st: Int                 # address of the heap `_DecState`
     var _parser: Int
     var _next: Int               # the next sample (decode order) the parser expects; -1: the next feed must seek
@@ -407,12 +424,14 @@ struct VideoDecoder(Movable):
         except:
             raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ": libcuda.so.1 (the NVIDIA driver) was not found")
         self.video = open_mp4_video(path)               # refuses a sample table that points past the file
-        if self.video.codec != CODEC_AV1:
-            raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: video codec `" + self.video.codec + "` is not supported yet (AV1 only)",
-                       hint="re-encode the video as AV1 (e.g. ffmpeg -c:v libsvtav1)")
+        var cuvid_codec = _cuvid_codec(self.video.codec)
+        if cuvid_codec < 0:
+            raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: video codec `" + self.video.codec + "` is not supported yet (AV1, H.264, HEVC)",
+                       hint="re-encode the video as AV1, H.264, or HEVC (e.g. ffmpeg -c:v libsvtav1 or libx264)")
         if self.video.samples() == 0:
             raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
         self.ctx = ctx
+        self._annexb = List[UInt8]()
         self.seeks = 0
         self.fed = 0
         self._next = -1
@@ -431,7 +450,7 @@ struct VideoDecoder(Movable):
                 stream = Int(s.value())
         # from here every failure frees the state (a raising __init__ runs no __del__)
         var mem = unsafe_alloc[_DecState](1)
-        mem.unsafe_write(_DecState(cuvid^, ctx, stream))
+        mem.unsafe_write(_DecState(cuvid^, ctx, stream, cuvid_codec))
         self._st = Int(mem)
         var st = self._state()
         try:                                             # a header the reader cannot parse leaves the decision to NVDEC's report
@@ -500,7 +519,14 @@ struct VideoDecoder(Movable):
         if first:
             flags |= _PKT_DISCONTINUITY
         # in the mapping: open_mp4_video checked offset + size <= the file's size, and the mapping covers the file
-        self._send(self._file.data + self.video.offset[s], self.video.size[s], flags, self.video.pts[s])
+        var src = self._file.data + self.video.offset[s]
+        var sz = self.video.size[s]
+        if self.video.nal_length_size > 0:
+            sample_to_annexb(src, sz, self.video.nal_length_size, self._annexb)
+            self._send(Int(self._annexb.unsafe_ptr()), len(self._annexb), flags, self.video.pts[s])
+            _ = len(self._annexb)
+        else:
+            self._send(src, sz, flags, self.video.pts[s])
         self.fed += 1
 
     def _flush(mut self) raises:
@@ -509,16 +535,24 @@ struct VideoDecoder(Movable):
         self._new_parser()
 
     def _seek(mut self, key: Int) raises:
-        """Start decoding at keyframe `key`: the sequence header (av1C) first, then the keyframe, marked as a
-        discontinuity on the same parser. The parser may still hold up to _DISPLAY_DELAY pictures from before the seek;
-        they come out later with their own timestamps, and a picture is only ever matched to a wanted frame by its
-        timestamp, so a held picture cannot land in another frame's slot (pinned by
+        """Start decoding at keyframe `key`: the sequence header (`av1C` for AV1, Annex-B `avcC`/`hvcC` VPS/SPS/PPS for
+        H.264/HEVC) first, then the keyframe, marked as a discontinuity on the same parser. The parser may still hold up to
+        _DISPLAY_DELAY pictures from before the seek; they come out later with their own timestamps, and a picture is only ever
+        matched to a wanted frame by its timestamp, so a held picture cannot land in another frame's slot (pinned by
         tests/test_robot_frames_native.py::test_hidden_frames_equal_pyav: libaom's hidden alt-ref frames, seeks in every
         order). Recreating the parser per seek cost ~10% at 640x480, measured."""
-        if len(self.video.config) > 0:
-            self._send(Int(self.video.config.unsafe_ptr()), len(self.video.config), _PKT_DISCONTINUITY,
-                       self.video.pts[key])
-        self._feed(key, len(self.video.config) == 0)
+        if self.video.nal_length_size > 0:
+            if len(self.video.annexb_config) > 0:
+                self._send(Int(self.video.annexb_config.unsafe_ptr()), len(self.video.annexb_config), _PKT_DISCONTINUITY,
+                           self.video.pts[key])
+                _ = len(self.video.annexb_config)
+            self._feed(key, len(self.video.annexb_config) == 0)
+        else:
+            if len(self.video.config) > 0:
+                self._send(Int(self.video.config.unsafe_ptr()), len(self.video.config), _PKT_DISCONTINUITY,
+                           self.video.pts[key])
+                _ = len(self.video.config)
+            self._feed(key, len(self.video.config) == 0)
         self._next = key + 1
         self.seeks += 1
 
@@ -560,6 +594,8 @@ struct VideoDecoder(Movable):
                 var plan = seek_plan(self.video, want.need)
                 for k in range(len(plan.sample)):
                     if plan.seek[k]:
+                        if k > 0 and self.video.nal_length_size > 0:
+                            self._flush()      # emit DPB-held reference pictures before starting the next H.264/HEVC GOP
                         self._seek(plan.sample[k])
                     else:
                         self._feed(plan.sample[k], False)
@@ -620,7 +656,7 @@ struct VideoDecoder(Movable):
 def _create_parser(st_addr: Int) raises -> Int:
     var st = _State(unsafe_from_address=st_addr)
     var pp = _zeroed(_PARSER_SIZE)
-    pp.bitcast[Int32]()[0] = _CODEC_AV1
+    pp.bitcast[Int32]()[0] = st[].cuvid_codec
     pp.bitcast[UInt32]()[1] = 8                   # ulMaxNumDecodeSurfaces (the sequence callback's answer wins)
     pp.bitcast[UInt32]()[2] = 0                   # ulClockRate: our timestamps pass through untouched
     pp.bitcast[UInt32]()[3] = 0                   # ulErrorThreshold: never decode a corrupt picture
