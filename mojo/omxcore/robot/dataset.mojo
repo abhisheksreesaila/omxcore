@@ -22,10 +22,15 @@ descriptor and its open source (`own_reader`, `own_source`, closed by `__del__`)
 planar RGB in host memory (its `frame_size` first, one size a call, checked against the budget), then copies it onto `ctx`. Every call
 into the plugin holds its call lock (plugin_call_begin / end, F-238).
 """
+from std.atomic import Atomic
+from std.ffi import external_call
+from std.memory import ArcPointer, Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ..table import Table, SharedTable
 from ..bind import Catalog
+from ..sql import lex_sql, T_IDENT, T_SYM
+from ..job import THREADS
 from ..gpu import gpu_budget, human_bytes
 from .trust import FileTrust, reword, close_quietly
 from .video.decoder import FrameDecoder, check_decoder_name, memory_budget
@@ -41,6 +46,33 @@ comptime MAX_OWN_FRAME_SIDE = 65536  # the largest height or width an OWN_FRAMES
 comptime _FnDecode = def(Int, Int, Int, Int, Int, Int64, Int, Int64) thin abi("C") -> Int32
 comptime _FnFrameSize = def(Int, Int, Int, Int64, Int) thin abi("C") -> Int32
 comptime _FnClose = def(Int, Int) thin abi("C") -> Int32      # void in C: the register's value is never read
+comptime _FnLazy = def(Int, Int) thin raises                  # F-244: (ds_addr, mode): 0 = episodes.task, 1 = frames + episodes.task
+
+
+struct _LazyState(Movable):
+    """F-244: deferred frames / episode-task state filled by a reader (readers/lerobot.mojo) without Dataset importing readers/."""
+    var lock: List[Int64]            # [0]: atomic spinlock guarding materialization
+    var state: List[Int64]           # [0]: episode_tasks_ready (0/1), [1]: frames_loaded (0/1)
+    var loader: Int                  # _FnLazy address (0: eager dataset, ds.episodes / ds.frames hold everything)
+    var episodes: SharedTable
+    var frames: SharedTable
+    var frames_schema: SharedTable   # 0-row schema table with all frames columns + <camera>.file / <camera>.ts
+    var data_paths: List[String]
+    var data_tpl: String
+    var task_keys: List[Int]
+    var task_vals: List[String]
+
+    def __init__(out self):
+        self.lock = List[Int64](length=1, fill=0)
+        self.state = List[Int64](length=2, fill=1)
+        self.loader = 0
+        self.episodes = Table.empty().share()
+        self.frames = Table.empty().share()
+        self.frames_schema = Table.empty().share()
+        self.data_paths = List[String]()
+        self.data_tpl = String()
+        self.task_keys = List[Int]()
+        self.task_vals = List[String]()
 
 
 def _word_at(a: Int) -> Int:
@@ -95,6 +127,7 @@ struct Dataset(Movable):
     var info_json: String            # the reader's info JSON (LeRobot: meta/info.json's text)
     var own_reader: Int              # an OWN_FRAMES reader plugin's descriptor (0: the frames are decoded from the video refs)
     var own_source: Int              # its open source (closed with the Dataset)
+    var _lazy: ArcPointer[_LazyState]
 
     def __init__(out self, root: String, var trust: FileTrust):
         self.root = root
@@ -130,6 +163,7 @@ struct Dataset(Movable):
         self.info_json = String()
         self.own_reader = 0
         self.own_source = 0
+        self._lazy = ArcPointer(_LazyState())
 
     def __del__(deinit self):
         for i in range(len(self._decoders)):
@@ -215,11 +249,141 @@ struct Dataset(Movable):
         _ = len(cam)
         _ = len(eps)
 
-    def catalog(self) -> Catalog:
-        """A catalog with the dataset's tables under `episodes`, `frames` and `tasks` (shared, nothing copied)."""
+    def _set_lazy(mut self, loader: Int, ep_task_ready: Bool, frames_schema: SharedTable, var data_paths: List[String],
+                  data_tpl: String, var task_keys: List[Int], var task_vals: List[String]):
+        """F-244: configures deferred materialization for a LeRobot dataset."""
+        self._lazy[].loader = loader
+        self._lazy[].state[0] = 1 if ep_task_ready else 0
+        self._lazy[].state[1] = 0
+        self._lazy[].episodes = self.episodes
+        self._lazy[].frames = self.frames
+        self._lazy[].frames_schema = frames_schema
+        self._lazy[].data_paths = data_paths^
+        self._lazy[].data_tpl = data_tpl
+        self._lazy[].task_keys = task_keys^
+        self._lazy[].task_vals = task_vals^
+
+    def episode_tasks_ready(self) -> Bool:
+        if self._lazy[].loader == 0:
+            return True
+        var st = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._lazy[].state.unsafe_ptr()))
+        return Atomic[Scalar[DType.int64]].load(st) != 0
+
+    def frames_loaded(self) -> Bool:
+        if self._lazy[].loader == 0:
+            return True
+        var st = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._lazy[].state.unsafe_ptr()))
+        return Atomic[Scalar[DType.int64]].load(st + 1) != 0
+
+    def frame_count(self) -> Int:
+        """Total frames in the dataset: metadata count until `frames` is loaded, then the table's exact row count."""
+        if self._lazy[].loader == 0:
+            return self.frames.rows()
+        if self.frames_loaded():
+            return self._lazy[].frames.rows()
+        return self.total_frames
+
+    def episodes_meta(self) -> SharedTable:
+        """The episodes table without reading `data/` (`task` may be NULL until `episode_tasks_ready()` is True)."""
+        return self._lazy[].episodes if self._lazy[].loader != 0 else self.episodes
+
+    def frames_schema(self) -> SharedTable:
+        """The frames columns (names, kinds, VECTOR dims, `<camera>.file`, `<camera>.ts`), 0 rows until `frames_loaded()`."""
+        if self._lazy[].loader == 0:
+            return self.frames
+        return self._lazy[].frames if self.frames_loaded() else self._lazy[].frames_schema
+
+    def _materialize(self, mode: Int) raises:
+        if self._lazy[].loader == 0:
+            return
+        var lk = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._lazy[].lock.unsafe_ptr()))
+        while True:
+            var free = Int64(0)
+            if Atomic[Scalar[DType.int64]].compare_exchange(lk, free, 1):
+                break
+            comptime if THREADS:
+                _ = external_call["sched_yield", Int32]()
+        try:
+            ref lz = Pointer[_LazyState, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=self._lazy[])))[]
+            var st = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(lz.state.unsafe_ptr()))
+            var slot = 0 if mode == 0 else 1
+            if Atomic[Scalar[DType.int64]].load(st + slot) == 0:
+                _call_fn[_FnLazy](lz.loader)(Int(UnsafePointer(to=self)), mode)
+                Atomic[Scalar[DType.int64]].store(st, 1)
+                if mode == 1:
+                    Atomic[Scalar[DType.int64]].store(st + 1, 1)
+        except e:
+            Atomic[Scalar[DType.int64]].store(lk, 0)
+            raise e^
+        Atomic[Scalar[DType.int64]].store(lk, 0)
+
+    def ensure_episode_tasks(self) raises:
+        if not self.episode_tasks_ready():
+            self._materialize(0)
+
+    def ensure_frames(self) raises:
+        if not self.frames_loaded():
+            self._materialize(1)
+
+    def episodes_table(self) raises -> SharedTable:
+        """The full episodes table (materializing `task` on first use when `meta/episodes` did not carry it)."""
+        self.ensure_episode_tasks()
+        return self._lazy[].episodes if self._lazy[].loader != 0 else self.episodes
+
+    def frames_table(self) raises -> SharedTable:
+        """The full frames table (reading `data/**/*.parquet` once on first use)."""
+        self.ensure_frames()
+        return self._lazy[].frames if self._lazy[].loader != 0 else self.frames
+
+    def sql_needs(self, query: String) -> Tuple[Bool, Bool]:
+        """F-244: whether `query` touches `frames` or (when episode tasks are not yet ready) `episodes.task` / `SELECT *`."""
+        if self._lazy[].loader == 0 or self.frames_loaded():
+            return (False, False)
+        var toks = List[String]()
+        _ = toks^
+        try:
+            var ts = lex_sql(query)
+            var need_frames = False
+            var has_episodes = False
+            var has_task_or_star = False
+            for k in range(len(ts)):
+                ref t = ts[k]
+                var after_as = k > 0 and ts[k - 1].kind == T_IDENT and ts[k - 1].up == "AS"
+                if t.kind == T_IDENT and not after_as:
+                    if t.up == "FRAMES":
+                        need_frames = True
+                    elif t.up == "EPISODES":
+                        has_episodes = True
+                    elif t.up == "TASK":
+                        has_task_or_star = True
+                elif t.kind == T_SYM and t.text == "*":
+                    var is_count_star = (k >= 2 and k + 1 < len(ts) and ts[k - 2].kind == T_IDENT and ts[k - 2].up == "COUNT" and
+                                         ts[k - 1].kind == T_SYM and ts[k - 1].text == "(" and ts[k + 1].kind == T_SYM and ts[k + 1].text == ")")
+                    if not is_count_star:
+                        has_task_or_star = True
+            var need_tasks = not need_frames and not self.episode_tasks_ready() and has_episodes and has_task_or_star
+            return (need_frames, need_tasks)
+        except:
+            return (False, False)
+
+    def catalog_for_sql(self, query: String) raises -> Catalog:
+        """A catalog for `query`, materializing `frames` or `episodes.task` only when the query names them."""
+        var need = self.sql_needs(query)
+        if need[0]:
+            self.ensure_frames()
+        elif need[1]:
+            self.ensure_episode_tasks()
         var cat = Catalog()
-        cat.add_table("episodes", self.episodes)
-        cat.add_table("frames", self.frames)
+        cat.add_table("episodes", self.episodes_meta())
+        cat.add_table("frames", self.frames_table() if self.frames_loaded() else self.frames_schema())
+        cat.add_table("tasks", self.tasks)
+        return cat^
+
+    def catalog(self) raises -> Catalog:
+        """A catalog with the dataset's full tables under `episodes`, `frames` and `tasks` (shared, nothing copied)."""
+        var cat = Catalog()
+        cat.add_table("episodes", self.episodes_table())
+        cat.add_table("frames", self.frames_table())
         cat.add_table("tasks", self.tasks)
         return cat^
 

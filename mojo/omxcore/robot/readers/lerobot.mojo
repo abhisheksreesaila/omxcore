@@ -34,20 +34,22 @@ that resolves to `/` is refused.
 """
 from std.os import listdir
 from std.os.path import isdir, isfile, exists, islink, realpath
+from std.memory import Pointer, UnsafePointer
 from std.time import perf_counter_ns
-from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
-from ...parquet import read_parquet, read_parquet_exact, parquet_columns, ParquetResult
+from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
+from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
 from ...bind import Catalog
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
-from ..dataset import Dataset, frames, frames_at, frames_of_files, _peak_of, MAX_DECODERS
-from ..errors import fail, within, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
+from ..dataset import Dataset, _LazyState, frames, frames_at, frames_of_files, _peak_of, MAX_DECODERS
+from ..errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 
 comptime LeRobotDataset = Dataset   # the name before F-233b, kept for a release
 comptime PARQUET_MAX_DEPTH = 16      # folders below data/ or meta/episodes/ (LeRobot v3 uses 1: chunk-NNN/)
 comptime PARQUET_MAX_FILES = 100000  # Parquet files of one kind (LIBERO: 377 data files)
 comptime WALK_MAX_ENTRIES = 1000000  # entries (files and folders, any name) walked below data/ or meta/episodes/
+comptime DEFAULT_DATA_PATH = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
 
 
 # ── opening ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -232,22 +234,22 @@ def _dim_text(t: Table, c: Int) -> String:
     return "(" + String(t.dim(c)) + ")" if t.kind(c) == VECTOR else (" (float32)" if t.kind(c) == FLOAT and t.scale(c) != 0 else String())
 
 
-def _read_one(path: String, skip_stats: Bool) raises -> ParquetResult:
+def _read_one(path: String, skip_stats: Bool, keep_task_min: Bool = False) raises -> ParquetResult:
     if not skip_stats:
         return read_parquet(path)
     var keep = List[String]()
     for name in parquet_columns(path):
-        if not name.startswith("stats/"):
+        if not name.startswith("stats/") or (keep_task_min and name == "stats/task_index/min"):
             keep.append(name)
     return read_parquet(path, keep)
 
 
-def _read_checked(trust: FileTrust, path: String, skip_stats: Bool) raises -> ParquetResult:
+def _read_checked(trust: FileTrust, path: String, skip_stats: Bool, keep_task_min: Bool = False) raises -> ParquetResult:
     """`path` read once `trust` allows it, through the file that was opened and checked (the message names `path`, not /proc)."""
     var f = trust.open(path)
     var rp = trust.read_path(f, path)
     try:
-        var r = _read_one(rp, skip_stats)
+        var r = _read_one(rp, skip_stats, keep_task_min)
         close_quietly(f)
         return r^
     except e:
@@ -255,10 +257,37 @@ def _read_checked(trust: FileTrust, path: String, skip_stats: Bool) raises -> Pa
         raise reword(e, rp, path)
 
 
-def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool) raises -> Table:
+def _read_cols_checked(trust: FileTrust, path: String, cols: List[String]) raises -> ParquetResult:
+    var f = trust.open(path)
+    var rp = trust.read_path(f, path)
+    try:
+        var r = read_parquet(rp, cols)
+        close_quietly(f)
+        return r^
+    except e:
+        close_quietly(f)
+        raise reword(e, rp, path)
+
+
+def _has_col_checked(trust: FileTrust, path: String, col: String) raises -> Bool:
+    var f = trust.open(path)
+    var rp = trust.read_path(f, path)
+    try:
+        var cols = parquet_columns(rp)
+        close_quietly(f)
+        for c in cols:
+            if c == col:
+                return True
+        return False
+    except e:
+        close_quietly(f)
+        raise reword(e, rp, path)
+
+
+def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool, keep_task_min: Bool = False) raises -> Table:
     var t = Table.empty()
     for i in range(len(files)):
-        var r = _read_checked(trust, files[i], skip_stats)
+        var r = _read_checked(trust, files[i], skip_stats, keep_task_min)
         if i == 0:
             t = r.take_table()
         else:
@@ -302,8 +331,8 @@ def _info_number(doc: JsonDoc, key: String, path: String) raises -> Float64:
     return doc.number(n)
 
 
-def _sorted_by(t: SharedTable, c: Int) raises -> Table:
-    """The rows of `t` ordered by INT column `c` (stable), or a copy as they are when already in order."""
+def _sorted_by(t: SharedTable, c: Int, drop_col: Int = -1) raises -> Table:
+    """The rows of `t` ordered by INT column `c` (stable), dropping `drop_col` when >= 0."""
     var n = t.rows()
     var order = List[Int](capacity=n)
     for r in range(n):
@@ -318,7 +347,12 @@ def _sorted_by(t: SharedTable, c: Int) raises -> Table:
         for r in range(n):
             keys.append(t.get(c, r))
         _merge_sort_by(order, keys)
-    from ...table import take_rows
+    if drop_col >= 0:
+        var keep = List[Int]()
+        for k in range(t.columns()):
+            if k != drop_col:
+                keep.append(k)
+        return take_rows(t, order, keep)
     return take_rows(t, order)
 
 
@@ -356,8 +390,252 @@ def _merge_sort_by(mut idx: List[Int], keys: List[Int64]):
         width *= 2
 
 
+def _append_video_columns(ds: Dataset, ep: SharedTable, mut fr: Table, pos: List[Int]) raises:
+    """Appends `<camera>.file` (TEXT) and `<camera>.ts` (FLOAT) to `fr` using `ds._vfile` / `ds._vfrom`."""
+    var n = fr.rows()
+    var ne = ep.rows()
+    var fts_c = fr.index("timestamp")
+    for k in range(len(ds.cameras)):
+        var cam = ds.cameras[k]
+        var tc = ep.index("videos/" + cam + "/from_timestamp")
+        ref path_of = ds._vfile[k]
+        var file_c = fr.add_column(cam + ".file", TEXT)
+        var code_of = List[Int](capacity=ne)
+        for r in range(ne):
+            code_of.append(fr.add_word(file_c, path_of[r]) if path_of[r].byte_length() > 0 else -1)
+        for r in range(n):
+            var p = pos[r]
+            if p < 0 or code_of[p] < 0:
+                fr.cols[file_c].push(0, False)
+            else:
+                fr.cols[file_c].push(Int64(code_of[p]), True)
+        var ts_c = fr.add_column(cam + ".ts", FLOAT)
+        for r in range(n):
+            var p = pos[r]
+            if p < 0 or fts_c < 0 or fr.is_null(fts_c, r) or tc < 0 or ep.is_null(tc, p):
+                fr.cols[ts_c].push(0, False)
+            else:
+                var ts = fr.get_float(fts_c, r) + ep.get_float(tc, p)
+                fr.cols[ts_c].push(Int64(ts.to_bits()), True)
+
+
+def _check_data_schema(fr: Table, schema: SharedTable, n_cams: Int, what: String) raises:
+    var want_cols = schema.columns() - 2 * n_cams
+    for c in range(want_cols):
+        var k = fr.index(schema.name(c))
+        if k < 0:
+            raise fail(OMX_E_FORMAT, what + " has no column `" + schema.name(c) + "`")
+        if fr.kind(k) != schema.kind(c) or fr.scale(k) != schema.scale(c) or fr.dim(k) != schema.dim(c):
+            ref st = schema._table[]
+            raise fail(OMX_E_FORMAT, what + ": column `" + schema.name(c) + "` is " + String(fr.kind(k)) + _dim_text(fr, k) +
+                       ", the schema has " + String(schema.kind(c)) + _dim_text(st, c))
+    if fr.columns() != want_cols:
+        for k in range(fr.columns()):
+            if schema.index(fr.name(k)) < 0 or schema.index(fr.name(k)) >= want_cols:
+                raise fail(OMX_E_FORMAT, what + " has a column `" + fr.name(k) + "` the schema does not have")
+
+
+def _finite64(x: Float64) -> Bool:
+    return x - x == 0.0
+
+
+def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
+    """F-244: the `check_consistency` rules over `frames` when materialized."""
+    var who = "reader `lerobot`: "
+    var ei = ep.index("episode_index")
+    var lc = ep.index("length")
+    var fe = fr.index("episode_index")
+    var ft = fr.index("timestamp")
+    var ne = ep.rows()
+    var count = List[Int](length=ne, fill=0)
+    for r in range(fr.rows()):
+        if fr.cols[fe].is_null(r):
+            raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " has no episode_index (every frame is in an episode)")
+        var e = Int(fr.cols[fe].values[r])
+        var row = ds._ep_index.get(e, -1)
+        if row < 0:
+            raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " names episode " + String(e) + ", which its episodes table does not list")
+        count[row] += 1
+        var ts = Float64(from_bits=UInt64(fr.cols[ft].values[r])) if not fr.cols[ft].is_null(r) else 0.0
+        if fr.cols[ft].is_null(r) or not _finite64(ts):
+            raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(e) + ") has timestamp " +
+                       (String("NULL") if fr.cols[ft].is_null(r) else String(ts)) + " (seconds from the episode's start: a finite number)")
+    for r in range(ne):
+        var e = ep.get(ei, r)
+        var n = ep.get(lc, r)
+        if Int(n) != count[r]:
+            raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has length " + String(n) + " but its frames table holds " +
+                       String(count[r]) + " of its frames (a length is the episode's frame count)")
+    for k in range(len(ds.cameras)):
+        var cam = ds.cameras[k]
+        var fc = fr.index(cam + ".file")
+        var tc = fr.index(cam + ".ts")
+        if fc < 0 or tc < 0:
+            continue
+        for r in range(fr.rows()):
+            if fr.cols[fc].is_null(r):
+                continue
+            var ts = Float64(from_bits=UInt64(fr.cols[tc].values[r])) if not fr.cols[tc].is_null(r) else 0.0
+            if fr.cols[tc].is_null(r) or not _finite64(ts):
+                raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(fr.cols[fe].values[r]) + ") names a `" + cam +
+                           ".file` with `" + cam + ".ts` " + (String("NULL") if fr.cols[tc].is_null(r) else String(ts)) +
+                           " (the frame's time in that file: a finite number)")
+
+
+def _with_episode_tasks(ep: SharedTable, min_task: List[Int64], task_keys: List[Int], task_vals: List[String]) raises -> SharedTable:
+    var task_text = Dict[Int, String]()
+    for i in range(len(task_keys)):
+        task_text[task_keys[i]] = task_vals[i]
+    var ne = ep.rows()
+    var tc = ep.index("task")
+    var out = Table()
+    for c in range(ep.columns()):
+        if c == tc:
+            var nc = out.add_column("task", TEXT)
+            for r in range(ne):
+                if min_task[r] == Int64.MAX or Int(min_task[r]) not in task_text:
+                    out.append_null(nc)
+                else:
+                    out.append_text(nc, task_text[Int(min_task[r])])
+            continue
+        ref sc = ep._table[].cols[c]
+        var nc = out.add_vector_column(sc.name, sc.dim, sc.scale) if sc.kind == VECTOR else out.add_column(sc.name, sc.kind, scale=sc.scale)
+        out.cols[nc].values = sc.values.copy()
+        out.cols[nc].validity = sc.validity.copy()
+        out.cols[nc].nulls = sc.nulls
+        out.cols[nc].high = sc.high.copy()
+        out.cols[nc].vecs = sc.vecs.copy()
+        out.cols[nc].vecs64 = sc.vecs64.copy()
+        if sc.kind == TEXT:
+            out.cols[nc].dict = sc.dict
+    out.check()
+    return out^.share()
+
+
+def _lerobot_materialize(ds_addr: Int, mode: Int) raises:
+    """F-244: lazy loader callback invoked under Dataset._lazy[].lock. mode 0: episodes.task; mode 1: full frames (+ episodes.task)."""
+    ref ds = Pointer[Dataset, MutAnyOrigin](unsafe_from_address=ds_addr)[]
+    ref lz = Pointer[_LazyState, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=ds._lazy[])))[]
+    var ep = lz.episodes
+    var ne = ep.rows()
+    if mode == 0:
+        var min_task = List[Int64](length=ne, fill=Int64.MAX)
+        var cols: List[String] = ["episode_index", "task_index"]
+        for i in range(len(lz.data_paths)):
+            var pr = _read_cols_checked(ds.trust, lz.data_paths[i], cols)
+            ref pt = pr.table
+            var fe = pt.index("episode_index")
+            var ft = pt.index("task_index")
+            if fe < 0 or pt.kind(fe) != INT or ft < 0 or pt.kind(ft) != INT:
+                raise fail(OMX_E_FORMAT, "`" + lz.data_paths[i] + "` has no INT episode_index and task_index")
+            for r in range(pt.rows()):
+                if pt.is_null(fe, r) or pt.is_null(ft, r):
+                    continue
+                var row = ds._ep_index.get(Int(pt.get(fe, r)), -1)
+                if row >= 0 and pt.get(ft, r) < min_task[row]:
+                    min_task[row] = pt.get(ft, r)
+        var ep_ready = _with_episode_tasks(ep, min_task, lz.task_keys, lz.task_vals)
+        lz.episodes = ep_ready
+        ds.episodes = ep_ready
+        return
+
+    var fr = _read_all(ds.trust, lz.data_paths, False)
+    _check_data_schema(fr, lz.frames_schema, len(ds.cameras), "`" + lz.data_paths[0] + "`")
+    var fe_c = fr.index("episode_index")
+    var fti_c = fr.index("task_index")
+    var n = fr.rows()
+    var pos = List[Int](capacity=n)
+    for r in range(n):
+        pos.append(-1 if fr.is_null(fe_c, r) else ds._ep_index.get(Int(fr.get(fe_c, r)), -1))
+    if lz.state[0] == 0:
+        var min_task = List[Int64](length=ne, fill=Int64.MAX)
+        if fti_c >= 0 and fr.kind(fti_c) == INT:
+            for r in range(n):
+                if pos[r] >= 0 and not fr.is_null(fti_c, r):
+                    var v = fr.get(fti_c, r)
+                    if v < min_task[pos[r]]:
+                        min_task[pos[r]] = v
+        var ep_ready = _with_episode_tasks(ep, min_task, lz.task_keys, lz.task_vals)
+        lz.episodes = ep_ready
+        ds.episodes = ep_ready
+        ep = ep_ready
+    _append_video_columns(ds, ep, fr, pos)
+    fr.check()
+    _check_lerobot_frames(ds, ep, fr)
+    var fr_sh = fr^.share()
+    lz.frames = fr_sh
+    ds.frames = fr_sh
+    ds.total_frames = fr_sh.rows()
+
+
+def lerobot_episode_frames(ds: Dataset, episodes: List[Int]) raises -> SharedTable:
+    """F-244: frames for `episodes` only, reading just their `(data/chunk_index, data/file_index)` Parquet shards when `ds.frames` is
+    not yet materialized (falling back to `ds.frames_table()` when shards cover the dataset or do not match `ep.length`)."""
+    if ds.frames_loaded():
+        return ds.frames_table()
+    for e in episodes:
+        _ = ds.episode_row(e)
+    var ep = ds.episodes_meta()
+    var dc = ep.index("data/chunk_index")
+    var df = ep.index("data/file_index")
+    var lc = ep.index("length")
+    if dc < 0 or df < 0 or lc < 0 or ep.kind(dc) != INT or ep.kind(df) != INT or ep.kind(lc) != INT:
+        return ds.frames_table()
+    ref lz = ds._lazy[]
+    if len(lz.data_paths) <= 1:
+        return ds.frames_table()
+    var known = Dict[String, Int]()
+    for i in range(len(lz.data_paths)):
+        known[lz.data_paths[i]] = 1
+    var shards = List[String]()
+    var seen_shard = Dict[String, Int]()
+    var want_eps = Dict[Int, Int]()
+    for e in episodes:
+        var r = ds.episode_row(e)
+        if ep.is_null(dc, r) or ep.is_null(df, r) or ep.is_null(lc, r):
+            return ds.frames_table()
+        var rel = String()
+        try:
+            rel = video_relpath(lz.data_tpl, "", Int(ep.get(dc, r)), Int(ep.get(df, r)))
+        except:
+            return ds.frames_table()
+        var p = ds.root + "/" + rel
+        if p not in known:
+            return ds.frames_table()
+        if p not in seen_shard:
+            seen_shard[p] = 1
+            shards.append(p)
+        want_eps[e] = Int(ep.get(lc, r))
+    if len(shards) == 0 or len(shards) >= len(lz.data_paths):
+        return ds.frames_table()
+    var fr = _read_all(ds.trust, shards, False)
+    _check_data_schema(fr, lz.frames_schema, len(ds.cameras), "`" + shards[0] + "`")
+    var fe = fr.index("episode_index")
+    var ft = fr.index("timestamp")
+    var got_cnt = Dict[Int, Int]()
+    var pos = List[Int](capacity=fr.rows())
+    for r in range(fr.rows()):
+        if fr.is_null(fe, r):
+            return ds.frames_table()
+        var e = Int(fr.get(fe, r))
+        pos.append(ds._ep_index.get(e, -1))
+        if e in want_eps:
+            var ts = fr.get_float(ft, r) if not fr.is_null(ft, r) else 0.0
+            if fr.is_null(ft, r) or not _finite64(ts):
+                raise fail(OMX_E_FORMAT, "reader `lerobot`: frames row " + String(r) + " (episode " + String(e) + ") has timestamp " +
+                           (String("NULL") if fr.is_null(ft, r) else String(ts)) + " (seconds from the episode's start: a finite number)")
+            got_cnt[e] = got_cnt.get(e, 0) + 1
+    for e in episodes:
+        if got_cnt.get(e, 0) != want_eps[e]:
+            return ds.frames_table()
+    _append_video_columns(ds, ep, fr, pos)
+    fr.check()
+    return fr^.share()
+
+
 def open_lerobot(path: String) raises -> Dataset:
-    """Opens the LeRobot v3 dataset in folder `path` (meta/info.json, meta/tasks.parquet, meta/episodes/**/*.parquet, data/**/*.parquet)."""
+    """Opens the LeRobot v3 dataset in folder `path` lazily (F-244): reads `meta/info.json`, `meta/tasks.parquet`,
+    `meta/episodes/**/*.parquet`, and the first data file's Parquet footer; `data/**/*.parquet` pages load on first `frames` use."""
     var t0 = perf_counter_ns()
     var root = String(path)
     while root.byte_length() > 1 and root.endswith("/"):
@@ -399,24 +677,38 @@ def open_lerobot(path: String) raises -> Dataset:
     ds.video_path = _info_text(doc, "video_path", "")
     ds.total_episodes = Int(_info_number(doc, "total_episodes", root))
     ds.total_frames = Int(_info_number(doc, "total_frames", root))
+    var hint_names = List[String]()
+    var hint_dims = List[Int]()
     var feats = doc.get(doc.root(), "features")
     if feats >= 0 and doc.kind(feats) == J_OBJ:
         for i in range(doc.size(feats)):
             var ft = doc.child(feats, i)
             var dt = doc.get(ft, "dtype")
-            if dt >= 0 and doc.kind(dt) == J_STR and doc.string(dt) == "video":
+            var dtype = doc.string(dt) if dt >= 0 and doc.kind(dt) == J_STR else String()
+            if dtype == "video":
                 ds.cameras.append(doc.key(ft))
                 var hw = _stated_size(doc, ft)
                 ds.cam_h.append(hw[0])
                 ds.cam_w.append(hw[1])
+            elif dtype != "image" and dtype != "string":
+                var sh = doc.get(ft, "shape")
+                if sh >= 0 and doc.kind(sh) == J_ARR and doc.size(sh) == 1:
+                    var d0 = doc.child(sh, 0)
+                    if doc.kind(d0) == J_NUM:
+                        var dv = doc.number(d0)
+                        if dv >= 1.0 and dv <= 65536.0 and dv == Float64(Int(dv)):
+                            hint_names.append(doc.key(ft))
+                            hint_dims.append(Int(dv))
     if len(ds.cameras) > 0 and ds.video_path.byte_length() == 0:
         raise fail(OMX_E_FORMAT, "`" + root + "`: meta/info.json lists cameras but no video_path")
+    var data_tpl = String(DEFAULT_DATA_PATH)
     try:
         for k in range(len(ds.cameras)):                    # the template and every camera key make paths inside the folder
             _ = video_relpath(ds.video_path, ds.cameras[k], 0, 0)
         var dp = _info_text(doc, "data_path", "")
         if dp.byte_length() > 0:
             check_relpath(dp, "data_path")
+            data_tpl = dp
     except e:
         raise within(e, "`" + info_path + "`: ")
 
@@ -433,6 +725,8 @@ def open_lerobot(path: String) raises -> Dataset:
     if name_c < 0 or ti_c < 0 or tt.kind(name_c) != TEXT or tt.kind(ti_c) != INT:
         raise fail(OMX_E_FORMAT, "`" + tasks_path + "` has no task_index (INT) and task text column")
     var task_text = Dict[Int, String]()
+    var task_keys = List[Int]()
+    var task_vals = List[String]()
     var tasks = Table.empty()
     _ = tasks.add_column("task_index", INT)
     _ = tasks.add_column("task", TEXT)
@@ -442,23 +736,33 @@ def open_lerobot(path: String) raises -> Dataset:
         var k = Int(tt.get(ti_c, r))
         var w = tt.text_of(name_c, Int(tt.get(name_c, r))) if not tt.is_null(name_c, r) else String()
         task_text[k] = w
+        task_keys.append(k)
+        task_vals.append(w)
         tasks.append(0, Int64(k))
         if tt.is_null(name_c, r):
             tasks.append_null(1)
         else:
             tasks.append_text(1, w)
 
-    # episodes: every non-stats column, sorted by episode_index
+    # episodes: every non-stats column (plus stats/task_index/min transiently when every episodes file has it), sorted by episode_index
     var ep_files = _parquet_files(root + "/meta/episodes", ds.real_root)
     if len(ep_files) == 0:
         raise fail(OMX_E_FORMAT, "`" + root + "` has no meta/episodes/**/*.parquet")
-    var ep_raw = _read_all(ds.trust, ep_files, True).share()
+    var have_task_min = True
+    for i in range(len(ep_files)):
+        if not _has_col_checked(ds.trust, ep_files[i], "stats/task_index/min"):
+            have_task_min = False
+            break
+    var ep_raw = _read_all(ds.trust, ep_files, True, have_task_min).share()
     var ei_c = ep_raw.index("episode_index")
-    var len_c = ep_raw.index("length")
-    if ei_c < 0 or len_c < 0 or ep_raw.kind(ei_c) != INT or ep_raw.kind(len_c) != INT:
+    var len_c_raw = ep_raw.index("length")
+    if ei_c < 0 or len_c_raw < 0 or ep_raw.kind(ei_c) != INT or ep_raw.kind(len_c_raw) != INT:
         raise fail(OMX_E_FORMAT, "`" + root + "`: the episodes files have no episode_index and length (INT)")
-    var ep = _sorted_by(ep_raw, ei_c)
-    for r in range(ep.rows()):
+    var stm_raw = ep_raw.index("stats/task_index/min")
+    var ep = _sorted_by(ep_raw, ei_c, stm_raw)
+    var len_c = ep.index("length")
+    var ne = ep.rows()
+    for r in range(ne):
         if ep.is_null(ei_c, r):
             raise fail(OMX_E_FORMAT, "`" + root + "`: an episode row has no episode_index")
         var e = Int(ep.get(ei_c, r))
@@ -466,36 +770,33 @@ def open_lerobot(path: String) raises -> Dataset:
             raise fail(OMX_E_FORMAT, "`" + root + "`: episode " + String(e) + " is listed twice in meta/episodes")
         ds._ep_index[e] = r
 
-    # frames: every data file, appended
-    var data_files = _parquet_files(root + "/data", ds.real_root)
-    if len(data_files) == 0:
-        raise fail(OMX_E_FORMAT, "`" + root + "` has no data/**/*.parquet")
-    ds.data_files = len(data_files)
-    var fr = _read_all(ds.trust, data_files, False)
-    var fe_c = fr.index("episode_index")
-    var fts_c = fr.index("timestamp")
-    var fti_c = fr.index("task_index")
-    if fe_c < 0 or fr.kind(fe_c) != INT:
-        raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no episode_index (INT)")
-    var n = fr.rows()
-    var pos = List[Int](capacity=n)                      # each frame's row in `episodes`, -1 when not listed
-    for r in range(n):
-        pos.append(-1 if fr.is_null(fe_c, r) else ds._ep_index.get(Int(fr.get(fe_c, r)), -1))
-
-    # each episode's task: its frames' lowest task_index (the reference's group_by(...).aggregate(min)), as text
-    var ne = ep.rows()
+    # populate episodes.task at open when stats/task_index/min gives every non-empty episode's min(task_index)
+    var ep_task_ready = False
     var min_task = List[Int64](length=ne, fill=Int64.MAX)
-    if fti_c >= 0 and fr.kind(fti_c) == INT:
-        for r in range(n):
-            if pos[r] >= 0 and not fr.is_null(fti_c, r):
-                var v = fr.get(fti_c, r)
-                if v < min_task[pos[r]]:
-                    min_task[pos[r]] = v
+    if stm_raw >= 0 and ep_raw.kind(stm_raw) == VECTOR and ep_raw.dim(stm_raw) == 1:
+        var ok = True
+        for r_raw in range(ep_raw.rows()):
+            var e = Int(ep_raw.get(ei_c, r_raw))
+            var row = ds._ep_index[e]
+            if ep_raw.is_null(len_c_raw, r_raw) or ep_raw.get(len_c_raw, r_raw) <= 0:
+                continue
+            if ep_raw.is_null(stm_raw, r_raw):
+                ok = False
+                break
+            var vf = Float64(ep_raw.vector(stm_raw, r_raw)[0])
+            if not _finite64(vf) or vf != Float64(Int64(vf)) or Int(Int64(vf)) not in task_text:
+                ok = False
+                break
+            min_task[row] = Int64(vf)
+        ep_task_ready = ok
+    if ne == 0:
+        ep_task_ready = True
+
     var task_c = ep.add_column("task", TEXT)
     var sec_c = ep.add_column("seconds", FLOAT)
     var rob_c = ep.add_column("robot", TEXT)
     for r in range(ne):
-        if min_task[r] == Int64.MAX or Int(min_task[r]) not in task_text:
+        if not ep_task_ready or min_task[r] == Int64.MAX or Int(min_task[r]) not in task_text:
             ep.append_null(task_c)
         else:
             ep.append_text(task_c, task_text[Int(min_task[r])])
@@ -505,7 +806,7 @@ def open_lerobot(path: String) raises -> Dataset:
             ep.append_float(sec_c, Float64(ep.get(len_c, r)) / ds.fps)
         ep.append_text(rob_c, ds.robot)
 
-    # the video reference columns: <camera>.file, <camera>.ts
+    # the Dataset's video refs from meta/episodes (no data/ read needed)
     for k in range(len(ds.cameras)):
         var cam = ds.cameras[k]
         var cc = ep.index("videos/" + cam + "/chunk_index")
@@ -513,13 +814,12 @@ def open_lerobot(path: String) raises -> Dataset:
         var tc = ep.index("videos/" + cam + "/from_timestamp")
         if cc < 0 or fc < 0 or tc < 0:
             raise fail(OMX_E_FORMAT, "`" + root + "`: the episodes files have no videos/" + cam + "/chunk_index, file_index and from_timestamp")
-        var path_of = List[String](capacity=ne)          # each episode's file
+        var path_of = List[String](capacity=ne)
         for r in range(ne):
             if ep.is_null(cc, r) or ep.is_null(fc, r):
                 path_of.append(String())
             else:
                 path_of.append(root + "/" + video_relpath(ds.video_path, cam, Int(ep.get(cc, r)), Int(ep.get(fc, r))))
-        # the Dataset's video refs: the file and the span (from_timestamp, to_timestamp) of each episode row
         var vfrom = List[Float64](capacity=ne)
         var vto = List[Float64](capacity=ne)
         var to_err = String()
@@ -529,32 +829,47 @@ def open_lerobot(path: String) raises -> Dataset:
         for r in range(ne):
             vfrom.append(ep.get_float(tc, r))
             vto.append(ep.get_float(toc, r) if toc >= 0 else 0.0)
-        ds._vfile.append(path_of.copy())
+        ds._vfile.append(path_of^)
         ds._vfrom.append(vfrom^)
         ds._vto.append(vto^)
         ds._vto_err.append(to_err)
-        var file_c = fr.add_column(cam + ".file", TEXT)
-        var code_of = List[Int](capacity=ne)
-        for r in range(ne):
-            code_of.append(fr.add_word(file_c, path_of[r]) if path_of[r].byte_length() > 0 else -1)
-        for r in range(n):
-            var p = pos[r]
-            if p < 0 or code_of[p] < 0:
-                fr.cols[file_c].push(0, False)
-            else:
-                fr.cols[file_c].push(Int64(code_of[p]), True)
-        var ts_c = fr.add_column(cam + ".ts", FLOAT)
-        for r in range(n):
-            var p = pos[r]
-            if p < 0 or fts_c < 0 or fr.is_null(fts_c, r) or ep.is_null(tc, p):
-                fr.cols[ts_c].push(0, False)
-            else:
-                var ts = fr.get_float(fts_c, r) + ep.get_float(tc, p)
-                fr.cols[ts_c].push(Int64(ts.to_bits()), True)
-    fr.check()
+
+    # data files: check trust on every path, and read the 0-row frames schema from data_files[0]'s footer
+    var data_files = _parquet_files(root + "/data", ds.real_root)
+    if len(data_files) == 0:
+        raise fail(OMX_E_FORMAT, "`" + root + "` has no data/**/*.parquet")
+    ds.data_files = len(data_files)
+    for i in range(len(data_files)):
+        ds.trust.check(data_files[i])
+    var f0 = ds.trust.open(data_files[0])
+    var rp0 = ds.trust.read_path(f0, data_files[0])
+    var fschema_t = Table.empty()
+    try:
+        var sr = parquet_schema(rp0, fschema_t, hint_names, hint_dims)
+        if not sr[1]:
+            var r0 = read_parquet(rp0)
+            swap(fschema_t, r0.table)
+            fschema_t = take_rows(fschema_t^.share(), List[Int]())
+        close_quietly(f0)
+    except e:
+        close_quietly(f0)
+        raise reword(e, rp0, data_files[0])
+    var fe_c = fschema_t.index("episode_index")
+    if fe_c < 0 or fschema_t.kind(fe_c) != INT:
+        raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no episode_index (INT)")
+    for k in range(len(ds.cameras)):
+        var cam = ds.cameras[k]
+        _ = fschema_t.add_column(cam + ".file", TEXT)
+        _ = fschema_t.add_column(cam + ".ts", FLOAT)
+    fschema_t.check()
     ep.check()
+    var fschema = fschema_t^.share()
     ds.episodes = ep^.share()
-    ds.frames = fr^.share()
+    ds.frames = fschema
     ds.tasks = tasks^.share()
+    var fn_lazy = _lerobot_materialize
+    var loader_addr = UnsafePointer(to=fn_lazy).bitcast[Int]()[]   # lifetime: ok (function pointer read at once)
+    ds._set_lazy(loader_addr, ep_task_ready, fschema, data_files^, data_tpl, task_keys^, task_vals^)
     ds.open_seconds = Float64(perf_counter_ns() - t0) / 1e9
     return ds^
+

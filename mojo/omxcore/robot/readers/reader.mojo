@@ -221,6 +221,41 @@ def check_tables(ds: Dataset, reader: String) raises:
     check_consistency(ds, reader)
 
 
+def check_episodes_meta(ds: Dataset, reader: String) raises:
+    """F-244: the episodes/tasks/frames-schema checks that run at `open` before `data/**/*.parquet` is read."""
+    var who = "reader `" + reader + "`: "
+    var ep = ds.episodes_meta()
+    var ei = _need(ep, reader, "episodes", "episode_index", "INT", "one row an episode")
+    var lc = _need(ep, reader, "episodes", "length", "INT", "the episode's frames")
+    var tc = ep.index("task")
+    if tc >= 0:
+        _ = _need(ep, reader, "episodes", "task", "TEXT", "the episode's task")
+    check_frames_tasks(ds.frames_schema(), ds.tasks, reader)
+    var dfi_c = ep.index("dataset_from_index")
+    var dti_c = ep.index("dataset_to_index")
+    var have_span = dfi_c >= 0 and dti_c >= 0 and ep.kind(dfi_c) == INT and ep.kind(dti_c) == INT
+    var ne = ep.rows()
+    for r in range(ne):
+        var e = ep.get(ei, r)
+        if ep.is_null(lc, r):
+            raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has no length (frames: 0 or more)")
+        var n = ep.get(lc, r)
+        if n < 0:
+            raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has length " + String(n) + " (frames: 0 or more)")
+        if have_span and not ep.is_null(dfi_c, r) and not ep.is_null(dti_c, r):
+            var span = ep.get(dti_c, r) - ep.get(dfi_c, r)
+            if span >= 0 and n != span:
+                raise fail(OMX_E_FORMAT, who + "episode " + String(e) + " has length " + String(n) + " but its frames table holds " +
+                           String(span) + " of its frames (a length is the episode's frame count)")
+    var sc = ep.index("seconds")
+    if sc >= 0 and ep.kind(sc) == FLOAT:
+        for r in range(ne):
+            if ep.is_null(sc, r) or not _finite(ep.get_float(sc, r)) or ep.get_float(sc, r) < 0.0:
+                raise fail(OMX_E_FORMAT, who + "episode " + String(ep.get(ei, r)) + " has seconds " +
+                           (String("NULL") if ep.is_null(sc, r) else String(ep.get_float(sc, r))) +
+                           " (the episode's duration: a finite number, 0 or more)")
+
+
 def _finite(x: Float64) -> Bool:
     return x - x == 0.0                                  # NaN and +-inf give NaN
 

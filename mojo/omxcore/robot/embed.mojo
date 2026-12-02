@@ -127,7 +127,7 @@ def _plugin_message(addr: Int) -> String:
 # ---- the pipeline -----------------------------------------------------------------------------------------------------
 
 def _episodes_of(ds: Dataset, opts: EmbedOptions) raises -> List[Int]:
-    var et = ds.episodes
+    var et = ds.episodes_table() if opts.per_task > 0 else ds.episodes_meta()
     var c_ep = et.index("episode_index")
     var c_task = et.index("task")
     var chosen = List[Int]()
@@ -268,7 +268,7 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
     var name = opts.name if opts.name.byte_length() > 0 else ds.repo
     # 1-2: the moments
     var eps_chosen = _episodes_of(ds, opts)
-    var et = ds.episodes
+    var et = ds.episodes_meta()
     var c_sec = et.index("seconds")
     var eps = List[Int]()
     var ts = List[Float64]()

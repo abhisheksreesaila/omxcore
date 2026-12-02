@@ -2343,12 +2343,20 @@ def table_names(ds: Dataset) -> List[String]:
     return ["episodes", "frames", "tasks"]
 
 
-def table_of(ds: Dataset, name: String) -> SharedTable:
+def table_schema_of(ds: Dataset, name: String) -> SharedTable:
     if name == "episodes":
-        return ds.episodes
+        return ds.episodes_meta()
     if name == "frames":
-        return ds.frames
+        return ds.frames_schema()
     return ds.tasks
+
+
+def table_rows_of(ds: Dataset, name: String) -> Int:
+    if name == "episodes":
+        return ds.episodes_meta().rows()
+    if name == "frames":
+        return ds.frame_count()
+    return ds.tasks.rows()
 
 
 def table_columns_json(t: SharedTable) -> String:
@@ -2365,8 +2373,8 @@ def tables_json(ds: Dataset) -> String:
     var out = String("{")
     var names = table_names(ds)
     for i in range(len(names)):
-        var t = table_of(ds, names[i])
-        out += ("," if i > 0 else "") + json_string(names[i]) + ':{"rows":' + String(t.rows()) + ',"columns":' + table_columns_json(t) + "}"
+        var t = table_schema_of(ds, names[i])
+        out += ("," if i > 0 else "") + json_string(names[i]) + ':{"rows":' + String(table_rows_of(ds, names[i])) + ',"columns":' + table_columns_json(t) + "}"
     return out + "}"
 
 
@@ -2387,27 +2395,28 @@ def tables_text(ds: Dataset) -> String:
     var out = String()
     var names = table_names(ds)
     for i in range(len(names)):
-        out += ("; " if i > 0 else "") + names[i] + " (" + columns_text(table_of(ds, names[i])) + ")"
+        out += ("; " if i > 0 else "") + names[i] + " (" + columns_text(table_schema_of(ds, names[i])) + ")"
     return out^
 
 
 def describe_json(ds: Dataset) raises -> String:
     """The Python CLI's describe object (repo, robot, fps, episodes, frames, hours, cameras, tasks, license), then root, reader and the
     tables sql sees (F-231b)."""
-    var tc = ds.episodes.index("task")
-    var sc = ds.episodes.index("seconds")
+    var ep = ds.episodes_table()
+    var tc = ep.index("task")
+    var sc = ep.index("seconds")
     var names = List[String]()
     var counts = Dict[String, Int]()
     var secs = Float64(0)
-    for r in range(ds.episodes.rows()):
-        if tc >= 0 and not ds.episodes.is_null(tc, r):
-            var w = ds.episodes.text_of(tc, Int(ds.episodes.get(tc, r)))
+    for r in range(ep.rows()):
+        if tc >= 0 and not ep.is_null(tc, r):
+            var w = ep.text_of(tc, Int(ep.get(tc, r)))
             if w not in counts:
                 names.append(w)
                 counts[w] = 0
             counts[w] = counts[w] + 1
-        if sc >= 0 and not ds.episodes.is_null(sc, r):
-            secs += ds.episodes.get_float(sc, r)
+        if sc >= 0 and not ep.is_null(sc, r):
+            secs += ep.get_float(sc, r)
     var tasks = String("{")
     for i in range(len(names)):
         tasks += ("," if i > 0 else "") + json_string(names[i]) + ":" + String(counts[names[i]])
@@ -2420,8 +2429,8 @@ def describe_json(ds: Dataset) raises -> String:
             lic = doc.raw(n)
     except:
         pass
-    return ('{"repo":' + json_string(ds.repo) + ',"robot":' + json_string(ds.robot) + ',"fps":' + jfloat(ds.fps) + ',"episodes":' + String(ds.episodes.rows()) +
-            ',"frames":' + String(ds.total_frames) + ',"hours":' + jfloat(rounded(secs / 3600.0, 3)) + ',"cameras":' + json_strings(ds.cameras) +
+    return ('{"repo":' + json_string(ds.repo) + ',"robot":' + json_string(ds.robot) + ',"fps":' + jfloat(ds.fps) + ',"episodes":' + String(ep.rows()) +
+            ',"frames":' + String(ds.frame_count()) + ',"hours":' + jfloat(rounded(secs / 3600.0, 3)) + ',"cameras":' + json_strings(ds.cameras) +
             ',"tasks":' + tasks + ',"license":' + lic + ',"root":' + json_string(ds.root) + ',"reader":' + json_string(ds.reader) +
             ',"tables":' + tables_json(ds) + '}')
 
@@ -2483,9 +2492,13 @@ def cmd_robot_sql() raises:
     if extra.byte_length() > 0:
         robot_exit(OMX_E_ARG, extra, "drop the extra --vector / --param, or add a `?` for it", a.json, 1)
     var ds = open_dataset(a.positional[0], a.json, a.get("--reader"))
-    var cat = ds.catalog()
+    var cat = Catalog()
+    try:
+        cat = ds.catalog_for_sql(a.positional[1])
+    except e:
+        robot_raise(e, OMX_E_FORMAT, a.json)
     var notes = List[String]()
-    notes.append("dataset " + ds.repo + ": tables episodes (" + plural(ds.episodes.rows(), "row") + "), frames (" + plural(ds.frames.rows(), "row") +
+    notes.append("dataset " + ds.repo + ": tables episodes (" + plural(ds.episodes_meta().rows(), "row") + "), frames (" + plural(ds.frame_count(), "row") +
                  "), tasks (" + plural(ds.tasks.rows(), "row") + ")")
     var tables = tables_text(ds)
     if a.has("--index"):                                 # F-231b: the index's rows of this dataset as table `moments` (omx_dataset_attach_index)

@@ -702,15 +702,23 @@ def omx_frames_free(f: Int) abi("C"):
 
 struct _Dataset(Movable):
     var ds: Dataset
-    var cat: Catalog
+    var moments: SharedTable        # attached moments rows (when has_moments is True)
+    var has_moments: Bool
     var ctx: Int                    # a heap DeviceContext, 0 until the first frames call
     var strings: List[Int]          # the C strings handed out: [0] robot, [1 + i] camera i; 0 until first asked (freed with the handle)
 
     def __init__(out self, var ds: Dataset):
-        self.cat = ds.catalog()
+        self.moments = _ArrowTable().share()
+        self.has_moments = False
         self.strings = List[Int](length=3 + len(ds.cameras), fill=0)   # F-241: [1 + cameras] reader, [2 + cameras] info JSON
         self.ds = ds^
         self.ctx = 0
+
+    def catalog_for(self, query: String) raises -> Catalog:
+        var cat = self.ds.catalog_for_sql(query)
+        if self.has_moments:
+            cat.add_table(MOMENTS_TABLE, self.moments)
+        return cat^
 
     def c_string(mut self, slot: Int, s: String) -> Int:
         """One C copy of `s` per slot, made on the first call and handed out again after (valid until the handle is freed)."""
@@ -801,14 +809,14 @@ def omx_dataset_free(h: Int) abi("C"):
 def omx_dataset_episodes(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_episodes: NULL handle"))
-    return _DsP(unsafe_from_address=h)[].ds.episodes.rows()
+    return _DsP(unsafe_from_address=h)[].ds.episodes_meta().rows()
 
 
 @export
 def omx_dataset_frame_count(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_frame_count: NULL handle"))
-    return _DsP(unsafe_from_address=h)[].ds.frames.rows()
+    return _DsP(unsafe_from_address=h)[].ds.frame_count()
 
 
 @export
@@ -867,15 +875,19 @@ def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
         return _set_error(OMX_E_ARG, "omx_dataset_table: name is NULL")
     var d = _DsP(unsafe_from_address=h)
     var n = _c_text(name)
-    if n == "episodes":
-        _new_result(d[].ds.episodes, out_handle)
-    elif n == "frames":
-        _new_result(d[].ds.frames, out_handle)
-    elif n == "tasks":
-        _new_result(d[].ds.tasks, out_handle)
-    else:
-        return _set_error(OMX_E_ARG, "omx_dataset_table: no table `" + n + "` (episodes, frames, tasks)")
-    return OMX_OK
+    _runtime()
+    try:
+        if n == "episodes":
+            _new_result(d[].ds.episodes_table(), out_handle)
+        elif n == "frames":
+            _new_result(d[].ds.frames_table(), out_handle)
+        elif n == "tasks":
+            _new_result(d[].ds.tasks, out_handle)
+        else:
+            return _set_error(OMX_E_ARG, "omx_dataset_table: no table `" + n + "` (episodes, frames, tasks)")
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FORMAT)
 
 
 @export
@@ -906,8 +918,13 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
     var d = _DsP(unsafe_from_address=h)
     var text = _c_text(query)
     _runtime()
+    var cat: Catalog
     try:
-        var r = sql_params(d[].cat, text, ps) if n_params > 0 else sql(d[].cat, text)
+        cat = d[].catalog_for(text)
+    except e:
+        return _fail(e, OMX_E_FORMAT)
+    try:
+        var r = sql_params(cat, text, ps) if n_params > 0 else sql(cat, text)
         _new_result(r.take_table().share(), out_handle)
         return OMX_OK
     except e:
@@ -1352,15 +1369,19 @@ def _arrow_dataset_table(h: Int, name: Int, what: String, mut into: SharedTable)
         return _set_error(OMX_E_ARG, what + ": name is NULL")
     var d = _DsP(unsafe_from_address=h)
     var n = _c_text(name)
-    if n == "episodes":
-        into = d[].ds.episodes
-    elif n == "frames":
-        into = d[].ds.frames
-    elif n == "tasks":
-        into = d[].ds.tasks
-    else:
-        return _set_error(OMX_E_ARG, what + ": no table `" + n + "` (episodes, frames, tasks)")
-    return OMX_OK
+    _runtime()
+    try:
+        if n == "episodes":
+            into = d[].ds.episodes_table()
+        elif n == "frames":
+            into = d[].ds.frames_table()
+        elif n == "tasks":
+            into = d[].ds.tasks
+        else:
+            return _set_error(OMX_E_ARG, what + ": no table `" + n + "` (episodes, frames, tasks)")
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FORMAT, what)
 
 
 @export
@@ -1733,15 +1754,14 @@ def omx_dataset_attach_index(d: Int, h: Int, dataset: Int) abi("C") -> Int32:
         return _set_error(OMX_E_HANDLE, "omx_dataset_attach_index: NULL dataset")
     var ds = _DsP(unsafe_from_address=d)
     if h == 0:
-        ds[].cat = ds[].ds.catalog()
+        ds[].moments = _ArrowTable().share()
+        ds[].has_moments = False
         return OMX_OK
     var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
     _runtime()
     try:
-        var rows = _IdxP(unsafe_from_address=h)[].idx.rows_of(name)
-        var cat = ds[].ds.catalog()
-        cat.add_table(MOMENTS_TABLE, rows)
-        ds[].cat = cat^
+        ds[].moments = _IdxP(unsafe_from_address=h)[].idx.rows_of(name)
+        ds[].has_moments = True
         return OMX_OK
     except err:
         return _fail(err, OMX_E_FAILED, "omx_dataset_attach_index")

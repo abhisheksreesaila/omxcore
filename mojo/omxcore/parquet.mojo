@@ -1620,6 +1620,77 @@ def parquet_columns(path: String) raises -> List[String]:
     return names^
 
 
+def parquet_schema(path: String, mut into: Table, hint_names: List[String] = List[String](),
+                   hint_dims: List[Int] = List[Int]()) raises -> Tuple[Int, Bool]:
+    """F-244: writes the 0-row Table schema into `into` and returns `(total_rows, dims_known)`, read from the Parquet header and
+    footer only (no column page is mapped or decoded)."""
+    var file = _open_file(path)
+    var size = _file_size(file, path)
+    if size < 12:
+        file.close()
+        raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
+    var head = _Mapped(file._get_raw_fd(), 0, 4, path)
+    var tail = _Mapped(file._get_raw_fd(), size - 8, 8, path)
+    var hp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=head.data)
+    var tp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=tail.data)
+    if hp[0] != 0x50 or hp[1] != 0x41 or hp[2] != 0x52 or hp[3] != 0x31 or \
+       tp[4] != 0x50 or tp[5] != 0x41 or tp[6] != 0x52 or tp[7] != 0x31:
+        head.release()
+        tail.release()
+        file.close()
+        raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
+    var flen = Int(tp[0]) | (Int(tp[1]) << 8) | (Int(tp[2]) << 16) | (Int(tp[3]) << 24)
+    head.release()
+    tail.release()
+    if flen <= 0 or flen > size - 12:
+        file.close()
+        raise Error("`" + path + "`: the Parquet footer length is wrong (corrupt file)")
+    var fm = _Mapped(file._get_raw_fd(), size - 8 - flen, flen, path)
+    var r = ThriftReader(fm.data, flen)
+    var footer = _read_footer(r)
+    fm.release()
+    file.close()
+    var fixed_names = List[String]()
+    var fixed_sizes = List[Int]()
+    if footer.arrow.byte_length() > 0:
+        try:
+            var fx = arrow_fixed_sizes(footer.arrow)
+            fixed_names = fx[0].copy()
+            fixed_sizes = fx[1].copy()
+        except:
+            pass
+    for h in range(min(len(hint_names), len(hint_dims))):
+        if hint_dims[h] <= 0:
+            continue
+        var have = False
+        for f in range(len(fixed_names)):
+            if fixed_names[f] == hint_names[h] and fixed_sizes[f] > 0:
+                have = True
+        if not have:
+            fixed_names.append(hint_names[h])
+            fixed_sizes.append(hint_dims[h])
+    var plan = _plan_columns(path, footer.leaves, fixed_names, fixed_sizes, List[String](), False, False)
+    var total = 0
+    for g in range(len(footer.groups)):
+        if len(footer.groups[g]) != plan.n_leaves:
+            raise Error("`" + path + "`: row group " + String(g) + " has " + String(len(footer.groups[g])) +
+                        " columns, the schema " + String(plan.n_leaves))
+        if plan.n_leaves > 0:
+            var n_g = footer.groups[g][0].group_rows if footer.groups[g][0].group_rows >= 0 else footer.groups[g][0].values
+            if len(plan.flat) > 0:
+                n_g = footer.groups[g][plan.flat_chunk[0]].values
+            _check_claim("`" + path + "` row group " + String(g), n_g, plan.table.columns())
+            total += n_g
+            _check_claim("`" + path + "`", total, plan.table.columns())
+    var dims_known = True
+    if total > 0:
+        for v in range(len(plan.nested)):
+            if plan.nested[v].vtype != LV_TEXT and plan.nested[v].dim <= 0:
+                dims_known = False
+    swap(into, plan.table)
+    return (total, dims_known)
+
+
 def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl, exact: Bool = False) raises -> ParquetResult:
     var file = _open_file(path)
     var n = _file_size(file, path)

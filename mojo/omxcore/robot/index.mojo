@@ -330,7 +330,7 @@ struct MomentIndex(Movable):
             raise fail(OMX_E_ARG, "add: " + String(n) + " episodes but " + String(len(ts)) + " times")
         if name.byte_length() == 0:
             raise fail(OMX_E_ARG, "add: the dataset's name is empty")
-        var et = ds.episodes
+        var et = ds.episodes_table()
         var c_task = et.index("task")
         var c_sec = et.index("seconds")
         if c_task < 0 or et.kind(c_task) != TEXT or c_sec < 0 or et.kind(c_sec) != FLOAT:

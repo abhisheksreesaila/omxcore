@@ -223,7 +223,7 @@ def test_dataset_links() raises:
     for f in files:
         place(src + "/" + f, root + "/" + f)
     var ds0 = open_lerobot(root)
-    expect(ds0.frames.rows() == 19631, "the copy opens")
+    expect(ds0.frame_count() == 19631 and ds0.frames_table().rows() == 19631, "the copy opens")
     # a Parquet file or info.json that is a link to a file outside the copy (here the cached original) is refused at open
     for f in files:
         remove(root + "/" + f)

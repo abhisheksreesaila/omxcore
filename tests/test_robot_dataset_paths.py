@@ -211,17 +211,51 @@ def test_data_files_with_columns_in_another_order(native, snap, tmp_path):
     ds.close()
 
 
+def refused_frames(native, path, *words):
+    ds = native.Dataset(path)
+    try:
+        with pytest.raises(native.EngineError) as e:
+            ds.table("frames")
+        for w in ("OMX_E_FORMAT",) + words:
+            assert w in str(e.value), (w, str(e.value))
+    finally:
+        ds.close()
+
+
 def test_a_missing_or_extra_data_column_is_refused(native, snap, tmp_path):
     root = make(snap, tmp_path / "a", data=False)
     split_data(snap, root, lambda s: s.drop_columns(["frame_index"]))
-    refused(native, root, "file-001.parquet", "has no column `frame_index`")
+    refused_frames(native, root, "file-001.parquet", "has no column `frame_index`")
     root = make(snap, tmp_path / "b", data=False)
     split_data(snap, root, lambda s: s.append_column("extra", pa.array(np.zeros(s.num_rows))))
-    refused(native, root, "file-001.parquet", "has a column `extra`")
+    refused_frames(native, root, "file-001.parquet", "has a column `extra`")
     root = make(snap, tmp_path / "c", data=False)
     split_data(snap, root, lambda s: s.set_column(s.column_names.index("frame_index"), "frame_index",
                                                   pa.array(np.zeros(s.num_rows))))
-    refused(native, root, "file-001.parquet", "column `frame_index` is FLOAT")
+    refused_frames(native, root, "file-001.parquet", "column `frame_index` is FLOAT")
+
+
+def test_open_is_lazy_until_frames_are_read(native, snap, tmp_path):
+    """F-244: opening a multi-shard LeRobot dataset reads only file-000.parquet's footer; corrupting file-001.parquet leaves
+    open, episode metadata, episodes SQL (with stats/task_index/min), and video metadata intact, and fails on frames."""
+    root = make(snap, tmp_path / "lazy", data=False)
+    split_data(snap, root, lambda s: s)
+    (root / "data" / "chunk-000" / "file-001.parquet").write_bytes(b"not a parquet file")
+    ds = native.Dataset(root)
+    try:
+        assert ds.episodes == 50 and ds.frame_count == 19631
+        ep = ds.table("episodes")
+        assert ep.num_rows == 50 and ep.column("task").null_count == 0
+        q = ds.sql("SELECT count(*) AS n, sum(length) AS total FROM episodes")
+        assert q.column("n")[0].as_py() == 50 and q.column("total")[0].as_py() == 19631
+        with pytest.raises(native.EngineError) as e:
+            ds.table("frames")
+        assert "OMX_E_FORMAT" in str(e.value) and "file-001.parquet" in str(e.value)
+        with pytest.raises(native.EngineError) as e2:
+            ds.sql("SELECT count(*) FROM frames")
+        assert "OMX_E_FORMAT" in str(e2.value) and "file-001.parquet" in str(e2.value)
+    finally:
+        ds.close()
 
 
 def test_strings_are_one_copy_each(native, snap, tmp_path):

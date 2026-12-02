@@ -60,7 +60,7 @@ from ..table import VEC_F64, VEC_I64, VEC_F64_C11
 from ..parquet import write_parquet, ParquetStyle
 from ..floatfmt import float_text
 from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
-from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats
+from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats, lerobot_episode_frames
 from .trust import close_quietly
 from ..fdio import write_all, errno_text
 from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
@@ -121,6 +121,18 @@ def _exportable(ds: LeRobotDataset) raises:
                    "v3 from a LeRobot dataset's own files only (yet)")
 
 
+def _frames_for(ds: LeRobotDataset, episodes: List[Int]) raises -> SharedTable:
+    for e in episodes:
+        try:
+            _ = ds.episode_row(e)
+        except err:
+            raise _export_ctx(err, OMX_E_ARG)
+    try:
+        return lerobot_episode_frames(ds, episodes)
+    except err:
+        raise _export_ctx(err, OMX_E_FORMAT)
+
+
 def export(ds: LeRobotDataset, episodes: List[Int], dest: String, repo_id: String = "") raises -> ExportResult:
     """Writes `episodes` (whole, renumbered 0..n-1 in this order) as a LeRobot v3 dataset in folder `out` (module doc)."""
     _exportable(ds)
@@ -131,11 +143,12 @@ def export(ds: LeRobotDataset, episodes: List[Int], dest: String, repo_id: Strin
         if e in seen:
             raise fail(OMX_E_ARG, "export: episode " + String(e) + " is listed twice")
         seen[e] = 1
-    var rows = _rows_of(ds, episodes)
+    var fr = _frames_for(ds, episodes)
+    var rows = _rows_of(ds, fr, episodes)
     var pieces = List[_Piece]()
     for i in range(len(episodes)):
         pieces.append(_Piece(episodes[i], rows[i].copy(), 0, 0.0, -1.0, -1.0))
-    return _export(ds, pieces, dest, repo_id, False)
+    return _export(ds, fr, pieces, dest, repo_id, False)
 
 
 def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t1: List[Float64], dest: String,
@@ -147,11 +160,13 @@ def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t
         raise fail(OMX_E_ARG, "export: no ranges to export")
     if len(t0) != n or len(t1) != n:
         raise fail(OMX_E_ARG, "export: " + String(n) + " episodes, " + String(len(t0)) + " t0 and " + String(len(t1)) + " t1")
-    var ts_c = ds.frames.index("timestamp")
-    var fi_c = ds.frames.index("frame_index")
-    if ts_c < 0 or ds.frames.kind(ts_c) != FLOAT:
+    var fschema = ds.frames_schema()
+    if fschema.index("timestamp") < 0 or fschema.kind(fschema.index("timestamp")) != FLOAT:
         raise fail(OMX_E_ARG, "export: the dataset's frames have no FLOAT timestamp column: ranges cannot be cut")
-    var rows = _rows_of(ds, episodes)
+    var fr = _frames_for(ds, episodes)
+    var ts_c = fr.index("timestamp")
+    var fi_c = fr.index("frame_index")
+    var rows = _rows_of(ds, fr, episodes)
     var pieces = List[_Piece]()
     for i in range(n):
         var a = t0[i]
@@ -163,24 +178,23 @@ def export_moments(ds: LeRobotDataset, episodes: List[Int], t0: List[Float64], t
             raise fail(OMX_E_ARG, what + ": t1 must be after t0")
         var keep = List[Int]()
         for r in rows[i]:
-            if ds.frames.is_null(ts_c, r):
+            if fr.is_null(ts_c, r):
                 continue
-            var t = ds.frames.get_float(ts_c, r)
+            var t = fr.get_float(ts_c, r)
             if t >= a and t < b:
                 keep.append(r)
         if len(keep) == 0:
-            raise fail(OMX_E_ARG, what + " holds no frames (the episode's timestamps run from " + _span_text(ds, rows[i], ts_c) + ")")
+            raise fail(OMX_E_ARG, what + " holds no frames (the episode's timestamps run from " + _span_text(fr, rows[i], ts_c) + ")")
         var first = keep[0]
-        var sfi = ds.frames.get(fi_c, first) if not ds.frames.is_null(fi_c, first) else Int64(0)
-        pieces.append(_Piece(episodes[i], keep^, sfi, ds.frames.get_float(ts_c, first), a, b))
-    return _export(ds, pieces, dest, repo_id, True)
+        var sfi = fr.get(fi_c, first) if not fr.is_null(fi_c, first) else Int64(0)
+        pieces.append(_Piece(episodes[i], keep^, sfi, fr.get_float(ts_c, first), a, b))
+    return _export(ds, fr, pieces, dest, repo_id, True)
 
 
 # ── the rows ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-def _rows_of(ds: LeRobotDataset, episodes: List[Int]) raises -> List[List[Int]]:
-    """Each listed episode's rows of `ds.frames`, ordered by frame_index (stable); an episode the dataset does not have raises."""
-    var fr = ds.frames
+def _rows_of(ds: LeRobotDataset, fr: SharedTable, episodes: List[Int]) raises -> List[List[Int]]:
+    """Each listed episode's rows of `fr`, ordered by frame_index (stable); an episode the dataset does not have raises."""
     var ei_c = fr.index("episode_index")
     var fi_c = fr.index("frame_index")
     if ei_c < 0 or fr.kind(ei_c) != INT or fi_c < 0 or fr.kind(fi_c) != INT:
@@ -254,13 +268,13 @@ def _sort_by_frame(mut rows: List[Int], fr: SharedTable, fi_c: Int):
         width *= 2
 
 
-def _span_text(ds: LeRobotDataset, rows: List[Int], ts_c: Int) -> String:
+def _span_text(fr: SharedTable, rows: List[Int], ts_c: Int) -> String:
     var lo = Float64.MAX
     var hi = -Float64.MAX
     for r in rows:
-        if not ds.frames.is_null(ts_c, r):
-            lo = min(lo, ds.frames.get_float(ts_c, r))
-            hi = max(hi, ds.frames.get_float(ts_c, r))
+        if not fr.is_null(ts_c, r):
+            lo = min(lo, fr.get_float(ts_c, r))
+            hi = max(hi, fr.get_float(ts_c, r))
     return _num(lo) + " to " + _num(hi)
 
 
@@ -599,7 +613,7 @@ def _stats(t: Table, c: Int, lo: Int, hi: Int) -> _Stats:
 
 # ── the export ────────────────────────────────────────────────────────────────────────────────────────────────
 
-def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: String, moments: Bool) raises -> ExportResult:
+def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: String, repo_id: String, moments: Bool) raises -> ExportResult:
     var t_start = perf_counter_ns()
     var o = check_out_folder(ds, dest)
     var info_path = ds.root + "/meta/info.json"
@@ -618,14 +632,13 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
     data_rel = _own_path(data_rel, ".parquet", "data_path `" + data_tpl + "` makes")
 
     # the source data columns: the frames table's, before the reader's <camera>.file / <camera>.ts
-    var fr = ds.frames
     var ncols = fr.columns() - 2 * len(ds.cameras)
     var src_cols = List[Int]()
     for c in range(ncols):
         src_cols.append(c)
 
     # every video file, checked before anything is written
-    var ep = ds.episodes
+    var ep = ds.episodes_meta()
     var vid_src = List[String]()                         # (source path, output path), each output file once
     var vid_rel = List[String]()
     var vid_real = List[String]()                        # the source file, links resolved
@@ -783,6 +796,28 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         _ = e.add_vector_column("stats/" + name + "/std", d, vs)
         _ = e.add_vector_column("stats/" + name + "/count", 1, VEC_I64)
     var task_c = ep.index("task")
+    var task_by_ep = Dict[Int, String]()
+    if not ds.episode_tasks_ready():
+        var ti_t = ds.tasks.index("task_index")
+        var tx_t = ds.tasks.index("task")
+        var tmap = Dict[Int, String]()
+        if ti_t >= 0 and tx_t >= 0:
+            for r_t in range(ds.tasks.rows()):
+                if not ds.tasks.is_null(ti_t, r_t) and not ds.tasks.is_null(tx_t, r_t):
+                    tmap[Int(ds.tasks.get(ti_t, r_t))] = ds.tasks.text_of(tx_t, Int(ds.tasks.get(tx_t, r_t)))
+        var fe_c = fr.index("episode_index")
+        var ft_c = fr.index("task_index")
+        var min_ti = Dict[Int, Int64]()
+        if fe_c >= 0 and ft_c >= 0 and fr.kind(ft_c) == INT:
+            for r_f in range(fr.rows()):
+                if not fr.is_null(fe_c, r_f) and not fr.is_null(ft_c, r_f):
+                    var e_id = Int(fr.get(fe_c, r_f))
+                    var ti_v = fr.get(ft_c, r_f)
+                    if e_id not in min_ti or ti_v < min_ti[e_id]:
+                        min_ti[e_id] = ti_v
+            for p in pieces:
+                if p.episode in min_ti and Int(min_ti[p.episode]) in tmap:
+                    task_by_ep[p.episode] = tmap[Int(min_ti[p.episode])]
     for i in range(len(pieces)):
         var p = pieces[i].copy()
         var r = ds.episode_row(p.episode)
@@ -790,6 +825,8 @@ def _export(ds: LeRobotDataset, pieces: List[_Piece], dest: String, repo_id: Str
         e.append(c_ei, Int64(i))
         if task_c >= 0 and not ep.is_null(task_c, r):
             e.append_text(c_task, ep.text_of(task_c, Int(ep.get(task_c, r))))
+        elif p.episode in task_by_ep:
+            e.append_text(c_task, task_by_ep[p.episode])
         else:
             e.append_null(c_task)
         e.append(c_len, Int64(n))

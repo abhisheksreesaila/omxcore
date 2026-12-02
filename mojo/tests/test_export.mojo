@@ -123,12 +123,16 @@ def check_export(name: String, picked: List[Int]) raises:
     print(name + ": exported " + String(r.episodes) + " episodes, " + String(r.frames) + " frames, " + String(r.videos_linked) +
           " videos linked, " + String(r.videos_copied) + " copied in " + String(r.seconds * 1000.0) + " ms")
     expect(r.episodes == len(picked), "episodes counted")
+    if ds.data_files > len(picked):
+        expect(not ds.frames_loaded(), name + ": export pruned shards without loading all frames")
     var got = open_lerobot(dest)
-    expect(got.total_episodes == len(picked) and got.episodes.rows() == len(picked), "info.json and the episodes file: the export's episodes")
-    expect(got.total_frames == r.frames and got.frames.rows() == r.frames, "info.json's total_frames")
+    var got_ep = got.episodes_table()
+    var ds_ep = ds.episodes_table()
+    expect(got.total_episodes == len(picked) and got_ep.rows() == len(picked), "info.json and the episodes file: the export's episodes")
+    var src = ds.frames_table()
+    var out = got.frames_table()
+    expect(got.total_frames == r.frames and out.rows() == r.frames, "info.json's total_frames")
     expect(got.fps == ds.fps and len(got.cameras) == len(ds.cameras), "fps and cameras kept")
-    var src = ds.frames
-    var out = got.frames
     var s_ei = src.column("episode_index")
     var s_fi = src.column("frame_index")
     var o_ix = out.column("index")
@@ -137,10 +141,10 @@ def check_export(name: String, picked: List[Int]) raises:
     var at = 0
     for new in range(len(picked)):
         var e = picked[new]
-        var length = Int(ds.episodes.get(ds.episodes.column("length"), ds.episode_row(e)))
-        expect(got.episodes.get(got.episodes.column("length"), new) == Int64(length), "an episode's length")
-        expect(got.episodes.text_of(got.episodes.column("task"), Int(got.episodes.get(got.episodes.column("task"), new))) ==
-               ds.episodes.text_of(ds.episodes.column("task"), Int(ds.episodes.get(ds.episodes.column("task"), ds.episode_row(e)))), "the task")
+        var length = Int(ds_ep.get(ds_ep.column("length"), ds.episode_row(e)))
+        expect(got_ep.get(got_ep.column("length"), new) == Int64(length), "an episode's length")
+        expect(got_ep.text_of(got_ep.column("task"), Int(got_ep.get(got_ep.column("task"), new))) ==
+               ds_ep.text_of(ds_ep.column("task"), Int(ds_ep.get(ds_ep.column("task"), ds.episode_row(e)))), "the task")
         var rows = List[Int]()                               # the source rows of e, by frame_index
         for q in range(src.rows()):
             if src.get(s_ei, q) == Int64(e):
@@ -200,8 +204,9 @@ def check_moments(name: String, ep: Int, a: Float64, b: Float64, ep2: Int) raise
     var dest = "moments_" + name
     var r = export_moments(ds, [ep, ep2, ep], [a, 0.0, b], [b, 1.0, b + 1.0], dest)
     var got = open_lerobot(dest)
-    expect(got.episodes.rows() == 3, "three ranges, three episodes")
-    var src = ds.frames
+    var got_ep = got.episodes_meta()
+    expect(got_ep.rows() == 3, "three ranges, three episodes")
+    var src = ds.frames_table()
     var ts_c = src.column("timestamp")
     var ei_c = src.column("episode_index")
     var want = 0
@@ -212,8 +217,8 @@ def check_moments(name: String, ep: Int, a: Float64, b: Float64, ep2: Int) raise
             if t >= a and t < b:
                 want += 1
                 first_ts = min(first_ts, t)
-    expect(got.episodes.get(got.episodes.column("length"), 0) == Int64(want), "the range's rows: t0 <= timestamp < t1")
-    var o = got.frames
+    expect(got_ep.get(got_ep.column("length"), 0) == Int64(want), "the range's rows: t0 <= timestamp < t1")
+    var o = got.frames_table()
     var o_ei = o.column("episode_index")
     var o_fi = o.column("frame_index")
     var o_ts = o.column("timestamp")
@@ -259,9 +264,10 @@ def time_export(name: String, n: Int) raises:
     if root.byte_length() == 0:
         return
     var ds = open_lerobot(root)
+    var ep = ds.episodes_meta()
     var eps = List[Int]()
-    for i in range(min(n, ds.episodes.rows())):
-        eps.append(Int(ds.episodes.get(ds.episodes.column("episode_index"), i)))
+    for i in range(min(n, ep.rows())):
+        eps.append(Int(ep.get(ep.column("episode_index"), i)))
     var r = export(ds, eps, "timed_" + name + "_" + String(n))
     print(name + ": " + String(len(eps)) + " episodes, " + String(r.frames) + " frames exported in " + String(r.seconds * 1000.0) + " ms")
 
@@ -393,15 +399,17 @@ def test_exact_stats() raises:
         for k in range(3):
             expect(g.cols[3].vecs64[i * 3 + k].to_bits() == t.cols[3].vecs64[sr * 3 + k].to_bits(), "camera stats copied exactly")
         expect(g.cols[4].vecs64[i] == t.cols[4].vecs64[sr], "camera count copied")
-        var length = Int(ds.episodes.get(ds.episodes.column("length"), ds.episode_row(picked[i])))
+        var ep = ds.episodes_meta()
+        var fr = ds.frames_table()
+        var length = Int(ep.get(ep.column("length"), ds.episode_row(picked[i])))
         expect(g.cols[2].vecs64[i] == Float64(length), "count is the rows")
-        var a = ds.frames.column("action")                 # the mean of dimension 0 in float64, as the export computes it
-        var ei = ds.frames.column("episode_index")
+        var a = fr.column("action")                 # the mean of dimension 0 in float64, as the export computes it
+        var ei = fr.column("episode_index")
         var sum = 0.0
         var n = 0
-        for r in range(ds.frames.rows()):
-            if ds.frames.get(ei, r) == Int64(picked[i]):
-                sum += Float64(ds.frames.vector(a, r)[0])
+        for r in range(fr.rows()):
+            if fr.get(ei, r) == Int64(picked[i]):
+                sum += Float64(fr.vector(a, r)[0])
                 n += 1
         expect(g.cols[1].vecs64[i * 6] == sum / Float64(n), "action mean in float64, not rounded to float32")
     # the writer's three exact list types read back by the exact reader

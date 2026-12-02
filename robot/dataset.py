@@ -320,6 +320,20 @@ class Dataset:
         cam = camera or (cams[0] if cams else None)
         if cam not in cams:
             raise KeyError(f"{self.repo}: no camera {camera!r} (cameras: {', '.join(cams) or 'none'})")
+        if self.reader == "lerobot" and "frames" not in self._tables:
+            q_cam = cam.replace('"', '""')
+            ep_r = self._live().sql(
+                f'SELECT "videos/{q_cam}/chunk_index", "videos/{q_cam}/file_index", length '
+                f"FROM episodes WHERE episode_index = {int(e)}"
+            )
+            if ep_r.num_rows == 0:
+                raise KeyError(f"{self.repo}: no episode {e}")
+            ci, fi, ln = ep_r.column(0)[0].as_py(), ep_r.column(1)[0].as_py(), ep_r.column(2)[0].as_py()
+            if not ln:
+                raise KeyError(f"{self.repo}: episode {e} has no frames")
+            if ci is not None and fi is not None:
+                tpl = self.info.get("video_path") or "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
+                return self.root / tpl.format(video_key=cam, chunk_index=int(ci), file_index=int(fi))
         rows = self.episode_frames(e)
         col = f"{cam}.file"
         if col not in rows.column_names:
@@ -407,18 +421,24 @@ class Dataset:
 
     def _episode_rows(self, e: int, fps: float | None) -> list[tuple[int, float]]:
         """(episode, seconds) rows for a whole episode: every frame's `timestamp` (the frames table), or every `1 / fps` s."""
+        if fps is not None:
+            if isinstance(fps, bool) or not isinstance(fps, (int, float, np.integer, np.floating)) or not (0 < float(fps) <= self.fps):
+                raise ArgError(f"decode: fps={fps!r}: a number above 0 and at most the dataset's {self.fps:g}",
+                               hint="leave fps out for every frame")
+            ep_len = self._live().sql(f"SELECT length FROM episodes WHERE episode_index = {int(e)}")
+            if ep_len.num_rows == 0:
+                raise ArgError(f"decode: dataset `{self.repo}` has no episode {e}")
+            length = ep_len.column(0)[0].as_py()
+            if length is None or length <= 0:
+                raise ArgError(f"decode: dataset `{self.repo}` has no episode {e}")
+            n = max(1, int(np.ceil((length / self.fps) * float(fps) - 1e-9)))     # every k / fps inside the episode
+            return [(e, k / float(fps)) for k in range(n)]
         fr = self.frames
         ep = fr.filter(pc.equal(fr.column("episode_index"), e))
         if ep.num_rows == 0:
             raise ArgError(f"decode: dataset `{self.repo}` has no episode {e}")
         ts = pc.cast(ep.column("timestamp"), pa.float64()).to_numpy()
-        if fps is None:
-            return [(e, float(t)) for t in ts]
-        if isinstance(fps, bool) or not isinstance(fps, (int, float, np.integer, np.floating)) or not (0 < float(fps) <= self.fps):
-            raise ArgError(f"decode: fps={fps!r}: a number above 0 and at most the dataset's {self.fps:g}",
-                           hint="leave fps out for every frame")
-        n = max(1, int(np.ceil((ep.num_rows / self.fps) * float(fps) - 1e-9)))     # every k / fps inside the episode
-        return [(e, k / float(fps)) for k in range(n)]
+        return [(e, float(t)) for t in ts]
 
     # --- embed (F-239: the pipeline in the engine) ------------------------------------------------------------------------
     def embed(self, embedder: "str | Embedder | NativePlugin", *, fps: float = 1.0, camera: str | None = None,

@@ -11,7 +11,7 @@ its tables meet the same checks (`check_tables`: the columns every reader hands 
 """
 from ..dataset import Dataset
 from .lerobot import open_lerobot
-from .reader import open_with_plugin, pick_reader, find_reader, check_tables
+from .reader import open_with_plugin, pick_reader, find_reader, check_episodes_meta
 
 
 def open_dataset(path: String, reader: String = "auto", options_json: String = "") raises -> Dataset:
@@ -24,6 +24,7 @@ def open_dataset(path: String, reader: String = "auto", options_json: String = "
     var e = pick_reader(root) if want == "auto" else find_reader(want)
     if e.name == "lerobot" and e.source == "builtin":
         var ds = open_lerobot(root)
-        check_tables(ds, "lerobot")
+        check_episodes_meta(ds, "lerobot")
         return ds^
     return open_with_plugin(e, root, options_json)
+

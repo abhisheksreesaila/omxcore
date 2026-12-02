@@ -90,11 +90,13 @@ def check_dataset(name: String, robot: String, episodes: Int, frames_n: Int, cam
     var t0 = perf_counter_ns()
     var ds = open_lerobot(root)
     var ms = Float64(perf_counter_ns() - t0) / 1e6
-    print(name + ": opened in " + String(ms) + " ms (" + String(ds.data_files) + " data files, " + String(ds.frames.rows()) + " frames)")
-    expect(ds.robot == robot and ds.episodes.rows() == episodes and ds.frames.rows() == frames_n, name + ": robot, episodes, frames")
+    print(name + ": opened in " + String(ms) + " ms (" + String(ds.data_files) + " data files, " + String(ds.frame_count()) + " frames)")
+    expect(not ds.frames_loaded(), name + ": open is lazy (frames not materialized yet)")
+    expect(ds.robot == robot and ds.episodes_meta().rows() == episodes and ds.frame_count() == frames_n, name + ": robot, episodes, frames")
     expect(ds.total_episodes == episodes and ds.total_frames == frames_n and len(ds.cameras) == cameras, name + ": info.json totals, cameras")
-    var e = ds.episodes
-    var f = ds.frames
+    var e = ds.episodes_table()
+    var f = ds.frames_table()
+    expect(e.rows() == episodes and f.rows() == frames_n, name + ": materialized row counts")
     expect(e.kind(e.column("task")) == TEXT and e.kind(e.column("seconds")) == FLOAT and e.kind(e.column("robot")) == TEXT, "episodes' columns")
     expect(f.kind(f.column("observation.state")) == VECTOR and f.kind(f.column("action")) == VECTOR, "state and action are VECTOR")
     for k in range(len(ds.cameras)):
