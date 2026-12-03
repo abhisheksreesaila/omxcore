@@ -809,9 +809,14 @@ and meets the same checks.
 ```
 omx_dataset *d;
 omx_dataset_open_with("data/sim_insertion", "auto", &d);   /* or a reader's name; omx_dataset_open(path) is "auto" */
-puts(omx_dataset_reader(d));                                /* "lerobot", "aloha_hdf5", ... */
+omx_dataset_open_options("bag.mcap", "mcap", "{\"fps\":50}", &d);   /* F-250: built-in MCAP reader with options JSON */
+puts(omx_dataset_reader(d));                                /* "lerobot", "mcap", "aloha_hdf5", ... */
 puts(omx_dataset_info_json(d));                             /* {"fps": 50.0, "robot": "aloha_sim", "cameras": [...], ...} */
 omx_dataset_frames(d, "top", eps, ts, n, dst, dst_bytes);   /* an OWN_FRAMES reader's decode; else the video decoders */
+
+omx_result *topic_tbl;
+int64_t chunks_total = 0, chunks_read = 0;
+omx_mcap_topic_table("bag.mcap", "/joint_states", 1, t0_ns, 1, t1_ns, &chunks_total, &chunks_read, &topic_tbl);
 ```
 
 | What a reader hands over | Checked (OMX_E_FORMAT names the reader, table and column) |

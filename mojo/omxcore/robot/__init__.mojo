@@ -29,7 +29,7 @@ from .json import parse_json, JsonDoc
 from .dataset import Dataset, frames, frames_at, windows
 from ..asof import asof_windows, asof_join, AsofSpec, ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
 from .readers.lerobot import LeRobotDataset, open_lerobot
-from .readers import open_dataset
+from .readers import open_dataset, read_mcap_topic
 from .export import export, export_moments, ExportResult
 from .index import MomentIndex, EmbedderInfo, SearchQuery, parse_embedder
 from .embed import embed, embed_into, EmbedOptions, EmbedStats, sample_times

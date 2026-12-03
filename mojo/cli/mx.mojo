@@ -863,8 +863,9 @@ comptime ROBOT_USAGE = ("usage: mx robot describe <dataset> [--json]\n"
                         "       mx robot embed <dataset>... --embedder NAME --out idx.parquet [--force] [--fps 1] [--camera C] [--episodes 1,2 | --per-task N] [--batch 256] [--device auto|cpu|gpu] [--gpu-budget 4G] [--json]   (native embedder plugins: meancolor)\n"
                         "       mx robot plugins [--kind embedder|reader|decoder] [--json]\n"
                         "       mx robot <verb> --help   (the verb's options and an example)\n"
-                        "<dataset>: a LeRobot v3 folder, or a Hugging Face repo id already in the HF cache (mx never downloads).\n"
-                        "--reader NAME (describe, sql, decode, export): auto (default: the reader that claims the folder), lerobot, or a native reader plugin.\n"
+                        "<dataset>: a LeRobot v3 folder, an .mcap bag / folder of .mcap bags, or a Hugging Face repo id already in the HF cache (mx never downloads).\n"
+                        "--reader NAME (describe, sql, decode, export): auto (default: the reader that claims the folder/file), lerobot, mcap, or a native reader plugin.\n"
+                        "--reader-options JSON (describe, sql, decode, export): reader-specific JSON options object (e.g. '{\"fps\":50,\"drop_incomplete\":true}' for mcap).\n"
                         "--plugin-path DIR (every verb, repeatable): an absolute folder of native plugin libraries, searched before OMXCORE_PLUGIN_PATH.\n"
                         "Errors: {\"error\": {\"code\", \"message\", \"hint\"}} on stdout with --json, one line on stderr otherwise; exit 0 ok, 1 error, 2 usage.")
 
@@ -880,10 +881,11 @@ def verb_help(verb: String) -> String:
     var common = ("\n  --json             an error as {\"error\": {...}} on stdout (answers are JSON either way)"
                   "\n  --plugin-path DIR  an absolute folder of native plugin libraries (repeatable; before OMXCORE_PLUGIN_PATH)")
     if verb == "describe":
-        return ("usage: mx robot describe <dataset> [--reader NAME] [--json]\n"
+        return ("usage: mx robot describe <dataset> [--reader NAME] [--reader-options JSON] [--json]\n"
                 "What a dataset holds: robot, fps, episodes, frames, hours, cameras, tasks, license, and the tables and columns `mx robot sql` sees.\n"
-                "  <dataset>          a LeRobot v3 folder, or a Hugging Face repo id already in the HF cache\n"
-                "  --reader NAME      auto (default), lerobot, or a native reader plugin" + common +
+                "  <dataset>          a LeRobot v3 folder, an .mcap file/folder, or a Hugging Face repo id already in the HF cache\n"
+                "  --reader NAME      auto (default), lerobot, mcap, or a native reader plugin\n"
+                "  --reader-options JSON  reader options object (e.g. '{\"fps\":50,\"drop_incomplete\":true}')" + common +
                 "\nexample: mx robot describe lerobot/svla_so100_pickplace")
     if verb == "sql":
         return ("usage: mx robot sql <dataset> \"<SQL>\" [options]\n"
@@ -896,7 +898,7 @@ def verb_help(verb: String) -> String:
                 "  --out FILE [--force]  write the rows to FILE (an existing FILE only with --force; folders are made)\n"
                 "  --max-rows N       rows printed (default 1000; 0: all)\n"
                 "  --device cpu|gpu|auto\n"
-                "  --reader NAME" + common +
+                "  --reader NAME   --reader-options JSON" + common +
                 "\nexample: mx robot sql lerobot/svla_so100_pickplace \"SELECT task, count(*) AS n FROM episodes GROUP BY task\"")
     if verb == "decode":
         return ("usage: mx robot decode <dataset> (--episode E --times t1,t2,... | --rows e:t,e:t,...) --out FILE [options]\n"
@@ -905,7 +907,7 @@ def verb_help(verb: String) -> String:
                 "  --rows e:t,e:t,...  (episode, seconds) pairs, any episodes\n"
                 "  --camera C         the camera (default: the dataset's first)\n"
                 "  --out FILE [--force]  an existing FILE only with --force (written to a new name, then renamed); folders are made\n"
-                "  --decoder auto|nvdec|dav1d|NAME   --device auto|gpu|cpu   --gpu-budget 4G   --reader NAME" + common +
+                "  --decoder auto|nvdec|dav1d|NAME   --device auto|gpu|cpu   --gpu-budget 4G   --reader NAME   --reader-options JSON" + common +
                 "\nexample: mx robot decode lerobot/svla_so100_pickplace --episode 3 --times 0,0.5,1 --out frames.npy")
     if verb == "search":
         return ("usage: mx robot search <index.parquet | dataset --index index.parquet> (--like ds:ep | --vector q.f32 | --param v1,... | --phrase \"...\") [options]\n"
@@ -922,7 +924,7 @@ def verb_help(verb: String) -> String:
                 "Writes the episodes (or ranges of them) as a new LeRobot v3 dataset; videos are hard-linked when they can be.\n"
                 "  --episodes 1,2,3   --from-search hits.json (a search answer: its hits of this dataset)   --ranges ep:t0:t1,...\n"
                 "  --out DIR          a new or empty folder (its parents are made)\n"
-                "  --repo-id ID   --reader NAME" + common +
+                "  --repo-id ID   --reader NAME   --reader-options JSON" + common +
                 "\nexample: mx robot export lerobot/svla_so100_pickplace --from-search hits.json --out out/picked")
     if verb == "embed":
         return ("usage: mx robot embed <dataset>... --embedder NAME --out idx.parquet [options]\n"
@@ -955,8 +957,8 @@ def robot_takes(arg: String) -> Bool:
     return (arg == "--vector" or arg == "--param" or arg == "--format" or arg == "--out" or arg == "--max-rows" or arg == "--device" or
             arg == "--episode" or arg == "--times" or arg == "--camera" or arg == "--like" or arg == "--where" or arg == "-k" or arg == "--unit" or
             arg == "--index" or arg == "--episodes" or arg == "--from-search" or arg == "--ranges" or arg == "--gpu-budget" or arg == "--embedder" or
-            arg == "--fps" or arg == "--phrase" or arg == "--repo-id" or arg == "--per-task" or arg == "--decoder" or arg == "--reader" or arg == "--kind" or
-            arg == "--batch" or arg == "--rows" or arg == "--plugin-path")
+            arg == "--fps" or arg == "--phrase" or arg == "--repo-id" or arg == "--per-task" or arg == "--decoder" or arg == "--reader" or
+            arg == "--reader-options" or arg == "--kind" or arg == "--batch" or arg == "--rows" or arg == "--plugin-path")
 
 
 def robot_wants_json() -> Bool:
@@ -2289,6 +2291,9 @@ def resolve_dataset(arg: String) raises -> Tuple[String, String]:
             return (root, repo)
         var slash = root.rfind("/")
         return (root, String(root[byte=slash + 1:]) if slash >= 0 else root)
+    if isfile(arg):
+        var slash = arg.rfind("/")
+        return (arg, String(arg[byte=slash + 1:]) if slash >= 0 else arg)
     if not is_repo_id(arg):
         raise fail(OMX_E_IO, "`" + arg + "` is not a folder (a LeRobot v3 dataset is a folder with meta/ and data/, or a Hugging Face repo id such as lerobot/svla_so100_pickplace)")
     var parts = arg.split("/")
@@ -2317,12 +2322,12 @@ def resolve_dataset(arg: String) raises -> Tuple[String, String]:
                download_hint(arg))
 
 
-def open_dataset(arg: String, as_json: Bool, reader: String = "auto") raises -> Dataset:
-    """The dataset `arg` names, read by `reader` (--reader: "auto", "lerobot" or a native reader plugin's name; mx links no Python,
+def open_dataset(arg: String, as_json: Bool, reader: String = "auto", options_json: String = "") raises -> Dataset:
+    """The dataset `arg` names, read by `reader` (--reader: "auto", "lerobot", "mcap" or a native reader plugin's name; mx links no Python,
     so Python readers such as plugins/aloha_hdf5 are not seen)."""
     try:
         var rr = resolve_dataset(arg)
-        var ds = read_dataset(rr[0], reader if reader.byte_length() > 0 else String("auto"))
+        var ds = read_dataset(rr[0], reader if reader.byte_length() > 0 else String("auto"), options_json)
         if ds.reader == "lerobot":
             ds.repo = rr[1]
         return ds^
@@ -2436,8 +2441,8 @@ def describe_json(ds: Dataset) raises -> String:
 
 
 def cmd_robot_describe() raises:
-    var a = parse_robot("describe", "--json --reader", robot_wants_json())
-    var ds = open_dataset(one_dataset(a, "describe"), a.json, a.get("--reader"))
+    var a = parse_robot("describe", "--json --reader --reader-options", robot_wants_json())
+    var ds = open_dataset(one_dataset(a, "describe"), a.json, a.get("--reader"), a.get("--reader-options"))
     try:
         print(describe_json(ds))
     except e:
@@ -2447,7 +2452,7 @@ def cmd_robot_describe() raises:
 # ---- sql ----------------------------------------------------------------------------------------------------------
 
 def cmd_robot_sql() raises:
-    var a = parse_robot("sql", "--json --csv --vector --param --format --out --force --max-rows --device --reader --index --repo-id", robot_wants_json())
+    var a = parse_robot("sql", "--json --csv --vector --param --format --out --force --max-rows --device --reader --reader-options --index --repo-id", robot_wants_json())
     if len(a.positional) != 2:
         robot_usage("mx robot sql takes a dataset and one SQL string, found " + String(len(a.positional)) + " arguments", a.json)
     var args = Args()
@@ -2491,7 +2496,7 @@ def cmd_robot_sql() raises:
     var extra = extra_params(a.positional[1], len(args.params))
     if extra.byte_length() > 0:
         robot_exit(OMX_E_ARG, extra, "drop the extra --vector / --param, or add a `?` for it", a.json, 1)
-    var ds = open_dataset(a.positional[0], a.json, a.get("--reader"))
+    var ds = open_dataset(a.positional[0], a.json, a.get("--reader"), a.get("--reader-options"))
     var cat = Catalog()
     try:
         cat = ds.catalog_for_sql(a.positional[1])
@@ -2554,7 +2559,7 @@ def ints_json(xs: List[Int]) -> String:
 
 def cmd_robot_decode() raises:
     var t0 = perf_counter_ns()
-    var a = parse_robot("decode", "--json --episode --times --rows --camera --out --force --gpu-budget --decoder --device --reader", robot_wants_json())
+    var a = parse_robot("decode", "--json --episode --times --rows --camera --out --force --gpu-budget --decoder --device --reader --reader-options", robot_wants_json())
     var name = one_dataset(a, "decode")
     var by_rows = a.has("--rows")
     if by_rows and (a.has("--episode") or a.has("--times")):
@@ -2597,7 +2602,7 @@ def cmd_robot_decode() raises:
     if len(times) == 0 or len(times) > 1 << 20:
         robot_usage(("--rows" if by_rows else "--times") + " needs 1 .. 1,048,576 frames, found " + String(len(times)), a.json)
     var budget = robot_bytes("--gpu-budget", a.get("--gpu-budget"), a.json) if a.has("--gpu-budget") else -1
-    var ds = open_dataset(name, a.json, a.get("--reader"))
+    var ds = open_dataset(name, a.json, a.get("--reader"), a.get("--reader-options"))
     var cam = a.get("--camera")
     if cam.byte_length() == 0:
         if len(ds.cameras) == 0:
@@ -3111,7 +3116,7 @@ def episodes_from_search(path: String, repo: String) raises -> List[Int]:
 
 def cmd_robot_export() raises:
     var t0 = perf_counter_ns()
-    var a = parse_robot("export", "--json --episodes --from-search --ranges --out --repo-id --reader", robot_wants_json())
+    var a = parse_robot("export", "--json --episodes --from-search --ranges --out --repo-id --reader --reader-options", robot_wants_json())
     var name = one_dataset(a, "export")
     var out = a.get("--out")
     if out.byte_length() == 0:
@@ -3142,7 +3147,7 @@ def cmd_robot_export() raises:
                 t1s.append(robot_float("--ranges", bits[2], a.json))
         if len(eps) == 0:
             robot_usage("--ranges needs at least one episode:t0:t1", a.json)
-    var ds = open_dataset(name, a.json, a.get("--reader"))
+    var ds = open_dataset(name, a.json, a.get("--reader"), a.get("--reader-options"))
     try:
         if a.has("--from-search"):
             eps = episodes_from_search(a.get("--from-search"), ds.repo)

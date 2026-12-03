@@ -251,7 +251,7 @@ mx robot search --index idx.parquet (--like ds:ep [--like ...] | --vector v.npy 
 mx robot export <dataset> (--episodes 1,2 | --from-search hits.json | --ranges 3:1.5:4.0,...) --out DIR [--repo-id ID]
 mx robot plugins [--kind embedder|reader|decoder]
 ```
-Common flags: `--device auto|cpu|gpu`, `--gpu-budget 4G`, `--reader NAME`, `--plugin-path DIR` (absolute; searched before
+Common flags: `--device auto|cpu|gpu`, `--gpu-budget 4G`, `--reader NAME`, `--reader-options JSON`, `--plugin-path DIR` (absolute; searched before
 `OMXCORE_PLUGIN_PATH`), `--help` (the verb's options and an example). `sql --index` adds table `moments` (the index's rows of this dataset, as
 `omx_dataset_attach_index`); `decode --rows` takes (episode, seconds) pairs (F-231b: pairs on the line rather than a rows.parquet).
 
@@ -277,7 +277,7 @@ the same flags and JSON, implemented over the facade, so a Python plugin works t
 
 | verb | Python (`omxcore.robot`) | C (`omxcore_robot.h`) | `mx robot` | SQL |
 | --- | --- | --- | --- | --- |
-| open | `robot.open(src, reader=, device=, gpu_budget=)` | `omx_dataset_open` / `_open_with`, `omx_dataset_reader`, `omx_gpu_available`; planned: `omx_dataset_set_budget`, `_set_device`, `omx_resolve_hf` | `<dataset>` argument, `--reader`, `--gpu-budget` | tables `episodes`, `frames`, `tasks` registered |
+| open | `robot.open(src, reader=, options=, device=, gpu_budget=)`, `robot.read_mcap(path, topic, start_ns=, end_ns=)` | `omx_dataset_open` / `_open_with` / `_open_options`, `omx_mcap_topic_table`, `omx_dataset_reader`, `omx_gpu_available`; planned: `omx_dataset_set_budget`, `_set_device`, `omx_resolve_hf` | `<dataset>` argument, `--reader`, `--reader-options`, `--gpu-budget` | tables `episodes`, `frames`, `tasks` registered |
 | describe | `ds.describe()`, `repr(ds)` | `omx_dataset_info_json`, `omx_dataset_robot`, `_fps`, `_episodes`, `_frame_count`, `_camera`; planned: `omx_dataset_describe` | `describe` | `SELECT task, count(*) FROM episodes GROUP BY task` |
 | tables | `ds.episodes`, `ds.frames`, `ds.tasks`, `ds.table(n)` | `omx_dataset_table` + `omx_result_arrow_stream`, `omx_dataset_table_arrow_stream` | `sql <ds> "SELECT * FROM episodes" --format parquet --out f` | `FROM episodes` |
 | sql | `ds.sql(q, *vectors, device=)`, `robot.sql(q, *vectors, tables=, device=)` | `omx_dataset_sql`, `omx_dataset_sql_device`, `omx_sql`, `omx_sql_device` | `sql <ds> "<SQL>" --param ...` | itself; `ASOF JOIN ... BY ... TOLERANCE ...`, `dot(v, ?)` nearest-k, `v[i]`, `avg(v)` |
@@ -290,7 +290,7 @@ the same flags and JSON, implemented over the facade, so a Python plugin works t
 | plugins | `robot.plugins.list / get / register` | `omx_plugin_*` | `plugins` | none |
 | errors | `OmxError` subclasses | `omx_status`, `omx_status_name`, `omx_last_error`, `omx_last_error_hint`, `omx_last_error_budget` | `{"error":{code,message,hint}}` | the engine's error (`code` in `mx`) |
 | primitives | `robot.VectorIndex`, `robot.Video` | `omx_vec_*`, `omx_video_*` | none (power users: Python and C) | none |
-| Mojo | `from omxcore.robot import open_dataset, frames_at, embed, MomentIndex, export, windows` (section 3.1) | | | `sql(ds.catalog(), ...)` |
+| Mojo | `from omxcore.robot import open_dataset, read_mcap_topic, frames_at, embed, MomentIndex, export, windows` (section 3.1) | | | `sql(ds.catalog(), ...)` |
 
 The table is checked against the code by scripts/check_robot_surface.py (tests/test_robot_surface.py, F-242): every name on every side exists (Python `__all__` and members, the header, `mx robot --help`, the Mojo package), every `mx robot` verb and public Python name is some row's, every header function is in docs/c-api.md. Names after `planned:` are designed and not built (the C half F-236 left out, D-W236-1; the facade works around each in Python): the check fails once one lands in the header, so the table moves it then. As built, Mojo opens with `open_dataset(path, reader)` (readers/, F-241), not `open` (D-W242-3).
 

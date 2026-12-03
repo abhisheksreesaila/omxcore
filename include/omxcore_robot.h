@@ -779,7 +779,18 @@ typedef struct omx_reader {
  * "lerobot", or a registered reader plugin's name (OMX_E_PLUGIN naming the readers there are). omx_dataset_open(path) is
  * omx_dataset_open_with(path, "auto") for a folder. Errors as omx_dataset_open, plus the reader's own. */
 omx_status  omx_dataset_open_with(const char *path, const char *reader, omx_dataset **out);
-/* The reader that filled the dataset ("lerobot", or the plugin's name), and its info JSON (LeRobot: meta/info.json as read
+/* As omx_dataset_open_with, passing `options_json` (UTF-8 JSON object or NULL / "" for defaults) to the reader (F-250: e.g.
+ * `"mcap"` options `fps`, `spine_topic`, `topics`, `feature_map`, `direction`, `tolerance_s`, `start_ns`, `end_ns`,
+ * `robot_type`, `task`, or a reader plugin's `options_json`). */
+omx_status  omx_dataset_open_options(const char *path, const char *reader, const char *options_json, omx_dataset **out);
+/* Read one ROS 2 topic `topic` directly from `.mcap` bag `path` into `*out` (`TIMESTAMP[ns]` + `VECTOR` / `INT` / `TEXT`
+ * columns, F-250), pruning chunks and `MessageIndex` records outside `[start_ns, end_ns)` (`has_start` / `has_end` != 0)
+ * in place without decompressing skipped chunks. When `out_chunks_total` / `out_chunks_read` are non-NULL, writes the
+ * bag's total chunk count and the number of chunks decoded for this read. */
+omx_status  omx_mcap_topic_table(const char *path, const char *topic, int32_t has_start, int64_t start_ns,
+                                 int32_t has_end, int64_t end_ns, int64_t *out_chunks_total,
+                                 int64_t *out_chunks_read, omx_result **out);
+/* The reader that filled the dataset ("lerobot", "mcap", or the plugin's name), and its info JSON (LeRobot: meta/info.json as read
  * at open); valid until omx_dataset_free; NULL for NULL. */
 const char *omx_dataset_reader(omx_dataset *d);
 const char *omx_dataset_info_json(omx_dataset *d);

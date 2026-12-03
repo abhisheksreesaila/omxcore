@@ -19,6 +19,7 @@ LAYERS = {
     "embed": 7, "export": 7,
     "index": 6,
     "readers/__init__": 5, "readers/reader": 5, "readers/lerobot": 5,   # a reader fills a Dataset: it imports dataset.mojo
+    "readers/mcap": 4.5,              # F-250: built-in ROS 2 MCAP reader & shredder (probed by reader.mojo, opened by readers/__init__.mojo)
     "dataset": 4,
     "video/__init__": 4, "video/decode": 4,
     "video/decoder": 3.5,             # F-240: the one decode path, over nvdec or a decoder plugin

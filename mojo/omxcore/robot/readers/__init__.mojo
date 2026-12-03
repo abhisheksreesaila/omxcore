@@ -10,12 +10,14 @@ LeRobot reader opens it and says why it is not a LeRobot dataset (the errors omx
 its tables meet the same checks (`check_tables`: the columns every reader hands over).
 """
 from ..dataset import Dataset
+from ..errors import fail, OMX_E_ARG
 from .lerobot import open_lerobot
-from .reader import open_with_plugin, pick_reader, find_reader, check_episodes_meta
+from .mcap import open_mcap, read_mcap_topic
+from .reader import open_with_plugin, pick_reader, find_reader, check_episodes_meta, check_tables
 
 
 def open_dataset(path: String, reader: String = "auto", options_json: String = "") raises -> Dataset:
-    """The dataset at `path`, read by `reader` ("auto", "lerobot" or a registered reader plugin's name; OMX_E_PLUGIN for none)."""
+    """The dataset at `path`, read by `reader` ("auto", "lerobot", "mcap" or a registered reader plugin's name; OMX_E_PLUGIN for none)."""
     var want = reader if reader.byte_length() > 0 else String("auto")
     var root = String(path)
     while root.byte_length() > 1 and root.endswith("/"):
@@ -23,8 +25,14 @@ def open_dataset(path: String, reader: String = "auto", options_json: String = "
         root = cut
     var e = pick_reader(root) if want == "auto" else find_reader(want)
     if e.name == "lerobot" and e.source == "builtin":
+        if options_json.byte_length() > 0 and options_json != "{}":
+            raise fail(OMX_E_ARG, "reader `lerobot` takes no options")
         var ds = open_lerobot(root)
         check_episodes_meta(ds, "lerobot")
+        return ds^
+    if e.name == "mcap" and e.source == "builtin":
+        var ds = open_mcap(root, options_json)
+        check_tables(ds, "mcap")
         return ds^
     return open_with_plugin(e, root, options_json)
 

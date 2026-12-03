@@ -243,6 +243,32 @@ def windows(source: Any, deltas: "Sequence[float] | np.ndarray", *, anchors: Any
     return out if dictionary else _plain_text(out)
 
 
+def read_mcap(path: str | os.PathLike, topic: str, *, start_ns: int | None = None, end_ns: int | None = None,
+              dictionary: bool = False) -> "pa.Table":
+    """Read one ROS 2 topic `topic` directly from a `.mcap` bag (`omx_mcap_topic_table`, F-250) into a typed `pyarrow.Table`
+    (`TIMESTAMP[ns]` `log_time` / `publish_time` / `header_stamp` plus `VECTOR` / `INT` / `TEXT` message columns), pruning
+    chunks and `MessageIndex` ranges outside `[start_ns, end_ns)` in place without decompressing skipped chunks.
+
+    >>> import pathlib, struct, tempfile
+    >>> s = lambda x: struct.pack("<I", len(x)) + x
+    >>> rec = lambda op, b: bytes([op]) + struct.pack("<Q", len(b)) + b
+    >>> bag = (b"\\x89MCAP0\\r\\n" + rec(1, s(b"") + s(b""))
+    ...        + rec(3, struct.pack("<H", 1) + s(b"geometry_msgs/Twist") + s(b"json") + s(b""))
+    ...        + rec(4, struct.pack("<HH", 1, 1) + s(b"/cmd_vel") + s(b"json") + struct.pack("<I", 0))
+    ...        + rec(5, struct.pack("<HIQQ", 1, 0, 1000, 1000) + b'{"linear":{"x":1.5,"y":0,"z":0}}')
+    ...        + rec(2, b"\\x00" * 20) + b"\\x89MCAP0\\r\\n")
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     p = pathlib.Path(tmp) / "demo.mcap"
+    ...     _ = p.write_bytes(bag)
+    ...     robot.read_mcap(p, "/cmd_vel").column("linear").to_pylist()
+    [[1.5, 0.0, 0.0]]
+    """
+    from . import _lib
+    from .dataset import _plain_text
+    out = _lib.read_mcap_topic(path, topic, start_ns=start_ns, end_ns=end_ns)
+    return out if dictionary else _plain_text(out)
+
+
 _DEPRECATED_ATTRS = {"Index": ("._compat", "Index", "robot.load_index / ds.use_index + ds.search (the native Index: F-237)"),
                      "moments_table": ("._compat", "moments_table", "the native Index (F-237)")}
 _LAZY = {"VectorIndex": "._lib", "Video": "._lib", "load_embedder": ".plugins"}
@@ -272,6 +298,7 @@ __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorInde
            "embed",                                                                        # F-239
            "sql",                                                                          # F-245
            "windows",                                                                      # F-249
+           "read_mcap",                                                                    # F-250
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            "PluginNotFoundError", "PluginContractError",                                   # F-236c

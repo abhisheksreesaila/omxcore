@@ -533,6 +533,8 @@ def _add_builtins(r: _RegP):
         nv.codecs = _own(NVDEC_CODECS)                    # a header-only entry has no table to read it from (F-240)
         nv.json = _c_copy(_info_json(nv))
         _add(r, nv^)
+        _add(r, _check_descriptor(_builtin(KIND_READER, "mcap", "builtin (ROS 2 MCAP v0)", CAP_THREAD_SAFE),
+                                  "builtin", String()))
     except e:
         r[].refused.append(Refusal(String(), 0, String(), _reason(e)))
 

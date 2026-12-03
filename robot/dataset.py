@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 # `episode` (a search result).
 Episodes = Union[int, Sequence[int], np.ndarray, pa.Table, pa.RecordBatch]
 
-READERS = ("lerobot",)                   # the built-in reader; reader plugins are the registry's (F-241: robot.plugins.list("reader"))
+READERS = ("lerobot", "mcap")            # built-in readers; reader plugins are the registry's (F-241/F-250: robot.plugins.list("reader"))
 DECODERS = ("nvdec",)                    # the built-in decoder; decoder plugins are the registry's (F-240: robot.plugins.list("decoder"))
 _NOT_V3 = re.compile(r"LeRobot \S+ is not v3")
 _SIZE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", re.I)
@@ -70,10 +70,12 @@ def _resolve_device(device: str) -> str:
     return "cuda:0"
 
 
-def open(source: str | os.PathLike, *, reader: str = "auto", revision: str | None = None, download: bool = True,
-         device: str = "auto", gpu_budget: int | str | None = None) -> "Dataset":
-    """Open a robot dataset where it sits: a local folder, or a Hugging Face repo id (`"lerobot/svla_so100_pickplace"`),
-    resolved from the Hugging Face cache, else downloaded once into it (`download=True`, through huggingface_hub).
+def open(source: str | os.PathLike, *, reader: str = "auto", options: dict[str, object] | str | None = None,
+         revision: str | None = None, download: bool = True, device: str = "auto",
+         gpu_budget: int | str | None = None) -> "Dataset":
+    """Open a robot dataset where it sits: a local folder, a ROS 2 `.mcap` bag file, or a Hugging Face repo id
+    (`"lerobot/svla_so100_pickplace"`), resolved from the Hugging Face cache, else downloaded once into it
+    (`download=True`, through huggingface_hub).
 
     >>> ds = robot.open("lerobot/svla_so100_pickplace")
     >>> ds
@@ -84,13 +86,16 @@ def open(source: str | os.PathLike, *, reader: str = "auto", revision: str | Non
     Traceback (most recent call last):
     omxcore.robot.errors.FileError: OMX_E_IO: ...
 
-    `reader` (F-241): "auto" (every registered reader's probe; the built-in LeRobot v3 reader claims a folder with
-    meta/info.json, and Python reader plugins, plugins/aloha_hdf5 among them, are registered first), "lerobot", or a reader
-    plugin's name (`robot.plugins.list("reader")`). `device`: the default of every verb, "auto" (the GPU when the
-    engine has one, else the CPU), "cpu", "cuda" / "cuda:0". `gpu_budget`: the most GPU memory one decode may hand back, in
-    bytes or "4G" (default: $OMXCORE_GPU_BUDGET, else the engine's rule, 90% of the free memory). Raises FileError (missing,
-    not cached and no download), FormatError / VersionError (not a LeRobot v3 dataset; a reader's tables missing a column),
-    PluginNotFoundError (no reader of that name), PluginError (a reader breaking its contract).
+    `reader` (F-241 / F-250): "auto" (every registered reader's probe; the built-in LeRobot v3 reader claims a folder with
+    meta/info.json, the built-in `"mcap"` reader claims `.mcap` bags and folders of `.mcap` bags, and Python reader plugins,
+    plugins/aloha_hdf5 among them, are registered first), `"lerobot"`, `"mcap"`, or a reader plugin's name
+    (`robot.plugins.list("reader")`). `options`: optional reader options dict or JSON string (for `"mcap"`: `fps`,
+    `spine_topic`, `topics`, `feature_map`, `direction`, `tolerance_s`, `start_ns`, `end_ns`, `robot_type`, `task`).
+    `device`: the default of every verb, "auto" (the GPU when the engine has one, else the CPU), "cpu", "cuda" / "cuda:0".
+    `gpu_budget`: the most GPU memory one decode may hand back, in bytes or "4G" (default: $OMXCORE_GPU_BUDGET, else the
+    engine's rule, 90% of the free memory). Raises FileError (missing, not cached and no download), FormatError / VersionError
+    (not a LeRobot v3 dataset; a reader's tables missing a column), PluginNotFoundError (no reader of that name), PluginError
+    (a reader breaking its contract).
 
     A reader plugin by name: `robot.open("data/aloha_sim_insertion", reader="aloha_hdf5")` (episode_*.hdf5 files,
     plugins/aloha_hdf5).
@@ -107,11 +112,12 @@ def open(source: str | os.PathLike, *, reader: str = "auto", revision: str | Non
         except PluginNotFoundError as e:
             have = ", ".join(p.name for p in plugins.list("reader"))
             raise PluginNotFoundError(f"no reader `{reader}` (readers: {have}): {e.message}", hint=e.hint) from None
-    elif reader == "auto" and not (Path(root) / "meta" / "info.json").is_file():
+    elif reader == "auto" and not (Path(root) / "meta" / "info.json").is_file() \
+            and not (Path(root).is_file() and Path(root).suffix.lower() == ".mcap"):
         from . import plugins
         plugins._scan_python()                     # the Python readers registered, so the engine's probe sees them
     try:
-        h = _lib.Dataset(root, reader=None if reader == "auto" and not _lib.has_readers() else reader)
+        h = _lib.Dataset(root, reader=None if reader == "auto" and not _lib.has_readers() else reader, options=options)
     except UnsupportedError as e:
         if not _NOT_V3.search(e.message):
             raise

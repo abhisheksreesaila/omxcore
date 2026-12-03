@@ -129,6 +129,7 @@ struct Dataset(Movable):
     var info_json: String            # the reader's info JSON (LeRobot: meta/info.json's text)
     var own_reader: Int              # an OWN_FRAMES reader plugin's descriptor (0: the frames are decoded from the video refs)
     var own_source: Int              # its open source (closed with the Dataset)
+    var source_file: String          # F-250: real path of the source file when opened from a single file (e.g. a .mcap bag); "" for folders
     var _lazy: ArcPointer[_LazyState]
 
     def __init__(out self, root: String, var trust: FileTrust):
@@ -165,6 +166,7 @@ struct Dataset(Movable):
         self.info_json = String()
         self.own_reader = 0
         self.own_source = 0
+        self.source_file = String()
         self._lazy = ArcPointer(_LazyState())
 
     def __del__(deinit self):

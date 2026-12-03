@@ -55,7 +55,7 @@ from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
 from std.ffi import external_call
 from std.math import sqrt
-from ..table import Table, SharedTable, INT, DECIMAL, TEXT, FLOAT, BOOL, VECTOR, F32_COLUMN, take_rows
+from ..table import Table, SharedTable, INT, DECIMAL, TEXT, FLOAT, BOOL, VECTOR, TIMESTAMP, F32_COLUMN, take_rows
 from ..table import VEC_F64, VEC_I64, VEC_F64_C11
 from ..parquet import write_parquet, ParquetStyle
 from ..floatfmt import float_text
@@ -116,9 +116,9 @@ def _exportable(ds: LeRobotDataset) raises:
         raise fail(OMX_E_UNSUPPORTED, "export: dataset `" + ds.repo + "` was read by reader `" + ds.reader + "`, which decodes its own " +
                    "frames: there is no video to keep, and export never re-encodes", hint="export a LeRobot dataset; writing the frames as " +
                    "new video is not built yet")
-    if ds.reader != "lerobot":
+    if ds.reader != "lerobot" and ds.reader != "mcap":
         raise fail(OMX_E_UNSUPPORTED, "export: dataset `" + ds.repo + "` was read by reader `" + ds.reader + "`: export writes LeRobot " +
-                   "v3 from a LeRobot dataset's own files only (yet)")
+                   "v3 from a LeRobot or MCAP dataset only (yet)")
 
 
 def _frames_for(ds: LeRobotDataset, episodes: List[Int]) raises -> SharedTable:
@@ -127,6 +127,8 @@ def _frames_for(ds: LeRobotDataset, episodes: List[Int]) raises -> SharedTable:
             _ = ds.episode_row(e)
         except err:
             raise _export_ctx(err, OMX_E_ARG)
+    if ds.reader != "lerobot":
+        return ds.frames_table()
     try:
         return lerobot_episode_frames(ds, episodes)
     except err:
@@ -319,7 +321,10 @@ def check_out_folder(ds: LeRobotDataset, dest: String) raises -> String:
     if tail.byte_length() > 0:
         full = (real if real != "/" else String()) + tail
     var root = ds.real_root
-    if full == root or (root != "/" and full.startswith(root + "/")) or root == "/":
+    if ds.source_file.byte_length() > 0:
+        if full == ds.source_file or full.startswith(ds.source_file + "/") or full == "/":
+            raise fail(OMX_E_ARG, "export: `" + o + "` is inside the dataset `" + ds.repo + "` (`" + ds.source_file + "`): write the export somewhere else")
+    elif full == root or (root != "/" and full.startswith(root + "/")) or root == "/":
         raise fail(OMX_E_ARG, "export: `" + o + "` is inside the dataset `" + ds.repo + "` (`" + root + "`): write the export somewhere else")
     return o
 
@@ -475,11 +480,11 @@ def _write_new_text(path: String, text: String) raises:
         raise e^
 
 
-def _write_new_parquet(path: String, t: Table, style: ParquetStyle) raises:
+def _write_new_parquet(path: String, t: Table, style: ParquetStyle, extra: List[String] = List[String]()) raises:
     """`t` as the new Parquet file `path` (write_parquet writes a new temporary name and renames it into place)."""
     _fresh(path)
     try:
-        write_parquet(path, t, style=style)
+        write_parquet(path, t, style=style, extra=extra)
     except e:
         var m = String(e)                                # (F-231f: the writer's message names the file already: once, not twice)
         raise fail(OMX_E_IO, E_IO + (m if ("`" + path + "`") in m else "writing `" + path + "`: " + m))
@@ -617,7 +622,7 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
     var t_start = perf_counter_ns()
     var o = check_out_folder(ds, dest)
     var info_path = ds.root + "/meta/info.json"
-    var info = parse_json(_read_input(ds, info_path))
+    var info = parse_json(_read_input(ds, info_path)) if ds.reader == "lerobot" else parse_json(ds.info_json)
     var root = info.root()
     var data_tpl = String("data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet")
     var dp = info.get(root, "data_path")
@@ -674,7 +679,8 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
             vid_real.append(real)
             vid_cam.append(cam)
     var tasks_src = ds.root + "/meta/tasks.parquet"
-    _check_input(ds, tasks_src)
+    if ds.reader == "lerobot":
+        _check_input(ds, tasks_src)
 
     # the data rows, renumbered
     var all_rows = List[Int]()
@@ -684,6 +690,17 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
         all_rows.extend(p.rows.copy())
     starts.append(len(all_rows))
     var data = take_rows(fr, all_rows, src_cols)
+    if ds.reader != "lerobot":
+        for c in range(data.columns()):
+            var cname = data.name(c)
+            if cname != "episode_index" and cname != "index" and data.cols[c].nulls > 0:
+                raise fail(OMX_E_ARG, "export: column `" + cname + "` holds " + String(data.cols[c].nulls) +
+                           " NULL value" + ("s" if data.cols[c].nulls != 1 else "") +
+                           ": LeRobot v3 Parquet feature columns cannot contain NULLs",
+                           "open the dataset with options={\"drop_incomplete\": True} or options={\"direction\": \"nearest\"}")
+            if data.cols[c].kind == TIMESTAMP:
+                data.cols[c].kind = INT
+                data.cols[c].scale = 0
     var d_ei = data.column("episode_index")
     var d_ix = data.index("index")
     var d_fi = data.column("frame_index")
@@ -715,7 +732,7 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
         for st in _stat_names():
             cam_names.append("stats/" + cam + "/" + st)
     var cam_t = Table.empty()
-    if len(ds.cameras) > 0:
+    if ds.reader == "lerobot" and len(ds.cameras) > 0:
         try:
             cam_t = episode_stats(ds, cam_names)
         except e:
@@ -879,7 +896,7 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
     var stats = String("{")
     var first = True
     var src_stats = ds.root + "/meta/stats.json"
-    if _lexists(src_stats):                              # (read through the trust rule: a link outside the dataset is refused)
+    if ds.reader == "lerobot" and _lexists(src_stats):   # (read through the trust rule: a link outside the dataset is refused)
         var sj = parse_json(_read_input(ds, src_stats))
         if sj.kind(sj.root()) == J_OBJ:
             for i in range(sj.size(sj.root())):
@@ -975,13 +992,33 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
         res.frames = data.rows()
         _write_new_parquet(data_out, data, ParquetStyle.like_pyarrow())
         _write_new_parquet(stage + "/meta/episodes/chunk-000/file-000.parquet", e, ParquetStyle.like_pyarrow(["tasks"]))
-        var tf = _open_input(ds, tasks_src)
-        try:
-            _copy_new(ds.trust.read_path(tf, tasks_src), tasks_src, stage + "/meta/tasks.parquet")
-        except err:
+        if ds.reader == "lerobot":
+            var tf = _open_input(ds, tasks_src)
+            try:
+                _copy_new(ds.trust.read_path(tf, tasks_src), tasks_src, stage + "/meta/tasks.parquet")
+            except err:
+                close_quietly(tf)
+                raise err^
             close_quietly(tf)
-            raise err^
-        close_quietly(tf)
+        else:
+            var tk_out = Table()
+            var tk_i = tk_out.add_column("task_index", INT)
+            var tk_s = tk_out.add_column("__index_level_0__", TEXT)
+            var src_ti = ds.tasks.column("task_index")
+            var src_ts = ds.tasks.column("task")
+            for tr in range(ds.tasks.rows()):
+                if ds.tasks.is_null(src_ti, tr):
+                    tk_out.append_null(tk_i)
+                else:
+                    tk_out.append(tk_i, ds.tasks.get(src_ti, tr))
+                if ds.tasks.is_null(src_ts, tr):
+                    tk_out.append_null(tk_s)
+                else:
+                    tk_out.append_text(tk_s, ds.tasks.text_of(src_ts, Int(ds.tasks.get(src_ts, tr))))
+            var pmeta = List[String]()
+            pmeta.append("pandas")
+            pmeta.append('{"index_columns": ["__index_level_0__"], "column_indexes": [{"name": null, "field_name": null, "pandas_type": "unicode", "numpy_type": "object", "metadata": {"encoding": "UTF-8"}}], "columns": [{"name": "task_index", "field_name": "task_index", "pandas_type": "int64", "numpy_type": "int64", "metadata": null}, {"name": null, "field_name": "__index_level_0__", "pandas_type": "unicode", "numpy_type": "object", "metadata": null}], "creator": {"library": "pyarrow", "version": "20.0.0"}, "pandas_version": "2.2.3"}')
+            _write_new_parquet(stage + "/meta/tasks.parquet", tk_out, ParquetStyle.like_pyarrow(), extra=pmeta)
         _write_new_text(stage + "/meta/stats.json", stats)
         _write_new_text(stage + "/meta/info.json", text)
         _move_in(stage, o)

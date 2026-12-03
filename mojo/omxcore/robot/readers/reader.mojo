@@ -41,6 +41,7 @@ from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR, J_NULL
 from ..plugins import (ReaderEntry, reader_entries, plugin_call_begin, plugin_call_end, plugin_check, plugin_message, utf8_clean,
                        CAP_OWN_FRAMES, CAP_VIDEO_REFS, KIND_READER)
 from ..errors import fail, within, code_of, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_PLUGIN
+from .mcap import probe_mcap
 
 comptime MAX_INFO_BYTES = 1 << 20      # a reader's info JSON
 comptime TABLES = 3
@@ -558,6 +559,8 @@ def pick_reader(path: String) raises -> ReaderEntry:
             s = 100 if isfile(path + "/meta/info.json") else 0
             if s == 100 and best < 100:
                 return es[i].copy()                      # (nothing can score above it, and ties go to the earlier)
+        elif es[i].name == "mcap" and es[i].source == "builtin":
+            s = probe_mcap(path)
         elif es[i].table:
             s = probe(es[i], path)
         if s > best:

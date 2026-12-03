@@ -118,6 +118,11 @@ _F249_SIG = {
     "omx_dataset_windows": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p, C.c_int64, C.c_void_p, C.c_char_p, C.c_char_p, C.c_double, C.c_int64, C.c_int64, C.c_void_p]),
     "omx_asof_windows": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_void_p, C.c_int64, C.c_char_p, C.c_char_p, C.c_void_p, C.c_int64, C.c_double, C.c_int64, C.c_int64, C.c_void_p]),
 }
+# ---- native MCAP reader & reader options (F-250)
+_F250_SIG = {
+    "omx_dataset_open_options": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_char_p, C.c_void_p]),
+    "omx_mcap_topic_table": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_int32, C.c_int64, C.c_int32, C.c_int64, C.c_void_p, C.c_void_p, C.c_void_p]),
+}
 
 
 def has_readers() -> bool:
@@ -197,7 +202,7 @@ def lib() -> C.CDLL:
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
     for name, (res, args) in (list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()) + list(_READER_SIG.items())
-                              + list(_F245_SIG.items()) + list(_F249_SIG.items())):  # F-238, F-240, F-241, F-245, F-249
+                              + list(_F245_SIG.items()) + list(_F249_SIG.items()) + list(_F250_SIG.items())):
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
@@ -951,23 +956,70 @@ def windows(source, deltas, *, anchors=None, by=None, time: str = "timestamp", c
         return r.to_arrow(copy=copy)
 
 
+def read_mcap_result(path, topic: str, *, start_ns: int | None = None, end_ns: int | None = None) -> tuple[Result, int, int]:
+    """F-250: read one ROS 2 topic from an `.mcap` bag (`omx_mcap_topic_table`), returning `(Result, chunks_total, chunks_read)`."""
+    L = lib()
+    if not hasattr(L, "omx_mcap_topic_table"):
+        raise ImportError(f"{library_path()} has no omx_mcap_topic_table (built before F-250): rebuild it with "
+                          "`pixi run bash scripts/build_robot_capi.sh`")
+    if not isinstance(topic, str) or not topic:
+        raise ArgError(f"topic must be a non-empty str, got {topic!r}")
+    has_s = 0 if start_ns is None else 1
+    has_e = 0 if end_ns is None else 1
+    s_ns = 0 if start_ns is None else int(start_ns)
+    e_ns = 0 if end_ns is None else int(end_ns)
+    tot = C.c_int64(0)
+    rd = C.c_int64(0)
+    out = C.c_void_p()
+    _check(L.omx_mcap_topic_table(os.fsencode(path), topic.encode(), has_s, s_ns, has_e, e_ns,
+                                  C.byref(tot), C.byref(rd), C.byref(out)))
+    return Result(out), int(tot.value), int(rd.value)
+
+
+def read_mcap_topic(path, topic: str, *, start_ns: int | None = None, end_ns: int | None = None,
+                    copy: bool = False, return_stats: bool = False):
+    """F-250: read one ROS 2 topic from an `.mcap` bag as a `pyarrow.Table` (or `(table, {"chunks_total", "chunks_read"})`)."""
+    res, tot, rd = read_mcap_result(path, topic, start_ns=start_ns, end_ns=end_ns)
+    with res:
+        tbl = res.to_arrow(copy=copy)
+    if return_stats:
+        return tbl, {"chunks_total": tot, "chunks_read": rd}
+    return tbl
+
+
 class Dataset(_Handle):
-    """`omx_dataset`: a robot dataset opened where it sits (LeRobot v3 built in, or a reader plugin's, F-241); SQL over its tables
+    """`omx_dataset`: a robot dataset opened where it sits (LeRobot v3 and MCAP built in, or a reader plugin's, F-241/F-250); SQL over its tables
     ("episodes", "frames", "tasks") and frames decoded through its video reference columns (or by the reader plugin, OWN_FRAMES).
     One decoder per MP4 file is kept (at most 16 at once, the least recently used closed first) until close().
 
     The C handle is one thread at a time (docs/c-api.md): every C call on it, close() too, runs under this object's lock
     (`locked()`), so threads may share one Dataset (F-239b: two threads' embeds on one handle crashed the process)."""
 
-    def __init__(self, path, reader: str | None = None):
+    def __init__(self, path, reader: str | None = None, options: str | dict | None = None):
         self._mutex = threading.RLock()
         h = C.c_void_p()
-        if reader is None or reader == "auto" and not hasattr(lib(), "omx_dataset_open_with"):
-            _check(lib().omx_dataset_open(str(path).encode(), C.byref(h)))
+        opts_b: bytes | None = None
+        if options is not None:
+            if isinstance(options, str):
+                opts_b = options.encode()
+            elif isinstance(options, dict):
+                import json
+                opts_b = json.dumps(options).encode()
+            else:
+                raise ArgError(f"options must be a dict, JSON string, or None, got {type(options).__name__}")
+        L = lib()
+        if opts_b:
+            if not hasattr(L, "omx_dataset_open_options"):
+                raise ImportError(f"{library_path()} has no omx_dataset_open_options (built before F-250): rebuild it with "
+                                  "`pixi run bash scripts/build_robot_capi.sh`")
+            r_b = b"auto" if reader is None else str(reader).encode()
+            _check(L.omx_dataset_open_options(str(path).encode(), r_b, opts_b, C.byref(h)))
+        elif reader is None or reader == "auto" and not hasattr(L, "omx_dataset_open_with"):
+            _check(L.omx_dataset_open(str(path).encode(), C.byref(h)))
         else:
-            if not hasattr(lib(), "omx_dataset_open_with"):
+            if not hasattr(L, "omx_dataset_open_with"):
                 raise ArgError(f"this library predates reader plugins (F-241): reader `{reader}`")
-            _check(lib().omx_dataset_open_with(str(path).encode(), str(reader).encode(), C.byref(h)))
+            _check(L.omx_dataset_open_with(str(path).encode(), str(reader).encode(), C.byref(h)))
         self._h = h
         self.path = str(path)
         self.name = None                      # the name errors use for the dataset (the facade's repo id), else the folder's
@@ -975,7 +1027,7 @@ class Dataset(_Handle):
 
     @property
     def reader(self) -> str:
-        """The reader that filled the dataset: "lerobot", or a reader plugin's name."""
+        """The reader that filled the dataset: "lerobot", "mcap", or a reader plugin's name."""
         if not hasattr(lib(), "omx_dataset_reader"):
             return "lerobot"
         with self.locked() as h:
@@ -1032,7 +1084,7 @@ class Dataset(_Handle):
 
     def _python_reader(self) -> bool:
         try:
-            return self._reader_name != "lerobot"     # (read at open: nothing is imported while the interpreter exits)
+            return self._reader_name not in ("lerobot", "mcap")  # (read at open: nothing is imported while the interpreter exits)
         except Exception:
             return True
 

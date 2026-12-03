@@ -36,7 +36,7 @@ from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USA
 from std.os.path import isfile, isdir
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
 from omxcore.robot.readers.lerobot import open_lerobot
-from omxcore.robot.readers import open_dataset
+from omxcore.robot.readers import open_dataset, read_mcap_topic
 from omxcore.bind import Catalog
 from omxcore.planner import PlannerOptions
 from omxcore.query import CPU, GPU, AUTO
@@ -2387,23 +2387,64 @@ from omxcore.arrowc import import_stream as _arrow_import, release_stream as _ar
 from omxcore.robot.dataset import own_frames_at
 
 
+def _dataset_open_impl(who: String, path: Int, reader: Int, options_json: Int, out_handle: Int) -> Int32:
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, who + ": out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if path == 0:
+        return _set_error(OMX_E_ARG, who + ": path is NULL")
+    var p = _c_text(path)
+    var r = String("auto") if reader == 0 else _c_text(reader)
+    var opts = String() if options_json == 0 else _c_text(options_json)
+    if not isdir(p) and not isfile(p):
+        return _set_error(OMX_E_IO, who + ": `" + p + "` is not a folder or a file this process can read")
+    _runtime()
+    try:
+        var ds = open_dataset(p, r, opts)
+        _put_box(_Dataset(ds^), out_handle)
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FORMAT)
+
+
 @export
 def omx_dataset_open_with(path: Int, reader: Int, out_handle: Int) abi("C") -> Int32:
     """The dataset at `path` (a folder, or a file a reader plugin opens) read by `reader` (NULL or "auto": the reader that claims
-    it; "lerobot"; a registered reader plugin's name: OMX_E_PLUGIN for none)."""
+    it; "lerobot"; "mcap"; a registered reader plugin's name: OMX_E_PLUGIN for none)."""
+    return _dataset_open_impl("omx_dataset_open_with", path, reader, 0, out_handle)
+
+
+@export
+def omx_dataset_open_options(path: Int, reader: Int, options_json: Int, out_handle: Int) abi("C") -> Int32:
+    """F-250: as `omx_dataset_open_with`, forwarding `options_json` (NULL or "" for defaults) to the reader."""
+    return _dataset_open_impl("omx_dataset_open_options", path, reader, options_json, out_handle)
+
+
+@export
+def omx_mcap_topic_table(path: Int, topic: Int, has_start: Int32, start_ns: Int64, has_end: Int32, end_ns: Int64,
+                         out_chunks_total: Int, out_chunks_read: Int, out_handle: Int) abi("C") -> Int32:
+    """F-250: read one ROS 2 topic `topic` from `.mcap` bag `path` into `*out_handle` with chunk + `MessageIndex` time pruning."""
     if out_handle == 0:
-        return _set_error(OMX_E_ARG, "omx_dataset_open_with: out is NULL")
+        return _set_error(OMX_E_ARG, "omx_mcap_topic_table: out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
+    if out_chunks_total != 0:
+        _I64(unsafe_from_address=out_chunks_total)[] = 0
+    if out_chunks_read != 0:
+        _I64(unsafe_from_address=out_chunks_read)[] = 0
     if path == 0:
-        return _set_error(OMX_E_ARG, "omx_dataset_open_with: path is NULL")
+        return _set_error(OMX_E_ARG, "omx_mcap_topic_table: path is NULL")
+    if topic == 0:
+        return _set_error(OMX_E_ARG, "omx_mcap_topic_table: topic is NULL")
     var p = _c_text(path)
-    var r = String("auto") if reader == 0 else _c_text(reader)
-    if not isdir(p) and not isfile(p):
-        return _set_error(OMX_E_IO, "omx_dataset_open_with: `" + p + "` is not a folder or a file this process can read")
+    var t = _c_text(topic)
     _runtime()
     try:
-        var ds = open_dataset(p, r)
-        _put_box(_Dataset(ds^), out_handle)
+        var res = read_mcap_topic(p, t, has_start != 0, start_ns, has_end != 0, end_ns)
+        if out_chunks_total != 0:
+            _I64(unsafe_from_address=out_chunks_total)[] = Int64(res[1])
+        if out_chunks_read != 0:
+            _I64(unsafe_from_address=out_chunks_read)[] = Int64(res[2])
+        _new_result(res[0].copy(), out_handle)
         return OMX_OK
     except e:
         return _fail(e, OMX_E_FORMAT)

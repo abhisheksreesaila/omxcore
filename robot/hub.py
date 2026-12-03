@@ -88,6 +88,8 @@ def resolve(source, revision: str | None = None, download_missing: bool = True) 
     p = Path(os.fspath(source)).expanduser()
     if p.is_dir():
         return p, repo_of_folder(p)
+    if p.is_file():
+        return p, p.name or str(p)
     s = os.fspath(source)
     if not isinstance(s, str) or not is_repo_id(s):
         raise FileError(f"`{s}` is not a folder (nor a Hugging Face repo id `org/name`)")
