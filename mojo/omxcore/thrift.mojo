@@ -68,6 +68,12 @@ struct ThriftWriter(Movable):
         for c in b:
             self.out.append(c)
 
+    def raw_bytes(mut self, id: Int, b: List[UInt8]):
+        self.field(id, T_BINARY)
+        self.varint(UInt64(len(b)))
+        for c in b:
+            self.out.append(c)
+
     def begin_struct(mut self, id: Int):
         """A struct-valued field: its fields follow, then `end_struct`."""
         self.field(id, T_STRUCT)

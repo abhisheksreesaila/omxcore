@@ -116,7 +116,7 @@ def stored(v, t):
     if pa.types.is_date(t):
         return (v - _dt.date(1970, 1, 1)).days
     if pa.types.is_timestamp(t):
-        return (v.replace(tzinfo=None) - _dt.datetime(1970, 1, 1)) // _dt.timedelta(days=1)
+        return pa.scalar(v, type=pa.timestamp("ns", tz=t.tz)).value
     if pa.types.is_boolean(t):
         return int(v)
     return v
@@ -269,11 +269,13 @@ def test_file_with_a_page_index_and_small_pages(dumper, tmp_path):
 
 
 def test_timestamp_in_a_zone_keeps_its_utc_day(dumper, tmp_path):
-    # 2020-01-01 23:30 UTC is 18,262 days after 1970; the zone (isAdjustedToUTC) is only a display hint
+    # 2020-01-01 23:30 UTC is 1,577,921,400,000,000,000 ns after 1970; the zone (isAdjustedToUTC) sets TS_UTC (scale=1)
     t = pa.table({"t": pa.array([_dt.datetime(2020, 1, 1, 23, 30, tzinfo=_dt.timezone.utc)], pa.timestamp("us", tz="Asia/Tokyo"))})
     path = tmp_path / "tz.parquet"
     pq.write_table(t, path)
-    assert mojo_read(dumper, path)[1] == [[18262]]
+    cols, rows = mojo_read(dumper, path)
+    assert cols == [("t", "TIMESTAMP", 1)]
+    assert rows == [[1_577_921_400_000_000_000]]
 
 
 def refuses(dumper, path, *words):
@@ -1358,7 +1360,8 @@ def small_edit_file(path, day_type=None, revenue_type=None, metadata=None, rows=
     r = _random.Random(5)
     days = [_dt.date(2020, 1, 1) + _dt.timedelta(days=i % 300) for i in range(rows)]
     if pa.types.is_timestamp(day_type):
-        day = pa.array([_dt.datetime(d.year, d.month, d.day, 13, 45) for d in days], day_type)
+        tz = _dt.timezone.utc if day_type.tz else None
+        day = pa.array([_dt.datetime(d.year, d.month, d.day, 13, 45, tzinfo=tz) for d in days], day_type)
     else:
         day = pa.array(days, day_type)
     t = pa.table({"region": pa.array([WORDS[i % 3] for i in range(rows)], pa.string()),
@@ -1381,18 +1384,18 @@ def test_saving_keeps_foreign_key_value_metadata(editor, tmp_path):
 
 
 def test_a_type_change_that_keeps_every_value_saves_without_asking(editor, tmp_path):
-    """DECIMAL(9, 2) is held as DECIMAL(18, 2): no value is lost, so save writes it (pandas / pyarrow write decimals at
-    the data's precision, so refusing would refuse most foreign decimal files)."""
+    """DECIMAL(9, 2) is held as DECIMAL(18, 2) and TIMESTAMP(us) as TIMESTAMP(ns): no value is lost, so save writes it."""
     path, out = tmp_path / "d.parquet", tmp_path / "d.out.parquet"
-    small_edit_file(path, revenue_type=pa.decimal128(9, 2))
+    small_edit_file(path, day_type=pa.timestamp("us"), revenue_type=pa.decimal128(9, 2))
     run_edit_probe(editor, path, out, 4)
     saved = pq.read_table(out)
     assert saved.schema.field("revenue").type == pa.decimal128(18, 2)
+    assert saved.schema.field("day").type == pa.timestamp("ns")
     assert len(saved) > 0
 
 
 @pytest.mark.parametrize("column,kind,lost", [
-    ("day", pa.timestamp("us"), "time of day"),
+    ("day", pa.timestamp("us", tz="Asia/Tokyo"), "Asia/Tokyo"),
 ])
 def test_a_save_that_would_lose_what_reading_narrowed_is_refused_unless_allowed(editor, tmp_path, column, kind, lost):
     path, out = tmp_path / "n.parquet", tmp_path / "n.out.parquet"
@@ -1404,7 +1407,7 @@ def test_a_save_that_would_lose_what_reading_narrowed_is_refused_unless_allowed(
     assert not out.exists() and not list(tmp_path.glob("*.tmp"))        # nothing written, no temp file left
     run_edit_probe(editor, path, out, 4, "allow")
     saved = pq.read_table(out)
-    assert saved.schema.field(column).type == (pa.date32() if column == "day" else pa.decimal128(18, 2))
+    assert saved.schema.field(column).type == (pa.timestamp("ns", tz="UTC") if column == "day" else pa.decimal128(18, 2))
 
 
 @pytest.fixture(scope="module")

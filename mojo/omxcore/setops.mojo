@@ -1,7 +1,7 @@
 """UNION ALL (F-159): two result tables as one. The columns are matched by position and named by the first table; a column the two tables type alike is
 copied; INT with DECIMAL is a DECIMAL, DECIMALs of two scales the larger scale, a number with a FLOAT a FLOAT (DuckDB's rule); any other pair raises. A TEXT
 column keeps the first table's dictionary and adds the second's new words to it, so the codes of the first table stay and the second's are mapped once per word."""
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, ColumnKind
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, ColumnKind
 from .sql import sql_error
 from .query import OVERFLOW_MESSAGE
 from .bind import pow10_checked, decimal_to_float, kind_name
@@ -18,7 +18,11 @@ def _result_kind(ka: ColumnKind, sa: Int, kb: ColumnKind, sb: Int, c: Int, line:
             return (DECIMAL.value, max(sa, sb))
         if ka == FLOAT:
             return (FLOAT.value, 0)
-        return (ka.value, 0)
+        if ka == TIMESTAMP:
+            if sa == sb:
+                return (TIMESTAMP.value, sa)
+        else:
+            return (ka.value, 0)
     if _numeric(ka) and _numeric(kb):
         if ka == FLOAT or kb == FLOAT:
             return (FLOAT.value, 0)
@@ -35,6 +39,8 @@ def _convert(v: Int64, kind: ColumnKind, scale: Int, to_kind: Int, to_scale: Int
             return v
         var f = Float64(v) if kind == INT else decimal_to_float(v, scale)
         return Int64(f.to_bits())
+    if to_kind != DECIMAL.value:
+        return v
     var m = pow10_checked(to_scale - (scale if kind == DECIMAL else 0))
     var r = v * m
     if v != 0 and r // v != m:

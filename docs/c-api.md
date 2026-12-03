@@ -210,6 +210,8 @@ size, and from then on the getters report it:
 another. `omx_sql(query, table_names, tables, n_tables, params, param_lens, n_params, &r)` (F-245; Python `robot.sql`) runs
 the same SQL without a dataset over `n_tables` named `omx_result` handles (imported via `omx_result_from_arrow_stream` or
 shared from an existing result) and/or Parquet, CSV and TSV files named directly in `FROM` / `JOIN` (`FROM 'moments.parquet'`).
+`omx_dataset_sql_device` and `omx_sql_device` (F-249) take an explicit `device` (`OMX_DEVICE_AUTO`, `OMX_DEVICE_CPU` or
+`OMX_DEVICE_GPU`) to steer GPU-capable SQL operators such as parallel binary-search `ASOF JOIN ... ON ... [BY ...] [TOLERANCE ...]`.
 Vector columns support nearest-k by row (`dot(v, ?)`), best row per group (`max(dot(v, ?)) ... GROUP BY g`), and group mean
 (`dot(mean_by(v, g), ?)`, `dot(unit_mean(v), ?)`, and scalar `VECTOR` subqueries `(SELECT group_vector(v, g) FROM ...)`), plus
 1-based / negative element subscripting (`v[i]`, `array_extract(v, i)`), `length(v)` / `vector_dim(v)`, `list_avg` / `list_min` /
@@ -219,11 +221,21 @@ A query the SQL front end refuses (syntax, an unknown name, a parameter of the w
 raises while running the query `OMX_E_FAILED`. `omx_dataset_table(d, "frames", &r)` hands one of
 the tables itself out as a result, shared, no copy.
 
+**`delta_timestamps` horizon windows** (F-249). `omx_dataset_windows(d, deltas_sec, n_deltas, columns, n_columns, anchors,
+by_col, time_col, tolerance_sec, direction, device, &r)` and `omx_asof_windows(source, anchors, deltas_sec, n_deltas, by_col,
+time_col, columns, n_columns, tolerance_sec, direction, device, &r)` (Python `ds.windows` and `robot.windows`) expand `N`
+anchor rows across `n_deltas` offsets in seconds (e.g. `{-0.2, -0.1, 0.0}`), clamping each target `t + delta` into its
+partition's `[ep_min, ep_max]` span in the source table as LeRobot's `delta_timestamps` does and matching via parallel binary
+search (`OMX_ASOF_BACKWARD`, `OMX_ASOF_FORWARD` or `OMX_ASOF_NEAREST`) on CPU or GPU (`OMX_DEVICE_AUTO` / `_CPU` / `_GPU`).
+The result holds `N * n_deltas` rows in `(anchor_row, step)` order with `is_pad` (`1` when clamped or past `tolerance_sec >= 0`)
+and any `VECTOR(D)` columns laid out contiguously as `[N, n_deltas, D]`.
+
 **Results** (`omx_result`) are read column by column into your buffers, nothing to parse. This was chosen over Arrow IPC
 bytes: no flatbuffers to write or read, every value is a plain C array, and a client in any language needs a dozen
 calls, not an Arrow library. `omx_result_rows`, `omx_result_columns`, `omx_result_column_name / kind / scale / dim`,
 then per column: `omx_result_valid` (1 a value, 0 NULL), `omx_result_int64` (INT; DECIMAL as the scaled integer; DATE as
-days since 1970; BOOL 0 / 1; TEXT as dictionary codes, with `omx_result_word_count` / `omx_result_word(code)` for the
+days since 1970; TIMESTAMP as nanoseconds since 1970, `scale == 1` for UTC and `0` for naive; BOOL 0 / 1; TEXT as
+dictionary codes, with `omx_result_word_count` / `omx_result_word(code)` for the
 words), `omx_result_float64` (FLOAT), `omx_result_vectors` (VECTOR: rows * dim float32, row-major). A buffer is at least
 rows (or rows * dim) values; a smaller one, or a reader of another kind, is `OMX_E_ARG`. A result outlives its dataset.
 For Arrow consumers the same tables also go out zero copy through the Arrow C Data Interface (F-235, the next section).
@@ -325,6 +337,7 @@ header when a program includes that first. The spec: <https://arrow.apache.org/d
 | --- | --- | --- |
 | INT | int64 (`l`) | **zero copy**: the engine's value slots |
 | FLOAT | float64 (`g`) | **zero copy**: the slots hold the float64's bits |
+| TIMESTAMP | timestamp[ns] (`tsn:` / `tsn:UTC`) | **zero copy**: int64 nanoseconds since 1970-01-01 |
 | TEXT | dictionary: int64 indices (`l`) over utf8 words (`u`; large_utf8 `U` past 2^31 - 1 bytes) | indices **zero copy** (the codes); the words copied once a call |
 | VECTOR | fixed_size_list<float32, d> (`+w:d`, child `item` `f`) | **zero copy**: the row-major float32 rows |
 | BOOL | boolean (`b`) | converted: bits from the 0 / 1 slots |

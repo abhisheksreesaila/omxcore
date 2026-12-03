@@ -37,7 +37,7 @@ from std.os import getenv
 from std.sys import CompilationTarget, size_of
 from std.memory import Pointer, UnsafePointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN, VECTOR_MAX_DIM
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC, F32_COLUMN, VECTOR_MAX_DIM
 
 comptime SCHEMA_BYTES = 72
 comptime ARRAY_BYTES = 80
@@ -290,6 +290,8 @@ def format_of(t: SharedTable, c: Int) -> String:
         return "d:38," + String(t.scale(c) if k == DECIMAL else 0)
     if k == INT or k == TEXT:
         return "l"
+    if k == TIMESTAMP:
+        return "tsn:UTC" if t.scale(c) == TS_UTC else "tsn:"
     if k == FLOAT:
         return "g"
     if k == DECIMAL:
@@ -335,7 +337,7 @@ def _column_array(a: Int, t: SharedTable, c: Int, start: Int, n: Int) raises:
     var nulls = _nulls(t, c, start, n)
     var vmap = t._table[].cols[c].validity_address() if nulls > 0 else 0       # the engine's bitmap (read only)
     var keep = Optional[SharedTable](t)
-    if (k == INT and not _wide(t, c)) or k == FLOAT or k == TEXT:
+    if (k == INT and not _wide(t, c)) or k == TIMESTAMP or k == FLOAT or k == TEXT:
         var b = _Blocks()
         var data = Int(t.values(c).unsafe_ptr())
         if data == 0:
@@ -652,6 +654,7 @@ comptime _F_TEXT = 9
 comptime _F_DICT = 10
 comptime _F_FSL = 11
 comptime _F_LIST = 12
+comptime _F_TS = 13
 
 
 def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
@@ -835,6 +838,7 @@ struct _Spec(Copyable, Movable):
     var f64: Bool           # a vector's child is float64
     var dim: Int            # a vector's width (0 while a list column has shown no row)
     var scale: Int
+    var ts_mul: Int64       # a timestamp's multiplier to nanoseconds (1, 10^3, 10^6, 10^9)
     var col: Int
     var what: String        # "column `name`", for messages
     var what_kid: String    # "column `name`'s values" (a vector's child) / "'s dictionary"
@@ -866,6 +870,7 @@ struct _Spec(Copyable, Movable):
         self.f64 = False
         self.dim = 0
         self.scale = 0
+        self.ts_mul = 1
         self.col = -1
         self.what = "column `" + name + "`"
         self.what_kid = self.what + "'s values"
@@ -965,6 +970,24 @@ def _spec_of(schema: Int, i: Int, mut why: Int) raises -> _Spec:
         sp.src = _F_DATE32
     elif f == "tdm":
         sp.src = _F_DATE64
+    elif f.startswith("ts"):
+        if f.byte_length() < 4 or String(f[byte=3:4]) != ":":
+            why = IMPORT_MALFORMED
+            raise Error(what + ": timestamp format `" + f + "` is not ts<unit>:<tz>")
+        var u = String(f[byte=2:3])
+        if u == "n":
+            sp.ts_mul = 1
+        elif u == "u":
+            sp.ts_mul = 1_000
+        elif u == "m":
+            sp.ts_mul = 1_000_000
+        elif u == "s":
+            sp.ts_mul = 1_000_000_000
+        else:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": timestamp format `" + f + "` has unknown unit `" + u + "`")
+        sp.src = _F_TS
+        sp.scale = TS_UTC if f.byte_length() > 4 else 0
     elif f == "u" or f == "U":
         sp.src = _F_TEXT
         sp.text_wide = f == "U"
@@ -1001,7 +1024,7 @@ def _spec_of(schema: Int, i: Int, mut why: Int) raises -> _Spec:
         sp.width = 4 if f == "+l" else 8
     else:
         why = IMPORT_UNSUPPORTED
-        raise Error(what + ": Arrow format `" + f + "` is not imported (INT, FLOAT, BOOL, DATE, DECIMAL, TEXT and float vectors are)")
+        raise Error(what + ": Arrow format `" + f + "` is not imported (INT, FLOAT, BOOL, DATE, TIMESTAMP, DECIMAL, TEXT and float vectors are)")
     return sp^
 
 
@@ -1022,6 +1045,8 @@ def _add_column(mut t: Table, mut sp: _Spec, mut why: Int) raises:
             sp.col = t.add_column(sp.name, BOOL)
         elif sp.src == _F_DATE32 or sp.src == _F_DATE64:
             sp.col = t.add_column(sp.name, DATE)
+        elif sp.src == _F_TS:
+            sp.col = t.add_column(sp.name, TIMESTAMP, sp.scale)
         elif sp.src == _F_DEC:
             sp.col = t.add_column(sp.name, DECIMAL, sp.scale)
         else:
@@ -1489,6 +1514,16 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
             if v < 0:
                 why = IMPORT_UNSUPPORTED
                 raise Error(what + ": uint64 value " + String(UInt64(v)) + " is past int64 (an INT is int64)")
+    if src == _F_TS and sp.ts_mul > 1:
+        var lim = Int64.MAX // sp.ts_mul
+        for i in range(n):
+            var k = base + i
+            if valid != 0 and not _bit_at(valid, k):
+                continue
+            var v = _int_at(data, k, 8, True)
+            if v < -lim or v > lim:
+                why = IMPORT_UNSUPPORTED
+                raise Error(what + ": timestamp value " + String(v) + " overflows int64 nanoseconds (TIMESTAMP[ns] covers 1677-09-21 .. 2262-04-11)")
 
 
 def _keep_word(mut t: Table, c: Int, word: String, sp: _Spec, mut bud: _Budget, mut why: Int) raises -> Int:
@@ -1606,6 +1641,8 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
             var ms = _int_at(data, k, 8, True)
             var days = ms // 86400000
             t.cols[c].push(days, True)
+        elif src == _F_TS:
+            t.cols[c].push(_int_at(data, k, 8, True) * sp.ts_mul, True)
         else:                                                   # _F_DEC: 16-byte little-endian integers
             var lo = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 16 * k)[]
             var hi = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 16 * k + 8)[]

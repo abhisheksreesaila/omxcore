@@ -13,10 +13,11 @@ Refused by name: a window function in WHERE, GROUP BY, HAVING or a join conditio
 and a named window; GROUPS frames, RANGE with an offset and EXCLUDE (the parser); a window function that is not in the list of `window.mojo`.
 """
 from .sql import (SqlStatement, SqlExpr, SelectItem, OrderItem, WinSpec, sql_error, lower_ascii, upper_ascii, EXPLAIN_NONE,
-                  X_INT, X_DEC, X_STR, X_NULL, X_TRUE, X_FALSE, X_DATE, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, X_SUBIN, X_EXISTS,
+                  X_INT, X_DEC, X_STR, X_NULL, X_TRUE, X_FALSE, X_DATE, X_TIMESTAMP, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, X_SUBIN, X_EXISTS,
                   X_CASE, X_CAST, X_LIKE, X_DISTINCT, X_INTERVAL, X_ISBOOL, FM_NONE, FM_ROWS)
 from .bind import Catalog, _is_aggregate_name, parse_date_literal
-from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .sqlfn import parse_timestamp_text
+from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, TS_UTC
 from .window import (WinFn, WinGroup, WinOrder, apply_windows, function_name, W_ROW_NUMBER, W_RANK, W_DENSE_RANK, W_PERCENT_RANK, W_CUME_DIST, W_NTILE, W_LAG,
                      W_LEAD, W_FIRST, W_LAST, W_NTH, W_SUM, W_COUNT, W_COUNT_STAR, W_AVG, W_MIN, W_MAX)
 from .sqleval import float_bits
@@ -82,7 +83,7 @@ def _uses_items(k: Int) -> Bool:
 
 
 def _is_literal(k: Int) -> Bool:
-    return k == X_INT or k == X_DEC or k == X_FLT or k == X_STR or k == X_NULL or k == X_TRUE or k == X_FALSE or k == X_DATE
+    return k == X_INT or k == X_DEC or k == X_FLT or k == X_STR or k == X_NULL or k == X_TRUE or k == X_FALSE or k == X_DATE or k == X_TIMESTAMP
 
 
 def _children(x: SqlExpr) -> List[Int]:
@@ -469,6 +470,12 @@ def _read_default(var d: _Default, mut f: WinFn, t: Table) raises:
         if days == Int.MIN:
             raise sql_error(d.line, d.col, "the default must be a date, like the column it follows")
         f.def_val = Int64(days)
+        return
+    if k == TIMESTAMP.value:
+        var ts = parse_timestamp_text(d.text) if (d.kind == X_TIMESTAMP or d.kind == X_STR) else (False, Int64(0), False)
+        if not ts[0] or (ac.scale != TS_UTC and ts[2]):
+            raise sql_error(d.line, d.col, "the default must be a timestamp, like the column it follows")
+        f.def_val = ts[1]
         return
     if k == BOOL.value:
         if d.kind != X_TRUE and d.kind != X_FALSE:

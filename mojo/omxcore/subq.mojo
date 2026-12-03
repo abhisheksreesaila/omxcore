@@ -13,11 +13,12 @@ The conditions of K that read only K's tables stay in D; a correlation is an equ
 per EXISTS, an inequality: `min` and `max` of the inner side decide whether any row satisfies it). Anything else raises by name.
 """
 from .sql import (SqlStatement, SqlExpr, SelectItem, OrderItem, TableRef, SubQuery, WinSpec, sql_error, lower_ascii, closest, X_INT, X_DEC, X_STR, X_NULL,
-                  X_TRUE, X_FALSE, X_DATE, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, X_SUBIN, X_EXISTS, X_CASE, X_CAST,
+                  X_TRUE, X_FALSE, X_DATE, X_TIMESTAMP, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, X_SUBIN, X_EXISTS, X_CASE, X_CAST,
                   X_LIKE, X_DISTINCT, X_INTERVAL, X_ISBOOL, X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, EXPLAIN_NONE, SET_NONE)
 from .bind import Catalog, _split_and_expr, _and_chain, _has_aggregate
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, ColumnKind
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, TS_UTC, ColumnKind
 from .sqlfn import date_text, decimal_text
+from .output import timestamp_text
 from .floatfmt import float_text
 from .wide import wide_make, wide_text
 
@@ -216,6 +217,8 @@ def set_typed_null(mut st: SqlStatement, node: Int, k: ColumnKind, scale: Int, l
         name = "VARCHAR"
     elif k == DATE:
         name = "DATE"
+    elif k == TIMESTAMP:
+        name = "TIMESTAMPTZ" if scale == TS_UTC else "TIMESTAMP"
     elif k == BOOL:
         name = "BOOLEAN"
     st.exprs[node] = SqlExpr(X_CAST, name, String(), operand, b, c, List[Int](), False, line, col)
@@ -260,6 +263,10 @@ def set_literal(mut st: SqlStatement, node: Int, t: Table, row: Int, c: Int) rai
     elif k == DATE:
         kind = X_DATE
         text = date_text(Int(v))
+    elif k == TIMESTAMP:
+        var utc = t.scale(c) == TS_UTC
+        st.exprs[node] = SqlExpr(X_TIMESTAMP, timestamp_text(v, utc), String(), -1, -1, -1, List[Int](), utc, line, col)
+        return
     else:
         kind = X_TRUE if v != 0 else X_FALSE
         text = "true" if v != 0 else "false"
@@ -298,6 +305,11 @@ def clone_shell(st: SqlStatement) -> SqlStatement:
     c.join_using = st.join_using.copy()
     c.comma_join = st.comma_join
     c.join_kind = st.join_kind
+    c.is_asof = st.is_asof
+    c.asof_dir = st.asof_dir
+    c.asof_has_dir = st.asof_has_dir
+    c.asof_by = st.asof_by.copy()
+    c.asof_tol = st.asof_tol
     c.extra = st.extra.copy()
     c.wins = st.wins.copy()
     c.subs = st.subs.copy()

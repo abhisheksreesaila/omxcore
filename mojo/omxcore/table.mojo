@@ -36,7 +36,7 @@ struct ColumnKind(Equatable, ImplicitlyCopyable, Writable):
         return self.value != other.value
 
     def write_to(self, mut writer: Some[Writer]):
-        var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
+        var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR", "TIMESTAMP"]
         writer.write(names[self.value] if 0 <= self.value < len(names) else "kind " + String(self.value))
 
 
@@ -47,6 +47,8 @@ comptime DATE = ColumnKind(3)
 comptime BOOL = ColumnKind(4)
 comptime FLOAT = ColumnKind(5)     # float64 (F-157): the value slot holds the float64's bits; the validity layout is the others'
 comptime VECTOR = ColumnKind(6)    # F-224: `dim` float32 values a row in `Column.vecs`; the slot holds 0
+comptime TIMESTAMP = ColumnKind(7) # F-249: int64 nanoseconds since 1970-01-01 00:00:00; scale = 0 (naive) or TS_UTC = 1 (UTC)
+comptime TS_UTC = 1                # a TIMESTAMP's `scale` when Parquet `isAdjustedToUTC` or Arrow `"ts*:..."` marks UTC instants
 comptime VECTOR_MAX_DIM = 65536    # the widest vector a column takes
 comptime F32_COLUMN = 32           # a FLOAT's `scale` when the file stored 32-bit floats (read widened to float64): SQL compares such a column with a
                                    # literal in 32 bits, as DuckDB does (`l_discount <= 0.07` keeps the rows holding 0.07). 0 for a float64 column.
@@ -81,6 +83,7 @@ struct Column(Movable):
     var dim: Int                       # VECTOR: values a row (0 for every other kind)
     var vecs: List[Float32]            # VECTOR: rows * dim float32 values, row-major (a NULL row holds zeros)
     var vecs64: List[Float64]          # VECTOR with scale VEC_F64 / VEC_I64 / VEC_F64_C11: the same values exactly (empty otherwise)
+    var ordered_rows: Int              # F-249: len(values) when verified non-decreasing & null-free, -1 when known unsorted/nullable, else unknown
 
     def __init__(out self, name: String, kind: ColumnKind, scale: Int, dim: Int = 0):
         self.name = name
@@ -94,9 +97,18 @@ struct Column(Movable):
         self.validity = List[UInt8]()
         self.nulls = 0
         self.dict = ArcPointer(WordDict())
+        var track = kind == INT or kind == DECIMAL or kind == DATE or kind == TIMESTAMP or kind == BOOL
+        self.ordered_rows = 0 if track else -2
 
     def push(mut self, value: Int64, valid: Bool):
         var i = len(self.values)
+        if not valid:
+            self.ordered_rows = -1
+        elif self.ordered_rows == i:
+            if i == 0 or value >= self.values[i - 1]:
+                self.ordered_rows = i + 1
+            else:
+                self.ordered_rows = -1
         self.values.append(value if valid else 0)
         if not valid and len(self.validity) == 0:      # first null: every earlier row was valid
             for _ in range((i + 8) // 8):
@@ -107,6 +119,14 @@ struct Column(Movable):
             if not valid:
                 self.validity[i // 8] &= ~(UInt8(1) << UInt8(i % 8))
                 self.nulls += 1
+
+    def ordered_state(self) -> Int:
+        """1 when verified non-decreasing and null-free for every row in `values`, -1 when known unsorted or holding nulls, 0 when unchecked."""
+        if self.nulls > 0 or self.ordered_rows == -1:
+            return -1
+        if len(self.high) > 0 or self.ordered_rows < 0:
+            return 0
+        return 1 if self.ordered_rows == len(self.values) else 0
 
     def validity_address(self) -> Int:
         """The validity bitmap's address (Arrow layout), 0 when the column has no nulls (for the kernels)."""
@@ -141,11 +161,14 @@ struct Table(Movable):
             raise Error("column `" + name + "` already exists")
         if kind == VECTOR:
             raise Error("column `" + name + "`: a VECTOR has a dimension: use add_vector_column(name, dim)")
-        if kind.value < 0 or kind.value > 5:
+        if kind.value < 0 or (kind.value > 5 and kind != TIMESTAMP):
             raise Error("column `" + name + "`: unknown kind " + String(kind.value))
         if kind == FLOAT:
             if scale != 0 and scale != F32_COLUMN:
                 raise Error("column `" + name + "`: a FLOAT's scale is 0 (float64) or " + String(F32_COLUMN) + " (a column the file stored as 32-bit floats)")
+        elif kind == TIMESTAMP:
+            if scale != 0 and scale != TS_UTC:
+                raise Error("column `" + name + "`: a TIMESTAMP's scale is 0 (naive) or " + String(TS_UTC) + " (UTC)")
         elif scale < 0 or scale > 18:
             raise Error("column `" + name + "`: scale " + String(scale) + " is outside 0..18")
         elif kind != DECIMAL and scale != 0:
@@ -350,6 +373,17 @@ struct Table(Movable):
     def null_count(self, c: Int) -> Int:
         return self.cols[c].nulls
 
+    def ordered_state(self, c: Int) -> Int:
+        """1 when verified non-decreasing and null-free, -1 when unsorted or holding nulls, 0 when unchecked."""
+        return self.cols[c].ordered_state()
+
+    def mark_ordered(mut self, c: Int, ordered: Bool):
+        """Records whether column `c` was verified non-decreasing across all current rows (only when null-free)."""
+        if ordered and self.cols[c].nulls == 0 and len(self.cols[c].high) == 0:
+            self.cols[c].ordered_rows = len(self.cols[c].values)
+        else:
+            self.cols[c].ordered_rows = -1
+
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
         """The column's values, read-only and without a copy, valid until the column next changes."""
         var p = Pointer[Int64, origin_of(self)](unsafe_from_address=Int(self.cols[c].values.unsafe_ptr()))
@@ -439,6 +473,9 @@ struct SharedTable(ImplicitlyCopyable):
 
     def null_count(self, c: Int) -> Int:
         return self._table[].null_count(c)
+
+    def ordered_state(self, c: Int) -> Int:
+        return self._table[].ordered_state(c)
 
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
         """The column's values, read-only, without a copy; the span lives no longer than this handle. Do not reassign

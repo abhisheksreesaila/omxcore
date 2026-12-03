@@ -8,7 +8,7 @@ in `sqlexec.mojo` (dense, hashed and holistic aggregates) and `rows.mojo` (mater
 generic helpers at the end of this file (`_order_rows`, `_top_rows`, `_to_table`), which work on columns of values (`ValCol`).
 """
 from .joincore import _fill_column_owned
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .query import Program, _ScanMask, _group_mask
 from .kernels._fpenv import core_count, par_n
@@ -117,7 +117,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
 
 
 def _is_range_kind(k: Int) -> Bool:
-    return k == INT.value or k == DECIMAL.value or k == DATE.value
+    return k == INT.value or k == DECIMAL.value or k == DATE.value or k == TIMESTAMP.value
 
 
 def _key_columns(q: BoundQuery, e: Int, mut out: List[Int]):
@@ -152,6 +152,9 @@ def _column_ordered(t: SharedTable, c: Int) -> Bool:
     var n = t.rows()
     if n == 0 or t.null_count(c) > 0:
         return False
+    var st = t.ordered_state(c)
+    if st != 0:
+        return st > 0
     var tasks = max(1, min(core_count(), n // 65536))
     var ok = List[Int64](length=tasks, fill=1)
     var vp = Int(t.values(c).unsafe_ptr())
@@ -188,7 +191,7 @@ def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
         _key_columns(q, k.expr, cols)
     for x in q.rexprs:                                     # F-156: a CAST of a column to text writes the words of its range; a date function of a column answers once per day of it
         var cc = -1
-        if x.op == B_CAST and x.kind == TEXT.value and q.rexprs[x.a].op == B_COL and _is_range_kind(q.rexprs[x.a].kind):
+        if x.op == B_CAST and x.kind == TEXT.value and q.rexprs[x.a].op == B_COL and (q.rexprs[x.a].kind == INT.value or q.rexprs[x.a].kind == DECIMAL.value or q.rexprs[x.a].kind == DATE.value):
             cc = Int(q.rexprs[x.a].value)
         elif x.op == B_DATEPART or x.op == B_DATETRUNC or x.op == B_ADDMONTHS or x.op == B_DATEDIFF:
             var leaves = List[Int]()
@@ -217,7 +220,7 @@ def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
             kc = -1 if x == kc else kc
         for x in src.unordered_cols:
             kc = -1 if x == kc else kc
-        if not (k == INT or k == DATE or k == DECIMAL):
+        if not (k == INT or k == DATE or k == DECIMAL or k == TIMESTAMP):
             kc = -1
     for c in cols:
         var cached = False
@@ -307,7 +310,7 @@ def _pin_columns(q: BoundQuery, dicts: DictAccess, mut st: Stats, e: Int) raises
         if code < 0:
             return
         st.cols[c].fixed_val = Int64(code)
-    elif col.kind == INT.value or col.kind == DATE.value or col.kind == DECIMAL.value or col.kind == BOOL.value:
+    elif col.kind == INT.value or col.kind == DATE.value or col.kind == DECIMAL.value or col.kind == BOOL.value or col.kind == TIMESTAMP.value:
         if lit.op != B_LIT or lit.kind != col.kind or lit.scale != col.scale:
             return
         st.cols[c].fixed_val = lit.value

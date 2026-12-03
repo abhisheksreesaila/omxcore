@@ -26,7 +26,8 @@ from .video.nvdec import VideoDecoder, nvdec_available
 from .video.decode import decode_frames
 from .video.decoder import FrameDecoder, choose_decoder, engine_context, on_gpu, memory_budget, CPU_DECODER_HINT
 from .json import parse_json, JsonDoc
-from .dataset import Dataset, frames, frames_at
+from .dataset import Dataset, frames, frames_at, windows
+from ..asof import asof_windows, asof_join, AsofSpec, ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
 from .readers.lerobot import LeRobotDataset, open_lerobot
 from .readers import open_dataset
 from .export import export, export_moments, ExportResult

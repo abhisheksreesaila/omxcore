@@ -202,9 +202,12 @@ def _old_embed_call(datasets, embedder, old) -> bool:
 
 
 def sql(query: str, *vectors: Sequence[float] | np.ndarray,
-        tables: dict[str, Any] | None = None, dictionary: bool = False) -> pa.Table:
+        tables: dict[str, Any] | None = None, dictionary: bool = False,
+        device: str | None = None) -> "pa.Table":
     """Run SQL in the engine over named Arrow tables (`tables={"t": arrow_table}`) and/or Parquet / CSV / TSV files named in
-    `FROM` / `JOIN` (`omx_sql`, F-245), returning a pyarrow Table. Each `?` binds the next of `vectors` (float32 array-likes).
+    `FROM` / `JOIN` (`omx_sql` / `omx_sql_device`, F-245 / F-249), returning a pyarrow Table. Each `?` binds the next of
+    `vectors` (float32 array-likes); `device` (`"auto"`, `"cpu"`, `"gpu"` / `"cuda"`) selects CPU or GPU execution for
+    GPU-capable operators such as `ASOF JOIN`.
 
     >>> import pyarrow as pa
     >>> t = pa.table({"ep": [0, 0, 1], "v": [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]},
@@ -214,7 +217,29 @@ def sql(query: str, *vectors: Sequence[float] | np.ndarray,
     """
     from . import _lib
     from .dataset import _plain_text
-    out = _lib.sql(query, tables=tables, params=list(vectors) if vectors else None)
+    out = _lib.sql(query, tables=tables, params=list(vectors) if vectors else None, device=device)
+    return out if dictionary else _plain_text(out)
+
+
+def windows(source: Any, deltas: "Sequence[float] | np.ndarray", *, anchors: Any | None = None,
+            by: str | Sequence[str] | None = None, time: str = "timestamp",
+            columns: Sequence[str] | None = None, tolerance: float | None = None,
+            direction: str = "backward", dictionary: bool = False,
+            device: str | None = None) -> "pa.Table":
+    """Gather observation / action horizon windows across `deltas` (offsets in seconds, e.g. `[-0.2, -0.1, 0.0]`) from an Arrow
+    table `source` (with `FLOAT` seconds or `TIMESTAMP[ns]` in `time`) via parallel binary search (`omx_asof_windows`, F-249),
+    clamping each target `t + delta` into its partition's `[ep_min, ep_max]` span as LeRobot's `delta_timestamps` does.
+
+    >>> import pyarrow as pa
+    >>> src = pa.table({"ep": [0, 0], "timestamp": [0.0, 0.1], "x": [10.0, 20.0]})
+    >>> w = robot.windows(src, [-0.1, 0.0], by="ep", columns=["x"])
+    >>> w.column("x").to_pylist(), w.column("is_pad").to_pylist()
+    ([10.0, 10.0, 10.0, 20.0], [True, False, False, False])
+    """
+    from . import _lib
+    from .dataset import _plain_text
+    out = _lib.windows(source, deltas, anchors=anchors, by=by, time=time, columns=columns,
+                       tolerance=tolerance, direction=direction, device=device)
     return out if dictionary else _plain_text(out)
 
 
@@ -246,6 +271,7 @@ __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorInde
            "plugins",                                                                      # F-238
            "embed",                                                                        # F-239
            "sql",                                                                          # F-245
+           "windows",                                                                      # F-249
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            "PluginNotFoundError", "PluginContractError",                                   # F-236c

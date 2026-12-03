@@ -15,7 +15,7 @@ call these.
 - `gather_join` makes the joined table from the pairs: the carried columns of each side at its rows, gathered in parallel.
 """
 from std.memory.alloc import unsafe_alloc
-from .table import Table, SharedTable, Column, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, SharedTable, Column, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
 from .holistic import float_key
 from .gpu import human_bytes
 from .kernels._fpenv import par_n, core_count
@@ -226,7 +226,7 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
     var nk = len(bcols)
     for j in range(nk):
         var kind = bt.kind(bcols[j]).value
-        var plain = kind == DATE.value or kind == BOOL.value or ((kind == INT.value or kind == DECIMAL.value) and bt.scale(bcols[j]) == pt.scale(pcols[j]))
+        var plain = kind == DATE.value or kind == TIMESTAMP.value or kind == BOOL.value or ((kind == INT.value or kind == DECIMAL.value) and bt.scale(bcols[j]) == pt.scale(pcols[j]))
         if not plain or bt.null_count(bcols[j]) != 0 or pt.null_count(pcols[j]) != 0:
             return False
     var nb = bt.rows()
@@ -336,7 +336,7 @@ def normalize_keys(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: Li
         var bs = bt.scale(bcols[0])
         var ps = pt.scale(pcols[0])
         var numeric = kind == INT.value or kind == DECIMAL.value
-        if (numeric and bs == ps) or kind == DATE.value or kind == BOOL.value:
+        if (numeric and bs == ps) or kind == DATE.value or kind == TIMESTAMP.value or kind == BOOL.value:
             # the key is the column itself: no pass over the rows, only the NULL flags (when there are any)
             keys.bk_addr = Int(bt.values(bcols[0]).unsafe_ptr())
             keys.pk_addr = Int(pt.values(pcols[0]).unsafe_ptr())
@@ -501,7 +501,7 @@ def make_key_plan(bt: SharedTable, ps: SharedTable, bcols: List[Int], pcols: Lis
     if nk == 1:
         var kind = bt.kind(bcols[0]).value
         var numeric = kind == INT.value or kind == DECIMAL.value
-        if (numeric and bt.scale(bcols[0]) == ps.scale(pcols[0])) or kind == DATE.value or kind == BOOL.value:
+        if (numeric and bt.scale(bcols[0]) == ps.scale(pcols[0])) or kind == DATE.value or kind == TIMESTAMP.value or kind == BOOL.value:
             plan.own = True
             plan.layout = "one key (the column itself)"
             keys.bk_addr = Int(bt.values(bcols[0]).unsafe_ptr())

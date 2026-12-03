@@ -16,12 +16,14 @@ from .job import JobCtl                                   # F-175
 from .query import AUTO, AUTO_GPU_MIN_ROWS                # F-191: the SQL path's device
 from .gpu import DeviceTable
 from .sink import ResultSink                              # F-167
-from .table import TEXT, BOOL, FLOAT
+from .table import TEXT, BOOL, FLOAT, TIMESTAMP
 from .plan import LogicalPlan, P_SORT, P_LIMIT
 from .bind import (BoundQuery, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_NULL, B_ADD, B_SUB, B_MUL, B_IDIV, B_IMOD,
                    B_NEG, B_RESCALE, B_CASE, B_COALESCE, B_DISTINCT, B_BOOLIS, B_CAST, B_TFN, B_CONCAT, B_STR,
                    B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_QBIN)
-from .sqlfn import date_part, date_trunc_days, add_months, DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_WEEK, DP_ISOYEAR, DP_DECADE, DP_CENTURY, DP_MILLENNIUM
+from .sqlfn import (date_part, date_trunc_days, add_months, timestamp_part, timestamp_trunc,
+                    DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_WEEK, DP_ISOYEAR, DP_DECADE, DP_CENTURY, DP_MILLENNIUM,
+                    DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND)
 
 comptime BUILD_AUTO = 0
 comptime BUILD_LEFT = 1
@@ -279,12 +281,49 @@ def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
             return Interval(True, 0, 1)
         return Interval(cs.has_range and _in_bound(cs.lo) and _in_bound(cs.hi), cs.lo, cs.hi)
     if x.op == B_DATEPART or x.op == B_DATETRUNC or x.op == B_ADDMONTHS:
-        # F-156: a date function of a column whose range is known stays in a range: the part of a date has a fixed one (month 1..12), a year, a truncated date or
-        # a date moved by a constant number of months grows with the date, so the ends of the range give the ends of the answer: GROUP BY EXTRACT(year ...) is dense
+        # F-156 / F-249: a date or timestamp function of a column whose range is known stays in a range
         var da = interval(q, x.a, st)
-        if not da.ok or da.lo < -719162 or da.hi > 2932896:
+        if not da.ok:
             return Interval(False)
         var part = Int(x.value)
+        if q.rexprs[x.a].kind == TIMESTAMP.value:
+            if x.op == B_DATEPART:
+                if part == DP_MONTH:
+                    return Interval(True, 1, 12)
+                if part == DP_DAY:
+                    return Interval(True, 1, 31)
+                if part == DP_DOW:
+                    return Interval(True, 0, 6)
+                if part == DP_ISODOW:
+                    return Interval(True, 1, 7)
+                if part == DP_QUARTER:
+                    return Interval(True, 1, 4)
+                if part == DP_DOY:
+                    return Interval(True, 1, 366)
+                if part == DP_WEEK:
+                    return Interval(True, 1, 53)
+                if part == DP_HOUR:
+                    return Interval(True, 0, 23)
+                if part == DP_MINUTE or part == DP_SECOND:
+                    return Interval(True, 0, 59)
+                if part == DP_MILLISECOND:
+                    return Interval(True, 0, 59999)
+                if part == DP_MICROSECOND:
+                    return Interval(True, 0, 59999999)
+                if part == DP_NANOSECOND:
+                    return Interval(True, 0, 59999999999)
+                if part == DP_YEAR or part == DP_ISOYEAR or part == DP_DECADE or part == DP_CENTURY or part == DP_MILLENNIUM:
+                    return Interval(True, timestamp_part(da.lo, part), timestamp_part(da.hi, part))
+                return Interval(False)
+            if x.op == B_DATETRUNC:
+                var tlo = timestamp_trunc(da.lo, part)
+                var thi = timestamp_trunc(da.hi, part)
+                if not tlo[0] or not thi[0]:
+                    return Interval(False)
+                return Interval(_in_bound(tlo[1]) and _in_bound(thi[1]), tlo[1], thi[1])
+            return Interval(False)
+        if da.lo < -719162 or da.hi > 2932896:
+            return Interval(False)
         if x.op == B_DATEPART:
             if part == DP_MONTH:
                 return Interval(True, 1, 12)

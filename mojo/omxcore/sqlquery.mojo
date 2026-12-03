@@ -1372,8 +1372,8 @@ def _read_columns(st: SqlStatement, sc: Scope, e: Int) -> List[Int]:
 def _push_steps[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlStatement, mut steps: List[Step], planner: P, opts: PlannerOptions) raises:
     """Steps that read one table of a joined FROM, and whose D is small beside it, run on that table before the joins: the stage is the table's own
     filters and the step (joined to D), over the columns the statement reads; the statement then reads the stage's table in its place."""
-    if not (st.has_right or len(st.extra) > 0) or len(steps) == 0 or st.join_kind != JK_INNER:
-        return                                                                  # (a table of an outer join is filtered after the join, not before)
+    if not (st.has_right or len(st.extra) > 0) or len(steps) == 0 or st.join_kind != JK_INNER or st.is_asof:
+        return                                                                  # (a table of an outer or ASOF join is filtered after the join, not before)
     for it in st.items:
         if it.star:
             return
@@ -1497,6 +1497,11 @@ def run_stages[P: Planner](mut run: QueryRun, mut catalog: Catalog, var st: SqlS
         st.join_using = List[String]()
         st.comma_join = False
         st.join_kind = JK_INNER
+        st.is_asof = False
+        st.asof_dir = 0
+        st.asof_has_dir = False
+        st.asof_by = List[Int]()
+        st.asof_tol = -1
         st.extra = List[TableRef]()
         plain = List[Int]()
     if not flattened and len(plain) > 0:
@@ -1611,7 +1616,7 @@ def _inlinable(k: SqlStatement) -> Bool:
     `SELECT cols | expressions FROM t [, u ... | JOIN u ON ...] [WHERE p]`."""
     if k.no_from or k.set_op != SET_NONE or len(k.ctes) > 0 or k.table_kid >= 0:
         return False
-    if k.has_right and (k.join_kind != JK_INNER or len(k.join_using) > 0 or k.right_kid >= 0 or k.right_is_file or len(k.right_cols) > 0 or k.from_subquery):
+    if k.has_right and (k.is_asof or k.join_kind != JK_INNER or len(k.join_using) > 0 or k.right_kid >= 0 or k.right_is_file or len(k.right_cols) > 0 or k.from_subquery):
         return False
     for x in k.extra:
         if x.kid >= 0 or x.is_file or len(x.cols) > 0:

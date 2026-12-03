@@ -31,7 +31,7 @@ Semantics, as the app's stand-in (mojoui frame_gpu.group_sum), plus nulls:
 from std.time import perf_counter_ns
 from std.atomic import Atomic
 from std.memory import Pointer
-from .table import SharedTable, Table, TEXT, FLOAT, INT, DECIMAL, DATE, BOOL, VECTOR
+from .table import SharedTable, Table, TEXT, FLOAT, INT, DECIMAL, DATE, BOOL, VECTOR, TIMESTAMP
 from .parquet import ParquetScan, _GroupPlan, _GroupReader, _open_plan, _copy_bits, _count_bits
 from .frame import Frame, Overlay, _eval_row, _eval_row_t
 from .expr import (MAX_QUANTILE_BINS, Expr, Node, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST,
@@ -44,7 +44,7 @@ from .gpu import (DeviceTable, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanCont
                   _pinned_prepare, _res_open, _res_begin, _res_resident, _res_stage, gpu_budget, gpu_capacity, gpu_free_bytes, human_bytes, gpu_fail_piece, INJECTED_OOM, GPU_RETRY_FACTOR_PERCENT)
 from .holistic import (HolStates, HolSpec, HolResult, window_blocks, heap_offer, float_key, A_DISTINCT, A_PCT, A_TOPK, A_MEDIAN,
                        A_VAR_POP, A_VAR_SAMP, A_STDDEV_POP, A_STDDEV_SAMP, A_QEDGE, is_spread, spread_needs)
-from .joinq import compute_joined, realize_source, joined_schema, materialize_join, how_kind      # F-204
+from .joinq import compute_joined, realize_source, joined_schema, materialize_join, how_kind, asof_dir_code      # F-204 / F-249
 from .frame import text_ranks
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .window import WindowFn, Window, W_SUM, W_COUNT, W_COUNT_STAR, W_AVG, W_MIN, W_MAX      # F-168
@@ -261,8 +261,8 @@ struct QuantileBins(Copyable, Movable):
 
 
 struct LazyJoin(Movable):
-    """F-204: the join a query starts with, kept as its parts (joinq.mojo runs it when the query computes): both tables (a Frame's rows as its edits leave
-    them), the key columns of each, `how`, the names of the joined columns (this table's, then the other's) and the keys as text for the notes."""
+    """F-204 / F-249: the join a query starts with, kept as its parts (joinq.mojo runs it when the query computes): both tables (a Frame's rows as its edits leave
+    them), the key columns of each, `how`, the names of the joined columns (this table's, then the other's), the keys as text for the notes, and ASOF spec fields."""
     var left: SharedTable
     var right: SharedTable
     var lkeys: List[Int]
@@ -270,8 +270,19 @@ struct LazyJoin(Movable):
     var how: String
     var names: List[String]
     var key_text: String
+    var is_asof: Bool
+    var asof_dir: Int
+    var asof_strict: Bool
+    var asof_has_tol: Bool
+    var asof_tol_i64: Int64
+    var asof_tol_f64: Float64
+    var asof_require_sorted: Bool
+    var asof_sort_budget: Int
 
-    def __init__(out self, left: SharedTable, right: SharedTable, var lkeys: List[Int], var rkeys: List[Int], how: String, var names: List[String], var key_text: String):
+    def __init__(out self, left: SharedTable, right: SharedTable, var lkeys: List[Int], var rkeys: List[Int], how: String,
+                 var names: List[String], var key_text: String, is_asof: Bool = False, asof_dir: Int = 0,
+                 asof_strict: Bool = False, asof_has_tol: Bool = False, asof_tol_i64: Int64 = 0,
+                 asof_tol_f64: Float64 = 0.0, asof_require_sorted: Bool = False, asof_sort_budget: Int = -1):
         self.left = left
         self.right = right
         self.lkeys = lkeys^
@@ -279,6 +290,14 @@ struct LazyJoin(Movable):
         self.how = how
         self.names = names^
         self.key_text = key_text^
+        self.is_asof = is_asof
+        self.asof_dir = asof_dir
+        self.asof_strict = asof_strict
+        self.asof_has_tol = asof_has_tol
+        self.asof_tol_i64 = asof_tol_i64
+        self.asof_tol_f64 = asof_tol_f64
+        self.asof_require_sorted = asof_require_sorted
+        self.asof_sort_budget = asof_sort_budget
 
 
 def refuse_vector_reads(t: SharedTable, nodes: List[PlanNode], windows: List[WindowFn]) raises:
@@ -590,19 +609,156 @@ struct Query(Movable, ViewSource):
         out._window_rows = self._window_rows
         return out^
 
-    def table(self) raises -> SharedTable:
+    def asof_join(var self, other: SharedTable, left_on: String, right_on: String = "",
+                  by: List[String] = List[String](), left_by: List[String] = List[String](), right_by: List[String] = List[String](),
+                  direction: String = "backward", how: String = "inner", strict: Bool = False,
+                  tolerance: Int64 = -1, tolerance_f64: Float64 = -1.0,
+                  require_sorted: Bool = False, sort_budget: Int = -1) raises -> Self:
+        """F-249: parallel binary-search `ASOF JOIN` (`direction`: `"backward"`, `"forward"`, `"nearest"`; `how`: `"inner"` or `"left"`)
+        with zero hash tables, optional `by` / `left_by`+`right_by` partition keys, and optional `tolerance` (`Int64` native units)
+        or `tolerance_f64` (`Float64`, seconds for `TIMESTAMP`/`FLOAT`). Runs on GPU when `compute(device=GPU)` is called."""
+        return self^._asof_join(other, left_on, right_on, by, left_by, right_by, direction, how, strict,
+                                tolerance, tolerance_f64, require_sorted, sort_budget)
+
+    def asof_join(var self, other: Frame, left_on: String, right_on: String = "",
+                  by: List[String] = List[String](), left_by: List[String] = List[String](), right_by: List[String] = List[String](),
+                  direction: String = "backward", how: String = "inner", strict: Bool = False,
+                  tolerance: Int64 = -1, tolerance_f64: Float64 = -1.0,
+                  require_sorted: Bool = False, sort_budget: Int = -1) raises -> Self:
+        if other.scan:
+            raise Error("asof_join: a Frame over a Parquet scan is not joined by the builder: SQL joins it (`Catalog.add_frame`)")
+        if other.edits == 0:
+            return self^._asof_join(other.base, left_on, right_on, by, left_by, right_by, direction, how, strict,
+                                    tolerance, tolerance_f64, require_sorted, sort_budget)
+        var cat = Catalog()
+        cat.add_frame("other", other)
+        return self^._asof_join(realize_source(cat.sources[0].copy()), left_on, right_on, by, left_by, right_by, direction, how,
+                                strict, tolerance, tolerance_f64, require_sorted, sort_budget)
+
+    def _asof_join(var self, other: SharedTable, left_on: String, right_on: String,
+                   by: List[String], left_by: List[String], right_by: List[String],
+                   direction: String, how: String, strict: Bool,
+                   tolerance: Int64, tolerance_f64: Float64,
+                   require_sorted: Bool, sort_budget: Int) raises -> Self:
+        if how != "inner" and how != "left":
+            raise Error("asof_join: `" + how + "` is not supported: how is inner or left")
+        var dir_code = asof_dir_code(direction)
+        if dir_code < 0:
+            raise Error("asof_join: unknown direction `" + direction + "` (expected backward, forward or nearest)")
+        if strict and dir_code == 2:
+            raise Error("asof_join: `strict=True` applies only to backward (`>`) or forward (`<`), not nearest")
+        if len(self.nodes) > 1:
+            raise Error("asof_join must come first: filters and aggregates come after it")
+        if self.scan:
+            raise Error("asof_join: a Parquet scan is not joined by the builder: read the file into a table first (SQL joins it as it is)")
+        if len(by) > 0 and (len(left_by) > 0 or len(right_by) > 0):
+            raise Error("asof_join: pass either `by` or `left_by` + `right_by`, not both")
+        if len(left_by) != len(right_by):
+            raise Error("asof_join: `left_by` and `right_by` must name the same number of columns")
+        var lb_names = by.copy() if len(by) > 0 else left_by.copy()
+        var rb_names = by.copy() if len(by) > 0 else right_by.copy()
+        var r_on = right_on if right_on.byte_length() > 0 else left_on
+        var left = self.joined_table()
+        var lcols = List[Int]()
+        var rcols = List[Int]()
+        for k in range(len(lb_names)):
+            var lb = left.index(lb_names[k])
+            var rb = other.index(rb_names[k])
+            if lb < 0:
+                raise Error("asof_join: no column `" + lb_names[k] + "` in this query's table")
+            if rb < 0:
+                raise Error("asof_join: no column `" + rb_names[k] + "` in the other table")
+            if left.kind(lb) == VECTOR:
+                raise Error(vector_refusal(left.name(lb)))
+            if other.kind(rb) == VECTOR:
+                raise Error(vector_refusal(other.name(rb)))
+            var lk = left.kind(lb).value
+            var rk = other.kind(rb).value
+            var numeric = (lk == INT.value or lk == DECIMAL.value) and (rk == INT.value or rk == DECIMAL.value)
+            if not (numeric or lk == rk):
+                raise Error("asof_join: cannot match BY `" + lb_names[k] + "` with `" + rb_names[k] + "`: different kinds of value")
+            lcols.append(lb)
+            rcols.append(rb)
+        var lt_col = left.index(left_on)
+        var rt_col = other.index(r_on)
+        if lt_col < 0:
+            raise Error("asof_join: no column `" + left_on + "` in this query's table")
+        if rt_col < 0:
+            raise Error("asof_join: no column `" + r_on + "` in the other table")
+        if left.kind(lt_col) == VECTOR:
+            raise Error(vector_refusal(left.name(lt_col)))
+        if other.kind(rt_col) == VECTOR:
+            raise Error(vector_refusal(other.name(rt_col)))
+        var ltk = left.kind(lt_col)
+        var rtk = other.kind(rt_col)
+        if ltk == TEXT or ltk == BOOL or rtk == TEXT or rtk == BOOL:
+            raise Error("asof_join: time key cannot be TEXT or BOOL")
+        var t_numeric = (ltk == INT or ltk == DECIMAL) and (rtk == INT or rtk == DECIMAL)
+        if not (t_numeric or ltk == rtk):
+            raise Error("asof_join: incompatible time column kinds (`" + left_on + "` vs `" + r_on + "`)")
+        lcols.append(lt_col)
+        rcols.append(rt_col)
+
+        var has_tol = tolerance >= 0 or tolerance_f64 >= 0.0
+        var tol_i64 = Int64(0)
+        var tol_f64 = Float64(0.0)
+        if has_tol:
+            if ltk == FLOAT:
+                tol_f64 = tolerance_f64 if tolerance_f64 >= 0.0 else Float64(tolerance)
+            elif tolerance >= 0:
+                tol_i64 = tolerance
+            elif ltk == TIMESTAMP:
+                var scaled = tolerance_f64 * 1e9
+                if not (scaled >= 0.0 and scaled < 9.223372e18):
+                    raise Error("join_asof: tolerance_f64 overflows int64 nanoseconds")
+                tol_i64 = Int64(scaled + 0.5)
+            elif ltk == DECIMAL or rtk == DECIMAL:
+                var sc = max(left.scale(lt_col) if ltk == DECIMAL else 0, other.scale(rt_col) if rtk == DECIMAL else 0)
+                var mul = Float64(1.0)
+                for _ in range(sc):
+                    mul *= 10.0
+                var scaled = tolerance_f64 * mul
+                if not (scaled >= 0.0 and scaled < 9.223372e18):
+                    raise Error("join_asof: tolerance_f64 overflows DECIMAL(18, " + String(sc) + ")")
+                tol_i64 = Int64(scaled + 0.5)
+            else:
+                if not (tolerance_f64 >= 0.0 and tolerance_f64 < 9.223372e18):
+                    raise Error("join_asof: tolerance_f64 overflows int64")
+                tol_i64 = Int64(tolerance_f64 + 0.5)
+
+        var kind = how_kind(how)
+        var schema = joined_schema(left, other, kind)
+        var names = List[String]()
+        for c in range(schema.columns()):
+            names.append(schema.name(c))
+        var key_text = String()
+        for k in range(len(lb_names)):
+            key_text += lb_names[k] + " = " + rb_names[k] + ", "
+        var sym = (">" if strict else ">=") if dir_code == 0 else ("<" if strict else "<=") if dir_code == 1 else "~="
+        key_text += left_on + " " + sym + " " + r_on
+        var out = Query(schema^.share())
+        out.jn = LazyJoin(left, other, lcols^, rcols^, how, names^, key_text^, is_asof=True, asof_dir=dir_code,
+                          asof_strict=strict, asof_has_tol=has_tol, asof_tol_i64=tol_i64, asof_tol_f64=tol_f64,
+                          asof_require_sorted=require_sorted, asof_sort_budget=sort_budget)
+        out._threads = self._threads
+        out._morsels = self._morsels
+        out._block_rows = self._block_rows
+        out._window_rows = self._window_rows
+        return out^
+
+    def table(self, device: Int = AUTO) raises -> SharedTable:
         """The rows this query reads, as a table: the table it was built over, a Frame's edited rows, a joined query's joined rows. A method since F-204: the field
         holding the input is `base`, which for a joined query is only the joined schema with no rows, so a reader must ask (`q.table()`) and never meets it empty.
         A joined query or an edited Frame writes its rows on every call: keep the result rather than calling it again."""
-        return self.joined_table()
+        return self.joined_table(device)
 
-    def joined_table(self) raises -> SharedTable:
+    def joined_table(self, device: Int = AUTO) raises -> SharedTable:
         """The rows this query reads as a table: a table is itself, a Frame its edited rows, a query that starts with a join the joined rows (every column, written now)."""
         if self.jn:
             ref jn = self.jn.value()
             var all = List[Bool](length=len(jn.names), fill=True)
             var note = String()
-            return materialize_join(jn, all, self._threads, note)^.share()
+            return materialize_join(jn, all, self._threads, note, device=device)^.share()
         if self.framed and self.edits > 0:                              # (a Frame nobody edited reads as its table)
             return realize_source(self.view_source("t"))
         return self.base
@@ -1083,7 +1239,7 @@ def _compile_typed(mut p: Program, e: Expr, t: SharedTable) raises -> _Slot:
                 stack.append(_Slot(r, False, -1, True))
             else:
                 p.emit(OP_LOADI, r, p.column(c))
-                stack.append(_Slot(r, False, t.scale(c), False))
+                stack.append(_Slot(r, False, t.scale(c) if t.kind(c) == DECIMAL else 0, False))
         elif n.op == N_LIT:
             var r = p.reg()
             p.emit(OP_LOAD_CONST, r, p.const(n.value))
@@ -2048,7 +2204,7 @@ def _build_states(orig: List[PlanNode], nodes: List[PlanNode], base: SharedTable
         if is_spread(a.kind) or a.kind == A_QEDGE:         # numbers only (bins also dates): a word or a flag has no spread, and no order worth cutting
             for name in orig[at].aggs[i].arg.columns():
                 var c = base.index(name)
-                if c >= 0 and (base.kind(c) == TEXT or base.kind(c) == BOOL or (base.kind(c) == DATE and a.kind != A_QEDGE)):
+                if c >= 0 and (base.kind(c) == TEXT or base.kind(c) == BOOL or ((base.kind(c) == DATE or base.kind(c) == TIMESTAMP) and a.kind != A_QEDGE)):
                     raise Error(("quantile bins" if a.kind == A_QEDGE else "stddev / variance") + " need numbers" + (" or dates" if a.kind == A_QEDGE else "") + ": column `" + name + "` is not one")
             continue
         if a.kind == A_DISTINCT or len(ranks[src_of[i]]) > 0:

@@ -23,7 +23,8 @@ would hold the file) and `save(path)` streams the edited file out, a row group a
 from std.collections import Dict, Set
 from std.memory import ArcPointer
 from .job import JobCtl, STAGE_WRITE, STAGE_SORT      # F-175
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC
+from .sqlfn import parse_timestamp_text
 from .expr import (Expr, Node, col, least, greatest, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG,
                    N_LEAST, N_GREATEST, N_LT, N_LE, N_GT, N_GE, N_EQ, N_NE, N_AND, N_OR, N_NOT, N_BOOL2INT, N_SCALE_TO)
 from .csv import _parse_int, _parse_decimal, _parse_date, _parse_bool, _parse_float, F_OK, F_RANGE, F_NAN_BITS
@@ -415,6 +416,10 @@ struct Frame(Movable):
             return Int64(x.to_bits())
         if kind == DATE:
             ok = _parse_date(p, n, out)
+        elif kind == TIMESTAMP:
+            var ts = parse_timestamp_text(s)
+            ok = ts[0] and (self.base.scale(c) == TS_UTC or not ts[2])
+            out = ts[1]
         elif kind == BOOL:
             ok = _parse_bool(p, n, out)
         elif kind == DECIMAL:
@@ -424,7 +429,7 @@ struct Frame(Movable):
         _ = s.byte_length()                             # keep s alive past the parse (p points into it)
         if not ok:
             raise Error("column `" + self.base.name(c) + "`: `" + s + "` isn't " +
-                        ("a date" if kind == DATE else "true or false" if kind == BOOL else "a number"))
+                        ("a date" if kind == DATE else "a timestamp" if kind == TIMESTAMP else "true or false" if kind == BOOL else "a number"))
         if out == NULL_EDIT:
             raise Error("column `" + self.base.name(c) + "`: `" + s + "` is reserved (it marks an empty cell)")
         return out
@@ -1010,8 +1015,8 @@ struct Frame(Movable):
         The saved row groups are the source's, less the removed rows. A frame over a table writes `bake()`. Formulas
         are not stored. The file's other key-value metadata is written back (not Arrow's schema, which describes the
         source's types). A column whose type reading changed but whose every value it kept (DECIMAL(9, 2) as DECIMAL(18, 2), ENUM
-        or JSON as text, a narrower or unsigned integer as int64: `scan.type_change(c)`) is written as held. Only a loss
-        of values (a TIMESTAMP held as its UTC day: `scan.narrowing(c)`) makes `save` raise, before writing anything and
+        or JSON as text, a narrower or unsigned integer as int64, millisecond/microsecond TIMESTAMP as nanosecond: `scan.type_change(c)`) is written as held. Only a loss
+        of values or zone metadata (a TIMESTAMP with a non-UTC Arrow zone: `scan.narrowing(c)`) makes `save` raise, before writing anything and
         naming the column, unless `allow_narrowing`.
 
         `job` (F-175, job.mojo `save_job`): the background job this saves for. A cancel is seen between row groups and the old file
@@ -1336,7 +1341,7 @@ struct _FormulaParser:
         self.scales = List[Int]()
         for c in range(f.columns()):
             self.names.append(f.name(c))
-            self.scales.append(-1 if f.kind(c) == FLOAT else f.scale(c))      # -1: a float64
+            self.scales.append(-1 if f.kind(c) == FLOAT else f.scale(c) if f.kind(c) == DECIMAL or c >= f.stored() else 0)      # -1: a float64
 
     def peek(mut self) -> String:
         while self.pos < self.text.byte_length() and String(self.text[byte=self.pos:self.pos + 1]) == " ":
@@ -1635,7 +1640,7 @@ def _eval_row_t(e: Expr, base: SharedTable, raw: List[Int64], marker: Int64 = NU
             vals.append(0 if v == marker else v)
             nulls.append(v == marker)
             fls.append(base.kind(c) == FLOAT)
-            scales.append(-1 if base.kind(c) == FLOAT else base.scale(c))
+            scales.append(-1 if base.kind(c) == FLOAT else base.scale(c) if base.kind(c) == DECIMAL else 0)
         elif n.op == N_LIT or n.op == N_LITF:
             vals.append(n.value)
             nulls.append(False)

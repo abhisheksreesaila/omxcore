@@ -8,18 +8,22 @@ The binder turns a parsed statement (`sql.mojo`) into a `BoundQuery`:
 It checks types the way DuckDB does for the subset (decimal scales aligned, a string literal read as a DATE next to a
 DATE) and raises with the position of the offending text. Nothing here reads data: the planner and the executor do.
 """
-from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR
+from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
+from .output import timestamp_text
 from .wide import parse_wide, wide_lo, wide_hi, wide_make, wide_text
 from .parquet import ParquetScan
 from .frame import Frame, Overlay, Formula
 from .expr import MAX_QUANTILE_BINS, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST, N_SCALE_TO
 from .csv import days_from_civil, _days_in_month, parse_float_text, F_OK, F_RANGE
 from .sql import (SqlStatement, parse_sql, sql_error, closest, lower_ascii, X_INT, X_DEC, X_STR, X_NULL, X_TRUE, X_FALSE,
-                  X_DATE, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, EXPLAIN_NONE, SqlExpr, SelectItem,
+                  X_DATE, X_TIMESTAMP, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, EXPLAIN_NONE, SqlExpr, SelectItem,
                   X_SUBIN, X_EXISTS, JK_INNER, JK_LEFT, JK_SEMI, JK_ANTI, JK_ANTI_NA,
                   X_CASE, X_CAST, X_LIKE, X_DISTINCT, X_INTERVAL, X_ISBOOL, X_PARAM)
 from .sqlfn import (TFn, CaseTables, parse_text, ascii_case, tf_kind, char_count, decimal_text, date_text, date_part, date_trunc_days, date_diff_days, add_months, part_code,
-                    DP_DAY, DP_EPOCH, TF_LOWER, TF_UPPER, TF_TRIM, TF_SUBSTR, TF_LENGTH, TF_STARTS, TF_ENDS, TF_CONTAINS, TF_LIKE, TF_STRPOS, TF_LEFT, TF_RIGHT,
+                    DP_DAY, DP_EPOCH, DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND,
+                    NS_PER_US, NS_PER_MS, NS_PER_SEC, NS_PER_MIN, NS_PER_HOUR, NS_PER_DAY,
+                    days_to_ns_checked, timestamp_part, timestamp_trunc, timestamp_add_months, timestamp_diff, parse_timestamp_text,
+                    TF_LOWER, TF_UPPER, TF_TRIM, TF_SUBSTR, TF_LENGTH, TF_STARTS, TF_ENDS, TF_CONTAINS, TF_LIKE, TF_STRPOS, TF_LEFT, TF_RIGHT,
                     TF_REVERSE, TF_REPLACE)
 from .frame import _text_less
 from .viewcache import ResultCache
@@ -509,6 +513,8 @@ def kind_name(kind: Int, scale: Int = 0) -> String:
         return "NULL"
     if kind == 1:
         return "DECIMAL(" + String(scale) + ")"
+    if kind == TIMESTAMP.value:
+        return "TIMESTAMPTZ" if scale == TS_UTC else "TIMESTAMP"
     var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
     return names[kind]
 
@@ -951,7 +957,7 @@ struct _Binder(Movable):
                 raise sql_error(line, col, vector_refusal(self.src_names[c]))
         var lk = self.src_kinds[lc]
         var rk = self.src_kinds[rc]
-        var ok = (_is_numeric(lk) and _is_numeric(rk)) or (lk == rk and (lk == DATE.value or lk == BOOL.value or lk == TEXT.value or lk == FLOAT.value))
+        var ok = (_is_numeric(lk) and _is_numeric(rk)) or (lk == rk and (lk == DATE.value or lk == TIMESTAMP.value or lk == BOOL.value or lk == TEXT.value or lk == FLOAT.value))
         if not ok:
             raise sql_error(line, col, "cannot join " + self.tab_label(self.table_of(lc)) + "." + self.src_names[lc] + " (" + kind_name(lk, self.src_scales[lc]) + ") with " +
                            self.tab_label(self.table_of(rc)) + "." + self.src_names[rc] + " (" + kind_name(rk, self.src_scales[rc]) + "): the two sides must be the same kind of value" +
@@ -1289,6 +1295,11 @@ struct _Binder(Movable):
             return self.mk(B_NULL, K_NULL, 0, -1, -1, 0, "", ast)
         if x.kind == X_TRUE or x.kind == X_FALSE:
             return self.mk(B_LIT, BOOL.value, 0, -1, -1, Int64(1 if x.kind == X_TRUE else 0), String(x.text), ast)
+        if x.kind == X_TIMESTAMP:
+            var ts = parse_timestamp_text(x.text)
+            if not ts[0]:
+                raise self.err(ast, "`" + x.text + "` is not a timestamp (expected YYYY-MM-DD[ HH:MM:SS[.fffffffff][Z|+-HH:MM]] in 1677-09-21..2262-04-11)")
+            return self.mk(B_LIT, TIMESTAMP.value, TS_UTC if (x.flag or ts[2]) else 0, -1, -1, ts[1], String(x.text), ast)
         var days = parse_date_literal(x.text)
         if days == Int.MIN:
             raise self.err(ast, "`" + x.text + "` is not a date: " + date_problem(x.text))
@@ -1316,6 +1327,22 @@ struct _Binder(Movable):
         if days == Int.MIN:
             raise self.err(ast, "cannot read '" + x.text + "' as a DATE: " + date_problem(x.text))
         return self.mk(B_LIT, DATE.value, 0, -1, -1, Int64(days), String(x.text), ast)
+
+    def string_as_timestamp(mut self, e: Int, scale: Int, ast: Int) raises -> Int:
+        var x = self.at(e)
+        var ts = parse_timestamp_text(x.text)
+        if not ts[0]:
+            raise self.err(ast, "cannot read '" + x.text + "' as a TIMESTAMP")
+        return self.mk(B_LIT, TIMESTAMP.value, TS_UTC if (scale == TS_UTC or ts[2]) else 0, -1, -1, ts[1], String(x.text), ast)
+
+    def date_as_timestamp(mut self, e: Int, scale: Int, ast: Int) raises -> Int:
+        var x = self.at(e)
+        if x.op == B_LIT:
+            var ns = days_to_ns_checked(Int(x.value), 0)
+            if not ns[0]:
+                raise self.err(ast, "date out of nanosecond timestamp range (1677-09-21 .. 2262-04-11)")
+            return self.mk(B_LIT, TIMESTAMP.value, scale, -1, -1, ns[1], x.text, ast)
+        return self.mk(B_CAST, TIMESTAMP.value, scale, e, -1, 0, "", ast)
 
     def align(mut self, mut a: Int, mut b: Int, ast: Int) raises:
         """Gives two numeric operands the same decimal places (the shorter one is scaled up), as DuckDB does."""
@@ -1372,12 +1399,24 @@ struct _Binder(Movable):
         var opname = self.st.exprs[ast].text
         if x.op == B_NULL or y.op == B_NULL:                 # anything compared with NULL is unknown
             return self.mk(B_NULL, BOOL.value, 0, -1, -1, 0, "", ast)
-        # a string next to a DATE is that date
+        # a string next to a DATE or TIMESTAMP is parsed as one; a DATE next to a TIMESTAMP is midnight
         if x.kind == DATE.value and y.op == B_STR:
             b = self.string_as_date(b, ast)
             y = self.at(b)
         elif y.kind == DATE.value and x.op == B_STR:
             a = self.string_as_date(a, ast)
+            x = self.at(a)
+        elif x.kind == TIMESTAMP.value and y.op == B_STR:
+            b = self.string_as_timestamp(b, x.scale, ast)
+            y = self.at(b)
+        elif y.kind == TIMESTAMP.value and x.op == B_STR:
+            a = self.string_as_timestamp(a, y.scale, ast)
+            x = self.at(a)
+        if x.kind == TIMESTAMP.value and y.kind == DATE.value:
+            b = self.date_as_timestamp(b, x.scale, ast)
+            y = self.at(b)
+        elif y.kind == TIMESTAMP.value and x.kind == DATE.value:
+            a = self.date_as_timestamp(a, y.scale, ast)
             x = self.at(a)
         if x.kind == TEXT.value or y.kind == TEXT.value:
             if x.kind != TEXT.value or y.kind != TEXT.value:
@@ -1400,7 +1439,7 @@ struct _Binder(Movable):
             self.align(a, b, ast)
         elif (x.kind == FLOAT.value and _is_num(y.kind)) or (y.kind == FLOAT.value and _is_num(x.kind)):
             _ = self.float_pair(a, b, ast)
-        elif x.kind == y.kind and (x.kind == DATE.value or x.kind == BOOL.value):
+        elif x.kind == y.kind and (x.kind == DATE.value or x.kind == TIMESTAMP.value or x.kind == BOOL.value):
             pass
         else:
             raise self.err(ast, "cannot compare " + kind_name(x.kind, x.scale) + " with " + kind_name(y.kind, y.scale) + " (`" + opname + "`)")
@@ -1575,6 +1614,12 @@ struct _Binder(Movable):
             if xa.kind == DATE.value and l.op == B_STR:
                 lit = self.string_as_date(lit, it)
                 l = self.at(lit)
+            elif xa.kind == TIMESTAMP.value and l.op == B_STR:
+                lit = self.string_as_timestamp(lit, xa.scale, it)
+                l = self.at(lit)
+            elif xa.kind == TIMESTAMP.value and l.kind == DATE.value:
+                lit = self.date_as_timestamp(lit, xa.scale, it)
+                l = self.at(lit)
             if xa.kind == TEXT.value:
                 if l.op != B_STR:
                     raise self.err(it, "cannot compare TEXT with " + kind_name(l.kind, l.scale) + " in an IN list")
@@ -1584,7 +1629,7 @@ struct _Binder(Movable):
                 raise self.err(it, "an IN list with a FLOAT value needs a FLOAT on the left: " + kind_name(xa.kind, xa.scale) + " IN (a float) compares as doubles")
             elif _is_numeric(xa.kind) and _is_numeric(l.kind):
                 scale = max(scale, l.scale)
-            elif xa.kind == l.kind and (xa.kind == DATE.value or xa.kind == BOOL.value):
+            elif xa.kind == l.kind and (xa.kind == DATE.value or xa.kind == TIMESTAMP.value or xa.kind == BOOL.value):
                 pass
             else:
                 raise self.err(it, "cannot compare " + kind_name(xa.kind, xa.scale) + " with " + kind_name(l.kind, l.scale) + " in an IN list")
@@ -1643,11 +1688,13 @@ struct _Binder(Movable):
 
     def common_type(mut self, mut ids: List[Int], ast: Int, what: String) raises -> Tuple[Int, Int]:
         """The type the values of a CASE or COALESCE share, as DuckDB gives it: a DECIMAL with the most decimal places, a FLOAT when one value is (an INT or DECIMAL
-        is converted: 32-bit when every float is REAL), a string next to DATEs is a date. Converts `ids` in place; a NULL takes the type. Returns (kind, scale)."""
+        is converted: 32-bit when every float is REAL), a string next to DATEs/TIMESTAMPs is read as one. Converts `ids` in place; a NULL takes the type. Returns (kind, scale)."""
         var has_text = False
         var has_float = False
         var has_num = False
         var has_date = False
+        var has_ts = False
+        var ts_utc = False
         var has_bool = False
         var any_real = False
         var any_double = False
@@ -1673,16 +1720,30 @@ struct _Binder(Movable):
                 max_scale = max(max_scale, x.scale)
             elif x.kind == DATE.value:
                 has_date = True
+            elif x.kind == TIMESTAMP.value:
+                has_ts = True
+                ts_utc = ts_utc or (x.scale == TS_UTC)
             elif x.kind == BOOL.value:
                 has_bool = True
         if not any_value:
             raise self.err(ast, what + ": every result is NULL, so its type cannot be known")
-        if has_text and has_date and all_str:                       # a string next to a date is that date
+        if has_text and has_ts and all_str:
+            for k in range(len(ids)):
+                if self.at(ids[k]).op == B_STR:
+                    ids[k] = self.string_as_timestamp(ids[k], TS_UTC if ts_utc else 0, ast)
+                    ts_utc = ts_utc or (self.at(ids[k]).scale == TS_UTC)
+            has_text = False
+        elif has_text and has_date and all_str:                     # a string next to a date is that date
             for k in range(len(ids)):
                 if self.at(ids[k]).op == B_STR:
                     ids[k] = self.string_as_date(ids[k], ast)
             has_text = False
-        var kinds = (1 if has_text else 0) + (1 if has_float or has_num else 0) + (1 if has_date else 0) + (1 if has_bool else 0)
+        if has_date and has_ts:
+            for k in range(len(ids)):
+                if self.at(ids[k]).kind == DATE.value:
+                    ids[k] = self.date_as_timestamp(ids[k], TS_UTC if ts_utc else 0, ast)
+            has_date = False
+        var kinds = (1 if has_text else 0) + (1 if has_float or has_num else 0) + (1 if has_date or has_ts else 0) + (1 if has_bool else 0)
         if kinds > 1:
             var names = List[String]()
             for id in ids:
@@ -1712,6 +1773,13 @@ struct _Binder(Movable):
                 else:
                     ids[k] = self.rescale(ids[k], max_scale, ast)
             return (DECIMAL.value if max_scale > 0 else INT.value, max_scale)
+        if has_ts:
+            var sc = TS_UTC if ts_utc else 0
+            for k in range(len(ids)):
+                var x = self.at(ids[k])
+                if x.op == B_NULL or x.scale != sc:
+                    self.retype(ids[k], TIMESTAMP.value, sc)
+            return (TIMESTAMP.value, sc)
         var kind = TEXT.value if has_text else DATE.value if has_date else BOOL.value
         for k in range(len(ids)):
             if self.at(ids[k]).op == B_NULL:
@@ -1860,6 +1928,11 @@ struct _Binder(Movable):
             kind = TEXT.value
         elif tname == "DATE":
             kind = DATE.value
+        elif tname == "TIMESTAMP":
+            kind = TIMESTAMP.value
+        elif tname == "TIMESTAMPTZ":
+            kind = TIMESTAMP.value
+            scale = TS_UTC
         elif tname == "BOOLEAN":
             kind = BOOL.value
         if ax.op == B_NULL:
@@ -1880,16 +1953,34 @@ struct _Binder(Movable):
         elif fk == FLOAT.value:
             ok = kind == INT.value or kind == DECIMAL.value or kind == FLOAT.value or kind == BOOL.value
         elif fk == DATE.value:
-            ok = kind == DATE.value or kind == TEXT.value
+            ok = kind == DATE.value or kind == TIMESTAMP.value or kind == TEXT.value
+        elif fk == TIMESTAMP.value:
+            ok = kind == TIMESTAMP.value or kind == DATE.value or kind == TEXT.value
         elif fk == BOOL.value:
             ok = kind == BOOL.value or kind == INT.value or kind == DECIMAL.value or kind == FLOAT.value or kind == TEXT.value
         if not ok:
-            raise self.err(ast, "cannot cast " + kind_name(fk, ax.scale) + " to " + tname + (" (DuckDB refuses it too)" if fk == DATE.value or kind == DATE.value else
+            raise self.err(ast, "cannot cast " + kind_name(fk, ax.scale) + " to " + tname + (" (DuckDB refuses it too)" if fk == DATE.value or kind == DATE.value or fk == TIMESTAMP.value or kind == TIMESTAMP.value else
                            (": a float's text is its shortest form per row, which omxcore does not make" if fk == FLOAT.value and kind == TEXT.value else "")))
+        if fk == TIMESTAMP.value and kind == TEXT.value:
+            if ax.op == B_LIT:
+                return self.lit_str(timestamp_text(ax.value, ax.scale == TS_UTC), ast)
+            raise self.err(ast, "CAST(... AS VARCHAR) of " + kind_name(fk, ax.scale) + " is supported on constants only (nanosecond timestamps cannot be enumerated into a dictionary)")
         if kind == TEXT.value and fk != TEXT.value and fk != BOOL.value and ax.op != B_COL:
             raise self.err(ast, "CAST(... AS VARCHAR) of " + kind_name(fk, ax.scale) + " needs a column, not an expression: omxcore writes the text of every value between the column's lowest and highest once, and knows that range for a column only")
+        if ax.op == B_LIT:
+            if fk == DATE.value and kind == TIMESTAMP.value:
+                var ns = days_to_ns_checked(Int(ax.value), 0)
+                if ns[0]:
+                    return self.mk(B_LIT, TIMESTAMP.value, scale, -1, -1, ns[1], "", ast)
+                if x.flag:
+                    return self.null_of(TIMESTAMP.value, scale, ast)
+                raise self.err(ast, "date out of nanosecond timestamp range (1677-09-21 .. 2262-04-11)")
+            if fk == TIMESTAMP.value and kind == DATE.value:
+                return self.mk(B_LIT, DATE.value, 0, -1, -1, ax.value // NS_PER_DAY, "", ast)
+            if fk == TIMESTAMP.value and kind == TIMESTAMP.value:
+                return self.mk(B_LIT, TIMESTAMP.value, scale, -1, -1, ax.value, ax.text, ast)
         var wide_total_cast = self.in_post and kind == INT.value and fk == INT.value and bits >= 64 and ax.op != B_LIT       # F-192: a total past int64 must not pass a BIGINT cast unchecked
-        if fk == kind and kind != DECIMAL.value and (kind != INT.value or bits >= 64) and (kind != FLOAT.value) and not wide_total_cast:      # the same type: nothing to do
+        if fk == kind and kind != DECIMAL.value and (kind != INT.value or bits >= 64) and (kind != FLOAT.value) and (kind != TIMESTAMP.value or ax.scale == scale) and not wide_total_cast:      # the same type: nothing to do
             return a
         if fk == BOOL.value and kind == BOOL.value:
             return a
@@ -2044,7 +2135,7 @@ struct _Binder(Movable):
         return node
 
     def concat_operand(mut self, arg: Int, what: String) raises -> Int:
-        """A value of `||` / concat(): TEXT, or a constant number, date or boolean read as the text DuckDB would make of it."""
+        """A value of `||` / concat(): TEXT, or a constant number, date, timestamp or boolean read as the text DuckDB would make of it."""
         var e = self.value(arg)
         var x = self.at(e)
         if x.op == B_NULL or x.kind == TEXT.value:
@@ -2054,6 +2145,8 @@ struct _Binder(Movable):
                 return self.lit_str(decimal_text(x.value, x.scale), arg)
             if x.kind == DATE.value:
                 return self.lit_str(date_text(Int(x.value)), arg)
+            if x.kind == TIMESTAMP.value:
+                return self.lit_str(timestamp_text(x.value, x.scale == TS_UTC), arg)
             if x.kind == BOOL.value:
                 return self.lit_str("true" if x.value != 0 else "false", arg)
         raise self.err(arg, what + " needs TEXT, found " + kind_name(x.kind, x.scale) + " (CAST it AS VARCHAR first)")
@@ -2083,14 +2176,19 @@ struct _Binder(Movable):
                 acc = self.mk_text(B_CONCAT, only, self.lit_str("", ast), Int64(1), "", ast)
         return acc
 
-    # -- dates
+    # -- dates & timestamps
     def date_operand(mut self, arg: Int, what: String) raises -> Int:
         var e = self.value(arg)
         var x = self.at(e)
         if x.op == B_STR:
+            if parse_date_literal(x.text) != Int.MIN:
+                return self.string_as_date(e, arg)
+            var ts = parse_timestamp_text(x.text)
+            if ts[0]:
+                return self.mk(B_LIT, TIMESTAMP.value, TS_UTC if ts[2] else 0, -1, -1, ts[1], String(x.text), arg)
             return self.string_as_date(e, arg)
-        if x.op != B_NULL and x.kind != DATE.value:
-            raise self.err(arg, what + " needs a DATE, found " + kind_name(x.kind, x.scale))
+        if x.op != B_NULL and x.kind != DATE.value and x.kind != TIMESTAMP.value:
+            raise self.err(arg, what + " needs a DATE or TIMESTAMP, found " + kind_name(x.kind, x.scale))
         return e
 
     def part_arg(mut self, arg: Int, what: String, allowed: String) raises -> Int:
@@ -2104,11 +2202,21 @@ struct _Binder(Movable):
         var d = self.date_operand(date_arg, what)
         var dx = self.at(d)
         if dx.op == B_NULL:
-            return self.null_of(INT.value, 0, ast)
+            return self.null_of(FLOAT.value if part == DP_EPOCH else INT.value, 0, ast)
+        if dx.kind == TIMESTAMP.value:
+            if part == DP_EPOCH:
+                if dx.op == B_LIT:
+                    return self.mk(B_LIT, FLOAT.value, 0, -1, -1, Int64((Float64(dx.value) / 1_000_000_000.0).to_bits()), "", ast)
+                return self.mk(B_DATEPART, FLOAT.value, 0, d, -1, Int64(part), "", ast)
+            if dx.op == B_LIT:
+                return self.mk(B_LIT, INT.value, 0, -1, -1, timestamp_part(dx.value, part), "", ast)
+            return self.mk(B_DATEPART, INT.value, 0, d, -1, Int64(part), "", ast)
         if part == DP_EPOCH:                                         # DuckDB's epoch is a DOUBLE
             if dx.op == B_LIT:
                 return self.mk(B_LIT, FLOAT.value, 0, -1, -1, Int64(Float64(date_part(Int(dx.value), part)).to_bits()), "", ast)
             return self.mk(B_DATEPART, FLOAT.value, 0, d, -1, Int64(part), "", ast)
+        if part >= DP_HOUR:
+            return self.lit_int(0, ast) if dx.op == B_LIT else self.mk(B_DATEPART, INT.value, 0, d, -1, Int64(part), "", ast)
         if dx.op == B_LIT:
             return self.lit_int(date_part(Int(dx.value), part), ast)
         return self.mk(B_DATEPART, INT.value, 0, d, -1, Int64(part), "", ast)
@@ -2171,9 +2279,12 @@ struct _Binder(Movable):
         if name == "EXTRACT" or name == "DATE_PART" or name == "DATEPART":
             if n != 2:
                 raise self.err(ast, name.lower() + "() takes a part and a date, found " + String(n) + " argument" + ("" if n == 1 else "s"))
-            var part = self.part_arg(x.items[0], name.lower(), "year month day dow dayofweek isodow doy dayofyear quarter epoch decade century millennium week weekofyear isoyear")
+            var part = self.part_arg(x.items[0], name.lower(),
+                                     "year month day dow dayofweek isodow doy dayofyear quarter epoch decade century millennium week weekofyear isoyear " +
+                                     "hour hours h minute minutes min m second seconds sec s millisecond milliseconds ms msec microsecond microseconds us usec nanosecond nanoseconds ns nsec")
             return self.date_part_expr(ast, part, x.items[1], name.lower())
-        if name == "YEAR" or name == "MONTH" or name == "DAY" or name == "QUARTER" or name == "DAYOFWEEK" or name == "ISODOW" or name == "DAYOFYEAR" or name == "DECADE" or name == "WEEK" or name == "WEEKOFYEAR" or name == "ISOYEAR":
+        if (name == "YEAR" or name == "MONTH" or name == "DAY" or name == "QUARTER" or name == "DAYOFWEEK" or name == "ISODOW" or name == "DAYOFYEAR" or
+            name == "DECADE" or name == "WEEK" or name == "WEEKOFYEAR" or name == "ISOYEAR" or name == "HOUR" or name == "MINUTE" or name == "SECOND"):
             if n != 1:
                 raise self.err(ast, name.lower() + "() takes one date, found " + String(n) + " arguments")
             return self.date_part_expr(ast, part_code(name.lower()), x.items[0], name.lower())
@@ -2186,7 +2297,7 @@ struct _Binder(Movable):
             var xe = self.at(xv)
             if xe.op == B_NULL or xe.op == B_LIT:
                 raise self.err(x.items[0], "quantile_bin() needs a column or an expression of one, not a constant")
-            if xe.kind != INT.value and xe.kind != DECIMAL.value and xe.kind != FLOAT.value and xe.kind != DATE.value:
+            if xe.kind != INT.value and xe.kind != DECIMAL.value and xe.kind != FLOAT.value and xe.kind != DATE.value and xe.kind != TIMESTAMP.value:
                 raise self.err(x.items[0], "quantile_bin() needs numbers or dates, found " + kind_name(xe.kind, xe.scale))
             var ne = self.at(self.value(x.items[1]))
             if ne.op != B_LIT or ne.kind != INT.value or ne.value < 2 or ne.value > MAX_QUANTILE_BINS:
@@ -2195,11 +2306,25 @@ struct _Binder(Movable):
         if name == "DATE_TRUNC" or name == "DATETRUNC":
             if n != 2:
                 raise self.err(ast, "date_trunc() takes a part and a date, found " + String(n) + " argument" + ("" if n == 1 else "s"))
-            var part = self.part_arg(x.items[0], "date_trunc", "year quarter month week day decade century millennium")
+            var part = self.part_arg(x.items[0], "date_trunc",
+                                     "year quarter month week day decade century millennium " +
+                                     "hour hours h minute minutes min m second seconds sec s millisecond milliseconds ms msec microsecond microseconds us usec nanosecond nanoseconds ns nsec")
             var d = self.date_operand(x.items[1], "date_trunc()")
             var dx = self.at(d)
             if dx.op == B_NULL:
-                return self.null_of(DATE.value, 0, ast)
+                return self.null_of(TIMESTAMP.value if part >= DP_HOUR else DATE.value, 0, ast)
+            if dx.kind == DATE.value and part >= DP_HOUR:
+                d = self.date_as_timestamp(d, 0, x.items[1])
+                dx = self.at(d)
+            if dx.kind == TIMESTAMP.value:
+                if dx.op == B_LIT:
+                    var tr = timestamp_trunc(dx.value, part)
+                    if not tr[0]:
+                        raise self.err(ast, "date_trunc() overflowed nanosecond timestamp range")
+                    return self.mk(B_LIT, TIMESTAMP.value, dx.scale, -1, -1, tr[1], "", ast)
+                if part == DP_NANOSECOND:
+                    return d
+                return self.mk(B_DATETRUNC, TIMESTAMP.value, dx.scale, d, -1, Int64(part), "", ast)
             if dx.op == B_LIT:
                 return self.mk(B_LIT, DATE.value, 0, -1, -1, Int64(date_trunc_days(Int(dx.value), part)), "", ast)
             if part == DP_DAY:
@@ -2208,21 +2333,33 @@ struct _Binder(Movable):
         if name == "DATEDIFF" or name == "DATE_DIFF":
             if n != 3:
                 raise self.err(ast, name.lower() + "() takes a part and two dates, found " + String(n) + " arguments")
-            var part = self.part_arg(x.items[0], name.lower(), "year quarter month week day decade century millennium")
+            var part = self.part_arg(x.items[0], name.lower(),
+                                     "year quarter month week day decade century millennium " +
+                                     "hour hours h minute minutes min m second seconds sec s millisecond milliseconds ms msec microsecond microseconds us usec nanosecond nanoseconds ns nsec")
             var a = self.date_operand(x.items[1], name.lower() + "()")
             var b = self.date_operand(x.items[2], name.lower() + "()")
             var ax = self.at(a)
             var bx = self.at(b)
             if ax.op == B_NULL or bx.op == B_NULL:
                 return self.null_of(INT.value, 0, ast)
+            if ax.kind == TIMESTAMP.value or bx.kind == TIMESTAMP.value or part >= DP_HOUR:
+                var sc = TS_UTC if (ax.scale == TS_UTC or bx.scale == TS_UTC) else 0
+                if ax.kind == DATE.value:
+                    a = self.date_as_timestamp(a, sc, x.items[1])
+                    ax = self.at(a)
+                if bx.kind == DATE.value:
+                    b = self.date_as_timestamp(b, sc, x.items[2])
+                    bx = self.at(b)
+                if ax.op == B_LIT and bx.op == B_LIT:
+                    return self.mk(B_LIT, INT.value, 0, -1, -1, timestamp_diff(ax.value, bx.value, part), "", ast)
+                return self.mk(B_DATEDIFF, INT.value, 0, a, b, Int64(part), "", ast)
             if ax.op == B_LIT and bx.op == B_LIT:
                 return self.lit_int(date_diff_days(Int(ax.value), Int(bx.value), part), ast)
             return self.mk(B_DATEDIFF, INT.value, 0, a, b, Int64(part), "", ast)
         raise self.unknown_function(ast)
 
     def date_interval(mut self, ast: Int) raises -> Int:
-        """`date + INTERVAL n unit` and `date - INTERVAL n unit` (and `INTERVAL n unit + date`): days and weeks add to the day number; months and years move
-        the month and clamp the day to the end of the target month, as DuckDB does (DuckDB's result is a TIMESTAMP at midnight; here it is the DATE)."""
+        """`date/ts + INTERVAL n unit` and `date/ts - INTERVAL n unit` (and `INTERVAL n unit + date/ts`)."""
         var x = self.st.exprs[ast].copy()
         var iv_ast = x.b if self.st.exprs[x.b].kind == X_INTERVAL else x.a
         var d_ast = x.a if iv_ast == x.b else x.b
@@ -2235,12 +2372,59 @@ struct _Binder(Movable):
         var dx = self.at(d)
         var amount = self.value(iv.a)
         var ax = self.at(amount)
-        if ax.op != B_NULL and ax.kind != INT.value:
-            raise self.err(iv.a, "the amount of an INTERVAL is a whole number, found " + kind_name(ax.kind, ax.scale))
-        if dx.op == B_NULL or ax.op == B_NULL:
-            return self.null_of(DATE.value, 0, ast)
-        var neg = x.text == "-"
         var unit = iv.text
+        var sub_day = (unit == "HOUR" or unit == "MINUTE" or unit == "SECOND" or
+                       unit == "MILLISECOND" or unit == "MICROSECOND" or unit == "NANOSECOND")
+        if dx.op == B_NULL or ax.op == B_NULL:
+            var out_kind = TIMESTAMP.value if (dx.kind == TIMESTAMP.value or sub_day) else DATE.value
+            return self.null_of(out_kind, dx.scale if dx.kind == TIMESTAMP.value else 0, ast)
+        if dx.kind == DATE.value and (sub_day or ax.kind == DECIMAL.value):
+            d = self.date_as_timestamp(d, 0, d_ast)
+            dx = self.at(d)
+        var neg = x.text == "-"
+        if dx.kind == TIMESTAMP.value:
+            if unit == "MONTH" or unit == "YEAR":
+                if ax.kind != INT.value:
+                    raise self.err(iv.a, "the amount of a " + unit + " interval is a whole number, found " + kind_name(ax.kind, ax.scale))
+                if unit == "YEAR":
+                    amount = self.arith("*", amount, self.lit_int(12, iv.a), iv.a)
+                    ax = self.at(amount)
+                if neg:
+                    amount = self.mk(B_NEG, INT.value, 0, amount, -1, 0, "", ast) if ax.op != B_LIT else self.lit_int(-Int(ax.value), ast)
+                    ax = self.at(amount)
+                if dx.op == B_LIT and ax.op == B_LIT:
+                    var r = timestamp_add_months(dx.value, Int(ax.value))
+                    if not r[0]:
+                        raise self.err(ast, "timestamp + interval overflowed nanosecond range")
+                    return self.mk(B_LIT, TIMESTAMP.value, dx.scale, -1, -1, r[1], "", ast)
+                return self.mk(B_ADDMONTHS, TIMESTAMP.value, dx.scale, d, amount, 0, "", ast)
+            var unit_ns = (Int64(1) if unit == "NANOSECOND" else NS_PER_US if unit == "MICROSECOND" else NS_PER_MS if unit == "MILLISECOND" else
+                           NS_PER_SEC if unit == "SECOND" else NS_PER_MIN if unit == "MINUTE" else NS_PER_HOUR if unit == "HOUR" else
+                           NS_PER_DAY if unit == "DAY" else NS_PER_DAY * 7)
+            var delta: Int
+            if ax.kind == DECIMAL.value:
+                if ax.op != B_LIT:
+                    raise self.err(iv.a, "a fractional interval amount must be a constant, found an expression")
+                var p10 = pow10_checked(ax.scale)
+                if unit_ns % p10 != 0:
+                    raise self.err(iv.a, "the interval amount has sub-nanosecond digits")
+                delta = self.mk(B_LIT, INT.value, 0, -1, -1, ax.value * (unit_ns // p10), "", iv.a)
+            elif ax.kind == INT.value:
+                if ax.op == B_LIT:
+                    delta = self.mk(B_LIT, INT.value, 0, -1, -1, ax.value * unit_ns, "", iv.a)
+                elif unit_ns == 1:
+                    delta = amount
+                else:
+                    delta = self.arith("*", amount, self.mk(B_LIT, INT.value, 0, -1, -1, unit_ns, "", iv.a), iv.a)
+            else:
+                raise self.err(iv.a, "the amount of an INTERVAL is a number, found " + kind_name(ax.kind, ax.scale))
+            var dlx = self.at(delta)
+            if dx.op == B_LIT and dlx.op == B_LIT:
+                var ns = dx.value - dlx.value if neg else dx.value + dlx.value
+                return self.mk(B_LIT, TIMESTAMP.value, dx.scale, -1, -1, ns, "", ast)
+            return self.mk(B_SUB if neg else B_ADD, TIMESTAMP.value, dx.scale, d, delta, 0, "", ast)
+        if ax.kind != INT.value:
+            raise self.err(iv.a, "the amount of an INTERVAL is a whole number, found " + kind_name(ax.kind, ax.scale))
         if unit == "DAY" or unit == "WEEK":
             if unit == "WEEK":
                 amount = self.arith("*", amount, self.lit_int(7, iv.a), iv.a)
@@ -2271,7 +2455,7 @@ struct _Binder(Movable):
                     self.q.pexprs[n].src = ke.src
                     return n
         var kind = x.kind
-        if kind == X_INT or kind == X_DEC or kind == X_FLT or kind == X_STR or kind == X_NULL or kind == X_TRUE or kind == X_FALSE or kind == X_DATE:
+        if kind == X_INT or kind == X_DEC or kind == X_FLT or kind == X_STR or kind == X_NULL or kind == X_TRUE or kind == X_FALSE or kind == X_DATE or kind == X_TIMESTAMP:
             return self.literal(ast)
         if kind == X_COL:
             if self.in_post:
@@ -2544,7 +2728,7 @@ def _aggregate_names() -> List[String]:
 
 def _scalar_names() -> List[String]:
     return ["coalesce", "ifnull", "nvl", "nullif", "lower", "upper", "trim", "ltrim", "rtrim", "substr", "substring", "length", "starts_with", "ends_with", "contains",
-            "strpos", "instr", "left", "right", "reverse", "replace", "concat", "extract", "date_part", "year", "month", "day", "quarter", "dayofweek", "isodow",
+            "strpos", "instr", "left", "right", "reverse", "replace", "concat", "extract", "date_part", "year", "month", "day", "hour", "minute", "second", "quarter", "dayofweek", "isodow",
             "dayofyear", "date_trunc", "datediff", "date_diff", "week", "weekofyear", "isoyear", "quantile_bin",
             "array_extract", "array_length", "vector_dim", "list_avg", "list_mean", "list_min", "list_max", "list_sum"]
 

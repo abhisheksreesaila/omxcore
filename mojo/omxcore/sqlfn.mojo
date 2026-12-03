@@ -6,7 +6,8 @@ quirks: `length` counts code points, `lower` and `upper` are utf8proc's simple m
 spaces only, `substr` clips its window to the string, a negative length reads backwards, `LIKE` has no escape character unless ESCAPE names one.
 """
 from .csv import days_from_civil, _days_in_month, parse_float_text, F_OK, F_RANGE
-from .table import TEXT, INT, DECIMAL, DATE, BOOL, FLOAT, F32_COLUMN
+from .output import timestamp_text
+from .table import TEXT, INT, DECIMAL, DATE, BOOL, FLOAT, F32_COLUMN, TIMESTAMP
 from .unicase import LOWER_RUNS, UPPER_RUNS
 
 # ── UTF-8 ────────────────────────────────────────────────────────────────────────────────────────────
@@ -529,6 +530,19 @@ comptime DP_WEEK = 10        # trunc / diff: weeks start on Monday; date_part: t
 comptime DP_CENTURY = 11
 comptime DP_MILLENNIUM = 12
 comptime DP_ISOYEAR = 13     # ISO 8601 week-numbering year (F-177); `DP_WEEK` in `date_part` is the ISO week number 1 .. 53 (as a trunc / diff part it is the Monday)
+comptime DP_HOUR = 14
+comptime DP_MINUTE = 15
+comptime DP_SECOND = 16
+comptime DP_MILLISECOND = 17
+comptime DP_MICROSECOND = 18
+comptime DP_NANOSECOND = 19
+
+comptime NS_PER_US = Int64(1_000)
+comptime NS_PER_MS = Int64(1_000_000)
+comptime NS_PER_SEC = Int64(1_000_000_000)
+comptime NS_PER_MIN = Int64(60_000_000_000)
+comptime NS_PER_HOUR = Int64(3_600_000_000_000)
+comptime NS_PER_DAY = Int64(86_400_000_000_000)
 
 
 def iso_thursday(days: Int) -> Int:
@@ -559,11 +573,119 @@ def date_part(days: Int, part: Int) -> Int:
         return y if part == DP_ISOYEAR else (th - days_from_civil(y, 1, 1)) // 7 + 1
     if part == DP_EPOCH:
         return days * 86400
+    if part == DP_HOUR or part == DP_MINUTE or part == DP_SECOND or part == DP_MILLISECOND or part == DP_MICROSECOND or part == DP_NANOSECOND:
+        return 0
     if part == DP_DECADE:
         return c[0] // 10
     if part == DP_CENTURY:
         return (c[0] + 99) // 100 if c[0] > 0 else c[0] // 100
     return (c[0] + 999) // 1000 if c[0] > 0 else c[0] // 1000
+
+
+def _ts_days_rem(ns: Int64) -> Tuple[Int, Int64]:
+    """(Euclidean day count since 1970-01-01, nanosecond within day 0 .. NS_PER_DAY - 1), exact for all Int64 including Int64.MIN."""
+    var sec: Int64
+    var sub: Int64
+    if ns >= 0:
+        sec = ns // NS_PER_SEC
+        sub = ns - sec * NS_PER_SEC
+    else:
+        var mag = UInt64(0) - UInt64(ns)
+        var q = mag // UInt64(NS_PER_SEC)
+        var r = mag - q * UInt64(NS_PER_SEC)
+        if r == 0:
+            sec = -Int64(q)
+            sub = 0
+        else:
+            sec = -Int64(q) - 1
+            sub = NS_PER_SEC - Int64(r)
+    var days: Int
+    var sod: Int64
+    if sec >= 0:
+        days = Int(sec // 86400)
+        sod = sec - Int64(days) * 86400
+    else:
+        var m = -sec
+        var dq = m // 86400
+        var dr = m - dq * 86400
+        if dr == 0:
+            days = -Int(dq)
+            sod = 0
+        else:
+            days = -Int(dq) - 1
+            sod = 86400 - dr
+    return (days, sod * NS_PER_SEC + sub)
+
+
+def days_to_ns_checked(days: Int, rem_ns: Int64 = 0) -> Tuple[Bool, Int64]:
+    """Converts (days, rem_ns in 0..NS_PER_DAY-1) to Int64 nanoseconds, returning (False, 0) if outside Int64 range."""
+    if days < -106752 or days > 106751:
+        return (False, 0)
+    var sec = Int64(days) * 86400 + rem_ns // NS_PER_SEC
+    var sub = rem_ns % NS_PER_SEC
+    if sec > 9_223_372_036 or (sec == 9_223_372_036 and sub > 854_775_807):
+        return (False, 0)
+    if sec < -9_223_372_037 or (sec == -9_223_372_037 and sub < 145_224_192):
+        return (False, 0)
+    if sec == -9_223_372_037:
+        return (True, (sec + 1) * NS_PER_SEC + (sub - NS_PER_SEC))
+    return (True, sec * NS_PER_SEC + sub)
+
+
+def timestamp_part(ns: Int64, part: Int) -> Int64:
+    var dr = _ts_days_rem(ns)
+    var rem = dr[1]
+    if part == DP_HOUR:
+        return rem // NS_PER_HOUR
+    if part == DP_MINUTE:
+        return (rem % NS_PER_HOUR) // NS_PER_MIN
+    if part == DP_SECOND:
+        return (rem % NS_PER_MIN) // NS_PER_SEC
+    if part == DP_MILLISECOND:
+        return (rem % NS_PER_MIN) // NS_PER_MS
+    if part == DP_MICROSECOND:
+        return (rem % NS_PER_MIN) // NS_PER_US
+    if part == DP_NANOSECOND:
+        return rem % NS_PER_MIN
+    return Int64(date_part(dr[0], part))
+
+
+def timestamp_trunc(ns: Int64, part: Int) -> Tuple[Bool, Int64]:
+    var dr = _ts_days_rem(ns)
+    var rem = dr[1]
+    if part == DP_NANOSECOND:
+        return (True, ns)
+    if part == DP_MICROSECOND:
+        return (True, ns - (rem % NS_PER_US))
+    if part == DP_MILLISECOND:
+        return (True, ns - (rem % NS_PER_MS))
+    if part == DP_SECOND:
+        return (True, ns - (rem % NS_PER_SEC))
+    if part == DP_MINUTE:
+        return (True, ns - (rem % NS_PER_MIN))
+    if part == DP_HOUR:
+        return (True, ns - (rem % NS_PER_HOUR))
+    if part == DP_DAY:
+        return (True, ns - rem)
+    var td = date_trunc_days(dr[0], part)
+    return days_to_ns_checked(td, 0)
+
+
+def timestamp_add_months(ns: Int64, months: Int) -> Tuple[Bool, Int64]:
+    var dr = _ts_days_rem(ns)
+    var nd = add_months(dr[0], months)
+    return days_to_ns_checked(nd, dr[1])
+
+
+def timestamp_diff(a: Int64, b: Int64, part: Int) -> Int64:
+    if part == DP_NANOSECOND:
+        return b - a
+    if part == DP_MICROSECOND or part == DP_MILLISECOND or part == DP_SECOND or part == DP_MINUTE or part == DP_HOUR:
+        var u = NS_PER_US if part == DP_MICROSECOND else NS_PER_MS if part == DP_MILLISECOND else NS_PER_SEC if part == DP_SECOND else NS_PER_MIN if part == DP_MINUTE else NS_PER_HOUR
+        return (b // u) - (a // u)
+    var da = _ts_days_rem(a)[0]
+    var db = _ts_days_rem(b)[0]
+    return Int64(date_diff_days(da, db, part))
 
 
 def date_trunc_days(days: Int, part: Int) -> Int:
@@ -611,7 +733,7 @@ def date_diff_days(a: Int, b: Int, part: Int) -> Int:
 
 
 def part_code(name: String) -> Int:
-    """A date part's code from its name (lower case), -1 when there is no such part."""
+    """A date/timestamp part's code from its name (lower case), -1 when there is no such part."""
     if name == "year" or name == "years" or name == "y":
         return DP_YEAR
     if name == "month" or name == "months" or name == "mon":
@@ -638,6 +760,18 @@ def part_code(name: String) -> Int:
         return DP_CENTURY
     if name == "millennium":
         return DP_MILLENNIUM
+    if name == "hour" or name == "hours" or name == "h":
+        return DP_HOUR
+    if name == "minute" or name == "minutes" or name == "min" or name == "m":
+        return DP_MINUTE
+    if name == "second" or name == "seconds" or name == "sec" or name == "s":
+        return DP_SECOND
+    if name == "millisecond" or name == "milliseconds" or name == "ms" or name == "msec":
+        return DP_MILLISECOND
+    if name == "microsecond" or name == "microseconds" or name == "us" or name == "usec":
+        return DP_MICROSECOND
+    if name == "nanosecond" or name == "nanoseconds" or name == "ns" or name == "nsec":
+        return DP_NANOSECOND
     return -1
 
 
@@ -1000,6 +1134,9 @@ def parse_text(w: String, kind: Int, scale: Int, bits: Int, prec: Int) -> Parsed
         return Parsed(True, Int64(f.to_bits()))
     if kind == DATE.value:
         return _parse_date_word(w)
+    if kind == TIMESTAMP.value:
+        var pt = parse_timestamp_text(w)
+        return Parsed(pt[0], pt[1])
     if kind == BOOL.value:
         var low = ascii_case(w, False)
         if low == "true" or low == "t" or low == "yes" or low == "y" or low == "1":
@@ -1008,6 +1145,151 @@ def parse_text(w: String, kind: Int, scale: Int, bits: Int, prec: Int) -> Parsed
             return Parsed(True, 0)
         return Parsed(False)
     return Parsed(False)
+
+
+def parse_timestamp_text(w: String) -> Tuple[Bool, Int64, Bool]:
+    """Parses ISO-8601 / SQL timestamp text 'YYYY-MM-DD[ HH:MM[:SS[.fffffffff]]][Z|±HH[:MM[:SS]]]' into (ok, ns, has_tz)."""
+    var b = w.as_bytes()
+    var n = len(b)
+    var pos = 0
+    while pos < n and _is_space(b[pos]):
+        pos += 1
+    while n > pos and _is_space(b[n - 1]):
+        n -= 1
+    if n - pos < 8:
+        return (False, 0, False)
+    var year = 0
+    var yd = 0
+    while pos < n and yd < 4 and _is_digit_b(b[pos]):
+        year = year * 10 + Int(b[pos]) - 48
+        yd += 1
+        pos += 1
+    if yd != 4 or pos >= n or b[pos] != UInt8(45):
+        return (False, 0, False)
+    pos += 1
+    var month = 0
+    var md = 0
+    while pos < n and md < 2 and _is_digit_b(b[pos]):
+        month = month * 10 + Int(b[pos]) - 48
+        md += 1
+        pos += 1
+    if md == 0 or pos >= n or b[pos] != UInt8(45):
+        return (False, 0, False)
+    pos += 1
+    var day = 0
+    var dd = 0
+    while pos < n and dd < 2 and _is_digit_b(b[pos]):
+        day = day * 10 + Int(b[pos]) - 48
+        dd += 1
+        pos += 1
+    if dd == 0 or month < 1 or month > 12 or day < 1 or day > _days_in_month(year, month):
+        return (False, 0, False)
+    var hh = 0
+    var mm = 0
+    var ss = 0
+    var sub_ns = 0
+    var has_tz = False
+    var tz_sec = 0
+    if pos < n:
+        var sep = b[pos]
+        if sep != UInt8(32) and sep != UInt8(84) and sep != UInt8(116):
+            return (False, 0, False)
+        pos += 1
+        while pos < n and sep == UInt8(32) and b[pos] == UInt8(32):
+            pos += 1
+        var hd = 0
+        while pos < n and hd < 2 and _is_digit_b(b[pos]):
+            hh = hh * 10 + Int(b[pos]) - 48
+            hd += 1
+            pos += 1
+        if hd == 0 or hh > 23 or pos >= n or b[pos] != UInt8(58):
+            return (False, 0, False)
+        pos += 1
+        var mnd = 0
+        while pos < n and mnd < 2 and _is_digit_b(b[pos]):
+            mm = mm * 10 + Int(b[pos]) - 48
+            mnd += 1
+            pos += 1
+        if mnd == 0 or mm > 59:
+            return (False, 0, False)
+        if pos < n and b[pos] == UInt8(58):
+            pos += 1
+            var sd = 0
+            while pos < n and sd < 2 and _is_digit_b(b[pos]):
+                ss = ss * 10 + Int(b[pos]) - 48
+                sd += 1
+                pos += 1
+            if sd == 0 or ss > 59:
+                return (False, 0, False)
+            if pos < n and b[pos] == UInt8(46):
+                pos += 1
+                var fd = 0
+                var mult = 100_000_000
+                while pos < n and _is_digit_b(b[pos]):
+                    if fd < 9:
+                        sub_ns += (Int(b[pos]) - 48) * mult
+                        mult //= 10
+                    fd += 1
+                    pos += 1
+                if fd == 0:
+                    return (False, 0, False)
+        while pos < n and b[pos] == UInt8(32):
+            pos += 1
+        if pos < n:
+            if b[pos] == UInt8(90) or b[pos] == UInt8(122):
+                has_tz = True
+                pos += 1
+            elif b[pos] == UInt8(43) or b[pos] == UInt8(45):
+                has_tz = True
+                var tz_sign = 1 if b[pos] == UInt8(43) else -1
+                pos += 1
+                var tzh = 0
+                var tzhd = 0
+                while pos < n and tzhd < 2 and _is_digit_b(b[pos]):
+                    tzh = tzh * 10 + Int(b[pos]) - 48
+                    tzhd += 1
+                    pos += 1
+                if tzhd == 0 or tzh > 23:
+                    return (False, 0, False)
+                var tzm = 0
+                var tzs = 0
+                if pos < n and b[pos] == UInt8(58):
+                    pos += 1
+                    var tzmd = 0
+                    while pos < n and tzmd < 2 and _is_digit_b(b[pos]):
+                        tzm = tzm * 10 + Int(b[pos]) - 48
+                        tzmd += 1
+                        pos += 1
+                    if tzmd != 2 or tzm > 59:
+                        return (False, 0, False)
+                    if pos < n and b[pos] == UInt8(58):
+                        pos += 1
+                        var tzsd = 0
+                        while pos < n and tzsd < 2 and _is_digit_b(b[pos]):
+                            tzs = tzs * 10 + Int(b[pos]) - 48
+                            tzsd += 1
+                            pos += 1
+                        if tzsd != 2 or tzs > 59:
+                            return (False, 0, False)
+                elif pos + 2 <= n and _is_digit_b(b[pos]) and _is_digit_b(b[pos + 1]):
+                    tzm = (Int(b[pos]) - 48) * 10 + (Int(b[pos + 1]) - 48)
+                    pos += 2
+                    if tzm > 59:
+                        return (False, 0, False)
+                tz_sec = tz_sign * (tzh * 3600 + tzm * 60 + tzs)
+    if pos != n:
+        return (False, 0, False)
+    var days = days_from_civil(year, month, day)
+    if days < -106753 or days > 106753:
+        return (False, 0, has_tz)
+    var sec = Int64(days) * 86400 + Int64(hh * 3600 + mm * 60 + ss - tz_sec)
+    var sub = Int64(sub_ns)
+    if sec > 9_223_372_036 or (sec == 9_223_372_036 and sub > 854_775_807):
+        return (False, 0, has_tz)
+    if sec < -9_223_372_037 or (sec == -9_223_372_037 and sub < 145_224_192):
+        return (False, 0, has_tz)
+    var ns = (sec + 1) * NS_PER_SEC + (sub - NS_PER_SEC) if sec == -9_223_372_037 else sec * NS_PER_SEC + sub
+    return (True, ns, has_tz)
 
 
 def _parse_date_word(w: String) -> Parsed:

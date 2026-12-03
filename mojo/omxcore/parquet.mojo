@@ -33,8 +33,8 @@ fd N itself from its start, never reopened or renamed (F-231g: mx's own --out fi
 
 Reading takes what other writers produce: signed and unsigned integers of 8 to 64 bits (a UINT_64 past the int64 range
 is refused, naming the column), TEXT only for string types (a BYTE_ARRAY with no string type is BINARY and is refused,
-as are TIME columns, so invalid UTF-8 never reaches a table), and a timestamp becomes its UTC day: isAdjustedToUTC
-or not, the stored instant is floored to a day since 1970 in UTC, never shifted to a local zone.
+as are TIME columns, so invalid UTF-8 never reaches a table), and a TIMESTAMP (nanoseconds, microseconds or milliseconds,
+logical or legacy converted type) is held at nanosecond precision (`TIMESTAMP`, `scale = TS_UTC` when adjusted to UTC).
 
 The file is untrusted input: every length, count, run and bit width is checked against what the page or footer can
 hold before anything is allocated or read, and a bad file raises "(corrupt file)", never crashes.
@@ -55,8 +55,8 @@ from .fan import ParTask, run_tasks                              # F-187
 from .kernels._fpenv import par_n, core_count
 from std.collections import Dict
 from std.memory import ArcPointer
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11
-from .arrowschema import arrow_fixed_sizes, arrow_schema_of
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC
+from .arrowschema import arrow_fixed_sizes, arrow_timestamp_zones, arrow_schema_of
 from .mapped import _Mapped, _MAP_ALIGN, file_seek
 from .csv import CsvOptions
 from .fdio import write_all, write_error             # F-231d: a failed write is an error, never an abort or a cut file
@@ -110,8 +110,8 @@ comptime ZSTD_SCRATCH = 12 << 20          # F-188: what compressing one 1 MB pag
 comptime WRITE_BUDGET = 256 << 20       # F-188: bytes a save holds in flight when the caller gives no budget: a page being made counts its body, its compressed
                                         # bytes and its coder's scratch, a finished one waiting for its turn in the file its compressed bytes. A table is resident
                                         # already, and a 2M-row save with this budget is as fast as with none
-comptime STREAM_WRITE_BUDGET = 57 << 20 # the same for a streamed save (Frame over a scan): four pages being made (4 x 14 MB), as many as F-187's cap of 4 threads
-                                        # allowed. The save's floor is the decoded row group (about 101 MB with one thread in the test), not its pages
+comptime STREAM_WRITE_BUDGET = 43 << 20 # the same for a streamed save (Frame over a scan): three pages being made (3 x 14 MB).
+                                        # The save's floor is the decoded row group, not its pages
                                         # (tests/test_mojo_parquet.py bounds the peak at a third of the file)
 comptime INT32_MAX = 2147483647
 comptime MAX_DECIMAL = 1_000_000_000_000_000_000      # DECIMAL(18, s): the stored integer has at most 18 digits
@@ -270,6 +270,10 @@ struct _Chunk(Copyable, Movable):
     var compressed: Int
     var uncompressed: Int
     var values: Int
+    var has_stats: Bool
+    var nulls: Int
+    var min_val: Int64
+    var max_val: Int64
 
 
 def write_parquet(path: String, t: SharedTable, metadata: String = "", compression: Int = ZSTD,
@@ -918,11 +922,15 @@ struct ParquetWriter(Movable):
     var budget: Int                      # F-188: bytes of pages (bodies and compressed bytes) made at once (0: WRITE_BUDGET)
     var layouts: List[Int]               # F-229: each column's LAYOUT_ (set_style)
     var arrow_schema: Bool               # F-229: write ARROW:schema for VECTOR columns (the engine's layout; pyarrow's has none)
+    var sorting_cols: List[Int]          # F-249: explicit sorting_columns indices (empty: auto-detect ordered TIMESTAMP column)
+    var group_sorting: List[List[Int]]   # F-249: sorting_columns recorded per row group
 
     def __init__(out self, path: String, shape: Table, optional: List[Bool], compression: Int) raises:
         self.codec = compression
         self.layouts = List[Int](length=shape.columns(), fill=LAYOUT_PLAIN)
         self.arrow_schema = True
+        self.sorting_cols = List[Int]()
+        self.group_sorting = List[List[Int]]()
         self.threads = 0
         self.budget = 0
         self.path = path
@@ -976,6 +984,10 @@ struct ParquetWriter(Movable):
             self.layouts[c] = style.layout(self.schema.cols[c])
         self.arrow_schema = not style.pyarrow
 
+    def set_sorting_columns(mut self, cols: List[Int]):
+        """F-249: declare lexicographical ascending `sorting_columns` for row groups whose rows satisfy that order."""
+        self.sorting_cols = cols.copy()
+
     def write_group(mut self, t: Table) raises:
         """Appends all of `t`'s rows as one row group (its columns are the writer's, in order)."""
         self.write_rows(t, 0, t.rows())
@@ -1005,7 +1017,69 @@ struct ParquetWriter(Movable):
                     break
         var chunks = List[_Chunk]()
         for c in range(cols):                                # (a VECTOR's chunk counts its level entries, not its rows)
-            chunks.append(_Chunk(-1, 0, -1, 0, 0, vector_entries(t.cols[c], lo, hi) if t.cols[c].kind == VECTOR else hi - lo))
+            ref col = t.cols[c]
+            var want_stats = col.kind == TIMESTAMP
+            if not want_stats and (col.kind == INT or col.kind == DECIMAL or col.kind == DATE):
+                for sc in self.sorting_cols:
+                    if sc == c:
+                        want_stats = True
+            if want_stats:
+                var c_nulls = 0
+                var lo_v = Int64.MAX
+                var hi_v = Int64.MIN
+                var has_bm = len(col.validity) > 0
+                for r in range(lo, hi):
+                    if has_bm and col.is_null(r):
+                        c_nulls += 1
+                    else:
+                        var v = col.values[r]
+                        if v < lo_v:
+                            lo_v = v
+                        if v > hi_v:
+                            hi_v = v
+                chunks.append(_Chunk(-1, 0, -1, 0, 0, hi - lo, True, c_nulls, lo_v, hi_v))
+            else:
+                chunks.append(_Chunk(-1, 0, -1, 0, 0, vector_entries(col, lo, hi) if col.kind == VECTOR else hi - lo, False, 0, 0, 0))
+        var scols = List[Int]()
+        if len(self.sorting_cols) > 0:
+            var ok = True
+            for sc in self.sorting_cols:
+                if sc < 0 or sc >= cols or (t.cols[sc].kind != INT and t.cols[sc].kind != DECIMAL and t.cols[sc].kind != DATE and t.cols[sc].kind != TIMESTAMP):
+                    ok = False
+                elif len(t.cols[sc].validity) > 0:
+                    for r in range(lo, hi):
+                        if t.cols[sc].is_null(r):
+                            ok = False
+                            break
+            if ok and hi - lo > 1:
+                for r in range(lo + 1, hi):
+                    for sc in self.sorting_cols:
+                        var a = t.cols[sc].values[r - 1]
+                        var b = t.cols[sc].values[r]
+                        if a < b:
+                            break
+                        if a > b:
+                            ok = False
+                            break
+                    if not ok:
+                        break
+            if ok:
+                scols = self.sorting_cols.copy()
+        else:
+            for c in range(cols):
+                if t.cols[c].kind == TIMESTAMP and chunks[c].nulls == 0:
+                    var ord = t.cols[c].ordered_rows >= hi
+                    if not ord and hi - lo <= 1:
+                        ord = True
+                    elif not ord:
+                        ord = True
+                        for r in range(lo + 1, hi):
+                            if t.cols[c].values[r] < t.cols[c].values[r - 1]:
+                                ord = False
+                                break
+                    if ord:
+                        scols.append(c)
+                        break
         var budget = self.budget if self.budget > 0 else WRITE_BUDGET
         var n = len(jobs)
         var cost = List[Int]()                               # F-188: what the pages before page i hold, summed
@@ -1039,6 +1113,7 @@ struct ParquetWriter(Movable):
                 raise Error(outs[k].error)
         _ = len(cost) + len(jobs) + len(chunks)              # (the lists the task read by address live to here; an empty one is fine)
         self.groups.append(chunks^)
+        self.group_sorting.append(scols^)
         self.rows.append(hi - lo)
         self.total += hi - lo
 
@@ -1059,7 +1134,7 @@ struct ParquetWriter(Movable):
     def finish(mut self, metadata: String, extra: List[String] = List[String]()) raises:
         """Writes the footer and moves the file into place. `extra`: other key-value metadata to keep, key then value,
         key then value... (a scan's `extra_metadata()`)."""
-        var meta = _footer(self.schema, self.optional, self.total, self.groups, self.rows, metadata, self.codec, extra, self.layouts, self.arrow_schema)
+        var meta = _footer(self.schema, self.optional, self.total, self.groups, self.rows, metadata, self.codec, extra, self.layouts, self.arrow_schema, self.group_sorting)
         var tail = List[UInt8]()
         var footer = len(meta)
         tail.extend(meta^)
@@ -1088,7 +1163,8 @@ def _vector_leaf(col: Column) -> Int:
 
 
 def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], rows_of: List[Int], metadata: String,
-            codec: Int, extra: List[String], layouts: List[Int], arrow_schema: Bool) raises -> List[UInt8]:
+            codec: Int, extra: List[String], layouts: List[Int], arrow_schema: Bool,
+            group_sorting: List[List[Int]] = List[List[Int]]()) raises -> List[UInt8]:
     """The file metadata (Thrift) for the row groups written: `t` supplies the columns' names, kinds and scales."""
     var ncols = t.columns()
     var nvec = 0
@@ -1195,6 +1271,16 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.begin_struct(6)                           # LogicalType.DATE
             w.end_struct()
             w.end_struct()
+        elif col.kind == TIMESTAMP:
+            w.begin_struct(10)
+            w.begin_struct(8)                           # LogicalType.TIMESTAMP
+            w.boolean(1, col.scale == TS_UTC)
+            w.begin_struct(2)                           # TimeUnit
+            w.begin_struct(3)                           # NANOS
+            w.end_struct()
+            w.end_struct()
+            w.end_struct()
+            w.end_struct()
         elif col.kind == DECIMAL:
             w.i32(6, CT_DECIMAL)
             w.i32(7, col.scale)
@@ -1256,10 +1342,33 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.i64(9, Int64(ch.data_offset))
             if ch.dict_offset >= 0:
                 w.i64(11, Int64(ch.dict_offset))
+            if ch.has_stats:
+                w.begin_struct(12)                      # Statistics
+                w.i64(3, Int64(ch.nulls))
+                if rows - ch.nulls > 0:
+                    var max_b = List[UInt8]()
+                    var min_b = List[UInt8]()
+                    if col.kind == DATE:
+                        _put32(max_b, Int(ch.max_val))
+                        _put32(min_b, Int(ch.min_val))
+                    else:
+                        _put64(max_b, ch.max_val)
+                        _put64(min_b, ch.min_val)
+                    w.raw_bytes(5, max_b)               # max_value
+                    w.raw_bytes(6, min_b)               # min_value
+                w.end_struct()
             w.end_struct()
             w.end_struct()
         w.i64(2, Int64(total))
         w.i64(3, Int64(rows))
+        if g < len(group_sorting) and len(group_sorting[g]) > 0:
+            w.list_header(4, T_STRUCT, len(group_sorting[g]))
+            for sc in group_sorting[g]:
+                w.begin_list_element_struct()
+                w.i32(1, sc)                            # column_idx
+                w.boolean(2, False)                     # descending = false
+                w.boolean(3, False)                     # nulls_first = false
+                w.end_struct()
         w.end_struct()
     var arrow = String()
     if nvec > 0 and arrow_schema:                       # F-224: Arrow's schema states the fixed size, so pyarrow reads fixed_size_list<float32, d> back
@@ -1331,6 +1440,7 @@ struct _Leaf(Copyable, Movable):
     var ts_unit: Int                 # TIMESTAMP: 1 millis, 2 micros, 3 nanos
     var children: Int
     var unsigned: Bool               # an INTEGER logical type with isSigned false
+    var ts_utc: Bool                 # TIMESTAMP: isAdjustedToUTC (or legacy CT_TIMESTAMP_*)
 
 
 @fieldwise_init
@@ -1550,7 +1660,7 @@ def _kind_of(leaf: _Leaf) raises -> Tuple[ColumnKind, Int]:
     if leaf.converted == CT_DATE or leaf.logical == 6:
         return (DATE, 0)
     if _is_timestamp(leaf):
-        return (DATE, 0)                                # a timestamp becomes its UTC day (the CSV reader's rule)
+        return (TIMESTAMP, TS_UTC if leaf.ts_utc else 0)
     if leaf.ptype == PT_INT32 or leaf.ptype == PT_INT64:
         return (INT, 0)
     if leaf.ptype == PT_FLOAT:
@@ -1561,12 +1671,18 @@ def _kind_of(leaf: _Leaf) raises -> Tuple[ColumnKind, Int]:
 
 
 def _to_stored(leaf: _Leaf, raw: Int64) raises -> Int64:
-    """A plain value of the leaf's physical type as omxcore stores it (timestamps become days, floored; unsigned
+    """A plain value of the leaf's physical type as omxcore stores it (timestamps scaled to nanoseconds; unsigned
     integers keep their value: UINT_32 is zero-extended, UINT_64 past the int64 range is refused)."""
     if _is_timestamp(leaf):
-        var per_day = Int64(86_400_000) if (leaf.ts_unit == 1 or leaf.converted == CT_TIMESTAMP_MILLIS) else \
-                      Int64(86_400_000_000_000) if leaf.ts_unit == 3 else Int64(86_400_000_000)
-        return raw // per_day
+        if leaf.ts_unit == 3:
+            return raw
+        if leaf.ts_unit == 1 or leaf.converted == CT_TIMESTAMP_MILLIS:
+            if raw < -9_223_372_036_854 or raw > 9_223_372_036_854:
+                raise Error("column `" + leaf.name + "` holds timestamp " + String(raw) + " ms, past the int64 nanosecond range (1677-09-21 .. 2262-04-11)")
+            return raw * 1_000_000
+        if raw < -9_223_372_036_854_775 or raw > 9_223_372_036_854_775:
+            raise Error("column `" + leaf.name + "` holds timestamp " + String(raw) + " us, past the int64 nanosecond range (1677-09-21 .. 2262-04-11)")
+        return raw * 1_000
     if _is_unsigned(leaf) and leaf.logical != 5 and leaf.converted != CT_DECIMAL:
         if leaf.ptype == PT_INT32:
             return raw & 0xFFFFFFFF
@@ -1754,6 +1870,8 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
     var vstate = List[_VecState]()
     for _ in range(len(plan.nested)):
         vstate.append(_VecState())
+    var g_starts = List[Int]()
+    var g_counts = List[Int]()
     var row0 = 0
     for g in range(len(groups)):
         job.check()                                             # F-175: between row groups
@@ -1772,6 +1890,8 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
                 g_rows = got
             elif got != g_rows:
                 raise Error("column `" + nd.name + "` has " + String(got) + " rows in row group " + String(g) + ", the others " + String(g_rows) + " (corrupt file)")
+        g_starts.append(row0)
+        g_counts.append(max(g_rows, 0))
         if g_rows > 0:
             row0 += g_rows
             job.advance(g_rows)
@@ -1784,6 +1904,23 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
     for v in range(len(plan.nested)):
         _finish_vector(t.cols[plan.nested[v].out], plan.nested[v], vstate[v])
     t.check()
+    for c in range(len(cols)):                                  # F-249: preserve footer sorting_columns sortedness without rescanning
+        var out_c = outs[c]
+        var ch_idx = plan.flat_chunk[c]
+        ref col = t.cols[out_c]
+        if col.nulls == 0 and (col.kind == INT or col.kind == DECIMAL or col.kind == DATE or col.kind == TIMESTAMP):
+            var ok = len(groups) > 0
+            for g in range(len(groups)):
+                if g_counts[g] == 0:
+                    continue
+                if g >= len(footer.sorting) or len(footer.sorting[g]) == 0 or footer.sorting[g][0] != ch_idx:
+                    ok = False
+                    break
+                if g_starts[g] > 0 and col.values[g_starts[g]] < col.values[g_starts[g] - 1]:
+                    ok = False
+                    break
+            if ok:
+                t.mark_ordered(out_c, True)
     map.release()
     _ = widx^                                                   # the word indexes are read by address above
     return ParquetResult(t^, footer.omx.copy(), footer.extra.copy())
@@ -2364,6 +2501,7 @@ def _schema_table(path: String, leaves: List[_Leaf], mut cols: List[_Leaf]) rais
 struct _Footer(Movable):
     var leaves: List[_Leaf]
     var groups: List[List[_ChunkMeta]]
+    var sorting: List[List[Int]]     # F-249: per row group, ascending sorting_columns prefix (chunk indices)
     var omx: String
     var extra: List[String]          # the other key-value metadata, key then value (not "omx", not Arrow's schema)
     var arrow: String                # F-224: the `ARROW:schema` value ("" when the file has none): it states fixed-size lists' sizes
@@ -2373,6 +2511,7 @@ def _read_footer(mut r: ThriftReader) raises -> _Footer:
     """The schema, the row groups' chunk metadata and the "omx" metadata from a Parquet footer."""
     var leaves = List[_Leaf]()
     var groups = List[List[_ChunkMeta]]()
+    var sorting = List[List[Int]]()
     var omx = String("")
     var extra = List[String]()
     var arrow = String("")
@@ -2387,7 +2526,9 @@ def _read_footer(mut r: ThriftReader) raises -> _Footer:
         elif f[0] == 4 and f[1] == T_LIST:              # row groups
             var h = r.list_header()
             for _ in range(h[1]):
-                groups.append(_read_row_group(r))
+                var sc = List[Int]()
+                groups.append(_read_row_group(r, sc))
+                sorting.append(sc^)
         elif f[0] == 5 and f[1] == T_LIST:              # key-value metadata
             var h = r.list_header()
             for _ in range(h[1]):
@@ -2415,11 +2556,11 @@ def _read_footer(mut r: ThriftReader) raises -> _Footer:
         else:
             r.skip(f[1])
 
-    return _Footer(leaves^, groups^, omx^, extra^, arrow^)
+    return _Footer(leaves^, groups^, sorting^, omx^, extra^, arrow^)
 
 
 def _read_schema_element(mut r: ThriftReader) raises -> _Leaf:
-    var leaf = _Leaf("", -1, 0, REQUIRED, -1, 0, 0, -1, 0, 0, False)
+    var leaf = _Leaf("", -1, 0, REQUIRED, -1, 0, 0, -1, 0, 0, False, False)
     r.enter()
     while True:
         var f = r.field()
@@ -2478,7 +2619,9 @@ def _read_schema_element(mut r: ThriftReader) raises -> _Leaf:
                         var d = r.field()
                         if d[1] == T_STOP:
                             break
-                        if d[0] == 2 and d[1] == T_STRUCT:   # TimeUnit: MILLIS 1, MICROS 2, NANOS 3
+                        if d[0] == 1 and (d[1] == T_TRUE or d[1] == T_FALSE):
+                            leaf.ts_utc = d[1] == T_TRUE
+                        elif d[0] == 2 and d[1] == T_STRUCT:   # TimeUnit: MILLIS 1, MICROS 2, NANOS 3
                             r.enter()
                             while True:
                                 var tu = r.field()
@@ -2496,12 +2639,15 @@ def _read_schema_element(mut r: ThriftReader) raises -> _Leaf:
         else:
             r.skip(f[1])
     r.leave()
+    if leaf.logical != 8 and (leaf.converted == CT_TIMESTAMP_MILLIS or leaf.converted == CT_TIMESTAMP_MICROS):
+        leaf.ts_utc = True
     return leaf^
 
 
-def _read_row_group(mut r: ThriftReader) raises -> List[_ChunkMeta]:
+def _read_row_group(mut r: ThriftReader, mut sorting: List[Int]) raises -> List[_ChunkMeta]:
     var chunks = List[_ChunkMeta]()
     var group_rows = -1
+    var keep_sorting = True
     r.enter()
     while True:
         var f = r.field()
@@ -2568,6 +2714,27 @@ def _read_row_group(mut r: ThriftReader) raises -> List[_ChunkMeta]:
                 chunks.append(meta^)
         elif f[0] == 3 and f[1] == T_I64:
             group_rows = Int(r.zigzag())
+        elif f[0] == 4 and f[1] == T_LIST:               # sorting_columns (F-249)
+            var h = r.list_header()
+            for _ in range(h[1]):
+                r.enter()
+                var col_idx = -1
+                var desc = False
+                while True:
+                    var sc = r.field()
+                    if sc[1] == T_STOP:
+                        break
+                    if sc[0] == 1 and sc[1] == T_I32:
+                        col_idx = Int(r.zigzag())
+                    elif sc[0] == 2 and (sc[1] == T_TRUE or sc[1] == T_FALSE):
+                        desc = sc[1] == T_TRUE
+                    else:
+                        r.skip(sc[1])
+                r.leave()
+                if keep_sorting and col_idx >= 0 and not desc:
+                    sorting.append(col_idx)
+                else:
+                    keep_sorting = False
         else:
             r.skip(f[1])
     for i in range(len(chunks)):
@@ -2876,8 +3043,8 @@ def _page_bytes(codec: Int, src: Int, n: Int, size: Int, mut owner: List[UInt8])
 
 
 def _identity(leaf: _Leaf) -> Bool:
-    """A plain integer of this leaf is stored as it is (no timestamp-to-day, no unsigned handling)."""
-    return not _is_timestamp(leaf) and not (_is_unsigned(leaf) and leaf.logical != 5 and leaf.converted != CT_DECIMAL)
+    """A plain integer of this leaf is stored as it is (no timestamp unit scaling, no unsigned handling)."""
+    return not (_is_timestamp(leaf) and leaf.ts_unit != 3) and not (_is_unsigned(leaf) and leaf.logical != 5 and leaf.converted != CT_DECIMAL)
 
 
 def _note_miss(mut page: _Page, wp: UnsafePointer[UInt8, MutAnyOrigin], n: Int, h: UInt64) -> Int:
@@ -3839,6 +4006,9 @@ struct _ScanInfo(Movable):
     var size: Int
     var leaves: List[_Leaf]
     var groups: List[List[_ChunkMeta]]
+    var sorting: List[List[Int]]     # F-249: per row group, ascending sorting_columns prefix
+    var tz_names: List[String]       # F-249: Arrow schema timestamp field names with non-empty timezone
+    var tz_zones: List[String]       # F-249: and their timezone names
     var rows_of: List[Int]
     var metadata: String
     var dicts: Table                 # TEXT columns' file-wide words, each built on first use
@@ -3861,6 +4031,9 @@ struct _ScanInfo(Movable):
         self.gpu_oom_free = 0
         self.csv = CsvSource()
         self.extra = List[String]()
+        self.sorting = List[List[Int]]()
+        self.tz_names = List[String]()
+        self.tz_zones = List[String]()
         self.widx = List[_WordIndex]()
         for _ in range(len(leaves)):
             self.widx.append(_WordIndex())
@@ -3942,19 +4115,27 @@ struct ParquetScan(Copyable, Movable):
         return self._info[].extra.copy()
 
     def narrowing(self, c: Int) -> String:
-        """The VALUES reading column `c` lost that saving would not restore, "" when none: a TIMESTAMP is held as its
-        UTC day (the time of day is gone). `save` refuses this unless asked. A change of type that keeps every value
-        is `type_change(c)` instead."""
+        """The VALUES or zone metadata reading column `c` lost that saving would not restore, "" when none: a TIMESTAMP
+        with a non-UTC Arrow time zone keeps its exact UTC instant, while saving writes `UTC` (losing the zone name).
+        `save` refuses this unless asked. A change of type that keeps every value is `type_change(c)` instead."""
         ref leaf = self._info[].leaves[c]
         if _is_timestamp(leaf):
-            return "TIMESTAMP in the file and is held as a DATE: saving would lose the time of day"
+            for i in range(len(self._info[].tz_names)):
+                if self._info[].tz_names[i] == leaf.name:
+                    var tz = self._info[].tz_zones[i]
+                    if tz.byte_length() > 0 and tz != "UTC":
+                        return "TIMESTAMP with time zone `" + tz + "` in the file: saving writes UTC (the instant is kept, the zone name is lost)"
         return ""
 
     def type_change(self, c: Int) -> String:
         """How saving column `c` would change its type while keeping every value, "" when it would not: a DECIMAL(p, s)
-        is written as DECIMAL(18, s), an ENUM or JSON string as plain text, a narrower or unsigned integer as a signed
-        64-bit one (values past int64 are refused when read). `save` writes these without asking."""
+        is written as DECIMAL(18, s), a millisecond or microsecond TIMESTAMP as nanosecond TIMESTAMP, an ENUM or JSON
+        string as plain text, a narrower or unsigned integer as a signed 64-bit one (values past int64 are refused when
+        read). `save` writes these without asking."""
         ref leaf = self._info[].leaves[c]
+        if _is_timestamp(leaf) and leaf.ts_unit != 3:
+            var u = "milliseconds" if (leaf.ts_unit == 1 or leaf.converted == CT_TIMESTAMP_MILLIS) else "microseconds"
+            return "TIMESTAMP(" + u + ") in the file: saving writes TIMESTAMP(nanoseconds) (every value is kept)"
         var is_decimal = (leaf.converted == CT_DECIMAL or leaf.logical == 5)
         var is_date = (leaf.converted == CT_DATE or leaf.logical == 6)
         if leaf.ptype == PT_INT32 and not is_decimal and not is_date:
@@ -3993,12 +4174,53 @@ struct ParquetScan(Copyable, Movable):
         """The nulls row group `g` states for column `c` in its Statistics, -1 when it states none."""
         return self._info[].groups[g][c].nulls
 
+    def group_sorting_columns(self, g: Int) -> List[Int]:
+        """F-249: the ascending `sorting_columns` prefix row group `g` declares in its Parquet footer (empty if none)."""
+        if g < 0 or g >= len(self._info[].sorting):
+            return List[Int]()
+        return self._info[].sorting[g].copy()
+
+    def column_ordered(self, c: Int) -> Bool:
+        """F-249: True when column `c` is non-null, declared ascending (`sorting_columns[0] == c`) in every non-empty
+        row group, and non-decreasing across row-group boundaries according to chunk statistics."""
+        var k = self.schema.kind(c)
+        if k != INT and k != DECIMAL and k != DATE and k != TIMESTAMP:
+            return False
+        if self.null_count(c) != 0:
+            return False
+        ref leaf = self._info[].leaves[c]
+        var fixed = leaf.ptype == PT_FIXED and k == DECIMAL and leaf.type_length >= 1 and leaf.type_length <= 8
+        if (leaf.ptype != PT_INT32 and leaf.ptype != PT_INT64 and not fixed) or (_is_unsigned(leaf) and leaf.ptype == PT_INT64):
+            return False
+        var want = 4 if leaf.ptype == PT_INT32 else 8 if leaf.ptype == PT_INT64 else leaf.type_length
+        var have_prev = False
+        var prev_hi = Int64.MIN
+        for g in range(len(self._info[].groups)):
+            ref ch = self._info[].groups[g][c]
+            if ch.values == 0:
+                continue
+            if g >= len(self._info[].sorting) or len(self._info[].sorting[g]) == 0 or self._info[].sorting[g][0] != c:
+                return False
+            if len(self._info[].groups) > 1:
+                if ch.stat_n != want:
+                    return False
+                try:
+                    var lo = _to_stored(leaf, ch.min_be if fixed else ch.min_le)
+                    var hi = _to_stored(leaf, ch.max_be if fixed else ch.max_le)
+                    if have_prev and lo < prev_hi:
+                        return False
+                    prev_hi = hi
+                    have_prev = True
+                except:
+                    return False
+        return True
+
     def column_range(self, c: Int) -> Tuple[Bool, Int64, Int64]:
-        """(known, lowest, highest) stored value of column `c` from the row groups' statistics, for INT, DECIMAL and DATE columns on
+        """(known, lowest, highest) stored value of column `c` from the row groups' statistics, for INT, DECIMAL, DATE and TIMESTAMP columns on
         INT32, INT64 or a short FIXED_LEN_BYTE_ARRAY decimal: `known` is False when a row group states none or the column is of another
         kind (and when there is no value at all, known is True with lowest > highest)."""
         var k = self.schema.kind(c)
-        if k != INT and k != DECIMAL and k != DATE:
+        if k != INT and k != DECIMAL and k != DATE and k != TIMESTAMP:
             return (False, 0, 0)
         ref leaf = self._info[].leaves[c]
         var fixed = leaf.ptype == PT_FIXED and k == DECIMAL and leaf.type_length >= 1 and leaf.type_length <= 8
@@ -4403,6 +4625,14 @@ def scan_parquet(path: String) raises -> ParquetScan:
         groups.append(footer.groups[g].copy())
     var info = _ScanInfo(path, file^, size, cols^, groups^, rows_of^, footer.omx.copy(), dicts^)
     info.extra = footer.extra.copy()
+    info.sorting = footer.sorting.copy()
+    if footer.arrow.byte_length() > 0:
+        try:
+            var tzs = arrow_timestamp_zones(footer.arrow)
+            info.tz_names = tzs[0].copy()
+            info.tz_zones = tzs[1].copy()
+        except:
+            pass
     return ParquetScan(info^, schema^.share())
 
 
@@ -4431,7 +4661,7 @@ def scan_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
         for g in range(len(src.rows)):
             total += src.nulls[g][c]
         var ptype = PT_BYTE_ARRAY if k == TEXT else PT_DOUBLE if k == FLOAT else PT_INT64
-        leaves.append(_Leaf(src.names[c], ptype, 0, OPTIONAL if total > 0 else REQUIRED, -1, src.scales[c], 0, -1, 0, 0, False))
+        leaves.append(_Leaf(src.names[c], ptype, 0, OPTIONAL if total > 0 else REQUIRED, -1, src.scales[c], 0, -1, 0, 0, False, False))
         _ = schema.add_column(src.names[c], k, scale=src.scales[c])
         _ = dicts.add_column(src.names[c], k, scale=src.scales[c])
     var groups = List[List[_ChunkMeta]]()

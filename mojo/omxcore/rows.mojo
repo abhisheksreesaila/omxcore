@@ -17,7 +17,7 @@ best rows in per-worker heaps inside the hook and never materializes the rest.
 from std.time import perf_counter_ns
 from std.memory import ArcPointer
 from std.atomic import Atomic
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
 from .frame import text_ranks, _radix_order
 from .job import JobCtl, STAGE_AGGREGATE, STAGE_FINISH, STAGE_SORT, STAGE_WRITE      # F-175
 from .sortspill import SpillSort, run_row_cap, sort_budget_bytes      # F-167
@@ -561,7 +561,7 @@ def _front_column(q: BoundQuery, sp: SqlProgram, inp: _Inputs, chunk: SharedTabl
     if len(q.rorder) == 0:
         return -1
     ref x = q.rexprs[q.rorder[0].expr]
-    if x.op != B_COL or (x.kind != INT.value and x.kind != DATE.value and x.kind != DECIMAL.value):
+    if x.op != B_COL or (x.kind != INT.value and x.kind != DATE.value and x.kind != DECIMAL.value and x.kind != TIMESTAMP.value):
         return -1
     var pos = inp.pos[Int(x.value)]
     if pos < 0 or chunk.null_count(pos) != 0:

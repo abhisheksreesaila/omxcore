@@ -7,7 +7,7 @@ exact: read it with a decimal parser, not a float one), a DATE as "yyyy-mm-dd", 
 quotes, `"[1.0, 2.5]"`, as DuckDB writes a FLOAT[n]).
 """
 from .utf8 import utf8_seq_len
-from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
+from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC
 from .wide import wide_text, wide_make
 from .floatfmt import float_text
 
@@ -24,6 +24,54 @@ def civil_date(days: Int) -> String:
     var d = doy - (153 * mp + 2) // 5 + 1
     var m = mp + 3 if mp < 10 else mp - 9
     return _pad(y + (1 if m <= 2 else 0), 4) + "-" + _pad(m, 2) + "-" + _pad(d, 2)
+
+
+def timestamp_text(ns: Int64, utc: Bool = False) -> String:
+    """'yyyy-mm-dd hh:mm:ss[.fffffffff][Z]' of nanoseconds since 1970-01-01 00:00:00."""
+    var sec: Int64
+    var sub_ns: Int
+    if ns >= 0:
+        sec = ns // 1_000_000_000
+        sub_ns = Int(ns - sec * 1_000_000_000)
+    else:
+        var mag = UInt64(0) - UInt64(ns)
+        var q = mag // 1_000_000_000
+        var r = mag - q * 1_000_000_000
+        if r == 0:
+            sec = -Int64(q)
+            sub_ns = 0
+        else:
+            sec = -Int64(q) - 1
+            sub_ns = Int(1_000_000_000 - r)
+    var days: Int
+    var sod: Int
+    if sec >= 0:
+        days = Int(sec // 86400)
+        sod = Int(sec - Int64(days) * 86400)
+    else:
+        var m = -sec
+        var dq = m // 86400
+        var dr = m - dq * 86400
+        if dr == 0:
+            days = -Int(dq)
+            sod = 0
+        else:
+            days = -Int(dq) - 1
+            sod = Int(86400 - dr)
+    var hh = sod // 3600
+    var mm = (sod % 3600) // 60
+    var ss = sod % 60
+    var out = civil_date(days) + " " + _pad(hh, 2) + ":" + _pad(mm, 2) + ":" + _pad(ss, 2)
+    if sub_ns > 0:
+        var frac = _pad(sub_ns, 9)
+        var fb = frac.as_bytes()
+        var end = len(fb)
+        while end > 1 and fb[end - 1] == UInt8(48):
+            end -= 1
+        out += "." + String(frac[byte=0:end])
+    if utc:
+        out += "Z"
+    return out
 
 
 def _pad(v: Int, w: Int) -> String:
@@ -160,6 +208,8 @@ def cell_json(t: Table, c: Int, r: Int) -> String:
         return json_string(t.text_of(c, Int(v)))
     if k == DATE.value:
         return '"' + civil_date(Int(v)) + '"'
+    if k == TIMESTAMP.value:
+        return '"' + timestamp_text(v, t.scale(c) == TS_UTC) + '"'
     if k == BOOL.value:
         return "true" if v != 0 else "false"
     return _float_text(v, True)
@@ -180,6 +230,8 @@ def cell_csv(t: Table, c: Int, r: Int) -> String:
         return decimal_text(v, t.scale(c))
     if k == DATE.value:
         return civil_date(Int(v))
+    if k == TIMESTAMP.value:
+        return timestamp_text(v, t.scale(c) == TS_UTC)
     if k == BOOL.value:
         return "true" if v != 0 else "false"
     if k == FLOAT.value:
@@ -203,7 +255,7 @@ def csv_quote(text: String) -> String:
 
 
 def kind_text(k: Int) -> String:
-    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR"]
+    var names: List[String] = ["INT", "DECIMAL", "TEXT", "DATE", "BOOL", "FLOAT", "VECTOR", "TIMESTAMP"]
     return names[k]
 
 

@@ -238,6 +238,7 @@ comptime X_SCALAR_Q = 24    # (SELECT ...) as a value (F-159): items[0]: the sub
 comptime X_IN_Q = 25        # a IN (SELECT ...): a: the left side; items[0]: the subquery's statement; flag: NOT IN
 comptime X_EXISTS_Q = 26    # EXISTS (SELECT ...): items[0]: the subquery's statement; flag: NOT EXISTS
 comptime X_PARAM = 27       # F-225: a parameter `?`: a: its number from 0, in the order the `?`s are written in the text (only nearest-k reads one: vecsql.mojo)
+comptime X_TIMESTAMP = 28   # F-249: TIMESTAMP '2024-01-31 10:00:00': text: the string; flag: True for TIMESTAMPTZ / WITH TIME ZONE
 
 comptime JK_INNER = 0       # the kinds of join (F-154); the semi and anti joins keep only the left table's rows and columns
 comptime JK_LEFT = 1
@@ -426,6 +427,11 @@ struct SqlStatement(Movable):
     var join_using: List[String]
     var comma_join: Bool
     var join_kind: Int          # F-154: JK_INNER, JK_LEFT, JK_SEMI, JK_ANTI
+    var is_asof: Bool           # F-249: ASOF JOIN
+    var asof_dir: Int           # F-249: 0 BACKWARD, 1 FORWARD, 2 NEAREST
+    var asof_has_dir: Bool      # F-249: explicit BACKWARD / FORWARD / NEAREST keyword written
+    var asof_by: List[Int]      # F-249: BY clause expressions (column names or l.k = r.k)
+    var asof_tol: Int           # F-249: TOLERANCE expression (-1 when omitted)
     var subs: List[SubQuery]    # F-154: the subqueries of WHERE conditions
     var extra: List[TableRef]   # F-155: the third table of FROM and the ones after it (inner joins only)
     var from_subquery: Bool     # set by the binder when it turned a WHERE subquery into the right table of a semi / anti join
@@ -465,6 +471,11 @@ struct SqlStatement(Movable):
         self.join_using = List[String]()
         self.comma_join = False
         self.join_kind = JK_INNER
+        self.is_asof = False
+        self.asof_dir = 0
+        self.asof_has_dir = False
+        self.asof_by = List[Int]()
+        self.asof_tol = -1
         self.subs = List[SubQuery]()
         self.extra = List[TableRef]()
         self.from_subquery = False
@@ -499,6 +510,8 @@ struct SqlStatement(Movable):
             return "false"
         if x.kind == X_DATE:
             return "DATE '" + x.text + "'"
+        if x.kind == X_TIMESTAMP:
+            return ("TIMESTAMPTZ '" if x.flag else "TIMESTAMP '") + x.text + "'"
         if x.kind == X_COL:
             return (x.text2 + "." if x.text2.byte_length() > 0 else "") + x.text
         if x.kind == X_NEG:
@@ -667,6 +680,7 @@ struct _Parser(Movable):
     var store: List[SqlStatement]    # F-159: the finished statements of a query (see SqlQuery); a nested query is parsed by a parser of its own that borrows it
     var ref_kid: Int                 # the statement of the derived table `table_ref` just read (-1 for a named table)
     var ref_cols: List[String]       # ... and the column names after its alias
+    var in_asof_ref: Bool            # F-249: don't swallow bare `BY` or `TOLERANCE` as the right table's alias
 
     def __init__(out self, var toks: List[Token], text: String):
         self.toks = toks^
@@ -677,6 +691,7 @@ struct _Parser(Movable):
         self.store = List[SqlStatement]()
         self.ref_kid = -1
         self.ref_cols = List[String]()
+        self.in_asof_ref = False
 
     def take(deinit self) -> SqlStatement:
         return self.st^
@@ -1268,7 +1283,7 @@ struct _Parser(Movable):
                     raise self.expected("a name after AS")
                 dalias = a.text
                 _ = self.advance()
-            elif (self.tok().kind == T_IDENT and not _reserved(self.tok().up)) or self.tok().kind == T_QIDENT:
+            elif (self.tok().kind == T_IDENT and not _reserved(self.tok().up) and not (self.in_asof_ref and (self.tok().up == "BY" or self.tok().up == "TOLERANCE"))) or self.tok().kind == T_QIDENT:
                 dalias = self.tok().text
                 _ = self.advance()
             if self.is_sym("("):
@@ -1305,22 +1320,78 @@ struct _Parser(Movable):
                 raise self.expected("a name after AS")
             alias = a.text
             _ = self.advance()
-        elif (self.tok().kind == T_IDENT and not _reserved(self.tok().up)) or self.tok().kind == T_QIDENT:
+        elif (self.tok().kind == T_IDENT and not _reserved(self.tok().up) and not (self.in_asof_ref and (self.tok().up == "BY" or self.tok().up == "TOLERANCE"))) or self.tok().kind == T_QIDENT:
             self.reject_misspelled_clause()
             alias = self.tok().text
             _ = self.advance()
         return (tt.text, alias, tt.kind == T_STR, tt.line, tt.col)
 
+    def peek_asof_header(self) -> Tuple[Bool, Int, Int, Bool, Int]:
+        """F-249: `[INNER | LEFT [OUTER]] ASOF [BACKWARD | FORWARD | NEAREST] [INNER | LEFT [OUTER]] JOIN`."""
+        var p = 0
+        var jk = JK_INNER
+        var saw_kind = False
+        if self.is_kw("INNER", p):
+            p += 1
+            saw_kind = True
+        elif self.is_kw("LEFT", p):
+            jk = JK_LEFT
+            saw_kind = True
+            p += 1
+            if self.is_kw("OUTER", p):
+                p += 1
+        if not self.is_kw("ASOF", p):
+            return (False, 0, JK_INNER, False, 0)
+        p += 1
+        var has_dir = False
+        var dir_val = 0
+        if self.is_kw("BACKWARD", p) or self.is_kw("FORWARD", p) or self.is_kw("NEAREST", p):
+            has_dir = True
+            dir_val = 1 if self.is_kw("FORWARD", p) else 2 if self.is_kw("NEAREST", p) else 0
+            p += 1
+        if not saw_kind:
+            if self.is_kw("INNER", p):
+                p += 1
+            elif self.is_kw("LEFT", p):
+                jk = JK_LEFT
+                p += 1
+                if self.is_kw("OUTER", p):
+                    p += 1
+        if not has_dir and (self.is_kw("BACKWARD", p) or self.is_kw("FORWARD", p) or self.is_kw("NEAREST", p)):
+            has_dir = True
+            dir_val = 1 if self.is_kw("FORWARD", p) else 2 if self.is_kw("NEAREST", p) else 0
+            p += 1
+        if not self.is_kw("JOIN", p):
+            return (False, 0, JK_INNER, False, 0)
+        return (True, p + 1, jk, has_dir, dir_val)
+
+    def parse_asof_by(mut self) raises:
+        _ = self.advance()                                                      # BY
+        var paren = self.is_sym("(")
+        if paren:
+            _ = self.advance()
+        while True:
+            self.st.asof_by.append(self.cmp_expr())
+            if self.is_sym(",") or self.is_kw("AND"):
+                _ = self.advance()
+                continue
+            break
+        if paren:
+            _ = self.expect_sym(")")
+
     def join_tail(mut self) raises:
-        """After the first table: `, b`, `[INNER] JOIN b ON cond`, `[INNER] JOIN b USING (k, ...)`, `LEFT [OUTER] / SEMI / ANTI JOIN b ON ..`, and (F-155) more of
+        """After the first table: `, b`, `[INNER] JOIN b ON cond`, `[INNER] JOIN b USING (k, ...)`, `LEFT [OUTER] / SEMI / ANTI JOIN b ON ..`,
+        `[LEFT [OUTER] | INNER] ASOF [BACKWARD | FORWARD | NEAREST] JOIN b [BY ...] ON ... | USING (...) [TOLERANCE ...]` (F-249), and (F-155) more of
         the inner kinds after them: `a JOIN b ON .. JOIN c ON ..`, `a, b, c WHERE ..`. Every other join raises by name."""
         while True:
             var t = self.tok()
-            var inner_kw = t.kind == T_IDENT and (t.up == "JOIN" or (t.up == "INNER" and self.is_kw("JOIN", 1)))
-            var outer_kw = t.kind == T_IDENT and ((t.up == "LEFT" or t.up == "SEMI" or t.up == "ANTI") and
+            var asof_h = self.peek_asof_header()
+            var is_asof = asof_h[0]
+            var inner_kw = (not is_asof) and t.kind == T_IDENT and (t.up == "JOIN" or (t.up == "INNER" and self.is_kw("JOIN", 1)))
+            var outer_kw = (not is_asof) and t.kind == T_IDENT and ((t.up == "LEFT" or t.up == "SEMI" or t.up == "ANTI") and
                                                   (self.is_kw("JOIN", 1) or (t.up == "LEFT" and self.is_kw("OUTER", 1) and self.is_kw("JOIN", 2))))
             var is_comma = self.is_sym(",")
-            if not (is_comma or inner_kw or outer_kw):
+            if not (is_comma or inner_kw or outer_kw or is_asof):
                 if t.kind == T_IDENT and (t.up == "RIGHT" or t.up == "FULL" or t.up == "CROSS" or t.up == "NATURAL" or
                                           t.up == "ASOF" or t.up == "POSITIONAL" or t.up == "LATERAL" or t.up == "INNER" or t.up == "LEFT" or
                                           t.up == "SEMI" or t.up == "ANTI"):
@@ -1329,9 +1400,9 @@ struct _Parser(Movable):
                         named += " OUTER"
                     raise self.unsupported(t, "`" + named + " JOIN`", "")
                 return
-            if self.st.has_right and (outer_kw or self.st.join_kind != JK_INNER):
-                raise self.unsupported(t, "a `" + ("LEFT" if self.st.join_kind == JK_LEFT else "SEMI" if self.st.join_kind == JK_SEMI else "ANTI" if self.st.join_kind == JK_ANTI else t.up) +
-                                       " JOIN` together with a third table", "F-159")
+            if self.st.has_right and (is_asof or self.st.is_asof or outer_kw or self.st.join_kind != JK_INNER):
+                var cur_name = "ASOF" if (is_asof or self.st.is_asof) else "LEFT" if self.st.join_kind == JK_LEFT else "SEMI" if self.st.join_kind == JK_SEMI else "ANTI" if self.st.join_kind == JK_ANTI else t.up
+                raise self.unsupported(t, "a `" + cur_name + " JOIN` together with a third table", "chain via a CTE: WITH step1 AS (SELECT ... FROM a ASOF JOIN b ...) SELECT ... FROM step1 ASOF JOIN c ...")
             if is_comma:
                 _ = self.advance()
                 var r = self.table_ref()
@@ -1340,6 +1411,48 @@ struct _Parser(Movable):
                 else:
                     self.set_right(r)
                     self.st.comma_join = True
+                continue
+            if is_asof:
+                for _ in range(asof_h[1]):
+                    _ = self.advance()
+                self.st.is_asof = True
+                self.st.join_kind = asof_h[2]
+                self.st.asof_has_dir = asof_h[3]
+                self.st.asof_dir = asof_h[4]
+                self.in_asof_ref = True
+                var r = self.table_ref()
+                self.in_asof_ref = False
+                self.set_right(r)
+                var saw_cond = False
+                while True:
+                    if self.is_kw("BY") and len(self.st.asof_by) == 0:
+                        self.parse_asof_by()
+                    elif self.is_kw("ON") and not saw_cond:
+                        _ = self.advance()
+                        self.st.join_on = self.expr()
+                        saw_cond = True
+                    elif self.is_kw("USING") and not saw_cond:
+                        _ = self.advance()
+                        _ = self.expect_sym("(")
+                        while True:
+                            var c = self.tok()
+                            if c.kind != T_IDENT and c.kind != T_QIDENT:
+                                raise self.expected("a column name")
+                            self.st.join_using.append(c.text)
+                            _ = self.advance()
+                            if self.is_sym(","):
+                                _ = self.advance()
+                                continue
+                            break
+                        _ = self.expect_sym(")")
+                        saw_cond = True
+                    elif self.is_kw("TOLERANCE") and self.st.asof_tol < 0:
+                        _ = self.advance()
+                        self.st.asof_tol = self.add_expr()
+                    else:
+                        break
+                if not saw_cond:
+                    raise self.expected("ON or USING after ASOF JOIN")
                 continue
             if outer_kw:
                 if t.up == "LEFT":
@@ -1587,10 +1700,23 @@ struct _Parser(Movable):
             name = "VARCHAR"
         elif w == "DATE":
             name = "DATE"
+        elif w == "TIMESTAMP" or w == "TIMESTAMP_NS":
+            name = "TIMESTAMP"
+            if self.is_kw("WITH"):
+                _ = self.advance()
+                _ = self.expect_kw("TIME")
+                _ = self.expect_kw("ZONE")
+                name = "TIMESTAMPTZ"
+            elif self.is_kw("WITHOUT"):
+                _ = self.advance()
+                _ = self.expect_kw("TIME")
+                _ = self.expect_kw("ZONE")
+        elif w == "TIMESTAMPTZ":
+            name = "TIMESTAMPTZ"
         elif w == "BOOLEAN" or w == "BOOL" or w == "LOGICAL":
             name = "BOOLEAN"
         else:
-            raise self.unsupported(t, "the type `" + t.text + "` in a cast (the casts are INTEGER, BIGINT, SMALLINT, TINYINT, DECIMAL(p, s), DOUBLE, REAL, VARCHAR, DATE and BOOLEAN)", "")
+            raise self.unsupported(t, "the type `" + t.text + "` in a cast (the casts are INTEGER, BIGINT, SMALLINT, TINYINT, DECIMAL(p, s), DOUBLE, REAL, VARCHAR, DATE, TIMESTAMP, TIMESTAMPTZ and BOOLEAN)", "")
         var prec = -1
         var scale = -1
         if self.is_sym("("):
@@ -1705,10 +1831,27 @@ struct _Parser(Movable):
                 self.st.exprs[eid].items.append(part)
                 self.st.exprs[eid].items.append(arg)
                 return eid
-            if w == "INTERVAL" and (next_string or self.toks[min(self.pos + 1, len(self.toks) - 1)].kind == T_INT or next_paren):
+            if w == "INTERVAL" and (next_string or self.toks[min(self.pos + 1, len(self.toks) - 1)].kind == T_INT or self.toks[min(self.pos + 1, len(self.toks) - 1)].kind == T_DEC or next_paren):
                 return self.interval_expr()
-            if (w == "TIMESTAMP" or w == "TIME") and next_string:
-                raise self.unsupported(t, "`" + w + "` literals", "omxcore has no timestamp kind")
+            if w == "TIMESTAMPTZ" and next_string:
+                _ = self.advance()
+                var s = self.advance()
+                return self.node(X_TIMESTAMP, s.text, -1, -1, -1, t, True)
+            if w == "TIMESTAMP":
+                if next_string:
+                    _ = self.advance()
+                    var s = self.advance()
+                    return self.node(X_TIMESTAMP, s.text, -1, -1, -1, t, False)
+                if (self.is_kw("WITH", 1) or self.is_kw("WITHOUT", 1)) and self.is_kw("TIME", 2) and self.is_kw("ZONE", 3) and self.toks[min(self.pos + 4, len(self.toks) - 1)].kind == T_STR:
+                    var tz = self.is_kw("WITH", 1)
+                    _ = self.advance()
+                    _ = self.advance()
+                    _ = self.advance()
+                    _ = self.advance()
+                    var s = self.advance()
+                    return self.node(X_TIMESTAMP, s.text, -1, -1, -1, t, tz)
+            if w == "TIME" and next_string:
+                raise self.unsupported(t, "`TIME` literals", "omxcore has no time-of-day kind")
             if (w == "ARRAY" or w == "STRUCT" or w == "MAP" or w == "LIST") and next_paren:
                 raise self.unsupported(t, "`" + w + "` values", "")
             if w == "EXISTS" or (w == "NOT" and self.is_kw("EXISTS", 1)):
@@ -1752,7 +1895,7 @@ struct _Parser(Movable):
         return self.node_items(X_CASE, "", operand, -1, else_, items^, t)
 
     def interval_expr(mut self) raises -> Int:
-        """`INTERVAL 3 DAY`, `INTERVAL '3' DAY`, `INTERVAL '3 days'`, `INTERVAL (n) MONTH`: a number of days, weeks, months or years (an operand of a date's + and -)."""
+        """`INTERVAL 3 DAY`, `INTERVAL '3' DAY`, `INTERVAL '3 days'`, `INTERVAL 200 MILLISECONDS`, `INTERVAL (n) MONTH`."""
         var t = self.advance()                                                   # INTERVAL
         var amount = -1
         var unit = String()
@@ -1768,24 +1911,32 @@ struct _Parser(Movable):
             var digits = parts[0]
             var db = digits.as_bytes()
             var ok = len(db) > 0
+            var dots = 0
             for i in range(len(db)):
-                if not (_is_digit(db[i]) or (i == 0 and db[i] == UInt8(45) and len(db) > 1)):
+                if db[i] == UInt8(46):
+                    dots += 1
+                    if dots > 1 or i == 0 or i == len(db) - 1 or (i == 1 and db[0] == UInt8(45)):
+                        ok = False
+                elif not (_is_digit(db[i]) or (i == 0 and db[i] == UInt8(45) and len(db) > 1)):
                     ok = False
             if not ok:
-                raise self.unsupported(u, "the interval amount '" + digits + "' (a whole number)", "")
-            amount = self.node(X_INT, digits, -1, -1, -1, u)
+                raise self.unsupported(u, "the interval amount '" + digits + "' (a number)", "")
+            amount = self.node(X_DEC if dots == 1 else X_INT, digits, -1, -1, -1, u)
             if len(parts) == 2:
                 unit = upper_ascii(parts[1])
             else:
                 var ut = self.tok()
                 if ut.kind != T_IDENT:
-                    raise self.expected("a unit (DAY, WEEK, MONTH or YEAR)")
+                    raise self.expected("a unit (NANOSECOND, MICROSECOND, MILLISECOND, SECOND, MINUTE, HOUR, DAY, WEEK, MONTH or YEAR)")
                 _ = self.advance()
                 unit = ut.up
         else:
             if u.kind == T_INT:
                 _ = self.advance()
                 amount = self.node(X_INT, u.text, -1, -1, -1, u)
+            elif u.kind == T_DEC:
+                _ = self.advance()
+                amount = self.node(X_DEC, u.text, -1, -1, -1, u)
             elif self.is_sym("("):
                 _ = self.advance()
                 amount = self.expr()
@@ -1794,15 +1945,29 @@ struct _Parser(Movable):
                 raise self.expected("an interval amount (a number, a string such as '3', or an expression in parentheses)")
             var ut = self.tok()
             if ut.kind != T_IDENT:
-                raise self.expected("a unit (DAY, WEEK, MONTH or YEAR)")
+                raise self.expected("a unit (NANOSECOND, MICROSECOND, MILLISECOND, SECOND, MINUTE, HOUR, DAY, WEEK, MONTH or YEAR)")
             _ = self.advance()
             unit = ut.up
-        if unit.byte_length() > 1 and unit.as_bytes()[unit.byte_length() - 1] == UInt8(83):         # DAYS -> DAY
+        if unit == "MS" or unit == "MSEC" or unit == "MSECS":
+            unit = "MILLISECOND"
+        elif unit == "US" or unit == "USEC" or unit == "USECS":
+            unit = "MICROSECOND"
+        elif unit == "NS" or unit == "NSEC" or unit == "NSECS":
+            unit = "NANOSECOND"
+        elif unit.byte_length() > 1 and unit.as_bytes()[unit.byte_length() - 1] == UInt8(83):         # DAYS -> DAY
             var cut = unit.byte_length() - 1
             var trimmed = String(unit[byte=0:cut])
             unit = trimmed^
-        if unit != "DAY" and unit != "WEEK" and unit != "MONTH" and unit != "YEAR":
-            raise self.unsupported(t, "an interval in " + unit.lower() + "s", "omxcore has no timestamp kind: days, weeks, months and years only")
+        if unit == "SEC":
+            unit = "SECOND"
+        elif unit == "MIN":
+            unit = "MINUTE"
+        elif unit == "HR":
+            unit = "HOUR"
+        if (unit != "DAY" and unit != "WEEK" and unit != "MONTH" and unit != "YEAR" and
+            unit != "HOUR" and unit != "MINUTE" and unit != "SECOND" and
+            unit != "MILLISECOND" and unit != "MICROSECOND" and unit != "NANOSECOND"):
+            raise self.unsupported(t, "an interval in " + unit.lower() + "s", "supported units: nanosecond, microsecond, millisecond, second, minute, hour, day, week, month, year")
         return self.node(X_INTERVAL, unit, amount, -1, -1, t)
 
     def column_rest(mut self, first: Token) raises -> Int:

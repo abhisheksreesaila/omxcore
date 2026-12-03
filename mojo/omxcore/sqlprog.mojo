@@ -17,7 +17,7 @@ rules, on the same `Program` type:
 from std.collections import Dict
 from std.memory import ArcPointer
 from std.time import perf_counter_ns
-from .table import TEXT, BOOL, FLOAT, INT, DECIMAL, DATE, F32_COLUMN, SharedTable
+from .table import TEXT, BOOL, FLOAT, INT, DECIMAL, DATE, TIMESTAMP, F32_COLUMN, SharedTable
 from .parquet import ParquetScan
 from .kernels.pipeline_cpu import LP
 from .kernels._fpenv import core_count, par_n
@@ -31,7 +31,9 @@ from .bind import (BoundQuery, BExpr, B_WLIT, B_DIV, B_I2F, B_FDIV, B_FMOD, B_LE
                    C_NE, F_SUM, F_MIN, F_MAX, F_AVG, pow10_checked,
                    B_STR, B_CASE, B_COALESCE, B_DISTINCT, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_BOOLIS, B_TFN, B_CONCAT, B_QBIN, DERIVED_BASE)
 from .sqlfn import (TFn, CaseTables, parse_text, reverse_is_exact, date_text, decimal_text, date_part, date_trunc_days, add_months, date_diff_days, TF_LOWER, TF_UPPER, TF_LIKE, TF_REVERSE, TF_SUBSTR, TF_TRIM, TF_LEFT, TF_RIGHT, TF_REPLACE, DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_EPOCH,
-                    DP_DECADE, DP_WEEK, DP_ISOYEAR, DP_CENTURY, DP_MILLENNIUM)
+                    DP_DECADE, DP_WEEK, DP_ISOYEAR, DP_CENTURY, DP_MILLENNIUM,
+                    DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND,
+                    NS_PER_US, NS_PER_MS, NS_PER_SEC, NS_PER_MIN, NS_PER_HOUR, NS_PER_DAY)
 from .planner import PhysicalPlan, G_DENSE, G_HASHED
 
 comptime OP_F32 = 34
@@ -1618,6 +1620,23 @@ struct _Emitter(Movable):
                     self.ins(OP_F32, v.reg, v.reg)
                 return self.cast_finish(V(v.reg, v.nul, False, True), fbad, try_, String(self.rx[e].text))
             raise Error("internal: a cast of " + String(fk) + " to FLOAT reached the program")
+        if tk == TIMESTAMP.value:
+            if fk == TIMESTAMP.value:
+                return v^
+            if fk == DATE.value:
+                var pre = self.out_of_range(v.reg, -106751, 106751)
+                var z0 = self.const_i(0)
+                self.ins(OP_SELECT, v.reg, pre, z0, v.reg)
+                self.free(z0)
+                var k = self.const_i(NS_PER_DAY)
+                self.ins(OP_IMUL, v.reg, v.reg, k)
+                self.free(k)
+                return self.cast_finish(v, pre, try_, String(self.rx[e].text))
+        if tk == DATE.value and fk == TIMESTAMP.value:
+            var k = self.const_i(NS_PER_DAY)
+            self.ins(OP_IDIV, v.reg, v.reg, k)
+            self.free(k)
+            return v^
         raise Error("internal: a cast from " + String(fk) + " to " + String(tk) + " reached the program")
 
     def prep_number_text(mut self, e: Int, x: BExpr) raises:
@@ -1987,8 +2006,49 @@ struct _Emitter(Movable):
         return V(acc, nul, False)
 
     def datepart_value(mut self, x: BExpr) raises -> V:
-        var v = self.date_operand_value(x.a)
+        var is_ts = self.rx[x.a].kind == TIMESTAMP.value
         var part = Int(x.value)
+        if not is_ts and part >= DP_HOUR:
+            var v0 = self.date_operand_value(x.a)
+            self.free(v0.reg)
+            return V(self.const_i(0), v0.nul, False)
+        var v = self.date_operand_value(x.a)
+        if is_ts:
+            if part == DP_EPOCH:
+                self.p.has_float = True
+                self.ins(OP_I2F, v.reg, v.reg)
+                var k = self.const_f(1_000_000_000.0)
+                self.ins(OP_DIV, v.reg, v.reg, k)
+                self.free(k)
+                return V(v.reg, v.nul, False, True)
+            if part >= DP_HOUR:
+                var kday = self.const_i(NS_PER_DAY)
+                self.ins(OP_IMOD, v.reg, v.reg, kday)
+                self.free(kday)
+                if part == DP_HOUR:
+                    var kh = self.const_i(NS_PER_HOUR)
+                    self.ins(OP_IDIV, v.reg, v.reg, kh)
+                    self.free(kh)
+                    return v^
+                if part == DP_MINUTE:
+                    var kh = self.const_i(NS_PER_HOUR)
+                    self.ins(OP_IMOD, v.reg, v.reg, kh)
+                    self.free(kh)
+                    var km = self.const_i(NS_PER_MIN)
+                    self.ins(OP_IDIV, v.reg, v.reg, km)
+                    self.free(km)
+                    return v^
+                var km = self.const_i(NS_PER_MIN)
+                self.ins(OP_IMOD, v.reg, v.reg, km)
+                self.free(km)
+                if part != DP_NANOSECOND:
+                    var ku = self.const_i(NS_PER_SEC if part == DP_SECOND else NS_PER_MS if part == DP_MILLISECOND else NS_PER_US)
+                    self.ins(OP_IDIV, v.reg, v.reg, ku)
+                    self.free(ku)
+                return v^
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IDIV, v.reg, v.reg, kday)
+            self.free(kday)
         if part == DP_DOW or part == DP_ISODOW:
             var k = self.const_i(Int64(4 if part == DP_DOW else 3))
             self.ins(OP_IADD, v.reg, v.reg, k)
@@ -2083,6 +2143,21 @@ struct _Emitter(Movable):
     def datetrunc_value(mut self, x: BExpr) raises -> V:
         var v = self.date_operand_value(x.a)
         var part = Int(x.value)
+        var is_ts = x.kind == TIMESTAMP.value
+        if is_ts:
+            if part >= DP_HOUR or part == DP_DAY:
+                var u = (NS_PER_US if part == DP_MICROSECOND else NS_PER_MS if part == DP_MILLISECOND else NS_PER_SEC if part == DP_SECOND else
+                         NS_PER_MIN if part == DP_MINUTE else NS_PER_HOUR if part == DP_HOUR else NS_PER_DAY)
+                var ku = self.const_i(u)
+                var rem = self.tmp()
+                self.ins(OP_IMOD, rem, v.reg, ku)
+                self.ins(OP_ISUB, v.reg, v.reg, rem)
+                self.free(rem)
+                self.free(ku)
+                return v^
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IDIV, v.reg, v.reg, kday)
+            self.free(kday)
         if part == DP_WEEK:                                       # back to Monday: z - (z + 3) mod 7
             var t = self.tmp()
             var three = self.const_i(3)
@@ -2093,6 +2168,10 @@ struct _Emitter(Movable):
             self.free(seven)
             self.ins(OP_ISUB, v.reg, v.reg, t)
             self.free(t)
+            if is_ts:
+                var kday = self.const_i(NS_PER_DAY)
+                self.ins(OP_IMUL, v.reg, v.reg, kday)
+                self.free(kday)
             return v^
         var c = self.civil(v.reg)
         var y = c[0]
@@ -2138,6 +2217,10 @@ struct _Emitter(Movable):
         self.free(y)
         self.free(m)
         self.free(d)
+        if is_ts:
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IMUL, res, res, kday)
+            self.free(kday)
         return V(res, v.nul, False)
 
     def addmonths_value(mut self, x: BExpr) raises -> V:
@@ -2147,6 +2230,14 @@ struct _Emitter(Movable):
             var z = self.const_i(0)
             self.ins(OP_SELECT, n.reg, n.nul, z, n.reg)
             self.free(z)
+        var is_ts = x.kind == TIMESTAMP.value
+        var rem = -1
+        if is_ts:
+            rem = self.tmp()
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IMOD, rem, v.reg, kday)
+            self.ins(OP_IDIV, v.reg, v.reg, kday)
+            self.free(kday)
         var c = self.civil(v.reg)
         var y = c[0]
         var m = c[1]
@@ -2216,6 +2307,12 @@ struct _Emitter(Movable):
         self.free(y2)
         self.free(m2)
         self.free(one)
+        if is_ts:
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IMUL, res, res, kday)
+            self.free(kday)
+            self.ins(OP_IADD, res, res, rem)
+            self.free(rem)
         return V(res, self.or_nul(v.nul, n.nul), False)
 
     def total_months(mut self, z: Int) raises -> Int:
@@ -2239,6 +2336,27 @@ struct _Emitter(Movable):
         var b = self.date_operand_value(x.b)
         var part = Int(x.value)
         var res = self.tmp()
+        if self.rx[x.a].kind == TIMESTAMP.value:
+            if part == DP_NANOSECOND:
+                self.ins(OP_ISUB, res, b.reg, a.reg)
+                self.free(a.reg)
+                self.free(b.reg)
+                return V(res, self.or_nul(a.nul, b.nul), False)
+            if part >= DP_HOUR:
+                var u = (NS_PER_US if part == DP_MICROSECOND else NS_PER_MS if part == DP_MILLISECOND else NS_PER_SEC if part == DP_SECOND else
+                         NS_PER_MIN if part == DP_MINUTE else NS_PER_HOUR)
+                var ku = self.const_i(u)
+                self.ins(OP_IDIV, a.reg, a.reg, ku)
+                self.ins(OP_IDIV, b.reg, b.reg, ku)
+                self.free(ku)
+                self.ins(OP_ISUB, res, b.reg, a.reg)
+                self.free(a.reg)
+                self.free(b.reg)
+                return V(res, self.or_nul(a.nul, b.nul), False)
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IDIV, a.reg, a.reg, kday)
+            self.ins(OP_IDIV, b.reg, b.reg, kday)
+            self.free(kday)
         if part == DP_DAY or part == DP_WEEK:
             self.ins(OP_ISUB, res, b.reg, a.reg)
             if part == DP_WEEK:                                   # whole weeks, truncated toward zero

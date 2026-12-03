@@ -32,9 +32,11 @@ from ..bind import Catalog
 from ..sql import lex_sql, T_IDENT, T_SYM
 from ..job import THREADS
 from ..gpu import gpu_budget, human_bytes
+from ..query import AUTO
+from ..asof import asof_windows, ASOF_NEAREST
 from .trust import FileTrust, reword, close_quietly
 from .video.decoder import FrameDecoder, check_decoder_name, memory_budget
-from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_PLUGIN
+from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
 from .plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
@@ -662,3 +664,48 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
         ctx.synchronize()                                # (the file's buffer is freed at the end of this iteration)
         _ = buf^
     return out^
+
+
+def windows(ds: Dataset, deltas_s: List[Float64], columns: List[String] = List[String](),
+            anchors: Optional[SharedTable] = None, by_col: String = "episode_index",
+            time_col: String = "timestamp", direction: Int = ASOF_NEAREST,
+            has_tol: Bool = False, tol_s: Float64 = 0.0, device: Int = AUTO) raises -> Table:
+    """F-249: expands `anchors` (default: `ds.frames_table()`) across `deltas_s` seconds (e.g. `[-0.2, -0.1, 0.0]`),
+    clamping each horizon target within its episode's `[ep_min, ep_max]` in `ds.frames_table()` (LeRobot's rule)."""
+    var src = ds.frames_table()
+    var spine = anchors.value() if anchors else src
+    var r_time = src.index(time_col)
+    if r_time < 0:
+        raise fail(OMX_E_ARG, "windows: dataset frames table has no `" + time_col + "` column")
+    var l_time = spine.index(time_col)
+    if l_time < 0:
+        raise fail(OMX_E_ARG, "windows: anchors table has no `" + time_col + "` column")
+    var l_by = List[Int]()
+    var r_by = List[Int]()
+    if by_col.byte_length() > 0:
+        for part in by_col.split(","):
+            var p = String(part.strip())
+            if p.byte_length() == 0:
+                continue
+            var rb = src.index(p)
+            if rb < 0:
+                raise fail(OMX_E_ARG, "windows: dataset frames table has no `" + p + "` column")
+            var lb = spine.index(p)
+            if lb < 0:
+                raise fail(OMX_E_ARG, "windows: anchors table has no `" + p + "` column")
+            l_by.append(lb)
+            r_by.append(rb)
+    var r_cols = List[Int]()
+    for nm in columns:
+        var c = src.index(nm)
+        if c < 0:
+            raise fail(OMX_E_ARG, "windows: dataset frames table has no `" + nm + "` column")
+        r_cols.append(c)
+    try:
+        return asof_windows(spine, src, deltas_s, l_time, r_time, l_by^, r_by^, r_cols^,
+                            direction=direction, has_tol=has_tol, tol_s=tol_s, device=device)
+    except e:
+        var msg = String(e)
+        if "no GPU" in msg or ("GPU" in msg and "available" in msg):
+            raise fail(OMX_E_NO_GPU, msg)
+        raise fail(OMX_E_ARG, msg)

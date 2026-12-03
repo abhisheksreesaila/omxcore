@@ -33,7 +33,7 @@ callbacks too (they are the plugin's code). The source is closed on every failur
 from std.ffi import external_call
 from std.memory import Pointer, UnsafePointer
 from std.os.path import isdir, isfile
-from ...table import Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, BOOL, DATE
+from ...table import Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, BOOL, DATE, TIMESTAMP
 from ...arrowc import import_stream, IMPORT_MALFORMED, IMPORT_PRODUCER, IMPORT_UNSUPPORTED, STREAM_BYTES
 from ..dataset import Dataset
 from ..trust import FileTrust
@@ -168,6 +168,8 @@ def _kind_name(k: ColumnKind) -> String:
         return "BOOL"
     if k == DATE:
         return "DATE"
+    if k == TIMESTAMP:
+        return "TIMESTAMP"
     return "DECIMAL"
 
 

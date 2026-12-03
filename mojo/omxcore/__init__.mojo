@@ -2,7 +2,7 @@
 
 Build: `bash scripts/build_mojo_pkg.sh` -> build/omxcore.mojoc (and build/mxframe.mojoc, the same source under the old name, for one stable release). Tests: `pixi run mojo-test`.
 """
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11, take_rows
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC, take_rows
 from .expr import Expr, col, lit, lit_float, lit_f32, least, greatest
 from .query import (Query, QueryResult, QuantileBins, Agg, sum, count, mean, min_of, max_of, count_distinct, percentile, median, top_k,
                     stddev, stddev_pop, variance, var_pop,
@@ -25,6 +25,7 @@ from .sql import parse_query, query_files, SqlQuery
 from .window import (Window, WindowFn, UNBOUNDED_PRECEDING, UNBOUNDED_FOLLOWING, CURRENT_ROW, row_number, rank, dense_rank, percent_rank, cume_dist, ntile, lag, lead,
                      first_value, last_value, nth_value)      # F-168
 from .winquery import compute_windows, window_sql
+from .asof import AsofSpec, AsofMatches, ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST, asof_join, asof_windows, asof_match, parse_asof_direction      # F-249
 from .blocks import range_aggregate, read_block, RangeResult, RangeAgg, MORSEL
 # F-175: background jobs (jobs.mojo holds the start functions)
 from .job import (Job, JobCtl, JobProgress, JobBody, JobDone, NoCallback, start_job, start_job_then, JOB_RUNNING, JOB_DONE, JOB_FAILED, JOB_CANCELLED, CANCELLED_MESSAGE,

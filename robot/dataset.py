@@ -262,7 +262,8 @@ class Dataset:
         """`task_index`, `task`."""
         return self.table("tasks")
 
-    def sql(self, query: str, *vectors: Sequence[float] | np.ndarray, dictionary: bool = False) -> pa.Table:
+    def sql(self, query: str, *vectors: Sequence[float] | np.ndarray, dictionary: bool = False,
+            device: str | None = None) -> pa.Table:
         """Run SQL over the dataset's tables (`episodes`, `frames`, `tasks`; `moments` with an index) in the engine; a pyarrow
         Table. Each `?` takes the next of `vectors` (float32 array-likes), e.g. nearest-k by `dot`:
 
@@ -272,11 +273,38 @@ class Dataset:
         >>> ds.sql('SELECT "index", dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 2', q).column("index").to_pylist()
         [12265, 12250]
 
-        Numbers and vectors are the engine's own buffers (zero copy). TEXT comes back as plain `string` columns, so the
+        Numbers, timestamps and vectors are the engine's own buffers (zero copy). TEXT comes back as plain `string` columns, so the
         table prints, compares and converts (`to_pylist`, `to_pandas`, `polars.from_arrow`) as text; `dictionary=True` keeps
-        the engine's zero-copy dictionary columns (codes + words) instead.
+        the engine's zero-copy dictionary columns (codes + words) instead. `device` (`"auto"`, `"cpu"`, `"gpu"` / `"cuda"`)
+        selects CPU or GPU execution for GPU-capable SQL operators such as `ASOF JOIN`.
         """
-        t = self._live().sql(query, list(vectors) if vectors else None)
+        dev = device if device is not None else ("cpu" if self.device == "cpu" else "auto")
+        t = self._live().sql(query, list(vectors) if vectors else None, device=dev)
+        return t if dictionary else _plain_text(t)
+
+    def windows(self, deltas: Sequence[float] | np.ndarray, *, columns: Sequence[str] | None = None,
+                anchors: "pa.Table | pa.RecordBatch | None" = None, by: str | Sequence[str] | None = "episode_index",
+                time: str = "timestamp", tolerance: float | None = None, direction: str = "nearest",
+                dictionary: bool = False, device: str | None = None) -> pa.Table:
+        """Gather observation / action horizon windows across `deltas` (offsets in seconds, e.g. `[-0.2, -0.1, 0.0]`) from
+        `frames` via parallel binary search (`omx_dataset_windows`, F-249), clamping each target `t + delta` into its episode's
+        `[ep_min, ep_max]` timestamp span as LeRobot's `delta_timestamps` does and marking clamped or out-of-tolerance steps
+        with `is_pad=True`.
+
+        >>> a = ds.sql("SELECT episode_index, timestamp FROM frames WHERE episode_index = 0 AND frame_index < 2")
+        >>> w = ds.windows([-0.1, 0.0], columns=["action"], anchors=a)
+        >>> w.num_rows, w.column("is_pad").to_pylist()
+        (4, [True, False, True, False])
+
+        Returns `N * len(deltas)` rows in `(anchor_row, step)` order, so any `VECTOR(D)` column's flat float32 values reshape
+        directly to `(N, len(deltas), D)` with zero copy. `anchors` defaults to every row of `frames`; `columns` defaults to
+        every non-`by` / non-`time` column of `frames`; `direction` defaults to `"nearest"` (matching LeRobot on `float32`
+        frame timestamps; `"backward"` and `"forward"` are also supported); `tolerance` (seconds) flags matches farther than
+        `tolerance` with `is_pad=True`.
+        """
+        dev = device if device is not None else ("cpu" if self.device == "cpu" else "auto")
+        t = self._live().windows(deltas, columns=columns, anchors=anchors, by=by, time=time,
+                                 tolerance=tolerance, direction=direction, device=dev)
         return t if dictionary else _plain_text(t)
 
     def episode(self, e: int) -> dict:

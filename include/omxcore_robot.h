@@ -285,8 +285,9 @@ typedef struct omx_result omx_result;
 #define OMX_KIND_TEXT     2   /* omx_result_int64: dictionary codes; omx_result_word(code) is the text */
 #define OMX_KIND_DATE     3   /* omx_result_int64: days since 1970-01-01 */
 #define OMX_KIND_BOOL     4   /* omx_result_int64: 0 / 1 */
-#define OMX_KIND_FLOAT    5   /* omx_result_float64 */
-#define OMX_KIND_VECTOR   6   /* omx_result_vectors: rows * dim float32, row-major (omx_result_column_dim) */
+#define OMX_KIND_FLOAT     5   /* omx_result_float64 */
+#define OMX_KIND_VECTOR    6   /* omx_result_vectors: rows * dim float32, row-major (omx_result_column_dim) */
+#define OMX_KIND_TIMESTAMP 7   /* omx_result_int64: nanoseconds since 1970-01-01 (scale 1 = UTC, 0 = naive) */
 
 /* Open the dataset in folder `path`. Errors: OMX_E_IO (not a folder this process can read, no meta/info.json or
  * meta/tasks.parquet, a file that cannot be read), OMX_E_UNSUPPORTED (a LeRobot version other than v3), OMX_E_FORMAT
@@ -324,6 +325,36 @@ omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out)
  * cannot be read), OMX_E_FORMAT (a malformed Parquet / CSV file), OMX_E_UNSUPPORTED, OMX_E_FAILED. *out = the result. */
 omx_status omx_sql(const char *query, const char *const *table_names, const omx_result *const *tables, int64_t n_tables,
                    const float *params, const int64_t *param_lens, int64_t n_params, omx_result **out);
+/* As omx_dataset_sql and omx_sql, with `device` one of OMX_DEVICE_AUTO (-1), OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1):
+ * OMX_DEVICE_GPU runs GPU-capable SQL operators (such as parallel binary-search ASOF JOIN) on the GPU, returning OMX_E_NO_GPU
+ * when no GPU is available. */
+omx_status omx_dataset_sql_device(omx_dataset *d, const char *query, const float *params, const int64_t *param_lens,
+                                  int64_t n_params, int64_t device, omx_result **out);
+omx_status omx_sql_device(const char *query, const char *const *table_names, const omx_result *const *tables, int64_t n_tables,
+                          const float *params, const int64_t *param_lens, int64_t n_params, int64_t device, omx_result **out);
+
+/* ---- delta_timestamps horizon windows (F-249) ------------------------------------------------------------------------
+ * Expands N anchor rows across n_deltas (1 .. 4096) finite time offsets in seconds (`deltas_sec`, e.g. {-0.2, -0.1, 0.0}),
+ * clamping each target `t + delta` into its partition's [ep_min, ep_max] timestamp span in the source table (LeRobot's rule)
+ * and matching via parallel binary search (`direction`: OMX_ASOF_BACKWARD = 0, OMX_ASOF_FORWARD = 1, OMX_ASOF_NEAREST = 2) on
+ * `device` (OMX_DEVICE_AUTO / _CPU / _GPU). Returns an omx_result of N * n_deltas rows in (anchor_row, step) order with
+ * columns: anchor_row (INT), `by_col` (when non-empty), anchor_<time_col>, step (INT), query_<time_col>, matched_<time_col>,
+ * is_pad (BOOL: 1 when unclamped target fell outside [ep_min, ep_max] or past tolerance_sec >= 0), and the gathered source
+ * columns (`columns` / `n_columns`: NULL / 0 gathers all non-BY/non-time source columns, VECTOR(D) laid out contiguously as
+ * [N, n_deltas, D]). `tolerance_sec < 0` disables tolerance padding; `anchors == NULL` uses the source table itself
+ * (`ds.frames` for omx_dataset_windows; `by_col` NULL defaults to "episode_index" on a dataset and "" on omx_asof_windows;
+ * `time_col` NULL defaults to "timestamp"). */
+#define OMX_ASOF_BACKWARD 0
+#define OMX_ASOF_FORWARD  1
+#define OMX_ASOF_NEAREST  2
+
+omx_status omx_dataset_windows(omx_dataset *d, const double *deltas_sec, int64_t n_deltas,
+                               const char *const *columns, int64_t n_columns, const omx_result *anchors,
+                               const char *by_col, const char *time_col, double tolerance_sec,
+                               int64_t direction, int64_t device, omx_result **out);
+omx_status omx_asof_windows(const omx_result *source, const omx_result *anchors, const double *deltas_sec, int64_t n_deltas,
+                            const char *by_col, const char *time_col, const char *const *columns, int64_t n_columns,
+                            double tolerance_sec, int64_t direction, int64_t device, omx_result **out);
 
 /* Frames for n (episode, seconds) rows (1 <= n <= 1,048,576) from `camera`: seconds from the episode's start, clamped into
  * the episode as omxcore.robot.frames does ([0, to - from - 1 ms]); each row's file and time come from the episodes table.
@@ -389,9 +420,10 @@ omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, c
  *   OMX_KIND_FLOAT    float64 ("g")                       zero copy
  *   OMX_KIND_TEXT     dictionary: int64 indices ("l"),    the indices zero copy (the engine's codes); the words copied once a
  *                     utf8 words ("u")                    call (large_utf8 "U" when they hold more than 2^31 - 1 bytes)
- *   OMX_KIND_VECTOR   fixed_size_list<float32, d>         zero copy (the row-major rows; the child "item" covers every row of
- *                     ("+w:d", child "f")                 the table, a chunk is the parent's offset)
- *   OMX_KIND_BOOL     boolean ("b")                       converted: bits from the engine's 0 / 1 values
+ *   OMX_KIND_VECTOR     fixed_size_list<float32, d>       zero copy (the row-major rows; the child "item" covers every row of
+ *                       ("+w:d", child "f")               the table, a chunk is the parent's offset)
+ *   OMX_KIND_TIMESTAMP  timestamp[ns] ("tsn:" / "tsn:UTC") zero copy (int64 nanoseconds since 1970-01-01)
+ *   OMX_KIND_BOOL       boolean ("b")                     converted: bits from the engine's 0 / 1 values
  *   OMX_KIND_DATE     date32 ("tdD")                      converted: int32 days since 1970-01-01
  *   OMX_KIND_DECIMAL  decimal128(18, scale) ("d:18,s")    converted: 16-byte little-endian integers
  *   a total past int64 (a wide SUM): decimal128(38, scale) ("d:38,s"; scale 0 for an INT), converted

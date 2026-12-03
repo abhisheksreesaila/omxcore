@@ -33,15 +33,18 @@ from pathlib import Path
 
 import numpy as np
 
-from .errors import (STATUS, OmxError, EngineError, NoGPUError, ClosedError, ArgError, FileError, from_status)
+from .errors import (STATUS, OmxError, EngineError, NoGPUError, ClosedError, ArgError, FileError, UnsupportedError,
+                     from_status)
 
 UNIT_ROWS, UNIT_GROUP_MAX, UNIT_GROUP_MEAN = 0, 1, 2
 DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU = -1, 0, 1
+ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST = 0, 1, 2
 MAX_K = 512
 ABI_VERSION = 2
 _UNITS = {"rows": UNIT_ROWS, "moment": UNIT_ROWS, "group_max": UNIT_GROUP_MAX, "max": UNIT_GROUP_MAX,
           "group_mean": UNIT_GROUP_MEAN, "mean": UNIT_GROUP_MEAN}
-_DEVICES = {"auto": DEVICE_AUTO, "cpu": DEVICE_CPU, "gpu": DEVICE_GPU, "cuda": DEVICE_GPU}
+_DEVICES = {"auto": DEVICE_AUTO, "cpu": DEVICE_CPU, "gpu": DEVICE_GPU, "cuda": DEVICE_GPU, "cuda:0": DEVICE_GPU}
+_DIRECTIONS = {"backward": ASOF_BACKWARD, "forward": ASOF_FORWARD, "nearest": ASOF_NEAREST}
 
 
 class _Handle:
@@ -107,6 +110,13 @@ _DECODER_SIG = {
 _F245_SIG = {
     "omx_vec_add_rows_device": (C.c_int32, [C.c_void_p, C.c_size_t, C.c_int64, C.c_int64, C.c_void_p]),
     "omx_sql": (C.c_int32, [C.c_char_p, C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p]),
+}
+# ---- device-explicit SQL & delta_timestamps ASOF horizon windows (F-249)
+_F249_SIG = {
+    "omx_dataset_sql_device": (C.c_int32, [C.c_void_p, C.c_char_p, C.c_void_p, C.c_void_p, C.c_int64, C.c_int64, C.c_void_p]),
+    "omx_sql_device": (C.c_int32, [C.c_char_p, C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p, C.c_void_p, C.c_int64, C.c_int64, C.c_void_p]),
+    "omx_dataset_windows": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_int64, C.c_void_p, C.c_int64, C.c_void_p, C.c_char_p, C.c_char_p, C.c_double, C.c_int64, C.c_int64, C.c_void_p]),
+    "omx_asof_windows": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_void_p, C.c_int64, C.c_char_p, C.c_char_p, C.c_void_p, C.c_int64, C.c_double, C.c_int64, C.c_int64, C.c_void_p]),
 }
 
 
@@ -187,12 +197,45 @@ def lib() -> C.CDLL:
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
     for name, (res, args) in (list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()) + list(_READER_SIG.items())
-                              + list(_F245_SIG.items())):  # F-238, F-240, F-241, F-245
+                              + list(_F245_SIG.items()) + list(_F249_SIG.items())):  # F-238, F-240, F-241, F-245, F-249
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
     _lib = L
     return L
+
+
+def _c_device(device) -> int:
+    """Map None / 'auto' / 'cpu' / 'gpu' / 'cuda' / 'cuda:0' (or OMX_DEVICE_* ints) to C OMX_DEVICE_*."""
+    if device is None:
+        return DEVICE_AUTO
+    if isinstance(device, (int, np.integer)) and not isinstance(device, bool):
+        d = int(device)
+        if d in (DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU):
+            return d
+        raise ArgError(f"device {device}: expected -1 (auto), 0 (cpu), or 1 (gpu)")
+    s = str(device).strip().lower()
+    if s in _DEVICES:
+        return _DEVICES[s]
+    if s.startswith("cuda:"):
+        idx = s[5:]
+        if idx.isdigit() and int(idx) != 0:
+            raise UnsupportedError(f"device `{device}`: the engine runs on its first GPU only",
+                                   hint="CUDA_VISIBLE_DEVICES=N picks the GPU the engine sees")
+    raise ArgError(f"device `{device}`: expected 'auto', 'cpu', 'gpu', or 'cuda'")
+
+
+def _c_direction(direction) -> int:
+    """Map 'backward' / 'forward' / 'nearest' (or OMX_ASOF_* ints) to C OMX_ASOF_*."""
+    if isinstance(direction, (int, np.integer)) and not isinstance(direction, bool):
+        d = int(direction)
+        if d in (ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST):
+            return d
+        raise ArgError(f"direction {direction}: expected 0 (backward), 1 (forward), or 2 (nearest)")
+    s = str(direction).strip().lower()
+    if s in _DIRECTIONS:
+        return _DIRECTIONS[s]
+    raise ArgError(f"direction `{direction}`: expected 'backward', 'forward', or 'nearest'")
 
 
 # F-241c: a KeyboardInterrupt or SystemExit raised inside a plugin callback cannot cross the C call that ran the callback; the
@@ -643,13 +686,13 @@ class Video(_Handle):
         return DeviceFrames(f)
 
 
-KIND_INT, KIND_DECIMAL, KIND_TEXT, KIND_DATE, KIND_BOOL, KIND_FLOAT, KIND_VECTOR = range(7)
+KIND_INT, KIND_DECIMAL, KIND_TEXT, KIND_DATE, KIND_BOOL, KIND_FLOAT, KIND_VECTOR, KIND_TIMESTAMP = range(8)
 
 
 class Result(_Handle):
-    """`omx_result`: a result table. `to_arrow()` is a pyarrow Table through the Arrow C Data Interface (F-235: INT, FLOAT, VECTOR
-    and TEXT's codes are the engine's own buffers, zero copy, kept alive by the table after this result and its dataset are
-    closed; TEXT is a dictionary column, BOOL / DATE / DECIMAL converted once). `to_reader(chunk_rows)` streams it in batches,
+    """`omx_result`: a result table. `to_arrow()` is a pyarrow Table through the Arrow C Data Interface (F-235: INT, FLOAT,
+    TIMESTAMP, VECTOR and TEXT's codes are the engine's own buffers, zero copy, kept alive by the table after this result and
+    its dataset are closed; TEXT is a dictionary column, BOOL / DATE / DECIMAL converted once). `to_reader(chunk_rows)` streams it in batches,
     and `__arrow_c_stream__` hands it to any Arrow consumer (Polars, DuckDB). `column(c)` / `to_arrow(copy=True)` are the
     column-by-column copy of ABI 2 before F-235, kept for one release (and used by a library without the Arrow functions)."""
 
@@ -679,7 +722,7 @@ class Result(_Handle):
         return out
 
     def column(self, c: int):
-        """Column c as a pyarrow Array (TEXT as strings, VECTOR as fixed_size_list<float32, dim>, DATE as date32, DECIMAL as decimal128)."""
+        """Column c as a pyarrow Array (TEXT as strings, VECTOR as fixed_size_list<float32, dim>, DATE as date32, TIMESTAMP as timestamp[ns], DECIMAL as decimal128)."""
         import pyarrow as pa
         h = self._live()
         n = self.num_rows
@@ -710,6 +753,9 @@ class Result(_Handle):
             return pa.array(v.astype(bool), mask=mask)
         if kind == KIND_DATE:
             return pa.array(v.astype(np.int32), mask=mask).cast(pa.date32())
+        if kind == KIND_TIMESTAMP:
+            s = lib().omx_result_column_scale(h, c)
+            return pa.array(v, mask=mask).cast(pa.timestamp("ns", tz="UTC" if s == 1 else None))
         if kind == KIND_DECIMAL:
             import decimal
             s = lib().omx_result_column_scale(h, c)
@@ -759,9 +805,53 @@ def result_from_arrow(data) -> Result:
     return Result(r)
 
 
-def sql_result(query: str, tables: dict | None = None, params=None) -> Result:
-    """F-245: run one SQL query over named tables (`Result`, `pyarrow.Table` / `RecordBatch` / `RecordBatchReader`, or any object
-    with `__arrow_c_stream__`) and/or Parquet / CSV / TSV files named directly in FROM / JOIN (`omx_sql`)."""
+def _prep_windows_args(deltas, by, time, columns, tolerance, direction, device):
+    try:
+        ds = np.ascontiguousarray(deltas, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        raise ArgError(f"deltas must be a sequence of float seconds, got {deltas!r}") from None
+    if ds.size < 1 or ds.size > 4096:
+        raise ArgError(f"deltas needs 1 .. 4096 offsets in seconds, got {ds.size}")
+    if not np.all(np.isfinite(ds)):
+        raise ArgError("deltas offsets must all be finite")
+    if tolerance is None:
+        tol_s = -1.0
+    else:
+        if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float, np.integer, np.floating)):
+            raise ArgError(f"tolerance must be a non-negative float in seconds or None, got {tolerance!r}")
+        tol_s = float(tolerance)
+        if not np.isfinite(tol_s) or tol_s < 0.0:
+            raise ArgError(f"tolerance must be a finite number >= 0 (or None), got {tolerance!r}")
+    if by is None or by == "":
+        by_b = None
+    elif isinstance(by, str):
+        by_b = by.encode()
+    else:
+        parts = [str(p).strip() for p in by]
+        if not parts or any(not p for p in parts):
+            raise ArgError(f"by columns must be non-empty strings, got {by!r}")
+        by_b = ",".join(parts).encode()
+    if not isinstance(time, str) or not time:
+        raise ArgError(f"time column must be a non-empty str, got {time!r}")
+    time_b = time.encode()
+    cols_b: list[bytes] = []
+    if columns is not None:
+        if isinstance(columns, (str, bytes)):
+            raise ArgError("columns must be a sequence of column names (e.g. ['action']), not a single string")
+        for c in columns:
+            if not isinstance(c, str) or not c:
+                raise ArgError(f"column name must be a non-empty str, got {c!r}")
+            cols_b.append(c.encode())
+    n_c = len(cols_b)
+    c_cols = (C.c_char_p * n_c)(*cols_b) if n_c else None
+    c_dir = _c_direction(direction)
+    c_dev = _c_device(device)
+    return ds, by_b, time_b, cols_b, c_cols, n_c, tol_s, c_dir, c_dev
+
+
+def sql_result(query: str, tables: dict | None = None, params=None, device: str | None = None) -> Result:
+    """F-245 / F-249: run one SQL query over named tables (`Result`, `pyarrow.Table` / `RecordBatch` / `RecordBatchReader`, or
+    any object with `__arrow_c_stream__`) and/or Parquet / CSV / TSV files named directly in FROM / JOIN (`omx_sql` / `omx_sql_device`)."""
     L = lib()
     if not hasattr(L, "omx_sql"):
         raise ImportError(f"{library_path()} has no omx_sql (built before F-245): rebuild it with "
@@ -770,6 +860,7 @@ def sql_result(query: str, tables: dict | None = None, params=None) -> Result:
         raise ArgError(f"query must be str, got {type(query).__name__}")
     if tables is not None and not hasattr(tables, "items"):
         raise ArgError(f"tables must be a dict mapping table names to Arrow tables or Results, got {type(tables).__name__}")
+    c_dev = _c_device(device)
     ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
     flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
     lens = np.array([p.size for p in ps], np.int64)
@@ -793,18 +884,70 @@ def sql_result(query: str, tables: dict | None = None, params=None) -> Result:
         c_names = (C.c_char_p * n_t)(*names_b) if n_t else None
         c_tables = (C.c_void_p * n_t)(*handles) if n_t else None
         out = C.c_void_p()
-        _check(L.omx_sql(query.encode(), C.cast(c_names, C.c_void_p) if n_t else None,
-                         C.cast(c_tables, C.c_void_p) if n_t else None, n_t,
-                         _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps), C.byref(out)))
+        if hasattr(L, "omx_sql_device"):
+            _check(L.omx_sql_device(query.encode(), C.cast(c_names, C.c_void_p) if n_t else None,
+                                    C.cast(c_tables, C.c_void_p) if n_t else None, n_t,
+                                    _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps), c_dev, C.byref(out)))
+        else:
+            if c_dev != DEVICE_AUTO:
+                raise ImportError(f"{library_path()} has no omx_sql_device (built before F-249): rebuild it with "
+                                  "`pixi run bash scripts/build_robot_capi.sh`")
+            _check(L.omx_sql(query.encode(), C.cast(c_names, C.c_void_p) if n_t else None,
+                             C.cast(c_tables, C.c_void_p) if n_t else None, n_t,
+                             _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps), C.byref(out)))
         return Result(out)
     finally:
         for res in owned:
             res.close()
 
 
-def sql(query: str, tables: dict | None = None, params=None, copy: bool = False):
-    """F-245: run one SQL query through `omx_sql` and return a `pyarrow.Table` (zero copy where layouts match)."""
-    with sql_result(query, tables=tables, params=params) as r:
+def sql(query: str, tables: dict | None = None, params=None, copy: bool = False, device: str | None = None):
+    """F-245 / F-249: run one SQL query through `omx_sql` / `omx_sql_device` and return a `pyarrow.Table` (zero copy where layouts match)."""
+    with sql_result(query, tables=tables, params=params, device=device) as r:
+        return r.to_arrow(copy=copy)
+
+
+def windows_result(source, deltas, *, anchors=None, by=None, time: str = "timestamp", columns=None,
+                   tolerance: float | None = None, direction: str = "backward", device: str | None = None) -> Result:
+    """F-249: episode-clamped `delta_timestamps` horizon gather over `source` (`omx_asof_windows`), returning a `Result`."""
+    L = lib()
+    if not hasattr(L, "omx_asof_windows"):
+        raise ImportError(f"{library_path()} has no omx_asof_windows (built before F-249): rebuild it with "
+                          "`pixi run bash scripts/build_robot_capi.sh`")
+    ds, by_b, time_b, _cols_b, c_cols, n_c, tol_s, c_dir, c_dev = _prep_windows_args(
+        deltas, by, time, columns, tolerance, direction, device
+    )
+    owned: list[Result] = []
+    try:
+        if isinstance(source, Result):
+            src_h = source._live()
+        else:
+            src_r = result_from_arrow(source)
+            owned.append(src_r)
+            src_h = src_r._live()
+        if anchors is None:
+            anc_h = None
+        elif isinstance(anchors, Result):
+            anc_h = anchors._live()
+        else:
+            anc_r = result_from_arrow(anchors)
+            owned.append(anc_r)
+            anc_h = anc_r._live()
+        out = C.c_void_p()
+        _check(L.omx_asof_windows(src_h, anc_h, _addr(ds), ds.size, by_b, time_b,
+                                  C.cast(c_cols, C.c_void_p) if n_c else None, n_c,
+                                  tol_s, c_dir, c_dev, C.byref(out)))
+        return Result(out)
+    finally:
+        for res in owned:
+            res.close()
+
+
+def windows(source, deltas, *, anchors=None, by=None, time: str = "timestamp", columns=None,
+            tolerance: float | None = None, direction: str = "backward", device: str | None = None, copy: bool = False):
+    """F-249: episode-clamped `delta_timestamps` horizon gather over `source`, returning a `pyarrow.Table`."""
+    with windows_result(source, deltas, anchors=anchors, by=by, time=time, columns=columns,
+                        tolerance=tolerance, direction=direction, device=device) as r:
         return r.to_arrow(copy=copy)
 
 
@@ -943,19 +1086,66 @@ class Dataset(_Handle):
                 return
             _check(lib().omx_dataset_set_decoder(h, str(name).encode()))
 
-    def result(self, query: str, params=None) -> Result:
+    def result(self, query: str, params=None, device: str | None = None) -> Result:
+        L = lib()
+        c_dev = _c_device(device)
         ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
         flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
         lens = np.array([p.size for p in ps], np.int64)
         r = C.c_void_p()
         with self.locked() as h:
-            _check(lib().omx_dataset_sql(h, query.encode(), _addr(flat) if ps else None, _addr(lens) if ps else None, len(ps),
-                                         C.byref(r)))
+            if hasattr(L, "omx_dataset_sql_device"):
+                _check(L.omx_dataset_sql_device(h, query.encode(), _addr(flat) if ps else None,
+                                                _addr(lens) if ps else None, len(ps), c_dev, C.byref(r)))
+            else:
+                if c_dev != DEVICE_AUTO:
+                    raise ImportError(f"{library_path()} has no omx_dataset_sql_device (built before F-249): rebuild it with "
+                                      "`pixi run bash scripts/build_robot_capi.sh`")
+                _check(L.omx_dataset_sql(h, query.encode(), _addr(flat) if ps else None,
+                                         _addr(lens) if ps else None, len(ps), C.byref(r)))
         return Result(r)
 
-    def sql(self, query: str, params=None, copy: bool = False):
+    def sql(self, query: str, params=None, copy: bool = False, device: str | None = None):
         """The query's rows as a pyarrow Table (zero copy as `Result.to_arrow`); `params` the `?` vectors in order (float32)."""
-        with self.result(query, params) as r:
+        with self.result(query, params, device=device) as r:
+            return r.to_arrow(copy=copy)
+
+    def windows_result(self, deltas, *, columns=None, anchors=None, by="episode_index", time: str = "timestamp",
+                       tolerance: float | None = None, direction: str = "nearest", device: str | None = None) -> Result:
+        """F-249: episode-clamped `delta_timestamps` horizon gather over `frames` (`omx_dataset_windows`), returning a `Result`."""
+        L = lib()
+        if not hasattr(L, "omx_dataset_windows"):
+            raise ImportError(f"{library_path()} has no omx_dataset_windows (built before F-249): rebuild it with "
+                              "`pixi run bash scripts/build_robot_capi.sh`")
+        ds, by_b, time_b, _cols_b, c_cols, n_c, tol_s, c_dir, c_dev = _prep_windows_args(
+            deltas, "" if by is None else by, time, columns, tolerance, direction, device
+        )
+        owned: list[Result] = []
+        try:
+            if anchors is None:
+                anc_h = None
+            elif isinstance(anchors, Result):
+                anc_h = anchors._live()
+            else:
+                anc_r = result_from_arrow(anchors)
+                owned.append(anc_r)
+                anc_h = anc_r._live()
+            r = C.c_void_p()
+            with self.locked() as h:
+                _check(L.omx_dataset_windows(h, _addr(ds), ds.size,
+                                             C.cast(c_cols, C.c_void_p) if n_c else None, n_c,
+                                             anc_h, b"" if not by_b else by_b, time_b,
+                                             tol_s, c_dir, c_dev, C.byref(r)))
+            return Result(r)
+        finally:
+            for res in owned:
+                res.close()
+
+    def windows(self, deltas, *, columns=None, anchors=None, by="episode_index", time: str = "timestamp",
+                tolerance: float | None = None, direction: str = "nearest", device: str | None = None, copy: bool = False):
+        """F-249: episode-clamped `delta_timestamps` horizon gather over `frames`, returning a `pyarrow.Table`."""
+        with self.windows_result(deltas, columns=columns, anchors=anchors, by=by, time=time,
+                                 tolerance=tolerance, direction=direction, device=device) as r:
             return r.to_arrow(copy=copy)
 
     def table(self, name: str, copy: bool = False):

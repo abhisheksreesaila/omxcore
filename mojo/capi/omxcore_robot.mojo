@@ -34,10 +34,13 @@ from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
-from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of
+from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
 from omxcore.robot.readers.lerobot import open_lerobot
 from omxcore.robot.readers import open_dataset
 from omxcore.bind import Catalog
+from omxcore.planner import PlannerOptions
+from omxcore.query import CPU, GPU, AUTO
+from omxcore.asof import asof_windows
 from omxcore.sqlquery import sql, sql_params
 from omxcore.sql import parse_query, query_files, lower_ascii
 from omxcore.parquet import read_parquet, scan_parquet, ParquetScan, physical_memory
@@ -937,18 +940,36 @@ def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
         return _fail(e, OMX_E_FORMAT)
 
 
-@export
-def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, out_handle: Int) abi("C") -> Int32:
-    """Runs one SQL query over the dataset's tables. `params`: the `?` vectors, float32, one after the other; `param_lens[i]` floats each."""
+def _map_c_device(c_dev: Int, what: String, mut out_dev: Int) -> Int32:
+    """Maps C `OMX_DEVICE_AUTO` (-1), `OMX_DEVICE_CPU` (0), `OMX_DEVICE_GPU` (1) to engine `AUTO`/`CPU`/`GPU`."""
+    if c_dev == -1:
+        out_dev = AUTO
+        return OMX_OK
+    if c_dev == 0:
+        out_dev = CPU
+        return OMX_OK
+    if c_dev == 1:
+        if not gpu_available():
+            return _set_error(OMX_E_NO_GPU, what + ": OMX_DEVICE_GPU requested, and no GPU is available")
+        out_dev = GPU
+        return OMX_OK
+    return _set_error(OMX_E_ARG, what + ": device must be OMX_DEVICE_AUTO (-1), OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), not " + String(c_dev))
+
+
+def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, c_dev: Int, out_handle: Int, what: String) -> Int32:
     if out_handle == 0:
-        return _set_error(OMX_E_ARG, "omx_dataset_sql: out is NULL")
+        return _set_error(OMX_E_ARG, what + ": out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
     if h == 0:
-        return _set_error(OMX_E_HANDLE, "omx_dataset_sql: NULL handle")
+        return _set_error(OMX_E_HANDLE, what + ": NULL handle")
     if query == 0:
-        return _set_error(OMX_E_ARG, "omx_dataset_sql: query is NULL")
+        return _set_error(OMX_E_ARG, what + ": query is NULL")
     if n_params < 0 or n_params > 64 or (n_params > 0 and (params == 0 or param_lens == 0)):
-        return _set_error(OMX_E_ARG, "omx_dataset_sql: 0 .. 64 parameters, with their values and lengths, not " + String(n_params))
+        return _set_error(OMX_E_ARG, what + ": 0 .. 64 parameters, with their values and lengths, not " + String(n_params))
+    var eng_dev = AUTO
+    var drc = _map_c_device(c_dev, what, eng_dev)
+    if drc != OMX_OK:
+        return drc
     var ps = List[List[Float32]]()
     var at = 0
     var lens = _I64(unsafe_from_address=param_lens)
@@ -956,7 +977,7 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
     for i in range(n_params):
         var ln = Int(lens[i])
         if ln < 1 or ln > 65536:
-            return _set_error(OMX_E_ARG, "omx_dataset_sql: parameter " + String(i) + " has " + String(ln) + " values (1 .. 65,536)")
+            return _set_error(OMX_E_ARG, what + ": parameter " + String(i) + " has " + String(ln) + " values (1 .. 65,536)")
         var v = List[Float32](capacity=ln)
         for k in range(ln):
             v.append(vals[at + k])
@@ -970,8 +991,10 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
         cat = d[].catalog_for(text)
     except e:
         return _fail(e, OMX_E_FORMAT)
+    var opts = PlannerOptions()
+    opts.device = eng_dev
     try:
-        var r = sql_params(cat, text, ps) if n_params > 0 else sql(cat, text)
+        var r = sql_params(cat, text, ps, opts) if n_params > 0 else sql(cat, text, opts)
         _new_result(r.take_table().share(), out_handle)
         return OMX_OK
     except e:
@@ -979,32 +1002,46 @@ def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: 
 
 
 @export
-def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
-            out_handle: Int) abi("C") -> Int32:
-    """F-245: runs one SQL query over `n_tables` named result tables and/or Parquet / CSV / TSV files named in FROM / JOIN."""
+def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, out_handle: Int) abi("C") -> Int32:
+    """Runs one SQL query over the dataset's tables. `params`: the `?` vectors, float32, one after the other; `param_lens[i]` floats each."""
+    return _dataset_sql_impl(h, query, params, param_lens, n_params, -1, out_handle, "omx_dataset_sql")
+
+
+@export
+def omx_dataset_sql_device(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, device: Int, out_handle: Int) abi("C") -> Int32:
+    """F-249: `omx_dataset_sql` with explicit `device` (`OMX_DEVICE_AUTO` / `_CPU` / `_GPU`)."""
+    return _dataset_sql_impl(h, query, params, param_lens, n_params, device, out_handle, "omx_dataset_sql_device")
+
+
+def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
+              c_dev: Int, out_handle: Int, what: String) -> Int32:
     if out_handle == 0:
-        return _set_error(OMX_E_ARG, "omx_sql: out is NULL")
+        return _set_error(OMX_E_ARG, what + ": out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
     if query == 0:
-        return _set_error(OMX_E_ARG, "omx_sql: query is NULL")
+        return _set_error(OMX_E_ARG, what + ": query is NULL")
     if n_tables < 0 or n_tables > 4096 or (n_tables > 0 and (table_names == 0 or tables == 0)):
-        return _set_error(OMX_E_ARG, "omx_sql: 0 .. 4096 tables, with their names and handles, not " + String(n_tables))
+        return _set_error(OMX_E_ARG, what + ": 0 .. 4096 tables, with their names and handles, not " + String(n_tables))
     if n_params < 0 or n_params > 64 or (n_params > 0 and (params == 0 or param_lens == 0)):
-        return _set_error(OMX_E_ARG, "omx_sql: 0 .. 64 parameters, with their values and lengths, not " + String(n_params))
+        return _set_error(OMX_E_ARG, what + ": 0 .. 64 parameters, with their values and lengths, not " + String(n_params))
+    var eng_dev = AUTO
+    var drc = _map_c_device(c_dev, what, eng_dev)
+    if drc != OMX_OK:
+        return drc
     var cat = Catalog()
     if n_tables > 0:
         var tnames = _I64(unsafe_from_address=table_names)
         var thandles = _I64(unsafe_from_address=tables)
         for i in range(n_tables):
             if thandles[i] == 0:
-                return _set_error(OMX_E_HANDLE, "omx_sql: table " + String(i) + " handle is NULL")
+                return _set_error(OMX_E_HANDLE, what + ": table " + String(i) + " handle is NULL")
             if tnames[i] == 0:
-                return _set_error(OMX_E_ARG, "omx_sql: table " + String(i) + " name is NULL")
+                return _set_error(OMX_E_ARG, what + ": table " + String(i) + " name is NULL")
             var nm = _c_text(Int(tnames[i]))
             if nm.byte_length() == 0:
-                return _set_error(OMX_E_ARG, "omx_sql: table " + String(i) + " name is empty")
+                return _set_error(OMX_E_ARG, what + ": table " + String(i) + " name is empty")
             if cat.find(nm) >= 0:
-                return _set_error(OMX_E_ARG, "omx_sql: duplicate table name `" + nm + "`")
+                return _set_error(OMX_E_ARG, what + ": duplicate table name `" + nm + "`")
             cat.add_table(nm, _ResP(unsafe_from_address=Int(thandles[i]))[].t)
     var ps = List[List[Float32]]()
     var at = 0
@@ -1013,7 +1050,7 @@ def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: In
     for i in range(n_params):
         var ln = Int(lens[i])
         if ln < 1 or ln > 65536:
-            return _set_error(OMX_E_ARG, "omx_sql: parameter " + String(i) + " has " + String(ln) + " values (1 .. 65,536)")
+            return _set_error(OMX_E_ARG, what + ": parameter " + String(i) + " has " + String(ln) + " values (1 .. 65,536)")
         var v = List[Float32](capacity=ln)
         for k in range(ln):
             v.append(vals[at + k])
@@ -1030,7 +1067,7 @@ def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: In
         if cat.find(f) >= 0:
             continue
         if not _readable(f):
-            return _set_error(OMX_E_IO, "omx_sql: `" + f + "` cannot be opened for reading (missing, not a regular file, or no permission)")
+            return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading (missing, not a regular file, or no permission)")
         var dot = f.rfind(".")
         var ext = lower_ascii(String(f[byte=dot + 1:])) if dot >= 0 else String()
         if ext == "parquet" or ext == "pq":
@@ -1053,21 +1090,169 @@ def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: In
                     var rv = read_parquet(f)
                     cat.add_table(f, rv.take_table().share())
             except e:
-                return _fail(e, OMX_E_FORMAT, "omx_sql")
+                return _fail(e, OMX_E_FORMAT, what)
         elif ext == "csv" or ext == "tsv" or ext == "tab" or ext == "txt":
             try:
                 var rc = read_csv(f, CsvOptions())
                 cat.add_table(f, rc.take_table().share())
             except e:
-                return _fail(e, OMX_E_FORMAT, "omx_sql")
+                return _fail(e, OMX_E_FORMAT, what)
         else:
-            return _set_error(OMX_E_FORMAT, "omx_sql: cannot tell the format of `" + f + "`: use a .parquet, .csv or .tsv file")
+            return _set_error(OMX_E_FORMAT, what + ": cannot tell the format of `" + f + "`: use a .parquet, .csv or .tsv file")
+    var opts = PlannerOptions()
+    opts.device = eng_dev
     try:
-        var r = sql_params(cat, text, ps) if n_params > 0 else sql(cat, text)
+        var r = sql_params(cat, text, ps, opts) if n_params > 0 else sql(cat, text, opts)
         _new_result(r.take_table().share(), out_handle)
         return OMX_OK
     except e:
         return _fail(sql_failure(e), OMX_E_FAILED)
+
+
+@export
+def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
+            out_handle: Int) abi("C") -> Int32:
+    """F-245: runs one SQL query over `n_tables` named result tables and/or Parquet / CSV / TSV files named in FROM / JOIN."""
+    return _sql_impl(query, table_names, tables, n_tables, params, param_lens, n_params, -1, out_handle, "omx_sql")
+
+
+@export
+def omx_sql_device(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
+                   device: Int, out_handle: Int) abi("C") -> Int32:
+    """F-249: `omx_sql` with explicit `device` (`OMX_DEVICE_AUTO` / `_CPU` / `_GPU`)."""
+    return _sql_impl(query, table_names, tables, n_tables, params, param_lens, n_params, device, out_handle, "omx_sql_device")
+
+
+def _read_c_deltas_and_cols(deltas_sec: Int, n_deltas: Int, columns: Int, n_columns: Int, tolerance_sec: Float64,
+                            direction: Int, c_dev: Int, what: String,
+                            mut ds_out: List[Float64], mut cols_out: List[String],
+                            mut has_tol: Bool, mut tol_s: Float64, mut eng_dev: Int) -> Int32:
+    if n_deltas < 1 or n_deltas > 4096 or deltas_sec == 0:
+        return _set_error(OMX_E_ARG, what + ": needs 1 .. 4096 delta_timestamps offsets, not " + String(n_deltas))
+    if n_columns < 0 or n_columns > 65536 or (n_columns > 0 and columns == 0):
+        return _set_error(OMX_E_ARG, what + ": invalid column count " + String(n_columns))
+    if direction < 0 or direction > 2:
+        return _set_error(OMX_E_ARG, what + ": direction must be OMX_ASOF_BACKWARD (0), OMX_ASOF_FORWARD (1) or OMX_ASOF_NEAREST (2), not " + String(direction))
+    if tolerance_sec != tolerance_sec or (tolerance_sec - tolerance_sec != 0.0):
+        return _set_error(OMX_E_ARG, what + ": tolerance_sec must be finite (or negative to disable)")
+    var drc = _map_c_device(c_dev, what, eng_dev)
+    if drc != OMX_OK:
+        return drc
+    var dp = _F64(unsafe_from_address=deltas_sec)
+    ds_out = List[Float64](capacity=n_deltas)
+    for i in range(n_deltas):
+        var v = dp[i]
+        if v != v or (v - v != 0.0):
+            return _set_error(OMX_E_ARG, what + ": deltas_sec[" + String(i) + "] is not finite")
+        ds_out.append(v)
+    cols_out = List[String](capacity=n_columns)
+    if n_columns > 0:
+        var cp = _I64(unsafe_from_address=columns)
+        for i in range(n_columns):
+            if cp[i] == 0:
+                return _set_error(OMX_E_ARG, what + ": column name " + String(i) + " is NULL")
+            cols_out.append(_c_text(Int(cp[i])))
+    has_tol = tolerance_sec >= 0.0
+    tol_s = tolerance_sec if has_tol else 0.0
+    return OMX_OK
+
+
+@export
+def omx_dataset_windows(h: Int, deltas_sec: Int, n_deltas: Int, columns: Int, n_columns: Int, anchors: Int,
+                        by_col: Int, time_col: Int, tolerance_sec: Float64, direction: Int, device: Int,
+                        out_handle: Int) abi("C") -> Int32:
+    """F-249: episode-clamped `delta_timestamps` horizon gather over `d`'s `frames` table."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_dataset_windows: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if h == 0:
+        return _set_error(OMX_E_HANDLE, "omx_dataset_windows: NULL handle")
+    var ds_vec = List[Float64]()
+    var cols_vec = List[String]()
+    var has_tol = False
+    var tol_s = 0.0
+    var eng_dev = AUTO
+    var rc = _read_c_deltas_and_cols(deltas_sec, n_deltas, columns, n_columns, tolerance_sec, direction, device,
+                                     "omx_dataset_windows", ds_vec, cols_vec, has_tol, tol_s, eng_dev)
+    if rc != OMX_OK:
+        return rc
+    var by_nm = _c_text(by_col) if by_col != 0 else String("episode_index")
+    var tm_nm = _c_text(time_col) if time_col != 0 else String("timestamp")
+    var anc_opt: Optional[SharedTable] = None
+    if anchors != 0:
+        anc_opt = _ResP(unsafe_from_address=anchors)[].t
+    _runtime()
+    try:
+        var t = _ds_windows(_DsP(unsafe_from_address=h)[].ds, ds_vec, columns=cols_vec, anchors=anc_opt,
+                            by_col=by_nm, time_col=tm_nm, direction=direction, has_tol=has_tol, tol_s=tol_s,
+                            device=eng_dev)
+        _new_result(t^.share(), out_handle)
+        return OMX_OK
+    except e:
+        return _fail(e, OMX_E_FAILED, "omx_dataset_windows")
+
+
+@export
+def omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int, by_col: Int, time_col: Int,
+                     columns: Int, n_columns: Int, tolerance_sec: Float64, direction: Int, device: Int,
+                     out_handle: Int) abi("C") -> Int32:
+    """F-249: episode-clamped `delta_timestamps` horizon gather over arbitrary `omx_result` tables."""
+    if out_handle == 0:
+        return _set_error(OMX_E_ARG, "omx_asof_windows: out is NULL")
+    _I64(unsafe_from_address=out_handle)[] = 0
+    if source == 0:
+        return _set_error(OMX_E_HANDLE, "omx_asof_windows: source is NULL")
+    var ds_vec = List[Float64]()
+    var cols_vec = List[String]()
+    var has_tol = False
+    var tol_s = 0.0
+    var eng_dev = AUTO
+    var rc = _read_c_deltas_and_cols(deltas_sec, n_deltas, columns, n_columns, tolerance_sec, direction, device,
+                                     "omx_asof_windows", ds_vec, cols_vec, has_tol, tol_s, eng_dev)
+    if rc != OMX_OK:
+        return rc
+    var src_t = _ResP(unsafe_from_address=source)[].t
+    var anc_t = _ResP(unsafe_from_address=anchors)[].t if anchors != 0 else src_t
+    var by_nm = _c_text(by_col) if by_col != 0 else String()
+    var tm_nm = _c_text(time_col) if time_col != 0 else String("timestamp")
+    var r_time = src_t.index(tm_nm)
+    if r_time < 0:
+        return _set_error(OMX_E_ARG, "omx_asof_windows: source has no `" + tm_nm + "` column")
+    var l_time = anc_t.index(tm_nm)
+    if l_time < 0:
+        return _set_error(OMX_E_ARG, "omx_asof_windows: anchors has no `" + tm_nm + "` column")
+    var l_by = List[Int]()
+    var r_by = List[Int]()
+    if by_nm.byte_length() > 0:
+        for part in by_nm.split(","):
+            var p = String(part.strip())
+            if p.byte_length() == 0:
+                continue
+            var rb = src_t.index(p)
+            if rb < 0:
+                return _set_error(OMX_E_ARG, "omx_asof_windows: source has no `" + p + "` column")
+            var lb = anc_t.index(p)
+            if lb < 0:
+                return _set_error(OMX_E_ARG, "omx_asof_windows: anchors has no `" + p + "` column")
+            l_by.append(lb)
+            r_by.append(rb)
+    var r_cols = List[Int]()
+    for nm in cols_vec:
+        var c = src_t.index(nm)
+        if c < 0:
+            return _set_error(OMX_E_ARG, "omx_asof_windows: source has no `" + nm + "` column")
+        r_cols.append(c)
+    _runtime()
+    try:
+        var t = asof_windows(anc_t, src_t, ds_vec, l_time, r_time, l_by^, r_by^, r_cols^,
+                             direction=direction, has_tol=has_tol, tol_s=tol_s, device=eng_dev)
+        _new_result(t^.share(), out_handle)
+        return OMX_OK
+    except e:
+        var msg = String(e)
+        if "no GPU" in msg or ("GPU" in msg and "available" in msg):
+            return _set_error(OMX_E_NO_GPU, "omx_asof_windows: " + msg)
+        return _fail(e, OMX_E_ARG, "omx_asof_windows")
 
 
 @export

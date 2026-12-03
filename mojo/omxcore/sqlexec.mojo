@@ -15,7 +15,7 @@ min / max combine; hashed groups merge by key) folds into one.
 """
 from std.time import perf_counter_ns
 from std.math import exp, log
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
@@ -44,6 +44,7 @@ from .gpu import DeviceTable, HAS_GPU, gpu_available
 from .rows import RowStage, prepare_rows, execute_rows, _Item
 from .sink import ResultSink                  # F-167
 from .vecsql import calls_dot, run_nearest, calls_vector_agg, run_vector_agg, lower_vector_scalars     # F-225 / F-245
+from .asof_sql import run_asof_sql                                                                       # F-249
 from .parquet import write_parquet, ZSTD, DEFAULT_ROW_GROUP
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
@@ -1098,7 +1099,7 @@ def _key_from_probe(catalog: Catalog, q: BoundQuery, build_t: Int) -> BoundQuery
         var bc = bk[k] - q.tab_start[build_t]
         var pc = pk[k] - q.tab_start[1 - build_t]
         var kb = bt.kind(bc)
-        if kb != pt.kind(pc) or bt.scale(bc) != pt.scale(pc) or not (kb == INT or kb == DECIMAL or kb == DATE):
+        if kb != pt.kind(pc) or bt.scale(bc) != pt.scale(pc) or not (kb == INT or kb == DECIMAL or kb == DATE or kb == TIMESTAMP):
             continue
         for i in range(len(q2.rexprs)):
             if q2.rexprs[i].op == B_COL and Int(q2.rexprs[i].value) == bk[k]:
@@ -1563,7 +1564,7 @@ def _key_range(kind: Int, pt: SharedTable, pcols: List[Int], bt: SharedTable, bc
     if kind != 0 or len(pcols) != 1 or len(bcols) != 1 or m.nvalid == 0:
         return _KeyRange(-1, 0, 0)
     var k = pt.kind(pcols[0])
-    if k != bt.kind(bcols[0]) or pt.scale(pcols[0]) != bt.scale(bcols[0]) or not (k == INT or k == DECIMAL or k == DATE):
+    if k != bt.kind(bcols[0]) or pt.scale(pcols[0]) != bt.scale(bcols[0]) or not (k == INT or k == DECIMAL or k == DATE or k == TIMESTAMP):
         return _KeyRange(-1, 0, 0)
     return _KeyRange(pcols[0], m.lo, m.hi)
 
@@ -2661,11 +2662,11 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
             var cb = leaves[tb].cols[_position(leaves[tb].gcols, q.edge_b[k])]
             var ka = leaves[ta].table.kind(ca)
             var kb = leaves[tb].table.kind(cb)
-            if ka != kb or (ka != INT and ka != DATE) or leaves[ta].table.scale(ca) != leaves[tb].table.scale(cb):
-                res.notes.append("star: an equality between two dimension groups is not on INT or DATE columns of one kind: the joins run one by one")
+            if ka != kb or (ka != INT and ka != DATE and ka != TIMESTAMP) or leaves[ta].table.scale(ca) != leaves[tb].table.scale(cb):
+                res.notes.append("star: an equality between two dimension groups is not on INT, DATE or TIMESTAMP columns of one kind: the joins run one by one")
                 return False
-            qx.rexprs.append(BExpr(B_COL, ka.value, 0, -1, -1, Int64(q.edge_a[k]), q.src_name(q.edge_a[k]), 0, 0))
-            qx.rexprs.append(BExpr(B_COL, kb.value, 0, -1, -1, Int64(q.edge_b[k]), q.src_name(q.edge_b[k]), 0, 0))
+            qx.rexprs.append(BExpr(B_COL, ka.value, leaves[ta].table.scale(ca), -1, -1, Int64(q.edge_a[k]), q.src_name(q.edge_a[k]), 0, 0))
+            qx.rexprs.append(BExpr(B_COL, kb.value, leaves[tb].table.scale(cb), -1, -1, Int64(q.edge_b[k]), q.src_name(q.edge_b[k]), 0, 0))
             qx.rexprs.append(BExpr(B_CMP, BOOL.value, 0, len(qx.rexprs) - 2, len(qx.rexprs) - 1, Int64(C_EQ), "", 0, 0))
             conj.append(len(qx.rexprs) - 1)
     var need = final_needed(qx, conj)
@@ -3393,6 +3394,8 @@ def _explain_analyze[P: Planner](mut catalog: Catalog, q0: BoundQuery, planner: 
 
 def run_plain[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: String, planner: P, options: PlannerOptions) raises -> SqlResult:
     """Runs one statement that reads only named sources (F-159's sqlquery.mojo takes the rest apart first): window functions, or bind and run."""
+    if st.is_asof:                                       # F-249: ASOF JOIN via parallel binary search (asof_sql.mojo)
+        return run_asof_sql(catalog, st^, text, planner, options)
     if calls_dot(st):                                    # F-225 / F-245: nearest-k over a VECTOR column (vecsql.mojo)
         return run_nearest(catalog, st^, text, planner, options)
     if calls_vector_agg(catalog, st):                    # F-245: element-wise VECTOR aggregates (avg, min, max, sum, unit_mean, group_vector)

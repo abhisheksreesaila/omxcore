@@ -10,7 +10,8 @@ kinds (INT int64, DECIMAL decimal128(18, s), TEXT utf8, DATE date32, BOOL bool, 
 fixed_size_list<item: float32, d>; a VECTOR column with NULL rows is a list<item: float32>, because pyarrow 22 can neither write
 nor read NULL rows of a fixed-size list in Parquet: its rows all hold d values, so the engine reads it back as VECTOR(d)). Every read is bounds-checked: a damaged schema raises, never reads past its bytes.
 """
-from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
+from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC
+from .thrift import _valid_utf8
 
 comptime _B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
@@ -21,6 +22,7 @@ comptime AT_UTF8 = 5
 comptime AT_BOOL = 6
 comptime AT_DECIMAL = 7
 comptime AT_DATE = 8
+comptime AT_TIMESTAMP = 10
 comptime AT_LIST = 12
 comptime AT_FIXED_SIZE_LIST = 16
 comptime _LIST_OF_F32 = -2           # (`_field`'s kind for a VECTOR with NULL rows: a plain list<float32>)
@@ -176,7 +178,10 @@ def arrow_fixed_sizes(schema_b64: String) raises -> Tuple[List[String], List[Int
         var nb = List[UInt8]()
         for q in range(slen):
             nb.append(mfb.byte_at(s + 4 + q))
+        if len(nb) > 0 and not _valid_utf8(Int(nb.unsafe_ptr()), len(nb)):
+            raise Error("ARROW:schema has a field name that is not valid UTF-8")
         var name = String(unsafe_from_utf8=Span(nb))
+        _ = nb^
         var lt = mfb.deref(tp)
         var sz = mfb.field_at(lt, 0)
         names.append(name^)
@@ -185,6 +190,75 @@ def arrow_fixed_sizes(schema_b64: String) raises -> Tuple[List[String], List[Int
     _ = mfb^
     _ = raw^
     return (names^, sizes^)
+
+
+def arrow_timestamp_zones(schema_b64: String) raises -> Tuple[List[String], List[String]]:
+    """The top-level fields of an `ARROW:schema` value that are timestamps with a non-empty timezone: their names and zones."""
+    var names = List[String]()
+    var zones = List[String]()
+    if schema_b64.byte_length() == 0:
+        return (names^, zones^)
+    var raw = base64_decode(schema_b64)
+    var fb = _Fb(Int(raw.unsafe_ptr()), len(raw))
+    var start = 8 if fb.i32(0) == -1 else 4
+    var body = fb.i32(start - 4)
+    if body < 8 or body > len(raw) - start:
+        raise Error("ARROW:schema is damaged (a message length past its bytes)")
+    var mfb = _Fb(Int(raw.unsafe_ptr()) + start, body)
+    var msg = mfb.deref(0)
+    var ht = mfb.field_at(msg, 1)
+    if ht < 0 or mfb.u8(ht) != 1:
+        raise Error("ARROW:schema does not hold a schema")
+    var hp = mfb.field_at(msg, 2)
+    if hp < 0:
+        raise Error("ARROW:schema does not hold a schema")
+    var schema = mfb.deref(hp)
+    var fp = mfb.field_at(schema, 1)
+    if fp < 0:
+        return (names^, zones^)
+    var vec = mfb.deref(fp)
+    var count = mfb.i32(vec)
+    if count < 0 or count > body // 4:
+        raise Error("ARROW:schema is damaged (a field count past its bytes)")
+    for i in range(count):
+        var field = mfb.deref(vec + 4 + 4 * i)
+        var tt = mfb.field_at(field, 2)
+        if tt < 0 or mfb.u8(tt) != AT_TIMESTAMP:
+            continue
+        var np = mfb.field_at(field, 0)
+        var tp = mfb.field_at(field, 3)
+        if np < 0 or tp < 0:
+            continue
+        var tst = mfb.deref(tp)
+        var tzp = mfb.field_at(tst, 1)
+        if tzp < 0:
+            continue
+        var tzs = mfb.deref(tzp)
+        var tzlen = mfb.i32(tzs)
+        if tzlen <= 0:
+            continue
+        mfb.need(tzs + 4, tzlen)
+        var tzb = List[UInt8]()
+        for q in range(tzlen):
+            tzb.append(mfb.byte_at(tzs + 4 + q))
+        if not _valid_utf8(Int(tzb.unsafe_ptr()), len(tzb)):
+            raise Error("ARROW:schema has a timestamp timezone that is not valid UTF-8")
+        var s = mfb.deref(np)
+        var slen = mfb.i32(s)
+        mfb.need(s + 4, slen)
+        var nb = List[UInt8]()
+        for q in range(slen):
+            nb.append(mfb.byte_at(s + 4 + q))
+        if len(nb) > 0 and not _valid_utf8(Int(nb.unsafe_ptr()), len(nb)):
+            raise Error("ARROW:schema has a field name that is not valid UTF-8")
+        names.append(String(unsafe_from_utf8=Span(nb)))
+        zones.append(String(unsafe_from_utf8=Span(tzb)))
+        _ = nb^
+        _ = tzb^
+    _ = fb^
+    _ = mfb^
+    _ = raw^
+    return (names^, zones^)
 
 
 # ── writing a flatbuffer, front to back ────────────────────────────────────────────────────────────────
@@ -308,6 +382,8 @@ def _field(mut w: _FbWriter, name: String, nullable: Bool, kind: Int, scale: Int
         tt = AT_UTF8
     elif kind == DATE.value:
         tt = AT_DATE
+    elif kind == TIMESTAMP.value:
+        tt = AT_TIMESTAMP
     elif kind == BOOL.value:
         tt = AT_BOOL
     elif kind == FLOAT.value or kind == -1:                 # -1: the float32 item of a VECTOR
@@ -338,10 +414,17 @@ def _field(mut w: _FbWriter, name: String, nullable: Bool, kind: Int, scale: Int
         ts.append(_Slot(2, 4, 128))                         # bitWidth
     elif tt == AT_DATE:
         ts.append(_Slot(0, 2, 0))                           # unit DAY
+    elif tt == AT_TIMESTAMP:
+        ts.append(_Slot(0, 2, 3))                           # unit NANOSECOND
+        if scale == TS_UTC:
+            ts.append(_Slot(1, 4, 0, True))                 # timezone "UTC"
     elif tt == AT_FIXED_SIZE_LIST:
         ts.append(_Slot(0, 4, dim))                         # listSize
-    _ = w.table(ts)
+    var toffs = w.table(ts)
     w.point(offs[1], w.last)                                # the type's own table
+    if len(toffs) > 0:
+        w.patch(toffs[0])
+        w.string("UTC")
     w.patch(offs[2])                                        # children (always present: Arrow's reader requires the vector)
     if tt == AT_FIXED_SIZE_LIST or tt == AT_LIST:
         var first = w.vector_header(1)
