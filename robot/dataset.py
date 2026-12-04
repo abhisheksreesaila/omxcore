@@ -11,8 +11,9 @@ import ctypes as C
 import json
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Sequence, Union
+from typing import TYPE_CHECKING, Any, Iterable, Sequence, Union
 
 import numpy as np
 import pyarrow as pa
@@ -25,6 +26,7 @@ from .pixels import Frames, _parse_device
 
 if TYPE_CHECKING:
     from .index import Index
+    from .loader import Loader
     from .plugins import Embedder, NativePlugin
 
 # The forms a verb takes for "some episodes": an index, a list of them, or a table with `episode_index` (an SQL result) or
@@ -671,6 +673,74 @@ class Dataset:
         if not ranges:
             raise ArgError("export: no ranges to export (ranges= is empty)")
         return h.export(out, ranges=ranges)
+
+    # --- training loader (F-251) -----------------------------------------------------------------------------------
+    def loader(
+        self,
+        *,
+        batch_size: int = 32,
+        cameras: Sequence[str] | str | None = None,
+        delta_timestamps: Sequence[float] | Mapping[str, Sequence[float]] | None = None,
+        state: str | bool | None = True,
+        action: str | bool | None = True,
+        crop: tuple[int, int, int, int] | None = None,
+        resize: tuple[int, int] | int | None = None,
+        dtype: Any = "float32",
+        mean: Sequence[float] | str | None = None,
+        std: Sequence[float] | None = None,
+        episodes: Episodes | None = None,
+        where: str | None = None,
+        shuffle: bool = False,
+        seed: int = 0,
+        drop_last: bool = False,
+        prefetch: int = 2,
+        tolerance: float | None = None,
+        direction: str = "nearest",
+        decoder: str | None = None,
+        device: str | None = None,
+        gpu_budget: int | str | None = None,
+        output: str = "auto",
+    ) -> "Loader":
+        """Stream zero-copy GPU / CPU policy training batches directly from this dataset (`F-251`, `omx_loader`).
+
+        Decodes unique frames per MP4 file in GOP order on an isolated `FrameDecoder` cache, fuses `crop + align_corners=False
+        bilinear resize + (px / 255 - mean) / std` into contiguous `[B, T, 3, H, W]` `float32` or `bfloat16` tensors, expands
+        `delta_timestamps` horizons for cameras, `state`, and `action` with LeRobot episode clamping and `pad_mask`, filters
+        anchors via `episodes=` and SQL `where=`, permutes deterministically per `(seed, epoch)`, and prefetches `prefetch`
+        batches ahead on a dedicated background pthread bounded by `gpu_budget` (`BudgetError`).
+
+        >>> with ds.loader(batch_size=4, episodes=[0], delta_timestamps=[-0.1, 0.0], resize=(128, 128),
+        ...                prefetch=0, output="numpy") as ldr:
+        ...     b = ldr.next()
+        ...     (b.frames.shape, b.state.shape[:2], b.action.shape[:2], b.pad_mask.shape)
+        ((4, 2, 3, 128, 128), (4, 2), (4, 2), (4, 2))
+        """
+        from .loader import Loader
+        return Loader(
+            self,
+            batch_size=batch_size,
+            cameras=cameras,
+            delta_timestamps=delta_timestamps,
+            state=state,
+            action=action,
+            crop=crop,
+            resize=resize,
+            dtype=dtype,
+            mean=mean,
+            std=std,
+            episodes=episodes,
+            where=where,
+            shuffle=shuffle,
+            seed=seed,
+            drop_last=drop_last,
+            prefetch=prefetch,
+            tolerance=tolerance,
+            direction=direction,
+            decoder=decoder,
+            device=device,
+            gpu_budget=gpu_budget,
+            output=output,
+        )
 
 
 # ---- the embed pipeline (F-239: omx_dataset_embed) ----------------------------------------------------------------------

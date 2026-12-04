@@ -1,20 +1,26 @@
-"""YUV 4:2:0 to planar RGB: one formula per pixel, the same on the GPU and the CPU (F-226; moved from video.mojo in F-233; F-240).
+"""YUV 4:2:0 to planar RGB and fused RGB crop + bilinear resize + normalize (F-226, F-233, F-240, F-251).
 
     nv12_to_rgb_kernel     NVDEC's mapped NV12 pictures, on the GPU (one thread a pixel; unchanged since F-226)
     yuv420_to_rgb_kernel   any 4:2:0 picture whose planes are in device memory (I420: U and V planes, step 1; NV12: one
                            interleaved plane, step 2): a decoder plugin's host pictures once uploaded
     yuv420_to_rgb_cpu      the same picture converted on the CPU, for a process without a GPU
+    rgb_transform_kernel   F-251: fused crop + bilinear resize + normalize (uint8 CHW -> float32 / bfloat16 CHW) on GPU
+    rgb_transform_cpu      F-251: the same fused transform on the CPU
 
-The three spell out one formula (`_rgb`), so a picture gives the same bytes through each (tests/test_robot_decoders.py
-compares them). BT.601 limited range unless the stream says BT.709 or full range, as FFmpeg's swscale reads "unspecified" for
-SD video."""
+The YUV->RGB paths spell out one formula (`_rgb`), and the RGB transform paths share `_rgb_transform_pixel` + `_f32_to_bf16_bits`
+(IEEE-754 RNE `float32 -> bfloat16`; unresized `(px / 255 - mean) / std` is bit-identical to PyTorch, and bilinear resize is within 1 ULP)."""
 from max.gpu import thread_idx, block_idx
 
 comptime _BLOCK = 256
+comptime DTYPE_F32 = 0
+comptime DTYPE_BF16 = 1
 
 # ---- the conversion kernel ------------------------------------------------------------------------------------------
 
 comptime _BP = Pointer[UInt8, MutUntrackedOrigin]
+comptime _U16P = Pointer[UInt16, MutUntrackedOrigin]
+comptime _I32P = Pointer[Int32, MutUntrackedOrigin]
+comptime _F32P = Pointer[Float32, MutUntrackedOrigin]
 
 
 def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int64, w_i: Int64, h_i: Int64,
@@ -134,3 +140,182 @@ def yuv420_to_rgb_cpu(y_addr: Int, y_pitch: Int, u_addr: Int, v_addr: Int, c_pit
             _BP(unsafe_from_address=o + x)[] = px[0]
             _BP(unsafe_from_address=o + plane + x)[] = px[1]
             _BP(unsafe_from_address=o + 2 * plane + x)[] = px[2]
+
+
+# ---- F-251: fused RGB crop + bilinear resize + normalize (uint8 -> float32 / bfloat16 CHW) --------------------------
+
+@always_inline
+def pack_f32_pair(a: Float32, b: Float32) -> Int64:
+    """Packs two Float32 scalars into one Int64 kernel parameter."""
+    var lo = UInt64(a.to_bits())
+    var hi = UInt64(b.to_bits())
+    return Int64((hi << 32) | lo)
+
+
+@always_inline
+def _unpack_f32_lo(v: Int64) -> Float32:
+    return Float32(from_bits=UInt32(UInt64(v) & UInt64(0xFFFFFFFF)))
+
+
+@always_inline
+def _unpack_f32_hi(v: Int64) -> Float32:
+    return Float32(from_bits=UInt32(UInt64(v) >> 32))
+
+
+@always_inline
+def _f32_to_bf16_bits(x: Float32) -> UInt16:
+    """IEEE-754 float32 -> bfloat16 round-to-nearest-even (bit-exact with PyTorch `to(torch.bfloat16)`)."""
+    var bits = UInt32(x.to_bits())
+    if (bits & UInt32(0x7F800000)) == UInt32(0x7F800000):
+        if (bits & UInt32(0x007FFFFF)) != 0:
+            return UInt16(bits >> 16) | UInt16(0x0040)
+        return UInt16(bits >> 16)
+    var lsb = (bits >> 16) & UInt32(1)
+    return UInt16((bits + UInt32(0x7FFF) + lsb) >> 16)
+
+
+@always_inline
+def _rgb_transform_pixel(src_base: Int, src_plane: Int, src_w: Int,
+                         crop_y: Int, crop_x: Int, crop_h: Int, crop_w: Int,
+                         out_h: Int, out_w: Int, oy: Int, ox: Int,
+                         m0: Float32, m1: Float32, m2: Float32,
+                         s0: Float32, s1: Float32, s2: Float32) -> Tuple[Float32, Float32, Float32]:
+    """Samples one `(oy, ox)` pixel across all 3 channels from cropped planar `uint8` RGB (`align_corners=False` bilinear
+    when resizing, exact integer gather when `crop_h == out_h and crop_w == out_w`) and applies `(px / 255 - mean) / std`."""
+    var r: Float32
+    var g: Float32
+    var b: Float32
+    if crop_h == out_h and crop_w == out_w:
+        var off = (crop_y + oy) * src_w + (crop_x + ox)
+        r = Float32(_BP(unsafe_from_address=src_base + off)[])
+        g = Float32(_BP(unsafe_from_address=src_base + src_plane + off)[])
+        b = Float32(_BP(unsafe_from_address=src_base + 2 * src_plane + off)[])
+    else:
+        var scale_y = Float32(crop_h) / Float32(out_h)
+        var scale_x = Float32(crop_w) / Float32(out_w)
+        var fy = min(max((Float32(oy) + 0.5) * scale_y - 0.5, 0.0), Float32(crop_h - 1))
+        var fx = min(max((Float32(ox) + 0.5) * scale_x - 0.5, 0.0), Float32(crop_w - 1))
+        var y0 = Int(fy)
+        var y1 = min(y0 + 1, crop_h - 1)
+        var wy = fy - Float32(y0)
+        var x0 = Int(fx)
+        var x1 = min(x0 + 1, crop_w - 1)
+        var wx = fx - Float32(x0)
+        var w0 = Float32(1.0) - wy
+        var u0 = Float32(1.0) - wx
+        var r0 = (crop_y + y0) * src_w
+        var r1 = (crop_y + y1) * src_w
+        var sx0 = crop_x + x0
+        var sx1 = crop_x + x1
+
+        var r00 = Float32(_BP(unsafe_from_address=src_base + r0 + sx0)[])
+        var r01 = Float32(_BP(unsafe_from_address=src_base + r0 + sx1)[])
+        var r10 = Float32(_BP(unsafe_from_address=src_base + r1 + sx0)[])
+        var r11 = Float32(_BP(unsafe_from_address=src_base + r1 + sx1)[])
+        r = w0 * (u0 * r00 + wx * r01) + wy * (u0 * r10 + wx * r11)
+
+        var g_base = src_base + src_plane
+        var g00 = Float32(_BP(unsafe_from_address=g_base + r0 + sx0)[])
+        var g01 = Float32(_BP(unsafe_from_address=g_base + r0 + sx1)[])
+        var g10 = Float32(_BP(unsafe_from_address=g_base + r1 + sx0)[])
+        var g11 = Float32(_BP(unsafe_from_address=g_base + r1 + sx1)[])
+        g = w0 * (u0 * g00 + wx * g01) + wy * (u0 * g10 + wx * g11)
+
+        var b_base = src_base + 2 * src_plane
+        var b00 = Float32(_BP(unsafe_from_address=b_base + r0 + sx0)[])
+        var b01 = Float32(_BP(unsafe_from_address=b_base + r0 + sx1)[])
+        var b10 = Float32(_BP(unsafe_from_address=b_base + r1 + sx0)[])
+        var b11 = Float32(_BP(unsafe_from_address=b_base + r1 + sx1)[])
+        b = w0 * (u0 * b00 + wx * b01) + wy * (u0 * b10 + wx * b11)
+
+    var d255 = Float32(255.0)
+    return ((r / d255 - m0) / s0, (g / d255 - m1) / s1, (b / d255 - m2) / s2)
+
+
+def rgb_transform_kernel(src_i: Int64, idx_map_i: Int64, dst_i: Int64,
+                         n_out_i: Int64, src_h_i: Int64, src_w_i: Int64,
+                         crop_y_i: Int64, crop_x_i: Int64, crop_h_i: Int64, crop_w_i: Int64,
+                         out_h_i: Int64, out_w_i: Int64, dtype_i: Int64,
+                         m01_i: Int64, m2_s0_i: Int64, s12_i: Int64):
+    """One thread per `(out_frame, oy, ox)`: gathers `src_frame = idx_map[out_frame]` (or `out_frame` when `idx_map_i == 0`),
+    crops `(crop_y, crop_x, crop_h, crop_w)`, bilinearly resizes (`align_corners=False`) to `(out_h, out_w)`, normalizes
+    `(px / 255 - mean[c]) / std[c]`, and writes planar CHW `float32` (`DTYPE_F32`) or `bfloat16` (`DTYPE_BF16`) to `dst_i`."""
+    var n_out = Int(n_out_i)
+    var out_h = Int(out_h_i)
+    var out_w = Int(out_w_i)
+    var out_plane = out_h * out_w
+    var total = n_out * out_plane
+    var tid = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    if tid >= total:
+        return
+    var f = tid // out_plane
+    var rem = tid - f * out_plane
+    var oy = rem // out_w
+    var ox = rem - oy * out_w
+    var sf = Int(_I32P(unsafe_from_address=Int(idx_map_i))[f]) if Int(idx_map_i) != 0 else f
+    var src_h = Int(src_h_i)
+    var src_w = Int(src_w_i)
+    var src_plane = src_h * src_w
+    var src_base = Int(src_i) + sf * 3 * src_plane
+    var m0 = _unpack_f32_lo(m01_i)
+    var m1 = _unpack_f32_hi(m01_i)
+    var m2 = _unpack_f32_lo(m2_s0_i)
+    var s0 = _unpack_f32_hi(m2_s0_i)
+    var s1 = _unpack_f32_lo(s12_i)
+    var s2 = _unpack_f32_hi(s12_i)
+    var px = _rgb_transform_pixel(src_base, src_plane, src_w, Int(crop_y_i), Int(crop_x_i), Int(crop_h_i), Int(crop_w_i),
+                                  out_h, out_w, oy, ox, m0, m1, m2, s0, s1, s2)
+    var dst_off = f * 3 * out_plane + rem
+    if Int(dtype_i) == DTYPE_BF16:
+        var dp = _U16P(unsafe_from_address=Int(dst_i))
+        dp[dst_off] = _f32_to_bf16_bits(px[0])
+        dp[dst_off + out_plane] = _f32_to_bf16_bits(px[1])
+        dp[dst_off + 2 * out_plane] = _f32_to_bf16_bits(px[2])
+    else:
+        var dp = _F32P(unsafe_from_address=Int(dst_i))
+        dp[dst_off] = px[0]
+        dp[dst_off + out_plane] = px[1]
+        dp[dst_off + 2 * out_plane] = px[2]
+
+
+def rgb_transform_cpu(src: Int, idx_map: Int, dst: Int, n_out: Int,
+                      src_h: Int, src_w: Int, crop_y: Int, crop_x: Int, crop_h: Int, crop_w: Int,
+                      out_h: Int, out_w: Int, dtype: Int,
+                      m0: Float32, m1: Float32, m2: Float32,
+                      s0: Float32, s1: Float32, s2: Float32):
+    """`rgb_transform_kernel` on the CPU (host addresses), reusing an already-transformed output slot when `idx_map` repeats."""
+    var src_plane = src_h * src_w
+    var out_plane = out_h * out_w
+    var elem_bytes = 2 if dtype == DTYPE_BF16 else 4
+    var frame_bytes = 3 * out_plane * elem_bytes
+    var first_slot = Dict[Int, Int]()
+    for f in range(n_out):
+        var sf = Int(_I32P(unsafe_from_address=idx_map)[f]) if idx_map != 0 else f
+        if idx_map != 0:
+            var prev = first_slot.get(sf, -1)
+            if prev >= 0:
+                var d_ptr = _BP(unsafe_from_address=dst + f * frame_bytes)
+                var s_ptr = _BP(unsafe_from_address=dst + prev * frame_bytes)
+                for b in range(frame_bytes):
+                    d_ptr[b] = s_ptr[b]
+                continue
+            first_slot[sf] = f
+        var src_base = src + sf * 3 * src_plane
+        var f_off = f * 3 * out_plane
+        for oy in range(out_h):
+            var row_off = f_off + oy * out_w
+            for ox in range(out_w):
+                var px = _rgb_transform_pixel(src_base, src_plane, src_w, crop_y, crop_x, crop_h, crop_w,
+                                              out_h, out_w, oy, ox, m0, m1, m2, s0, s1, s2)
+                var pos = row_off + ox
+                if dtype == DTYPE_BF16:
+                    var dp = _U16P(unsafe_from_address=dst)
+                    dp[pos] = _f32_to_bf16_bits(px[0])
+                    dp[pos + out_plane] = _f32_to_bf16_bits(px[1])
+                    dp[pos + 2 * out_plane] = _f32_to_bf16_bits(px[2])
+                else:
+                    var dp = _F32P(unsafe_from_address=dst)
+                    dp[pos] = px[0]
+                    dp[pos + out_plane] = px[1]
+                    dp[pos + 2 * out_plane] = px[2]
+

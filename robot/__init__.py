@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 from .dataset import Dataset, open
 from .index import Index as MomentIndex, load_index
+from .loader import Batch, BatchTensor, Loader
 from .pixels import Frames
 from .errors import (OmxError, ArgError, ClosedError, StateError, NoIndexError, NoGPUError, FileError, FormatError,
                      UnsupportedError, VersionError, InternalError, BudgetError, EmbedderMismatch, PluginError,
@@ -299,6 +300,7 @@ __all__ = ["open", "Dataset", "Frames", "MomentIndex", "load_index", "VectorInde
            "sql",                                                                          # F-245
            "windows",                                                                      # F-249
            "read_mcap",                                                                    # F-250
+           "Loader", "Batch", "BatchTensor",                                               # F-251
            "OmxError", "ArgError", "ClosedError", "StateError", "NoIndexError", "NoGPUError", "FileError", "FormatError",
            "UnsupportedError", "VersionError", "InternalError", "BudgetError", "EmbedderMismatch", "PluginError",
            "PluginNotFoundError", "PluginContractError",                                   # F-236c

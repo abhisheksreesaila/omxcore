@@ -530,8 +530,7 @@ def open_with_plugin(e: ReaderEntry, path: String, options_json: String) raises 
                 ds._vfrom.append(List[Float64](length=ds.episodes.rows(), fill=0.0))
                 ds._vto.append(List[Float64](length=ds.episodes.rows(), fill=0.0))
                 ds._vto_err.append(String())
-            ds.own_reader = e.addr
-            ds.own_source = source
+            ds.set_own_source(e.addr, source)
             keep = True
         else:
             _video_refs(ds, e.name)

@@ -926,5 +926,45 @@ rule (section "Rules that hold for every function": a NULL handle gives a value 
 | `omx_index_embedder_json(idx)` | the `omxcore.embedder` JSON as recorded, "" when none (owned by the handle) |
 | `omx_index_table(idx, &r)` | the moments table as a result, shared with the index (no copy); free it with `omx_result_free` |
 
+## Training loader: zero-copy GPU / CPU policy batches (F-251)
+
+`omx_loader` streams policy-training batches directly from an `omx_dataset` without Python worker multiprocessing:
+anchor filtering (`episodes` + SQL `where` over `frames`, `episodes`, `tasks`, `moments`), deterministic SplitMix64
+`(seed, epoch)` Fisher-Yates permutation, `delta_timestamps` horizon expansion with LeRobot episode clamping and
+`<key>_is_pad` / `pad_mask` tensors, frame deduplication + GOP decode on an isolated `FrameDecoder` cache, fused
+`crop + align_corners=False bilinear resize + (px / 255 - mean) / std` into contiguous `[B, T, 3, H, W]` `float32` or
+IEEE-754 RNE `bfloat16` tensors, and background `pthread` ring prefetching bounded up front by `gpu_budget` (`OMX_E_BUDGET`
+with `omx_last_error_budget`).
+
+```
+omx_loader_options opts = { .size = sizeof(omx_loader_options), .batch_size = 32, .shuffle = 1, .seed = 42, .prefetch = 2 };
+omx_loader *ldr;
+omx_loader_create(d, &opts, &ldr);
+for (int64_t ep = 0; ep < 3; ep++) {
+    omx_loader_set_epoch(ldr, ep);
+    for (omx_batch *b; omx_loader_next(ldr, &b) == OMX_OK && b != NULL; omx_batch_free(b)) {
+        int64_t idx = omx_batch_find_tensor(b, "frames");
+        uintptr_t ptr = omx_batch_tensor_ptr(b, idx);   /* CUDA CUdeviceptr when omx_batch_on_gpu(b) == 1 */
+        (void)ptr;
+    }
+}
+omx_loader_free(ldr);
+```
+
+| Function | Description |
+| --- | --- |
+| `omx_loader_create(d, &opts, &ldr)` | build a loader over `d` (`opts->size == sizeof(omx_loader_options)`); checks `gpu_budget` up front |
+| `omx_loader_free(ldr)` | stop the prefetch thread, drain queued batches, and free the loader |
+| `omx_loader_anchor_count(ldr)`, `omx_loader_batch_count(ldr)` | matched anchor frames and batches per epoch (-1 for NULL) |
+| `omx_loader_on_gpu(ldr)` | 1 when batches materialize in CUDA device memory, 0 on host (-1 for NULL) |
+| `omx_loader_epoch(ldr)`, `omx_loader_set_epoch(ldr, epoch)`, `omx_loader_reset(ldr)` | read/set the active epoch (re-permutes deterministically and restarts prefetch) or rewind the current epoch |
+| `omx_loader_next(ldr, &b)` | pop the next `omx_batch *` (`*b = NULL` with `OMX_OK` at end of epoch) |
+| `omx_batch_free(b)` | release a batch and its independently owned device/host buffers |
+| `omx_batch_size(b)`, `omx_batch_on_gpu(b)`, `omx_batch_device_id(b)` | batch row count `B`, GPU flag (1/0), and CUDA device id (`-1` on host) |
+| `omx_batch_tensor_count(b)`, `omx_batch_tensor_name(b, i)`, `omx_batch_find_tensor(b, name)` | inspect named tensors in `b` (`find_tensor` returns index or `-1` when absent) |
+| `omx_batch_tensor_ptr(b, i)`, `omx_batch_tensor_dtype(b, i)`, `omx_batch_tensor_bytes(b, i)` | raw device/host address, `OMX_LOADER_DTYPE_*` code, and byte size |
+| `omx_batch_tensor_ndim(b, i)`, `omx_batch_tensor_shape(b, i, dims, max_dims)` | tensor rank and dimensions (`OMX_E_ARG` if `max_dims < ndim`) |
+| `omx_batch_tensor_copy_to_host(b, i, dst, dst_bytes)` | copy tensor `i` (device or host) into `dst` (`dst_bytes >= omx_batch_tensor_bytes(b, i)`) |
+
 `scripts/check_robot_surface.py` (run by `tests/test_robot_surface.py`) fails when a function the header declares is not
 named in this document.

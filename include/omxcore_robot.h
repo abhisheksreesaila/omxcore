@@ -935,6 +935,107 @@ omx_status omx_dataset_embed(omx_dataset *d, const omx_embedder *embedder, const
 omx_status omx_plugin_call_begin(const omx_plugin *p, void **token);
 omx_status omx_plugin_call_end(void *token);
 
+/* ---- streaming training DataLoader (F-251) ----------------------------------------------------------------------------
+ * omx_loader streams shuffled or sequential policy training batches directly from an omx_dataset on GPU or CPU:
+ *   - filters anchor frames by `episodes` and SQL `where` (over `frames`, with `episodes`, `tasks`, and attached `moments`
+ *     in scope for `IN (SELECT ...)` subqueries);
+ *   - permutes anchor indices deterministically per `(seed, epoch)` via SplitMix64 Fisher-Yates without copying tables;
+ *   - expands per-camera, `state`, and `action` `delta_timestamps` horizons (`OMX_ASOF_NEAREST` / `_BACKWARD` / `_FORWARD`,
+ *     optional `tolerance_sec`) with LeRobot episode-boundary clamping and `<key>_is_pad` / `pad_mask` tensors;
+ *   - deduplicates repeated `(episode, frame)` steps within each batch, decodes unique frames per MP4 file in monotonic GOP
+ *     order on the loader's isolated `FrameDecoder` cache, and runs fused `crop + align_corners=False bilinear resize +
+ *     (px / 255 - mean) / std` into contiguous `[B, T, 3, H, W]` `float32` or IEEE-754 RNE `bfloat16` tensors;
+ *   - prefetches up to `prefetch` batches ahead on a dedicated background pthread (`prefetch = 0` -> default 2;
+ *     `prefetch < 0` -> synchronous 0), bounded up front by `gpu_budget` (`OMX_E_BUDGET` with `omx_last_error_budget`).
+ *
+ * Ownership: each `omx_batch *` returned by `omx_loader_next` owns its `DeviceBuffer`s independently of `omx_loader` and
+ * `omx_dataset`, so freeing or advancing the loader leaves previously returned batches valid until `omx_batch_free`. On GPU,
+ * every tensor pointer (`omx_batch_tensor_ptr`) is a CUDA device address in the primary context of `omx_batch_device_id(b)`,
+ * ready for zero-copy DLPack / `__cuda_array_interface__` wrap; synchronize consumer CUDA streams before `omx_batch_free`.
+ * At end of epoch `omx_loader_next` writes `*out = NULL` and returns `OMX_OK`; call `omx_loader_set_epoch(l, next_epoch)` or
+ * `omx_loader_reset(l)` to start the next pass. */
+typedef struct omx_loader omx_loader;
+typedef struct omx_batch  omx_batch;
+
+#define OMX_LOADER_DEVICE_AUTO 0   /* 0 so memset(&opts, 0, sizeof(opts)) selects GPU when usable, else CPU */
+#define OMX_LOADER_DEVICE_CPU  1
+#define OMX_LOADER_DEVICE_GPU  2
+
+#define OMX_LOADER_DTYPE_F32   0
+#define OMX_LOADER_DTYPE_BF16  1
+#define OMX_LOADER_DTYPE_I64   2
+#define OMX_LOADER_DTYPE_F64   3
+#define OMX_LOADER_DTYPE_BOOL  4   /* 1 byte per element: 0 or 1 */
+
+typedef struct omx_loader_options {
+    int64_t                   size;             /* sizeof(omx_loader_options) (368): fields added later go after `decoder` */
+    int64_t                   batch_size;       /* 1 .. 65,536 (0: 32) */
+    int64_t                   has_cameras;      /* 0: default (first camera when dataset has one); non-zero: cameras[0..n_cameras) */
+    const char *const        *cameras;          /* camera names when has_cameras != 0 (n_cameras == 0: state/action only) */
+    int64_t                   n_cameras;
+    const double *const      *cam_deltas;       /* optional per-camera delta arrays: n_cam_deltas arrays (1 broadcasts, or n_cameras) */
+    const int64_t            *cam_n_deltas;     /* length of each cam_deltas[i] (1 .. 4,096) */
+    int64_t                   n_cam_deltas;     /* 0 ({0.0}), 1 (broadcast to every camera), or n_cameras */
+    int64_t                   disable_state;    /* 0: load state_col (default "observation.state" if present); non-zero: omit state */
+    const char               *state_col;        /* NULL or "": "observation.state" when the dataset has it */
+    const double             *state_deltas;     /* NULL and n_state_deltas 0: {0.0} */
+    int64_t                   n_state_deltas;
+    int64_t                   disable_action;   /* 0: load action_col (default "action" if present); non-zero: omit action */
+    const char               *action_col;       /* NULL or "": "action" when the dataset has it */
+    const double             *action_deltas;    /* NULL and n_action_deltas 0: {0.0} */
+    int64_t                   n_action_deltas;
+    int64_t                   has_crop;         /* 0: full frame; non-zero: crop (crop_top, crop_left, crop_height, crop_width) */
+    int64_t                   crop_top;
+    int64_t                   crop_left;
+    int64_t                   crop_height;
+    int64_t                   crop_width;
+    int64_t                   resize_height;    /* 0 with resize_width 0: keep cropped size; else both 1 .. 16,384 */
+    int64_t                   resize_width;
+    int64_t                   dtype;            /* camera output dtype: OMX_LOADER_DTYPE_F32 (0) or OMX_LOADER_DTYPE_BF16 (1) */
+    int64_t                   has_norm;         /* 0: mean = {0,0,0}, std = {1,1,1}; non-zero: read mean[3] and std[3] (> 0) */
+    double                    mean[3];
+    double                    std[3];
+    const int64_t            *episodes;         /* episode allowlist (NULL and n_episodes 0: every episode) */
+    int64_t                   n_episodes;
+    const char               *where;            /* SQL boolean expression over `frames` (`episodes`/`tasks`/`moments` in catalog), or NULL */
+    int64_t                   shuffle;          /* non-zero: deterministic SplitMix64 Fisher-Yates per (seed, epoch) */
+    uint64_t                  seed;
+    int64_t                   drop_last;        /* non-zero: drop trailing batch smaller than batch_size */
+    int64_t                   prefetch;         /* 0: default (2); < 0: synchronous (0 threads); 1 .. 16: ring slots */
+    int64_t                   device;           /* OMX_LOADER_DEVICE_AUTO (0), _CPU (1), _GPU (2) */
+    int64_t                   has_gpu_budget;   /* 0: default 90% free memory; non-zero: gpu_budget >= 0 in bytes */
+    int64_t                   gpu_budget;
+    int64_t                   has_tolerance;    /* 0: no tolerance check; non-zero: tolerance_sec >= 0 */
+    double                    tolerance_sec;
+    int64_t                   has_direction;    /* 0: OMX_ASOF_NEAREST; non-zero: OMX_ASOF_BACKWARD / _FORWARD / _NEAREST */
+    int64_t                   direction;
+    const char               *decoder;          /* NULL or "": dataset's decoder ("auto", "nvdec", "dav1d", ...) */
+} omx_loader_options;
+
+omx_status  omx_loader_create(omx_dataset *d, const omx_loader_options *opts, omx_loader **out);
+void        omx_loader_free(omx_loader *l);
+int64_t     omx_loader_anchor_count(const omx_loader *l);
+int64_t     omx_loader_batch_count(const omx_loader *l);
+int32_t     omx_loader_on_gpu(const omx_loader *l);
+int64_t     omx_loader_epoch(const omx_loader *l);
+omx_status  omx_loader_set_epoch(omx_loader *l, int64_t epoch);
+omx_status  omx_loader_reset(omx_loader *l);
+omx_status  omx_loader_next(omx_loader *l, omx_batch **out);
+
+void        omx_batch_free(omx_batch *b);
+int64_t     omx_batch_size(const omx_batch *b);
+int32_t     omx_batch_on_gpu(const omx_batch *b);
+int64_t     omx_batch_device_id(const omx_batch *b);
+int64_t     omx_batch_tensor_count(const omx_batch *b);
+const char *omx_batch_tensor_name(omx_batch *b, int64_t i);
+int64_t     omx_batch_find_tensor(const omx_batch *b, const char *name);
+uintptr_t   omx_batch_tensor_ptr(const omx_batch *b, int64_t i);
+int64_t     omx_batch_tensor_dtype(const omx_batch *b, int64_t i);
+int64_t     omx_batch_tensor_bytes(const omx_batch *b, int64_t i);
+int64_t     omx_batch_tensor_ndim(const omx_batch *b, int64_t i);
+omx_status  omx_batch_tensor_shape(const omx_batch *b, int64_t i, int64_t *out_dims, int64_t max_dims);
+omx_status  omx_batch_tensor_copy_to_host(const omx_batch *b, int64_t i, void *dst, int64_t dst_bytes);
+
 #ifdef __cplusplus
 }
 #endif

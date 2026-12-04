@@ -4,7 +4,7 @@
   run, in a fresh interpreter whose `sys.meta_path` refuses those three (a finder raising ImportError), as an installed package
   without them would; the CLI's describe / search / export too, and the deprecated `Index` / `export` names;
 - an AST scan of robot/ finds no import of them (an `import` statement or an `importlib.import_module` / `__import__` call with
-  that name), except `Frames.torch()`, the conversion a caller asks for by name (D-W243-3).
+  that name), except `Frames.torch()` and `BatchTensor.torch()`, the conversions a caller asks for by name (D-W243-3, F-251).
 The reference that needed them is the tests' oracle (tests/reference/robot_ref/), not part of the package (pyproject's packages).
 """
 import ast
@@ -19,7 +19,10 @@ import pytest
 from capi_common import ROOT, build_lib, so100_root
 
 BLOCKED = ("torch", "torchcodec", "duckdb")
-ALLOWED = {("robot/pixels.py", "torch", "torch")}       # (file, enclosing function, module): Frames.torch() imports torch on request
+ALLOWED = {
+    ("robot/pixels.py", "torch", "torch"),
+    ("robot/loader.py", "torch", "torch"),
+}  # (file, enclosing function, module): Frames.torch() / BatchTensor.torch() import torch on request
 
 BLOCK = f"""
 import importlib.abc, sys
@@ -82,7 +85,14 @@ with robot.open(root) as ds:
     if _lib.nvdec_available():
         px = ds.decode(3, [0.0, 0.5], device="cpu").numpy()
         assert px.shape == (2, 3, 480, 640) and px.dtype == np.uint8 and px.any()
+        with ds.loader(batch_size=2, episodes=[3], resize=(64, 64), prefetch=0, device="cpu") as ldr:
+            b = ldr.next()
+            assert b.frames.numpy().shape == (2, 1, 3, 64, 64)
         done.append("decode")
+    with ds.loader(batch_size=2, cameras=[], episodes=[3], prefetch=0, device="cpu") as ldr:
+        b = ldr.next()
+        assert b.state.numpy().shape[0] == 2 and b.action.numpy().shape[0] == 2
+    done.append("loader")
     v = np.eye(4, dtype=np.float32)[[0, 0, 1, 2, 3]]
     idx = robot.MomentIndex(dim=4).add(ds, [1, 1, 2, 3, 4], [0.0, 1.0, 0.0, 0.0, 0.0], v)
     hits = ds.use_index(idx).search(like=1, k=2)
@@ -136,7 +146,7 @@ def test_open_sql_decode_search_export_with_them_blocked(tmp_path):
     r = _run(VERBS, root, tmp_path)
     assert r.returncode == 0, r.stderr[-3000:]
     from omxcore.robot import _lib
-    want = "sql decode search export deprecated" if _lib.nvdec_available() else "sql search export deprecated"
+    want = "sql decode loader search export deprecated" if _lib.nvdec_available() else "sql loader search export deprecated"
     assert r.stdout.strip().splitlines()[-1] == want
     # the CLI, the same way: describe, search over the pool just saved, export of its hits
     d = _run(CLI, "describe", root, "--json")
@@ -181,7 +191,7 @@ print("imported", len({_modules()!r}))
     r = _run(VERBS_BODY, root, tmp_path)
     assert r.returncode == 0, r.stderr[-3000:]
     from omxcore.robot import _lib
-    want = "sql decode search export deprecated" if _lib.nvdec_available() else "sql search export deprecated"
+    want = "sql decode loader search export deprecated" if _lib.nvdec_available() else "sql loader search export deprecated"
     assert r.stdout.strip().splitlines()[-1] == want
     for cmd in (["describe", root, "--json"],
                 ["search", "--index", tmp_path / "pool.parquet", "--like", "lerobot/svla_so100_pickplace:1", "-k", "2", "--json"]):

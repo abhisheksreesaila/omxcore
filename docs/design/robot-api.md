@@ -113,6 +113,7 @@ robot.open(source, *, reader="auto", revision=None, download=True, device="auto"
 | `index`, `use_index(path_or_index)` | `Index` or `None` | attaching registers the index's rows of this dataset as SQL table `moments` |
 | `search(*, like=None, phrase=None, vector=None, where=None, k=10, unit="episode", embedder=None)` | `pyarrow.Table` | `ds.index.search(...)` limited to this dataset; `NoIndexError` when none is attached |
 | `export(out, *, episodes=None, ranges=None, repo_id=None)` | `pathlib.Path` | F-229. `episodes`: a list, or a table with `episode_index` (a search result's rows of this dataset); `ranges`: `[(episode, t0, t1), ...]` (the "moments" form); exactly one of the two |
+| `loader(*, batch_size=32, cameras=None, delta_timestamps=None, state=True, action=True, crop=None, resize=None, dtype="float32", mean=None, std=None, episodes=None, where=None, shuffle=False, seed=0, drop_last=False, prefetch=2, tolerance=None, direction="nearest", decoder=None, device=None, gpu_budget=None, output="auto")` | `Loader` | F-251. Zero-copy GPU / CPU policy training batch streamer yielding `Batch` (`BatchTensor` / `torch.Tensor` via DLPack) |
 
 ```python
 robot.embed(datasets, embedder, *, fps=1.0, camera=None, episodes=None) -> Index     # one index over several datasets
@@ -287,10 +288,11 @@ the same flags and JSON, implemented over the facade, so a Python plugin works t
 | index | `robot.load_index`, `index.save`, `ds.use_index` | `omx_index_open` / `_save` / `_table`, `omx_dataset_attach_index` | `--index` | table `moments` once attached |
 | search | `ds.search(...)`, `index.search(...)` | `omx_index_search` | `search` | phrase / vector: `SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE ... GROUP BY episode ORDER BY s DESC LIMIT k`; like (group means): `SELECT episode, dot(mean_by(vector, episode), (SELECT group_vector(vector, episode) FROM moments WHERE episode IN (...))) AS s FROM moments WHERE episode NOT IN (...) GROUP BY episode ORDER BY s DESC LIMIT k` |
 | export | `ds.export(out, episodes= / ranges=)` | `omx_dataset_export`, `_export_moments` (ranges) | `export` | none (a later `COPY ... TO ... (FORMAT lerobot)` is out of scope) |
+| loader | `ds.loader(batch_size=, cameras=, delta_timestamps=, state=, action=, crop=, resize=, dtype=, mean=, std=, episodes=, where=, shuffle=, seed=, drop_last=, prefetch=, tolerance=, direction=, decoder=, device=, gpu_budget=, output=)`, `Loader`, `Batch`, `BatchTensor` | `omx_loader_*`, `omx_batch_*` | none (Python and C training loops) | `WHERE ...` over `frames`, `episodes`, `tasks`, `moments` |
 | plugins | `robot.plugins.list / get / register` | `omx_plugin_*` | `plugins` | none |
 | errors | `OmxError` subclasses | `omx_status`, `omx_status_name`, `omx_last_error`, `omx_last_error_hint`, `omx_last_error_budget` | `{"error":{code,message,hint}}` | the engine's error (`code` in `mx`) |
 | primitives | `robot.VectorIndex`, `robot.Video` | `omx_vec_*`, `omx_video_*` | none (power users: Python and C) | none |
-| Mojo | `from omxcore.robot import open_dataset, read_mcap_topic, frames_at, embed, MomentIndex, export, windows` (section 3.1) | | | `sql(ds.catalog(), ...)` |
+| Mojo | `from omxcore.robot import open_dataset, read_mcap_topic, frames_at, embed, MomentIndex, export, windows, Loader` (section 3.1) | | | `sql(ds.catalog(), ...)` |
 
 The table is checked against the code by scripts/check_robot_surface.py (tests/test_robot_surface.py, F-242): every name on every side exists (Python `__all__` and members, the header, `mx robot --help`, the Mojo package), every `mx robot` verb and public Python name is some row's, every header function is in docs/c-api.md. Names after `planned:` are designed and not built (the C half F-236 left out, D-W236-1; the facade works around each in Python): the check fails once one lands in the header, so the table moves it then. As built, Mojo opens with `open_dataset(path, reader)` (readers/, F-241), not `open` (D-W242-3).
 

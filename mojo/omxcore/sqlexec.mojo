@@ -1592,16 +1592,10 @@ def _expand_note(expands: Bool, maxrep: Int) -> String:
     return " (the build side's keys repeat, up to " + commas(maxrep) + " rows of a key: each probe row is expanded to its partners in rounds inside the front stage, no pairs are written)"
 
 
+@no_inline
 def _kind_name(k: Int) -> String:
-    if k == 1:
-        return "left"
-    if k == 2:
-        return "semi"
-    if k == 3:
-        return "anti"
-    if k == 4:
-        return "anti (null-aware)"
-    return "inner"
+    var names: List[String] = ["inner", "left", "semi", "anti", "anti (null-aware)"]
+    return names[k] if 0 <= k < len(names) else String("inner")
 
 
 def _join_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, needed: List[Int], planner: P, opts: PlannerOptions, trust: Bool, build: Bool = False) raises -> JoinSide:

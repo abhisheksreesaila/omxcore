@@ -123,6 +123,82 @@ _F250_SIG = {
     "omx_dataset_open_options": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_char_p, C.c_void_p]),
     "omx_mcap_topic_table": (C.c_int32, [C.c_char_p, C.c_char_p, C.c_int32, C.c_int64, C.c_int32, C.c_int64, C.c_void_p, C.c_void_p, C.c_void_p]),
 }
+# ---- streaming training DataLoader (F-251)
+LOADER_DEVICE_AUTO, LOADER_DEVICE_CPU, LOADER_DEVICE_GPU = 0, 1, 2
+LOADER_DTYPE_F32, LOADER_DTYPE_BF16, LOADER_DTYPE_I64, LOADER_DTYPE_F64, LOADER_DTYPE_BOOL = 0, 1, 2, 3, 4
+
+
+class _LoaderOptions(C.Structure):
+    _fields_ = [
+        ("size", C.c_int64),
+        ("batch_size", C.c_int64),
+        ("has_cameras", C.c_int64),
+        ("cameras", C.c_void_p),
+        ("n_cameras", C.c_int64),
+        ("cam_deltas", C.c_void_p),
+        ("cam_n_deltas", C.c_void_p),
+        ("n_cam_deltas", C.c_int64),
+        ("disable_state", C.c_int64),
+        ("state_col", C.c_char_p),
+        ("state_deltas", C.c_void_p),
+        ("n_state_deltas", C.c_int64),
+        ("disable_action", C.c_int64),
+        ("action_col", C.c_char_p),
+        ("action_deltas", C.c_void_p),
+        ("n_action_deltas", C.c_int64),
+        ("has_crop", C.c_int64),
+        ("crop_top", C.c_int64),
+        ("crop_left", C.c_int64),
+        ("crop_height", C.c_int64),
+        ("crop_width", C.c_int64),
+        ("resize_height", C.c_int64),
+        ("resize_width", C.c_int64),
+        ("dtype", C.c_int64),
+        ("has_norm", C.c_int64),
+        ("mean", C.c_double * 3),
+        ("std", C.c_double * 3),
+        ("episodes", C.c_void_p),
+        ("n_episodes", C.c_int64),
+        ("where", C.c_char_p),
+        ("shuffle", C.c_int64),
+        ("seed", C.c_uint64),
+        ("drop_last", C.c_int64),
+        ("prefetch", C.c_int64),
+        ("device", C.c_int64),
+        ("has_gpu_budget", C.c_int64),
+        ("gpu_budget", C.c_int64),
+        ("has_tolerance", C.c_int64),
+        ("tolerance_sec", C.c_double),
+        ("has_direction", C.c_int64),
+        ("direction", C.c_int64),
+        ("decoder", C.c_char_p),
+    ]
+
+
+_F251_SIG = {
+    "omx_loader_create": (C.c_int32, [C.c_void_p, C.c_void_p, C.c_void_p]),
+    "omx_loader_free": (None, [C.c_void_p]),
+    "omx_loader_anchor_count": (C.c_int64, [C.c_void_p]),
+    "omx_loader_batch_count": (C.c_int64, [C.c_void_p]),
+    "omx_loader_on_gpu": (C.c_int32, [C.c_void_p]),
+    "omx_loader_epoch": (C.c_int64, [C.c_void_p]),
+    "omx_loader_set_epoch": (C.c_int32, [C.c_void_p, C.c_int64]),
+    "omx_loader_reset": (C.c_int32, [C.c_void_p]),
+    "omx_loader_next": (C.c_int32, [C.c_void_p, C.c_void_p]),
+    "omx_batch_free": (None, [C.c_void_p]),
+    "omx_batch_size": (C.c_int64, [C.c_void_p]),
+    "omx_batch_on_gpu": (C.c_int32, [C.c_void_p]),
+    "omx_batch_device_id": (C.c_int64, [C.c_void_p]),
+    "omx_batch_tensor_count": (C.c_int64, [C.c_void_p]),
+    "omx_batch_tensor_name": (C.c_char_p, [C.c_void_p, C.c_int64]),
+    "omx_batch_find_tensor": (C.c_int64, [C.c_void_p, C.c_char_p]),
+    "omx_batch_tensor_ptr": (C.c_size_t, [C.c_void_p, C.c_int64]),
+    "omx_batch_tensor_dtype": (C.c_int64, [C.c_void_p, C.c_int64]),
+    "omx_batch_tensor_bytes": (C.c_int64, [C.c_void_p, C.c_int64]),
+    "omx_batch_tensor_ndim": (C.c_int64, [C.c_void_p, C.c_int64]),
+    "omx_batch_tensor_shape": (C.c_int32, [C.c_void_p, C.c_int64, C.c_void_p, C.c_int64]),
+    "omx_batch_tensor_copy_to_host": (C.c_int32, [C.c_void_p, C.c_int64, C.c_void_p, C.c_int64]),
+}
 
 
 def has_readers() -> bool:
@@ -202,7 +278,8 @@ def lib() -> C.CDLL:
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
     for name, (res, args) in (list(_PLUGIN_SIG.items()) + list(_DECODER_SIG.items()) + list(_READER_SIG.items())
-                              + list(_F245_SIG.items()) + list(_F249_SIG.items()) + list(_F250_SIG.items())):
+                              + list(_F245_SIG.items()) + list(_F249_SIG.items()) + list(_F250_SIG.items())
+                              + list(_F251_SIG.items())):
         if hasattr(L, name):
             f = getattr(L, name)
             f.restype, f.argtypes = res, args

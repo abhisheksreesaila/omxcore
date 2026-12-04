@@ -33,3 +33,5 @@ from .readers import open_dataset, read_mcap_topic
 from .export import export, export_moments, ExportResult
 from .index import MomentIndex, EmbedderInfo, SearchQuery, parse_embedder
 from .embed import embed, embed_into, EmbedOptions, EmbedStats, sample_times
+from .loader import (Loader, LoaderOptions, LoaderBatch, BatchTensor, LOADER_DTYPE_F32, LOADER_DTYPE_BF16,
+                     LOADER_DTYPE_I64, LOADER_DTYPE_F64, LOADER_DTYPE_BOOL)

@@ -94,6 +94,140 @@ def _c_name(s: String) -> List[UInt8]:
     return out^
 
 
+struct OwnSource(Movable):
+    """Reference-counted `OMX_CAP_OWN_FRAMES` plugin source shared safely between `Dataset` and `Loader` (`ArcPointer[OwnSource]`)."""
+    var reader_addr: Int
+    var source: Int
+    var reader_name: String
+    var cameras: List[String]
+    var ep_index: Dict[Int, Int]
+    var mutex: Int
+
+    def __init__(out self):
+        self.reader_addr = 0
+        self.source = 0
+        self.reader_name = String()
+        self.cameras = List[String]()
+        self.ep_index = Dict[Int, Int]()
+        self.mutex = 0
+
+    def __init__(out self, reader_addr: Int, source: Int, reader_name: String,
+                 var cameras: List[String], var ep_index: Dict[Int, Int]):
+        self.reader_addr = reader_addr
+        self.source = source
+        self.reader_name = reader_name
+        self.cameras = cameras^
+        self.ep_index = ep_index^
+        self.mutex = 0
+        if reader_addr != 0:
+            self.mutex = external_call["calloc", Int](1, 128)
+            comptime if THREADS:
+                if self.mutex != 0:
+                    _ = external_call["pthread_mutex_init", Int32](self.mutex, 0)
+
+    def _lock(self):
+        comptime if THREADS:
+            if self.mutex != 0:
+                _ = external_call["pthread_mutex_lock", Int32](self.mutex)
+
+    def _unlock(self):
+        comptime if THREADS:
+            if self.mutex != 0:
+                _ = external_call["pthread_mutex_unlock", Int32](self.mutex)
+
+    def __del__(deinit self):
+        if self.reader_addr != 0:
+            var token = 0
+            try:
+                token = plugin_call_begin(self.reader_addr)
+            except:
+                token = 0
+            _ = _call_fn[_FnClose](_word_at(self.reader_addr + 104))(_word_at(self.reader_addr + 40), self.source)
+            plugin_call_end(token)
+        if self.mutex != 0:
+            comptime if THREADS:
+                _ = external_call["pthread_mutex_destroy", Int32](self.mutex)
+            external_call["free", NoneType](self.mutex)
+
+    def frame_size(self, camera: String, episode: Int) raises -> Tuple[Int, Int]:
+        var has_cam = False
+        for c in self.cameras:
+            if c == camera:
+                has_cam = True
+                break
+        if not has_cam:
+            raise fail(OMX_E_ARG, "camera `" + camera + "` not found")
+        if episode not in self.ep_index:
+            raise fail(OMX_E_ARG, "episode " + String(episode) + " not found")
+        var cam = _c_name(camera)
+        var out = List[Int64](length=2, fill=0)
+        self._lock()
+        var token = 0
+        try:
+            token = plugin_call_begin(self.reader_addr)
+            var rc = _call_fn[_FnFrameSize](_word_at(self.reader_addr + 96))(_word_at(self.reader_addr + 40), self.source,
+                                                                              Int(cam.unsafe_ptr()), Int64(episode), Int(out.unsafe_ptr()))
+            plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: frame_size(`" + camera + "`, " + String(episode) + ")")
+            plugin_call_end(token)
+            self._unlock()
+        except e:
+            plugin_call_end(token)
+            self._unlock()
+            raise e^
+        _ = len(cam)
+        var h = Int(out[0])
+        var w = Int(out[1])
+        if h < 1 or w < 1 or h > MAX_OWN_FRAME_SIDE or w > MAX_OWN_FRAME_SIDE:
+            raise fail(OMX_E_PLUGIN, "reader `" + self.reader_name + "`: frame_size(`" + camera + "`, " + String(episode) + ") gave " +
+                       String(h) + " x " + String(w) + " (each side 1 .. " + String(MAX_OWN_FRAME_SIDE) + "): refused")
+        return (h, w)
+
+    def size_of(self, episodes: List[Int], camera: String) raises -> Tuple[Int, Int]:
+        if len(episodes) == 0:
+            raise fail(OMX_E_ARG, "frames: no rows")
+        var hw = self.frame_size(camera, episodes[0])
+        var seen = Dict[Int, Int]()
+        seen[episodes[0]] = 1
+        for e in episodes:
+            if e in seen:
+                continue
+            seen[e] = 1
+            var o = self.frame_size(camera, e)
+            if o[0] != hw[0] or o[1] != hw[1]:
+                raise fail(OMX_E_FORMAT, "frames: episode " + String(e) + " of `" + camera + "` is " + String(o[1]) + "x" + String(o[0]) +
+                           ", episode " + String(episodes[0]) + " is " + String(hw[1]) + "x" + String(hw[0]) + ": one call returns frames of one size")
+        return hw
+
+    def decode(self, episodes: List[Int], times: List[Float64], camera: String, hw: Tuple[Int, Int], dst: Int, dst_bytes: Int) raises:
+        var n = len(times)
+        for i in range(n):
+            if times[i] != times[i]:
+                raise fail(OMX_E_ARG, "frames: a time is NaN")
+        var need = n * 3 * hw[0] * hw[1]
+        if dst_bytes < need:
+            raise fail(OMX_E_ARG, "frames: the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed")
+        var cam = _c_name(camera)
+        var eps = List[Int64](capacity=n)
+        for e in episodes:
+            eps.append(Int64(e))
+        self._lock()
+        var token = 0
+        try:
+            token = plugin_call_begin(self.reader_addr)
+            var rc = _call_fn[_FnDecode](_word_at(self.reader_addr + 88))(_word_at(self.reader_addr + 40), self.source,
+                                                                         Int(cam.unsafe_ptr()), Int(eps.unsafe_ptr()), Int(times.unsafe_ptr()),
+                                                                         Int64(n), dst, Int64(need))
+            plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: decode(`" + camera + "`, " + String(n) + " frames)")
+            plugin_call_end(token)
+            self._unlock()
+        except e:
+            plugin_call_end(token)
+            self._unlock()
+            raise e^
+        _ = len(cam)
+        _ = len(eps)
+
+
 struct Dataset(Movable):
     var root: String
     var repo: String                 # the folder's name
@@ -128,7 +262,8 @@ struct Dataset(Movable):
     var reader: String               # the reader that filled it: "lerobot", or a reader plugin's name (F-241)
     var info_json: String            # the reader's info JSON (LeRobot: meta/info.json's text)
     var own_reader: Int              # an OWN_FRAMES reader plugin's descriptor (0: the frames are decoded from the video refs)
-    var own_source: Int              # its open source (closed with the Dataset)
+    var own_source: Int              # its open source (closed when the last ArcPointer[OwnSource] drops)
+    var _own: ArcPointer[OwnSource]  # reference-counted OWN_FRAMES handle shared safely with Loader
     var source_file: String          # F-250: real path of the source file when opened from a single file (e.g. a .mcap bag); "" for folders
     var _lazy: ArcPointer[_LazyState]
 
@@ -166,92 +301,44 @@ struct Dataset(Movable):
         self.info_json = String()
         self.own_reader = 0
         self.own_source = 0
+        self._own = ArcPointer(OwnSource())
         self.source_file = String()
         self._lazy = ArcPointer(_LazyState())
+
+    def set_own_source(mut self, reader_addr: Int, source: Int):
+        """Registers an `OMX_CAP_OWN_FRAMES` plugin source under reference-counted `ArcPointer[OwnSource]`."""
+        self.own_reader = reader_addr
+        self.own_source = source
+        self._own = ArcPointer(OwnSource(reader_addr, source, self.reader, self.cameras.copy(), self._ep_index.copy()))
 
     def __del__(deinit self):
         for i in range(len(self._decoders)):
             var p = _DecP(unsafe_from_address=self._decoders[i])
             _ = p.take_pointee()
             p.free()
-        if self.own_reader != 0:
-            var token = 0
-            try:
-                token = plugin_call_begin(self.own_reader)
-            except:
-                token = 0
-            _ = _call_fn[_FnClose](_word_at(self.own_reader + 104))(_word_at(self.own_reader + 40), self.own_source)
-            plugin_call_end(token)
 
     def own_frames(self) -> Bool:
         """Whether a reader plugin decodes this dataset's pixels itself (OMX_CAP_OWN_FRAMES): no video files, no decoders."""
-        return self.own_reader != 0
+        return self._own[].reader_addr != 0
 
     def own_frame_size(self, camera: String, episode: Int) raises -> Tuple[Int, Int]:
         """Height and width of `camera`'s frames of `episode` from the reader plugin's frame_size (checked: 1 .. 65,536 each)."""
         _ = self.camera_index(camera)
         _ = self.episode_row(episode)
-        var cam = _c_name(camera)
-        var out = List[Int64](length=2, fill=0)
-        var token = plugin_call_begin(self.own_reader)
-        try:
-            var rc = _call_fn[_FnFrameSize](_word_at(self.own_reader + 96))(_word_at(self.own_reader + 40), self.own_source,
-                                                                              Int(cam.unsafe_ptr()), Int64(episode), Int(out.unsafe_ptr()))
-            plugin_check(self.own_reader, rc, "reader `" + self.reader + "`: frame_size(`" + camera + "`, " + String(episode) + ")")
-            plugin_call_end(token)
-        except e:
-            plugin_call_end(token)
-            raise e^
-        _ = len(cam)
-        var h = Int(out[0])
-        var w = Int(out[1])
-        if h < 1 or w < 1 or h > MAX_OWN_FRAME_SIDE or w > MAX_OWN_FRAME_SIDE:
-            raise fail(OMX_E_PLUGIN, "reader `" + self.reader + "`: frame_size(`" + camera + "`, " + String(episode) + ") gave " +
-                       String(h) + " x " + String(w) + " (each side 1 .. " + String(MAX_OWN_FRAME_SIDE) + "): refused")
-        return (h, w)
+        return self._own[].frame_size(camera, episode)
 
     def own_size_of(self, episodes: List[Int], camera: String) raises -> Tuple[Int, Int]:
         """The one frame size of these rows (each distinct episode asked once); another size among them raises (one size a call)."""
         if len(episodes) == 0:
             raise fail(OMX_E_ARG, "frames: no rows")
-        var hw = self.own_frame_size(camera, episodes[0])
-        var seen = Dict[Int, Int]()
-        seen[episodes[0]] = 1
+        _ = self.camera_index(camera)
         for e in episodes:
-            if e in seen:
-                continue
-            seen[e] = 1
-            var o = self.own_frame_size(camera, e)
-            if o[0] != hw[0] or o[1] != hw[1]:
-                raise fail(OMX_E_FORMAT, "frames: episode " + String(e) + " of `" + camera + "` is " + String(o[1]) + "x" + String(o[0]) +
-                           ", episode " + String(episodes[0]) + " is " + String(hw[1]) + "x" + String(hw[0]) + ": one call returns frames of one size")
-        return hw
+            _ = self.episode_row(e)
+        return self._own[].size_of(episodes, camera)
 
     def own_decode(self, episodes: List[Int], times: List[Float64], camera: String, hw: Tuple[Int, Int], dst: Int, dst_bytes: Int) raises:
         """The reader plugin's decode of these rows into host memory `dst` (n * 3 * h * w bytes)."""
-        var n = len(times)
-        for i in range(n):
-            if times[i] != times[i]:
-                raise fail(OMX_E_ARG, "frames: a time is NaN")
-        var need = n * 3 * hw[0] * hw[1]
-        if dst_bytes < need:
-            raise fail(OMX_E_ARG, "frames: the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed")
-        var cam = _c_name(camera)
-        var eps = List[Int64](capacity=n)
-        for e in episodes:
-            eps.append(Int64(e))
-        var token = plugin_call_begin(self.own_reader)
-        try:
-            var rc = _call_fn[_FnDecode](_word_at(self.own_reader + 88))(_word_at(self.own_reader + 40), self.own_source,
-                                                                         Int(cam.unsafe_ptr()), Int(eps.unsafe_ptr()), Int(times.unsafe_ptr()),
-                                                                         Int64(n), dst, Int64(need))
-            plugin_check(self.own_reader, rc, "reader `" + self.reader + "`: decode(`" + camera + "`, " + String(n) + " frames)")
-            plugin_call_end(token)
-        except e:
-            plugin_call_end(token)
-            raise e^
-        _ = len(cam)
-        _ = len(eps)
+        self._own[].decode(episodes, times, camera, hw, dst, dst_bytes)
 
     def _set_lazy(mut self, loader: Int, ep_task_ready: Bool, frames_schema: SharedTable, var data_paths: List[String],
                   data_tpl: String, var task_keys: List[Int], var task_vals: List[String]):
@@ -597,6 +684,28 @@ def frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera
     return frames_of_files(ds, files, episodes, times, camera, ctx, budget)
 
 
+def own_frames_from_source(own: ArcPointer[OwnSource], episodes: List[Int], times: List[Float64], camera: String,
+                           ctx: DeviceContext, budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
+    """`own_frames_at` over a reference-counted `ArcPointer[OwnSource]` (safe across threads and after `Dataset` close)."""
+    var n = len(times)
+    if n == 0:
+        return ctx.enqueue_create_buffer[DType.uint8](1)
+    var hw = own[].size_of(episodes, camera)
+    var need = n * 3 * hw[0] * hw[1]
+    var room = budget if budget >= 0 else memory_budget(ctx)
+    if need > room:
+        var per = 3 * hw[0] * hw[1]
+        raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " + human_bytes(need) +
+                          " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room, room // per)
+    var host = List[UInt8](length=need, fill=0)
+    own[].decode(episodes, times, camera, hw, Int(host.unsafe_ptr()), need)
+    var out = ctx.enqueue_create_buffer[DType.uint8](need)
+    ctx.enqueue_copy(dst_buf=out, src_ptr=host.unsafe_ptr())
+    ctx.synchronize()
+    _ = len(host)
+    return out^
+
+
 def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera: String, ctx: DeviceContext,
                   budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
     """`frames_at` for a dataset whose reader plugin decodes its own pixels (OMX_CAP_OWN_FRAMES): the plugin's decode into host
@@ -606,20 +715,8 @@ def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], ca
         return ctx.enqueue_create_buffer[DType.uint8](1)
     for e in episodes:
         _ = ds.episode_row(e)
-    var hw = ds.own_size_of(episodes, camera)
-    var need = n * 3 * hw[0] * hw[1]
-    var room = budget if budget >= 0 else memory_budget(ctx)
-    if need > room:
-        var per = 3 * hw[0] * hw[1]
-        raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " + human_bytes(need) +
-                          " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room, room // per)
-    var host = List[UInt8](length=need, fill=0)
-    ds.own_decode(episodes, times, camera, hw, Int(host.unsafe_ptr()), need)
-    var out = ctx.enqueue_create_buffer[DType.uint8](need)
-    ctx.enqueue_copy(dst_buf=out, src_ptr=host.unsafe_ptr())
-    ctx.synchronize()
-    _ = len(host)
-    return out^
+    _ = ds.camera_index(camera)
+    return own_frames_from_source(ds._own, episodes, times, camera, ctx, budget)
 
 
 def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], episodes: List[Int], times: List[Float64], camera: String,

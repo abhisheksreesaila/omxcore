@@ -16,7 +16,7 @@ import sys
 # layer of each robot module (path below robot/, without .mojo); a higher number sits higher in the diagram
 LAYERS = {
     "__init__": 9,
-    "embed": 7, "export": 7,
+    "embed": 7, "export": 7, "loader": 7,
     "index": 6,
     "readers/__init__": 5, "readers/reader": 5, "readers/lerobot": 5,   # a reader fills a Dataset: it imports dataset.mojo
     "readers/mcap": 4.5,              # F-250: built-in ROS 2 MCAP reader & shredder (probed by reader.mojo, opened by readers/__init__.mojo)
