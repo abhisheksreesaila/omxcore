@@ -204,7 +204,7 @@ FALLBACK_TOPK = [
 
 def test_the_cap_is_the_guard_that_acts(world):
     n = world["con"].execute("select count(distinct nul) + 1 from t").fetchone()[0]
-    assert n > 4 * 4097, n
+    assert n > 4 * 4100, n                                             # covers limit 4097 and limit 3000 offset 1100
 
 
 @pytest.mark.parametrize("sql", FALLBACK_TOPK)

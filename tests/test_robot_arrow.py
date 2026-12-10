@@ -18,6 +18,7 @@ import pytest
 
 from capi_common import HUB, build_lib, so100_root
 from conftest import oracle_connection
+from omxcore.robot.errors import ArgError
 
 CACHED = ["svla_so100_pickplace", "svla_so100_sorting", "svla_so100_stacking", "libero"]
 
@@ -232,6 +233,10 @@ def test_a_text_column_of_nulls_only(so100):
 def test_an_empty_result(so100):
     with so100.result("SELECT episode_index, task FROM episodes WHERE length < 0") as r:
         t = r.to_arrow()
+        assert r.column_data(0) == 0 and r.column_data(1) == 0          # NULL for a column with no rows (the header's promise)
+        for c in (-1, 2):
+            with pytest.raises(ArgError):
+                r.column_data(c)
     assert t.num_rows == 0 and t.column_names == ["episode_index", "task"]
 
 

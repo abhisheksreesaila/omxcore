@@ -98,8 +98,8 @@ def check(pkg_root):
                 problems.append(f"{os.path.relpath(path)}: robot/{me[len('robot/'):]}.mojo has no layer in scripts/check_robot_layers.py (add it from the design's diagram)")
                 continue
             for line, mod in imports(pkg_root, path):
-                if in_robot and mod == "__init__":
-                    problems.append(f"{os.path.relpath(path)}:{line}: robot/{me[len('robot/'):]}.mojo imports the package root, which re-exports robot/ (import the module itself)")
+                if mod == "__init__" and me != "__init__":            # robot/ or core: the package root re-exports robot/
+                    problems.append(f"{os.path.relpath(path)}:{line}: {me}.mojo imports the package root, which re-exports robot/ (import the module itself)")
                     continue
                 if not mod.startswith("robot/") and mod != "robot":
                     continue                                        # the core: anyone may import it
@@ -110,9 +110,8 @@ def check(pkg_root):
                         problems.append(f"{where}: core module {me}.mojo imports robot/{target}.mojo (the core sits below robot/)")
                     continue
                 src = me[len("robot/"):]
-                if src not in LAYERS or target not in LAYERS:
-                    unknown = src if src not in LAYERS else target
-                    problems.append(f"{where}: robot/{unknown}.mojo has no layer in scripts/check_robot_layers.py (add it from the design's diagram)")
+                if target not in LAYERS:                              # src is layered: checked above, before its imports
+                    problems.append(f"{where}: robot/{target}.mojo has no layer in scripts/check_robot_layers.py (add it from the design's diagram)")
                     continue
                 forbidden = (src == "dataset" and target.startswith("readers/")) or \
                             (src.startswith("readers/") and target.startswith("video/"))

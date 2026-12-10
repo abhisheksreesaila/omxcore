@@ -55,6 +55,8 @@ def _add_import(pkg, rel, line):
     ("robot/video/mp4.mojo", "from omxcore import VideoDecoder", "imports the package root"),          # through the re-exports
     ("robot/video/mp4.mojo", "from ... import VideoDecoder", "imports the package root"),
     ("table.mojo", "from . import robot", "core module table.mojo imports robot/__init__.mojo"),
+    ("table.mojo", "from omxcore import VideoDecoder", "imports the package root"),                    # core through the re-exports (re-review)
+    ("table.mojo", "from . import VideoDecoder", "imports the package root"),
 ])
 def test_a_forbidden_import_fails(pkg_copy, rel, line, says):
     _add_import(pkg_copy, rel, line)
@@ -103,8 +105,9 @@ def test_a_module_with_no_layer_fails_whatever_it_imports(pkg_copy, body):
     assert r.returncode == 1 and "robot/stray.mojo has no layer" in r.stdout, r.stdout
 
 
-def test_robot_prefixed_names_are_not_robot(pkg_copy):
-    """`omxcore.robot_x` is not the robot subpackage."""
-    _add_import(pkg_copy, "robot/json.mojo", "from omxcore.robot_x import Y")
+@pytest.mark.parametrize("line", ["from omxcore.robot_x import Y", "import omxcore.robot_x"])
+def test_robot_prefixed_names_are_not_robot(pkg_copy, line):
+    """`omxcore.robot_x` is not the robot subpackage (the old pattern read it as robot/_x and failed the check)."""
+    _add_import(pkg_copy, "robot/json.mojo", line)
     r = check(pkg_copy)
-    assert "imports point down" not in r.stdout, r.stdout
+    assert r.returncode == 0, r.stdout

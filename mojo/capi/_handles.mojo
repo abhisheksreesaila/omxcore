@@ -148,6 +148,8 @@ def _status_name(status: Int32) -> Int:
 
 def _set_failure(code: Int32, msg: String, hint: String, needed: Int, available: Int, max_frames: Int) -> Int32:
     """Records `code`'s message, hint and budget numbers as the thread's last error; returns `code`."""
+    if not _key_ok():
+        return code                               # no thread-local slot (pthread_key_create failed): nothing can be recorded
     var key = _key()
     var old = _get_message(key)
     var p = external_call["malloc", Int](_HDR + msg.byte_length() + hint.byte_length() + 2)
@@ -155,12 +157,11 @@ def _set_failure(code: Int32, msg: String, hint: String, needed: Int, available:
         p = _static_word(1)
     else:
         _write_record(p, msg, hint, needed, available, max_frames)
-    var rc: Int32 = 1
-    if _key_ok():
-        comptime if CompilationTarget.is_macos():
-            rc = external_call["pthread_setspecific", Int32](UInt64(key), p)
-        else:
-            rc = external_call["pthread_setspecific", Int32](UInt32(key), p)
+    var rc: Int32
+    comptime if CompilationTarget.is_macos():
+        rc = external_call["pthread_setspecific", Int32](UInt64(key), p)
+    else:
+        rc = external_call["pthread_setspecific", Int32](UInt32(key), p)
     if rc != 0:                                   # not stored: the thread keeps `old`, so free the new record, never `old`
         if _owned(p):
             external_call["free", NoneType](p)

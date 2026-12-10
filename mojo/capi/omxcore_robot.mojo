@@ -49,7 +49,7 @@ from omxcore.robot.dataset import frames_that_fit
 from omxcore.robot.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                                   OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN, failure,
                                   sql_failure, budget_hint)
-from _handles import (_I64, _U8, _owned, _static_word, _c_string, _get_message, _key, _set_error, _runtime, _c_text,
+from _handles import (_I64, _U8, _owned, _c_string, _set_error, _runtime, _c_text,
                       _put_box, _free_box, _set_failure, _record, _status_name, _HDR)
 from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json)   # F-238
