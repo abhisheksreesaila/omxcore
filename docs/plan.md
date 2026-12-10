@@ -157,7 +157,7 @@ Needs: F-225..F-229
 Goal: docs/goals/engine-world-class/GOAL.md W6-W8 · Decisions D-W03..D-W14. Order and parallel safety: design section 5 (waves 1-6). Shared files (`include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`, `robot/_lib.py`, `robot/__init__.py`, `docs/c-api.md`): each ticket writes its own marked section only; "alone" tickets run with no other robot ticket in flight.
 Every ticket: `pixi run pytest`, `pixi run mojo-test`, the C tests and the oracle tests (native equals `omxcore.robot`'s reference) pass; docs/c-api.md and the design doc updated; reviewer PASS.
 
-## F-233 the robot code as a Mojo subpackage `omxcore.robot`, the capi's helpers split out [review fixes ead5559 + re-review fixes; final re-check pending] (wave 1, alone)
+## F-233 the robot code as a Mojo subpackage `omxcore.robot`, the capi's helpers split out [done: review PASS 2026-12-10 after fixes ead5559, 58119a9; nit left: a bare `import omxcore` is not matched (none in mojo/ today)] (wave 1, alone)
 Design: docs/design/robot-api.md 3.1 · Needs: none · Touches: mojo/omxcore/{lerobot,video,mp4,json,__init__}.mojo, mojo/capi/, scripts/build_mojo_pkg.sh, mojo/tests imports
 - [x] `mojo/omxcore/robot/` holds `readers/lerobot.mojo`, `video/{mp4,nvdec,convert,decode}.mojo`, `json.mojo`, `errors.mojo` (empty until F-234), `__init__.mojo` (git mv; video.mojo split into nvdec / convert / decode); no behaviour change. `dataset.mojo` and the struct split: F-233b (D-W17)
 - [x] `from omxcore import open_lerobot, frames, frames_at, LeRobotDataset, VideoDecoder, Mp4Video, decode_frames, nvdec_available, parse_json` still compiles (re-exports), and `from omxcore.robot import ...` gives the same
