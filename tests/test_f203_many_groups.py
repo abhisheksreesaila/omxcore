@@ -95,14 +95,8 @@ QUERIES = [
     "select txt, min(a), max(a) from t group by txt having min(a) > 100 and max(a) < 19900 order by txt",
     "select skew, sum(a) from t group by skew having sum(a) = 12345 order by skew",
     # ORDER BY an aggregate LIMIT: ties at the cut, both directions, DECIMAL / INT / COUNT / MIN / MAX, OFFSET, a HAVING first
-    "select nul, count(*) c from t group by nul order by c desc, nul limit 15",
     "select nul, count(*) c from t group by nul order by c, nul limit 15 offset 4",
-    "select uid, max(a) m from t group by uid order by m desc, uid limit 12",
-    "select uid, min(a) m from t group by uid order by m, uid desc limit 12",
-    "select uid, sum(wide) s from t group by uid order by s desc, uid limit 9",
     "select txt, sum(a) s, count(*) c from t group by txt order by s, txt limit 25",
-    "select uid, sum(a) s from t group by uid having sum(a) > 20000 order by s desc, uid limit 5",
-    "select uid, sum(a) s from t group by uid order by s desc, uid limit 3000",
     "select uid, count(*) c from t group by uid order by c desc limit 1",
     # 128-bit sums
     "select skew, sum(wide) s from t group by skew having sum(wide) > 90000000000000000.00 order by skew",
@@ -152,15 +146,33 @@ def test_simple_having_is_decided_on_the_partial_slots(mx, world):
 
 def test_decimal_having_takes_the_slot_path(mx, world):
     """Q18's shape: `sum(decimal) > constant` is decided on the partial slots (the note says so) and equals DuckDB."""
-    sql = "select nul from t group by nul having sum(d) > 200"
-    res = run_mx(mx, ["sql", "--max-rows", "0", sql], world["files"])
+    res = check(mx, "select nul from t group by nul having sum(d) > 200 order by nul", world["con"], world["files"], ordered=True)
     assert any(n.startswith("having: ") and "(decided on the groups' partial slots" in n for n in res["notes"]), res["notes"]
-    check(mx, sql + " order by nul", world["con"], world["files"], ordered=True)
 
 
-def test_order_by_aggregate_limit_is_cut_on_the_slots(mx, world):
-    res = run_mx(mx, ["sql", "--max-rows", "0", "select uid, sum(a) s from t group by uid order by s desc, uid limit 10"], world["files"])
-    assert any(n.startswith("order: top 10 found on the groups' partial slots") for n in res["notes"]), res["notes"]
+def _cut_on_slots(res):
+    return any("found on the groups' partial slots" in n for n in res["notes"])
+
+
+SLOT_TOPK = [
+    # each must take the slot path (the note) AND equal DuckDB: a guard regression that falls back, or a wrong cut, both fail (F-203 review)
+    "select uid, sum(a) s from t group by uid order by s desc, uid limit 10",
+    "select uid, sum(a) s from t group by uid order by s, uid limit 10 offset 7",          # ASC + OFFSET on a near-unique aggregate: needs m = LIMIT + OFFSET
+    "select uid, sum(a) s from t group by uid order by s desc, uid limit 10 offset 7",
+    "select nul, count(*) c from t group by nul order by c desc, nul limit 15",             # many ties at the cut
+    "select uid, max(a) m from t group by uid order by m desc, uid limit 12",
+    "select uid, min(a) m from t group by uid order by m, uid desc limit 12",
+    "select uid, sum(wide) s from t group by uid order by s desc, uid limit 9",            # 128-bit sums
+    "select uid, sum(a) s from t group by uid having sum(a) > 20000 order by s desc, uid limit 5",   # HAVING on the slots, then the cut
+    "select uid, count(*) c from t group by uid order by c desc, uid limit 1",
+    "select uid, sum(a) s from t group by uid order by s desc, uid limit 3000",
+]
+
+
+@pytest.mark.parametrize("sql", SLOT_TOPK)
+def test_order_by_aggregate_limit_is_cut_on_the_slots_and_equals_duckdb(mx, world, sql):
+    res = check(mx, sql, world["con"], world["files"], ordered=True)
+    assert _cut_on_slots(res), res["notes"]
 
 
 NULL_TOPK = [
@@ -174,22 +186,31 @@ NULL_TOPK = [
 
 @pytest.mark.parametrize("sql", NULL_TOPK)
 def test_a_null_aggregate_is_cut_on_the_slots_and_equals_duckdb(mx, world, sql):
-    check(mx, sql, world["con"], world["files"], ordered=True)
-    res = run_mx(mx, ["sql", "--max-rows", "0", sql], world["files"])
-    assert any("found on the groups' partial slots" in n for n in res["notes"]), res["notes"]
+    res = check(mx, sql, world["con"], world["files"], ordered=True)
+    assert _cut_on_slots(res), res["notes"]
 
 
 FALLBACK_TOPK = [
     # a HAVING the slots cannot decide (OR) leaves the old path too
     "select uid, sum(a) s from t group by uid having sum(a) > 30000 or count(*) > 4 order by s desc, uid limit 10",
+    # LIMIT + OFFSET past TOPK_MAX (4096) on `nul` (~17,300 groups > 4 x 4097, so the cap is the guard that acts, not the group count)
+    "select nul, sum(a) s from t group by nul order by s desc, nul limit 4097",
+    "select nul, sum(a) s from t group by nul order by s, nul limit 3000 offset 1100",
+    # LIMIT 0 emits nothing, with or without OFFSET
+    "select uid, sum(a) s from t group by uid order by s desc, uid limit 0",
+    "select uid, sum(a) s from t group by uid order by s desc, uid limit 0 offset 5",
 ]
+
+
+def test_the_cap_is_the_guard_that_acts(world):
+    n = world["con"].execute("select count(distinct nul) + 1 from t").fetchone()[0]
+    assert n > 4 * 4097, n
 
 
 @pytest.mark.parametrize("sql", FALLBACK_TOPK)
 def test_a_top_k_the_slots_cannot_cut_falls_back_and_equals_duckdb(mx, world, sql):
-    check(mx, sql, world["con"], world["files"], ordered=True)
-    res = run_mx(mx, ["sql", "--max-rows", "0", sql], world["files"])
-    assert not any("found on the groups' partial slots" in n for n in res["notes"]), res["notes"]
+    res = check(mx, sql, world["con"], world["files"], ordered=True)
+    assert not _cut_on_slots(res), res["notes"]
 
 
 EMPTY_HAVING = [
@@ -198,6 +219,8 @@ EMPTY_HAVING = [
     "select uid, count(*) from t where a < 0 group by uid having count(*) > 1 order by uid",
     "select count(*) from t where uid in (select uid from t where a < 0 group by uid having sum(a) > 30)",
     "select count(*) from t where uid not in (select uid from t where a < 0 and uid is not null group by uid having sum(a) > 30)",
+    "select nul, sum(a) from t where a < 0 group by nul having sum(a) > 30 order by nul",          # a dense key range (G_DENSE) over no rows
+    "select uid, sum(a) s from t where a < 0 group by uid order by s desc, uid limit 10",          # ORDER BY an aggregate LIMIT over no rows
 ]
 
 

@@ -587,12 +587,12 @@ comptime TOPK_MIN_GROUPS = 1024
 comptime TOPK_MAX = 4096                     # F-203: the most rows (LIMIT + OFFSET) kept on the slots; past it the stage after aggregation sorts as before
 
 
-def _topk_groups(q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, acc: Partial, mut gids: List[Int]):
+def _topk_groups(q: BoundQuery, sp: SqlProgram, acc: Partial, mut gids: List[Int]):
     """F-203: ORDER BY an aggregate with LIMIT: keeps the groups whose first sort value is as good as the LIMIT + OFFSET'th best (ties included), so the
     finish builds columns for those alone and the stage after aggregation sorts them by every key and cuts as before. A NULL aggregate (a SUM / MIN / MAX
     of no value) counts as the best or the worst value by NULLS FIRST / LAST (F-207: a sentinel past every Int128 sum); an unreadable first key leaves `gids` untouched."""
     var m = q.limit + q.offset
-    if q.limit < 0 or len(q.order) == 0 or m <= 0 or m > TOPK_MAX or len(gids) <= 4 * m or len(gids) < TOPK_MIN_GROUPS:
+    if q.limit <= 0 or len(q.order) == 0 or m <= 0 or m > TOPK_MAX or len(gids) <= 4 * m or len(gids) < TOPK_MIN_GROUPS:
         return
     var o = q.order[0].copy()
     if q.pexprs[o.expr].op != B_AGG:
@@ -671,7 +671,7 @@ def _finish(q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, acc: Partial, hre
             gids.append(g)
     if plan.group != G_NONE and q.limit >= 0 and (q.having < 0 or having_total >= 0) and q.fold_keys < 0:
         var before = len(gids)
-        _topk_groups(q, plan, sp, acc, gids)
+        _topk_groups(q, sp, acc, gids)
         if len(gids) < before:
             notes.append("order: top " + commas(q.limit + q.offset) + " found on the groups' partial slots, " + commas(len(gids)) + " of " + commas(before) + " groups kept")
     var n = len(gids)
