@@ -2,11 +2,11 @@
 
     var dec = VideoDecoder(path, ctx)                 # one decoder session per file, on the engine's DeviceContext
     var buf = dec.frames(times)                       # uint8 (N, 3, H, W) in device memory: the frame played at each time
-    var buf = decode_frames(path, times, ctx)         # the same, once
+    var buf = decode_frames(path, times, ctx)         # the same, once (video/decode.mojo)
 
 No Python, ffmpeg or torch: `mp4.mojo` reads the sample table and each sample's bytes come straight from the mapped
-file; `libnvcuvid` (NVIDIA's driver library, opened with dlopen) parses the AV1 stream and decodes it on the GPU; a
-kernel here turns each NV12 picture into planar RGB in the output buffer.
+file; `libnvcuvid` (NVIDIA's driver library, opened with dlopen) parses the AV1 stream and decodes it on the GPU; the
+conversion kernel (video/convert.mojo) turns each NV12 picture into planar RGB in the output buffer.
 
 How it fits the engine:
 - The CUDA context is the engine's own: MAX's `DeviceContext` runs on the device's primary context (probed:
@@ -38,13 +38,12 @@ Struct layouts are written here from the public NVDEC API (nvcuvid.h / cuviddec.
 offsets were taken with `offsetof` over those headers, and the session checks the parser's own sizes where it can.
 """
 from std.ffi import OwnedDLHandle
-from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host._nvidia_cuda import CUDA
-from ...gpu import HAS_GPU, gpu_budget, human_bytes
+from ...gpu import HAS_GPU, human_bytes
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_to_annexb
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK

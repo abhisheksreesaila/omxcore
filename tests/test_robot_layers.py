@@ -51,6 +51,10 @@ def _add_import(pkg, rel, line):
     ("robot/dataset.mojo", "from .readers.lerobot import open_lerobot", "which the design forbids"),
     ("robot/dataset.mojo", "from .index import Index", "imports point down"),
     ("robot/json.mojo", "from omxcore.robot.video.mp4 import Mp4Video", "imports point down"),
+    ("robot/json.mojo", "import omxcore.robot.video.mp4", "imports point down"),                       # bare import (F-233 review)
+    ("robot/video/mp4.mojo", "from omxcore import VideoDecoder", "imports the package root"),          # through the re-exports
+    ("robot/video/mp4.mojo", "from ... import VideoDecoder", "imports the package root"),
+    ("table.mojo", "from . import robot", "core module table.mojo imports robot/__init__.mojo"),
 ])
 def test_a_forbidden_import_fails(pkg_copy, rel, line, says):
     _add_import(pkg_copy, rel, line)
@@ -89,3 +93,18 @@ def test_a_module_with_no_layer_fails(pkg_copy):
     (pkg_copy / "robot" / "stray.mojo").write_text("from .json import parse_json\n")
     r = check(pkg_copy)
     assert r.returncode == 1 and "robot/stray.mojo has no layer" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("body", ["", "from std.os import getenv\n", "from ..table import Table\n"])
+def test_a_module_with_no_layer_fails_whatever_it_imports(pkg_copy, body):
+    """F-233 review: a stray module that imports nothing from robot/ was never looked at."""
+    (pkg_copy / "robot" / "stray.mojo").write_text(body)
+    r = check(pkg_copy)
+    assert r.returncode == 1 and "robot/stray.mojo has no layer" in r.stdout, r.stdout
+
+
+def test_robot_prefixed_names_are_not_robot(pkg_copy):
+    """`omxcore.robot_x` is not the robot subpackage."""
+    _add_import(pkg_copy, "robot/json.mojo", "from omxcore.robot_x import Y")
+    r = check(pkg_copy)
+    assert "imports point down" not in r.stdout, r.stdout

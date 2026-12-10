@@ -34,7 +34,10 @@ LAYERS = {
 PENDING = {}        # empty since F-233b (the reader -> video/nvdec import went with the Dataset / reader split)
 CORE_MAY_IMPORT = {"json"}
 
-IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\b|^\s*from\s+omxcore\.robot\.?([\w.]*)\s+import\b")
+# relative `from .x import`, absolute `from omxcore[.robot[.x]] import`, bare `import omxcore.robot[.x]`; group "names" is what follows import
+IMPORT = re.compile(r"^\s*from\s+(?P<dots>\.+)(?P<rel>[\w.]*)\s+import\s+(?P<names>.*)"
+                    r"|^\s*from\s+omxcore(?P<robot>\.robot(?:\.(?P<abs>[\w.]+))?)?\s+import\s+(?P<anames>.*)"
+                    r"|^\s*import\s+omxcore\.robot(?:\.(?P<bare>[\w.]+))?\b")
 
 
 def _resolve(pkg_root, here_dir, dots, rest):
@@ -43,7 +46,7 @@ def _resolve(pkg_root, here_dir, dots, rest):
     for _ in range(len(dots) - 1):
         base = os.path.dirname(base)
     target = os.path.join(base, *rest.split(".")) if rest else base
-    rel = os.path.relpath(target, pkg_root)
+    rel = os.path.normpath(os.path.relpath(target, pkg_root))
     if rel.startswith(".."):
         return None
     if os.path.isdir(os.path.join(pkg_root, rel)):
@@ -53,7 +56,7 @@ def _resolve(pkg_root, here_dir, dots, rest):
         parent = os.path.dirname(rel)
         if os.path.isfile(os.path.join(pkg_root, parent + ".mojo")):
             rel = parent
-    return rel.replace(os.sep, "/")
+    return os.path.normpath(rel).replace(os.sep, "/")   # "./__init__" (the package root) -> "__init__"
 
 
 def imports(pkg_root, path):
@@ -63,10 +66,17 @@ def imports(pkg_root, path):
         m = IMPORT.match(line)
         if not m:
             continue
-        if m.group(1):
-            mod = _resolve(pkg_root, here, m.group(1), m.group(2))
+        if m.group("dots"):
+            mod = _resolve(pkg_root, here, m.group("dots"), m.group("rel"))
+            names = m.group("names")
+        elif m.group("anames") is not None and not m.group("robot"):
+            mod, names = "__init__", m.group("anames")           # `from omxcore import X`: the package root
+        elif m.group("anames") is not None:
+            mod, names = _resolve(pkg_root, os.path.join(pkg_root, "robot"), ".", m.group("abs") or ""), ""
         else:
-            mod = _resolve(pkg_root, os.path.join(pkg_root, "robot"), ".", m.group(3) or "")
+            mod, names = _resolve(pkg_root, os.path.join(pkg_root, "robot"), ".", m.group("bare") or ""), ""
+        if mod == "__init__" and re.search(r"\brobot\b", names or ""):
+            mod = "robot/__init__"                               # `from . import robot` (or `from omxcore import robot`)
         if mod is not None:
             out.append((n, mod))
     return out
@@ -84,7 +94,13 @@ def check(pkg_root):
             path = os.path.join(dirpath, f)
             me = os.path.relpath(path, pkg_root)[:-5].replace(os.sep, "/")
             in_robot = me.startswith("robot/")
+            if in_robot and me[len("robot/"):] not in LAYERS:   # every robot module needs a layer, whatever it imports
+                problems.append(f"{os.path.relpath(path)}: robot/{me[len('robot/'):]}.mojo has no layer in scripts/check_robot_layers.py (add it from the design's diagram)")
+                continue
             for line, mod in imports(pkg_root, path):
+                if in_robot and mod == "__init__":
+                    problems.append(f"{os.path.relpath(path)}:{line}: robot/{me[len('robot/'):]}.mojo imports the package root, which re-exports robot/ (import the module itself)")
+                    continue
                 if not mod.startswith("robot/") and mod != "robot":
                     continue                                        # the core: anyone may import it
                 target = mod[len("robot/"):] if mod != "robot" else "__init__"
