@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from capi_common import HUB, build_lib, so100_root
+from conftest import oracle_connection
 
 CACHED = ["svla_so100_pickplace", "svla_so100_sorting", "svla_so100_stacking", "libero"]
 
@@ -94,16 +95,17 @@ def test_vectors_from_sql(so100):
     assert got.schema.field("s").type == pa.list_(pa.float32(), 6)
 
 
-def test_a_decimal_with_19_digits(so100):
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_decimal_with_19_digits(so100, sign):
     """F-235 review: a DECIMAL that is not wide is an int64, which holds 19 digits; it was exported as decimal128(18, s), so a value of
     19 digits made an array pyarrow's full validation refuses, handed to consumers with no error. Now decimal128(19, s), both paths."""
-    q = "SELECT sum(CAST(length AS DECIMAL(18,2))) * 1000000000000 AS d FROM episodes"
+    q = f"SELECT sum(CAST(length AS DECIMAL(18,2))) * {sign * 1000000000000} AS d FROM episodes"
     with so100.result(q) as r:
         t = r.to_arrow()
         c = r.to_arrow(copy=True)
     t.validate(full=True)
     assert t.schema.field("d").type == pa.decimal128(19, 2), t.schema
-    assert len(str(int(t.column("d")[0].as_py() * 100))) == 19
+    assert len(str(abs(int(t.column("d")[0].as_py() * 100)))) == 19
     c.validate(full=True)
     assert c.equals(t)
 
@@ -242,12 +244,12 @@ def test_polars_and_duckdb_read_the_stream(so100):
         assert df.height == want.num_rows and df.columns == want.column_names
         assert df["length"].to_list() == want.column("length").to_pylist()
         assert df["maybe_text"].cast(pl.String).to_list() == want.column("maybe_text").to_pylist()
-        con = duckdb.connect()
+        con = oracle_connection()
         got = con.execute("SELECT count(*), sum(length), count(maybe_text), min(day) FROM r").fetchone()
     lengths = want.column("length").to_pylist()
     assert got[:3] == (len(lengths), sum(lengths), want.num_rows - want.column("maybe_text").null_count)
     with so100.table_result("frames") as fr:
-        n = duckdb.connect().execute('SELECT count(*), max("index") FROM fr').fetchone()
+        n = oracle_connection().execute('SELECT count(*), max("index") FROM fr').fetchone()
         assert n == (so100.frame_count, so100.frame_count - 1)
 
 

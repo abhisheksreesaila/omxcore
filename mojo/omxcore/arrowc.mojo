@@ -17,7 +17,7 @@ A table is a struct array ("+s", one child a column). The engine's kinds, and wh
     VECTOR  fixed_size_list<float32, d>       zero copy (the row-major float32 rows; parent offset = the chunk's first row)
     BOOL    boolean "b"                       converted: bits from the 0 / 1 slots
     DATE    date32 "tdD"                      converted: int32 days
-    DECIMAL decimal128(18, s) "d:18,s"        converted: 16-byte little-endian integers (the old copy path's type)
+    DECIMAL decimal128(19, s) "d:19,s"        converted: 16-byte little-endian integers (an int64 holds 19 digits)
     a wide INT / DECIMAL (a total past int64, F-192): decimal128(38, s), from the lower and upper words
 Validity bitmaps are the engine's (Arrow's layout already) for every zero-copy column; a converted column of a chunk that does not
 start on a byte boundary gets a shifted copy. A column without nulls in the exported rows has no bitmap (null pointer, null_count 0).
@@ -435,6 +435,7 @@ def export_schema(t: SharedTable, out_schema: Int) raises:
 def export_array(t: SharedTable, out_array: Int, start: Int, n: Int) raises:
     """Rows [start, start + n) of `t` into the caller's ArrowArray (a struct array, no nulls of its own). On an error nothing is left
     to release."""
+    mark_array_released(out_array)                                   # before any raise: the caller's struct never holds a stale release
     if start < 0 or n < 0 or start + n > t.rows():
         raise Error("rows " + String(start) + " .. " + String(start + n) + " are outside the table's " + String(t.rows()))
     var none: List[Int] = [0]
@@ -536,6 +537,8 @@ def export_stream(t: SharedTable, chunk_rows: Int, out_stream: Int):
 
 def column_data(t: SharedTable, c: Int) -> Int:
     """The engine's own storage of column c: the int64 slots (every kind but VECTOR), or a VECTOR's float32 rows; 0 when empty."""
+    if t.rows() == 0:
+        return 0                                                     # the header's promise: NULL for a column with no rows (capacity aside)
     if t.kind(c) == VECTOR:
         return Int(t.vectors(c).unsafe_ptr())
     return Int(t.values(c).unsafe_ptr())

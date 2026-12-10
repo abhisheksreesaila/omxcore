@@ -425,7 +425,7 @@ omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, c
  *   OMX_KIND_TIMESTAMP  timestamp[ns] ("tsn:" / "tsn:UTC") zero copy (int64 nanoseconds since 1970-01-01)
  *   OMX_KIND_BOOL       boolean ("b")                     converted: bits from the engine's 0 / 1 values
  *   OMX_KIND_DATE     date32 ("tdD")                      converted: int32 days since 1970-01-01
- *   OMX_KIND_DECIMAL  decimal128(18, scale) ("d:18,s")    converted: 16-byte little-endian integers
+ *   OMX_KIND_DECIMAL  decimal128(19, scale) ("d:19,s")    converted: 16-byte little-endian integers
  *   a total past int64 (a wide SUM): decimal128(38, scale) ("d:38,s"; scale 0 for an INT), converted
  * Validity bitmaps are the engine's own for zero-copy columns (Arrow's layout already); a column with no NULL in the rows
  * exported has none (buffer NULL, null_count 0). A zero-copy column of a batch that does not start at row 0 has `offset` set

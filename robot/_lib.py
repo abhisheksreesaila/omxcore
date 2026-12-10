@@ -867,7 +867,11 @@ class Result(_Handle):
 
     def column_data(self, c: int) -> int:
         """The address of the engine's own storage of column c (`omx_result_column_data`): what a zero-copy Arrow buffer points at."""
-        return lib().omx_result_column_data(self._live(), int(c)) or 0
+        h, c = self._live(), int(c)
+        n = len(self.column_names)
+        if not 0 <= c < n:
+            raise ArgError(f"column {c}: the result has {n} columns")
+        return lib().omx_result_column_data(h, c) or 0
 
 
 def result_from_arrow(data) -> Result:

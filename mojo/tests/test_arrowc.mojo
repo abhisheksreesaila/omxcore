@@ -169,6 +169,7 @@ def test_chunks() raises:
     expect(buf(kid(b, 6, 4), 0) == t._table[].cols[4].validity_address() + 1 and w(kid(b, 6, 4), 1) == 1, "BOOL rows 8 .. 11")
     release_array(b)
     var raised = False
+    Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b + 8 * 8)[0] = 12345   # a stale release word: the refusal must clear it
     try:
         export_array(t, b, 15, 9)
     except:
