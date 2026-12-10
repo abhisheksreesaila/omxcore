@@ -214,12 +214,8 @@ def test_cropped_dimensions_and_bt709_fullrange(tmp_path: Path, codec_name: str,
     assert mad.max() <= 3.0, f"{tag} cropped BT.709 full-range MAD {mad}"
 
 
-@pytest.mark.parametrize("codec_name,tag,info_codec", [("libx264", "avc1", "h264"), ("libx265", "hvc1", "hevc")])
-def test_lerobot_dataset_decodes_h264_and_hevc_on_gpu(tmp_path: Path, codec_name: str, tag: str, info_codec: str):
-    """End-to-end robot.open(ds).decode(...) on a LeRobot v3 dataset whose camera MP4 is H.264 or HEVC."""
-    if not _lib.nvdec_available():
-        pytest.skip("NVDEC not available on this machine")
-
+def _lerobot_dataset(tmp_path: Path, codec_name: str, tag: str, info_codec: str, drop=()) -> tuple[Path, Path]:
+    """A two-episode LeRobot v3 dataset over one H.264 / HEVC camera MP4; `drop`: episodes columns left out. Returns (folder, mp4)."""
     ds_dir = tmp_path / f"ds_{info_codec}"
     (ds_dir / "meta" / "episodes" / "chunk-000").mkdir(parents=True)
     (ds_dir / "data" / "chunk-000").mkdir(parents=True)
@@ -266,6 +262,7 @@ def test_lerobot_dataset_decodes_h264_and_hevc_on_gpu(tmp_path: Path, codec_name
         "videos/observation.images.top/from_timestamp": pa.array([0.0, 1.0], type=pa.float64()),
         "videos/observation.images.top/to_timestamp": pa.array([1.0, 2.0], type=pa.float64()),
     })
+    ep_tbl = ep_tbl.drop_columns(list(drop))
     pq.write_table(ep_tbl, ds_dir / "meta" / "episodes" / "chunk-000" / "file-000.parquet")
 
     f_tbl = pa.table({
@@ -279,12 +276,34 @@ def test_lerobot_dataset_decodes_h264_and_hevc_on_gpu(tmp_path: Path, codec_name
     })
     pq.write_table(f_tbl, ds_dir / "data" / "chunk-000" / "file-000.parquet")
 
+    return ds_dir, mp4
+
+
+@pytest.mark.parametrize("codec_name,tag,info_codec", [("libx264", "avc1", "h264"), ("libx265", "hvc1", "hevc")])
+def test_lerobot_dataset_decodes_h264_and_hevc_on_gpu(tmp_path: Path, codec_name: str, tag: str, info_codec: str):
+    """End-to-end robot.open(ds).decode(...) on a LeRobot v3 dataset whose camera MP4 is H.264 or HEVC."""
+    if not _lib.nvdec_available():
+        pytest.skip("NVDEC not available on this machine")
+
+    ds_dir, mp4 = _lerobot_dataset(tmp_path, codec_name, tag, info_codec)
     with robot.open(ds_dir) as ds:
         frames = ds.decode([(1, 0.2), (0, 0.5)], camera="observation.images.top", device="cuda")
         assert frames.on_gpu
         arr = frames.numpy()
     ref = _pyav_frames(mp4, [1.2, 0.5])
     assert _mad(arr, ref).max() <= 3.0
+
+
+def test_an_episodes_table_without_to_timestamp_refuses_decode(tmp_path: Path):
+    """F-233b review: a reader whose episodes lack `videos/<cam>/to_timestamp` opens, and the first decode that needs the episode's end
+    raises a format error naming the column (Dataset._vto_err); it must never decode as if the end were 0."""
+    if not _lib.nvdec_available():
+        pytest.skip("NVDEC not available on this machine")
+    ds_dir, _ = _lerobot_dataset(tmp_path, "libx264", "avc1", "h264", drop=["videos/observation.images.top/to_timestamp"])
+    with robot.open(ds_dir) as ds:
+        assert ds.episodes.num_rows == 2                               # the open itself is fine
+        with pytest.raises(errors.FormatError, match="videos/observation.images.top/to_timestamp"):
+            ds.decode([(1, 0.2)], camera="observation.images.top", device="cuda")
 
 
 def test_no_gpu_h264_gives_clear_no_gpu_error(tmp_path: Path):

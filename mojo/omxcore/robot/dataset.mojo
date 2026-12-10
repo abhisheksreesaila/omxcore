@@ -518,14 +518,9 @@ struct Dataset(Movable):
         return path
 
     def video_span(self, camera: String, episode: Int) raises -> Tuple[Float64, Float64]:
-        """The episode's first and last time in its MP4 file (LeRobot: from_timestamp and to_timestamp)."""
+        """The episode's first and last time in its MP4 file (the reader's video refs; LeRobot: from_timestamp and to_timestamp)."""
         var r = self.episode_row(episode)
-        var k = -1
-        for i in range(len(self.cameras)):
-            if self.cameras[i] == camera:
-                k = i
-        if k < 0:
-            raise fail(OMX_E_FORMAT, "column `videos/" + camera + "/from_timestamp` not found")
+        var k = self.camera_index(camera)                              # the one camera lookup (an unknown camera: OMX_E_ARG, naming the ones there are)
         if self._vto_err[k].byte_length() > 0:
             raise fail(OMX_E_FORMAT, self._vto_err[k])
         return (self._vfrom[k][r], self._vto[k][r])
@@ -660,7 +655,7 @@ def _time_in_file(ds: Dataset, camera: String, episode: Int, t: Float64) raises 
 def _same_size(d: _DecP, path: String, camera: String, h: Int, w: Int) raises:
     if d[].width() != w or d[].height() != h:
         raise fail(OMX_E_FORMAT, "frames: `" + path + "` holds " + String(d[].width()) + "x" + String(d[].height()) + " pictures, `" + camera + "` is " +
-                    String(w) + "x" + String(h) + " (meta/info.json, or the call's first file): one call returns frames of one size")
+                    String(w) + "x" + String(h) + " (the reader's stated size, or the call's first file): one call returns frames of one size")
 
 
 def frames(mut ds: Dataset, episode: Int, times: List[Float64], camera: String, ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:

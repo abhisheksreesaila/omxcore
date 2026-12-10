@@ -67,7 +67,7 @@ def _static_record(msg: String) -> Int:
 
 
 def _key_init() -> _OPQ:
-    var p = unsafe_alloc[UInt64](_NAMES + 1)    # [0] pthread_key_t: unsigned int on Linux, unsigned long on macOS
+    var p = unsafe_alloc[UInt64](_NAMES + 2)    # [0] pthread_key_t: unsigned int on Linux, unsigned long on macOS; [_NAMES + 1]: 1 once it exists
     p[0] = 0
     p[1] = UInt64(_static_record("out of memory (the error message could not be copied)"))
     p[2] = UInt64(_static_record(""))
@@ -76,7 +76,8 @@ def _key_init() -> _OPQ:
         p[4 + i] = UInt64(_static_c(code_name(Int32(-i))))
     p[_NAMES] = UInt64(_static_c("OMX_E_UNKNOWN"))
     var f = _free_message
-    _ = external_call["pthread_key_create", Int32](Int(p), UnsafePointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
+    var rc = external_call["pthread_key_create", Int32](Int(p), UnsafePointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
+    p[_NAMES + 1] = UInt64(1 if rc == 0 else 0)   # no key (EAGAIN / ENOMEM): word 0 is not ours, never pass it to pthread_*specific
     return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(p)))
 
 
@@ -118,8 +119,14 @@ def _c_string(s: String) -> Int:
     return p
 
 
+def _key_ok() -> Bool:
+    return _static_word(_NAMES + 1) == 1
+
+
 def _get_message(key: Int) -> Int:
-    """The thread's error record (0 when no call on it has failed)."""
+    """The thread's error record (0 when no call on it has failed, or when the key could not be made)."""
+    if not _key_ok():
+        return 0
     comptime if CompilationTarget.is_macos():
         return external_call["pthread_getspecific", Int](UInt64(key))
     else:
@@ -148,10 +155,16 @@ def _set_failure(code: Int32, msg: String, hint: String, needed: Int, available:
         p = _static_word(1)
     else:
         _write_record(p, msg, hint, needed, available, max_frames)
-    comptime if CompilationTarget.is_macos():
-        _ = external_call["pthread_setspecific", Int32](UInt64(key), p)
-    else:
-        _ = external_call["pthread_setspecific", Int32](UInt32(key), p)
+    var rc: Int32 = 1
+    if _key_ok():
+        comptime if CompilationTarget.is_macos():
+            rc = external_call["pthread_setspecific", Int32](UInt64(key), p)
+        else:
+            rc = external_call["pthread_setspecific", Int32](UInt32(key), p)
+    if rc != 0:                                   # not stored: the thread keeps `old`, so free the new record, never `old`
+        if _owned(p):
+            external_call["free", NoneType](p)
+        return code
     if _owned(old):
         external_call["free", NoneType](old)
     return code

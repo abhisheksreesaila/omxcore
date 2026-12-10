@@ -23,11 +23,10 @@ Arguments are checked here before the engine sees them, so each status names its
 its words; an error of the shared engine below robot/ (no prefix) gets the code the call names for it (OMX_E_FAILED past
 the checks, OMX_E_FORMAT while opening a file), and a query's errors are coded by `sql_failure`.
 """
-from std.ffi import external_call, _get_global
+from std.ffi import external_call
 from std.math import ceildiv
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
-from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
 from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
@@ -46,12 +45,11 @@ from omxcore.sql import parse_query, query_files, lower_ascii
 from omxcore.parquet import read_parquet, scan_parquet, ParquetScan, physical_memory
 from omxcore.csv import read_csv, CsvOptions
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
-from omxcore.gpu import gpu_budget_override
 from omxcore.robot.dataset import frames_that_fit
 from omxcore.robot.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                                   OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN, failure,
                                   sql_failure, budget_hint)
-from _handles import (_I64, _U8, _OPQ, _owned, _static_word, _c_string, _get_message, _key, _set_error, _runtime, _c_text,
+from _handles import (_I64, _U8, _owned, _static_word, _c_string, _get_message, _key, _set_error, _runtime, _c_text,
                       _put_box, _free_box, _set_failure, _record, _status_name, _HDR)
 from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json)   # F-238

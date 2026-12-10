@@ -38,10 +38,9 @@ from std.memory import Pointer, UnsafePointer
 from std.time import perf_counter_ns
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
 from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
-from ...bind import Catalog
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
-from ..dataset import Dataset, _LazyState, frames, frames_at, frames_of_files, _peak_of, MAX_DECODERS
+from ..dataset import Dataset, _LazyState, frames, frames_at      # frames / frames_at: re-exported (F-233b: the old names keep working)
 from ..errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 
