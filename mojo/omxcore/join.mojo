@@ -479,15 +479,19 @@ def count_query(catalog: Catalog, q: BoundQuery, t: Int) -> BoundQuery:
 
 def with_probe_filter(q: BoundQuery, t: Int) -> BoundQuery:
     """The query with side `t`'s own conjuncts added to the filter that runs on the joined rows: the probe side is read unfiltered and the pipeline applies
-    its filter (no filtered copy of it is written)."""
+    its filter (no filtered copy of it is written). When the join also has cross-table predicates (`q.where >= 0`), the probe conjuncts come first with
+    `where_split = True` so PM_SPLIT evaluates them before probing."""
     var q2 = copy_query(q)
     var conj = q.conj_l.copy() if t == 0 else q.conj_r.copy()
-    for c in conj:
-        if q2.where < 0:
-            q2.where = c
-        else:
-            q2.rexprs.append(BExpr(B_AND, BOOL.value, 0, q2.where, c, 0, "", 0, 0))
-            q2.where = len(q2.rexprs) - 1
+    if len(conj) == 0:
+        return q2^
+    var pw = _and_chain(q2, conj, 0, len(conj))
+    if q2.where < 0:
+        q2.where = pw
+    else:
+        q2.rexprs.append(BExpr(B_AND, BOOL.value, 0, pw, q2.where, 0, "", 0, 0))
+        q2.where = len(q2.rexprs) - 1
+        q2.where_split = True
     return q2^
 
 

@@ -15,6 +15,8 @@ call these.
 - `gather_join` makes the joined table from the pairs: the carried columns of each side at its rows, gathered in parallel.
 """
 from std.memory.alloc import unsafe_alloc
+from std.ffi import external_call
+from std.bit import pop_count, count_trailing_zeros
 from .table import Table, SharedTable, Column, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
 from .holistic import float_key
 from .gpu import human_bytes
@@ -68,12 +70,24 @@ struct JoinKeys(Movable):
     var bo_addr: Int                 # (a `ok` address of 0: every row may match)
     var pk_addr: Int
     var po_addr: Int
+    var pack2_col0: Int              # >= 0 when 2 plain probe columns are packed as (c0 - lo0) + (c1 - lo1) * span0
+    var pack2_col1: Int
+    var pack2_lo0: Int64
+    var pack2_span0: UInt64
+    var pack2_lo1: Int64
+    var pack2_span1: UInt64
 
     def __init__(out self):
         self.bk_addr = 0
         self.bo_addr = 0
         self.pk_addr = 0
         self.po_addr = 0
+        self.pack2_col0 = -1
+        self.pack2_col1 = -1
+        self.pack2_lo0 = 0
+        self.pack2_span0 = 0
+        self.pack2_lo1 = 0
+        self.pack2_span1 = 0
         self.bkeys = List[Int64]()
         self.bok = List[UInt8]()
         self.pkeys = List[Int64]()
@@ -219,7 +233,7 @@ def _ok_bytes(t: SharedTable, c: Int, mut ok: List[UInt8]) -> Int:
     return Int(ok.unsafe_ptr())
 
 
-def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[Int], mut keys: JoinKeys, threads: Int) raises -> Bool:
+def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[Int], mut keys: JoinKeys, threads: Int, defer_probe_pack2: Bool = False) raises -> Bool:
     """Several key columns that need no change (integers or decimals of one scale, dates, bools) and have no NULL: packed into one int64 straight
     from the columns, in parallel slices (the build side's ranges, then both sides' keys). False when the columns are not that plain or the ranges
     do not fit 2^62 values (the general path takes over)."""
@@ -278,13 +292,8 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
         strides.append(product)
         product *= span
     keys.bkeys = List[Int64](unsafe_uninit_length=nb)
-    keys.pkeys = List[Int64](unsafe_uninit_length=np)
-    keys.pok = List[UInt8](unsafe_uninit_length=np)
     var bk = keys.bkeys.unsafe_ptr()
-    var pk = keys.pkeys.unsafe_ptr()
-    var po = keys.pok.unsafe_ptr()
     var TB = max(1, min(threads if threads > 0 else core_count(), nb // 65536 + 1))
-    var TP = max(1, min(threads if threads > 0 else core_count(), np // 65536 + 1))
 
     def build_keys(t: Int) {imm}:
         var a = nb * t // TB
@@ -297,6 +306,27 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
             var st = strides[j]
             for i in range(a, b):
                 bk[i] = Int64(UInt64(bk[i]) + UInt64(src[i] - lo) * st)
+
+    par_n(build_keys, TB, TB)
+    if nk == 2:
+        keys.pack2_col0 = pcols[0]
+        keys.pack2_col1 = pcols[1]
+        keys.pack2_lo0 = los[0]
+        keys.pack2_span0 = spans[0]
+        keys.pack2_lo1 = los[1]
+        keys.pack2_span1 = spans[1]
+    keys.layout = String(nk) + " keys packed into one int64 (" + String(product) + " combinations)"
+    keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
+    keys.bo_addr = 0
+    if defer_probe_pack2 and nk == 2:
+        keys.pk_addr = 0
+        keys.po_addr = 0
+        return True
+    keys.pkeys = List[Int64](unsafe_uninit_length=np)
+    keys.pok = List[UInt8](unsafe_uninit_length=np)
+    var pk = keys.pkeys.unsafe_ptr()
+    var po = keys.pok.unsafe_ptr()
+    var TP = max(1, min(threads if threads > 0 else core_count(), np // 65536 + 1))
 
     def probe_keys(t: Int) {imm}:
         var a = np * t // TP
@@ -316,17 +346,54 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
                 else:
                     pk[i] = Int64(UInt64(pk[i]) + d * st)
 
-    par_n(build_keys, TB, TB)
     par_n(probe_keys, TP, TP)
-    keys.layout = String(nk) + " keys packed into one int64 (" + String(product) + " combinations)"
-    keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
     keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
-    keys.bo_addr = 0
     keys.po_addr = Int(keys.pok.unsafe_ptr())
     return True
 
 
-def normalize_keys(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[Int], mut keys: JoinKeys, threads: Int = 0) raises:
+def materialize_probe_pack2(mut keys: JoinKeys, pt: SharedTable, threads: Int = 0):
+    """Materializes deferred 2-key packed probe arrays on CPU if a GPU fused join fell back to CPU."""
+    if keys.pk_addr != 0 or keys.pack2_col0 < 0:
+        return
+    var np = pt.rows()
+    keys.pkeys = List[Int64](unsafe_uninit_length=np)
+    keys.pok = List[UInt8](unsafe_uninit_length=np)
+    if np == 0:
+        keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
+        keys.po_addr = Int(keys.pok.unsafe_ptr())
+        return
+    var s0 = Int(pt.values(keys.pack2_col0).unsafe_ptr())
+    var s1 = Int(pt.values(keys.pack2_col1).unsafe_ptr())
+    var lo0 = keys.pack2_lo0
+    var sp0 = keys.pack2_span0
+    var lo1 = keys.pack2_lo1
+    var sp1 = keys.pack2_span1
+    var pk = keys.pkeys.unsafe_ptr()
+    var po = keys.pok.unsafe_ptr()
+    var TP = max(1, min(threads if threads > 0 else core_count(), np // 65536 + 1))
+
+    def work(t: Int) {imm}:
+        var c0 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=s0)
+        var c1 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=s1)
+        var a = np * t // TP
+        var b = np * (t + 1) // TP
+        for i in range(a, b):
+            var d0 = UInt64(c0[i] - lo0)
+            var d1 = UInt64(c1[i] - lo1)
+            if d0 >= sp0 or d1 >= sp1:
+                pk[i] = 0
+                po[i] = 0
+            else:
+                pk[i] = Int64(d0 + d1 * sp0)
+                po[i] = 1
+
+    par_n(work, TP, TP)
+    keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
+    keys.po_addr = Int(keys.pok.unsafe_ptr())
+
+
+def normalize_keys(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[Int], mut keys: JoinKeys, threads: Int = 0, defer_probe_pack2: Bool = False) raises:
     """The keys of the build side `bt` and the probe side `pt`, columns `bcols[j]` and `pcols[j]` being compared pairwise."""
     var nk = len(bcols)
     if bt.rows() >= (1 << 31) or pt.rows() >= (1 << 31):
@@ -344,7 +411,7 @@ def normalize_keys(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: Li
             keys.po_addr = _ok_bytes(pt, pcols[0], keys.pok)
             keys.layout = "one key (the column itself)"
             return
-    if nk > 1 and _pack_plain(bt, pt, bcols, pcols, keys, threads):
+    if nk > 1 and _pack_plain(bt, pt, bcols, pcols, keys, threads, defer_probe_pack2):
         return
     var bvals = List[List[Int64]]()
     var boks = List[List[UInt8]]()
@@ -773,7 +840,21 @@ struct JoinSide(Movable):
         return self.kept
 
 
-def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a: Int, threads: Int):
+def _copy_i64_par(src: Int, dst: Int, n: Int, threads: Int):
+    if n <= 0:
+        return
+    var tasks = max(1, min(threads if threads > 0 else core_count(), n // 65536 + 1))
+
+    def work(t: Int) {imm}:
+        var a = n * t // tasks
+        var b = n * (t + 1) // tasks
+        if b > a:
+            _ = external_call["memcpy", Int](dst + a * 8, src + a * 8, (b - a) * 8)
+
+    par_n(work, tasks, tasks)
+
+
+def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a: Int, threads: Int, may_be_neg: Bool = True):
     """dst[i] = src[rows[i]] (and the NULL byte from the validity bits), over slices of the rows in parallel. A row number of -1 (a LEFT join's
     unmatched row) is a NULL: the value 0 and a NULL byte."""
     var tasks = max(1, min(threads if threads > 0 else core_count(), n // 32768 + 1))
@@ -784,9 +865,13 @@ def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a:
         var dst = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=dst_a)
         var a = n * t // tasks
         var b = n * (t + 1) // tasks
-        for i in range(a, b):
-            var r = Int(rows[i])
-            dst[i] = s[r] if r >= 0 else 0
+        if may_be_neg:
+            for i in range(a, b):
+                var r = Int(rows[i])
+                dst[i] = s[r] if r >= 0 else 0
+        else:
+            for i in range(a, b):
+                dst[i] = s[Int(rows[i])]
         if nul_a != 0:
             var nd = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=nul_a)
             var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
@@ -803,7 +888,7 @@ def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a:
 
 
 def gather_join(left: JoinSide, right: JoinSide, pairs: JoinPairs, left_builds: Bool, threads: Int, outer: Bool = False,
-                names: List[String] = List[String]()) raises -> Table:
+                names: List[String] = List[String](), probe_identity: Bool = False) raises -> Table:
     """The joined table: the carried columns of the left side at its rows of the pairs, then the right side's (the build side's rows are the
     pairs' build rows, the probe side's the pairs' probe rows). `outer`: the build side's rows may be -1 (its columns are NULL there).
     `names` (F-204): the name of each carried column in order (the builder carries only the columns its plan reads, under the names of the
@@ -813,19 +898,30 @@ def gather_join(left: JoinSide, right: JoinSide, pairs: JoinPairs, left_builds: 
     var at = 0
     for side in range(2):
         ref sd = left if side == 0 else right
+        var is_build = (side == 0) == left_builds
+        var is_ident = probe_identity and (not is_build)
         var rows_a = (pairs.build_a if left_builds else pairs.probe_a) if side == 0 else (pairs.probe_a if left_builds else pairs.build_a)
         for c in sd.cols:
             var kind = sd.table.kind(c)
             var col = t.add_column(names[at] if len(names) > 0 else _unique_name(t, sd.table.name(c)), kind, scale=sd.table.scale(c))
             at += 1
             var vals = List[Int64](unsafe_uninit_length=n)
-            var has_nulls = sd.table.null_count(c) > 0 or (outer and (side == 0) == left_builds)       # outer: the build side's columns hold NULLs for unmatched rows
-            var nul = List[UInt8](length=n if has_nulls else 0, fill=0)
-            _gather_column(Int(sd.table.values(c).unsafe_ptr()), _valid_bits(sd.table, c), rows_a, n, Int(vals.unsafe_ptr()),
-                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads)
-            if kind == TEXT:                                          # the side's whole dictionary, codes unchanged (shared, not copied)
-                t.share_dictionary(col, sd.table, c)
-            _fill_column_owned(t.cols[col], vals^, nul^)
+            if is_ident:
+                _copy_i64_par(Int(sd.table.values(c).unsafe_ptr()), Int(vals.unsafe_ptr()), n, threads)
+                t.cols[col].values = vals^
+                if sd.table.null_count(c) > 0:
+                    t.cols[col].validity = sd.table._table[].cols[c].validity.copy()
+                    t.cols[col].nulls = sd.table.null_count(c)
+                if kind == TEXT:
+                    t.share_dictionary(col, sd.table, c)
+            else:
+                var has_nulls = sd.table.null_count(c) > 0 or (outer and is_build)       # outer: the build side's columns hold NULLs for unmatched rows
+                var nul = List[UInt8](length=n if has_nulls else 0, fill=0)
+                _gather_column(Int(sd.table.values(c).unsafe_ptr()), _valid_bits(sd.table, c), rows_a, n, Int(vals.unsafe_ptr()),
+                               Int(nul.unsafe_ptr()) if has_nulls else 0, threads, outer and is_build)
+                if kind == TEXT:                                          # the side's whole dictionary, codes unchanged (shared, not copied)
+                    t.share_dictionary(col, sd.table, c)
+                _fill_column_owned(t.cols[col], vals^, nul^)
     return t^
 
 
@@ -943,6 +1039,159 @@ def compact_side(side: JoinSide, threads: Int) raises -> JoinSide:
     for k in side.key_cols:
         for j in range(len(side.cols)):
             if side.cols[j] == k:
+                kc.append(j)
+                break
+    return JoinSide(out^.share(), cols^, kc^, False)
+
+
+def count_bitmask(mask_addr: Int, n: Int, threads: Int) -> Int:
+    """Parallel popcount of an `n`-bit packed UInt32 bitmask (bit (i & 31) of word i >> 5)."""
+    var nw = (n + 31) // 32
+    if nw == 0:
+        return 0
+    var tasks = max(1, min(threads if threads > 0 else core_count(), nw // 8192 + 1))
+    var counts = List[Int64](length=tasks, fill=0)
+    var cp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(counts.unsafe_ptr()))
+
+    def work(t: Int) {imm}:
+        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var lo = nw * t // tasks
+        var hi = nw * (t + 1) // tasks
+        var c = 0
+        for w in range(lo, hi):
+            c += Int(pop_count(mp[w]))
+        cp[t] = Int64(c)
+
+    par_n(work, tasks, tasks)
+    var tot = 0
+    for t in range(tasks):
+        tot += Int(counts[t])
+    return tot
+
+
+def extract_bitmask_ids(mask_addr: Int, n: Int, threads: Int) -> List[Int32]:
+    """Parallel exact-order extraction of passing row indices from an `n`-bit packed UInt32 bitmask."""
+    var nw = (n + 31) // 32
+    if nw == 0:
+        return List[Int32]()
+    var tasks = max(1, min(threads if threads > 0 else core_count(), nw // 8192 + 1))
+    var counts = List[Int64](length=tasks + 1, fill=0)
+    var cp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(counts.unsafe_ptr()))
+
+    def count_w(t: Int) {imm}:
+        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var lo = nw * t // tasks
+        var hi = nw * (t + 1) // tasks
+        var c = 0
+        for w in range(lo, hi):
+            c += Int(pop_count(mp[w]))
+        cp[t + 1] = Int64(c)
+
+    par_n(count_w, tasks, tasks)
+    for t in range(tasks):
+        counts[t + 1] += counts[t]
+    var total = Int(counts[tasks])
+    if total == 0:
+        return List[Int32]()
+    var ids = List[Int32](unsafe_uninit_length=total)
+    var rp = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(ids.unsafe_ptr()))
+
+    def fill_w(t: Int) {imm}:
+        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var lo = nw * t // tasks
+        var hi = nw * (t + 1) // tasks
+        var at = Int(cp[t])
+        for w in range(lo, hi):
+            var bits = mp[w]
+            var base = w << 5
+            while bits != 0:
+                var tz = Int(count_trailing_zeros(bits))
+                rp[at] = Int32(base + tz)
+                at += 1
+                bits &= bits - 1
+
+    par_n(fill_w, tasks, tasks)
+    _ = counts^
+    return ids^
+
+
+def and_bitmask_bytes(mask_u32_addr: Int, byte_mask_addr: Int, n: Int, threads: Int):
+    """Bitwise-ANDs an `n`-bit packed UInt32 bitmask in-place with an `n`-bit little-endian UInt8 bitmask (e.g. runtime join filter / Frame overlay)."""
+    var full = n // 32
+    if full > 0:
+        var tasks = max(1, min(threads if threads > 0 else core_count(), full // 16384 + 1))
+
+        def work(t: Int) {imm}:
+            var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_u32_addr)
+            var bp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=byte_mask_addr)
+            var lo = full * t // tasks
+            var hi = full * (t + 1) // tasks
+            for w in range(lo, hi):
+                mp[w] &= bp[w]
+
+        par_n(work, tasks, tasks)
+    var rem = n & 31
+    if rem > 0:
+        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_u32_addr)
+        var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=byte_mask_addr)
+        var nbytes = (rem + 7) // 8
+        var tail = UInt32(0)
+        for j in range(nbytes):
+            tail |= UInt32(bp[full * 4 + j]) << UInt32(j * 8)
+        mp[full] &= tail
+
+
+def unpack_bitmask_to_flags(mask_addr: Int, flags_addr: Int, n: Int, threads: Int):
+    """Unpacks an `n`-bit packed UInt32 bitmask into `n` UInt8 flag bytes in parallel."""
+    var nw = (n + 31) // 32
+    if nw == 0:
+        return
+    var tasks = max(1, min(threads if threads > 0 else core_count(), nw // 8192 + 1))
+
+    def work(t: Int) {imm}:
+        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var fp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=flags_addr)
+        var lo = nw * t // tasks
+        var hi = nw * (t + 1) // tasks
+        for w in range(lo, hi):
+            var bits = mp[w]
+            var base = w << 5
+            if bits == 0:
+                continue
+            var lim = min(32, n - base)
+            for b in range(lim):
+                if ((bits >> UInt32(b)) & 1) != 0:
+                    fp[base + b] = 1
+
+    par_n(work, tasks, tasks)
+
+
+def compact_side_from_bitmask(table: SharedTable, src_cols: List[Int], src_key_cols: List[Int], mask_addr: Int, threads: Int) raises -> JoinSide:
+    """Gathers passing rows directly from a GPU-produced packed UInt32 bitmask into a compact JoinSide (zero UInt8 flag allocation)."""
+    var n = table.rows()
+    var rows = extract_bitmask_ids(mask_addr, n, threads)
+    var m = len(rows)
+    var out = Table.empty()
+    var cols = List[Int]()
+    var kc = List[Int]()
+    for j in range(len(src_cols)):
+        var c = src_cols[j]
+        var kind = table.kind(c)
+        var col = out.add_column(table.name(c), kind, scale=table.scale(c))
+        cols.append(j)
+        var vals = List[Int64](unsafe_uninit_length=m)
+        var has_nulls = table.null_count(c) > 0
+        var nul = List[UInt8](length=m if has_nulls else 0, fill=0)
+        if m > 0:
+            _gather_column(Int(table.values(c).unsafe_ptr()), _valid_bits(table, c), Int(rows.unsafe_ptr()), m, Int(vals.unsafe_ptr()),
+                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads)
+        if kind == TEXT:
+            out.share_dictionary(col, table, c)
+        _fill_column_owned(out.cols[col], vals^, nul^)
+    _ = rows^
+    for k in src_key_cols:
+        for j in range(len(src_cols)):
+            if src_cols[j] == k:
                 kc.append(j)
                 break
     return JoinSide(out^.share(), cols^, kc^, False)

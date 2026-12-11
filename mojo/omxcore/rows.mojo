@@ -24,13 +24,15 @@ from .frame import text_ranks, _radix_order
 from .job import JobCtl, STAGE_AGGREGATE, STAGE_FINISH, STAGE_SORT, STAGE_WRITE      # F-175
 from .sortspill import SpillSort, run_row_cap, sort_budget_bytes      # F-167
 from .parquet import ParquetWriter, WRITE_BUDGET
-from .query import Program, MAGIC, SRC_WORDS, CTL_REG, OVERFLOW_MESSAGE, overflow_message
+from .query import Program, CPU, MAGIC, SRC_WORDS, CTL_REG, OVERFLOW_MESSAGE, overflow_message, _compact_registers, DT_I64, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_F2I
+from .gpu import DeviceTable, HAS_GPU, gpu_available
+from .kernels.pipeline_gpu import run_filter_mask_gpu, int_word_program_ok, APPLE_GPU, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS
 from .kernels._fpenv import core_count
 from .fan import ParTask, run_tasks
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, pipeline_keyed
 from .sql import sql_error
 from .bind import SqlSource, BoundQuery, SortKey, B_COL, B_LIT, SRC_FRAME, SRC_SCAN, pow10_checked
-from .joincore import JOIN_BUDGET_BYTES, build_budget_error
+from .joincore import JOIN_BUDGET_BYTES, build_budget_error, extract_bitmask_ids, unpack_bitmask_to_flags, and_bitmask_bytes
 from .planner import PhysicalPlan, PlannerOptions, commas
 from .sqlprog import SqlProgram, DictAccess, lower_rows, bkey, collect_columns
 from .sqleval import ValCol
@@ -137,6 +139,135 @@ def _flags_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: I
     return True
 
 
+
+def _gpu_filter_op_ok(op: Int) -> Bool:
+    return (op == OP_LOAD_CONST or op == OP_LOADI or op == OP_IADD or op == OP_ISUB or op == OP_IMUL or op == OP_AND or op == OP_OR or op == OP_NOT or
+            op == OP_SELECT or op == OP_ISNULL or op == OP_IDIV or op == OP_IMOD or op == OP_IMIN or op == OP_IMAX or op == OP_ICMP or
+            (op >= 20 and op <= 25) or op == OP_F2I or op == 11 or op == 37 or op == 47 or op == 48 or op == 49 or op == 56 or op == 19)
+
+
+def _find_dt_rows(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceTable]:
+    if Bool(opts.device_table) and opts.device_table.value().is_live() and opts.device_table.value().mirrors(t):
+        return opts.device_table.value()
+    for i in range(len(opts.device_tables)):
+        if opts.device_tables[i].is_live() and opts.device_tables[i].mirrors(t):
+            return opts.device_tables[i]
+    return None
+
+
+def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOptions, mask_addr: Int = 0) raises -> Optional[List[UInt32]]:
+    """Wave 2C: Evaluates `sp.p.pred` on a GPU-resident table in 1 pass, returning a packed UInt32 bitmask
+    (1 bit per row, exact input row order), or None to fall back to CPU."""
+    comptime if HAS_GPU:
+        var n = chunk.rows()
+        if opts.device == CPU or n < 262_144:
+            return None
+        ref p = sp.p
+        if p.has_float or p.repro or p.pred_reg < 0 or len(p.pred) == 0:
+            return None
+        for d in p.dtypes:
+            if Int(d) == DT_F64:
+                return None
+        for i in range(len(p.pred) // 5):
+            if not _gpu_filter_op_ok(Int(p.pred[i * 5])):
+                return None
+        var dt_opt = _find_dt_rows(chunk, opts)
+        if not dt_opt or not dt_opt.value().is_resident():
+            return None
+        if not gpu_available():
+            return None
+        var dt = dt_opt.value()
+        var ctx = dt.context()
+        var ins = p.pred.copy()
+        var comp = _compact_registers(p.pred_reg, ins)
+        var n_regs = comp[0]
+        var code = List[Int32]()
+        var header: List[Int] = [MAGIC, n_regs, 0, len(p.pred) // 5, 0, 0, comp[1], len(p.cols), 0, 0, 0, 0, 0, 0, 0, 0]
+        for h in header:
+            code.append(Int32(h))
+        code.extend(ins^)
+        comptime if APPLE_GPU:
+            if not int_word_program_ok(code, (len(code) - GPU_HDR) // 5, len(p.pred) // 5):
+                return None
+        var consts = List[Float64](length=GPU_MAX_CONSTS, fill=0.0)
+        for k in range(len(p.consts)):
+            consts[k] = Float64(from_bits=UInt64(p.consts[k]))
+        var dtypes = p.dtypes.copy()
+        if len(dtypes) == 0:
+            dtypes.append(DT_I64)
+        var n_words = (n + 31) // 32
+        var n_blocks = max(ctx.default_device_info.sm_count, 1)
+        try:
+            var need_omask = False
+            for c in p.cols:
+                if c == -4_000_000:
+                    need_omask = True
+                    break
+            var omask_bytes = (n + 7) // 8 if (need_omask and mask_addr != 0) else 8
+            var d_omask = ctx.enqueue_create_buffer[DType.uint8](omask_bytes)
+            var omask_dev = 0
+            if need_omask and mask_addr != 0:
+                ctx.enqueue_copy(dst_buf=d_omask, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=mask_addr))
+                omask_dev = Int(d_omask.unsafe_ptr())  # lifetime: ok (`d_omask` kept alive past ctx.synchronize)
+            var cols = List[Int64]()
+            for c in p.cols:
+                if c >= 0:
+                    cols.append(Int64(dt.data_address(c)))
+                elif c == -1_000_000 or c == -5_000_000:
+                    cols.append(0)
+                elif c == -4_000_000:
+                    cols.append(Int64(omask_dev))
+                else:
+                    cols.append(Int64(dt.validity_address(-1 - c)))
+            if len(cols) == 0:
+                cols.append(0)
+            var d_code = ctx.enqueue_create_buffer[DType.int32](len(code))
+            var d_consts = ctx.enqueue_create_buffer[DType.float64](GPU_MAX_CONSTS)
+            var d_cols = ctx.enqueue_create_buffer[DType.int64](len(cols))
+            var d_dt = ctx.enqueue_create_buffer[DType.int32](len(dtypes))
+            var d_sb = ctx.enqueue_create_buffer[DType.uint8](max(len(sp.set_bytes), 8))
+            var d_sm = ctx.enqueue_create_buffer[DType.int64](max(len(sp.set_meta), 4))
+            var d_mask = ctx.enqueue_create_buffer[DType.uint32](n_words)
+            var d_ovf = ctx.enqueue_create_buffer[DType.int64](1)
+            ctx.enqueue_copy(dst_buf=d_code, src_ptr=code.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_consts, src_ptr=consts.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_cols, src_ptr=cols.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_dt, src_ptr=dtypes.unsafe_ptr())
+            if len(sp.set_bytes) > 0:
+                ctx.enqueue_copy(dst_buf=d_sb, src_ptr=sp.set_bytes.unsafe_ptr())
+            else:
+                ctx.enqueue_memset(d_sb, 0)
+            if len(sp.set_meta) > 0:
+                ctx.enqueue_copy(dst_buf=d_sm, src_ptr=sp.set_meta.unsafe_ptr())
+            else:
+                ctx.enqueue_memset(d_sm, 0)
+            ctx.enqueue_memset(d_ovf, 0)
+            var rc = run_filter_mask_gpu(
+                ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_sb.unsafe_ptr()), Int(d_sm.unsafe_ptr()),
+                Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), n,
+                Int(d_mask.unsafe_ptr()), n_regs, len(code), n_blocks, Int(d_ovf.unsafe_ptr()))
+            if rc != 0:
+                return None
+            var mask = List[UInt32](unsafe_uninit_length=n_words)
+            var ovf = List[Int64](length=1, fill=0)
+            ctx.enqueue_copy(dst_ptr=mask.unsafe_ptr(), src_buf=d_mask)
+            ctx.enqueue_copy(dst_ptr=ovf.unsafe_ptr(), src_buf=d_ovf)
+            ctx.synchronize()
+            _ = d_omask^, d_code^, d_consts^, d_cols^, d_dt^, d_sb^, d_sm^, d_mask^, d_ovf^
+            _ = code^, consts^, cols^, dtypes^
+            if ovf[0] != 0:
+                if mask_addr != 0:
+                    return None
+                raise Error(overflow_message(p.conv_text()))
+            return mask^
+        except e:
+            var msg = String(e)
+            if msg == OVERFLOW_MESSAGE or msg.startswith("a value could not be converted"):
+                raise e^
+            return None
+    return None
+
+
 def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions) raises:
     """F-205: the row query's filter over a plain table (or a Frame's shared rows, unchanged rows only), one flag byte a row at `opts.keep_at`
     (1: the row passes, a row the Frame's mask hides stays 0). No row is collected, no column is copied."""
@@ -146,6 +277,14 @@ def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions
     var chunk = _load_chunk(src, ch, 0)
     var n = chunk.rows()
     if n == 0:
+        return
+    var gm = try_gpu_filter_bitmask(chunk, sp, opts, ch.mask_addr)
+    if gm:
+        var mask = gm.take()
+        if ch.mask_addr != 0:
+            and_bitmask_bytes(Int(mask.unsafe_ptr()), ch.mask_addr, n, opts.threads)
+        unpack_bitmask_to_flags(Int(mask.unsafe_ptr()), opts.keep_at, n, opts.threads)
+        _ = mask^
         return
     ref p = sp.p
     var run = KernelRun(p, sp.set_bytes, sp.set_meta, chunk, ch.mask_addr)
@@ -934,7 +1073,22 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
             var end = min(n_rows, at + step)
             if sorting and len(cols[0].v) > 0 and len(cols[0].v) + (end - at) > cap:
                 _spill_run(spill, cols, ords, rows_in, q, items, opts, dicts)
-            var rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji)
+            var rc: RowChunk
+            if not fji and at == 0 and end == n_rows and len(sp.row_vregs) == 0:
+                var gm = try_gpu_filter_bitmask(chunk, sp, opts, ch.mask_addr)
+                if gm:
+                    var mask = gm.take()
+                    if ch.mask_addr != 0:
+                        and_bitmask_bytes(Int(mask.unsafe_ptr()), ch.mask_addr, n_rows, opts.threads)
+                    var gids = extract_bitmask_ids(Int(mask.unsafe_ptr()), n_rows, opts.threads)
+                    _ = mask^
+                    rc = RowChunk()
+                    rc.n = len(gids)
+                    rc.ids = gids^
+                else:
+                    rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji)
+            else:
+                rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji)
             if has_delta:
                 var is_d = ch.is_delta(i)
                 var rb = 0 if is_d else ch.row_base(i)

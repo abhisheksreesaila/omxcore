@@ -402,7 +402,7 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
     def remap(i: Int) {imm}:
         var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
         var mp = UnsafePointer[List[Int], MutAnyOrigin](unsafe_from_address=maps_addr)
-        var mptr = mp[i].unsafe_ptr()
+        var mptr = mp[i].unsafe_ptr()  # lifetime: ok (owned by `maps`, kept alive past par_n)
         for k in range(n * i // tasks, n * (i + 1) // tasks):
             outp[k] = Int64(mptr[Int(outp[k])])
 
@@ -410,7 +410,7 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
         remap(0)
     else:
         par_n(remap, tasks, tasks)
-    _ = maps.unsafe_ptr()
+    _ = maps^
     return words^
 
 

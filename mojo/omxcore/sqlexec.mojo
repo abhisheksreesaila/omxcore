@@ -20,7 +20,7 @@ from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
                     OVERFLOW_MESSAGE, overflow_message, CPU, GPU, AUTO, MAGIC, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT,
-                    OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
+                    OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, _no_front, _no_keys, pipeline_keyed
 from .kernels.hashagg_cpu import hash_aggregate
@@ -34,13 +34,18 @@ from .plan import LogicalPlan, build_plan, executable
 from .post import run_post
 from .join import (needed_columns, live_columns, side_query, joined_query, virtual_schema, all_needed, needed_after, table_of_column, filter_query, final_query, count_query,
                    with_probe_filter, final_needed, virtual_schema_multi, star_query)
-from .joincore import JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, unmatchable_not_null, join_pairs, select_rows, gather_join, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
+from .joincore import JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
 from .kernels.hashjoin_cpu import hj_build, JoinMap, MODE_BITS, PM_SEMI, PM_ANTI, PM_ANTI_NA, PM_NONE
 from .kargs import KernelRun
 from .winsql import plan_windows, finish_windows, point_wide_columns, fix_wide_columns, WIN_TABLE
 from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, pred_splits, FusedJoin, StageData, StreamStage, ProbeStream, chunk_join, stream_template, front_spec, jf_front
 from std.memory import ArcPointer
+from max.gpu.host import DeviceContext, DeviceBuffer
 from .gpu import DeviceTable, HAS_GPU, gpu_available
+from .kernels.pipeline_gpu import (run_pipeline_join_gpu, join_scratch_words, int_word_program_ok, APPLE_GPU,
+                                   MAX_JOIN_STAGES, JOIN_STAGE_WORDS, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS,
+                                   run_pipeline_hashed_gpu, run_gather_hashed_gpu, MAX_HASH_KEYS)
+from .query import _compact_registers_split, DT_I64
 from .rows import RowStage, prepare_rows, execute_rows, _Item
 from .sink import ResultSink                  # F-167
 from .vecsql import calls_dot, run_nearest, calls_vector_agg, run_vector_agg, lower_vector_scalars     # F-225 / F-245
@@ -1008,7 +1013,8 @@ def _gpu_op_ok(op: Int) -> Bool:
     """The integer instructions the builder's GPU kernel runs with the CPU's meaning (kernels_aot/pipeline_gpu.mojo)."""
     return (op == OP_LOAD_CONST or op == OP_LOADI or op == OP_IADD or op == OP_ISUB or op == OP_IMUL or op == OP_AND or op == OP_OR or op == OP_NOT or
             op == OP_SELECT or op == OP_ISNULL or op == OP_IDIV or op == OP_IMOD or op == OP_IMIN or op == OP_IMAX or op == OP_ICMP or
-            op == OP_AGG_ISUM or op == OP_AGG_IMIN or op == OP_AGG_IMAX or (op >= OP_LT and op <= OP_NE) or op == OP_F2I or op == OP_SUBF)
+            op == OP_AGG_ISUM or op == OP_AGG_IMIN or op == OP_AGG_IMAX or (op >= OP_LT and op <= OP_NE) or op == OP_F2I or op == OP_SUBF or
+            op == 37 or op == 47 or op == 48 or op == 49 or op == 56 or op == 19)
 
 
 def _bad_op(ins: List[Int32]) -> Int:
@@ -1023,12 +1029,11 @@ def _gpu_blocker(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     """Why the GPU programs cannot run this query's aggregate stage ("" when they can)."""
     if q.rows:
         return "a query without aggregates runs on the CPU"
-    if fj:
-        return "a join runs on the CPU"
-    if src.kind != SRC_TABLE:
+    if not fj and src.kind != SRC_TABLE:
         return "a " + ("frame" if src.kind == SRC_FRAME else "Parquet or CSV scan") + " runs on the CPU (the GPU runs a table)"
     if plan.group == G_HASHED:
-        return "hashed groups run on the CPU (the GPU kernel takes no groups or dense groups)"
+        if APPLE_GPU or plan.runs or plan.key_words() < 1 or plan.key_words() > MAX_HASH_KEYS:
+            return "hashed groups run on the CPU (sorted runs, too many keys, or Apple GPU)"
     if sp.p.mat or two_pass or q.fold_keys >= 0:
         return "count(DISTINCT), median, quantiles and min / max of TEXT run on the CPU"
     if sp.p.has_float or sp.p.repro:
@@ -1042,21 +1047,48 @@ def _gpu_blocker(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     return String()
 
 
-def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, opts: PlannerOptions, two_pass: Bool, fj: Bool) -> _Gpu:
+def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, opts: PlannerOptions, two_pass: Bool,
+                 fj: Optional[ArcPointer[FusedJoin]] = None) -> _Gpu:
     """CPU never touches the GPU. AUTO runs on the CPU unless a DeviceTable of this table is attached (its data is resident: uploading per query costs more than
     the CPU's answer), the table has `opts.gpu_min_rows` rows (the builder's rule) and the GPU programs run the query. GPU runs what the programs run, uploading
     the table for the query when none is attached. Everything else is the CPU with the reason."""
     var g = _Gpu(opts.device)
     if opts.device == CPU:
         return g^
+    var has_fj = Bool(fj)
+    if has_fj:
+        ref f = fj.value()[]
+        if Bool(f.stream) or len(f.stages) > MAX_JOIN_STAGES:
+            g.why = "a streamed or wide join runs on the CPU"
+            return g^
+        var blocker = _gpu_blocker(src, q, plan, sp, two_pass, True)
+        if blocker.byte_length() > 0:
+            g.why = blocker^
+            return g^
+        var found = _find_device_table(f.probe, opts)
+        if not found or not found.value().is_resident() or f.probe.rows() < 500_000:
+            g.why = "a join runs on the CPU"
+            return g^
+        comptime if HAS_GPU:
+            if not gpu_available():
+                g.why = "no GPU found"
+                return g^
+            g.use = True
+            g.uploaded = False
+        else:
+            g.why = "no GPU on this build"
+        return g^
     if opts.device == AUTO and src.kind == SRC_TABLE and src.rows() < opts.gpu_min_rows:
         g.why = "the table has " + String(src.rows()) + " rows, under the " + String(opts.gpu_min_rows) + " AUTO runs on the GPU"
         return g^
-    var blocker = _gpu_blocker(src, q, plan, sp, two_pass, fj)
+    var blocker = _gpu_blocker(src, q, plan, sp, two_pass, False)
     if blocker.byte_length() > 0:
         g.why = blocker^
         return g^
     var attached = _attached(src, opts)
+    if plan.group == G_HASHED and (not attached or src.rows() < 500_000):
+        g.why = "hashed groups on a non-resident or small table run on the CPU"
+        return g^
     if opts.device == AUTO and not attached:
         g.why = "no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query)"
         return g^
@@ -1071,9 +1103,18 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     return g^
 
 
+def _find_device_table(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceTable]:
+    if Bool(opts.device_table) and opts.device_table.value().is_live() and opts.device_table.value().mirrors(t):
+        return opts.device_table.value()
+    for i in range(len(opts.device_tables)):
+        if opts.device_tables[i].is_live() and opts.device_tables[i].mirrors(t):
+            return opts.device_tables[i]
+    return None
+
+
 def _attached(src: SqlSource, opts: PlannerOptions) -> Bool:
     """A live DeviceTable made from this source's table is attached."""
-    return Bool(opts.device_table) and src.kind == SRC_TABLE and opts.device_table.value().is_live() and opts.device_table.value().mirrors(src.table)
+    return src.kind == SRC_TABLE and Bool(_find_device_table(src.table, opts))
 
 
 def _side_opts(opts: PlannerOptions) -> PlannerOptions:
@@ -1136,12 +1177,18 @@ def _join_rows_out(opts: PlannerOptions, defer_probe: Int, lrows: Int, rrows: In
     return est
 
 
-def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu) raises:
+def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu, fj: Optional[ArcPointer[FusedJoin]] = None) raises:
     """The device copy of the table: the attached one, else the table is uploaded for this query (every column: `DeviceTable` takes a whole table). A table that
     does not fit stays unresident (it runs in pieces). A copy uploaded by an earlier run of this query (the 128-bit retry) is released first."""
     g.dt = None
-    if _attached(src, opts):
-        g.dt = opts.device_table.value()
+    if fj:
+        var found = _find_device_table(fj.value()[].probe, opts)
+        if found:
+            g.dt = found.value()
+        return
+    var found = _find_device_table(src.table, opts) if src.kind == SRC_TABLE else Optional[DeviceTable](None)
+    if found:
+        g.dt = found.value()
     else:
         g.dt = DeviceTable(src.table)
 
@@ -1154,15 +1201,340 @@ def _gpu_chunk(chunk: SharedTable, sp: SqlProgram, mut g: _Gpu, job: JobCtl) rai
         var none = List[UInt8]()
         var r = QueryResult()
         if dt.is_resident():
-            var got = _run_gpu(dt, chunk, sp.p, none, False, fb)
+            var got = _run_gpu(dt, chunk, sp.p, none, False, fb, sp.set_bytes, sp.set_meta)
             if not got:
                 g.declined = fb^
                 return None
             r = got.take()
         else:
-            r = _run_gpu_pieces(dt, chunk, sp.p, none, False, fb, job)
+            r = _run_gpu_pieces(dt, chunk, sp.p, none, False, fb, job, sp.set_bytes, sp.set_meta)
         g.ran = True
         return r^
+    return None
+
+
+def _is_gpu_resident(t: SharedTable, opts: PlannerOptions) -> Bool:
+    if not HAS_GPU or opts.device == CPU:
+        return False
+    var dt = _find_device_table(t, opts)
+    return Bool(dt) and dt.value().is_resident()
+
+
+def _ensure_fj_probe_keys(fj: Optional[ArcPointer[FusedJoin]], chunk: SharedTable, threads: Int):
+    if not fj:
+        return
+    ref fjv = fj.value()[]
+    if len(fjv.stages) > 0:
+        for s in range(len(fjv.stages)):
+            materialize_probe_pack2(fjv.stages[s].keys, chunk, threads)
+    else:
+        materialize_probe_pack2(fjv.keys, chunk, threads)
+
+
+def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
+                         opts: PlannerOptions, mut g: _Gpu) raises -> Optional[QueryResult]:
+    """Wave 2B: Runs a dense/global fused join (single inner/left/semi/anti or multi-dimension star) on the GPU
+    against a resident probe DeviceTable, uploading only compact JoinMaps and needed build-side columns."""
+    comptime if HAS_GPU:
+        ref p = sp.p
+        var n_stages = len(fj.stages) if len(fj.stages) > 0 else 1
+        if n_stages < 1 or n_stages > MAX_JOIN_STAGES or not g.dt.value().is_resident():
+            return None
+        var ctx = g.dt.value().context()
+        var split_mode = 0
+        if fj.pred_first and p.pred_reg >= 0 and pred_reads_probe_only(p, fj.n_probe_cols):
+            split_mode = 1
+        elif pred_splits(p, fj.n_probe_cols):
+            split_mode = 2
+        var ins = p.pred.copy()
+        ins.extend(p.body.copy())
+        ins.extend(p.aggs.copy())
+        var comp = _compact_registers_split(p.pred_reg, p.pre_reg, p.post_reg, ins)
+        var n_regs = comp[0]
+        var new_pred = comp[1]
+        var new_pre = comp[2]
+        var new_post = comp[3]
+        var code = List[Int32]()
+        var header: List[Int] = [MAGIC, n_regs, 0, len(p.pred) // 5, len(p.body) // 5, len(p.aggs) // 5,
+                                 new_pred, len(p.cols), 0, 0, 0, 0, 0, 0, 0, 0]
+        for h in header:
+            code.append(Int32(h))
+        code.extend(ins^)
+        var A = p.n_slots
+        var G = p.groups
+        var agg_base = (len(p.pred) + len(p.body)) // 5
+        comptime if APPLE_GPU:
+            if not int_word_program_ok(code, (len(code) - GPU_HDR) // 5, agg_base):
+                g.declined = "the Apple GPU join kernel runs integer programs only"
+                return None
+        var consts = List[Float64](length=GPU_MAX_CONSTS, fill=0.0)
+        for k in range(len(p.consts)):
+            consts[k] = Float64(from_bits=UInt64(p.consts[k]))
+        var ident = List[Float64](length=max(A, 1), fill=0.0)
+        for a in range(len(p.aggs) // 5):
+            var op = Int(p.aggs[a * 5])
+            var slot = Int(p.aggs[a * 5 + 1])
+            if op == OP_AGG_IMIN:
+                ident[slot] = Float64(from_bits=UInt64(Int64.MAX))
+            elif op == OP_AGG_IMAX:
+                ident[slot] = Float64(from_bits=UInt64(Int64.MIN))
+
+        # Keep all temporary GPU buffers alive until after ctx.synchronize()!
+        var u8_bufs = List[DeviceBuffer[DType.uint8]]()
+        var i32_bufs = List[DeviceBuffer[DType.int32]]()
+        var i64_bufs = List[DeviceBuffer[DType.int64]]()
+        var u64_bufs = List[DeviceBuffer[DType.uint64]]()
+        try:
+            # 1. Resolve/upload only referenced partner columns
+            var np = len(fj.partner)
+            var partner_data = List[Int](length=np, fill=0)
+            var partner_valid = List[Int](length=np, fill=0)
+            var need_pdata = List[Bool](length=np, fill=False)
+            var need_pvalid = List[Bool](length=np, fill=False)
+            for i in range(len(p.cols)):
+                var tc = p.cols[i]
+                var dt_i = Int(p.dtypes[i]) & 255
+                if dt_i == 7:
+                    if tc >= fj.n_probe_cols:
+                        need_pvalid[tc - fj.n_probe_cols] = True
+                elif tc >= fj.n_probe_cols:
+                    need_pdata[tc - fj.n_probe_cols] = True
+            for j in range(np):
+                if not need_pdata[j] and not need_pvalid[j]:
+                    continue
+                var ptbl = fj.partner_table[j]
+                var bc = fj.partner[j]
+                var pdt = _find_device_table(ptbl, opts)
+                if pdt and pdt.value().is_resident():
+                    partner_data[j] = pdt.value().data_address(bc)
+                    partner_valid[j] = pdt.value().validity_address(bc)
+                else:
+                    if need_pdata[j] and ptbl.rows() > 0:
+                        var b = ctx.enqueue_create_buffer[DType.int64](ptbl.rows())
+                        ctx.enqueue_copy(dst_buf=b, src_ptr=ptbl.values(bc).unsafe_ptr())
+                        partner_data[j] = Int(b.unsafe_ptr())
+                        i64_bufs.append(b^)
+                    if need_pvalid[j]:
+                        var va = ptbl._table[].cols[bc].validity_address()
+                        if va != 0 and ptbl.rows() > 0:
+                            var nb = (ptbl.rows() + 7) // 8 + 8
+                            var vb = ctx.enqueue_create_buffer[DType.uint8](nb)
+                            ctx.enqueue_copy(dst_buf=vb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=va))
+                            partner_valid[j] = Int(vb.unsafe_ptr())
+                            u8_bufs.append(vb^)
+
+            # 2. Build cols, dtypes, cstage
+            var cols = List[Int64]()
+            var cstage = List[Int32]()
+            for i in range(len(p.cols)):
+                var c = p.cols[i]
+                var dt_i = Int(p.dtypes[i]) & 255
+                if dt_i == 7:
+                    if c >= fj.n_probe_cols:
+                        cstage.append(Int32(fj.partner_stage[c - fj.n_probe_cols]))
+                    else:
+                        cstage.append(Int32(-1))
+                    cols.append(0)
+                elif c >= fj.n_probe_cols:
+                    var p_idx = c - fj.n_probe_cols
+                    cstage.append(Int32(fj.partner_stage[p_idx]))
+                    cols.append(Int64(partner_data[p_idx]))
+                elif c >= 0:
+                    cstage.append(Int32(-1))
+                    cols.append(Int64(g.dt.value().data_address(c)))
+                elif c == -1_000_000 or c == -5_000_000:
+                    cstage.append(Int32(-1))
+                    cols.append(0)
+                else:
+                    var tc = -1 - c
+                    if tc >= fj.n_probe_cols:
+                        var p_idx = tc - fj.n_probe_cols
+                        cstage.append(Int32(fj.partner_stage[p_idx]))
+                        cols.append(Int64(partner_valid[p_idx]))
+                    else:
+                        cstage.append(Int32(-1))
+                        cols.append(Int64(g.dt.value().validity_address(tc)))
+            if len(cols) == 0:
+                cols.append(0)
+                cstage.append(Int32(-1))
+            var dtypes = p.dtypes.copy()
+            if len(dtypes) == 0:
+                dtypes.append(DT_I64)
+
+            # 3. Upload stage JoinMaps and resolve probe key addresses
+            var stages_host = List[Int64](length=n_stages * JOIN_STAGE_WORDS, fill=0)
+            var is_star = len(fj.stages) > 0
+            for s in range(n_stages):
+                var m_arc = fj.stages[s].map if is_star else fj.map
+                ref m = m_arc[]
+                var pk_addr_s = fj.stages[s].keys.pk_addr if is_star else fj.keys.pk_addr
+                var po_addr_s = fj.stages[s].keys.po_addr if is_star else fj.keys.po_addr
+                var p2_c0 = fj.stages[s].keys.pack2_col0 if is_star else fj.keys.pack2_col0
+                var p2_c1 = fj.stages[s].keys.pack2_col1 if is_star else fj.keys.pack2_col1
+                var p2_lo0 = fj.stages[s].keys.pack2_lo0 if is_star else fj.keys.pack2_lo0
+                var p2_sp0 = fj.stages[s].keys.pack2_span0 if is_star else fj.keys.pack2_span0
+                var p2_lo1 = fj.stages[s].keys.pack2_lo1 if is_star else fj.keys.pack2_lo1
+                var p2_sp1 = fj.stages[s].keys.pack2_span1 if is_star else fj.keys.pack2_span1
+                var fmode_s = 0 if is_star else fj.fmode
+                var pk_dev = 0
+                var pk2_dev = 0
+                var po_dev = 0
+                var ok_is_bits = 0
+                if p2_c0 >= 0 and p2_c1 >= 0:
+                    pk_dev = g.dt.value().data_address(p2_c0)
+                    pk2_dev = g.dt.value().data_address(p2_c1)
+                else:
+                    var matched_col = -1
+                    for c in range(probe.columns()):
+                        if pk_addr_s == Int(probe.values(c).unsafe_ptr()):
+                            pk_dev = g.dt.value().data_address(c)
+                            matched_col = c
+                            break
+                    if pk_dev == 0 and pk_addr_s != 0 and probe.rows() > 0:
+                        var pkb = ctx.enqueue_create_buffer[DType.int64](probe.rows())
+                        ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                        pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        i64_bufs.append(pkb^)
+                    if po_addr_s != 0 and probe.rows() > 0:
+                        if matched_col >= 0 and probe._table[].cols[matched_col].validity_address() != 0:
+                            po_dev = g.dt.value().validity_address(matched_col)
+                            ok_is_bits = 1
+                        else:
+                            var pob = ctx.enqueue_create_buffer[DType.uint8](probe.rows())
+                            ctx.enqueue_copy(dst_buf=pob, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=po_addr_s))
+                            po_dev = Int(pob.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            u8_bufs.append(pob^)
+                var bm_dev = 0
+                if m.bitmap != 0 and m.span > 0:
+                    var nbm = (m.span + 7) // 8 + 8
+                    var bmb = ctx.enqueue_create_buffer[DType.uint8](nbm)
+                    ctx.enqueue_copy(dst_buf=bmb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.bitmap))
+                    bm_dev = Int(bmb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                    u8_bufs.append(bmb^)
+                var bl_dev = 0
+                if m.bloom != 0:
+                    var nbl = Int(m.bmask) + 1
+                    var blb = ctx.enqueue_create_buffer[DType.uint64](nbl)
+                    ctx.enqueue_copy(dst_buf=blb, src_ptr=UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=m.bloom))
+                    bl_dev = Int(blb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                    u64_bufs.append(blb^)
+                var dir_dev = 0
+                if m.mode == 1 and m.span > 0:
+                    var src_dir = m.u if m.unique else m.s
+                    if src_dir != 0:
+                        var db = ctx.enqueue_create_buffer[DType.int32](m.span)
+                        ctx.enqueue_copy(dst_buf=db, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=src_dir))
+                        dir_dev = Int(db.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        i32_bufs.append(db^)
+                var eoff_dev = 0
+                var ent_dev = 0
+                if m.mode == 2 and m.eoff != 0 and m.ent != 0:
+                    var npart = 1 << m.pbits
+                    var eb = ctx.enqueue_create_buffer[DType.int64](npart + 1)
+                    ctx.enqueue_copy(dst_buf=eb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=m.eoff))
+                    eoff_dev = Int(eb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                    var tot_ent = Int(LP(unsafe_from_address=m.eoff)[npart])
+                    if tot_ent > 0:
+                        var entb = ctx.enqueue_create_buffer[DType.uint8](16 * tot_ent)
+                        ctx.enqueue_copy(dst_buf=entb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.ent))
+                        ent_dev = Int(entb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        u8_bufs.append(entb^)
+                    i64_bufs.append(eb^)
+                var csr_dev = 0
+                if not m.unique and m.r != 0 and m.nvalid > 0:
+                    var rb = ctx.enqueue_create_buffer[DType.int32](m.nvalid)
+                    ctx.enqueue_copy(dst_buf=rb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=m.r))
+                    csr_dev = Int(rb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                    i32_bufs.append(rb^)
+
+                var base_s = s * JOIN_STAGE_WORDS
+                stages_host[base_s + 0] = Int64(m.mode)
+                stages_host[base_s + 1] = Int64(fmode_s)
+                stages_host[base_s + 2] = Int64(1 if m.unique else 0)
+                stages_host[base_s + 3] = Int64(pk_dev)
+                stages_host[base_s + 4] = Int64(po_dev)
+                stages_host[base_s + 5] = Int64(ok_is_bits)
+                stages_host[base_s + 6] = m.lo
+                stages_host[base_s + 7] = Int64(UInt64(m.hi) - UInt64(m.lo))
+                stages_host[base_s + 8] = Int64(bm_dev)
+                stages_host[base_s + 9] = Int64(bl_dev)
+                stages_host[base_s + 10] = Int64(m.bmask)
+                stages_host[base_s + 11] = Int64(dir_dev)
+                stages_host[base_s + 12] = Int64(eoff_dev)
+                stages_host[base_s + 13] = Int64(ent_dev)
+                stages_host[base_s + 14] = Int64(m.pbits)
+                stages_host[base_s + 15] = Int64(csr_dev)
+                stages_host[base_s + 16] = Int64(pk2_dev)
+                stages_host[base_s + 17] = p2_lo0
+                stages_host[base_s + 18] = Int64(p2_sp0)
+                stages_host[base_s + 19] = p2_lo1
+                stages_host[base_s + 20] = Int64(p2_sp1)
+                stages_host[base_s + 21] = Int64(p2_sp0)
+
+            var n_blocks = max(ctx.default_device_info.sm_count, 1)
+            var sw = join_scratch_words(G, A, n_regs, len(code), n_blocks)
+            var d_code = ctx.enqueue_create_buffer[DType.int32](len(code))
+            var d_consts = ctx.enqueue_create_buffer[DType.float64](GPU_MAX_CONSTS)
+            var d_cols = ctx.enqueue_create_buffer[DType.int64](len(cols))
+            var d_dt = ctx.enqueue_create_buffer[DType.int32](len(dtypes))
+            var d_cstage = ctx.enqueue_create_buffer[DType.int32](len(cstage))
+            var d_stages = ctx.enqueue_create_buffer[DType.int64](len(stages_host))
+            var d_ident = ctx.enqueue_create_buffer[DType.float64](max(A, 1))
+            var d_sb = ctx.enqueue_create_buffer[DType.uint8](max(len(sp.set_bytes), 8))
+            var d_sm = ctx.enqueue_create_buffer[DType.int64](max(len(sp.set_meta), 4))
+            var d_vals = ctx.enqueue_create_buffer[DType.float64](max(A * G, 1))
+            var d_cnt = ctx.enqueue_create_buffer[DType.int64](G)
+            var d_scratch = ctx.enqueue_create_buffer[DType.float64](sw)
+            var d_ovf = ctx.enqueue_create_buffer[DType.int64](1)
+
+            ctx.enqueue_copy(dst_buf=d_code, src_ptr=code.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_consts, src_ptr=consts.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_cols, src_ptr=cols.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_dt, src_ptr=dtypes.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_cstage, src_ptr=cstage.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_stages, src_ptr=stages_host.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_ident, src_ptr=ident.unsafe_ptr())
+            if len(sp.set_bytes) > 0:
+                ctx.enqueue_copy(dst_buf=d_sb, src_ptr=sp.set_bytes.unsafe_ptr())
+            else:
+                ctx.enqueue_memset(d_sb, 0)
+            if len(sp.set_meta) > 0:
+                ctx.enqueue_copy(dst_buf=d_sm, src_ptr=sp.set_meta.unsafe_ptr())
+            else:
+                ctx.enqueue_memset(d_sm, 0)
+            ctx.enqueue_memset(d_ovf, 0)
+
+            var rc = run_pipeline_join_gpu(
+                ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_sb.unsafe_ptr()), Int(d_sm.unsafe_ptr()),
+                Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), Int(d_cstage.unsafe_ptr()),
+                n_stages, Int(d_stages.unsafe_ptr()),
+                split_mode, p.pre_n, new_pre, new_post,
+                -1 if p.keyed else 0, G, A, 0, probe.rows(),
+                Int(d_vals.unsafe_ptr()), Int(d_cnt.unsafe_ptr()), Int(d_ident.unsafe_ptr()),
+                Int(d_scratch.unsafe_ptr()), n_regs, len(code), agg_base, n_blocks, Int(d_ovf.unsafe_ptr()))
+            if rc != 0:
+                g.declined = "the GPU join kernel declined the program (code " + String(rc) + ")"
+                return None
+            var out_vals = List[Float64](length=A * G, fill=0.0)
+            var out_cnt = List[Int64](length=G, fill=0)
+            var ovf = List[Int64](length=1, fill=0)
+            if A * G > 0:
+                ctx.enqueue_copy(dst_ptr=out_vals.unsafe_ptr(), src_buf=d_vals)
+            ctx.enqueue_copy(dst_ptr=out_cnt.unsafe_ptr(), src_buf=d_cnt)
+            ctx.enqueue_copy(dst_ptr=ovf.unsafe_ptr(), src_buf=d_ovf)
+            ctx.synchronize()
+            _ = u8_bufs^, i32_bufs^, i64_bufs^, u64_bufs^
+            _ = d_code^, d_consts^, d_cols^, d_dt^, d_cstage^, d_stages^, d_ident^, d_sb^, d_sm^, d_vals^, d_cnt^, d_scratch^, d_ovf^
+            _ = code^, consts^, cols^, dtypes^, cstage^, stages_host^, ident^
+            if ovf[0] != 0:
+                raise Error(OVERFLOW_MESSAGE)
+            g.ran = True
+            return _make_result(p, out_vals, out_cnt)
+        except e:
+            if String(e) == OVERFLOW_MESSAGE:
+                raise e^
+            g.declined = "GPU join fallback: " + String(e)
+            return None
     return None
 
 
@@ -1172,8 +1544,401 @@ def _too_many_pairs(est_groups: Int, groups: Int, passed: Int) -> Bool:
     return est_groups > TWO_PHASE_MAX_GROUPS or (est_groups > TWO_PHASE_MIN_GROUPS and groups * TWO_PHASE_SHARE > passed)
 
 
+
+def _next_pow2(x: Int) -> Int:
+    var p = 1
+    while p < x:
+        p <<= 1
+    return p
+
+
+def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: Int,
+                    fj: Optional[ArcPointer[FusedJoin]], opts: PlannerOptions, mut g: _Gpu) raises -> Optional[Partial]:
+    """Wave 2C: Lock-free GPU hashed group-by for plain scan or fused single/star join on a resident DeviceTable."""
+    comptime if HAS_GPU and not APPLE_GPU:
+        if not g.dt or not g.dt.value().is_resident():
+            return None
+        if nkw < 1 or nkw > MAX_HASH_KEYS:
+            return None
+        ref p = sp.p
+        var has_fj = Bool(fj)
+        var n_stages = 0
+        var is_star = False
+        if has_fj:
+            n_stages = len(fj.value()[].stages) if len(fj.value()[].stages) > 0 else 1
+            is_star = len(fj.value()[].stages) > 0
+            if n_stages < 1 or n_stages > MAX_JOIN_STAGES:
+                return None
+        var ctx = g.dt.value().context()
+        var split_mode = 0
+        if has_fj:
+            if fj.value()[].pred_first and p.pred_reg >= 0 and pred_reads_probe_only(p, fj.value()[].n_probe_cols):
+                split_mode = 1
+            elif pred_splits(p, fj.value()[].n_probe_cols):
+                split_mode = 2
+        var ins = p.pred.copy()
+        ins.extend(p.body.copy())
+        ins.extend(p.aggs.copy())
+        var comp = _compact_registers_split(p.pred_reg, p.pre_reg, p.post_reg, ins, nkw)
+        var n_regs = comp[0]
+        var new_pred = comp[1]
+        var new_pre = comp[2]
+        var new_post = comp[3]
+        var code = List[Int32]()
+        var header: List[Int] = [MAGIC, n_regs, 0, len(p.pred) // 5, len(p.body) // 5, len(p.aggs) // 5,
+                                 new_pred, len(p.cols), 0, 0, 0, 0, 0, 0, 0, 0]
+        for h in header:
+            code.append(Int32(h))
+        code.extend(ins^)
+        var A = p.n_slots
+        var consts = List[Float64](length=GPU_MAX_CONSTS, fill=0.0)
+        for k in range(len(p.consts)):
+            consts[k] = Float64(from_bits=UInt64(p.consts[k]))
+        var ident = List[Float64](length=max(A, 1), fill=0.0)
+        var need_init_vals = 0
+        for a in range(len(p.aggs) // 5):
+            var op = Int(p.aggs[a * 5])
+            var slot = Int(p.aggs[a * 5 + 1])
+            if op == OP_AGG_IMIN:
+                ident[slot] = Float64(from_bits=UInt64(Int64.MAX))
+                need_init_vals = 1
+            elif op == OP_AGG_IMAX:
+                ident[slot] = Float64(from_bits=UInt64(Int64.MIN))
+                need_init_vals = 1
+            elif op == OP_AGG_MIN:
+                ident[slot] = Float64.MAX
+                need_init_vals = 1
+            elif op == OP_AGG_MAX:
+                ident[slot] = -Float64.MAX
+                need_init_vals = 1
+
+        var u8_bufs = List[DeviceBuffer[DType.uint8]]()
+        var i32_bufs = List[DeviceBuffer[DType.int32]]()
+        var i64_bufs = List[DeviceBuffer[DType.int64]]()
+        var u64_bufs = List[DeviceBuffer[DType.uint64]]()
+        try:
+            var cols = List[Int64]()
+            var cstage = List[Int32]()
+            var stages_host = List[Int64](length=max(n_stages, 1) * JOIN_STAGE_WORDS, fill=0)
+            if has_fj:
+                ref fjv = fj.value()[]
+                var np = len(fjv.partner)
+                var partner_data = List[Int](length=np, fill=0)
+                var partner_valid = List[Int](length=np, fill=0)
+                var need_pdata = List[Bool](length=np, fill=False)
+                var need_pvalid = List[Bool](length=np, fill=False)
+                for i in range(len(p.cols)):
+                    var tc = p.cols[i]
+                    var dt_i = Int(p.dtypes[i]) & 255
+                    if dt_i == 7:
+                        if tc >= fjv.n_probe_cols:
+                            need_pvalid[tc - fjv.n_probe_cols] = True
+                    elif tc >= fjv.n_probe_cols:
+                        need_pdata[tc - fjv.n_probe_cols] = True
+                    elif tc < 0 and tc != -1_000_000 and tc != -5_000_000:
+                        var vtc = -1 - tc
+                        if vtc >= fjv.n_probe_cols:
+                            need_pvalid[vtc - fjv.n_probe_cols] = True
+                for j in range(np):
+                    if not need_pdata[j] and not need_pvalid[j]:
+                        continue
+                    var btbl = fjv.partner_table[j]
+                    var bc = fjv.partner[j]
+                    var bn = btbl.rows()
+                    var bdt = _find_device_table(btbl, opts)
+                    if bdt and bdt.value().is_resident():
+                        partner_data[j] = bdt.value().data_address(bc)
+                        partner_valid[j] = bdt.value().validity_address(bc)
+                    else:
+                        if need_pdata[j] and bn > 0:
+                            var b = ctx.enqueue_create_buffer[DType.int64](bn)
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=btbl.values(bc).unsafe_ptr())
+                            partner_data[j] = Int(b.unsafe_ptr())
+                            i64_bufs.append(b^)
+                        if need_pvalid[j] and bn > 0:
+                            var va = btbl._table[].cols[bc].validity_address()
+                            if va != 0:
+                                var nb = (bn + 7) // 8
+                                var vb = ctx.enqueue_create_buffer[DType.uint8](nb)
+                                ctx.enqueue_copy(dst_buf=vb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=va))
+                                partner_valid[j] = Int(vb.unsafe_ptr())
+                                u8_bufs.append(vb^)
+                for i in range(len(p.cols)):
+                    var c = p.cols[i]
+                    var dt_i = Int(p.dtypes[i]) & 255
+                    if dt_i == 7:
+                        if c >= fjv.n_probe_cols:
+                            var p_idx = c - fjv.n_probe_cols
+                            cstage.append(Int32(fjv.partner_stage[p_idx]))
+                            cols.append(Int64(partner_valid[p_idx]))
+                        else:
+                            cstage.append(Int32(-1))
+                            cols.append(Int64(g.dt.value().validity_address(c)))
+                    elif c >= fjv.n_probe_cols:
+                        var p_idx = c - fjv.n_probe_cols
+                        cstage.append(Int32(fjv.partner_stage[p_idx]))
+                        cols.append(Int64(partner_data[p_idx]))
+                    elif c >= 0:
+                        cstage.append(Int32(-1))
+                        cols.append(Int64(g.dt.value().data_address(c)))
+                    elif c == -1_000_000 or c == -5_000_000:
+                        cstage.append(Int32(-1))
+                        cols.append(0)
+                    else:
+                        var tc = -1 - c
+                        if tc >= fjv.n_probe_cols:
+                            var p_idx = tc - fjv.n_probe_cols
+                            cstage.append(Int32(fjv.partner_stage[p_idx]))
+                            cols.append(Int64(partner_valid[p_idx]))
+                        else:
+                            cstage.append(Int32(-1))
+                            cols.append(Int64(g.dt.value().validity_address(tc)))
+                for s in range(n_stages):
+                    var m_arc = fjv.stages[s].map if is_star else fjv.map
+                    ref m = m_arc[]
+                    var pk_addr_s = fjv.stages[s].keys.pk_addr if is_star else fjv.keys.pk_addr
+                    var po_addr_s = fjv.stages[s].keys.po_addr if is_star else fjv.keys.po_addr
+                    var p2_c0 = fjv.stages[s].keys.pack2_col0 if is_star else fjv.keys.pack2_col0
+                    var p2_c1 = fjv.stages[s].keys.pack2_col1 if is_star else fjv.keys.pack2_col1
+                    var p2_lo0 = fjv.stages[s].keys.pack2_lo0 if is_star else fjv.keys.pack2_lo0
+                    var p2_sp0 = fjv.stages[s].keys.pack2_span0 if is_star else fjv.keys.pack2_span0
+                    var p2_lo1 = fjv.stages[s].keys.pack2_lo1 if is_star else fjv.keys.pack2_lo1
+                    var p2_sp1 = fjv.stages[s].keys.pack2_span1 if is_star else fjv.keys.pack2_span1
+                    var fmode_s = 0 if is_star else fjv.fmode
+                    var pk_dev = 0
+                    var pk2_dev = 0
+                    var po_dev = 0
+                    var ok_is_bits = 0
+                    if p2_c0 >= 0 and p2_c1 >= 0:
+                        pk_dev = g.dt.value().data_address(p2_c0)
+                        pk2_dev = g.dt.value().data_address(p2_c1)
+                    else:
+                        var matched_col = -1
+                        for c in range(chunk.columns()):
+                            if pk_addr_s == Int(chunk.values(c).unsafe_ptr()):
+                                pk_dev = g.dt.value().data_address(c)
+                                matched_col = c
+                                break
+                        if pk_dev == 0 and pk_addr_s != 0 and chunk.rows() > 0:
+                            var pkb = ctx.enqueue_create_buffer[DType.int64](chunk.rows())
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            i64_bufs.append(pkb^)
+                        if po_addr_s != 0 and chunk.rows() > 0:
+                            if matched_col >= 0 and chunk._table[].cols[matched_col].validity_address() != 0:
+                                po_dev = g.dt.value().validity_address(matched_col)
+                                ok_is_bits = 1
+                            else:
+                                var pob = ctx.enqueue_create_buffer[DType.uint8](chunk.rows())
+                                ctx.enqueue_copy(dst_buf=pob, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=po_addr_s))
+                                po_dev = Int(pob.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                                u8_bufs.append(pob^)
+                    var bm_dev = 0
+                    if m.bitmap != 0 and m.span > 0:
+                        var nbm = (m.span + 7) // 8 + 8
+                        var bmb = ctx.enqueue_create_buffer[DType.uint8](nbm)
+                        ctx.enqueue_copy(dst_buf=bmb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.bitmap))
+                        bm_dev = Int(bmb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        u8_bufs.append(bmb^)
+                    var bl_dev = 0
+                    if m.bloom != 0 and m.bmask >= 0:
+                        var nbl = Int(m.bmask) + 1
+                        var blb = ctx.enqueue_create_buffer[DType.uint64](nbl)
+                        ctx.enqueue_copy(dst_buf=blb, src_ptr=UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=m.bloom))
+                        bl_dev = Int(blb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        u64_bufs.append(blb^)
+                    var dir_dev = 0
+                    if m.mode == 1 and m.span > 0:
+                        var src_dir = m.u if m.unique else m.s
+                        if src_dir != 0:
+                            var db = ctx.enqueue_create_buffer[DType.int32](m.span)
+                            ctx.enqueue_copy(dst_buf=db, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=src_dir))
+                            dir_dev = Int(db.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            i32_bufs.append(db^)
+                    var eoff_dev = 0
+                    var ent_dev = 0
+                    if m.mode == 2 and m.eoff != 0 and m.ent != 0:
+                        var npart = 1 << m.pbits
+                        var eb = ctx.enqueue_create_buffer[DType.int64](npart + 1)
+                        ctx.enqueue_copy(dst_buf=eb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=m.eoff))
+                        eoff_dev = Int(eb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        var tot_ent = Int(LP(unsafe_from_address=m.eoff)[npart])
+                        if tot_ent > 0:
+                            var entb = ctx.enqueue_create_buffer[DType.uint8](16 * tot_ent)
+                            ctx.enqueue_copy(dst_buf=entb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.ent))
+                            ent_dev = Int(entb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            u8_bufs.append(entb^)
+                        i64_bufs.append(eb^)
+                    var csr_dev = 0
+                    if not m.unique and m.r != 0 and m.nvalid > 0:
+                        var rb = ctx.enqueue_create_buffer[DType.int32](m.nvalid)
+                        ctx.enqueue_copy(dst_buf=rb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=m.r))
+                        csr_dev = Int(rb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                        i32_bufs.append(rb^)
+                    var base_s = s * JOIN_STAGE_WORDS
+                    stages_host[base_s + 0] = Int64(m.mode)
+                    stages_host[base_s + 1] = Int64(fmode_s)
+                    stages_host[base_s + 2] = Int64(1 if m.unique else 0)
+                    stages_host[base_s + 3] = Int64(pk_dev)
+                    stages_host[base_s + 4] = Int64(po_dev)
+                    stages_host[base_s + 5] = Int64(ok_is_bits)
+                    stages_host[base_s + 6] = m.lo
+                    stages_host[base_s + 7] = Int64(UInt64(m.hi) - UInt64(m.lo))
+                    stages_host[base_s + 8] = Int64(bm_dev)
+                    stages_host[base_s + 9] = Int64(bl_dev)
+                    stages_host[base_s + 10] = Int64(m.bmask)
+                    stages_host[base_s + 11] = Int64(dir_dev)
+                    stages_host[base_s + 12] = Int64(eoff_dev)
+                    stages_host[base_s + 13] = Int64(ent_dev)
+                    stages_host[base_s + 14] = Int64(m.pbits)
+                    stages_host[base_s + 15] = Int64(csr_dev)
+                    stages_host[base_s + 16] = Int64(pk2_dev)
+                    stages_host[base_s + 17] = p2_lo0
+                    stages_host[base_s + 18] = Int64(p2_sp0)
+                    stages_host[base_s + 19] = p2_lo1
+                    stages_host[base_s + 20] = Int64(p2_sp1)
+                    stages_host[base_s + 21] = Int64(p2_sp0)
+            else:
+                for i in range(len(p.cols)):
+                    var c = p.cols[i]
+                    cstage.append(Int32(-1))
+                    if c >= 0:
+                        cols.append(Int64(g.dt.value().data_address(c)))
+                    elif c == -1_000_000 or c == -5_000_000:
+                        cols.append(0)
+                    else:
+                        cols.append(Int64(g.dt.value().validity_address(-1 - c)))
+            if len(cols) == 0:
+                cols.append(0)
+                cstage.append(Int32(-1))
+            var dtypes = p.dtypes.copy()
+            if len(dtypes) == 0:
+                dtypes.append(DT_I64)
+
+            var ht_cap = _next_pow2(max(min(max(est_groups, 16_384) * 2, 2_097_152), 65_536))
+            var n_blocks = max(ctx.default_device_info.sm_count, 1)
+            var d_code = ctx.enqueue_create_buffer[DType.int32](len(code))
+            var d_consts = ctx.enqueue_create_buffer[DType.float64](GPU_MAX_CONSTS)
+            var d_cols = ctx.enqueue_create_buffer[DType.int64](len(cols))
+            var d_dt = ctx.enqueue_create_buffer[DType.int32](len(dtypes))
+            var d_cstage = ctx.enqueue_create_buffer[DType.int32](len(cstage))
+            var d_stages = ctx.enqueue_create_buffer[DType.int64](len(stages_host))
+            var d_ident = ctx.enqueue_create_buffer[DType.float64](max(A, 1))
+            var d_sb = ctx.enqueue_create_buffer[DType.uint8](max(len(sp.set_bytes), 8))
+            var d_sm = ctx.enqueue_create_buffer[DType.int64](max(len(sp.set_meta), 4))
+            var d_ht_full = ctx.enqueue_create_buffer[DType.int64](1)
+            var d_ngroups = ctx.enqueue_create_buffer[DType.int64](1)
+            var d_ovf = ctx.enqueue_create_buffer[DType.int64](1)
+
+            ctx.enqueue_copy(dst_buf=d_code, src_ptr=code.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_consts, src_ptr=consts.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_cols, src_ptr=cols.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_dt, src_ptr=dtypes.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_cstage, src_ptr=cstage.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_stages, src_ptr=stages_host.unsafe_ptr())
+            ctx.enqueue_copy(dst_buf=d_ident, src_ptr=ident.unsafe_ptr())
+            if len(sp.set_bytes) > 0:
+                ctx.enqueue_copy(dst_buf=d_sb, src_ptr=sp.set_bytes.unsafe_ptr())
+            else:
+                ctx.enqueue_memset(d_sb, 0)
+            if len(sp.set_meta) > 0:
+                ctx.enqueue_copy(dst_buf=d_sm, src_ptr=sp.set_meta.unsafe_ptr())
+            else:
+                ctx.enqueue_memset(d_sm, 0)
+
+            var out = Partial()
+            var succeeded = False
+            while True:
+                var d_ht_state = ctx.enqueue_create_buffer[DType.int32](ht_cap)
+                var d_ht_keys = ctx.enqueue_create_buffer[DType.int64](ht_cap * nkw)
+                var d_ht_vals = ctx.enqueue_create_buffer[DType.float64](max(ht_cap * A, 1))
+                var d_ht_cnt = ctx.enqueue_create_buffer[DType.int64](ht_cap)
+                var d_occ = ctx.enqueue_create_buffer[DType.int32](ht_cap)
+                ctx.enqueue_memset(d_ht_state, 0)
+                ctx.enqueue_memset(d_ht_cnt, 0)
+                if need_init_vals == 0:
+                    ctx.enqueue_memset(d_ht_vals, 0)
+                ctx.enqueue_memset(d_ht_full, 0)
+                ctx.enqueue_memset(d_ngroups, 0)
+                ctx.enqueue_memset(d_ovf, 0)
+
+                var rc = run_pipeline_hashed_gpu(
+                    ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_sb.unsafe_ptr()), Int(d_sm.unsafe_ptr()),
+                    Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), Int(d_cstage.unsafe_ptr()),
+                    n_stages, Int(d_stages.unsafe_ptr()),
+                    split_mode, p.pre_n, new_pre, new_post,
+                    nkw, A, 0, chunk.rows(),
+                    Int(d_ht_state.unsafe_ptr()), Int(d_ht_keys.unsafe_ptr()), Int(d_ht_vals.unsafe_ptr()), Int(d_ht_cnt.unsafe_ptr()),
+                    Int(d_ident.unsafe_ptr()), need_init_vals, ht_cap, Int(d_ht_full.unsafe_ptr()),
+                    Int(d_occ.unsafe_ptr()), Int(d_ngroups.unsafe_ptr()),
+                    n_regs, len(code), n_blocks, Int(d_ovf.unsafe_ptr()))
+                if rc != 0:
+                    g.declined = "the GPU hashed kernel declined the program (code " + String(rc) + ")"
+                    return None
+                var h_full = List[Int64](length=1, fill=0)
+                var h_ng = List[Int64](length=1, fill=0)
+                var h_ovf = List[Int64](length=1, fill=0)
+                ctx.enqueue_copy(dst_ptr=h_full.unsafe_ptr(), src_buf=d_ht_full)
+                ctx.enqueue_copy(dst_ptr=h_ng.unsafe_ptr(), src_buf=d_ngroups)
+                ctx.enqueue_copy(dst_ptr=h_ovf.unsafe_ptr(), src_buf=d_ovf)
+                ctx.synchronize()
+                if h_ovf[0] != 0:
+                    raise Error(OVERFLOW_MESSAGE)
+                if h_full[0] != 0:
+                    _ = d_ht_state^, d_ht_keys^, d_ht_vals^, d_ht_cnt^, d_occ^
+                    if ht_cap < 4_194_304:
+                        ht_cap = 4_194_304
+                        continue
+                    g.declined = "the GPU hash table filled past " + String(ht_cap) + " slots"
+                    return None
+                var ng = Int(h_ng[0])
+                out = Partial()
+                for _ in range(A):
+                    out.slots.append(List[Int](unsafe_uninit_length=ng))
+                out.counts = List[Int](unsafe_uninit_length=ng)
+                for _ in range(nkw):
+                    out.kw.append(List[Int64](unsafe_uninit_length=ng))
+                if ng > 0:
+                    var d_okw = ctx.enqueue_create_buffer[DType.int64](nkw * ng)
+                    var d_ovals = ctx.enqueue_create_buffer[DType.int64](max(A * ng, 1))
+                    var d_ocnt = ctx.enqueue_create_buffer[DType.int64](ng)
+                    run_gather_hashed_gpu(
+                        ctx, Int(d_occ.unsafe_ptr()), ng, nkw, A,
+                        Int(d_ht_keys.unsafe_ptr()), Int(d_ht_vals.unsafe_ptr()), Int(d_ht_cnt.unsafe_ptr()),
+                        Int(d_okw.unsafe_ptr()), Int(d_ovals.unsafe_ptr()), Int(d_ocnt.unsafe_ptr()))
+                    var flat_kw = List[Int64](unsafe_uninit_length=nkw * ng)
+                    var flat_vals = List[Int64](unsafe_uninit_length=max(A * ng, 1))
+                    ctx.enqueue_copy(dst_ptr=flat_kw.unsafe_ptr(), src_buf=d_okw)
+                    if A > 0:
+                        ctx.enqueue_copy(dst_ptr=flat_vals.unsafe_ptr(), src_buf=d_ovals)
+                    ctx.enqueue_copy(dst_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(out.counts.unsafe_ptr())), src_buf=d_ocnt)
+                    ctx.synchronize()
+                    _ = d_okw^, d_ovals^, d_ocnt^
+                    for k in range(nkw):
+                        _ = external_call["memcpy", Int](Int(out.kw[k].unsafe_ptr()), Int(flat_kw.unsafe_ptr()) + k * ng * 8, ng * 8)
+                    for a in range(A):
+                        _ = external_call["memcpy", Int](Int(out.slots[a].unsafe_ptr()), Int(flat_vals.unsafe_ptr()) + a * ng * 8, ng * 8)
+                    _ = flat_kw^, flat_vals^
+                _ = d_ht_state^, d_ht_keys^, d_ht_vals^, d_ht_cnt^, d_occ^
+                succeeded = True
+                break
+            _ = u8_bufs^, i32_bufs^, i64_bufs^, u64_bufs^
+            _ = d_code^, d_consts^, d_cols^, d_dt^, d_cstage^, d_stages^, d_ident^, d_sb^, d_sm^
+            _ = d_ht_full^, d_ngroups^, d_ovf^
+            _ = code^, consts^, cols^, dtypes^, cstage^, stages_host^, ident^
+            if succeeded:
+                g.ran = True
+                return out^
+        except e:
+            if String(e) == OVERFLOW_MESSAGE:
+                raise e^
+            g.declined = "GPU hashed group-by fallback: " + String(e)
+            return None
+    return None
+
+
 def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int, mut hs: HolStates, ops: List[Int], threads: Int,
-          mut pacc: PartAcc, mut dense_acc: QueryResult, fj: Optional[ArcPointer[FusedJoin]], mut gpu: _Gpu, job: JobCtl = JobCtl(), trial: Bool = False,
+          mut pacc: PartAcc, mut dense_acc: QueryResult, fj: Optional[ArcPointer[FusedJoin]], mut gpu: _Gpu, opts: PlannerOptions, job: JobCtl = JobCtl(), trial: Bool = False,
           having_a: Int = 0, n_having: Int = 0) raises:
     """Runs the program over one chunk and folds its partial result into the accumulator. `job` (F-175) moves by the chunk's rows."""
     var n = chunk.rows()
@@ -1185,6 +1950,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
     if plan.group == G_HASHED:
         var runs = plan.runs and not fj                              # F-222 (a join's front stage may expand a row into several: not with runs)
         if exact:                                                    # F-175: row ranges whose groups are merged, as a scan's row groups are
+            _ensure_fj_probe_keys(fj, chunk, threads)
             var at = 0
             while at < n:
                 job.check()
@@ -1194,6 +1960,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
                 at = end
             return
         if trial and n >= TWO_PHASE_MIN_ROWS:                # F-206: the first 1/32 of the rows say how many groups the whole will make (a clustered key's groups grow with the rows); when
+            _ensure_fj_probe_keys(fj, chunk, threads)
             var cut = max(MORSEL_ROWS, n // 32) // 8 * 8                  # that passes the limit the pair set of the holistic path is cheaper; else the partial is kept and the rest is a second range
             var first = _run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, cut, runs)
             var passed = 0
@@ -1205,12 +1972,33 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs), ops, threads)
             job.advance(n)
             return
+        if gpu.dt and mask_addr == 0 and not sp.p.mat and not runs:
+            var est_g = min(max(n // 16, 65_536), 524_288)
+            if fj:
+                ref fjv = fj.value()[]
+                if len(fjv.stages) > 0:
+                    est_g = max(fjv.stages[0].map[].nvalid, 65_536)
+                elif fjv.map[].mode == MODE_BITS:
+                    est_g = min(max(n // 16, 65_536), 524_288)
+                else:
+                    est_g = max(fjv.map[].nvalid, 16_384)
+            var hgot = _run_hashed_gpu(chunk, sp, plan.key_words(), est_g, fj, opts, gpu)
+            if hgot:
+                pacc.add(hgot.take(), ops, threads)
+                job.advance(n)
+                return
+        _ensure_fj_probe_keys(fj, chunk, threads)
         pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs, having_a if runs else 0, n_having if runs else 0), ops, threads)
         job.advance(n)
         return
     var r: QueryResult
     if fj:
-        if exact and not sp.p.mat:
+        var gpu_got = _run_dense_fused_gpu(chunk, sp, fj.value()[], opts, gpu) if (gpu.dt and mask_addr == 0 and not sp.p.mat and not exact) else Optional[QueryResult](None)
+        if gpu_got:
+            r = gpu_got.take()
+            job.advance(n)
+        elif exact and not sp.p.mat:
+            _ensure_fj_probe_keys(fj, chunk, threads)
             var at = 0
             r = _identity_partial(sp.p.n_slots, sp.p.groups, ops)
             while at < n:
@@ -1220,6 +2008,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
                 job.advance(end - at)
                 at = end
         else:
+            _ensure_fj_probe_keys(fj, chunk, threads)
             r = _run_dense_fused(chunk, sp, mask_addr, threads, fj.value())
             job.advance(n)
     elif sp.p.mat:
@@ -1439,7 +2228,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     if q.fold_keys >= 0:
         trial = chunk_rows_total(lsrc, ch) >= TWO_PHASE_MIN_ROWS      # (fewer rows make at most that many groups: no trial)
     if gpu.use:                                                       # F-191
-        _gpu_open(src, opts, gpu)
+        _gpu_open(src, opts, gpu, fj)
     if fj and fj.value()[].pred_first and sp.p.pred_reg >= 0 and pred_reads_probe_only(sp.p, fj.value()[].n_probe_cols):
         notes.append("probe filter first: the filter reads only the probe table's columns, so each block of 1,024 rows is filtered before the probe and only the rows that pass are probed")
     elif fj and pred_splits(sp.p, fj.value()[].n_probe_cols):
@@ -1483,7 +2272,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
                     hbuf.append(Int64(hc.hi))
                     hbuf.append(Int64(hc.code))
                     hbuf.append(hc.lit)
-        _fold(sp, plan, chunk, ch.mask_addr, hs, ops, threads, pacc, dense_acc, fji, gpu, opts.job, trial and ch.n() == 1,
+        _fold(sp, plan, chunk, ch.mask_addr, hs, ops, threads, pacc, dense_acc, fji, gpu, opts, opts.job, trial and ch.n() == 1,
               Int(hbuf.unsafe_ptr()) if nh > 0 else 0, nh)
         _ = hbuf^
         if trial and plan.group == G_HASHED and ch.n() > 1 and i + 1 < ch.n() and _too_many_pairs(pacc.group_count() * ch.n() // (i + 1), pacc.group_count(), pacc.passed_count()):
@@ -1555,42 +2344,100 @@ def _fuse_inputs(mut inp: _Inputs, fj: FusedJoin):
 
 
 struct _KeyRange(Copyable, Movable):
-    """F-219: on an inner join on one integer-like key every row's probe key is one of the build side's, so the probe key column's range is at most the build
-    map's `lo .. hi` (a GROUP BY on the build key, read from the probe side, keeps the build side's narrow range). `col` -1: no such key."""
-    var col: Int                     # the probe side's key column (its table's column number, as `vreal` holds it), or -1
-    var lo: Int64
-    var hi: Int64
+    """F-219: on an inner/semi join on integer-like key(s) every passing row's probe key is in the build side's range (`lo .. hi`), so the probe key column's
+    range is bounded without scanning a huge probe table."""
+    var cols: List[Int]
+    var los: List[Int64]
+    var his: List[Int64]
+
+    def __init__(out self):
+        self.cols = List[Int]()
+        self.los = List[Int64]()
+        self.his = List[Int64]()
 
     def __init__(out self, col: Int, lo: Int64, hi: Int64):
-        self.col = col
-        self.lo = lo
-        self.hi = hi
+        self.cols = List[Int]()
+        self.los = List[Int64]()
+        self.his = List[Int64]()
+        if col >= 0:
+            self.cols.append(col)
+            self.los.append(lo)
+            self.his.append(hi)
 
-    def narrow(self, r: Tuple[Bool, Int64, Int64], is_key: Bool) -> Tuple[Bool, Int64, Int64]:
-        if not is_key or self.col < 0:
+    def add(mut self, col: Int, lo: Int64, hi: Int64):
+        if col >= 0:
+            self.cols.append(col)
+            self.los.append(lo)
+            self.his.append(hi)
+
+    def find(self, col: Int) -> Int:
+        for i in range(len(self.cols)):
+            if self.cols[i] == col:
+                return i
+        return -1
+
+    def narrow_at(self, r: Tuple[Bool, Int64, Int64], idx: Int) -> Tuple[Bool, Int64, Int64]:
+        if idx < 0:
             return r
         if not r[0]:
-            return (True, self.lo, self.hi)
-        return (True, max(r[1], self.lo), min(r[2], self.hi))
+            return (True, self.los[idx], self.his[idx])
+        return (True, max(r[1], self.los[idx]), min(r[2], self.his[idx]))
 
 
 def _key_range(kind: Int, pt: SharedTable, pcols: List[Int], bt: SharedTable, bcols: List[Int], m: JoinMap) -> _KeyRange:
-    """F-219: the probe key's bound on an inner join on one key of one integer-like kind and scale (the map holds the column's own values); none otherwise."""
-    if kind != 0 or len(pcols) != 1 or len(bcols) != 1 or m.nvalid == 0:
-        return _KeyRange(-1, 0, 0)
+    """F-219: the probe key's bound on an inner/semi join on one key of one integer-like kind and scale (the map holds the column's own values); none otherwise."""
+    if (kind != 0 and kind != 2) or len(pcols) != 1 or len(bcols) != 1 or m.nvalid == 0:
+        return _KeyRange()
     var k = pt.kind(pcols[0])
     if k != bt.kind(bcols[0]) or pt.scale(pcols[0]) != bt.scale(bcols[0]) or not (k == INT or k == DECIMAL or k == DATE or k == TIMESTAMP):
-        return _KeyRange(-1, 0, 0)
+        return _KeyRange()
     return _KeyRange(pcols[0], m.lo, m.hi)
 
 
-def _prefill_ranges(mut src: SqlSource, jq: BoundQuery, pt: SharedTable, bt: SharedTable, vprobe: List[Bool], vreal: List[Int], kr: _KeyRange):
+def _key_range_keys(kind: Int, pt: SharedTable, pcols: List[Int], bt: SharedTable, bcols: List[Int], m: JoinMap, keys: JoinKeys) -> _KeyRange:
+    """Extends `_key_range` to 2-key plain-packed inner/semi joins using the build side's exact per-column [lo, lo + span - 1] bounds."""
+    var kr = _key_range(kind, pt, pcols, bt, bcols, m)
+    if len(kr.cols) > 0:
+        return kr^
+    if (kind == 0 or kind == 2) and m.nvalid > 0 and keys.pack2_col0 >= 0 and keys.pack2_col1 >= 0:
+        kr.add(keys.pack2_col0, keys.pack2_lo0, keys.pack2_lo0 + Int64(keys.pack2_span0) - 1)
+        kr.add(keys.pack2_col1, keys.pack2_lo1, keys.pack2_lo1 + Int64(keys.pack2_span1) - 1)
+    return kr^
+
+
+def _table_range_cached(mut catalog: Catalog, t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64]:
+    """Uses the catalog source's cached column range (same cache as `prepare_ranges`) when `t` is an unmodified base table; computes and caches on miss."""
+    var tid = Int(t._table.unsafe_ptr())
+    var matched = -1
+    for i in range(len(catalog.sources)):
+        ref s = catalog.sources[i]
+        if s.kind == SRC_TABLE and Int(s.table._table.unsafe_ptr()) == tid and len(s.overlay.delta) == 0 and len(s.overlay.mask) == 0:
+            matched = i
+            for k in range(len(s.range_cols)):
+                if s.range_cols[k] == c:
+                    return (s.range_has[k], s.range_lo[k], s.range_hi[k])
+            break
+    var r = _column_range(t, c)
+    if matched >= 0:
+        catalog.sources[matched].range_cols.append(c)
+        catalog.sources[matched].range_lo.append(r[1])
+        catalog.sources[matched].range_hi.append(r[2])
+        catalog.sources[matched].range_has.append(r[0])
+    return r
+
+
+def _prefill_ranges(mut catalog: Catalog, mut src: SqlSource, jq: BoundQuery, pt: SharedTable, bt: SharedTable, vprobe: List[Bool], vreal: List[Int], kr: _KeyRange):
     """The value range of each integer-like joined column a group key reads, from the real tables (the schema holds no rows to scan)."""
     var cols = List[Int]()
     for k in jq.keys:
         _key_columns(jq, k.expr, cols)
     for c in cols:
-        var r = kr.narrow(_column_range(pt if vprobe[c] else bt, vreal[c]), vprobe[c] and vreal[c] == kr.col)
+        var ki = kr.find(vreal[c]) if vprobe[c] else -1
+        var r: Tuple[Bool, Int64, Int64]
+        if ki >= 0 and pt.rows() >= 262_144:
+            r = (True, kr.los[ki], kr.his[ki])
+        else:
+            r = kr.narrow_at(_table_range_cached(catalog, pt if vprobe[c] else bt, vreal[c]), ki)
         src.range_cols.append(c)
         src.range_lo.append(r[1])
         src.range_hi.append(r[2])
@@ -1863,7 +2710,7 @@ def _plain_side(catalog: Catalog, q: BoundQuery, t: Int, needed: List[Int]) -> J
     return JoinSide(src.table, cols^, kc^, True)
 
 
-def _prefill_ranges_n(mut src: SqlSource, jq: BoundQuery, tabs: List[SharedTable], vtab: List[Int], vreal: List[Int], skip: List[Int] = List[Int]()):
+def _prefill_ranges_n(mut catalog: Catalog, mut src: SqlSource, jq: BoundQuery, tabs: List[SharedTable], vtab: List[Int], vreal: List[Int], skip: List[Int] = List[Int]()):
     """`_prefill_ranges` for a star: virtual column c is column `vreal[c]` of table `tabs[vtab[c]]` (`skip[c]` != 0: its range is unknown, a streamed probe's)."""
     var cols = List[Int]()
     for k in jq.keys:
@@ -1871,7 +2718,7 @@ def _prefill_ranges_n(mut src: SqlSource, jq: BoundQuery, tabs: List[SharedTable
     for c in cols:
         if len(skip) > 0 and skip[c] != 0:
             continue
-        var r = _column_range(tabs[vtab[c]], vreal[c])
+        var r = _table_range_cached(catalog, tabs[vtab[c]], vreal[c])
         src.range_cols.append(c)
         src.range_lo.append(r[1])
         src.range_hi.append(r[2])
@@ -2055,9 +2902,10 @@ def _prefill_ranges_stream(mut src: SqlSource, jq: BoundQuery, bt: SharedTable, 
     for c in cols:
         var r: Tuple[Bool, Int64, Int64]
         if vstage[c] < 0:
-            if vreal[c] != kr.col:
+            var ki = kr.find(vreal[c])
+            if ki < 0:
                 continue
-            r = kr.narrow((False, Int64(0), Int64(0)), True)
+            r = kr.narrow_at((False, Int64(0), Int64(0)), ki)
         else:
             r = _column_range(bt, vreal[c])
         src.range_cols.append(c)
@@ -2180,9 +3028,7 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         elif lrows * DEFER_PASS_DEN < catalog.sources[q.sources[0]].table.rows():      # a selective filter: writing the few rows that pass beats probing them all ...
             if len(q.conj_x) == 0:
                 pf0 = True                                       # ... unless the pipeline runs the filter first and probes only those rows (F-161): nothing is written
-            else:
-                may0 = False
-                left = _join_side[P](catalog, q, 0, lneed, planner, opts, trust)
+            # else: keep may0=True so with_probe_filter sets where_split=True and PM_SPLIT runs the selective probe filter before probing
     else:
         left = _read_side[P](catalog, q, 0, lneed, planner, opts, trust)
         lrows = left.rows()
@@ -2196,13 +3042,17 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         elif rrows * DEFER_PASS_DEN < catalog.sources[q.sources[1]].table.rows():
             if len(q.conj_x) == 0:
                 pf1 = True
-            else:
-                may1 = False
-                right = _join_side[P](catalog, q, 1, rneed, planner, opts, trust)
+            # else: keep may1=True so PM_SPLIT runs the selective probe filter before probing
     else:
         right = _read_side[P](catalog, q, 1, rneed, planner, opts, trust)
         rrows = right.rows()
     var left_builds = kind == 0 and lrows < rrows                    # left, semi and anti joins build on the right table
+    if kind == 0 and opts.build_side == 0 and opts.device == GPU:
+        # On GPU, building on a small unfiltered table (<= 3M rows) and probing a selective GPU-resident table with pf=True avoids materializing the filtered big table
+        if may0 and pf0 and left_builds and rrows <= 3_000_000 and len(q.conj_r) == 0 and lrows * 10 < catalog.sources[q.sources[0]].table.rows() and _attached(catalog.sources[q.sources[0]], opts):
+            left_builds = False
+        elif may1 and pf1 and not left_builds and lrows <= 3_000_000 and len(q.conj_l) == 0 and rrows * 10 < catalog.sources[q.sources[1]].table.rows() and _attached(catalog.sources[q.sources[1]], opts):
+            left_builds = True
     if kind == 0 and opts.build_side == BUILD_LEFT:
         left_builds = True
     elif kind == 0 and opts.build_side == BUILD_RIGHT:
@@ -2210,7 +3060,10 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
     var defer_probe = -1                                             # the side whose filter is left to the pipeline, or -1
     var streaming = False                                            # ... and it is a scan or a Frame whose chunks probe one at a time
     if (str0 or may0) and left_builds:
-        left = _read_side[P](catalog, q, 0, lneed, planner, opts, trust, True)       # the build side is read
+        if may0 and lrows * FLAG_SHARE_DEN < catalog.sources[q.sources[0]].table.rows() and _attached(catalog.sources[q.sources[0]], opts):
+            left = _join_side[P](catalog, q, 0, lneed, planner, opts, trust, True)
+        else:
+            left = _read_side[P](catalog, q, 0, lneed, planner, opts, trust, True)       # the build side is read
         lrows = left.rows()
     elif str0:
         defer_probe = 0
@@ -2218,7 +3071,10 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
     elif may0:
         defer_probe = 0
     if (str1 or may1) and not left_builds:
-        right = _read_side[P](catalog, q, 1, rneed, planner, opts, trust, True)
+        if may1 and rrows * FLAG_SHARE_DEN < catalog.sources[q.sources[1]].table.rows() and _attached(catalog.sources[q.sources[1]], opts):
+            right = _join_side[P](catalog, q, 1, rneed, planner, opts, trust, True)
+        else:
+            right = _read_side[P](catalog, q, 1, rneed, planner, opts, trust, True)
         rrows = right.rows()
     elif str1:
         defer_probe = 1
@@ -2268,9 +3124,11 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
             _probe_words(probe_src, probe_keys_src, pw, pal)
             kplan = make_key_plan(bs.table, probe_src.table, bs.key_cols, probe_keys_src, pw, pal, keys)
         elif left_builds:
-            normalize_keys(left.table, right.table, left.key_cols, right.key_cols, keys, opts.threads)
+            var defer_p2 = opts.fuse and not q.rows and not any_holistic and _is_gpu_resident(right.table, opts)
+            normalize_keys(left.table, right.table, left.key_cols, right.key_cols, keys, opts.threads, defer_p2)
         else:
-            normalize_keys(right.table, left.table, right.key_cols, left.key_cols, keys, opts.threads)
+            var defer_p2 = opts.fuse and not q.rows and not any_holistic and _is_gpu_resident(left.table, opts)
+            normalize_keys(right.table, left.table, right.key_cols, left.key_cols, keys, opts.threads, defer_p2)
         apply_build_keep(keys, left.keep if left_builds else right.keep, opts.threads)       # F-205
         var nb0 = left.table.rows() if left_builds else right.table.rows()
         fmode = 0
@@ -2395,7 +3253,7 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         var bt = left.table if left_builds else right.table
         var pkc = right.key_cols.copy() if left_builds else left.key_cols.copy()
         var bkc = left.key_cols.copy() if left_builds else right.key_cols.copy()
-        _prefill_ranges(cat2.sources[0], jq, pt, bt, vprobe, vreal, _key_range(kind, pt, pkc, bt, bkc, m))
+        _prefill_ranges(catalog, cat2.sources[0], jq, pt, bt, vprobe, vreal, _key_range_keys(kind, pt, pkc, bt, bkc, m, keys))
         var fjv = FusedJoin(pt, bt, vprobe^, vreal^, ArcPointer(m^), keys^, fmode)
         fjv.pred_first = defer_probe >= 0 and (pf0 if defer_probe == 0 else pf1)          # F-161: the selective probe filter runs before the probe
         var fj = ArcPointer(fjv^)
@@ -2410,6 +3268,7 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         inner = _run_sql_once(cat2, jq, planner, opts, trust, lie, fj)
     else:
         var t_gather = perf_counter_ns()
+        materialize_probe_pack2(keys, right.table if left_builds else left.table, opts.threads)
         var jt: Table
         var n_out: Int
         if semi_anti:
@@ -2525,6 +3384,23 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
     var n = leaves[t].table.rows()
     if not keys.verify and cur_table.rows() > 0:
         var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads, True)
+        if n >= 65_536 and m.mode == MODE_BITS and m.span > 0 and m.distinct * 4 >= m.span * 3 and m.bitmap != 0:
+            var pkp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=keys.pk_addr)
+            var pop = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=keys.po_addr)
+            var bmp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=m.bitmap)
+            var sp_u = UInt64(m.hi) - UInt64(m.lo)
+            var hits = 0
+            var step_s = n // 128
+            for si in range(128):
+                var r = si * step_s
+                if keys.po_addr != 0 and pop[r] == 0:
+                    continue
+                var du = UInt64(pkp[r]) - UInt64(m.lo)
+                if du <= sp_u and ((Int(bmp[Int(du) >> 3]) >> (Int(du) & 7)) & 1) != 0:
+                    hits += 1
+            if hits >= 96:
+                _read_filtered[P](catalog, q, t, leaves, planner, opts, trust, res)
+                return
         var pick = select_rows(m, keys, n, PM_SEMI, opts.threads)
         if pick.n * 2 < n:
             var mask = List[UInt8](length=(n + 7) // 8 + 8, fill=0)
@@ -2766,7 +3642,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
             _probe_words(psrc, lkey, pw, pal)
             kplan = make_key_plan(stage_leaf.table, psrc.table, rkey, lkey, pw, pal, keys)
         else:
-            normalize_keys(stage_leaf.table, probe, rkey, lkey, keys, threads)
+            normalize_keys(stage_leaf.table, probe, rkey, lkey, keys, threads, (not qx.rows) and _is_gpu_resident(probe, opts))
         var no_cols = True                                          # F-207: no column of this dimension is read (a filter-only or key-only dimension): its keys are one bit each
         for c in range(stage_leaf.table.columns()):
             var g = stage_leaf.gtable[c]
@@ -2833,9 +3709,9 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
         var skip = List[Int]()
         for c in range(len(vtab)):
             skip.append(0 if vtab[c] == 0 else 1)
-        _prefill_ranges_n(cat2.sources[0], jq, tabs, vtab, vreal, skip)
+        _prefill_ranges_n(catalog, cat2.sources[0], jq, tabs, vtab, vreal, skip)
     else:
-        _prefill_ranges_n(cat2.sources[0], jq, tabs, vtab, vreal)
+        _prefill_ranges_n(catalog, cat2.sources[0], jq, tabs, vtab, vreal)
     var names = String()
     for si in range(len(dim_name)):
         names += (", " if si > 0 else "") + dim_name[si]
@@ -2889,7 +3765,7 @@ def _join_step(q: BoundQuery, cur_table: SharedTable, cur_g: List[Int], cur_pos:
     var m = hj_build(keys.bk_addr, keys.bo_addr, nb, threads)
     var build_kind = m.kind()
     var pairs = join_pairs(m, keys, np, budget_bytes // (8 * max(len(lkeep_g) + len(rkeep_g), 1)), threads)
-    var jt = gather_join(left, right, pairs, left_builds, threads)
+    var jt = gather_join(left, right, pairs, left_builds, threads, probe_identity=(m.unique and not keys.verify and pairs.n == np))
     var out_rows = jt.rows()
     res.notes.append(title + ": " + commas(left.table.rows()) + " rows with " + commas(right.table.rows()) + " rows of " + label + " on " + String(len(left.key_cols)) +
                      (" key (" if len(left.key_cols) == 1 else " keys (") + keys.layout + "), hash table on " + commas(nb) + " rows: " + build_kind + ", " + commas(out_rows) + " rows out (estimated " + commas(est) + "), " +
@@ -3230,7 +4106,7 @@ def _run_sql_once[P: Planner](mut catalog: Catalog, q0: BoundQuery, planner: P, 
     else:
         sp = _lower(src, q, plan, dicts, inp, PHASE_PLAIN if (plan.group == G_HASHED and plan.holistic) else PHASE_ALL)
         _kernel_notes(src, q, plan, dicts, inp, sp, res.notes)
-    var gpu = _pick_device(src, q, plan, sp, opts, plan.group == G_HASHED and plan.holistic, Bool(fj))        # F-191
+    var gpu = _pick_device(src, q, plan, sp, opts, plan.group == G_HASHED and plan.holistic, fj)        # F-191
     if q.explain != EXPLAIN_NONE:
         gpu.ran = gpu.use
         res.notes.append(gpu.note())
