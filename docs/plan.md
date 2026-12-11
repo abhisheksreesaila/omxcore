@@ -379,7 +379,7 @@ Evidence (SF10, home, load ~2, `mx explain --analyze --device cpu`, 3 runs each)
 - [ ] the star pass stable within 20% across 10 fresh runs, and its median not slower than today's fastest run
 - [ ] Q5 equal DuckDB (gate), F-202 / F-205 tests pass
 
-## F-255 a row query's selected rows copied out on every thread [in progress 2026-12-10] (found by job 02 on a Colab G4: SF10 joins lose to DuckDB 0.36x to 0.6x; profiled at home)
+## F-255 a row query's selected rows copied out on every thread [done 2026-12-10, review PASS] (found by job 02 on a Colab G4: SF10 joins lose to DuckDB 0.36x to 0.6x; profiled at home)
 Needs: none · Size: S · `mojo/omxcore/rows.mojo` (`_compact_rows`, `_append_run`, `_append_gathered`, `run_rows`), test `tests/test_f255_parallel_rows.py`.
 Where the time goes: a plain filtered row query (`select 4 columns from orders where o_orderdate < ...`, SF10, 7.3M of 15M rows) takes 106 ms on 1 thread and 79 ms on 24: the kernel runs on every thread (8 ms at 24), but the copy out (the blocks compacted, each plain column gathered row by row, every output column zero-filled first by `resize(n, 0)`) ran on one. Every multi-way join reads its filtered leaves through this path (`_read_filtered`: Q3's orders, Q5, Q7, Q8), and so does every SELECT without aggregates.
 Also found: a join step's EXPLAIN time includes the reduced read of its leaf (`t_step` is taken before `_read_leaf_lazily`), so Q3's "join step 1: 83 ms" is the 76 ms read plus a 7 ms join.
@@ -388,6 +388,7 @@ Also found: a join step's EXPLAIN time includes the reduced read of its leaf (`t
 - [x] A/B at SF10, main vs this branch, alternating fresh processes, median of 5 (Q1-Q10; the run hit its hour): within noise everywhere (Q3 200 / 194, Q8 176 / 167, Q1, Q6, Q7, Q10 equal); the step it changes, `read orders filtered`, 29-48 ms to 18 ms in every Q5 run. Q5's whole time is noise on both binaries (F-256). A small, real win: the row copy is not where the SF10 joins lose
 - [x] EXPLAIN: a join step's time without its leaf's read (`t_step` after `_read_leaf_lazily`; the read has its own line already)
 - [x] no regression: TPC-H gate, random gate, F-202, F-205 (222 passed); full pytest on GPU 1 (GPU 0 holds the owner's llama-server): 6 failed, all failing on main too (F-254's 2 + the 4 listed there); mojo-test 62 ok
+- Review (Neon): PASS; should-fixes done: the test streams 70,000-row row groups as chunks (`--stream always`), so appends land on rows already collected, with columns whose NULLs are in the first or the last row group only, and a computed column without NULLs (a planted `+ at` bug now fails 16 of 36); `_build_cluster`'s star-dimension step timer starts after the leaf's read too. Nits left: `at[nblk]` is written and never read; `math.nan` is already the one NaN, so canonicalisation is covered by test_float.mojo, not here
 - [ ] G4 scoreboard after merge (colab-lab queue, job 04)
 
 ## F-254 the C ABI's own checks fail on main: symbol pin stale, errors mapped by their words [todo] (found 2026-12-10 while verifying the F-233/F-233b/F-235/F-203 review fixes; present at 6143e4f, not caused by them)
