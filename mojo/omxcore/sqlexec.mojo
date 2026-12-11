@@ -2579,9 +2579,9 @@ def _build_cluster[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: 
     var cur_pos = leaves[first].cols.copy()
     var joined = 1 << first
     for i in range(len(sp.steps)):
-        var t_step = perf_counter_ns()
         var lf = cluster[sp.steps[i].leaf]
         _read_leaf_lazily[P](catalog, q, lf, leaves, cur_table, cur_g, cur_pos, joined, planner, opts, trust, res)
+        var t_step = perf_counter_ns()                            # F-255: after the leaf's read, which has its own line
         var lkey = List[Int]()
         var rkey = List[Int]()
         for k in range(len(q.edge_a)):
@@ -3027,10 +3027,10 @@ def _run_multiway[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: LogicalPl
                 cur_table = leaves[jp.start].table
                 cur_g = leaves[jp.start].gcols.copy()
                 cur_pos = leaves[jp.start].cols.copy()
-        var t_step = perf_counter_ns()
         ref step = jp.steps[si]
         var lf = step.leaf
         _read_leaf_lazily[P](catalog, q, lf, leaves, cur_table, cur_g, cur_pos, joined, planner, opts, trust, res)
+        var t_step = perf_counter_ns()                            # F-255: after the leaf's read, which has its own line ("read ... filtered", "runtime join filter")
         var after = joined | (1 << lf)
         var keep = needed_after(q, after, done)
         var lkey = List[Int]()
