@@ -10,7 +10,9 @@ omxcore's Python-free API (`docs/omxcore-mojo-api.md`, brief `docs/briefs/mojo-a
 - **Build:** `pixi run bash scripts/build_mojo_pkg.sh` -> `build/omxcore.mojoc`. A program uses it with
   `mojo build app.mojo -I build`; on Linux also `-Xlinker -lzstd -Xlinker -lsnappy` (the Parquet codecs, C libraries) and
   their `-L` / `-rpath` (the pixi env's `lib/` here). Every other target, and Linux with `-D MXFRAME_NO_CODECS`, needs
-  no library: it uses the Mojo codecs in `mojo/omxcore/codec.mojo` (below).
+  no library: it uses the Mojo codecs in `mojo/omxcore/codec.mojo` (below). GPU code: pass
+  `--target-accelerator sm_80` on Linux (what `scripts/gpu_target.sh` gives the build scripts; `OMX_GPU_TARGET` overrides it),
+  or Mojo builds for the machine's own GPU only and the program fails on an older one (F-257).
 - **Tests:** `pixi run mojo-test` builds the package, then builds and runs each `mojo/tests/test_*.mojo` (a `main()`
   that raises on failure). A test binary that links libpython fails.
 - **Lifetimes:** Mojo frees a value at its last use. A raw address taken from a `List` is dangling once the list
