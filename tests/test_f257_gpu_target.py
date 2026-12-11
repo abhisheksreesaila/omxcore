@@ -47,22 +47,23 @@ def _flag(env_extra, fake_uname=None, tmp=None):
         (tmp / "uname").write_text(f"#!/bin/sh\necho {fake_uname}\n")
         (tmp / "uname").chmod(stat.S_IRWXU)
         env["PATH"] = f"{tmp}:{env['PATH']}"
-    out = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/gpu_target.sh"; echo "${{OMX_GPU_FLAG[*]:-none}}"'], env=env,
+    # as strict as the build scripts (set -euo pipefail), and the element count: an `OMX_GPU_FLAG=("")` would pass a bogus empty argument
+    out = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{ROOT}/scripts/gpu_target.sh"; echo "${{#OMX_GPU_FLAG[@]}} ${{OMX_GPU_FLAG[*]:-none}}"'], env=env,
                          capture_output=True, text=True, check=True)
     return out.stdout.strip()
 
 
 def test_linux_builds_for_sm80(tmp_path):
-    assert _flag({}, "Linux", tmp_path) == "--target-accelerator sm_80"
+    assert _flag({}, "Linux", tmp_path) == "2 --target-accelerator sm_80"
 
 
 def test_macos_keeps_mojos_metal_default(tmp_path):
-    assert _flag({}, "Darwin", tmp_path) == "none"
+    assert _flag({}, "Darwin", tmp_path) == "0 none"
 
 
 def test_the_override_wins_everywhere(tmp_path):
-    assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Linux", tmp_path) == "--target-accelerator sm_90"
-    assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Darwin", tmp_path) == "--target-accelerator sm_90"
+    assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Linux", tmp_path) == "2 --target-accelerator sm_90"
+    assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Darwin", tmp_path) == "2 --target-accelerator sm_90"
 
 
 @pytest.mark.parametrize("script", SCRIPTS)
@@ -70,11 +71,10 @@ def test_every_gpu_build_passes_the_flag(script):
     lines = [l for l in (ROOT / script).read_text().splitlines() if not l.lstrip().startswith("#")]
     code = "\n".join(lines)
     assert re.search(r'^\. "\$(root|ROOT)/scripts/gpu_target\.sh"', code, re.M), f"{script} does not source scripts/gpu_target.sh"
-    builds = [l for l in lines if re.search(r"\bmojo build\b", l) or re.match(r"\s*build \w+_gpu ", l)]
-    assert builds, f"{script} has no mojo build line"
+    builds = [l for l in lines if (re.search(r"\bmojo build\b", l) and "$@" not in l)   # build_pipeline.sh's helper takes the flag as arguments
+              or re.match(r"\s*build \w+_gpu ", l)]
+    assert builds, f"{script} has no GPU build line"
     for l in builds:
-        if "mojo build" in l and "$@" in l:
-            continue                                              # build_pipeline.sh's helper: the flag arrives as its arguments
         assert "OMX_GPU_FLAG" in l, f"{script}: `{l.strip()[:100]}` builds without the GPU target"
 
 
