@@ -17,6 +17,8 @@ best rows in per-worker heaps inside the hook and never materializes the rest.
 from std.time import perf_counter_ns
 from std.memory import ArcPointer
 from std.atomic import Atomic
+from std.memory.alloc import unsafe_alloc
+from std.ffi import external_call
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
 from .frame import text_ranks, _radix_order
 from .job import JobCtl, STAGE_AGGREGATE, STAGE_FINISH, STAGE_SORT, STAGE_WRITE      # F-175
@@ -44,34 +46,79 @@ from .exec import (_put_column_owned, _table_addresses, _alias_lists, _Chunks, _
 comptime JOB_SLICE_ROWS = 1 << 20      # F-175: rows a background job's row query runs between two cancel checks
 
 
+comptime ROW_SLAB_BYTES = 1 << 20      # 1 MiB per-worker slab for surviving rows (no n_rows-sized upfront allocation)
+
+
+def _rows_worker(ctl: LP, who: Int) -> Int:
+    var table = LP(unsafe_from_address=Int(ctl[5]))
+    var counter = LP(unsafe_from_address=Int(ctl[4]))
+    var mine = Int64(who)
+    var lim = min(Int(counter[0]), Int(ctl[6]))
+    for i in range(lim):
+        if table[i] == mine:
+            return i
+    var i = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
+    if i >= Int(ctl[6]):
+        return -1
+    table[i] = mine
+    return i
+
+
 def _rows_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP, regs: FP) -> Bool:
-    """Writes a block's selected rows: their numbers in the chunk and the values of the computed registers, packed at the block's
-    own place (row0 - the first row of the run), and their count at the block's place in the counts. Control block (Int64 words,
-    its address in register CTL_REG): [0] computed expressions, [1] first row of the run, [2] row numbers (Int32), [3] counts
-    (Int32), then per expression 4 words: [values (Int64), NULL flags (UInt8) or 0, value register, flag register or -1]."""
+    """Writes a block's selected rows into the calling worker's compact slab, storing the block's pointer in blk_ptr[b]
+    and count in cnt[b] (no upfront n_rows-sized allocation). Control block: [0] ncomp, [1] start, [2] blk_ptr (Int64[nblk]),
+    [3] cnt (Int32[nblk]), [4] wcounter, [5] wtable, [6] maxw, [7] whead, [8] wcur, [9] wend, [10] n_nul,
+    then per computed col 2 words: [value register, flag register or -1]."""
     for j in range(nsel):
         dst[j] = 0                                              # one group
+    if nsel <= 0:
+        return True
     var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
-    var base = row0 - Int(ctl[1])
-    var ids = IP(unsafe_from_address=Int(ctl[2])) + base
+    var me = _rows_worker(ctl, Int(sel))
+    if me < 0:
+        return False
+    var ncomp = Int(ctl[0])
+    var n_nul = Int(ctl[10])
+    var ids_bytes = (4 * nsel + 7) & ~7
+    var need = (ids_bytes + 8 * ncomp * nsel + n_nul * nsel + 7) & ~7
+    var whead = LP(unsafe_from_address=Int(ctl[7]))
+    var wcur = LP(unsafe_from_address=Int(ctl[8]))
+    var wend = LP(unsafe_from_address=Int(ctl[9]))
+    var cur = Int(wcur[me])
+    if cur + need > Int(wend[me]):
+        var sz = max(ROW_SLAB_BYTES, need + 16)
+        var slab = Int(unsafe_alloc[UInt8](sz))
+        LP(unsafe_from_address=slab)[0] = whead[me]
+        whead[me] = Int64(slab)
+        cur = slab + 8
+        wend[me] = Int64(slab + sz)
+    wcur[me] = Int64(cur + need)
+    var ids = IP(unsafe_from_address=cur)
     if use_sel:
         for j in range(nsel):
             ids[j] = Int32(row0) + sel[j]
     else:
         for j in range(nsel):
             ids[j] = Int32(row0 + j)
-    for c in range(Int(ctl[0])):
-        var w = ctl + (4 + 4 * c)
-        var src = LP(unsafe_from_address=Int(regs + Int(w[2]) * VEC))
-        var vp = LP(unsafe_from_address=Int(w[0])) + base
+    var vp_cur = cur + ids_bytes
+    var np_cur = vp_cur + 8 * ncomp * nsel
+    for c in range(ncomp):
+        var vreg = Int(ctl[11 + 2 * c])
+        var nreg = Int(ctl[11 + 2 * c + 1])
+        var src = LP(unsafe_from_address=Int(regs + vreg * VEC))
+        var vp = LP(unsafe_from_address=vp_cur)
         for j in range(nsel):
             vp[j] = src[j]
-        if w[3] >= 0:
-            var nsrc = LP(unsafe_from_address=Int(regs + Int(w[3]) * VEC))
-            var np = BP(unsafe_from_address=Int(w[1])) + base
+        vp_cur += 8 * nsel
+        if nreg >= 0:
+            var nsrc = LP(unsafe_from_address=Int(regs + nreg * VEC))
+            var np = BP(unsafe_from_address=np_cur)
             for j in range(nsel):
                 np[j] = UInt8(nsrc[j])
-    IP(unsafe_from_address=Int(ctl[3]))[base // VEC] = Int32(nsel)
+            np_cur += nsel
+    var b = (row0 - Int(ctl[1])) // VEC
+    LP(unsafe_from_address=Int(ctl[2]))[b] = Int64(cur)
+    IP(unsafe_from_address=Int(ctl[3]))[b] = Int32(nsel)
     return True
 
 
@@ -136,56 +183,59 @@ comptime COPY_PART_BLOCKS = COPY_PART_ROWS // VEC
 
 
 struct _CompactTask(ParTask):
-    """F-255: blocks [i * COPY_PART_BLOCKS, ...) of a row run copied down to their place in the output (`at`: each block's first output row)."""
+    """F-255: blocks [i * COPY_PART_BLOCKS, ...) of a row run copied from per-worker slabs into the output (`at`: each block's first output row)."""
     var at: Int             # Int32 per block + 1: the output row of each block's first entry
     var cnt: Int            # Int32 per block: its entries
-    var ids_in: Int
+    var blk_ptr: Int        # Int64 per block: pointer into worker slab
     var ids_out: Int
-    var vals_in: Int        # Int64 per column: the address of its region
     var vals_out: Int       # Int64 per column: the address of its output list
-    var nuls_in: Int        # Int64 per column: 0 when it has no NULL flags
-    var nuls_out: Int
+    var nuls_out: Int       # Int64 per column: 0 when it has no NULL flags
     var ncomp: Int
     var nblk: Int
 
-    def __init__(out self, at: Int, cnt: Int, ids_in: Int, ids_out: Int, vals_in: Int, vals_out: Int, nuls_in: Int, nuls_out: Int, ncomp: Int, nblk: Int):
-        self.at = at; self.cnt = cnt; self.ids_in = ids_in; self.ids_out = ids_out; self.vals_in = vals_in; self.vals_out = vals_out
-        self.nuls_in = nuls_in; self.nuls_out = nuls_out; self.ncomp = ncomp; self.nblk = nblk
+    def __init__(out self, at: Int, cnt: Int, blk_ptr: Int, ids_out: Int, vals_out: Int, nuls_out: Int, ncomp: Int, nblk: Int):
+        self.at = at; self.cnt = cnt; self.blk_ptr = blk_ptr; self.ids_out = ids_out
+        self.vals_out = vals_out; self.nuls_out = nuls_out; self.ncomp = ncomp; self.nblk = nblk
 
     def run(self, i: Int):
         var atp = IP(unsafe_from_address=self.at)
         var cp = IP(unsafe_from_address=self.cnt)
-        var idi = IP(unsafe_from_address=self.ids_in)
+        var bp = LP(unsafe_from_address=self.blk_ptr)
         var ido = IP(unsafe_from_address=self.ids_out)
-        var vi = LP(unsafe_from_address=self.vals_in)
         var vo = LP(unsafe_from_address=self.vals_out)
-        var ni = LP(unsafe_from_address=self.nuls_in)
         var no = LP(unsafe_from_address=self.nuls_out)
         for b in range(i * COPY_PART_BLOCKS, min(self.nblk, (i + 1) * COPY_PART_BLOCKS)):
             var m = Int(cp[b])
             if m == 0:
                 continue
-            var from_ = b * VEC
+            var cur = Int(bp[b])
             var at = Int(atp[b])
-            for j in range(m):
-                ido[at + j] = idi[from_ + j]
-            for c in range(self.ncomp):
-                var src = LP(unsafe_from_address=Int(vi[c]))
-                var dst = LP(unsafe_from_address=Int(vo[c]))
-                for j in range(m):
-                    dst[at + j] = src[from_ + j]
-                if ni[c] != 0:
-                    var ns = BP(unsafe_from_address=Int(ni[c]))
-                    var nd = BP(unsafe_from_address=Int(no[c]))
-                    for j in range(m):
-                        nd[at + j] = ns[from_ + j]
+            _ = external_call["memcpy", Int](Int(ido + at), cur, 4 * m)
+            if self.ncomp > 0:
+                var ids_bytes = (4 * m + 7) & ~7
+                var vp_cur = cur + ids_bytes
+                var np_cur = vp_cur + 8 * self.ncomp * m
+                for c in range(self.ncomp):
+                    _ = external_call["memcpy", Int](Int(vo[c]) + 8 * at, vp_cur, 8 * m)
+                    vp_cur += 8 * m
+                    if no[c] != 0:
+                        _ = external_call["memcpy", Int](Int(no[c]) + at, np_cur, m)
+                        np_cur += m
 
 
-def _compact_rows(run: KernelRun, ids_r: Int, cnt_r: Int, val_r: List[Int], nul_r: List[Int], nblk: Int, threads: Int, mut out: RowChunk):
-    """The blocks' entries, packed at each block's own place in the run's regions, copied down over the gaps the filter left, on every thread (F-255: each
-    task writes its own blocks' output rows, found by a prefix sum of the blocks' counts). (The run is a parameter: it is alive for the whole function, so the
-    pointers taken from it stay good.)"""
-    var ncomp = len(val_r)
+def _free_row_slabs(run: KernelRun, whead_r: Int, maxw: Int):
+    var whead = run.i64(whead_r)
+    for w in range(maxw):
+        var p = Int(whead[w])
+        while p != 0:
+            var nxt = Int(LP(unsafe_from_address=p)[0])
+            BP(unsafe_from_address=p).free()
+            p = nxt
+
+
+def _compact_rows(run: KernelRun, blk_r: Int, cnt_r: Int, has_nul: List[Bool], nblk: Int, threads: Int, mut out: RowChunk):
+    """Compact per-block slab records into flat output lists in row order, in parallel."""
+    var ncomp = len(has_nul)
     var cp = run.i32(cnt_r)
     var at = List[Int32](unsafe_uninit_length=nblk + 1)
     var n_sel = 0
@@ -194,26 +244,20 @@ def _compact_rows(run: KernelRun, ids_r: Int, cnt_r: Int, val_r: List[Int], nul_
         n_sel += Int(cp[b])
     at[nblk] = Int32(n_sel)
     out.ids = List[Int32](unsafe_uninit_length=n_sel)
-    var vi = List[Int64](length=max(ncomp, 1), fill=0)
     var vo = List[Int64](length=max(ncomp, 1), fill=0)
-    var ni = List[Int64](length=max(ncomp, 1), fill=0)
     var no = List[Int64](length=max(ncomp, 1), fill=0)
     for c in range(ncomp):
         out.vals[c] = List[Int64](unsafe_uninit_length=n_sel)
-        vi[c] = Int64(Int(run.i64(val_r[c])))
         vo[c] = Int64(Int(out.vals[c].unsafe_ptr()))
-        if nul_r[c] >= 0:
+        if has_nul[c]:
             out.nuls[c] = List[UInt8](unsafe_uninit_length=n_sel)
-            ni[c] = Int64(Int(run.u8(nul_r[c])))
             no[c] = Int64(Int(out.nuls[c].unsafe_ptr()))
     if n_sel > 0:
-        var task = _CompactTask(Int(at.unsafe_ptr()), Int(cp), Int(run.i32(ids_r)), Int(out.ids.unsafe_ptr()), Int(vi.unsafe_ptr()), Int(vo.unsafe_ptr()),
-                                Int(ni.unsafe_ptr()), Int(no.unsafe_ptr()), ncomp, nblk)
+        var task = _CompactTask(Int(at.unsafe_ptr()), Int(cp), Int(run.i64(blk_r)), Int(out.ids.unsafe_ptr()), Int(vo.unsafe_ptr()),
+                                Int(no.unsafe_ptr()), ncomp, nblk)
         run_tasks(task, (nblk + COPY_PART_BLOCKS - 1) // COPY_PART_BLOCKS, threads if n_sel >= COPY_PART_ROWS else 1)
     _ = at^
-    _ = vi^
     _ = vo^
-    _ = ni^
     _ = no^
     out.n = n_sel
 
@@ -247,24 +291,38 @@ def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: 
     if total <= 0:
         return out^
     var nblk = (total + VEC - 1) // VEC
+    var maxw = max(threads if threads > 0 else core_count(), core_count()) + 8
     var run = KernelRun(p, sp.set_bytes, sp.set_meta, t, mask_addr)
-    var ids_r = run.bytes_region(4 * total, False)
+    var blk_r = run.region(nblk)
     var cnt_r = run.bytes_region(4 * nblk)
-    var val_r = List[Int]()
-    var nul_r = List[Int]()
-    var ctl = run.region(4 + 4 * ncomp)
+    var wcounter_r = run.region(1)
+    var wtable_r = run.region(maxw)
+    var whead_r = run.region(maxw)
+    var wcur_r = run.region(maxw)
+    var wend_r = run.region(maxw)
+    var has_nul = List[Bool]()
+    var n_nul = 0
+    for c in range(ncomp):
+        var hn = sp.row_nregs[c] >= 0
+        has_nul.append(hn)
+        if hn:
+            n_nul += 1
+    var ctl = run.region(11 + 2 * ncomp)
     var cw = run.i64(ctl)
     cw[0] = Int64(ncomp)
     cw[1] = Int64(start)
-    cw[2] = Int64(Int(run.i32(ids_r)))
+    cw[2] = Int64(Int(run.i64(blk_r)))
     cw[3] = Int64(Int(run.i32(cnt_r)))
+    cw[4] = Int64(Int(run.i64(wcounter_r)))
+    cw[5] = Int64(Int(run.i64(wtable_r)))
+    cw[6] = Int64(maxw)
+    cw[7] = Int64(Int(run.i64(whead_r)))
+    cw[8] = Int64(Int(run.i64(wcur_r)))
+    cw[9] = Int64(Int(run.i64(wend_r)))
+    cw[10] = Int64(n_nul)
     for c in range(ncomp):
-        val_r.append(run.region(total, False))
-        nul_r.append(run.bytes_region(total) if sp.row_nregs[c] >= 0 else -1)
-        cw[4 + 4 * c] = Int64(Int(run.i64(val_r[c])))
-        cw[5 + 4 * c] = Int64(Int(run.u8(nul_r[c]))) if nul_r[c] >= 0 else Int64(0)
-        cw[6 + 4 * c] = Int64(sp.row_vregs[c])
-        cw[7 + 4 * c] = Int64(sp.row_nregs[c])
+        cw[11 + 2 * c] = Int64(sp.row_vregs[c])
+        cw[11 + 2 * c + 1] = Int64(sp.row_nregs[c])
     run.control(ctl)
     var rc: Int
     if fj:
@@ -277,10 +335,13 @@ def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: 
     else:
         rc = run.keyed(_rows_hook, 1, start, stop, threads)
     if rc == E_OVERFLOW:
+        _free_row_slabs(run, whead_r, maxw)
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:
+        _free_row_slabs(run, whead_r, maxw)
         raise Error("the CPU kernel failed with code " + String(rc))
-    _compact_rows(run, ids_r, cnt_r, val_r, nul_r, nblk, threads, out)
+    _compact_rows(run, blk_r, cnt_r, has_nul, nblk, threads, out)
+    _free_row_slabs(run, whead_r, maxw)
     return out^
 
 

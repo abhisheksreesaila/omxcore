@@ -28,7 +28,7 @@ from hashjoin_cpu import JoinMap, hj_build, hj_probe_unique, hj_probe_pairs, hj_
 
 comptime ABI_VERSION = 1
 comptime LP = Pointer[Int64, MutUntrackedOrigin]
-comptime HEADER = 16
+comptime HEADER = 18
 comptime E_PRESENCE = -34           # a presence-only map (`mx_hj_build_presence`) was asked for build rows
 comptime E_BAD_HANDLE = -33          # a handle that is not a map (0, or an error code from mx_hj_build)
 
@@ -51,6 +51,8 @@ def _box(var m: JoinMap) -> Int:
     h[12] = Int64(m.eoff)
     h[13] = Int64(m.bitmap)
     h[14] = Int64(m.bytes)
+    h[16] = Int64(m.bloom)
+    h[17] = Int64(m.bmask)
     _detach(m)
     return Int(h)
 
@@ -63,6 +65,8 @@ def _detach(mut m: JoinMap):
     m.ent = 0
     m.eoff = 0
     m.bitmap = 0
+    m.bloom = 0
+    m.bmask = 0
 
 
 def _unbox(handle: Int) -> JoinMap:
@@ -84,6 +88,8 @@ def _unbox(handle: Int) -> JoinMap:
     m.eoff = Int(h[12])
     m.bitmap = Int(h[13])
     m.bytes = Int(h[14])
+    m.bloom = Int(h[16])
+    m.bmask = UInt64(h[17])
     return m^
 
 

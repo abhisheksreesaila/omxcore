@@ -393,7 +393,7 @@ def _hashed_result(run: KernelRun, res_r: Int, n_slots: Int, nkw: Int) -> Partia
 
 
 def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, threads: Int, fj: Optional[ArcPointer[FusedJoin]],
-                row0: Int = 0, rows: Int = -1, runs: Bool = False) raises -> Partial:
+                row0: Int = 0, rows: Int = -1, runs: Bool = False, having_a: Int = 0, n_having: Int = 0) raises -> Partial:
     """The kernel with hashed groups (hashagg_cpu.hash_aggregate): each worker numbers the key tuples of its rows in a local
     table, the partitions are merged in parallel, and the result is the groups with their key words, slots and counts."""
     var n_rows = t.rows() if rows < 0 else rows                   # F-175: rows row0 .. row0 + n_rows (a multiple of 8 from row0) of the chunk
@@ -420,7 +420,7 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
 
         rc = run.hashed_fused(keyw, front, fs.ws_bytes, nkw, n_rows, threads, res_r)
     else:
-        rc = run.hashed(keyw, nkw, n_rows, threads, res_r, runs)
+        rc = run.hashed(keyw, nkw, n_rows, threads, res_r, runs, having_a, n_having)
     var unordered = False
     if rc == -8:                                                  # F-222: the rows were not in key order: the groups are hashed
         unordered = True
@@ -1173,7 +1173,8 @@ def _too_many_pairs(est_groups: Int, groups: Int, passed: Int) -> Bool:
 
 
 def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int, mut hs: HolStates, ops: List[Int], threads: Int,
-          mut pacc: PartAcc, mut dense_acc: QueryResult, fj: Optional[ArcPointer[FusedJoin]], mut gpu: _Gpu, job: JobCtl = JobCtl(), trial: Bool = False) raises:
+          mut pacc: PartAcc, mut dense_acc: QueryResult, fj: Optional[ArcPointer[FusedJoin]], mut gpu: _Gpu, job: JobCtl = JobCtl(), trial: Bool = False,
+          having_a: Int = 0, n_having: Int = 0) raises:
     """Runs the program over one chunk and folds its partial result into the accumulator. `job` (F-175) moves by the chunk's rows."""
     var n = chunk.rows()
     var exact = job.active() and not sp.p.repro
@@ -1204,7 +1205,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs), ops, threads)
             job.advance(n)
             return
-        pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs), ops, threads)
+        pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs, having_a if runs else 0, n_having if runs else 0), ops, threads)
         job.advance(n)
         return
     var r: QueryResult
@@ -1470,7 +1471,21 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
         var fji = fj
         if ps:                                                         # this chunk's own join: its keys, the build sides' maps shared
             fji = ArcPointer(chunk_join(ps.value()[], chunk))
-        _fold(sp, plan, chunk, ch.mask_addr, hs, ops, threads, pacc, dense_acc, fji, gpu, opts.job, trial and ch.n() == 1)
+        var hbuf = List[Int64]()
+        var nh = 0
+        if ch.n() == 1 and plan.group == G_HASHED and plan.runs and not fji and q.having >= 0 and q.fold_keys < 0 and not two_pass:
+            var hconds = List[_Cond]()
+            if _conds(q, sp, q.having, hconds):
+                nh = len(hconds)
+                for hc in hconds:
+                    hbuf.append(Int64(hc.slot))
+                    hbuf.append(Int64(hc.nul))
+                    hbuf.append(Int64(hc.hi))
+                    hbuf.append(Int64(hc.code))
+                    hbuf.append(hc.lit)
+        _fold(sp, plan, chunk, ch.mask_addr, hs, ops, threads, pacc, dense_acc, fji, gpu, opts.job, trial and ch.n() == 1,
+              Int(hbuf.unsafe_ptr()) if nh > 0 else 0, nh)
+        _ = hbuf^
         if trial and plan.group == G_HASHED and ch.n() > 1 and i + 1 < ch.n() and _too_many_pairs(pacc.group_count() * ch.n() // (i + 1), pacc.group_count(), pacc.passed_count()):
             raise Error(TWO_PHASE_DECLINED)                           # (a scan's row groups: the groups so far, by the share of the chunks read)
     if sp.guard_slot >= 0 and dense_acc.counts[sp.guard_slot] > 0:
@@ -1726,7 +1741,7 @@ comptime COUNT_SAMPLE_BLOCK = 1024
 comptime COUNT_SAMPLE_MIN_HITS = 256         # fewer rows than this pass in the sample: the share is too coarse, count every row
 
 
-def _sample_table(t: SharedTable) -> Optional[SharedTable]:
+def _sample_table(t: SharedTable, need: List[Bool]) -> Optional[SharedTable]:
     """F-202: every COUNT_SAMPLE_EVERY-th block of `t`'s rows as a table of its own (the same columns and dictionaries), to count a filter over a hundredth of the rows.
     The kernel evaluates every row of a table even when a mask hides it, so the sample has to be a table. None when a column holds 128-bit values."""
     var n = t.rows()
@@ -1748,7 +1763,9 @@ def _sample_table(t: SharedTable) -> Optional[SharedTable]:
             var oc = out.add_column(t.name(c), kind, scale=t.scale(c))
             if kind == TEXT:
                 out.share_dictionary(oc, t, c)
-            var vals = List[Int64](length=m, fill=0)
+            if len(need) > 0 and not need[c]:
+                continue
+            var vals = List[Int64](unsafe_uninit_length=m)
             var at = 0
             ref src = t._table[].cols[c]
             for st in starts:
@@ -1781,7 +1798,17 @@ def _count_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, planner
     var src = q.sources[t]
     var n = catalog.sources[src].table.rows()
     if catalog.sources[src].kind == SRC_TABLE and n >= COUNT_SAMPLE_MIN_ROWS and len(catalog.sources[src].overlay.mask) == 0 and len(catalog.sources[src].overlay.delta) == 0:
-        var smp = _sample_table(catalog.sources[src].table)
+        var cq = count_query(catalog, q, t)
+        var full_t = catalog.sources[src].table
+        var need = List[Bool](length=full_t.columns(), fill=False)
+        if full_t.columns() > 0:
+            need[0] = True
+        for e in cq.rexprs:
+            if e.op == B_COL:
+                var ci = Int(e.value)
+                if ci >= 0 and ci < len(need):
+                    need[ci] = True
+        var smp = _sample_table(full_t, need)
         if not smp:
             res.notes.append("filter count of " + _label(q, t) + ": every row (a 128-bit column: no sample table)")
         if smp:
@@ -1793,7 +1820,7 @@ def _count_side[P: Planner](mut catalog: Catalog, q: BoundQuery, t: Int, planner
             catalog.sources[src].table = smp.value()
             var r: SqlResult
             try:
-                r = _run_sql_once(catalog, count_query(catalog, q, t), planner, _side_opts(opts), trust, String())
+                r = _run_sql_once(catalog, cq^, planner, _side_opts(opts), trust, String())
             except e:
                 catalog.sources[src].table = full
                 catalog.sources[src].range_cols = r_cols^
@@ -2497,14 +2524,37 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
     normalize_keys(cur_table, leaves[t].table, lkey, rkey, keys, opts.threads)
     var n = leaves[t].table.rows()
     if not keys.verify and cur_table.rows() > 0:
-        var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads)
+        var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads, True)
         var pick = select_rows(m, keys, n, PM_SEMI, opts.threads)
         if pick.n * 2 < n:
             var mask = List[UInt8](length=(n + 7) // 8 + 8, fill=0)
-            var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=pick.probe_a)
-            for i in range(pick.n):
-                var r = Int(rows[i])
-                mask[r >> 3] |= UInt8(1) << UInt8(r & 7)
+            var rows_a = pick.probe_a
+            var pn = pick.n
+            var mask_a = Int(mask.unsafe_ptr())
+            var nt = max(1, min(opts.threads if opts.threads > 0 else core_count(), pn // 32768))
+            if nt <= 1:
+                var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=rows_a)
+                for i in range(pn):
+                    var r = Int(rows[i])
+                    mask[r >> 3] |= UInt8(1) << UInt8(r & 7)
+            else:
+                def set_mask(w: Int) {imm}:
+                    var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=rows_a)
+                    var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=mask_a)
+                    var lo_i = pn * w // nt
+                    var hi_i = pn * (w + 1) // nt
+                    if w > 0 and lo_i < pn:
+                        var prev_b = Int(rows[lo_i - 1]) >> 3
+                        while lo_i < pn and (Int(rows[lo_i]) >> 3) == prev_b:
+                            lo_i += 1
+                    if w + 1 < nt and hi_i < pn:
+                        var prev_b = Int(rows[hi_i - 1]) >> 3
+                        while hi_i < pn and (Int(rows[hi_i]) >> 3) == prev_b:
+                            hi_i += 1
+                    for i in range(lo_i, hi_i):
+                        var r = Int(rows[i])
+                        mp[r >> 3] |= UInt8(1) << UInt8(r & 7)
+                par_n(set_mask, nt, nt)
             var src = q.sources[t]
             var frame_mask = catalog.sources[src].overlay.mask.copy()    # a Frame's own mask (the shared rows it still holds unchanged) stays: the presence mark narrows it
             for i in range(min(len(mask), len(frame_mask))):

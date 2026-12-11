@@ -190,7 +190,7 @@ struct FrontSpec(ImplicitlyCopyable, Movable):
     var off_exp: Int                 # ... its state (8 words) and the active rows' arrays (block row, first partner, partners), in the scratch
     var rows_a: Int                  # ... the map's array of build rows
     var n_stages: Int                # a star: how many dimensions, ...
-    var stages_a: Int                # ... and their 15 words each (the map's 11, the probe keys' address, the NULL flags' address, 2 spare)
+    var stages_a: Int                # ... and their 15 words each (the map's 13, the probe keys' address, the NULL flags' address)
 
     def __init__(out self):
         self.n_stages = 0
@@ -295,8 +295,8 @@ def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpe
     var rs = run.region(max(15 * fs.n_stages, 1))
     for k in range(fs.n_stages):
         MapView(fj.stages[k].map[]).store(run.i64(rs) + 15 * k)
-        run.i64(rs)[15 * k + 11] = Int64(fj.stages[k].keys.pk_addr)
-        run.i64(rs)[15 * k + 12] = Int64(fj.stages[k].keys.po_addr)
+        run.i64(rs)[15 * k + 13] = Int64(fj.stages[k].keys.pk_addr)
+        run.i64(rs)[15 * k + 14] = Int64(fj.stages[k].keys.po_addr)
     fs.stages_a = Int(run.i64(rs))
     fs.tbl_a = run.table_address()
     fs.off_prow = _align8(fs.n_words * 8)
@@ -426,9 +426,9 @@ def _jf_star(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
     for st in range(fs.n_stages):
         var w = LP(unsafe_from_address=fs.stages_a) + 15 * st
         var view = load_view(w)
-        var keys = LP(unsafe_from_address=Int(w[11]))
-        var has_ok = w[12] != 0
-        var okp = BP(unsafe_from_address=Int(w[12]) if has_ok else Int(ws))
+        var keys = LP(unsafe_from_address=Int(w[13]))
+        var has_ok = w[14] != 0
+        var okp = BP(unsafe_from_address=Int(w[14]) if has_ok else Int(ws))
         kept = hj_probe_block(view, keys, okp, has_ok, i0, sel, kept, IP(unsafe_from_address=Int(ws) + fs.off_prow + st * VEC * 4), True)
         if kept == 0:
             return 0

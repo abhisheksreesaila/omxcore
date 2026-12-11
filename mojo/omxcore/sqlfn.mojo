@@ -283,6 +283,45 @@ def replace_all(s: String, find: String, repl: String) -> String:
     return s.replace(find, repl)
 
 
+@always_inline
+def _find_sub_simd(bp: UnsafePointer[UInt8, _], n: Int, start: Int, np: UnsafePointer[UInt8, _], m: Int) -> Int:
+    """First index i >= start with i + m <= n where bp[i..i+m) == np[0..m), or -1. 16-byte SIMD first+last byte filter."""
+    var lim = n - m
+    if start > lim:
+        return -1
+    if m == 0:
+        return start
+    var first = np[0]
+    var last = np[m - 1]
+    var vfirst = SIMD[DType.uint8, 16](first)
+    var vlast = SIMD[DType.uint8, 16](last)
+    var i = start
+    while i + 16 <= lim + 1:
+        var eq = bp.load[width=16](i).eq(vfirst) & bp.load[width=16](i + m - 1).eq(vlast)
+        if eq.reduce_or():
+            for k in range(16):
+                if eq[k]:
+                    var ok = True
+                    for j in range(1, m - 1):
+                        if bp[i + k + j] != np[j]:
+                            ok = False
+                            break
+                    if ok:
+                        return i + k
+        i += 16
+    while i <= lim:
+        if bp[i] == first and bp[i + m - 1] == last:
+            var ok = True
+            for j in range(1, m - 1):
+                if bp[i + j] != np[j]:
+                    ok = False
+                    break
+            if ok:
+                return i
+        i += 1
+    return -1
+
+
 struct LikePattern(Copyable, Movable):
     """A LIKE pattern as tokens: 0 any run (`%`), 1 any one character (`_`), 2 a literal character (its bytes in `lit`)."""
     var kind: List[Int]
@@ -405,13 +444,7 @@ struct LikePattern(Copyable, Movable):
                 return n >= m and self._eq_at(b, n - m)
             if m == 0:
                 return True
-            var first = self.needle[0]
-            var i = 0
-            while i + m <= n:
-                if b[i] == first and self._eq_at(b, i):
-                    return True
-                i += 1
-            return False
+            return _find_sub_simd(b.unsafe_ptr(), n, 0, self.needle.unsafe_ptr(), m) >= 0
         var m = len(self.kind)
         var si = 0
         var pi = 0
@@ -453,17 +486,10 @@ struct LikePattern(Copyable, Movable):
                 continue
             if s == k - 1 and self.anchor_end:
                 return n - m >= pos and self._seg_eq(b, n - m, lo, m)
-            var first = self.needle[lo]
-            var i = pos
-            var found = False
-            while i + m <= n:
-                if b[i] == first and self._seg_eq(b, i, lo, m):
-                    found = True
-                    break
-                i += 1
-            if not found:
+            var hit = _find_sub_simd(b.unsafe_ptr(), n, pos, self.needle.unsafe_ptr() + lo, m)
+            if hit < 0:
                 return False
-            pos = i + m
+            pos = hit + m
         return True
 
     def _seg_eq(self, b: Span[UInt8, _], at: Int, lo: Int, m: Int) -> Bool:

@@ -260,6 +260,149 @@ def _flush(p: Prog, hs: LP, nk: Int, cap: Int, lanes: Int, nparts: Int, pshift: 
         hs[S_OVER] = 1
 
 
+@always_inline
+def _having_cmp(v: Int128, code: Int, lit: Int64) -> Bool:
+    var y = Int128(lit)
+    if code == 20:
+        return v < y
+    if code == 21:
+        return v <= y
+    if code == 22:
+        return v > y
+    if code == 23:
+        return v >= y
+    if code == 24:
+        return v == y
+    return v != y
+
+
+@always_inline
+def _passes_having_pv(rows: Int64, pv: FP, cap: Int, g: Int, having: LP, n_having: Int) -> Bool:
+    """Evaluate HAVING conjuncts directly against a single-lane local group `g` in `pv`."""
+    for c in range(n_having):
+        var slot = Int(having[5 * c])
+        var nul = Int(having[5 * c + 1])
+        var hi = Int(having[5 * c + 2])
+        var code = Int(having[5 * c + 3])
+        var lit = having[5 * c + 4]
+        var nulls = _ibits(pv + nul * cap + g)[0] if nul >= 0 else Int64(0)
+        var non_null = rows - nulls
+        if slot < 0:
+            if not _having_cmp(Int128(non_null), code, lit):
+                return False
+        else:
+            if non_null == 0:
+                return False
+            var v = Int128(_ibits(pv + slot * cap + g)[0])
+            if hi >= 0:
+                v += Int128(_ibits(pv + hi * cap + g)[0]) << Int128(32)
+            if not _having_cmp(v, code, lit):
+                return False
+    return True
+
+
+@always_inline
+def _rec_passes_having(r: LP, having: LP, n_having: Int) -> Bool:
+    """Evaluate HAVING conjuncts against a flushed record `r`."""
+    var rows = r[2]
+    for c in range(n_having):
+        var slot = Int(having[5 * c])
+        var nul = Int(having[5 * c + 1])
+        var hi = Int(having[5 * c + 2])
+        var code = Int(having[5 * c + 3])
+        var lit = having[5 * c + 4]
+        var nulls = r[3 + nul] if nul >= 0 else Int64(0)
+        var non_null = rows - nulls
+        if slot < 0:
+            if not _having_cmp(Int128(non_null), code, lit):
+                return False
+        else:
+            if non_null == 0:
+                return False
+            var v = Int128(r[3 + slot])
+            if hi >= 0:
+                v += Int128(r[3 + hi]) << Int128(32)
+            if not _having_cmp(v, code, lit):
+                return False
+    return True
+
+
+def _flush_runs(p: Prog, hs: LP, nk: Int, cap: Int, having_a: Int, n_having: Int):
+    """Fast single-lane flush for sorted-runs mode (F-222), optionally filtering interior runs by HAVING."""
+    var count = Int(hs[S_COUNT])
+    if count == 0:
+        return
+    var A = p.n_aggs
+    var keys = _lp(Int(hs[S_KEYS]))
+    var pv = _fp(Int(hs[S_PV]))
+    var pc = _lp(Int(hs[S_PC]))
+    var bufs = _lp(Int(hs[S_BUF]))
+    var rw = 3 + A + nk
+    var seg = hs[S_SEG]
+    var emitted = 0
+    if n_having == 0:
+        var base_rec = _reserve(bufs, 0, count * rw)
+        for g in range(count):
+            var rec = base_rec + g * rw * 8
+            var r = _lp(rec)
+            r[0] = seg
+            r[1] = 0
+            r[2] = pc[g]
+            pc[g] = 0
+            for a in range(A):
+                var kind = _kind(p, a)
+                var q = pv + a * cap + g
+                if _is_iext(kind):
+                    _lp(rec + (3 + a) * 8)[0] = _ibits(q)[0]
+                    _fill_identity(q, 1, kind)
+                elif kind == OP_AGG_ISUM:
+                    _lp(rec + (3 + a) * 8)[0] = _ibits(q)[0]
+                    _ibits(q)[0] = 0
+                else:
+                    _fp(rec + (3 + a) * 8)[0] = q[0]
+                    q[0] = INF if kind == OP_AGG_MIN else (-INF if kind == OP_AGG_MAX else 0.0)
+            for k in range(nk):
+                r[3 + A + k] = keys[g * nk + k]
+        emitted = count
+    else:
+        var having = _lp(having_a)
+        for g in range(count):
+            var is_boundary = (g == 0) or (g == count - 1)
+            var keep = is_boundary or _passes_having_pv(pc[g], pv, cap, g, having, n_having)
+            if keep:
+                var rec = _reserve(bufs, 0, rw)
+                var r = _lp(rec)
+                r[0] = seg
+                r[1] = 0
+                r[2] = pc[g]
+                for a in range(A):
+                    var kind = _kind(p, a)
+                    var q = pv + a * cap + g
+                    if _is_iext(kind) or kind == OP_AGG_ISUM:
+                        _lp(rec + (3 + a) * 8)[0] = _ibits(q)[0]
+                    else:
+                        _fp(rec + (3 + a) * 8)[0] = q[0]
+                for k in range(nk):
+                    r[3 + A + k] = keys[g * nk + k]
+                emitted += 1
+            pc[g] = 0
+            for a in range(A):
+                var kind = _kind(p, a)
+                var q = pv + a * cap + g
+                if _is_iext(kind):
+                    _fill_identity(q, 1, kind)
+                elif kind == OP_AGG_ISUM:
+                    _ibits(q)[0] = 0
+                else:
+                    q[0] = INF if kind == OP_AGG_MIN else (-INF if kind == OP_AGG_MAX else 0.0)
+    hs[S_COUNT] = 0
+    hs[S_SEG] = seg + 1
+    if Int(hs[S_LIM]) > 0:
+        var tot = Int(Atomic[Scalar[DType.int64]].fetch_add(_lp(Int(hs[S_RB])), Int64(emitted * rw * 8))) + emitted * rw * 8
+        if tot > Int(hs[S_LIM]):
+            hs[S_OVER] = 1
+
+
 def _fold_rec(p: Prog, dst: Int, src: Int, A: Int):
     """F-222: record `src` (a run's group) folded into record `dst` (the same key's group, opened in an earlier morsel)."""
     var d = _lp(dst)
@@ -280,7 +423,7 @@ def _fold_rec(p: Prog, dst: Int, src: Int, A: Int):
             _fp(qa)[0] = max(_fp(qa)[0], _fp(xa)[0])
 
 
-def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc_in: Int, counter: LP, res: LP) -> Int:
+def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc_in: Int, counter: LP, res: LP, having_a: Int, n_having: Int) -> Int:
     """F-222: the morsels' run records in order, side by side, as `hash_aggregate`'s result (res[0] groups, res[1] values, res[2] counts, res[3 + k] key
     words). A morsel's first run that has the key of the open group (the last one kept) is folded into it; a key below it is not key order (-8)."""
     var A = p.n_aggs
@@ -322,6 +465,19 @@ def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc
         offs.free()
         skip.free()
         return rc
+    if n_having > 0 and total > 0:
+        var having = _lp(having_a)
+        var kept = 0
+        for m in range(morsels):
+            var b = mbufs + m * 3
+            var cm = Int(b[1]) // rw
+            offs[m] = Int64(kept)
+            var sk = Int(skip[m])
+            for i in range(sk, cm):
+                var r = _lp(Int(b[0]) + i * rw * 8)
+                if _rec_passes_having(r, having, n_having):
+                    kept += 1
+        total = kept
     var G = max(total, 1)
     var vals = unsafe_alloc[Float64](max(A, 1) * G)
     var cnt = unsafe_alloc[Int64](G)
@@ -333,31 +489,49 @@ def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc
         kw[k] = Int64(Int(unsafe_alloc[Int64](G)))
         _lp(Int(kw[k]))[0] = 0
     if total > 0:
-        counter[0] = 0
-
-        def copy_runs(wid: Int) {imm}:
-            while True:
-                var m = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
-                if m >= morsels:
-                    break
+        if n_having > 0:
+            var having = _lp(having_a)
+            var g = 0
+            for m in range(morsels):
                 var b = mbufs + m * 3
                 var cm = Int(b[1]) // rw
-                var at = Int(offs[m]) - Int(skip[m])
                 for i in range(Int(skip[m]), cm):
-                    var r = _lp(Int(b[0]) + i * rw * 8)
-                    var g = at + i
+                    var rec_a = Int(b[0]) + i * rw * 8
+                    var r = _lp(rec_a)
+                    if not _rec_passes_having(r, having, n_having):
+                        continue
                     cnt[g] = r[2]
                     for a in range(A):
-                        vals[a * G + g] = _fp(Int(b[0]) + (i * rw + 3 + a) * 8)[0]
+                        vals[a * G + g] = _fp(rec_a + (3 + a) * 8)[0]
                     for k in range(nk):
                         _lp(Int(kw[k]))[g] = r[3 + A + k]
-
-        var nm = max(1, min(nt, morsels))
-        if nm == 1:
-            copy_runs(0)
+                    g += 1
         else:
-            start_pool()
-            par(copy_runs, nm)
+            counter[0] = 0
+
+            def copy_runs(wid: Int) {imm}:
+                while True:
+                    var m = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
+                    if m >= morsels:
+                        break
+                    var b = mbufs + m * 3
+                    var cm = Int(b[1]) // rw
+                    var at = Int(offs[m]) - Int(skip[m])
+                    for i in range(Int(skip[m]), cm):
+                        var r = _lp(Int(b[0]) + i * rw * 8)
+                        var g = at + i
+                        cnt[g] = r[2]
+                        for a in range(A):
+                            vals[a * G + g] = _fp(Int(b[0]) + (i * rw + 3 + a) * 8)[0]
+                        for k in range(nk):
+                            _lp(Int(kw[k]))[g] = r[3 + A + k]
+
+            var nm = max(1, min(nt, morsels))
+            if nm == 1:
+                copy_runs(0)
+            else:
+                start_pool()
+                par(copy_runs, nm)
     res[0] = Int64(total)
     res[1] = Int64(Int(vals))
     res[2] = Int64(Int(cnt))
@@ -373,7 +547,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                    FR: def(Int, Int, Int, IP, BP) -> Int, fused: Bool](
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int, tbl_a: Int, n_chunks: Int, dtypes_a: Int,
     nk: Int, n_rows: Int, threads: Int, repro: Bool, keyw: KW, front: FR, ws_arg: Int, res: LP,
-    rec_limit: Int, runs: Bool = False,
+    rec_limit: Int, runs: Bool = False, having_a: Int = 0, n_having: Int = 0,
 ) -> Int:
     """`runs` (F-222): the rows come in key order, so a group is a run of equal keys: no hash table. Each morsel's runs are flushed to a buffer of its own,
     the morsels are then read in order (a run that crosses into the next morsel is folded into the open group) and copied side by side: the groups come
@@ -386,7 +560,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     var ws_bytes = ws_arg & WS_BYTES_MASK
     var MR = morsel_rows(ws_arg)             # probe rows per morsel (MORSEL, less when the front stage expands rows: F-161)
     var cap = (MORSEL + VEC) if (repro or runs) else DEF_CAP
-    var lanes = 1 if repro else DEF_LANES
+    var lanes = 1 if (repro or runs) else DEF_LANES
     var ovf = unsafe_alloc[Int64](1)                  # set by an integer sum that passes int64 (pipeline_cpu._iadd)
     ovf[0] = 0
     var p = Prog(code, _fp(consts_a), BP(unsafe_from_address=set_bytes_a), _lp(set_meta_a), _lp(tbl_a),
@@ -405,15 +579,16 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     while (1 << pbits) < nparts:
         pbits += 1
     var pshift = 64 - pbits
-    var tsize = _pow2_at_least(2 * cap, 1024)
+    var tsize = 1 if runs else _pow2_at_least(2 * cap, 1024)
     var mask = UInt64(tsize - 1)
 
     var hstate = unsafe_alloc[Int64](nt * S_N)
-    var wbufs = unsafe_alloc[Int64](nt * 3 * nparts)
+    var wbufs_n = 1 if runs else nt * 3 * nparts
+    var wbufs = unsafe_alloc[Int64](wbufs_n)
     var wst = unsafe_alloc[Int64](nt * 4)
     for i in range(nt * S_N):
         hstate[i] = 0
-    for i in range(nt * 3 * nparts):
+    for i in range(wbufs_n):
         wbufs[i] = 0
     for i in range(nt * 4):
         wst[i] = 0
@@ -439,12 +614,12 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         var hs = hstate + wid * S_N
         var table = unsafe_alloc[Int32](tsize)
         var keys = unsafe_alloc[Int64](cap * nk)
-        var lhash = unsafe_alloc[Int64](cap)
+        var lhash = unsafe_alloc[Int64](1 if runs else cap)
         var pv = unsafe_alloc[Float64](max(A, 1) * cap * lanes)
         var pc = unsafe_alloc[Int64](cap * lanes)
-        var used = unsafe_alloc[Int32](cap)
+        var used = unsafe_alloc[Int32](1 if runs else cap)
         var words = unsafe_alloc[Int64](nk * VEC)
-        var hh = unsafe_alloc[UInt64](VEC)
+        var hh = unsafe_alloc[UInt64](1 if runs else VEC)
         for i in range(tsize):
             table[i] = -1
         for a in range(A):
@@ -468,31 +643,49 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                 return False
             if runs:                                          # F-222: the same key as the row before continues its group, another starts one
                 var count = Int(hs[S_COUNT])
-                for j in range(nsel):
-                    var g = count - 1
-                    var same = count > 0
-                    if same:
-                        for k in range(nk):
-                            if keys[g * nk + k] != words[k * VEC + j]:
-                                same = False
-                                break
-                    if not same:
-                        if count > 0:
+                if nk == 1:
+                    var prev = keys[count - 1] if count > 0 else Int64(0)
+                    for j in range(nsel):
+                        var x = words[j]
+                        if count == 0:
+                            keys[0] = x
+                            prev = x
+                            count = 1
+                            dst[j] = 0
+                        elif x == prev:
+                            dst[j] = Int32(count - 1)
+                        elif x > prev:
+                            keys[count] = x
+                            prev = x
+                            dst[j] = Int32(count)
+                            count += 1
+                        else:
+                            unsorted[0] = 1
+                            return False
+                else:
+                    for j in range(nsel):
+                        var g = count - 1
+                        var same = count > 0
+                        if same:
                             for k in range(nk):
-                                var x = words[k * VEC + j]
-                                var y = keys[g * nk + k]
-                                if x != y:
-                                    if x < y:                 # (not in key order: equal keys may not be side by side)
-                                        unsorted[0] = 1
-                                        return False
+                                if keys[g * nk + k] != words[k * VEC + j]:
+                                    same = False
                                     break
-                        g = count
-                        count += 1
-                        used[g] = 0                           # (no table: `_flush` resets table[0], which stays -1)
-                        lhash[g] = 0
-                        for k in range(nk):
-                            keys[g * nk + k] = words[k * VEC + j]
-                    dst[j] = Int32(g)
+                        if not same:
+                            if count > 0:
+                                for k in range(nk):
+                                    var x = words[k * VEC + j]
+                                    var y = keys[g * nk + k]
+                                    if x != y:
+                                        if x < y:                 # (not in key order: equal keys may not be side by side)
+                                            unsorted[0] = 1
+                                            return False
+                                        break
+                            g = count
+                            count += 1
+                            for k in range(nk):
+                                keys[g * nk + k] = words[k * VEC + j]
+                        dst[j] = Int32(g)
                 hs[S_COUNT] = Int64(count)
                 return True
             if Int(hs[S_COUNT]) + nsel > cap:
@@ -547,10 +740,11 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                 failed[0] = 1
                 break
             if runs:
-                _flush(p, hs, nk, cap, lanes, 1, pshift)
+                _flush_runs(p, hs, nk, cap, having_a, n_having)
             elif repro:
                 _flush(p, hs, nk, cap, lanes, nparts, pshift)
-        _flush(p, hs, nk, cap, lanes, nparts, pshift)
+        if not runs:
+            _flush(p, hs, nk, cap, lanes, nparts, pshift)
         table.free()
         keys.free()
         lhash.free()
@@ -575,7 +769,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     if runs:
         if Int(unsorted[0]) != 0:
             rc = -8
-        rc = _runs_result(p, mbufs, morsels, nk, rw, nt, rc, counter, res)
+        rc = _runs_result(p, mbufs, morsels, nk, rw, nt, rc, counter, res, having_a, n_having)
         for i in range(morsels):
             if Int(mbufs[3 * i]) != 0:
                 _free(Int(mbufs[3 * i]))

@@ -307,6 +307,19 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
         parts.append(List[String]())
     var parts_addr = Int(parts.unsafe_ptr())
 
+    var fast_sub = False
+    var sub_lo = 0
+    var sub_len = 0
+    if t.func == TF_SUBSTR and len(t.ints) > 1 and t.ints[0] >= 1 and (t.ints[1] == 1 or t.ints[1] == 2):
+        fast_sub = True
+        sub_lo = t.ints[0] - 1
+        sub_len = t.ints[1]
+    elif t.func == TF_LEFT and (t.ints[0] == 1 or t.ints[0] == 2):
+        fast_sub = True
+        sub_lo = 0
+        sub_len = t.ints[0]
+    var sub_hi = sub_lo + sub_len
+
     def work(i: Int) {imm}:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
@@ -316,19 +329,53 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
         var pp = UnsafePointer[List[String], MutAnyOrigin](unsafe_from_address=parts_addr)
         var seen = Dict[String, Int]()
         var words = List[String]()
-        for k in range(a, b):
-            var w: String
-            if k < nbase:
-                w = t.to_text(bp[k])
-            else:
-                w = t.to_text(ep[k - nbase])
-            var hit = seen.get(w)
-            if hit:
-                outp[k] = Int64(hit.value())
-            else:
-                seen[w] = len(words)
-                outp[k] = Int64(len(words))
-                words.append(w)
+        if fast_sub:
+            var fmap = List[Int32](length=16384 if sub_len == 2 else 128, fill=-1)
+            for k in range(a, b):
+                var s_ptr = (bp + k) if k < nbase else (ep + (k - nbase))
+                var sl = s_ptr[].byte_length()
+                if sl >= sub_hi:
+                    var sb = s_ptr[].unsafe_ptr()
+                    var ascii = True
+                    for q in range(sub_hi):
+                        if sb[q] >= 128:
+                            ascii = False
+                            break
+                    if ascii:
+                        var key = (Int(sb[sub_lo]) << 7) | Int(sb[sub_lo + 1]) if sub_len == 2 else Int(sb[sub_lo])
+                        var slot = Int(fmap[key])
+                        if slot >= 0:
+                            outp[k] = Int64(slot)
+                            continue
+                        var w = String(s_ptr[][byte=sub_lo:sub_hi])
+                        var idx = len(words)
+                        seen[w] = idx
+                        fmap[key] = Int32(idx)
+                        outp[k] = Int64(idx)
+                        words.append(w)
+                        continue
+                var w = t.to_text(s_ptr[])
+                var hit = seen.get(w)
+                if hit:
+                    outp[k] = Int64(hit.value())
+                else:
+                    seen[w] = len(words)
+                    outp[k] = Int64(len(words))
+                    words.append(w)
+        else:
+            for k in range(a, b):
+                var w: String
+                if k < nbase:
+                    w = t.to_text(bp[k])
+                else:
+                    w = t.to_text(ep[k - nbase])
+                var hit = seen.get(w)
+                if hit:
+                    outp[k] = Int64(hit.value())
+                else:
+                    seen[w] = len(words)
+                    outp[k] = Int64(len(words))
+                    words.append(w)
         pp[i] = words^
 
     if tasks == 1:
@@ -338,19 +385,32 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
     _ = parts.unsafe_ptr()                                          # (the list lives to here: the tasks wrote through its address)
     var words = List[String]()
     var seen = Dict[String, Int]()
-    var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
+    var maps = List[List[Int]]()
     for i in range(tasks):
-        var map = List[Int](length=len(parts[i]), fill=0)
+        var mp = List[Int](length=len(parts[i]), fill=0)
         for j in range(len(parts[i])):
             var hit = seen.get(parts[i][j])
             if hit:
-                map[j] = hit.value()
+                mp[j] = hit.value()
             else:
                 seen[parts[i][j]] = len(words)
-                map[j] = len(words)
+                mp[j] = len(words)
                 words.append(parts[i][j])
+        maps.append(mp^)
+    var maps_addr = Int(maps.unsafe_ptr())
+
+    def remap(i: Int) {imm}:
+        var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
+        var mp = UnsafePointer[List[Int], MutAnyOrigin](unsafe_from_address=maps_addr)
+        var mptr = mp[i].unsafe_ptr()
         for k in range(n * i // tasks, n * (i + 1) // tasks):
-            outp[k] = Int64(map[Int(outp[k])])
+            outp[k] = Int64(mptr[Int(outp[k])])
+
+    if tasks == 1:
+        remap(0)
+    else:
+        par_n(remap, tasks, tasks)
+    _ = maps.unsafe_ptr()
     return words^
 
 

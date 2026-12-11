@@ -15,7 +15,7 @@ Each statement then goes to the engine as the one-SELECT statement it was before
 """
 from std.time import perf_counter_ns
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN
-from .query import OVERFLOW_MESSAGE, GPU
+from .query import OVERFLOW_MESSAGE, GPU, AUTO
 from .sql import (SqlStatement, SqlQuery, SqlExpr, SelectItem, TableRef, WinSpec, Cte, SubQuery, OrderItem, parse_query, sql_error, lower_ascii, EXPLAIN_NONE, EXPLAIN_ANALYZE,
                   SET_NONE, SET_UNION_ALL, SET_UNION, SET_INTERSECT, SET_EXCEPT, split_copy, CopyTo, CTE_AUTO, CTE_MATERIALIZED, CTE_INLINED,
                   X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, X_PARAM, JK_INNER, JK_LEFT)
@@ -1538,7 +1538,10 @@ def run_stages[P: Planner](mut run: QueryRun, mut catalog: Catalog, var st: SqlS
             cs.items.append(SelectItem(len(cs.exprs) - 1, String("c"), True, st.table_line, st.table_col))
             cs.where = _and_chain(cs, plain)
             var tmc = Int(perf_counter_ns())
-            var rc = run_plain(catalog, cs^, run.text, planner, opts)
+            var c_opts = opts.copy()
+            if c_opts.device == GPU:
+                c_opts.device = AUTO
+            var rc = run_plain(catalog, cs^, run.text, planner, c_opts)
             var cnt = Int(rc.table.get(0, 0))
             if cnt < inner_rows:
                 var ps = clone_shell(st)
