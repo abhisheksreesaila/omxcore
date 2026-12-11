@@ -45,6 +45,9 @@ build() {
     BUILT+=("$OUT/$lib.so")
 }
 if [[ "$(uname -m)" == "x86_64" ]]; then V3=(--target-cpu x86-64-v3); else V3=(); fi   # an x86-64 level means nothing on arm64
+# F-257: the GPU libraries are built for the oldest NVIDIA GPU we support (A100, sm_80), never the build machine's own GPU (Mojo's default):
+# a 3090's sm_86 code runs on newer GPUs but fails on an A100 (7,205 tests did). OMX_GPU_TARGET overrides it.
+GPU=(--target-accelerator "${OMX_GPU_TARGET:-sm_80}")
 
 case "$WHICH" in all|cpu|exec|gpu|keys|join|hashjoin|aot) ;; *) echo "unknown target: $WHICH" >&2; exit 2 ;; esac
 
@@ -56,7 +59,7 @@ if [[ "$WHICH" == "all" || "$WHICH" == "cpu" || "$WHICH" == "exec" ]]; then
     build executor_cpu libmxexec_cpu ${V3[@]+"${V3[@]}"}
 fi
 if [[ "$WHICH" == "all" || "$WHICH" == "gpu" ]]; then
-    build pipeline_gpu libmxpipeline_gpu ${V3[@]+"${V3[@]}"}
+    build pipeline_gpu libmxpipeline_gpu ${V3[@]+"${V3[@]}"} "${GPU[@]}"
 fi
 if [[ "$WHICH" == "all" || "$WHICH" == "keys" ]]; then
     build groupkeys_cpu libmxgroupkeys_cpu ${V3[@]+"${V3[@]}"}
@@ -72,7 +75,7 @@ if [[ "$WHICH" == "all" || "$WHICH" == "aot" ]]; then
     if [[ "$(uname)" == "Darwin" ]]; then
         echo "skipped libmxkernels_aot_gpu: its kernels are float64 and Metal has no float64 (the Python path's GPU is CUDA only)"
     else
-        build kernels_aot_gpu libmxkernels_aot_gpu
+        build kernels_aot_gpu libmxkernels_aot_gpu "${GPU[@]}"
     fi
 fi
 echo "built: ${BUILT[*]}"

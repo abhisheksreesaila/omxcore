@@ -30,7 +30,7 @@ tmp="$(mktemp "$(dirname "$out")/.libomxcore_robot.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 # -D MXFRAME_NO_CODECS (F-227): the datasets' Parquet is decompressed by the engine's Mojo codecs (codec.mojo), so the library
 # needs no libzstd / libsnappy beside the Mojo runtime
-mojo build --disable-warnings -D MXFRAME_NO_CODECS "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
+mojo build --disable-warnings --target-accelerator "${OMX_GPU_TARGET:-sm_80}" -D MXFRAME_NO_CODECS "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
 if [ "$(uname)" = "Linux" ]; then
   patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
 fi
