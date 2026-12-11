@@ -78,7 +78,7 @@ def _mix(h: UInt64) -> UInt64:
 
 
 def _alloc(n: Int) -> Int:
-    """n bytes, 2 MiB aligned when large, so the kernel can back them with huge pages when it has some free. F-256: not marked MADV_HUGEPAGE: with
+    """n bytes, 2 MiB aligned when large, so the kernel can back them with huge pages when it has some free (THP `enabled=always`). F-256: not marked MADV_HUGEPAGE: with
     the common THP `defrag=madvise` a marked region's first touch compacts memory synchronously on a fragmented machine, and Q5's 134 MB star table
     took 30 to 612 ms to build (100 to 200 compaction stalls a run) instead of 18 to 21 ms unmarked."""
     if n < HUGE:
