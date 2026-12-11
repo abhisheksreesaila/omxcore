@@ -24,6 +24,7 @@ from .sortspill import SpillSort, run_row_cap, sort_budget_bytes      # F-167
 from .parquet import ParquetWriter, WRITE_BUDGET
 from .query import Program, MAGIC, SRC_WORDS, CTL_REG, OVERFLOW_MESSAGE, overflow_message
 from .kernels._fpenv import core_count
+from .fan import ParTask, run_tasks
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, pipeline_keyed
 from .sql import sql_error
 from .bind import SqlSource, BoundQuery, SortKey, B_COL, B_LIT, SRC_FRAME, SRC_SCAN, pow10_checked
@@ -130,37 +131,90 @@ struct RowChunk(Movable):
         self.n = 0
 
 
-def _compact_rows(run: KernelRun, ids_r: Int, cnt_r: Int, val_r: List[Int], nul_r: List[Int], nblk: Int, mut out: RowChunk):
-    """The blocks' entries, packed at each block's own place in the run's regions, copied down over the gaps the filter left. (The run is
-    a parameter: it is alive for the whole function, so the pointers taken from it stay good.)"""
+comptime COPY_PART_ROWS = 1 << 16       # F-255: the rows one task of a copy takes (a part of the output, written by nobody else)
+comptime COPY_PART_BLOCKS = COPY_PART_ROWS // VEC
+
+
+struct _CompactTask(ParTask):
+    """F-255: blocks [i * COPY_PART_BLOCKS, ...) of a row run copied down to their place in the output (`at`: each block's first output row)."""
+    var at: Int             # Int32 per block + 1: the output row of each block's first entry
+    var cnt: Int            # Int32 per block: its entries
+    var ids_in: Int
+    var ids_out: Int
+    var vals_in: Int        # Int64 per column: the address of its region
+    var vals_out: Int       # Int64 per column: the address of its output list
+    var nuls_in: Int        # Int64 per column: 0 when it has no NULL flags
+    var nuls_out: Int
+    var ncomp: Int
+    var nblk: Int
+
+    def __init__(out self, at: Int, cnt: Int, ids_in: Int, ids_out: Int, vals_in: Int, vals_out: Int, nuls_in: Int, nuls_out: Int, ncomp: Int, nblk: Int):
+        self.at = at; self.cnt = cnt; self.ids_in = ids_in; self.ids_out = ids_out; self.vals_in = vals_in; self.vals_out = vals_out
+        self.nuls_in = nuls_in; self.nuls_out = nuls_out; self.ncomp = ncomp; self.nblk = nblk
+
+    def run(self, i: Int):
+        var atp = IP(unsafe_from_address=self.at)
+        var cp = IP(unsafe_from_address=self.cnt)
+        var idi = IP(unsafe_from_address=self.ids_in)
+        var ido = IP(unsafe_from_address=self.ids_out)
+        var vi = LP(unsafe_from_address=self.vals_in)
+        var vo = LP(unsafe_from_address=self.vals_out)
+        var ni = LP(unsafe_from_address=self.nuls_in)
+        var no = LP(unsafe_from_address=self.nuls_out)
+        for b in range(i * COPY_PART_BLOCKS, min(self.nblk, (i + 1) * COPY_PART_BLOCKS)):
+            var m = Int(cp[b])
+            if m == 0:
+                continue
+            var from_ = b * VEC
+            var at = Int(atp[b])
+            for j in range(m):
+                ido[at + j] = idi[from_ + j]
+            for c in range(self.ncomp):
+                var src = LP(unsafe_from_address=Int(vi[c]))
+                var dst = LP(unsafe_from_address=Int(vo[c]))
+                for j in range(m):
+                    dst[at + j] = src[from_ + j]
+                if ni[c] != 0:
+                    var ns = BP(unsafe_from_address=Int(ni[c]))
+                    var nd = BP(unsafe_from_address=Int(no[c]))
+                    for j in range(m):
+                        nd[at + j] = ns[from_ + j]
+
+
+def _compact_rows(run: KernelRun, ids_r: Int, cnt_r: Int, val_r: List[Int], nul_r: List[Int], nblk: Int, threads: Int, mut out: RowChunk):
+    """The blocks' entries, packed at each block's own place in the run's regions, copied down over the gaps the filter left, on every thread (F-255: each
+    task writes its own blocks' output rows, found by a prefix sum of the blocks' counts). (The run is a parameter: it is alive for the whole function, so the
+    pointers taken from it stay good.)"""
     var ncomp = len(val_r)
     var cp = run.i32(cnt_r)
+    var at = List[Int32](unsafe_uninit_length=nblk + 1)
     var n_sel = 0
     for b in range(nblk):
+        at[b] = Int32(n_sel)
         n_sel += Int(cp[b])
+    at[nblk] = Int32(n_sel)
     out.ids = List[Int32](unsafe_uninit_length=n_sel)
+    var vi = List[Int64](length=max(ncomp, 1), fill=0)
+    var vo = List[Int64](length=max(ncomp, 1), fill=0)
+    var ni = List[Int64](length=max(ncomp, 1), fill=0)
+    var no = List[Int64](length=max(ncomp, 1), fill=0)
     for c in range(ncomp):
         out.vals[c] = List[Int64](unsafe_uninit_length=n_sel)
+        vi[c] = Int64(Int(run.i64(val_r[c])))
+        vo[c] = Int64(Int(out.vals[c].unsafe_ptr()))
         if nul_r[c] >= 0:
             out.nuls[c] = List[UInt8](unsafe_uninit_length=n_sel)
-    var at = 0
-    var idp = run.i32(ids_r)
-    for b in range(nblk):
-        var m = Int(cp[b])
-        var from_ = b * VEC
-        if m == 0:
-            continue
-        for j in range(m):
-            out.ids[at + j] = idp[from_ + j]
-        for c in range(ncomp):
-            var vp = run.i64(val_r[c])
-            for j in range(m):
-                out.vals[c][at + j] = vp[from_ + j]
-            if nul_r[c] >= 0:
-                var np = run.u8(nul_r[c])
-                for j in range(m):
-                    out.nuls[c][at + j] = np[from_ + j]
-        at += m
+            ni[c] = Int64(Int(run.u8(nul_r[c])))
+            no[c] = Int64(Int(out.nuls[c].unsafe_ptr()))
+    if n_sel > 0:
+        var task = _CompactTask(Int(at.unsafe_ptr()), Int(cp), Int(run.i32(ids_r)), Int(out.ids.unsafe_ptr()), Int(vi.unsafe_ptr()), Int(vo.unsafe_ptr()),
+                                Int(ni.unsafe_ptr()), Int(no.unsafe_ptr()), ncomp, nblk)
+        run_tasks(task, (nblk + COPY_PART_BLOCKS - 1) // COPY_PART_BLOCKS, threads if n_sel >= COPY_PART_ROWS else 1)
+    _ = at^
+    _ = vi^
+    _ = vo^
+    _ = ni^
+    _ = no^
     out.n = n_sel
 
 
@@ -226,58 +280,92 @@ def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: 
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:
         raise Error("the CPU kernel failed with code " + String(rc))
-    _compact_rows(run, ids_r, cnt_r, val_r, nul_r, nblk, out)
+    _compact_rows(run, ids_r, cnt_r, val_r, nul_r, nblk, threads, out)
     return out^
 
 
 # ── collecting the rows ──────────────────────────────────────────────────────────────────────────────
 
-def _append_run(mut dst: ValCol, p: LP, nul: BP, has_nul: Bool, m: Int):
-    """Appends m values (and NULL flags, when `nul` is not null) to a column being built."""
+struct _CopyTask(ParTask):
+    """F-255: part i (COPY_PART_ROWS rows) of a column copied out: `ids` 0 copies values [i0, i1) of `src` in order (a computed column; `canon`: a FLOAT,
+    every NaN made the one NaN), else gathers `src` at the rows `ids` (a plain column; `valid`: its validity bitmap, a cleared bit a NULL flag of 1)."""
+    var src: Int
+    var nul: Int            # the NULL flags of a computed column, 0 when none
+    var ids: Int
+    var valid: Int
+    var dst: Int
+    var dnul: Int           # 0 when the column keeps no NULL flags
+    var m: Int
+    var canon: Bool
+
+    def __init__(out self, src: Int, nul: Int, ids: Int, valid: Int, dst: Int, dnul: Int, m: Int, canon: Bool):
+        self.src = src; self.nul = nul; self.ids = ids; self.valid = valid; self.dst = dst; self.dnul = dnul; self.m = m; self.canon = canon
+
+    def run(self, i: Int):
+        var i0 = i * COPY_PART_ROWS
+        var i1 = min(self.m, i0 + COPY_PART_ROWS)
+        var p = LP(unsafe_from_address=self.src)
+        var d = LP(unsafe_from_address=self.dst)
+        if self.ids == 0:
+            if self.canon:                                        # every NaN is the one NaN (DuckDB's: equal to itself, past every number)
+                for j in range(i0, i1):
+                    var x = Float64(from_bits=UInt64(p[j]))
+                    d[j] = p[j] if x == x else Int64(0x7FF8000000000000)
+            else:
+                for j in range(i0, i1):
+                    d[j] = p[j]
+            if self.nul != 0 and self.dnul != 0:
+                var ns = BP(unsafe_from_address=self.nul)
+                var dn = BP(unsafe_from_address=self.dnul)
+                for j in range(i0, i1):
+                    dn[j] = ns[j]
+            return
+        var ids = IP(unsafe_from_address=self.ids)
+        for j in range(i0, i1):
+            d[j] = p[Int(ids[j])]
+        if self.valid != 0:
+            var bits = BP(unsafe_from_address=self.valid)
+            var dn = BP(unsafe_from_address=self.dnul)
+            for j in range(i0, i1):
+                var r = Int(ids[j])
+                dn[j] = UInt8(1) - ((bits[r >> 3] >> UInt8(r & 7)) & 1)
+
+
+def _copy_parts(task: _CopyTask, m: Int, threads: Int):
+    run_tasks(task, (m + COPY_PART_ROWS - 1) // COPY_PART_ROWS, threads if m >= COPY_PART_ROWS else 1)
+
+
+def _append_run(mut dst: ValCol, p: LP, nul: BP, has_nul: Bool, m: Int, threads: Int = 1):
+    """Appends m values (and NULL flags, when `nul` is not null) to a column being built (F-255: on every thread)."""
     var at = len(dst.v)
-    dst.v.resize(at + m, 0)
-    var d = dst.v.unsafe_ptr() + at
-    if dst.kind == FLOAT.value:                                  # every NaN is the one NaN (DuckDB's: equal to itself, past every number)
-        for j in range(m):
-            var x = Float64(from_bits=UInt64(p[j]))
-            d[j] = p[j] if x == x else Int64(0x7FF8000000000000)
-    else:
-        for j in range(m):
-            d[j] = p[j]
+    dst.v.resize(unsafe_uninit_length=at + m)                    # every slot is written by the copy
+    var dnul = 0
     if has_nul:
         if len(dst.nul) == 0:
             dst.nul = List[UInt8](length=at, fill=0)
-        dst.nul.resize(at + m, 0)
-        var dn = dst.nul.unsafe_ptr() + at
-        for j in range(m):
-            dn[j] = nul[j]
+        dst.nul.resize(unsafe_uninit_length=at + m)              # every flag is written by the copy
+        dnul = Int(dst.nul.unsafe_ptr() + at)
     elif len(dst.nul) > 0:
         dst.nul.resize(at + m, 0)
+    if m > 0:
+        _copy_parts(_CopyTask(Int(p), Int(nul) if has_nul else 0, 0, 0, Int(dst.v.unsafe_ptr() + at), dnul, m, dst.kind == FLOAT.value), m, threads)
 
 
-def _append_gathered(mut dst: ValCol, chunk: SharedTable, pos: Int, ids: IP, m: Int):
-    """Appends the values of chunk column `pos` at the rows `ids` (the plain columns of the select list)."""
+def _append_gathered(mut dst: ValCol, chunk: SharedTable, pos: Int, ids: IP, m: Int, threads: Int = 1):
+    """Appends the values of chunk column `pos` at the rows `ids` (the plain columns of the select list; F-255: on every thread)."""
     var at = len(dst.v)
-    dst.v.resize(at + m, 0)
-    var d = dst.v.unsafe_ptr() + at
-    var src = chunk.values(pos).unsafe_ptr()
-    for j in range(m):
-        d[j] = src[Int(ids[j])]
+    dst.v.resize(unsafe_uninit_length=at + m)                    # every slot is written by the copy
     var valid = chunk._table[].cols[pos].validity_address()
+    var dnul = 0
     if valid != 0:
-        var bits = BP(unsafe_from_address=valid)
-        var any = False
         if len(dst.nul) == 0:
             dst.nul = List[UInt8](length=at, fill=0)
-        dst.nul.resize(at + m, 0)
-        var dn = dst.nul.unsafe_ptr() + at
-        for j in range(m):
-            var r = Int(ids[j])
-            if (bits[r >> 3] >> UInt8(r & 7)) & 1 == 0:
-                dn[j] = 1
-                any = True
+        dst.nul.resize(unsafe_uninit_length=at + m)              # every flag is written by the copy
+        dnul = Int(dst.nul.unsafe_ptr() + at)
     elif len(dst.nul) > 0:
         dst.nul.resize(at + m, 0)
+    if m > 0:
+        _copy_parts(_CopyTask(Int(chunk.values(pos).unsafe_ptr()), 0, Int(ids), valid, Int(dst.v.unsafe_ptr() + at), dnul, m, False), m, threads)
 
 
 struct _Item(Copyable, Movable):
@@ -799,9 +887,9 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
                     var vp = LP(unsafe_from_address=Int(rc.vals[it.computed].unsafe_ptr()))
                     var has_nul = len(rc.nuls[it.computed]) > 0
                     var np = BP(unsafe_from_address=Int(rc.nuls[it.computed].unsafe_ptr()) if has_nul else Int(vp))
-                    _append_run(cols[k], vp, np, has_nul, rc.n)
+                    _append_run(cols[k], vp, np, has_nul, rc.n, opts.threads)
                 else:
-                    _append_gathered(cols[k], chunk, inp.pos[it.col], IP(unsafe_from_address=Int(rc.ids.unsafe_ptr())), rc.n)
+                    _append_gathered(cols[k], chunk, inp.pos[it.col], IP(unsafe_from_address=Int(rc.ids.unsafe_ptr())), rc.n, opts.threads)
             rows_in += rc.n
             var budget = opts.join_budget if opts.join_budget > 0 else JOIN_BUDGET_BYTES
             if q.is_side and rows_in * max(len(items), 1) * 8 > budget:
