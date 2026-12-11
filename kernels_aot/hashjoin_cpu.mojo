@@ -78,14 +78,13 @@ def _mix(h: UInt64) -> UInt64:
 
 
 def _alloc(n: Int) -> Int:
-    """n bytes, 2 MiB aligned and marked for huge pages when large (first-touch faults of many threads serialize otherwise)."""
+    """n bytes, 2 MiB aligned when large, so the kernel can back them with huge pages when it has some free. F-256: not marked MADV_HUGEPAGE: with
+    the common THP `defrag=madvise` a marked region's first touch compacts memory synchronously on a fragmented machine, and Q5's 134 MB star table
+    took 30 to 612 ms to build (100 to 200 compaction stalls a run) instead of 18 to 21 ms unmarked."""
     if n < HUGE:
         return Int(unsafe_alloc[UInt8](max(n, 1), alignment=64))
     var size = (n + HUGE - 1) // HUGE * HUGE
-    var b = unsafe_alloc[UInt8](size, alignment=HUGE)
-    comptime if CompilationTarget.is_linux():
-        _ = external_call["madvise", Int32](Int(b), size, Int32(14))
-    return Int(b)
+    return Int(unsafe_alloc[UInt8](size, alignment=HUGE))
 
 
 def _free(a: Int):

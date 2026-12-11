@@ -2708,6 +2708,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
                 rkey.append(_position(stage_leaf.gtable, gb))
         var keys = JoinKeys()
         var kplan = KeyPlan()
+        var t_keys = perf_counter_ns()                              # F-256: the dimension's time in its parts (group, keys, map)
         if streamed:
             # the probe arrives in chunks: its keys are planned once from the dimension, applied to each chunk
             var pw = List[List[String]]()
@@ -2721,12 +2722,15 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
             var g = stage_leaf.gtable[c]
             if g >= 0 and need[g]:
                 no_cols = False
+        var t_map = perf_counter_ns()
         var m = hj_build(keys.bk_addr, keys.bo_addr, stage_leaf.table.rows(), threads, False, no_cols)
+        var t_end = perf_counter_ns()
         if keys.verify or kplan.hashed or not m.unique:
             res.notes.append("star: " + label + " has " + ("hashed keys" if (keys.verify or kplan.hashed) else "repeated keys") + ": the joins run one by one")
             return False
         res.notes.append("star dimension " + label + ": " + commas(stage_leaf.table.rows()) + " rows, " + m.kind() + ", " + (kplan.layout if streamed else keys.layout) +
-                         ", built in " + _ms(Float64(perf_counter_ns() - t_dim) / 1e6) + " ms")
+                         ", built in " + _ms(Float64(t_end - t_dim) / 1e6) + " ms (group " + _ms(Float64(t_keys - t_dim) / 1e6) + ", keys of both sides " +
+                         _ms(Float64(t_map - t_keys) / 1e6) + ", map " + _ms(Float64(t_end - t_map) / 1e6) + ")")
         if streamed:
             sstages.append(StreamStage(stage_leaf.table, ArcPointer(m^), kplan^, lkey.copy()))
         else:

@@ -985,16 +985,14 @@ comptime HUGE = 1 << 21
 
 
 def big_alloc(n: Int) -> Int:
-    """Address of n bytes that are written right after allocation, in parallel: 2 MiB-aligned and
-    marked for transparent huge pages above 2 MiB, so first-touch faults are 512x fewer (24 threads
-    faulting 4 KiB pages serialize on the kernel's mm lock: ~25 ms for 50 MB). Free with free_big."""
+    """Address of n bytes that are written right after allocation, in parallel: 2 MiB-aligned above 2 MiB, so the kernel can back them
+    with huge pages when it has some free (THP `enabled=always`). F-256: not marked MADV_HUGEPAGE: under THP `defrag=madvise` a marked
+    region's first touch compacts memory synchronously when free 2 MiB blocks are scarce, which cost Q5's hash build 10 to 30x
+    (hashjoin_cpu.mojo `_alloc`). Free with free_big."""
     if n < HUGE:
         return Int(unsafe_alloc[UInt8](max(n, 1), alignment=64))
     var size = (n + HUGE - 1) // HUGE * HUGE
-    var b = unsafe_alloc[UInt8](size, alignment=HUGE)
-    comptime if CompilationTarget.is_linux():                         # 14 is Linux's MADV_HUGEPAGE: not Darwin's
-        _ = external_call["madvise", Int32](Int(b), size, Int32(14))
-    return Int(b)
+    return Int(unsafe_alloc[UInt8](size, alignment=HUGE))
 
 
 def free_big(a: Int):
