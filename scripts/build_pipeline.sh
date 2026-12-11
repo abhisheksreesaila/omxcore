@@ -8,7 +8,7 @@
 #   keys    libmxgroupkeys_cpu.so
 #   join    libmxjoin_cpu.so
 #   hashjoin libmxhashjoin_cpu.so (the hash join kernel's C ABI: hashjoin_lib.mojo over hashjoin_cpu.mojo)
-#   aot     libmxkernels_aot.so and libmxkernels_aot_gpu.so (Mojo's default target, as in release.sh)
+#   aot     libmxkernels_aot.so and libmxkernels_aot_gpu.so (CPU: Mojo's default target; GPU: scripts/gpu_target.sh, sm_80 on Linux)
 #   all     every library
 #
 # After each build it sets the relocatable RUNPATH (set_runpath.sh) and records the hashes of the
@@ -45,6 +45,7 @@ build() {
     BUILT+=("$OUT/$lib.so")
 }
 if [[ "$(uname -m)" == "x86_64" ]]; then V3=(--target-cpu x86-64-v3); else V3=(); fi   # an x86-64 level means nothing on arm64
+. "$ROOT/scripts/gpu_target.sh"     # F-257: OMX_GPU_FLAG, sm_80 PTX on Linux (never the build machine's own GPU), nothing on macOS
 
 case "$WHICH" in all|cpu|exec|gpu|keys|join|hashjoin|aot) ;; *) echo "unknown target: $WHICH" >&2; exit 2 ;; esac
 
@@ -56,7 +57,7 @@ if [[ "$WHICH" == "all" || "$WHICH" == "cpu" || "$WHICH" == "exec" ]]; then
     build executor_cpu libmxexec_cpu ${V3[@]+"${V3[@]}"}
 fi
 if [[ "$WHICH" == "all" || "$WHICH" == "gpu" ]]; then
-    build pipeline_gpu libmxpipeline_gpu ${V3[@]+"${V3[@]}"}
+    build pipeline_gpu libmxpipeline_gpu ${V3[@]+"${V3[@]}"} ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"}
 fi
 if [[ "$WHICH" == "all" || "$WHICH" == "keys" ]]; then
     build groupkeys_cpu libmxgroupkeys_cpu ${V3[@]+"${V3[@]}"}
@@ -72,7 +73,7 @@ if [[ "$WHICH" == "all" || "$WHICH" == "aot" ]]; then
     if [[ "$(uname)" == "Darwin" ]]; then
         echo "skipped libmxkernels_aot_gpu: its kernels are float64 and Metal has no float64 (the Python path's GPU is CUDA only)"
     else
-        build kernels_aot_gpu libmxkernels_aot_gpu
+        build kernels_aot_gpu libmxkernels_aot_gpu ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"}
     fi
 fi
 echo "built: ${BUILT[*]}"

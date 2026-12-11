@@ -83,13 +83,8 @@ pip install build twine
 Always rebuild before packaging to ensure the `.so` files match the source:
 
 ```sh
-# CPU kernels
-pixi run mojo build kernels_aot/kernels_aot.mojo -I kernels_aot \
-    --emit shared-lib -o kernels_aot/libmxkernels_aot.so
-
-# GPU kernels
-pixi run mojo build kernels_aot/kernels_aot_gpu.mojo -I kernels_aot \
-    --emit shared-lib -o kernels_aot/libmxkernels_aot_gpu.so
+# CPU and GPU kernels (the GPU ones for sm_80, any NVIDIA GPU from the A100 up: scripts/gpu_target.sh, F-257)
+bash scripts/build_pipeline.sh aot
 
 # Verify sizes look reasonable
 ls -lh kernels_aot/*.so

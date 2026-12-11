@@ -6,5 +6,6 @@ export TMPDIR="${MXFRAME_TEST_TMPDIR:-$HOME/.cache/mxframe-test-tmp}"
 mkdir -p "$TMPDIR"
 bash "$root/scripts/build_mojo_pkg.sh" > "$root/build/pkg-build.log" 2>&1
 lib="$root/.pixi/envs/default/lib"
-mojo build --disable-warnings "$root/mojo/tools/vector_probe.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
+. "$root/scripts/gpu_target.sh"
+mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} "$root/mojo/tools/vector_probe.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
   -Xlinker -rpath -Xlinker "$lib" -o "$root/build/vector_probe"

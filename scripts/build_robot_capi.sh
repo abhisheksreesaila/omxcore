@@ -20,8 +20,9 @@ export TMPDIR="${MXFRAME_TEST_TMPDIR:-$HOME/.cache/mxframe-test-tmp}"   # compil
 mkdir -p "$TMPDIR" "$root/build" "$(dirname "$out")"
 bash "$root/scripts/build_mojo_pkg.sh" > "$root/build/pkg-build.log" 2>&1 \
   || { grep -E "error:" -A4 "$root/build/pkg-build.log" | head -40; exit 1; }
+. "$root/scripts/gpu_target.sh"
 sha1() { if command -v sha1sum > /dev/null; then sha1sum; else shasum; fi; }
-stamp="$( { mojo --version 2>/dev/null; cat "$root"/mojo/capi/*.mojo "$root/build/omxcore.mojoc.stamp" "$0"; } | sha1 | cut -c1-40)"
+stamp="$( { mojo --version 2>/dev/null; cat "$root"/mojo/capi/*.mojo "$root/build/omxcore.mojoc.stamp" "$0" "$root/scripts/gpu_target.sh"; echo "${OMX_GPU_FLAG[*]:-}"; } | sha1 | cut -c1-40)"
 if [ -f "$out" ] && [ "$(cat "$out.stamp" 2>/dev/null)" = "$stamp" ]; then
   echo "$out is up to date"
   exit 0
@@ -30,7 +31,7 @@ tmp="$(mktemp "$(dirname "$out")/.libomxcore_robot.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 # -D MXFRAME_NO_CODECS (F-227): the datasets' Parquet is decompressed by the engine's Mojo codecs (codec.mojo), so the library
 # needs no libzstd / libsnappy beside the Mojo runtime
-mojo build --disable-warnings -D MXFRAME_NO_CODECS "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
+mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} -D MXFRAME_NO_CODECS "$root/mojo/capi/omxcore_robot.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
 if [ "$(uname)" = "Linux" ]; then
   patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
 fi
