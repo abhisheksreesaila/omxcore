@@ -89,7 +89,7 @@ function renderSuiteBar() {
 }
 
 function renderShell() {
-  renderSuiteBar();
+  if (!document.body.dataset.project) renderSuiteBar();
   const screen = document.querySelector(".screen");
   if (!screen || screen.querySelector(".topnav")) return;
   const items = shellItems(), here = location.pathname.split("/").pop() || "index.html";

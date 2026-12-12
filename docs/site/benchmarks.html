@@ -23,8 +23,31 @@
 #perquery th:first-child{text-align:left}summary{cursor:pointer}#perquery pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--oq-font-mono);max-width:60ch}
 @media(max-width:700px){#comparison{grid-template-columns:1fr}.choose{gap:10px}.choose select{font-size:14px;padding:8px}.performance .card-b{padding:14px}}
 </style><script src="site.js"></script>
+<link rel="stylesheet" href="projects.css">
+<script defer src="projects.js"></script>
+<style>body[data-project]{padding-top:0}body[data-project] .project-switch{position:fixed;z-index:40;left:16px;top:12px;background:var(--oq-surface-1);padding:0 12px;border-radius:24px}body[data-project] :is(.topnav,.isl-r){top:12px !important}</style>
+<style>
+.main > .lede { max-width: 64ch; line-height: 1.55; font-size: clamp(17px,1.55vw,20px); }
+.performance { margin: 34px 0 24px; }
+.performance summary { color: var(--oq-ink); padding-block: 8px; }
+#comparison { margin-block: 28px; }
+#comparison h3 { font-size: 21px; margin-bottom: 18px; }
+#comparison .track { margin-bottom: 16px; }
+#comparison .rowline { font-size: 16px; }
+@media(max-width: 700px) { .oq-root .main { padding-top: 92px; } .main .choose select { padding: 10px 6px; } }
+</style>
+<style>
+@media(min-width: 641px) and (max-width: 780px) {
+  body[data-project] .topnav { left: calc(50% + 38px); }
+  body[data-project] .topnav button { padding-inline: 7px; }
+  body[data-project] .isl-r .btn .t { display: none; }
+}
+@media(min-width: 641px) and (max-width: 1100px) {
+  body[data-project] .topnav.open { z-index: 48; left: 50%; max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; }
+}
+</style>
 </head>
-<body>
+<body data-project="omxcore">
 <div class="screen">
 <main class="main" id="main">
 
@@ -40,9 +63,12 @@
       <label>Data size <select id="scale"><option value="1">SF1</option><option value="10">SF10</option></select></label>
     </div>
     <div id="comparison" aria-live="polite">Loading the SQL results…</div>
-    <p class="method">1× is DuckDB. Longer bars mean faster queries. Each bar is the geometric mean of the DuckDB time divided by the omxcore time, using each query’s median of three runs.</p>
-    <p class="method">12 Nov 2026 · Standard SQL via mx sql · engine 2fadfb0 · driver a29c633. Fresh process for each run. Tables loaded before timing. GPU timings include device setup and data transfer. <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/2026-11-12-night/summary.md">Method and logs ↗</a></p>
+    <p class="method">Longer bars mean faster queries. DuckDB is 1×. Cold GPU time includes setup and transfer.</p>
+    <details class="method"><summary>12 Nov 2026 · Method, revisions and raw timings</summary>
+      <p>Each bar shows the geometric mean of DuckDB time divided by omxcore time. Each query uses the median of three runs in fresh processes, with tables already loaded into host memory.</p>
+      <p>Standard SQL via <code>mx sql</code> · engine 2fadfb0 · driver a29c633 · <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/2026-11-12-night/summary.md">Experiment log ↗</a></p>
     <div id="raw"></div>
+    </details>
   </div>
 </div>
   <h2>Check individual queries</h2>
