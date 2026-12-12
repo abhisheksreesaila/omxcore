@@ -69,13 +69,13 @@ function renderSuiteBar() {
   if (document.querySelector(".ox-bar")) return;
   const BASE = location.pathname.startsWith("/omxcore/") ? "" : "https://omxlabs.tech";
   const items = [
-    { u: BASE + "/", n: "omxplorer", r: "", c: "#30d158", on: false },
+    { u: BASE + "/", n: "omxplorer", r: "", c: "var(--oq-ok)", on: false },
     null,
-    { u: BASE + "/omxcore/", n: "omxcore", r: "Engine", c: "#4aa8ff", on: true },
-    { u: BASE + "/omxcode/", n: "omxcode", r: "Framework", c: "#ff5d6c", on: false },
-    { u: BASE + "/omxqua/", n: "omxqua", r: "Design", c: "#c084fc", on: false },
+    { u: BASE + "/omxcore/", n: "omxcore", r: "Engine", c: "var(--oq-accent)", on: true },
+    { u: BASE + "/omxcode/", n: "omxcode", r: "Framework", c: "var(--oq-bad)", on: false },
+    { u: BASE + "/omxqua/", n: "omxqua", r: "Design", c: "var(--oq-data-5)", on: false },
     null,
-    { u: BASE + "/omxcode/gallery/", n: "Gallery", r: "", c: "#ff9f40", on: false },
+    { u: BASE + "/omxcode/gallery/", n: "Gallery", r: "", c: "var(--oq-warn)", on: false },
   ];
   const bar = document.createElement("div");
   bar.className = "ox-bar";
