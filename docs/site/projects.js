@@ -2,8 +2,8 @@
 document.addEventListener('DOMContentLoaded', () => {
   const projects = [
     ['omxplorer', 'Robot recordings', '/', '#56d47b'],
-    ['omxconsole', 'Local models', '/omxcode/omxconsole.html', '#ffb269'],
-    ['omxome', 'Kitchen assistant', '/omxcode/omxome.html', '#e7ac84'],
+    ['omxconsole', 'Local AI studio', '/omxcode/omxconsole.html', '#ffb269'],
+    ['omxome', 'Personal assistant', '/omxcode/omxome.html', '#e7ac84'],
     ['omxcore', 'Data engine', '/omxcore/', '#67bcff'],
     ['omxpert', 'Expert placement', 'https://abhisheksreesaila.github.io/omxpert/', '#ffcd55'],
     ['omxcode', 'App framework', '/omxcode/', '#ff7480'],
