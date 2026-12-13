@@ -456,6 +456,19 @@ def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
             dd[i] = min(xa[i], xb[i]) if OP == OP_IMIN else max(xa[i], xb[i])
             i += 1
         return
+    comptime if OP == OP_IDIV or OP == OP_IMOD:
+        if cmp > 0 and cmp < 63:
+            var sh = Int64(cmp)
+            var m = (Int64(1) << sh) - 1
+            var i = 0
+            while i + W <= n:
+                var x = xa.load[width=W](i)
+                dd.store(i, (x >> sh) if OP == OP_IDIV else (x & m))
+                i += W
+            while i < n:
+                dd[i] = (xa[i] >> sh) if OP == OP_IDIV else (xa[i] & m)
+                i += 1
+            return
     for i in range(n):
         var x = xa[i]
         var y = xb[i]
@@ -1396,9 +1409,9 @@ def _run_ops(p: Prog, regs: FP, cols: LP, base: Int, count: Int, i0: Int, sel: I
             var ra = regs + Int(ins[2]) * VEC
             var rb = regs + Int(ins[3]) * VEC
             if op == OP_IDIV:
-                _int_op2[OP_IDIV](d, ra, rb, 0, n, p.ovf)
+                _int_op2[OP_IDIV](d, ra, rb, Int(ins[4]), n, p.ovf)
             elif op == OP_IMOD:
-                _int_op2[OP_IMOD](d, ra, rb, 0, n, p.ovf)
+                _int_op2[OP_IMOD](d, ra, rb, Int(ins[4]), n, p.ovf)
             elif op == OP_IMIN:
                 _int_op2[OP_IMIN](d, ra, rb, 0, n, p.ovf)
             elif op == OP_IMAX:

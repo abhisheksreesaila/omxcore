@@ -2429,15 +2429,18 @@ def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], str
              set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64]()) raises -> Optional[QueryResult]:
     var data = List[Int]()
     var valid = List[Int]()
+    var cdt = List[Int32]()
     for c in range(t.columns()):
         data.append(dt.data_address(c))
         valid.append(dt.validity_address(c))
-    return _run_gpu_cols(dt.context(), data, valid, t.rows(), t, p, mask, strict, fallback, 1, set_bytes, set_meta)
+        cdt.append(dt.col_dtype(c))
+    return _run_gpu_cols(dt.context(), data, valid, t.rows(), t, p, mask, strict, fallback, 1, set_bytes, set_meta, cdt)
 
 
 def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, t: SharedTable, p: Program,
                   mask: List[UInt8], strict: Bool, mut fallback: String, piece: Int = 0,
-                  set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64]()) raises -> Optional[QueryResult]:
+                  set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
+                  col_dtypes: List[Int32] = List[Int32]()) raises -> Optional[QueryResult]:
     """The lowered program on the device table (kernels/pipeline_gpu.mojo, keyed mode: the group id is register 0).
     Same answers as `_run_cpu`: exact int64 totals, the overflow flag raises the same error.
 
@@ -2510,6 +2513,12 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
     if len(cols) == 0:
         cols.append(0)
     var dtypes = p.dtypes.copy()
+    if len(col_dtypes) > 0:
+        for i in range(len(p.cols)):
+            var c = p.cols[i]
+            var lo_dt = Int(dtypes[i]) & 255
+            if c >= 0 and c < len(col_dtypes) and (lo_dt == DT_I64 or lo_dt == 8):
+                dtypes[i] = (dtypes[i] & ~Int32(255)) | col_dtypes[c]
     if len(dtypes) == 0:
         dtypes.append(DT_I64)
     var ident = List[Float64](length=A, fill=0.0)

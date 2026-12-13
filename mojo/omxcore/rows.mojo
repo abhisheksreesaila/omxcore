@@ -193,6 +193,11 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
         for k in range(len(p.consts)):
             consts[k] = Float64(from_bits=UInt64(p.consts[k]))
         var dtypes = p.dtypes.copy()
+        for i in range(len(p.cols)):
+            var c = p.cols[i]
+            var lo_dt = Int(dtypes[i]) & 255
+            if c >= 0 and (lo_dt == DT_I64 or lo_dt == 8):
+                dtypes[i] = (dtypes[i] & ~Int32(255)) | dt.col_dtype(c)
         if len(dtypes) == 0:
             dtypes.append(DT_I64)
         var n_words = (n + 31) // 32

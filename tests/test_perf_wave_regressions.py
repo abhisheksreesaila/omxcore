@@ -160,3 +160,32 @@ def test_conjunct_reordering_preserves_overflow_and_parity(tmp_path: Path):
     rc2, data2, stderr2 = _run_mx(sql_ovf, {"t": t_p})
     assert rc2 != 0 and rc2 > 0, f"expected overflow error, got rc={rc2} data={data2}"
     assert "int64" in (data2.get("error", {}).get("message", "") + stderr2).lower()
+
+
+def test_wide_128bit_sums_positive_and_negative_parity(tmp_path: Path):
+    """Wave 4A: 128-bit split sums using shift OP_IDIV/OP_IMOD match DuckDB for positive and negative values past INT64_MAX."""
+    p = tmp_path / "wide.parquet"
+    n = 60_000
+    big = 10**15
+    g1 = ["A" if i % 3 == 0 else ("B" if i % 3 == 1 else "C") for i in range(n)]
+    g2 = ["X" if (i // 3) % 2 == 0 else "Y" for i in range(n)]
+    v1 = [-(big + i) if g2[i] == "Y" else (big + i) for i in range(n)]
+    v2 = [-(big - (i % 997)) if g2[i] == "Y" else (big - (i % 997)) for i in range(n)]
+    v3 = [(big + (i % 13)) if g2[i] == "Y" else -(big + (i % 13)) for i in range(n)]
+    v4 = [-(i % 1000) if g2[i] == "Y" else (i % 1000) for i in range(n)]
+    v5 = [-(big + 7) if g2[i] == "Y" else (big + 7) for i in range(n)]
+    pq.write_table(pa.table({"g1": g1, "g2": g2, "v1": v1, "v2": v2, "v3": v3, "v4": v4, "v5": v5}), p)
+
+    sql = (
+        "SELECT g1, g2, sum(v1) AS s1, sum(v2) AS s2, sum(v3) AS s3, sum(v4) AS s4, sum(v5) AS s5, count(*) AS cnt "
+        "FROM w GROUP BY g1, g2 ORDER BY g1, g2"
+    )
+    con = duckdb.connect(":memory:")
+    con.execute(f"CREATE TABLE w AS SELECT * FROM read_parquet('{p}')")
+    want = con.execute(sql).fetchall()
+
+    for dev in ("cpu", "gpu", "auto"):
+        rc, data, stderr = _run_mx(sql, {"w": p}, device=dev)
+        assert rc == 0, f"mx ({dev}) failed: {data} {stderr}"
+        got = [tuple(r) for r in data["rows"]]
+        assert got == want, f"wide-sum mismatch on {dev}: got={got} want={want}"

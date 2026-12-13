@@ -71,7 +71,7 @@ comptime APPLE_GPU = has_apple_gpu_accelerator() or is_defined["OMXCORE_APPLE_GP
 comptime WORD = DType.int64 if APPLE_GPU else F64
 comptime SMEM_LIMIT: Int = (32 if APPLE_GPU else 48) * 1024     # dynamic shared memory per block: Apple 32 KB, NVIDIA 48 KB
 comptime BLOCK: Int = 256
-comptime SMALL: Int = 48            # per-thread accumulators (mode 0)
+comptime SMALL: Int = 96            # per-thread accumulators (mode 0; covers wide 128-bit sums like TPC-H Q1)
 comptime HDR: Int = 16
 comptime MAX_CONSTS: Int = 64
 comptime MAX_LOCAL_REGS: Int = 48   # per-thread local register file (0 bytes of SMEM for modes 0..3)
@@ -288,13 +288,14 @@ def _bp(addr: Int) -> BP:
 
 @always_inline
 def _load(addr: Int, dtype: Int, row: Int) -> Float64:
-    if dtype == 2:
+    var d = dtype & 255
+    if d == 2:
         return Pointer[Float32, MutUntrackedOrigin, address_space=KAS](unsafe_from_address=addr)[row].cast[F64]()
-    elif dtype == 0:
+    elif d == 0:
         return _ip(addr)[row].cast[F64]()
-    elif dtype == 3:
+    elif d == 3:
         return _fp(addr)[row]
-    elif dtype == 1:
+    elif d == 1:
         return _lp(addr)[row].cast[F64]()
     else:
         return _bp(addr)[row].cast[F64]()
@@ -303,9 +304,10 @@ def _load(addr: Int, dtype: Int, row: Int) -> Float64:
 @always_inline
 def _load_i[W: DType = F64](addr: Int, dtype: Int, row: Int) -> Scalar[W]:
     """OP_LOADI: the column value widened to int64, as the bits of the register's word."""
-    if dtype == 0:
+    var d = dtype & 255
+    if d == 0:
         return _word_of[W](_ip(addr)[row].cast[DType.int64]())
-    elif dtype == 4:
+    elif d == 4:
         return _word_of[W](_bp(addr)[row].cast[DType.int64]())
     return _word_of[W](_lp(addr)[row])               # 1: int64, 8: int64 read only here (exact past 2^53)
 
@@ -371,14 +373,15 @@ def _cmp_i(cmp: Int, x: Int64, t: Int64) -> Bool:
 @always_inline
 def _cmpc(addr: Int, dtype: Int, row: Int, thr: Float64, cmp: Int, na: Bool) -> Float64:
     """column[row] <cmp> thr in the column's own type (thr was rounded on the host)."""
-    if dtype == 2:
+    var d = dtype & 255
+    if d == 2:
         var x = Pointer[Float32, MutUntrackedOrigin, address_space=KAS](unsafe_from_address=addr)[row]
         return _b(_cmp_f(cmp, x, thr.cast[DType.float32](), na))
-    elif dtype == 0:
+    elif d == 0:
         return _b(_cmp_i(cmp, _ip(addr)[row].cast[DType.int64](), Int64(thr)))
-    elif dtype == 3:
+    elif d == 3:
         return _b(_cmp_d(cmp, _fp(addr)[row], thr, na))
-    elif dtype == 1:
+    elif d == 1:
         return _b(_cmp_i(cmp, _lp(addr)[row], Int64(thr)))
     return _b(_cmp_i(cmp, _bp(addr)[row].cast[DType.int64](), Int64(thr)))
 
@@ -602,14 +605,19 @@ def _run[RPT: Int, B: Int](
                     var y = _i64_of(b[k * B])
                     if op == OP_IDIV:
                         var q = Int64(0)
-                        if y == -1 and x == Int64.MIN:
+                        if cmp > 0 and cmp < 63:
+                            q = x >> Int64(cmp)
+                        elif y == -1 and x == Int64.MIN:
                             ovf[0] = 1
                             q = x
                         elif y != 0:
                             q = x // y
                         d[k * B] = _word_of(q)
                     elif op == OP_IMOD:
-                        d[k * B] = _word_of(0 if y == 0 or y == -1 else x % y)
+                        if cmp > 0 and cmp < 63:
+                            d[k * B] = _word_of(x & ((Int64(1) << Int64(cmp)) - 1))
+                        else:
+                            d[k * B] = _word_of(0 if y == 0 or y == -1 else x % y)
                     elif op == OP_IMIN:
                         d[k * B] = _word_of(min(x, y))
                     elif op == OP_IMAX:
@@ -766,14 +774,19 @@ def _run_int[RPT: Int, B: Int](
                     var y = b[k * B]
                     if op == OP_IDIV:
                         var q = Int64(0)
-                        if y == -1 and x == Int64.MIN:
+                        if cmp > 0 and cmp < 63:
+                            q = x >> Int64(cmp)
+                        elif y == -1 and x == Int64.MIN:
                             ovf[0] = 1
                             q = x
                         elif y != 0:
                             q = x // y
                         d[k * B] = q
                     elif op == OP_IMOD:
-                        d[k * B] = 0 if y == 0 or y == -1 else x % y
+                        if cmp > 0 and cmp < 63:
+                            d[k * B] = x & ((Int64(1) << Int64(cmp)) - 1)
+                        else:
+                            d[k * B] = 0 if y == 0 or y == -1 else x % y
                     elif op == OP_IMIN:
                         d[k * B] = min(x, y)
                     elif op == OP_IMAX:
@@ -923,6 +936,7 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     var G = n_groups
     var A = n_slots
 
+    var ns = (A + 1) * G
     # dynamic shared memory: [register file | constants | sm_cols | warp partials | accs | sm_dts | program]
     # sized at launch by _smem_bytes; bound: SMEM_LIMIT (run_pipeline_gpu refuses a larger launch with -5)
     var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
@@ -930,7 +944,7 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     var consts = smem + n_regs * TILE
     var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
     var wpart = consts + MAX_CONSTS + MAX_SMEM_COLS
-    var accs = wpart + NWARPS * SMALL     # per-thread accumulators in shared memory (mode 3)
+    var accs = wpart + (NWARPS * ns if (mode == 0 or mode == 3) else 0)     # per-thread accumulators in shared memory (mode 3)
     var acc_words = (n_slots + 1) * n_groups * B if mode == 3 else ((n_slots + 1) * n_groups if (mode == 1 or mode == 4) else 0)
     var tg = (accs + acc_words).bitcast[Int32]()      # mode 4: this tile's group id per row (-1: not counted)
     if mode == 4:
@@ -976,7 +990,6 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     _run_w[RPT, B, W](code, 0, n_pro, regs, consts, cols, dts, set_bytes, set_meta, tid, 0, all_rows, ovf)
 
     var acc = stack_allocation[SMALL, Scalar[W]]()
-    var ns = (A + 1) * G
     if mode == 0:
         for a in range(A):
             var init = _ident[W](Int(code[HDR + (agg_base + a) * 5]))
@@ -1207,16 +1220,18 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
                 kind = Int(code[HDR + (agg_base + s_ // G) * 5])
             var w = _warp_reduce(kind, acc[s_] if mode == 0 else accs[s_ * B + tid], ovf)
             if lane == 0:
-                wpart[warp * SMALL + s_] = w
+                wpart[warp * ns + s_] = w
         barrier()
-        if tid < ns:
+        var j = tid
+        while j < ns:
             var kind = OP_AGG_SUM
-            if tid < A * G:
-                kind = Int(code[HDR + (agg_base + tid // G) * 5])
-            var r = wpart[tid]
+            if j < A * G:
+                kind = Int(code[HDR + (agg_base + j // G) * 5])
+            var r = wpart[j]
             for w in range(1, NWARPS):
-                r = _combine(kind, r, wpart[w * SMALL + tid], ovf)
-            _wp[W](scratch_a)[Int(block_idx.x) * ns + tid] = r
+                r = _combine(kind, r, wpart[w * ns + j], ovf)
+            _wp[W](scratch_a)[Int(block_idx.x) * ns + j] = r
+            j += B
     else:
         comptime if W == F64:
             var faccs = rebind[SFP](accs)
@@ -1375,7 +1390,9 @@ def _smem_bytes(mode: Int, n_groups: Int, n_slots: Int, n_regs: Int, code_ints: 
     var rpt = 1 if narrow else _rpt_for(mode, n_regs, n_groups, n_slots)
     var tile = bsz * rpt
     var reg_bytes = n_regs * tile * 8
-    var smem = reg_bytes + (MAX_CONSTS + MAX_SMEM_COLS) * 8 + (code_ints + MAX_SMEM_COLS) * 4 + (bsz // 32) * SMALL * 8
+    var smem = reg_bytes + (MAX_CONSTS + MAX_SMEM_COLS) * 8 + (code_ints + MAX_SMEM_COLS) * 4
+    if mode == 0 or mode == 3:
+        smem += (bsz // 32) * ns * 8
     if mode == 3:
         smem += ns * bsz * 8
     elif mode == 1:
@@ -1399,11 +1416,12 @@ def _choose_mode(n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int, repro
     var ns = (n_slots + 1) * G
     var mode = 0 if G == 1 and ns <= SMALL else 2
     if G > 1:
-        # few groups: per-thread accumulators in shared memory (128-thread blocks); otherwise one shared
-        # table of accumulators per block, folded into the output with global atomics, if it fits
+        # few groups: per-thread accumulators in shared memory (128-thread blocks); otherwise lock-free mode 0
+        # (including narrow blocks when allowed), then shared atomics (mode 1)
         if ns <= SMALL and _smem_bytes(3, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT:
             mode = 3
-        elif ns <= SMALL and _smem_bytes(0, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT:
+        elif ns <= SMALL and (_smem_bytes(0, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT or
+                              (allow_narrow and _smem_bytes(0, G, n_slots, n_regs, code_ints, True) <= SMEM_LIMIT)):
             mode = 0
         elif _smem_bytes(1, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT:
             mode = 1
@@ -1596,6 +1614,16 @@ def _gpu_bloom_hit(bloom_a: Int, bmask: UInt64, h: UInt64) -> Bool:
 
 
 @always_inline
+def _load_key_i64(addr: Int, dt_code: Int, row: Int) -> Int64:
+    """Loads a join probe key from a compact (1=Int32, 2=UInt8) or Int64 (0) column."""
+    if dt_code == 1:
+        return _ip(addr)[row].cast[DType.int64]()
+    if dt_code == 2:
+        return _bp(addr)[row].cast[DType.int64]()
+    return _lp(addr)[row]
+
+
+@always_inline
 def _gpu_probe_stage(st: SLP, row: Int) -> Tuple[Bool, Int32, Int32]:
     """Probes one join stage for `row`. Returns (keep, brow_or_csroff, count).
     For unique/left/semi/anti, count is 1 and brow_or_csroff is the build row (-1 on left-miss or semi/anti).
@@ -1603,10 +1631,11 @@ def _gpu_probe_stage(st: SLP, row: Int) -> Tuple[Bool, Int32, Int32]:
     var fmode = Int(st[1])
     if fmode == JPM_NONE:
         return (False, Int32(-1), Int32(0))
+    var s5 = Int(st[5])
     var po_a = Int(st[4])
     var usable = True
     if po_a != 0:
-        if Int(st[5]) == 0:
+        if (s5 & 1) == 0:
             usable = _bp(po_a)[row] != 0
         else:
             usable = ((Int(_bp(po_a)[row >> 3]) >> (row & 7)) & 1) != 0
@@ -1622,10 +1651,12 @@ def _gpu_probe_stage(st: SLP, row: Int) -> Tuple[Bool, Int32, Int32]:
     if jmode != JMODE_EMPTY:
         var k: Int64 = 0
         var in_pack = True
+        var pk_dt = (s5 >> 8) & 255
         var pk2_a = Int(st[16])
         if pk2_a != 0:
-            var d0 = UInt64(_lp(Int(st[3]))[row] - st[17])
-            var d1 = UInt64(_lp(pk2_a)[row] - st[19])
+            var pk2_dt = (s5 >> 16) & 255
+            var d0 = UInt64(_load_key_i64(Int(st[3]), pk_dt, row) - st[17])
+            var d1 = UInt64(_load_key_i64(pk2_a, pk2_dt, row) - st[19])
             var sp0 = UInt64(st[18])
             var sp1 = UInt64(st[20])
             if d0 >= sp0 or d1 >= sp1:
@@ -1633,7 +1664,7 @@ def _gpu_probe_stage(st: SLP, row: Int) -> Tuple[Bool, Int32, Int32]:
             else:
                 k = Int64(d0 + d1 * UInt64(st[21]))
         else:
-            k = _lp(Int(st[3]))[row]
+            k = _load_key_i64(Int(st[3]), pk_dt, row)
         var lo = st[6]
         var span_u = UInt64(st[7])
         var du = UInt64(k) - UInt64(lo)
@@ -1841,22 +1872,28 @@ def _run_join_f64[B: Int](
         elif op >= OP_IDIV and op <= OP_ICMP:
             var x = _i64_of(regs[Int(ins[2]) * B + tid])
             var y = _i64_of(regs[Int(ins[3]) * B + tid])
+            var cmp = Int(ins[4])
             if op == OP_IDIV:
                 var q = Int64(0)
-                if y == -1 and x == Int64.MIN:
+                if cmp > 0 and cmp < 63:
+                    q = x >> Int64(cmp)
+                elif y == -1 and x == Int64.MIN:
                     ovf[0] = 1
                     q = x
                 elif y != 0:
                     q = x // y
                 d[0] = _word_of(q)
             elif op == OP_IMOD:
-                d[0] = _word_of(0 if y == 0 or y == -1 else x % y)
+                if cmp > 0 and cmp < 63:
+                    d[0] = _word_of(x & ((Int64(1) << Int64(cmp)) - 1))
+                else:
+                    d[0] = _word_of(0 if y == 0 or y == -1 else x % y)
             elif op == OP_IMIN:
                 d[0] = _word_of(min(x, y))
             elif op == OP_IMAX:
                 d[0] = _word_of(max(x, y))
             else:
-                d[0] = _b(_cmp_i(Int(ins[4]), x, y))
+                d[0] = _b(_cmp_i(cmp, x, y))
         elif op == OP_TAB:
             var s = Int(ins[3])
             var off = Int(set_meta[s * 3])
@@ -1963,22 +2000,28 @@ def _run_join_int[B: Int](
         elif op >= OP_IDIV and op <= OP_ICMP:
             var x = regs[Int(ins[2]) * B + tid]
             var y = regs[Int(ins[3]) * B + tid]
+            var cmp = Int(ins[4])
             if op == OP_IDIV:
                 var q = Int64(0)
-                if y == -1 and x == Int64.MIN:
+                if cmp > 0 and cmp < 63:
+                    q = x >> Int64(cmp)
+                elif y == -1 and x == Int64.MIN:
                     ovf[0] = 1
                     q = x
                 elif y != 0:
                     q = x // y
                 d[0] = q
             elif op == OP_IMOD:
-                d[0] = 0 if y == 0 or y == -1 else x % y
+                if cmp > 0 and cmp < 63:
+                    d[0] = x & ((Int64(1) << Int64(cmp)) - 1)
+                else:
+                    d[0] = 0 if y == 0 or y == -1 else x % y
             elif op == OP_IMIN:
                 d[0] = min(x, y)
             elif op == OP_IMAX:
                 d[0] = max(x, y)
             else:
-                d[0] = Int64(1) if _cmp_i(Int(ins[4]), x, y) else Int64(0)
+                d[0] = Int64(1) if _cmp_i(cmp, x, y) else Int64(0)
         elif op == OP_TAB:
             var s = Int(ins[3])
             var off = Int(set_meta[s * 3])
@@ -2072,13 +2115,14 @@ def pipeline_join_kernel[B: Int, W: DType](
     comptime NWARPS = B // 32
     var tid = Int(thread_idx.x)
 
+    var ns = (A + 1) * G
     var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
     var regs = smem
     var consts = smem + n_regs * B
     var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
     var sm_stages = sm_cols + MAX_SMEM_COLS
     var wpart = consts + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS
-    var accs = wpart + NWARPS * SMALL
+    var accs = wpart + (NWARPS * ns if (mode == 0 or mode == 3) else 0)
     var acc_words = (A + 1) * G * B if mode == 3 else ((A + 1) * G if mode == 1 else 0)
     var sm_dts = (accs + acc_words).bitcast[Int32]()
     var sm_cstage = sm_dts + MAX_SMEM_COLS
@@ -2123,7 +2167,6 @@ def pipeline_join_kernel[B: Int, W: DType](
         _run_join_w[B, W](code, 0, n_pro, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, 0, pro_brows, ovf)
     var keyed = gids_a == -1
     var acc = stack_allocation[SMALL, Scalar[W]]()
-    var ns = (A + 1) * G
     if mode == 0:
         for a in range(A):
             var init = _ident[W](Int(code[HDR + (agg_base + a) * 5]))
@@ -2278,16 +2321,18 @@ def pipeline_join_kernel[B: Int, W: DType](
                 kind = Int(code[HDR + (agg_base + s_ // G) * 5])
             var w = _warp_reduce(kind, acc[s_] if mode == 0 else accs[s_ * B + tid], ovf)
             if lane == 0:
-                wpart[warp * SMALL + s_] = w
+                wpart[warp * ns + s_] = w
         barrier()
-        if tid < ns:
+        var j = tid
+        while j < ns:
             var kind = OP_AGG_SUM
-            if tid < A * G:
-                kind = Int(code[HDR + (agg_base + tid // G) * 5])
-            var r = wpart[tid]
+            if j < A * G:
+                kind = Int(code[HDR + (agg_base + j // G) * 5])
+            var r = wpart[j]
             for w in range(1, NWARPS):
-                r = _combine(kind, r, wpart[w * SMALL + tid], ovf)
-            _wp[W](scratch_a)[Int(block_idx.x) * ns + tid] = r
+                r = _combine(kind, r, wpart[w * ns + j], ovf)
+            _wp[W](scratch_a)[Int(block_idx.x) * ns + j] = r
+            j += B
     else:
         comptime if W == F64:
             var faccs = rebind[SFP](accs)
@@ -2327,7 +2372,8 @@ def pipeline_join_kernel[B: Int, W: DType](
 
 def _join_smem_bytes(mode: Int, n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int, bsz: Int) -> Int:
     var ns = (n_slots + 1) * n_groups
-    var smem = (n_regs * bsz + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS + (bsz // 32) * SMALL) * 8 + (code_ints + 2 * MAX_SMEM_COLS) * 4
+    var wpart_words = (bsz // 32) * ns if (mode == 0 or mode == 3) else 0
+    var smem = (n_regs * bsz + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS + wpart_words) * 8 + (code_ints + 2 * MAX_SMEM_COLS) * 4
     if mode == 3:
         smem += ns * bsz * 8
     elif mode == 1:

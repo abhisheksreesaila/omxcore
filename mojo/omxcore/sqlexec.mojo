@@ -29,7 +29,7 @@ from .holistic import (HolStates, HolSpec, HolResult, A_DISTINCT, A_PCT, A_MEDIA
 from .sql import sql_error, parse_sql, SqlStatement, EXPLAIN_NONE, EXPLAIN_ANALYZE
 from .bind import (copy_query, Catalog, SqlSource, BoundQuery, SortKey, bind_sql, bind_statement, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, F_COUNT_STAR,
                    F_COUNT, F_SUM, F_MIN, F_MAX, F_AVG, F_COUNT_DISTINCT, F_MEDIAN, F_STDDEV_SAMP, F_STDDEV_POP, F_VAR_SAMP, F_VAR_POP, F_QEDGE, B_QBIN, B_LIT, B_NULL, B_STR, B_AGG, B_AND, B_CMP, C_EQ,
-                   BExpr, AggSpec, KeySpec, pow10_checked)
+                   B_ADD, B_SUB, B_MUL, B_NEG, B_RESCALE, B_CASE, B_COALESCE, BExpr, AggSpec, KeySpec, pow10_checked)
 from .plan import LogicalPlan, build_plan, executable
 from .post import run_post
 from .join import (needed_columns, live_columns, side_query, joined_query, virtual_schema, all_needed, needed_after, table_of_column, filter_query, final_query, count_query,
@@ -41,7 +41,7 @@ from .winsql import plan_windows, finish_windows, point_wide_columns, fix_wide_c
 from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, pred_splits, FusedJoin, StageData, StreamStage, ProbeStream, chunk_join, stream_template, front_spec, jf_front
 from std.memory import ArcPointer
 from max.gpu.host import DeviceContext, DeviceBuffer
-from .gpu import DeviceTable, HAS_GPU, gpu_available
+from .gpu import DeviceTable, HAS_GPU, gpu_available, gpu_free_bytes
 from .kernels.pipeline_gpu import (run_pipeline_join_gpu, join_scratch_words, int_word_program_ok, APPLE_GPU,
                                    MAX_JOIN_STAGES, JOIN_STAGE_WORDS, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS,
                                    run_pipeline_hashed_gpu, run_gather_hashed_gpu, MAX_HASH_KEYS)
@@ -1231,6 +1231,103 @@ def _ensure_fj_probe_keys(fj: Optional[ArcPointer[FusedJoin]], chunk: SharedTabl
         materialize_probe_pack2(fjv.keys, chunk, threads)
 
 
+def _pk_dt_code(dt: Int32) -> Int:
+    """Encodes a DeviceTable col_dtype into st[5] bits: 0=Int64, 1=Int32, 2=UInt8."""
+    if dt == 0:
+        return 1
+    if dt == 4:
+        return 2
+    return 0
+
+
+def _sample_col_max_abs(t: SharedTable, c: Int) -> Int128:
+    var n = t.rows()
+    if n <= 0 or c < 0 or c >= t.columns():
+        return Int128(0)
+    var vals = t.values(c).unsafe_ptr()
+    var step = max(n // 1024, 1)
+    var best = Int128(0)
+    var i = 0
+    while i < n:
+        var v = Int128(vals[i])
+        var av = -v if v < 0 else v
+        if av > best:
+            best = av
+        i += step
+    var last = Int128(vals[n - 1])
+    var al = -last if last < 0 else last
+    if al > best:
+        best = al
+    return best
+
+
+def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0) -> Int128:
+    if idx < 0 or depth > 16:
+        return Int128(0)
+    comptime CAP: Int128 = Int128(1) << Int128(100)
+    ref x = rexprs[idx]
+    if x.op == B_LIT:
+        var v = Int128(x.value)
+        return -v if v < 0 else v
+    if x.op == B_COL:
+        if src.kind == SRC_TABLE:
+            return _sample_col_max_abs(src.table, Int(x.value))
+        return Int128(0)
+    if x.op == B_NEG:
+        return _expr_max_abs(rexprs, x.a, src, depth + 1)
+    if x.op == B_RESCALE:
+        var a = _expr_max_abs(rexprs, x.a, src, depth + 1)
+        if a <= 0 or x.value <= 0 or x.value > 18:
+            return a
+        var p10 = Int128(1)
+        for _ in range(Int(x.value)):
+            p10 *= 10
+        return CAP if a > CAP // p10 else a * p10
+    if x.op == B_ADD or x.op == B_SUB:
+        var a = _expr_max_abs(rexprs, x.a, src, depth + 1)
+        var b = _expr_max_abs(rexprs, x.b, src, depth + 1)
+        if a == 0 or b == 0:
+            return max(a, b)
+        return min(a + b, CAP)
+    if x.op == B_MUL:
+        var a = _expr_max_abs(rexprs, x.a, src, depth + 1)
+        var b = _expr_max_abs(rexprs, x.b, src, depth + 1)
+        if a == 0 or b == 0:
+            return Int128(0)
+        return CAP if a > CAP // b else a * b
+    if x.op == B_CASE or x.op == B_COALESCE:
+        var best = Int128(0)
+        var step = 2 if x.op == B_CASE else 1
+        var start = 1 if x.op == B_CASE else 0
+        var i = start
+        while i < len(x.items):
+            var v = _expr_max_abs(rexprs, x.items[i], src, depth + 1)
+            if v > best:
+                best = v
+            i += step
+        if x.op == B_CASE and len(x.items) % 2 == 1:
+            var v = _expr_max_abs(rexprs, x.items[len(x.items) - 1], src, depth + 1)
+            if v > best:
+                best = v
+        return best
+    return Int128(0)
+
+
+def _needs_wide_sums(src: SqlSource, q: BoundQuery, plan: PhysicalPlan) -> Bool:
+    """Wave 4A: predicts when an integer/DECIMAL SUM on a very large table (>=100M rows) will overflow int64,
+    avoiding a doomed first pass over the whole table before retrying in 128-bit split-sum mode."""
+    if src.kind != SRC_TABLE or src.rows() < 100_000_000 or not _sums_integers(q):
+        return False
+    var divs = max(plan.domain if plan.group == G_DENSE else 1, 1)
+    var per_g = Int128(src.rows() // divs)
+    for a in q.aggs:
+        if (a.func == F_SUM or a.func == F_AVG) and (a.kind == INT.value or a.kind == DECIMAL.value) and a.arg >= 0:
+            var m = _expr_max_abs(q.rexprs, a.arg, src)
+            if m > 0 and per_g * m > Int128(Int64.MAX):
+                return True
+    return False
+
+
 def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                          opts: PlannerOptions, mut g: _Gpu) raises -> Optional[QueryResult]:
     """Wave 2B: Runs a dense/global fused join (single inner/left/semi/anti or multi-dimension star) on the GPU
@@ -1289,6 +1386,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
             var np = len(fj.partner)
             var partner_data = List[Int](length=np, fill=0)
             var partner_valid = List[Int](length=np, fill=0)
+            var partner_dt = List[Int32](length=np, fill=Int32(1))
             var need_pdata = List[Bool](length=np, fill=False)
             var need_pvalid = List[Bool](length=np, fill=False)
             for i in range(len(p.cols)):
@@ -1308,6 +1406,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 if pdt and pdt.value().is_resident():
                     partner_data[j] = pdt.value().data_address(bc)
                     partner_valid[j] = pdt.value().validity_address(bc)
+                    partner_dt[j] = pdt.value().col_dtype(bc)
                 else:
                     if need_pdata[j] and ptbl.rows() > 0:
                         var b = ctx.enqueue_create_buffer[DType.int64](ptbl.rows())
@@ -1358,6 +1457,14 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 cols.append(0)
                 cstage.append(Int32(-1))
             var dtypes = p.dtypes.copy()
+            for i in range(len(p.cols)):
+                var lo_dt = Int(dtypes[i]) & 255
+                if lo_dt == DT_I64 or lo_dt == 8:
+                    var c = p.cols[i]
+                    if c >= fj.n_probe_cols:
+                        dtypes[i] = (dtypes[i] & ~Int32(255)) | partner_dt[c - fj.n_probe_cols]
+                    elif c >= 0:
+                        dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
             if len(dtypes) == 0:
                 dtypes.append(DT_I64)
 
@@ -1378,16 +1485,21 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 var fmode_s = 0 if is_star else fj.fmode
                 var pk_dev = 0
                 var pk2_dev = 0
+                var pk_dt = 0
+                var pk2_dt = 0
                 var po_dev = 0
                 var ok_is_bits = 0
                 if p2_c0 >= 0 and p2_c1 >= 0:
                     pk_dev = g.dt.value().data_address(p2_c0)
                     pk2_dev = g.dt.value().data_address(p2_c1)
+                    pk_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c0))
+                    pk2_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c1))
                 else:
                     var matched_col = -1
                     for c in range(probe.columns()):
                         if pk_addr_s == Int(probe.values(c).unsafe_ptr()):
                             pk_dev = g.dt.value().data_address(c)
+                            pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
                             matched_col = c
                             break
                     if pk_dev == 0 and pk_addr_s != 0 and probe.rows() > 0:
@@ -1453,7 +1565,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 stages_host[base_s + 2] = Int64(1 if m.unique else 0)
                 stages_host[base_s + 3] = Int64(pk_dev)
                 stages_host[base_s + 4] = Int64(po_dev)
-                stages_host[base_s + 5] = Int64(ok_is_bits)
+                stages_host[base_s + 5] = Int64(ok_is_bits | (pk_dt << 8) | (pk2_dt << 16))
                 stages_host[base_s + 6] = m.lo
                 stages_host[base_s + 7] = Int64(UInt64(m.hi) - UInt64(m.lo))
                 stages_host[base_s + 8] = Int64(bm_dev)
@@ -1707,16 +1819,21 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     var fmode_s = 0 if is_star else fjv.fmode
                     var pk_dev = 0
                     var pk2_dev = 0
+                    var pk_dt = 0
+                    var pk2_dt = 0
                     var po_dev = 0
                     var ok_is_bits = 0
                     if p2_c0 >= 0 and p2_c1 >= 0:
                         pk_dev = g.dt.value().data_address(p2_c0)
                         pk2_dev = g.dt.value().data_address(p2_c1)
+                        pk_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c0))
+                        pk2_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c1))
                     else:
                         var matched_col = -1
                         for c in range(chunk.columns()):
                             if pk_addr_s == Int(chunk.values(c).unsafe_ptr()):
                                 pk_dev = g.dt.value().data_address(c)
+                                pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
                                 matched_col = c
                                 break
                         if pk_dev == 0 and pk_addr_s != 0 and chunk.rows() > 0:
@@ -1781,7 +1898,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     stages_host[base_s + 2] = Int64(1 if m.unique else 0)
                     stages_host[base_s + 3] = Int64(pk_dev)
                     stages_host[base_s + 4] = Int64(po_dev)
-                    stages_host[base_s + 5] = Int64(ok_is_bits)
+                    stages_host[base_s + 5] = Int64(ok_is_bits | (pk_dt << 8) | (pk2_dt << 16))
                     stages_host[base_s + 6] = m.lo
                     stages_host[base_s + 7] = Int64(UInt64(m.hi) - UInt64(m.lo))
                     stages_host[base_s + 8] = Int64(bm_dev)
@@ -1812,10 +1929,45 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                 cols.append(0)
                 cstage.append(Int32(-1))
             var dtypes = p.dtypes.copy()
+            if has_fj:
+                ref fjv2 = fj.value()[]
+                var np2 = len(fjv2.partner)
+                for i in range(len(p.cols)):
+                    var lo_dt = Int(dtypes[i]) & 255
+                    if lo_dt == DT_I64 or lo_dt == 8:
+                        var c = p.cols[i]
+                        if c >= fjv2.n_probe_cols:
+                            var p_idx = c - fjv2.n_probe_cols
+                            if p_idx < np2:
+                                var bdt2 = _find_device_table(fjv2.partner_table[p_idx], opts)
+                                if bdt2 and bdt2.value().is_resident():
+                                    dtypes[i] = (dtypes[i] & ~Int32(255)) | bdt2.value().col_dtype(fjv2.partner[p_idx])
+                        elif c >= 0:
+                            dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
+            else:
+                for i in range(len(p.cols)):
+                    var lo_dt = Int(dtypes[i]) & 255
+                    var c = p.cols[i]
+                    if c >= 0 and (lo_dt == DT_I64 or lo_dt == 8):
+                        dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
             if len(dtypes) == 0:
                 dtypes.append(DT_I64)
 
-            var ht_cap = _next_pow2(max(min(max(est_groups, 16_384) * 2, 2_097_152), 65_536))
+            var slot_bytes = 16 + 8 * (nkw + A)
+            var max_ht_cap = 4_194_304
+            try:
+                var free_b = gpu_free_bytes(ctx)
+                var cap_by_mem = (free_b // 4) // max(slot_bytes, 1)
+                var p2 = 4_194_304
+                while p2 * 2 <= 33_554_432 and p2 * 2 <= cap_by_mem:
+                    p2 *= 2
+                max_ht_cap = p2
+            except:
+                pass
+            if est_groups > (max_ht_cap * 3) // 4:
+                g.declined = "estimated " + String(est_groups) + " groups exceeds GPU hash cap (" + String(max_ht_cap) + ")"
+                return None
+            var ht_cap = _next_pow2(max(min(max(est_groups, 16_384) * 2, max_ht_cap), 65_536))
             var n_blocks = max(ctx.default_device_info.sm_count, 1)
             var d_code = ctx.enqueue_create_buffer[DType.int32](len(code))
             var d_consts = ctx.enqueue_create_buffer[DType.float64](GPU_MAX_CONSTS)
@@ -1886,8 +2038,8 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     raise Error(OVERFLOW_MESSAGE)
                 if h_full[0] != 0:
                     _ = d_ht_state^, d_ht_keys^, d_ht_vals^, d_ht_cnt^, d_occ^
-                    if ht_cap < 4_194_304:
-                        ht_cap = 4_194_304
+                    if ht_cap < max_ht_cap:
+                        ht_cap = min(ht_cap * 4, max_ht_cap)
                         continue
                     g.declined = "the GPU hash table filled past " + String(ht_cap) + " slots"
                     return None
@@ -1979,7 +2131,8 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
                 if len(fjv.stages) > 0:
                     est_g = max(fjv.stages[0].map[].nvalid, 65_536)
                 elif fjv.map[].mode == MODE_BITS:
-                    est_g = min(max(n // 16, 65_536), 524_288)
+                    var mk = _map_keys(fjv.map[])
+                    est_g = max(mk, 16_384) if mk > 0 else min(max(n // 16, 65_536), 524_288)
                 else:
                     est_g = max(fjv.map[].nvalid, 16_384)
             var hgot = _run_hashed_gpu(chunk, sp, plan.key_words(), est_g, fj, opts, gpu)
@@ -4166,10 +4319,19 @@ def _run_sql_once[P: Planner](mut catalog: Catalog, q0: BoundQuery, planner: P, 
             inp.masked = len(fj.value()[].stream.value()[].src.overlay.mask) > 0
     var sp = SqlProgram(Program(0))
     var stage = RowStage(SqlProgram(Program(0)), List[_Item]())
+    var start_wide = False
     if q.rows:
         stage = prepare_rows(src, q, plan, dicts, inp, res.notes, True, partner)
     else:
-        sp = _lower(src, q, plan, dicts, inp, PHASE_PLAIN if (plan.group == G_HASHED and plan.holistic) else PHASE_ALL)
+        start_wide = (not Bool(fj)) and _needs_wide_sums(src, q, plan)
+        if start_wide:
+            try:
+                sp = _lower(src, q, plan, dicts, inp, PHASE_PLAIN if (plan.group == G_HASHED and plan.holistic) else PHASE_ALL, True)
+                res.notes.append("sums: predicted total past int64; running directly with 128-bit totals")
+            except:
+                start_wide = False
+        if not start_wide:
+            sp = _lower(src, q, plan, dicts, inp, PHASE_PLAIN if (plan.group == G_HASHED and plan.holistic) else PHASE_ALL)
         _kernel_notes(src, q, plan, dicts, inp, sp, res.notes)
     var gpu = _pick_device(src, q, plan, sp, opts, plan.group == G_HASHED and plan.holistic, fj)        # F-191
     if q.explain != EXPLAIN_NONE:
@@ -4191,7 +4353,7 @@ def _run_sql_once[P: Planner](mut catalog: Catalog, q0: BoundQuery, planner: P, 
         try:
             res.table = _execute(src, q, plan, opts, dicts, notes, inp, sp^, gpu, trust, fj)
         except e:
-            if String(e) != OVERFLOW_MESSAGE or not _sums_integers(q):
+            if start_wide or String(e) != OVERFLOW_MESSAGE or not _sums_integers(q):
                 raise e^
             # F-192: a total passed int64 (or an expression did: then this raises the same message again). DuckDB sums into 128 bits: run again with
             # every integer SUM / AVG split into the sums of its upper and lower halves, which cannot overflow, and join the halves in 128 bits.

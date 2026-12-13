@@ -29,8 +29,9 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import is_defined, CompilationTarget, has_apple_gpu_accelerator
 from std.os import getenv
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
-from .table import SharedTable
+from .table import SharedTable, FLOAT
 from .vgroups import GroupLayout
+from .kernels._fpenv import par_n, core_count
 
 comptime HAS_GPU = (CompilationTarget.is_linux() or (CompilationTarget.is_macos() and has_apple_gpu_accelerator())) and not is_defined["MXFRAME_NO_GPU"]()
 comptime NO_GPU_MESSAGE = "no GPU on this build"
@@ -73,6 +74,7 @@ comptime GPU_BUDGET_ENV = "MXFRAME_GPU_MEM_BUDGET"
 comptime GPU_FAIL_ENV = "MXFRAME_GPU_FAIL_PIECE"
 comptime GPU_USABLE_PERCENT = 90
 comptime GPU_RETRY_FACTOR_PERCENT = 150          # a remembered out-of-memory shape gets another GPU try once this much more is free
+comptime COMPACT_MIN_ROWS = 1_000_000            # auto-compact integer columns (UInt8 / Int32) on large resident DeviceTables
 
 
 def _drop_last(s: String) -> String:
@@ -214,10 +216,106 @@ def _table_bytes(table: SharedTable) -> Int:
     return n
 
 
+def _col_minmax(src_addr: Int, n: Int) -> Tuple[Int64, Int64]:
+    """Exact [min, max] across all `n` int64 values of a host column (parallelized for large tables)."""
+    if n <= 0:
+        return (Int64(0), Int64(0))
+    var src = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var lo = src[0]
+        var hi = lo
+        for i in range(1, n):
+            var v = src[i]
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+        return (lo, hi)
+    var los = List[Int64](length=nw, fill=Int64.MAX)
+    var his = List[Int64](length=nw, fill=Int64.MIN)
+    var los_a = Int(los.unsafe_ptr())
+    var his_a = Int(his.unsafe_ptr())
+    var chunk = (n + nw - 1) // nw
+
+    def worker(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        if i0 >= i1:
+            return
+        var p = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+        var lo = p[i0]
+        var hi = lo
+        for i in range(i0 + 1, i1):
+            var v = p[i]
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=los_a)[w] = lo
+        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=his_a)[w] = hi
+
+    par_n(worker, nw, nw)
+    var lo = Int64.MAX
+    var hi = Int64.MIN
+    for w in range(nw):
+        if los[w] < lo:
+            lo = los[w]
+        if his[w] > hi:
+            hi = his[w]
+    _ = los^
+    _ = his^
+    return (lo, hi)
+
+
+def _pack_u8(src_addr: Int, dst_addr: Int, n: Int):
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(n):
+            d[i] = UInt8(s[i])
+        return
+    var chunk = (n + nw - 1) // nw
+
+    def worker(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(i0, i1):
+            d[i] = UInt8(s[i])
+
+    par_n(worker, nw, nw)
+
+
+def _pack_i32(src_addr: Int, dst_addr: Int, n: Int):
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(n):
+            d[i] = Int32(s[i])
+        return
+    var chunk = (n + nw - 1) // nw
+
+    def worker(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(i0, i1):
+            d[i] = Int32(s[i])
+
+    par_n(worker, nw, nw)
+
+
 struct _GpuMemory(Movable):
     """What lives on the device. Built and used only inside `comptime if HAS_GPU`."""
     var ctx: DeviceContext
     var data: List[DeviceBuffer[DType.int64]]
+    var data_i32: List[DeviceBuffer[DType.int32]]     # Wave 4B: compact 4-byte integer columns
+    var data_u8: List[DeviceBuffer[DType.uint8]]      # Wave 4B: compact 1-byte unsigned integer columns
     var valid: List[DeviceBuffer[DType.uint8]]       # only the columns that have nulls
     var vecs: List[DeviceBuffer[DType.float32]]      # F-224: only the VECTOR columns, rows * dim float32 each
     var grp_cols: List[Int]                          # F-225 review: columns whose group layout (vgroups.mojo) is on the device ...
@@ -226,6 +324,8 @@ struct _GpuMemory(Movable):
     def __init__(out self, var ctx: DeviceContext):
         self.ctx = ctx^
         self.data = List[DeviceBuffer[DType.int64]]()
+        self.data_i32 = List[DeviceBuffer[DType.int32]]()
+        self.data_u8 = List[DeviceBuffer[DType.uint8]]()
         self.valid = List[DeviceBuffer[DType.uint8]]()
         self.vecs = List[DeviceBuffer[DType.float32]]()
         self.grp_cols = List[Int]()
@@ -300,6 +400,7 @@ struct _DeviceState(Movable):
     var live: Bool
     var bytes: Int
     var data_addr: List[Int]
+    var col_dtype: List[Int32]                       # Wave 4B: per-column GPU dtype (0=Int32, 1=Int64, 3=Float64, 4=UInt8)
     var valid_addr: List[Int]                        # 0: the column has no nulls
     var vec_addr: List[Int]                          # F-224: a VECTOR column's float32 buffer on the device; 0 for every other kind
     var gpu: Int                                     # address of the _GpuMemory (0: none, or released)
@@ -318,6 +419,7 @@ struct _DeviceState(Movable):
         self.oom_free = 0
         self.res = 0
         self.data_addr = List[Int]()
+        self.col_dtype = List[Int32]()
         self.valid_addr = List[Int]()
         self.vec_addr = List[Int]()
         self.gpu = 0
@@ -349,20 +451,22 @@ struct DeviceTable(ImplicitlyCopyable):
     queries on one `DeviceTable` run from one thread at a time, as the app's already do."""
     var _s: ArcPointer[_DeviceState]
 
-    def __init__(out self, table: SharedTable) raises:
+    def __init__(out self, table: SharedTable, compact: Int = -1) raises:
         """Uploads `table` to the default GPU (device 0)."""
         comptime if HAS_GPU:
             if not gpu_available():
                 raise Error("DeviceTable: no GPU found")
-            self = Self(table, DeviceContext())
+            self = Self(table, DeviceContext(), compact)
         else:
             raise Error(NO_GPU_MESSAGE)
 
-    def __init__(out self, table: SharedTable, ctx: DeviceContext) raises:
+    def __init__(out self, table: SharedTable, ctx: DeviceContext, compact: Int = -1) raises:
         """Uploads `table` on the app's `DeviceContext`: the app's buffers and these share one device. F-189: a table
         that does not fit the GPU budget (`gpu_budget`) is not uploaded: the handle holds the context and no device copy
         (`is_resident()` is False, `bytes()` 0), `compute(GPU)` then uploads row ranges that fit, one after the other,
-        and AUTO answers on the CPU. An upload that runs out of memory half way is undone the same way."""
+        and AUTO answers on the CPU. An upload that runs out of memory half way is undone the same way.
+        Wave 4B: integer columns on large tables (`>= COMPACT_MIN_ROWS`, unless a fake budget override is set or `compact=0`)
+        are stored compactly on device as UInt8 ([0, 255]) or Int32 ([-2^31, 2^31-1]) to cut VRAM and HBM bandwidth 2.5-3.5x."""
         comptime if HAS_GPU:
             self._s = ArcPointer(_DeviceState(table, table.rows()))
             var mem = unsafe_alloc[_GpuMemory](1)
@@ -370,7 +474,23 @@ struct DeviceTable(ImplicitlyCopyable):
             self._s[].gpu = Int(mem)
             ref s = self._s[]
             var n = table.rows()
-            s.need = _table_bytes(table)
+            var do_compact = (compact == 1) or (compact < 0 and n >= COMPACT_MIN_ROWS and gpu_budget_override(Int(ctx.id())) < 0)
+            var plan_dt = List[Int32]()
+            var need = 0
+            for c in range(table.columns()):
+                var dt: Int32 = 3 if table.kind(c) == FLOAT else 1
+                var elem_sz = 8
+                if do_compact and n > 0 and table.kind(c) != FLOAT:
+                    var mm = _col_minmax(Int(table.values(c).unsafe_ptr()), n)
+                    if mm[0] >= 0 and mm[1] <= 255:
+                        dt = 4
+                        elem_sz = 1
+                    elif mm[0] >= -2147483648 and mm[1] <= 2147483647:
+                        dt = 0
+                        elem_sz = 4
+                plan_dt.append(dt)
+                need += elem_sz * max(n, 1) + len(table._table[].cols[c].validity) + 4 * len(table._table[].cols[c].vecs)
+            s.need = need
             var budget = gpu_budget(ctx)
             if s.need > budget:
                 s.oom_free = 0
@@ -379,12 +499,35 @@ struct DeviceTable(ImplicitlyCopyable):
                 if gpu_fail_piece() == 0:
                     raise Error(INJECTED_OOM)
                 for c in range(table.columns()):
-                    var buf = ctx.enqueue_create_buffer[DType.int64](max(n, 1))
-                    if n > 0:                                # an empty column has no host memory to copy from
-                        ctx.enqueue_copy(dst_buf=buf, src_ptr=table.values(c).unsafe_ptr())
-                    s.data_addr.append(Int(buf.unsafe_ptr()))
-                    mem[].data.append(buf^)
-                    s.bytes += 8 * max(n, 1)
+                    var dt = plan_dt[c]
+                    if dt == 4 and n > 0:
+                        var h_u8 = List[UInt8](unsafe_uninit_length=n)
+                        _pack_u8(Int(table.values(c).unsafe_ptr()), Int(h_u8.unsafe_ptr()), n)
+                        var buf = ctx.enqueue_create_buffer[DType.uint8](n)
+                        ctx.enqueue_copy(dst_buf=buf, src_ptr=h_u8.unsafe_ptr())
+                        ctx.synchronize()                    # keep h_u8 alive until H2D finishes; avoids holding all staging buffers at once
+                        _ = h_u8^
+                        s.data_addr.append(Int(buf.unsafe_ptr()))
+                        mem[].data_u8.append(buf^)
+                        s.bytes += n
+                    elif dt == 0 and n > 0:
+                        var h_i32 = List[Int32](unsafe_uninit_length=n)
+                        _pack_i32(Int(table.values(c).unsafe_ptr()), Int(h_i32.unsafe_ptr()), n)
+                        var buf = ctx.enqueue_create_buffer[DType.int32](n)
+                        ctx.enqueue_copy(dst_buf=buf, src_ptr=h_i32.unsafe_ptr())
+                        ctx.synchronize()                    # keep h_i32 alive until H2D finishes
+                        _ = h_i32^
+                        s.data_addr.append(Int(buf.unsafe_ptr()))
+                        mem[].data_i32.append(buf^)
+                        s.bytes += 4 * n
+                    else:
+                        var buf = ctx.enqueue_create_buffer[DType.int64](max(n, 1))
+                        if n > 0:                            # an empty column has no host memory to copy from
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=table.values(c).unsafe_ptr())
+                        s.data_addr.append(Int(buf.unsafe_ptr()))
+                        mem[].data.append(buf^)
+                        s.bytes += 8 * max(n, 1)
+                    s.col_dtype.append(dt)
                     var nbytes = len(table._table[].cols[c].validity)
                     if nbytes > 0:
                         var vb = ctx.enqueue_create_buffer[DType.uint8](nbytes)
@@ -411,9 +554,12 @@ struct DeviceTable(ImplicitlyCopyable):
                 except:
                     pass
                 mem[].data = List[DeviceBuffer[DType.int64]]()          # what went up is given back
+                mem[].data_i32 = List[DeviceBuffer[DType.int32]]()
+                mem[].data_u8 = List[DeviceBuffer[DType.uint8]]()
                 mem[].valid = List[DeviceBuffer[DType.uint8]]()
                 mem[].vecs = List[DeviceBuffer[DType.float32]]()
                 s.data_addr = List[Int]()
+                s.col_dtype = List[Int32]()
                 s.valid_addr = List[Int]()
                 s.vec_addr = List[Int]()
                 s.bytes = 0
@@ -487,6 +633,12 @@ struct DeviceTable(ImplicitlyCopyable):
 
     def data_address(self, c: Int) -> Int:
         return self._s[].data_addr[c]
+
+    def col_dtype(self, c: Int) -> Int32:
+        """GPU storage dtype for column `c`: 0=Int32, 1=Int64, 3=Float64, 4=UInt8."""
+        if c < len(self._s[].col_dtype):
+            return self._s[].col_dtype[c]
+        return Int32(1)
 
     def validity_address(self, c: Int) -> Int:
         return self._s[].valid_addr[c]

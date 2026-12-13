@@ -1,0 +1,224 @@
+# Wave 4 GPU regressions: compact DeviceTable (UInt8 / Int32 / Int64 / FLOAT + NULLs),
+# fused joins & hashed group-by on compact tables, and 128-bit wide-sum Mode 0 (ns > 48)
+# with shift-based OP_IDIV/OP_IMOD (including negative values).
+from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult,
+                     INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable)
+from max.gpu.host import DeviceContext
+
+
+def fail(msg: String) raises:
+    raise Error(msg)
+
+
+def rows_of(t: Table) raises -> String:
+    var out = String()
+    for r in range(t.rows()):
+        for c in range(t.columns()):
+            var s = String()
+            if t.is_null(c, r):
+                s = "NULL"
+            elif t.kind(c).value == TEXT.value:
+                s = t.text_of(c, Int(t.get(c, r)))
+            elif t.kind(c).value == FLOAT.value:
+                s = String(Float64(from_bits=UInt64(t.get(c, r))))
+            else:
+                var lo = t.get(c, r)
+                var hi = t.cols[c].high[r] if r < len(t.cols[c].high) else Int64(0)
+                s = String(lo) + (":" + String(hi) if hi != 0 else "")
+            out += (" " if c > 0 else "") + s
+        out += "\n"
+    return out^
+
+
+def expect_same(mut cat: Catalog, query: String, og: PlannerOptions, label: String) raises:
+    var oc = PlannerOptions()
+    oc.device = CPU
+    var rc = sql(cat, query, oc)
+    var rg = sql(cat, query, og)
+    var sc = rows_of(rc.table)
+    var sg = rows_of(rg.table)
+    if sc != sg:
+        fail(label + " mismatch:\nCPU:\n" + sc + "\nGPU/AUTO:\n" + sg)
+
+
+def test_compact_device_table_and_joins() raises:
+    if not gpu_available():
+        print("SKIP test_compact_device_table_and_joins (no GPU)")
+        return
+    # Build fact table with UInt8 [0..255], signed Int32 (negatives + extremes), Int64 (>32-bit), FLOAT, and NULLs
+    var f = Table.empty()
+    var c_u8 = f.add_column("u8", INT)
+    var c_i32 = f.add_column("i32", INT)
+    var c_i64 = f.add_column("i64", INT)
+    var c_fl = f.add_column("fl", FLOAT)
+    var c_nu8 = f.add_column("nu8", INT)
+    var c_ni32 = f.add_column("ni32", INT)
+    var c_k1 = f.add_column("k1", INT)
+    var c_k2 = f.add_column("k2", INT)
+    var c_flag = f.add_column("flag", TEXT)
+    var c_stat = f.add_column("stat", TEXT)
+    var N = 600_000
+    for i in range(N):
+        f.append(c_u8, Int64(i % 256))
+        if i == 0:
+            f.append(c_i32, Int64(-2147483648))
+        elif i == 1:
+            f.append(c_i32, Int64(2147483647))
+        else:
+            f.append(c_i32, Int64((i % 1000) - 500))
+        f.append(c_i64, Int64(5_000_000_000) * (Int64(1) if (i % 2 == 0) else Int64(-1)) + Int64(i))
+        f.append_float(c_fl, Float64(i % 100) * 0.25)
+        if i % 11 == 0:
+            f.append_null(c_nu8)
+            f.append_null(c_ni32)
+        else:
+            f.append(c_nu8, Int64(i % 200))
+            f.append(c_ni32, Int64((i % 2000) - 1000))
+        f.append(c_k1, Int64(i % 1000))
+        f.append(c_k2, Int64(i % 50))
+        f.append_text(c_flag, "A" if i % 3 == 0 else ("N" if i % 3 == 1 else "R"))
+        f.append_text(c_stat, "F" if i % 2 == 0 else "O")
+    var sf = f^.share()
+
+    var d = Table.empty()
+    var dk1 = d.add_column("dk1", INT)
+    var dk2 = d.add_column("dk2", INT)
+    var dval = d.add_column("dval", INT)
+    for j in range(1000):
+        d.append(dk1, Int64(j))
+        d.append(dk2, Int64(j % 50))
+        d.append(dval, Int64(j - 500))
+    var sd = d^.share()
+
+    var ctx = DeviceContext()
+    var dtf = DeviceTable(sf, ctx, compact=1)
+    var dtd = DeviceTable(sd, ctx, compact=1)
+    if not dtf.is_resident():
+        fail("compact fact DeviceTable should be resident")
+    if dtf.col_dtype(c_u8) != 4:
+        fail("expected u8 col_dtype=4, got " + String(dtf.col_dtype(c_u8)))
+    if dtf.col_dtype(c_i32) != 0:
+        fail("expected i32 col_dtype=0, got " + String(dtf.col_dtype(c_i32)))
+    if dtf.col_dtype(c_i64) != 1:
+        fail("expected i64 col_dtype=1, got " + String(dtf.col_dtype(c_i64)))
+    if dtf.col_dtype(c_fl) != 3:
+        fail("expected FLOAT col_dtype=3 (never compacted), got " + String(dtf.col_dtype(c_fl)))
+    if dtf.col_dtype(c_nu8) != 4 or dtf.col_dtype(c_ni32) != 0:
+        fail("expected nullable u8/i32 compact dtypes")
+
+    var cat = Catalog()
+    cat.add_table("f", sf)
+    cat.add_table("d", sd)
+
+    var og = PlannerOptions()
+    og.device = GPU
+    og.device_table = dtf
+    og.device_tables = [dtf, dtd]
+
+    # 1. Plain scan over UInt8, Int32 (with Int32.MIN/MAX), Int64, NULL checks
+    expect_same(cat,
+        "SELECT flag, stat, count(*), sum(u8), sum(i32), sum(i64), sum(nu8), sum(ni32), count(nu8) "
+        "FROM f WHERE u8 >= 10 AND i32 > -2147483648 AND (nu8 IS NULL OR ni32 < 200) GROUP BY flag, stat ORDER BY flag, stat",
+        og, "compact plain scan")
+
+    # 2. Fused 1-key join on compact probe + compact build
+    expect_same(cat,
+        "SELECT f.flag, count(*), sum(f.u8 + d.dval), min(d.dval), max(f.i32) "
+        "FROM f JOIN d ON f.k1 = d.dk1 WHERE f.u8 < 200 AND d.dval >= -200 GROUP BY f.flag ORDER BY f.flag",
+        og, "compact 1-key fused join")
+
+    # 3. Fused 2-key join on compact probe keys (pack2 on GPU)
+    expect_same(cat,
+        "SELECT f.stat, count(*), sum(d.dval) FROM f JOIN d ON f.k1 = d.dk1 AND f.k2 = d.dk2 "
+        "WHERE f.u8 > 5 GROUP BY f.stat ORDER BY f.stat",
+        og, "compact 2-key fused join")
+
+    # 4. Hashed group-by on compact join + GPU
+    expect_same(cat,
+        "SELECT f.k1, d.dk2, count(*), sum(f.u8), sum(d.dval) "
+        "FROM f JOIN d ON f.k1 = d.dk1 WHERE f.u8 < 100 GROUP BY f.k1, d.dk2 ORDER BY f.k1, d.dk2 LIMIT 20",
+        og, "compact hashed group-by")
+
+    # 5. Resident AUTO mode matches CPU
+    var oa = PlannerOptions()
+    oa.device = AUTO
+    oa.gpu_min_rows = 100_000
+    oa.device_table = dtf
+    oa.device_tables = [dtf, dtd]
+    expect_same(cat,
+        "SELECT f.flag, f.stat, count(*), sum(f.u8), sum(f.i32) FROM f WHERE f.u8 >= 5 GROUP BY f.flag, f.stat ORDER BY f.flag, f.stat",
+        oa, "compact AUTO plain scan")
+    expect_same(cat,
+        "SELECT f.flag, count(*), sum(d.dval) FROM f JOIN d ON f.k1 = d.dk1 GROUP BY f.flag ORDER BY f.flag",
+        oa, "compact AUTO fused join")
+
+    dtf.release()
+    dtd.release()
+    print("PASS test_compact_device_table_and_joins")
+
+
+def test_wide_128bit_mode0_positive_and_negative() raises:
+    """Tests 128-bit split-sum (ns = (10+1)*6 = 66 > old SMALL=48) with positive and negative overflows on CPU and GPU."""
+    var t = Table.empty()
+    var c_g1 = t.add_column("g1", TEXT)
+    var c_g2 = t.add_column("g2", TEXT)
+    var c_v1 = t.add_column("v1", INT)
+    var c_v2 = t.add_column("v2", INT)
+    var c_v3 = t.add_column("v3", INT)
+    var c_v4 = t.add_column("v4", INT)
+    var c_v5 = t.add_column("v5", INT)
+    var BIG: Int64 = 1_000_000_000_000_000  # 1e15: 20,000 rows per group => 2e19 > INT64_MAX (9.22e18)
+    var N = 120_000
+    for i in range(N):
+        var g1 = "A" if i % 3 == 0 else ("B" if i % 3 == 1 else "C")
+        var g2 = "X" if (i // 3) % 2 == 0 else "Y"
+        t.append_text(c_g1, g1)
+        t.append_text(c_g2, g2)
+        var sgn: Int64 = -1 if g2 == "Y" else 1
+        t.append(c_v1, sgn * (BIG + Int64(i)))
+        t.append(c_v2, sgn * (BIG - Int64(i % 997)))
+        t.append(c_v3, -sgn * (BIG + Int64(i % 13)))
+        t.append(c_v4, sgn * Int64(i % 1000))
+        t.append(c_v5, sgn * (BIG + Int64(7)))
+    var st = t^.share()
+    var cat = Catalog()
+    cat.add_table("w", st)
+
+    var q = (
+        "SELECT g1, g2, sum(v1), sum(v2), sum(v3), sum(v4), sum(v5), count(*) "
+        "FROM w GROUP BY g1, g2 ORDER BY g1, g2"
+    )
+    var oc = PlannerOptions()
+    oc.device = CPU
+    var rc = sql(cat, q, oc)
+    if rc.table.rows() != 6:
+        fail("expected 6 groups, got " + String(rc.table.rows()))
+    # Verify exact 128-bit sum(v5) for group (A, Y): 20,000 rows of -(1e15 + 7) = -20,000,000,000,140,000,000
+    var expect_pos = Int128(20_000) * Int128(BIG + 7)
+    var expect_neg = -expect_pos
+    var got_ax = (Int128(rc.table.cols[6].high[0]) << Int128(64)) | Int128(UInt64(rc.table.get(6, 0)))
+    var got_ay = (Int128(rc.table.cols[6].high[1]) << Int128(64)) | Int128(UInt64(rc.table.get(6, 1)))
+    if got_ax != expect_pos:
+        fail("CPU wide positive sum mismatch: " + String(got_ax) + " vs " + String(expect_pos))
+    if got_ay != expect_neg:
+        fail("CPU wide negative sum mismatch: " + String(got_ay) + " vs " + String(expect_neg))
+
+    if gpu_available():
+        var ctx = DeviceContext()
+        var dt = DeviceTable(st, ctx, compact=1)
+        var og = PlannerOptions()
+        og.device = GPU
+        og.device_table = dt
+        og.device_tables = [dt]
+        var rg = sql(cat, q, og)
+        if rg.device != GPU:
+            fail("expected wide-sum ns=66 to run on GPU, got CPU: " + rg.fallback_reason)
+        if rows_of(rc.table) != rows_of(rg.table):
+            fail("GPU wide-sum mismatch:\nCPU:\n" + rows_of(rc.table) + "\nGPU:\n" + rows_of(rg.table))
+        dt.release()
+    print("PASS test_wide_128bit_mode0_positive_and_negative")
+
+
+def main() raises:
+    test_compact_device_table_and_joins()
+    test_wide_128bit_mode0_positive_and_negative()

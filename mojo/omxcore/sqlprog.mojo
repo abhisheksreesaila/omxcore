@@ -3081,9 +3081,9 @@ def lower_sql(q: BoundQuery, plan: PhysicalPlan, var nullable: List[Bool], var p
             if wide and not v.fl:                                     # F-192: floor(v / 2^32) and v mod 2^32 summed apart: each sum is exact in int64 up to 2^31 rows
                 var c32 = e.const_i(4294967296)
                 var upper = e.tmp()
-                e.ins(OP_IDIV, upper, kept, c32)
+                e.ins(OP_IDIV, upper, kept, c32, 32)
                 var lower = e.tmp()
-                e.ins(OP_IMOD, lower, kept, c32)
+                e.ins(OP_IMOD, lower, kept, c32, 32)
                 e.free(c32)
                 var kept_hi = e.keep(upper)
                 var kept_lo = e.keep(lower)
