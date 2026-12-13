@@ -15,7 +15,7 @@ min / max combine; hashed groups merge by key) folds into one.
 """
 from std.time import perf_counter_ns
 from std.math import exp, log
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
@@ -3640,6 +3640,16 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
                     var lf_p = _position(star_leaves[lf].gcols, g_lf)
                     if prev_c >= 0 and lf_p >= 0:
                         var lf_c = star_leaves[lf].cols[lf_p]
+                        var pk_k = dim_tabs[prev_ci].kind(prev_c)
+                        var lk_k = star_leaves[lf].table.kind(lf_c)
+                        var s_ok = (pk_k == lk_k and pk_k != VECTOR) or (pk_k == INT and lk_k == DECIMAL) or (pk_k == DECIMAL and lk_k == INT)
+                        if s_ok:
+                            for sc in star_leaves[lf].cols:
+                                if star_leaves[lf].table.kind(sc) == VECTOR:
+                                    s_ok = False
+                                    break
+                        if not s_ok:
+                            continue
                         var skeys = JoinKeys()
                         var bkl = List[Int](); bkl.append(prev_c)
                         var pkl = List[Int](); pkl.append(lf_c)

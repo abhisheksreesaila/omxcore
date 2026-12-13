@@ -755,44 +755,64 @@ def run_pending[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: Sql
             if ke >= 0 and kc >= 0:
                 var tt = _entry_table(k, ke)
                 var ti = catalog.find(tt[0])
-                if (ti >= 0 and catalog.sources[ti].kind == SRC_TABLE
+                var okind = catalog.sources[ci].table.kind(oc)
+                var kkind = catalog.sources[ti].table.kind(kc) if ti >= 0 else VECTOR
+                var key_compat = (okind == kkind and okind != VECTOR) or (okind == INT and kkind == DECIMAL) or (okind == DECIMAL and kkind == INT)
+                var has_ambig = False
+                if ti >= 0 and key_compat:
+                    var skip_sub = List[Bool](length=len(k.exprs), fill=False)
+                    for sub_k in k.subs:
+                        for xi in sub_k.inner:
+                            skip_sub[xi] = True
+                    for ni in range(len(k.exprs)):
+                        if k.exprs[ni].kind == X_COL and not skip_sub[ni]:
+                            if find_entry(sc_k, k.exprs[ni].text2, k.exprs[ni].text)[0] == -2:
+                                has_ambig = True
+                                break
+                if (ti >= 0 and key_compat and not has_ambig and catalog.sources[ti].kind == SRC_TABLE
                         and len(catalog.sources[ti].overlay.mask) == 0 and len(catalog.sources[ti].overlay.delta) == 0
                         and catalog.sources[ci].rows() * 4 < catalog.sources[ti].rows()):
-                    var rkeys = JoinKeys()
-                    var bkl = List[Int](); bkl.append(oc)
-                    var pkl = List[Int](); pkl.append(kc)
-                    normalize_keys(catalog.sources[ci].table, catalog.sources[ti].table, bkl, pkl, rkeys, opts.threads)
-                    if not rkeys.verify:
-                        var rm = hj_build(rkeys.bk_addr, rkeys.bo_addr, catalog.sources[ci].rows(), opts.threads, True)
-                        var rpick = select_rows(rm, rkeys, catalog.sources[ti].rows(), PM_SEMI, opts.threads)
-                        if rpick.n * 2 < catalog.sources[ti].rows():
-                            var has_star = False
-                            for it in k.items:
-                                if it.star:
-                                    has_star = True
-                            var keep_c = List[Int]()
-                            if has_star:
-                                for c in range(catalog.sources[ti].table.columns()):
-                                    keep_c.append(c)
-                            else:
-                                keep_c = _read_columns(k, sc_k, ke)
-                            var compact = gather_rows_table(catalog.sources[ti].table, keep_c, rpick, opts.threads)
-                            var nm = run.fresh("__t", catalog)
-                            catalog.add_table(nm, compact^.share())
-                            var shown_k = _shown(tt[0], tt[1])
-                            if ke == 0:
-                                k.table = nm
-                                k.table_alias = shown_k
-                                k.table_is_file = False
-                            elif ke == 1:
-                                k.right_table = nm
-                                k.right_alias = shown_k
-                                k.right_is_file = False
-                            else:
-                                k.extra[ke - 2].name = nm
-                                k.extra[ke - 2].alias = shown_k
-                                k.extra[ke - 2].is_file = False
-                            reduced = True
+                    var has_star = False
+                    for it in k.items:
+                        if it.star:
+                            has_star = True
+                    var keep_c = List[Int]()
+                    if has_star:
+                        for c in range(catalog.sources[ti].table.columns()):
+                            keep_c.append(c)
+                    else:
+                        keep_c = _read_columns(k, sc_k, ke)
+                    var has_vec = False
+                    for c in keep_c:
+                        if catalog.sources[ti].table.kind(c) == VECTOR:
+                            has_vec = True
+                            break
+                    if not has_vec:
+                        var rkeys = JoinKeys()
+                        var bkl = List[Int](); bkl.append(oc)
+                        var pkl = List[Int](); pkl.append(kc)
+                        normalize_keys(catalog.sources[ci].table, catalog.sources[ti].table, bkl, pkl, rkeys, opts.threads)
+                        if not rkeys.verify:
+                            var rm = hj_build(rkeys.bk_addr, rkeys.bo_addr, catalog.sources[ci].rows(), opts.threads, True)
+                            var rpick = select_rows(rm, rkeys, catalog.sources[ti].rows(), PM_SEMI, opts.threads)
+                            if rpick.n * 2 < catalog.sources[ti].rows():
+                                var compact = gather_rows_table(catalog.sources[ti].table, keep_c, rpick, opts.threads)
+                                var nm = run.fresh("__t", catalog)
+                                catalog.add_table(nm, compact^.share())
+                                var shown_k = _shown(tt[0], tt[1])
+                                if ke == 0:
+                                    k.table = nm
+                                    k.table_alias = shown_k
+                                    k.table_is_file = False
+                                elif ke == 1:
+                                    k.right_table = nm
+                                    k.right_alias = shown_k
+                                    k.right_is_file = False
+                                else:
+                                    k.extra[ke - 2].name = nm
+                                    k.extra[ke - 2].alias = shown_k
+                                    k.extra[ke - 2].is_file = False
+                                reduced = True
         if not reduced and oc >= 0 and catalog.sources[ci].kind == SRC_TABLE and catalog.sources[ci].table.kind(oc) == INT and len(parts) == 2:     # (a Frame's base rows are not the rows it holds)
             var seen = Dict[Int, Bool]()
             var vals = List[Int64]()

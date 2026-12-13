@@ -1355,17 +1355,11 @@ def merge_kernel_int(
         _lp(out_cnt_a)[s - A * G] = r
 
 
-def _use_local_regs(mode: Int, n_regs: Int) -> Bool:
-    return False
-
-
 def _rows_per_thread(n_regs: Int, n_groups: Int, n_slots: Int) -> Int:
     return 2 if (n_regs <= 6 and n_groups == 1 and n_slots <= 2) else 1
 
 
 def _rpt_for(mode: Int, n_regs: Int, n_groups: Int, n_slots: Int) -> Int:
-    if _use_local_regs(mode, n_regs):
-        return 2
     return _rows_per_thread(n_regs, n_groups, n_slots)
 
 
@@ -1380,7 +1374,7 @@ def _smem_bytes(mode: Int, n_groups: Int, n_slots: Int, n_regs: Int, code_ints: 
     var bsz = NARROW_B if narrow else _block_threads(mode)
     var rpt = 1 if narrow else _rpt_for(mode, n_regs, n_groups, n_slots)
     var tile = bsz * rpt
-    var reg_bytes = 0 if _use_local_regs(mode, n_regs) else n_regs * tile * 8
+    var reg_bytes = n_regs * tile * 8
     var smem = reg_bytes + (MAX_CONSTS + MAX_SMEM_COLS) * 8 + (code_ints + MAX_SMEM_COLS) * 4 + (bsz // 32) * SMALL * 8
     if mode == 3:
         smem += ns * bsz * 8
@@ -2124,6 +2118,9 @@ def pipeline_join_kernel[B: Int, W: DType](
     var agg_base = n_pro + n_pred + n_body
     var set_bytes = _bp(set_bytes_a)
     var set_meta = _lp(set_meta_a)
+    if n_pro > 0:
+        var pro_brows = SIMD[DType.int32, 4](-1)
+        _run_join_w[B, W](code, 0, n_pro, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, 0, pro_brows, ovf)
     var keyed = gids_a == -1
     var acc = stack_allocation[SMALL, Scalar[W]]()
     var ns = (A + 1) * G

@@ -737,13 +737,13 @@ struct _Emitter(Movable):
         return a
 
     def _conj_pure(self, e: Int) -> Bool:
-        """Whether reordering `e` among AND conjuncts cannot change error flags (no casts, divisions, CASE, or CONCAT)."""
+        """Whether reordering `e` among AND conjuncts cannot change error or overflow flags (no arithmetic overflow, casts, divisions, CASE, or CONCAT)."""
         var x = self.rx[e].copy()
         if x.op == B_COL or x.op == B_LIT or x.op == B_STR or x.op == B_NULL:
             return True
-        if x.op == B_CMP or x.op == B_AND or x.op == B_OR or x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_DISTINCT:
+        if x.op == B_CMP or x.op == B_AND or x.op == B_OR or x.op == B_DISTINCT:
             return self._conj_pure(x.a) and self._conj_pure(x.b)
-        if x.op == B_NOT or x.op == B_ISNULL or x.op == B_NEG or x.op == B_BOOLIS or x.op == B_I2F or x.op == B_RESCALE or x.op == B_DATEPART or x.op == B_DATETRUNC:
+        if x.op == B_NOT or x.op == B_ISNULL or x.op == B_BOOLIS or x.op == B_I2F or x.op == B_DATEPART or x.op == B_DATETRUNC:
             return self._conj_pure(x.a)
         if x.op == B_IN or x.op == B_TFN:
             return self._conj_pure(x.a)

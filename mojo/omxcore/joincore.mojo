@@ -17,7 +17,7 @@ call these.
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
 from std.bit import pop_count, count_trailing_zeros
-from .table import Table, SharedTable, Column, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
+from .table import Table, SharedTable, Column, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, VECTOR
 from .holistic import float_key
 from .gpu import human_bytes
 from .kernels._fpenv import par_n, core_count
@@ -1203,6 +1203,8 @@ def gather_rows_table(table: SharedTable, src_cols: List[Int], pick: JoinPairs, 
     var out = Table.empty()
     for c in src_cols:
         var kind = table.kind(c)
+        if kind == VECTOR:
+            raise Error("gather_rows_table does not support VECTOR columns")
         var col = out.add_column(table.name(c), kind, scale=table.scale(c))
         var vals = List[Int64](unsafe_uninit_length=m)
         var has_nulls = table.null_count(c) > 0
