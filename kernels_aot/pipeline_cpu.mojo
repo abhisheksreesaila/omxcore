@@ -1284,7 +1284,7 @@ def _run_pred_staged(p: Prog, regs: FP, cols: LP, pbase: Int, pcount: Int, targe
     var nsel = n
     var us = use_sel
     var seg_start = 0
-    var sparse_lim = n >> 3    # only switch from contiguous SIMD to indirect sel[] at <= 12.5% selectivity
+    var sparse_lim = n >> 2    # switch from contiguous SIMD to indirect sel[] at <= 25% selectivity to skip reading remaining columns
     for s in range(p.n_cuts):
         var cut = Int(p.cut_idx[s])
         var creg = Int(p.cut_reg[s])

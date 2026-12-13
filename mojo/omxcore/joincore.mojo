@@ -1195,3 +1195,22 @@ def compact_side_from_bitmask(table: SharedTable, src_cols: List[Int], src_key_c
                 kc.append(j)
                 break
     return JoinSide(out^.share(), cols^, kc^, False)
+
+
+def gather_rows_table(table: SharedTable, src_cols: List[Int], pick: JoinPairs, threads: Int) raises -> Table:
+    """Gathers the rows listed in `pick.probe_a[0..pick.n)` for the selected columns `src_cols` into a compact Table."""
+    var m = pick.n
+    var out = Table.empty()
+    for c in src_cols:
+        var kind = table.kind(c)
+        var col = out.add_column(table.name(c), kind, scale=table.scale(c))
+        var vals = List[Int64](unsafe_uninit_length=m)
+        var has_nulls = table.null_count(c) > 0
+        var nul = List[UInt8](length=m if has_nulls else 0, fill=0)
+        if m > 0:
+            _gather_column(Int(table.values(c).unsafe_ptr()), _valid_bits(table, c), pick.probe_a, m, Int(vals.unsafe_ptr()),
+                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads, False)
+        if kind == TEXT:
+            out.share_dictionary(col, table, c)
+        _fill_column_owned(out.cols[col], vals^, nul^)
+    return out^

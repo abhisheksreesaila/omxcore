@@ -34,7 +34,7 @@ from .plan import LogicalPlan, build_plan, executable
 from .post import run_post
 from .join import (needed_columns, live_columns, side_query, joined_query, virtual_schema, all_needed, needed_after, table_of_column, filter_query, final_query, count_query,
                    with_probe_filter, final_needed, virtual_schema_multi, star_query)
-from .joincore import JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
+from .joincore import JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, gather_rows_table, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
 from .kernels.hashjoin_cpu import hj_build, JoinMap, MODE_BITS, PM_SEMI, PM_ANTI, PM_ANTI_NA, PM_NONE
 from .kargs import KernelRun
 from .winsql import plan_windows, finish_windows, point_wide_columns, fix_wide_columns, WIN_TABLE
@@ -3020,6 +3020,11 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
     var pf1 = False
     if str0:
         lrows = catalog.sources[q.sources[0]].rows()                 # (its rows before the filter: the side is not read to count them)
+    elif may0 and kind >= 1 and (q.rows or len(q.keys) == 0):
+        # LEFT/SEMI/ANTI always probes side 0; skip the pre-count scan and run side 0's filter before the probe
+        lrows = catalog.sources[q.sources[0]].rows()
+        if len(q.conj_x) == 0:
+            pf0 = True
     elif may0:
         lrows = _count_side[P](catalog, q, 0, planner, opts, trust, res)
         if lrows == 0 and kind == 0:                                 # F-206: an inner join with a side that keeps no row has no rows: nothing is read again
@@ -3595,16 +3600,66 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
     var dim_tabs = List[SharedTable]()
     var dim_gt = List[List[Int]]()
     var dim_name = List[String]()
-    for cl in comps:
+    var star_leaves = List[_Leaf]()
+    for li in range(len(leaves)):
+        star_leaves.append(_copy_leaf(leaves[li]))
+    var js_star = JoinStats()
+    js_star.names = js.names.copy()
+    js_star.base_rows = js.base_rows.copy()
+    js_star.rows = js.rows.copy()
+    js_star.deferred = js.deferred.copy()
+    js_star.edge_a = js.edge_a.copy()
+    js_star.edge_b = js.edge_b.copy()
+    js_star.ndv_a = js.ndv_a.copy()
+    js_star.ndv_b = js.ndv_b.copy()
+    for ci in range(len(comps)):
+        ref cl = comps[ci]
         var t_dim = perf_counter_ns()                               # F-223: a dimension's time (its group's joins, its keys, its map)
         var bits = 0
         var label = String()
         for lf in cl:
             bits |= 1 << lf
             label += ("+" if label.byte_length() > 0 else "") + _label(q, lf)
+        # Wave 3A: cross-cluster semijoin pushdown from already-built smaller clusters into non-deferred leaves of this cluster
+        if ci > 0:
+            for k in range(len(q.edge_a)):
+                var ga = q.edge_a[k]
+                var gb = q.edge_b[k]
+                var ta = table_of_column(q, ga)
+                var tb = table_of_column(q, gb)
+                var lf = -1
+                var prev_ci = -1
+                var g_lf = -1
+                var g_prev = -1
+                if comp_of[ta] == ci and comp_of[tb] >= 0 and comp_of[tb] < ci:
+                    lf = ta; prev_ci = comp_of[tb]; g_lf = ga; g_prev = gb
+                elif comp_of[tb] == ci and comp_of[ta] >= 0 and comp_of[ta] < ci:
+                    lf = tb; prev_ci = comp_of[ta]; g_lf = gb; g_prev = ga
+                if lf >= 0 and not star_leaves[lf].deferred and not star_leaves[lf].streamed and star_leaves[lf].table.rows() >= 65_536:
+                    var prev_c = _position(dim_gt[prev_ci], g_prev)
+                    var lf_p = _position(star_leaves[lf].gcols, g_lf)
+                    if prev_c >= 0 and lf_p >= 0:
+                        var lf_c = star_leaves[lf].cols[lf_p]
+                        var skeys = JoinKeys()
+                        var bkl = List[Int](); bkl.append(prev_c)
+                        var pkl = List[Int](); pkl.append(lf_c)
+                        normalize_keys(dim_tabs[prev_ci], star_leaves[lf].table, bkl, pkl, skeys, threads)
+                        if not skeys.verify:
+                            var sm = hj_build(skeys.bk_addr, skeys.bo_addr, dim_tabs[prev_ci].rows(), threads, True)
+                            var spick = select_rows(sm, skeys, star_leaves[lf].table.rows(), PM_SEMI, threads)
+                            if spick.n * 2 < star_leaves[lf].table.rows():
+                                var compact = gather_rows_table(star_leaves[lf].table, star_leaves[lf].cols, spick, threads)
+                                var ncols_c = len(star_leaves[lf].cols)
+                                var new_cols = List[Int]()
+                                var new_gt = List[Int]()
+                                for cj in range(ncols_c):
+                                    new_cols.append(cj)
+                                    new_gt.append(star_leaves[lf].gcols[cj])
+                                star_leaves[lf] = _Leaf(compact^.share(), new_cols^, star_leaves[lf].gcols.copy(), new_gt^, spick.n, star_leaves[lf].base_rows, False, False)
+                                js_star.rows[lf] = spick.n
         var stage_leaf: _Leaf
         if len(cl) == 1:
-            stage_leaf = _copy_leaf(leaves[cl[0]])
+            stage_leaf = _copy_leaf(star_leaves[cl[0]])
         else:
             # the columns the group keeps: what the query reads, the keys to the probe table, and the keys that join its own tables
             var keep = List[Int]()
@@ -3618,7 +3673,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
                     keep.append(q.edge_a[k])
                 if (bits >> tb) & 1 != 0 and _position(keep, q.edge_b[k]) < 0:
                     keep.append(q.edge_b[k])
-            stage_leaf = _build_cluster[P](catalog, q, leaves, js, cl, keep, planner, opts, trust, threads, budget_bytes, res)
+            stage_leaf = _build_cluster[P](catalog, q, star_leaves, js_star, cl, keep, planner, opts, trust, threads, budget_bytes, res)
         var lkey = List[Int]()
         var rkey = List[Int]()
         for k in range(len(q.edge_a)):
