@@ -156,7 +156,7 @@ def test_conjunct_reordering_preserves_overflow_and_parity(tmp_path: Path):
     want = con.execute(sql).fetchall()
     assert [tuple(r) for r in data["rows"]] == want
 
-    sql_ovf = "SELECT count(*) FROM t WHERE a = 1 AND (big * big) > 0"
+    sql_ovf = "SELECT count(*) FROM t WHERE (big * big) > 0 AND a = 100"
     rc2, data2, stderr2 = _run_mx(sql_ovf, {"t": t_p})
     assert rc2 != 0 and rc2 > 0, f"expected overflow error, got rc={rc2} data={data2}"
     assert "int64" in (data2.get("error", {}).get("message", "") + stderr2).lower()

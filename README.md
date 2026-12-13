@@ -27,21 +27,35 @@ out = mx.sql("SELECT dept, SUM(x) AS s FROM t GROUP BY dept ORDER BY dept", t=mx
 print(out.compute())
 ```
 
-## Latest numbers (2026-11-12, quiet-machine run)
+## Latest numbers (2026-12-13)
 
-The `mx sql` engine against DuckDB, one fresh process per query, the median of 3, every answer equal to DuckDB's (1,488 of 1,488 on each
-machine). "Faster" counts the queries where omxcore wins; the ratio is the geometric mean of DuckDB's time over ours (above 1x means
-omxcore is faster). The random queries are 100 seeded SQL queries over the TPC-H tables (joins, groups, filters, distinct counts), not tuned
-for; `scripts/bench_random/` generates them.
+The `mx sql` engine against DuckDB 1.5.1, every answer verified equal to DuckDB's (0 mismatches). "Faster" counts queries where omxcore
+wins; the ratio is the geometric mean of DuckDB's time over ours (above 1x means omxcore is faster).
+
+### Fresh-process CLI (`mx sql`, CPU device, median of 3)
+
+One fresh process per query, tables loaded outside the clock, no warm-up. Random queries are 100 seeded SQL queries over the TPC-H tables
+(`scripts/bench_random/`).
 
 | machine, CPU device | random SF1 | random SF10 | TPC-H SF1 | TPC-H SF10 |
 |---|---|---|---|---|
-| Linux, 24 cores | **85 / 100, 1.77x** | **74 / 100, 1.44x** | 8 / 22, 0.81x | 4 / 22, 0.56x |
-| M4 Mac, 10 cores | **90 / 100, 2.01x** | **87 / 100, 1.87x** | 4 / 22, 0.68x | 10 / 22, 0.83x |
+| Linux, 24 cores (2026-12-13) | **94 / 100, 2.00x** | **74 / 100, 1.44x** *(Nov 12)* | **18 / 22, 1.33x** | **13 / 22, 1.16x** *(1.29x SUM)* |
+| M4 Mac, 10 cores *(2026-11-12)* | **90 / 100, 2.01x** | **87 / 100, 1.87x** | 4 / 22, 0.68x | 10 / 22, 0.83x |
 
-Where it's behind: DuckDB is still faster on the TPC-H total, on subquery-shaped queries (Q17, Q21, Q11, Q2) and multi-way joins (Q5, Q7, Q8).
-AUTO matches the CPU device here: a fresh process has no table on the GPU, and copying one there costs more than the query. Size: about
-13 MB against DuckDB's 60 MB. Every number, the load during the run and how to reproduce it: [docs/bench/STATUS.md](docs/bench/STATUS.md).
+### In-memory & GPU-resident (tables preloaded in RAM / VRAM outside the clock)
+
+When tables live in GPU memory (`PlannerOptions.device_tables`) in a long-lived process — matching DuckDB's preloaded in-memory tables —
+omxcore fuses single/star joins, hashed group-by, and bitmask filters directly on the GPU:
+
+| hardware | workload | omxcore CPU vs DuckDB | omxcore Resident GPU vs DuckDB |
+|---|---|---|---|
+| Linux 24-core + RTX 3090 (24 GB) | TPC-H SF10 (all 22 queries) | **15 / 22, 1.21x gm (1.35x SUM)** | **22 / 22, 2.09x gm (1.94x SUM)** |
+| Colab 48-core Xeon + RTX PRO 6000 Blackwell (96 GB) | TPC-H SF100 (16 queries, 600M rows) | **15 / 16, 2.90x gm (4.99x SUM)** | **15 / 16, 3.31x gm (4.94x SUM)** |
+
+Where it's behind: on fresh-process CPU at SF10, DuckDB still leads on narrow uncompressed scans (Q6, Q12) and a few single-table/subquery
+shapes (Q3, Q11, Q16, Q20); on SF100 GPU, Q1's 128-bit overflow retry currently falls back to CPU. AUTO matches CPU in a fresh process
+because copying a table to the GPU costs more than a single query. Size: about 13 MB against DuckDB's 60 MB. Full per-query tables, load
+averages, and reproduction commands: [docs/bench/STATUS.md](docs/bench/STATUS.md).
 
 ## Read on
 
