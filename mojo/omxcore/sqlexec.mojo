@@ -1323,7 +1323,7 @@ def _needs_wide_sums(src: SqlSource, q: BoundQuery, plan: PhysicalPlan) -> Bool:
     for a in q.aggs:
         if (a.func == F_SUM or a.func == F_AVG) and (a.kind == INT.value or a.kind == DECIMAL.value) and a.arg >= 0:
             var m = _expr_max_abs(q.rexprs, a.arg, src)
-            if m > 0 and per_g * m > Int128(Int64.MAX):
+            if m > 0 and m > Int128(Int64.MAX) // max(per_g, Int128(1)):
                 return True
     return False
 
@@ -1964,7 +1964,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                 max_ht_cap = p2
             except:
                 pass
-            if est_groups > (max_ht_cap * 3) // 4:
+            if not has_fj and est_groups > (max_ht_cap * 3) // 4:
                 g.declined = "estimated " + String(est_groups) + " groups exceeds GPU hash cap (" + String(max_ht_cap) + ")"
                 return None
             var ht_cap = _next_pow2(max(min(max(est_groups, 16_384) * 2, max_ht_cap), 65_536))

@@ -219,6 +219,45 @@ def test_wide_128bit_mode0_positive_and_negative() raises:
     print("PASS test_wide_128bit_mode0_positive_and_negative")
 
 
+def test_auto_compaction_at_1m_rows() raises:
+    """Wave 4 review should-fix: automatic compaction triggers at >= 1,000,000 rows without compact=1."""
+    if not gpu_available():
+        print("SKIP test_auto_compaction_at_1m_rows (no GPU)")
+        return
+    var t = Table.empty()
+    var c_u8 = t.add_column("u8", INT)
+    var c_i32 = t.add_column("i32", INT)
+    var c_i64 = t.add_column("i64", INT)
+    var c_fl = t.add_column("fl", FLOAT)
+    var N = 1_000_000
+    for i in range(N):
+        t.append(c_u8, Int64(i % 200))
+        t.append(c_i32, Int64((i % 100_000) - 50_000))
+        t.append(c_i64, Int64(4_000_000_000) + Int64(i))
+        t.append_float(c_fl, Float64(i % 10) * 0.5)
+    var st = t^.share()
+    var ctx = DeviceContext()
+    var dt = DeviceTable(st, ctx)
+    if not dt.is_resident():
+        fail("1M-row auto-compact DeviceTable should be resident")
+    if dt.col_dtype(c_u8) != 4 or dt.col_dtype(c_i32) != 0 or dt.col_dtype(c_i64) != 1 or dt.col_dtype(c_fl) != 3:
+        fail("unexpected auto col_dtypes: " + String(dt.col_dtype(c_u8)) + "," + String(dt.col_dtype(c_i32)) + "," +
+             String(dt.col_dtype(c_i64)) + "," + String(dt.col_dtype(c_fl)))
+    var expected_bytes = N * (1 + 4 + 8 + 8)
+    if dt.bytes() != expected_bytes:
+        fail("expected auto-compact bytes=" + String(expected_bytes) + ", got " + String(dt.bytes()))
+    var cat = Catalog()
+    cat.add_table("m", st)
+    var oa = PlannerOptions()
+    oa.device = AUTO
+    oa.device_table = dt
+    oa.device_tables = [dt]
+    expect_same(cat, "SELECT count(*), sum(u8), sum(i32), sum(i64) FROM m WHERE u8 >= 10 AND i32 < 0", oa, "auto-compact 1M AUTO")
+    dt.release()
+    print("PASS test_auto_compaction_at_1m_rows")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
+    test_auto_compaction_at_1m_rows()

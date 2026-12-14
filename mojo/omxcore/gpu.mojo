@@ -6,8 +6,11 @@
     dt.release()                                 # the document closed: give the memory back
 
 Why it looks like this:
-- int64 throughout: the stand-in uploaded int32 and refused a wider value (a single amount over $21.4M in cents
-  does not fit); here the columns go up exactly as the table holds them, validity bitmaps (Arrow layout) beside them.
+- Exact integer range without truncation: small tables and `compact=0` upload every column as int64 (validity bitmaps
+  in Arrow layout beside them); large tables (`>= COMPACT_MIN_ROWS` when no `MXFRAME_GPU_MEM_BUDGET` override is set, or
+  `compact=1`) compact integer columns whose exact `[min, max]` fits in `UInt8` (`[0, 255]`, `col_dtype=4`) or `Int32`
+  (`[-2^31, 2^31-1]`, `col_dtype=0`) and keep wider values and `FLOAT` columns at 8 bytes (`col_dtype=1` / `3`). Callers
+  reading `data_address(c)` directly must check `col_dtype(c)` (or pass `compact=0` for guaranteed int64 buffers).
 - A `DeviceTable` is a handle like `SharedTable`: copies share one device copy, so every session holds the one the
   process uploaded. `release()` frees it for all of them (a query on a released table raises on `GPU` and runs on
   the CPU on `AUTO`).

@@ -189,3 +189,44 @@ def test_wide_128bit_sums_positive_and_negative_parity(tmp_path: Path):
         assert rc == 0, f"mx ({dev}) failed: {data} {stderr}"
         got = [tuple(r) for r in data["rows"]]
         assert got == want, f"wide-sum mismatch on {dev}: got={got} want={want}"
+
+
+def test_python_gpu_scratch_size_for_ns_between_49_and_96(monkeypatch):
+    """Wave 4 review must-fix: Python GPU path queries mx_pipeline_gpu_mode and allocates full scratch for 48 < ns <= 96."""
+    import numpy as np
+    import pytest
+    import omxcore as mx
+    from omxcore import pipeline_kernels as pk
+
+    if not pk.cuda_usable():
+        pytest.skip("no CUDA GPU")
+
+    cu = pk._get_cuda()
+    orig_checkout = cu.checkout
+    scratch_sizes = []
+
+    def spy_checkout(name, size):
+        if name == "scratch":
+            scratch_sizes.append(size)
+        return orig_checkout(name, size)
+
+    monkeypatch.setattr(cu, "checkout", spy_checkout)
+
+    n = 10_000
+    for n_groups, n_sums in ((6, 8), (12, 5)):
+        scratch_sizes.clear()
+        cols = {"g": np.arange(n, dtype=np.int64) % n_groups}
+        for k in range(n_sums):
+            cols[f"v{k}"] = (np.arange(n, dtype=np.int64) % 97) + k
+        lf = mx.LazyFrame(pa.table(cols))
+        aggs = [mx.col(f"v{k}").sum().alias(f"s{k}") for k in range(n_sums)]
+        got_gpu = lf.groupby("g").agg(*aggs).sort("g").compute(device="gpu").to_pydict()
+        got_cpu = lf.groupby("g").agg(*aggs).sort("g").compute(device="cpu").to_pydict()
+        assert got_gpu == got_cpu, f"GPU/CPU mismatch for G={n_groups}, A={n_sums}"
+        ns = (n_sums + 1) * n_groups
+        assert 48 < ns <= 96
+        min_expected = cu.sm_count * 8 * ns * 8
+        assert scratch_sizes, f"expected GPU scratch allocation for G={n_groups}, A={n_sums}"
+        assert max(scratch_sizes) >= min_expected, (
+            f"GPU scratch too small for ns={ns}: allocated {max(scratch_sizes)} bytes, need >= {min_expected}"
+        )
