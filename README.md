@@ -27,7 +27,7 @@ out = mx.sql("SELECT dept, SUM(x) AS s FROM t GROUP BY dept ORDER BY dept", t=mx
 print(out.compute())
 ```
 
-## Latest numbers (2026-12-13)
+## Latest numbers (2026-12-14)
 
 `omxcore` vs **DuckDB 1.5.1**, every answer verified equal to DuckDB (0 mismatches). Use **`AUTO`** — it picks GPU when tables are resident in VRAM (stored compactly as `UInt8` / `Int32` / `Int64`: `3.0 GB` for all 8 SF10 tables, `30.8 GB` for all 8 SF100 tables) and CPU automatically otherwise, with zero manual device flags.
 
@@ -35,14 +35,16 @@ print(out.compute())
 |---|---|---:|---:|---:|---:|
 | **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **94 / 100** (2.68×) | **19 / 22** (1.64×) | **19 / 22** (1.88× gm) | **16 / 16** (**6.72× gm · 12.36× SUM**) |
 | | CPU | **94 / 100** (2.70×) | **19 / 22** (1.61×) | 13 / 22 (1.24× gm) | **16 / 16** (3.63× gm · 6.79× SUM) |
-| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **21 / 22** (**2.75× gm**) | *queued* |
-| | CPU | — | — | **19 / 22** (1.31× gm) | *queued* |
+| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.12× gm · 2.57× SUM**) | *queued* |
+| | CPU | — | — | **20 / 22** (1.40× gm · 1.43× SUM) | *queued* |
 | **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
 | | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
 | **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
 
-- **Highlights on SF100 AUTO (Blackwell G4, 600M rows, `3.72 s` vs DuckDB `45.98 s`):** Q18 **38.5×**, Q1 **26.7×** (`256 ms`), Q14 **18.3×**, Q9 **16.7×**, Q13 **9.2×**, Q7 **8.9×** — **100% wins (16/16)** on both CPU and AUTO.
-- **Wave 5 (`56e6d0b`, reviewed & verified locally, Colab G4/A100/H100 runs queued):** fixes all 3 remaining G4 SF10 AUTO losses (Q11 `29.8→10.8 ms`, Q20 `90.2→56.3 ms`, Q2 `24.0→15.7 ms` on RTX 3090, 22-query SF10 AUTO SUM `1,540→1,424 ms`) and parallelizes join-edge `column_ndv` (`5–6×` faster cold-start planning for SF1 CLI Q3/Q5/Q8).
+- **Highlights:**
+  - **A100 SF10 AUTO (Wave 5):** **22 / 22 sweep, 3.12× geo mean** (`2,320 ms` vs DuckDB `5,967 ms` — beating forced GPU `2,574 ms` by 11% with zero manual flags; every query wins by ≥1.51×; Q1 **16.7×**, Q19 **12.7×**, Q6 **9.5×**, Q12 **6.7×**, Q4 **5.4×**, Q11 **2.7×**).
+  - **Blackwell G4 SF100 AUTO (Wave 4, 600M rows, `3.72 s` vs DuckDB `45.98 s`):** **16 / 16 wins (100%)**, **12.36× SUM** (Q18 **38.5×**, Q1 **26.7×** in `256 ms`, Q14 **18.3×**, Q9 **16.7×**). Wave 5 G4/H100 SF10 & 22-query SF100 runs are queued.
+  - **1-Billion-Row Parquet streaming (Wave 6.0b):** verified 6/6 bit-exact DuckDB parity on 1B-row analytics (including 128-bit wide sums, 1M-group agg in `4×` less RAM than DuckDB, and 1B×1M joins) with default `--stream auto`.
 - **Methodology:** CLI columns are fresh process per query (`--stream never`, tables loaded outside the clock, median of 3). In-Mem columns preload tables in RAM (DuckDB & omxcore CPU) or compact VRAM (omxcore Resident AUTO/GPU). Binary size: ~13 MB vs DuckDB's 60 MB. Full per-query tables and reproduction commands: [docs/bench/STATUS.md](docs/bench/STATUS.md).
 
 ## Read on
