@@ -998,6 +998,7 @@ def apply_build_keep(mut keys: JoinKeys, keep: List[UInt8], threads: Int):
 def compact_side(side: JoinSide, threads: Int) raises -> JoinSide:
     """F-205: a flagged side as the table of its passing rows (the carried columns only): no second evaluation of the filter, a gather by the flags' row numbers."""
     var n = side.table.rows()
+    check_row_id_limit(n, "join")
     var m = side.kept
     var tasks = max(1, min(threads if threads > 0 else core_count(), n // 262144 + 1))
     var counts = List[Int](length=tasks + 1, fill=0)

@@ -1064,7 +1064,6 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
         if ps:
             fji = ArcPointer(chunk_join(ps.value()[], chunk))
         var n_rows = chunk.rows()
-        check_row_id_limit(n_rows, "row query")
         var step = n_rows
         if plan.early_stop:                                     # read the chunk in slices, so a LIMIT stops it early
             step = max(VEC * 16, ((need * 4) // VEC + 1) * VEC)

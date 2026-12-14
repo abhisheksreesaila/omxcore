@@ -25,7 +25,7 @@ from .query import CPU, GPU, AUTO
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
 from .frame import _radix_order, PERM_BYTES_PER_ROW
 from .holistic import float_key
-from .joincore import JOIN_BUDGET_BYTES, commas
+from .joincore import JOIN_BUDGET_BYTES, commas, check_row_id_limit
 from .bind import vector_refusal, kind_name
 from .kernels._fpenv import core_count, par_n
 
@@ -1334,6 +1334,7 @@ def gather_asof(left: SharedTable, right: SharedTable, l_cols: List[Int], r_cols
         raise Error("gather_asof: " + String(len(out_names)) + " output names for " +
                     String(len(l_cols) + len(r_cols)) + " columns")
     var nl = left.rows()
+    check_row_id_limit(nl, "asof join")
     var l_idx = List[Int32]()
     var r_idx = List[Int32]()
     if left_outer:
