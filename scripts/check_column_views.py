@@ -30,7 +30,7 @@ ALLOWLIST = {
     "mojo/omxcore/exec.mojo": 1,             # _fill_column unshared output builder
     "mojo/omxcore/joincore.mojo": 3,         # unshared output builders
     "mojo/omxcore/joinq.mojo": 2,            # unshared output builders
-    "mojo/omxcore/parquet.mojo": 54,         # Parquet reader builders + _ChunkMeta/_Page `.values` fields
+    "mojo/omxcore/parquet.mojo": 52,         # Parquet reader builders + _ChunkMeta/_Page `.values` fields
     "mojo/omxcore/post.mojo": 1,             # unshared output builder
     "mojo/omxcore/postwide.mojo": 3,         # unshared wide-result rank rewrite
     "mojo/omxcore/query.mojo": 4,            # QueryResult.values + unshared scratch builders

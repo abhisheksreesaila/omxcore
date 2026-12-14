@@ -15,7 +15,7 @@ min / max combine; hashed groups merge by key) folds into one.
 """
 from std.time import perf_counter_ns
 from std.math import exp, log
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8
+from .table import Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
@@ -1570,6 +1570,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 ref m = m_arc[]
                 var own_pc_s = -1 if is_stream else (fj.stages[s].keys.own_pcol if is_star else fj.keys.own_pcol)
                 var pk_addr_s = 0 if is_stream else (fj.stages[s].keys.pk_addr if is_star else fj.keys.pk_addr)
+                var pk_dtype_s: Int32 = COL_DT_I64 if is_stream else (fj.stages[s].keys.pk_dtype if is_star else fj.keys.pk_dtype)
                 var po_addr_s = 0 if is_stream else (fj.stages[s].keys.po_addr if is_star else fj.keys.po_addr)
                 var p2_c0 = -1 if is_stream else (fj.stages[s].keys.pack2_col0 if is_star else fj.keys.pack2_col0)
                 var p2_c1 = -1 if is_stream else (fj.stages[s].keys.pack2_col1 if is_star else fj.keys.pack2_col1)
@@ -1623,10 +1624,23 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                                 matched_col = c
                                 break
                     if pk_dev == 0 and pk_addr_s != 0 and probe.rows() > 0:
-                        var pkb = ctx.enqueue_create_buffer[DType.int64](probe.rows())
-                        ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
-                        pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
-                        i64_bufs.append(pkb^)
+                        if pk_dtype_s == COL_DT_U8:
+                            var pkb = ctx.enqueue_create_buffer[DType.uint8](probe.rows())
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            pk_dt = 2
+                            u8_bufs.append(pkb^)
+                        elif pk_dtype_s == COL_DT_I32:
+                            var pkb = ctx.enqueue_create_buffer[DType.int32](probe.rows())
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            pk_dt = 1
+                            i32_bufs.append(pkb^)
+                        else:
+                            var pkb = ctx.enqueue_create_buffer[DType.int64](probe.rows())
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                            i64_bufs.append(pkb^)
                     if po_addr_s != 0 and probe.rows() > 0:
                         if matched_col >= 0 and probe._table[].cols[matched_col].validity_address() != 0:
                             po_dev = g.dt.value().validity_address(matched_col)
@@ -1952,6 +1966,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     ref m = m_arc[]
                     var own_pc_s = -1 if is_stream else (fjv.stages[s].keys.own_pcol if is_star else fjv.keys.own_pcol)
                     var pk_addr_s = 0 if is_stream else (fjv.stages[s].keys.pk_addr if is_star else fjv.keys.pk_addr)
+                    var pk_dtype_s: Int32 = COL_DT_I64 if is_stream else (fjv.stages[s].keys.pk_dtype if is_star else fjv.keys.pk_dtype)
                     var po_addr_s = 0 if is_stream else (fjv.stages[s].keys.po_addr if is_star else fjv.keys.po_addr)
                     var p2_c0 = -1 if is_stream else (fjv.stages[s].keys.pack2_col0 if is_star else fjv.keys.pack2_col0)
                     var p2_c1 = -1 if is_stream else (fjv.stages[s].keys.pack2_col1 if is_star else fjv.keys.pack2_col1)
@@ -2005,10 +2020,23 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                                     matched_col = c
                                     break
                         if pk_dev == 0 and pk_addr_s != 0 and chunk.rows() > 0:
-                            var pkb = ctx.enqueue_create_buffer[DType.int64](chunk.rows())
-                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
-                            pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
-                            i64_bufs.append(pkb^)
+                            if pk_dtype_s == COL_DT_U8:
+                                var pkb = ctx.enqueue_create_buffer[DType.uint8](chunk.rows())
+                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                                pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                                pk_dt = 2
+                                u8_bufs.append(pkb^)
+                            elif pk_dtype_s == COL_DT_I32:
+                                var pkb = ctx.enqueue_create_buffer[DType.int32](chunk.rows())
+                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                                pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                                pk_dt = 1
+                                i32_bufs.append(pkb^)
+                            else:
+                                var pkb = ctx.enqueue_create_buffer[DType.int64](chunk.rows())
+                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                                pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
+                                i64_bufs.append(pkb^)
                         if po_addr_s != 0 and chunk.rows() > 0:
                             if matched_col >= 0 and chunk._table[].cols[matched_col].validity_address() != 0:
                                 po_dev = g.dt.value().validity_address(matched_col)
@@ -3555,7 +3583,7 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         if kind == 0:
             qe = _key_from_probe(catalog, qe, 0 if left_builds else 1)
         var bits = kind == 0 and len(live_columns(qe, 0 if left_builds else 1)) == 0          # F-207: no build-side column is read: unique keys are one bit each
-        m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, bits)
+        m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, bits, keys.bk_dtype)
         if fmode == PM_ANTI_NA and not streaming:
             unmatchable_not_null(keys, m.lo, m.hi, left.table, left.key_cols[0], left.table.rows())
         t_probe = perf_counter_ns()
@@ -3564,7 +3592,7 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         if streaming and (kplan.hashed or fmode == PM_ANTI_NA):
             fusable = False                                          # (hashed tuples are verified per pair; NOT IN's unmatchable words are settled over the whole probe side)
         if m.mode == MODE_BITS and not fusable:                      # a bitmap names no build row: the pairs of an unfused join need the usual map
-            m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti)
+            m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, False, keys.bk_dtype)
         if defer_probe >= 0 and not fusable and pass_no == 1:
             # the join cannot be fused after all (repeated build keys, hashed keys): read the probe side filtered, as before
             if defer_probe == 0:
@@ -3788,9 +3816,9 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
     normalize_keys(cur_table, leaves[t].table, lkey, rkey, keys, opts.threads)
     var n = leaves[t].table.rows()
     if not keys.verify and cur_table.rows() > 0:
-        var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads, True)
+        var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads, True, False, keys.bk_dtype)
         if n >= 65_536 and m.mode == MODE_BITS and m.span > 0 and m.distinct * 4 >= m.span * 3 and m.bitmap != 0:
-            var pkp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=keys.pk_addr)
+            var pkv = ColumnView(keys.pk_addr, keys.pk_dtype, n, 0)
             var pop = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=keys.po_addr)
             var bmp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=m.bitmap)
             var sp_u = UInt64(m.hi) - UInt64(m.lo)
@@ -3800,7 +3828,7 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
                 var r = si * step_s
                 if keys.po_addr != 0 and pop[r] == 0:
                     continue
-                var du = UInt64(pkp[r]) - UInt64(m.lo)
+                var du = UInt64(pkv.get(r)) - UInt64(m.lo)
                 if du <= sp_u and ((Int(bmp[Int(du) >> 3]) >> (Int(du) & 7)) & 1) != 0:
                     hits += 1
             if hits >= 96:
@@ -4055,7 +4083,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
                         var pkl = List[Int](); pkl.append(lf_c)
                         normalize_keys(dim_tabs[prev_ci], star_leaves[lf].table, bkl, pkl, skeys, threads)
                         if not skeys.verify:
-                            var sm = hj_build(skeys.bk_addr, skeys.bo_addr, dim_tabs[prev_ci].rows(), threads, True)
+                            var sm = hj_build(skeys.bk_addr, skeys.bo_addr, dim_tabs[prev_ci].rows(), threads, True, False, skeys.bk_dtype)
                             var spick = select_rows(sm, skeys, star_leaves[lf].table.rows(), PM_SEMI, threads)
                             if spick.n * 2 < star_leaves[lf].table.rows():
                                 var compact = gather_rows_table(star_leaves[lf].table, star_leaves[lf].cols, spick, threads)
@@ -4114,7 +4142,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
             if g >= 0 and need[g]:
                 no_cols = False
         var t_map = perf_counter_ns()
-        var m = hj_build(keys.bk_addr, keys.bo_addr, stage_leaf.table.rows(), threads, False, no_cols)
+        var m = hj_build(keys.bk_addr, keys.bo_addr, stage_leaf.table.rows(), threads, False, no_cols, keys.bk_dtype)
         var t_end = perf_counter_ns()
         if keys.verify or kplan.hashed or not m.unique:
             res.notes.append("star: " + label + " has " + ("hashed keys" if (keys.verify or kplan.hashed) else "repeated keys") + ": the joins run one by one")
@@ -4227,7 +4255,7 @@ def _join_step(q: BoundQuery, cur_table: SharedTable, cur_g: List[Int], cur_pos:
         normalize_keys(right.table, left.table, right.key_cols, left.key_cols, keys, threads)
     var nb = left.table.rows() if left_builds else right.table.rows()
     var np = right.table.rows() if left_builds else left.table.rows()
-    var m = hj_build(keys.bk_addr, keys.bo_addr, nb, threads)
+    var m = hj_build(keys.bk_addr, keys.bo_addr, nb, threads, False, False, keys.bk_dtype)
     var build_kind = m.kind()
     var pairs = join_pairs(m, keys, np, budget_bytes // (8 * max(len(lkeep_g) + len(rkeep_g), 1)), threads)
     var jt = gather_join(left, right, pairs, left_builds, threads, probe_identity=(m.unique and not keys.verify and pairs.n == np))

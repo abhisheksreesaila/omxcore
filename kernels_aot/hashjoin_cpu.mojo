@@ -285,7 +285,20 @@ def _zero_u64_par(ptr: UP, nwords: Int, T: Int):
     par_n(ztask, TZ, TZ)
 
 
-def _build_bloom(keys: LP, oks: BP, has_ok: Bool, n: Int, nvalid: Int, T: Int, mut m: JoinMap):
+struct _KeyPtr[KT: DType](ImplicitlyCopyable):
+    """W6.3b: typed read-only view over a Int64, Int32, or UInt8 join key buffer (zero-copy on compact host columns)."""
+    var p: UnsafePointer[Scalar[Self.KT], MutUntrackedOrigin]
+
+    @always_inline
+    def __init__(out self, addr: Int):
+        self.p = UnsafePointer[Scalar[Self.KT], MutUntrackedOrigin](unsafe_from_address=addr)
+
+    @always_inline
+    def __getitem__(self, idx: Int) -> Int64:
+        return Int64(self.p[idx])
+
+
+def _build_bloom[KT: DType](keys: _KeyPtr[KT], oks: BP, has_ok: Bool, n: Int, nvalid: Int, T: Int, mut m: JoinMap):
     """Builds a cache-friendly blocked 64-bit Bloom filter (3 bits per key in one 64-bit word, ~24 bits/key)."""
     if nvalid <= 0:
         return
@@ -343,7 +356,7 @@ def _build_bloom(keys: LP, oks: BP, has_ok: Bool, n: Int, nvalid: Int, T: Int, m
     m.bytes += 8 * nwords
 
 
-def _fill_bitmap(keys: LP, oks: BP, has_ok: Bool, n: Int, lo: Int64, nwords: Int, T: Int) -> UP:
+def _fill_bitmap[KT: DType](keys: _KeyPtr[KT], oks: BP, has_ok: Bool, n: Int, lo: Int64, nwords: Int, T: Int) -> UP:
     var bmw = UP(unsafe_from_address=_alloc(8 * nwords))
     if T > 1 and 8 * nwords * T <= OWN_BITMAPS_MAX:
         var own = UP(unsafe_from_address=_alloc(8 * nwords * T))
@@ -384,7 +397,7 @@ def _fill_bitmap(keys: LP, oks: BP, has_ok: Bool, n: Int, lo: Int64, nwords: Int
 
 # ── build ────────────────────────────────────────────────────────────────────────────────────────────
 
-def hj_build(keys_a: Int, ok_a: Int, n: Int, threads: Int, presence: Bool = False, bits: Bool = False) -> JoinMap:
+def hj_build(keys_a: Int, ok_a: Int, n: Int, threads: Int, presence: Bool = False, bits: Bool = False, key_dt: Int32 = 1) -> JoinMap:
     """The map of the build side's keys. See the module doc for the layout it chooses. `presence`: the caller only asks whether a key is present (semi and
     anti joins: `hj_probe_select`, `hj_filter_block`): keys that fit a direct array are then marked in one pass (any row of the key will do, no repeated-key
     rows are kept), which is cheaper than the CSR build; the map answers presence lookups only (`hj_probe_unique` / `hj_probe_pairs` would see an arbitrary row).
@@ -392,12 +405,21 @@ def hj_build(keys_a: Int, ok_a: Int, n: Int, threads: Int, presence: Bool = Fals
     and span fewer than BITMAP_MAX_RANGE values is one bit per key (MODE_BITS: a probe is one load from the cache-resident bitmap, `u` and the hash
     table are never built); repeated keys (fewer bits than usable rows) or a wider span build the map as usual. `presence` alone (semi and anti joins) takes
     the same bitmap whenever the span is under BITMAP_MAX_RANGE, repeats or not: 8 MB of bits instead of an Int32 mark per key."""
+    var lo = key_dt & 255
+    if lo == 0:
+        return _hj_build_t[DType.int32](keys_a, ok_a, n, threads, presence, bits)
+    if lo == 4:
+        return _hj_build_t[DType.uint8](keys_a, ok_a, n, threads, presence, bits)
+    return _hj_build_t[DType.int64](keys_a, ok_a, n, threads, presence, bits)
+
+
+def _hj_build_t[KT: DType](keys_a: Int, ok_a: Int, n: Int, threads: Int, presence: Bool = False, bits: Bool = False) -> JoinMap:
     var m = JoinMap()
     m.n = n
     if n <= 0:
         return m^
     var T = max(1, min(threads if threads > 0 else core_count(), (n + 16383) // 16384))
-    var keys = LP(unsafe_from_address=keys_a)
+    var keys = _KeyPtr[KT](keys_a)
     var has_ok = ok_a != 0
     var oks = BP(unsafe_from_address=ok_a)
     # ── pass 0: the lowest and highest usable key and how many there are
@@ -1018,11 +1040,20 @@ def _free_slabs(head: LP, T: Int):
             s = nxt
 
 
-def hj_probe_pairs(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, budget_rows: Int, out_a: Int, outer: Bool = False) -> Int:
+def hj_probe_pairs(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, budget_rows: Int, out_a: Int, outer: Bool = False, key_dt: Int32 = 1) -> Int:
     """Every (probe row, build row) pair, in probe-row order. `out` (4 words): [0] the number of pairs, [1] address of Int32 probe rows,
     [2] address of Int32 build rows (both from `_alloc`: release with `hj_release`; both are 0, nothing to release, when there are no pairs). Returns 0, or E_BUDGET when the pairs would pass
     `budget_rows` (nothing is allocated, out[0] says how many there would be). `outer`: a probe row with no partner (or no usable key) is
     one pair whose build row is -1 (a LEFT join's unmatched row)."""
+    var lo = key_dt & 255
+    if lo == 0:
+        return _hj_probe_pairs_t[DType.int32](m, keys_a, ok_a, n, threads, budget_rows, out_a, outer)
+    if lo == 4:
+        return _hj_probe_pairs_t[DType.uint8](m, keys_a, ok_a, n, threads, budget_rows, out_a, outer)
+    return _hj_probe_pairs_t[DType.int64](m, keys_a, ok_a, n, threads, budget_rows, out_a, outer)
+
+
+def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, budget_rows: Int, out_a: Int, outer: Bool = False) -> Int:
     var out = LP(unsafe_from_address=out_a)
     out[0] = 0
     out[1] = 0
@@ -1047,7 +1078,7 @@ def hj_probe_pairs(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, bud
         out[2] = Int64(Int(br))
         return 0
 
-    var keys = LP(unsafe_from_address=keys_a)
+    var keys = _KeyPtr[KT](keys_a)
     var has_ok = ok_a != 0
     var oks = BP(unsafe_from_address=ok_a)
     var mode = m.mode
@@ -1320,10 +1351,19 @@ def hj_probe_pairs(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, bud
     return 0
 
 
-def hj_probe_select(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, fmode: Int, out_a: Int) -> Int:
+def hj_probe_select(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, fmode: Int, out_a: Int, key_dt: Int32 = 1) -> Int:
     """The probe rows that pass a presence filter (`PM_SEMI`, `PM_ANTI`, `PM_ANTI_NA`, `PM_NONE`), in row order; the map may hold repeated keys
     (only whether a key is present matters). `out` (2 words): [0] how many, [1] the address of an Int32 array of them (from `_alloc`: release
     with `hj_release`; 0 when none). Returns 0."""
+    var lo = key_dt & 255
+    if lo == 0:
+        return _hj_probe_select_t[DType.int32](m, keys_a, ok_a, n, threads, fmode, out_a)
+    if lo == 4:
+        return _hj_probe_select_t[DType.uint8](m, keys_a, ok_a, n, threads, fmode, out_a)
+    return _hj_probe_select_t[DType.int64](m, keys_a, ok_a, n, threads, fmode, out_a)
+
+
+def _hj_probe_select_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, fmode: Int, out_a: Int) -> Int:
     var out = LP(unsafe_from_address=out_a)
     out[0] = 0
     out[1] = 0
@@ -1348,7 +1388,7 @@ def hj_probe_select(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, fm
             out[1] = Int64(rows_a)
             return 0
 
-    var keys = LP(unsafe_from_address=keys_a)
+    var keys = _KeyPtr[KT](keys_a)
     var mode = m.mode
     var lo = m.lo
     var span_u = UInt64(m.hi) - UInt64(m.lo)
@@ -1578,6 +1618,19 @@ def hj_release(addr: Int):
 # ── fused block probes ───────────────────────────────────────────────────────────────────────────────
 
 def hj_probe_block(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, prow: IP, by_row: Bool = False) -> Int:
+    return _hj_probe_block_t[DType.int64](v, _KeyPtr[DType.int64](Int(keys)), ok, has_ok, i0, sel, nsel, prow, by_row)
+
+
+def hj_probe_block_dt(v: MapView, keys_a: Int, key_dt: Int32, ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, prow: IP, by_row: Bool = False) -> Int:
+    var lo = key_dt & 255
+    if lo == 0:
+        return _hj_probe_block_t[DType.int32](v, _KeyPtr[DType.int32](keys_a), ok, has_ok, i0, sel, nsel, prow, by_row)
+    if lo == 4:
+        return _hj_probe_block_t[DType.uint8](v, _KeyPtr[DType.uint8](keys_a), ok, has_ok, i0, sel, nsel, prow, by_row)
+    return _hj_probe_block_t[DType.int64](v, _KeyPtr[DType.int64](keys_a), ok, has_ok, i0, sel, nsel, prow, by_row)
+
+
+def _hj_probe_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, prow: IP, by_row: Bool = False) -> Int:
     """The fused form (a map with unique keys): for the block rows `sel[0..nsel)` (row = i0 + sel[j]) look the key up; rows with a partner stay
     in `sel` (compacted in place, in order) and `prow[q]` is the partner's build row of the q-th kept row (`by_row`: of the row `sel[q]`, so a later
     probe of another map may compact `sel` again without moving this one: a star of dimensions probed one after the other). Returns how many are kept."""
@@ -1739,6 +1792,19 @@ def hj_probe_block(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel: IP,
 
 
 def hj_filter_block(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, fmode: Int) -> Int:
+    return _hj_filter_block_t[DType.int64](v, _KeyPtr[DType.int64](Int(keys)), ok, has_ok, i0, sel, nsel, fmode)
+
+
+def hj_filter_block_dt(v: MapView, keys_a: Int, key_dt: Int32, ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, fmode: Int) -> Int:
+    var lo = key_dt & 255
+    if lo == 0:
+        return _hj_filter_block_t[DType.int32](v, _KeyPtr[DType.int32](keys_a), ok, has_ok, i0, sel, nsel, fmode)
+    if lo == 4:
+        return _hj_filter_block_t[DType.uint8](v, _KeyPtr[DType.uint8](keys_a), ok, has_ok, i0, sel, nsel, fmode)
+    return _hj_filter_block_t[DType.int64](v, _KeyPtr[DType.int64](keys_a), ok, has_ok, i0, sel, nsel, fmode)
+
+
+def _hj_filter_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, fmode: Int) -> Int:
     """The fused form of a semi / anti join (any map): the block rows `sel[0..nsel)` (row = i0 + sel[j]) that pass the presence filter stay in
     `sel`, compacted in place, in order. Returns how many are kept."""
     if fmode == PM_NONE or nsel <= 0:
@@ -1935,6 +2001,20 @@ def hj_filter_block(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel: IP
 
 
 def hj_probe_left_block(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, prow: IP):
+    _hj_probe_left_block_t[DType.int64](v, _KeyPtr[DType.int64](Int(keys)), ok, has_ok, i0, sel, nsel, prow)
+
+
+def hj_probe_left_block_dt(v: MapView, keys_a: Int, key_dt: Int32, ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, prow: IP):
+    var lo = key_dt & 255
+    if lo == 0:
+        _hj_probe_left_block_t[DType.int32](v, _KeyPtr[DType.int32](keys_a), ok, has_ok, i0, sel, nsel, prow)
+    elif lo == 4:
+        _hj_probe_left_block_t[DType.uint8](v, _KeyPtr[DType.uint8](keys_a), ok, has_ok, i0, sel, nsel, prow)
+    else:
+        _hj_probe_left_block_t[DType.int64](v, _KeyPtr[DType.int64](keys_a), ok, has_ok, i0, sel, nsel, prow)
+
+
+def _hj_probe_left_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok: Bool, i0: Int, sel: IP, nsel: Int, prow: IP):
     """The fused form of a LEFT join (a map with unique keys): every block row stays in `sel`; `prow[q]` is the build row of the q-th row, or -1
     when it has no partner (or no usable key)."""
     var mode = v.mode
@@ -1980,6 +2060,19 @@ def hj_probe_left_block(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel
 
 
 def hj_probe_block_rep(v: MapView, keys: LP, ok: BP, has_ok: Bool, i0: Int, sel: IP, n: Int, act: IP, st: IP, cnt: IP, left: Bool) -> Int:
+    return _hj_probe_block_rep_t[DType.int64](v, _KeyPtr[DType.int64](Int(keys)), ok, has_ok, i0, sel, n, act, st, cnt, left)
+
+
+def hj_probe_block_rep_dt(v: MapView, keys_a: Int, key_dt: Int32, ok: BP, has_ok: Bool, i0: Int, sel: IP, n: Int, act: IP, st: IP, cnt: IP, left: Bool) -> Int:
+    var lo = key_dt & 255
+    if lo == 0:
+        return _hj_probe_block_rep_t[DType.int32](v, _KeyPtr[DType.int32](keys_a), ok, has_ok, i0, sel, n, act, st, cnt, left)
+    if lo == 4:
+        return _hj_probe_block_rep_t[DType.uint8](v, _KeyPtr[DType.uint8](keys_a), ok, has_ok, i0, sel, n, act, st, cnt, left)
+    return _hj_probe_block_rep_t[DType.int64](v, _KeyPtr[DType.int64](keys_a), ok, has_ok, i0, sel, n, act, st, cnt, left)
+
+
+def _hj_probe_block_rep_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok: Bool, i0: Int, sel: IP, n: Int, act: IP, st: IP, cnt: IP, left: Bool) -> Int:
     """The fused form for a map whose keys repeat (F-161): for the block rows `sel[0..n)` (row = i0 + sel[j]) look the key up. A row with partners becomes an entry
     of the active list: `act[e]` its block row, `st[e]` the offset of its first build row in the map's row array (`v.r`), `cnt[e]` how many. With `left`,
     a row without a partner (or a usable key) is an entry with `cnt[e] = 0`. The entries are in `sel` order. Returns how many entries."""

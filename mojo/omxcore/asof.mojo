@@ -672,6 +672,9 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
 
     # O(1) metadata fast path: no BY keys, unscaled integer/timestamp/date column with verified ordered_state == 1
     if n_by == 0 and not is_float and r_mul == 1 and rt.ordered_state(r_time) == 1:
+        var rt_cv0 = rt.col_view(r_time)
+        if rt_cv0.elem_bytes() != 8:
+            prep.r_time_i64 = rt_cv0.to_i64_list()
         prep.n_valid = nr
         prep.seg_offs.append(Int32(0))
         prep.seg_offs.append(Int32(nr))
@@ -865,7 +868,10 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
         prep.seg_offs.append(Int32(nr))
         prep.n_segs = 1
         _ = valid_rows^
-        _ = raw_t_i64^
+        if rt_cv.elem_bytes() != 8:
+            prep.r_time_i64 = raw_t_i64^
+        else:
+            _ = raw_t_i64^
         _ = raw_t_f64^
         _ = r_by_cols^
         return prep^

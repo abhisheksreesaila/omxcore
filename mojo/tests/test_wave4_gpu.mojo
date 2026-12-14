@@ -2,11 +2,14 @@
 # fused joins & hashed group-by on compact tables, and 128-bit wide-sum Mode 0 (ns > 48)
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult, Query, col, sum as agg_sum, count as agg_count, min_of,
-                     INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable, write_parquet, scan_parquet)
+                     INT, DECIMAL, TEXT, FLOAT, DATE, BOOL, TIMESTAMP, CPU, GPU, AUTO, gpu_available, DeviceTable, write_parquet, read_parquet, scan_parquet,
+                     Frame, range_aggregate, read_block)
 from omxcore.gpu import _concat_valid_rg, _pack_u8_checked, _pack_i32_checked
 from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
 from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
+from omxcore.arrowc import export_array, release_array, ARRAY_BYTES
+from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 
 
@@ -616,6 +619,14 @@ def test_w62_streaming_scan_device_table() raises:
     f_touch.close()
     if dtn.scan_unchanged():
         fail("expected dtn.scan_unchanged() == False after file rewrite")
+    # W6.2 review tightening: Query(sn).on_device(dtn).compute(GPU) must refuse stale DeviceTable after file rewrite
+    var stale_raised = False
+    try:
+        _ = Query(sn).on_device(dtn).agg(agg_count()).compute(GPU)
+    except:
+        stale_raised = True
+    if not stale_raised:
+        fail("expected Query(sn).on_device(dtn).compute(GPU) to fail after underlying file was rewritten")
     dtn.release()
 
     # 7. Verify non-OOM file-change/decode error raises from DeviceTable(scan) instead of silently returning is_resident()==False
@@ -638,6 +649,198 @@ def test_w62_streaming_scan_device_table() raises:
     print("PASS test_w62_streaming_scan_device_table")
 
 
+def test_w63_compact_host_columns() raises:
+    """W6.3b: compact immutable host columns (UInt8/Int32/Int64/Float64) across all operators + widen_to_i64 safety."""
+    var path = "/tmp/omxcore_test_w63_fact.parquet"
+    var dim_path = "/tmp/omxcore_test_w63_dim.parquet"
+    var rt_path = "/tmp/omxcore_test_w63_rt.parquet"
+
+    # Build multi-row-group table exercising every physical width + NULLs across row-group boundaries
+    var N = 25_000
+    var t = Table.empty()
+    var c_u8 = t.add_column("u8_col", INT)             # [0, 200] -> COL_DT_U8
+    var c_bool = t.add_column("flag", BOOL)            # {0, 1}   -> COL_DT_U8
+    var c_lo_txt = t.add_column("lo_txt", TEXT)        # 5 words  -> COL_DT_U8
+    var c_i32 = t.add_column("i32_col", INT)           # [-50000, 50000] -> COL_DT_I32
+    var c_dec = t.add_column("dec_col", DECIMAL, 2)    # fits Int32 -> COL_DT_I32
+    var c_day = t.add_column("day", DATE)              # Parquet INT32 -> COL_DT_I32
+    var c_hi_txt = t.add_column("hi_txt", TEXT)        # 300 words -> COL_DT_I32
+    var c_i64 = t.add_column("i64_col", INT)           # > Int32.MAX -> COL_DT_I64
+    var c_ts = t.add_column("ts", TIMESTAMP)           # TIMESTAMP -> COL_DT_I64
+    var c_flt = t.add_column("flt", FLOAT)             # FLOAT -> COL_DT_F64
+
+    var lo_words: List[String] = ["A", "B", "C", "D", "E"]
+    for i in range(N):
+        if i % 19 == 0:
+            t.append_null(c_u8)
+        else:
+            t.append(c_u8, Int64(i % 200))
+        t.append(c_bool, Int64(i & 1))
+        if i % 23 == 0:
+            t.append_null(c_lo_txt)
+        else:
+            t.append_text(c_lo_txt, lo_words[i % 5])
+        if i % 17 == 0:
+            t.append_null(c_i32)
+        else:
+            t.append(c_i32, Int64((i % 1000) - 500))
+        t.append(c_dec, Int64((i % 5000) - 2500))
+        t.append(c_day, Int64(19000 + (i % 400)))
+        t.append_text(c_hi_txt, "w_" + String(i % 300))
+        t.append(c_i64, Int64(5_000_000_000) + Int64(i))
+        t.append(c_ts, Int64(1_700_000_000_000_000_000) + Int64(i) * 1000)
+        t.append_float(c_flt, Float64(i % 100) * 0.5)
+    write_parquet(path, t^.share(), row_group_rows=8_000)
+
+    var d = Table.empty()
+    var cd_k = d.add_column("dk", INT)
+    var cd_v = d.add_column("dv", INT)
+    var cd_tag = d.add_column("dtag", TEXT)
+    for k in range(200):
+        d.append(cd_k, Int64(k))
+        d.append(cd_v, Int64(k * 7 - 50))
+        d.append_text(cd_tag, "tag_" + String(k % 4))
+    write_parquet(dim_path, d^.share(), row_group_rows=64)
+
+    # 1. Verify read_parquet compacts widths and cuts memory > 2x vs compact=False
+    var pr_c = read_parquet(path)
+    var pr_w = read_parquet(path, compact=False)
+    var sc = pr_c.take_table().share()
+    var sw = pr_w.take_table().share()
+    var pr_dc = read_parquet(dim_path)
+    var pr_dw = read_parquet(dim_path, compact=False)
+    var dc = pr_dc.take_table().share()
+    var dw = pr_dw.take_table().share()
+
+    if sc.col_dtype(0) != COL_DT_U8 or sc.col_dtype(1) != COL_DT_U8 or sc.col_dtype(2) != COL_DT_U8:
+        fail("W6.3b expected U8 for u8_col/flag/lo_txt, got " + String(sc.col_dtype(0)) + "," + String(sc.col_dtype(1)) + "," + String(sc.col_dtype(2)))
+    if sc.col_dtype(3) != COL_DT_I32 or sc.col_dtype(4) != COL_DT_I32 or sc.col_dtype(5) != COL_DT_I32 or sc.col_dtype(6) != COL_DT_I32:
+        fail("W6.3b expected I32 for i32_col/dec_col/day/hi_txt")
+    if sc.col_dtype(7) != COL_DT_I64 or sc.col_dtype(8) != COL_DT_I64 or sc.col_dtype(9) != COL_DT_F64:
+        fail("W6.3b expected I64/I64/F64 for i64_col/ts/flt")
+    if sw.col_dtype(0) != COL_DT_I64 or sw.col_dtype(3) != COL_DT_I64:
+        fail("W6.3b expected compact=False to keep COL_DT_I64")
+
+    var bytes_c = 0
+    var bytes_w = 0
+    for c in range(sc.columns()):
+        bytes_c += sc._table[].cols[c].byte_size()
+        bytes_w += sw._table[].cols[c].byte_size()
+    if bytes_c * 100 >= bytes_w * 55:
+        fail("W6.3b expected >45% host byte reduction, got compact=" + String(bytes_c) + " vs wide=" + String(bytes_w))
+
+    # 2. Verify ParquetScan.read_group also returns compact columns matching cell-for-cell
+    var scan = scan_parquet(path)
+    var rg0 = scan.read_group(0, [0, 2, 3, 6]).share()
+    if rg0.col_dtype(0) != COL_DT_U8 or rg0.col_dtype(1) != COL_DT_U8 or rg0.col_dtype(2) != COL_DT_I32 or rg0.col_dtype(3) != COL_DT_I32:
+        fail("W6.3b expected ParquetScan.read_group to return compact U8/I32 columns")
+    for r in range(rg0.rows()):
+        if rg0.is_null(0, r) != sw.is_null(0, r) or (not rg0.is_null(0, r) and rg0.get(0, r) != sw.get(0, r)):
+            fail("W6.3b read_group mismatch on u8_col row " + String(r))
+        if rg0.is_null(2, r) != sw.is_null(3, r) or (not rg0.is_null(2, r) and rg0.get(2, r) != sw.get(3, r)):
+            fail("W6.3b read_group mismatch on i32_col row " + String(r))
+
+    # 3. Verify SQL across dense agg, hashed agg, top-k, fused join, materialized join, window, ASOF on compact vs wide
+    var cat_c = Catalog()
+    cat_c.add_table("f", sc)
+    cat_c.add_table("d", dc)
+    var cat_w = Catalog()
+    cat_w.add_table("f", sw)
+    cat_w.add_table("d", dw)
+
+    var queries: List[String] = [
+        "SELECT lo_txt, count(*), sum(i32_col), min(u8_col), max(dec_col) FROM f WHERE flag = true AND day >= DATE '2022-03-01' GROUP BY lo_txt ORDER BY lo_txt",
+        "SELECT hi_txt, count(*), sum(i32_col + u8_col) FROM f WHERE i32_col > -200 GROUP BY hi_txt ORDER BY hi_txt LIMIT 15",
+        "SELECT d.dtag, count(*), sum(f.i32_col + d.dv), sum(f.dec_col) FROM f JOIN d ON f.u8_col = d.dk WHERE f.flag = false GROUP BY d.dtag ORDER BY d.dtag",
+        "SELECT f.u8_col, f.i32_col, d.dv FROM f JOIN d ON f.u8_col = d.dk WHERE f.i32_col > 495 ORDER BY f.i64_col LIMIT 20",
+        "SELECT lo_txt, i32_col, sum(i32_col) OVER (PARTITION BY lo_txt ORDER BY i64_col ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS rsum, row_number() OVER (PARTITION BY lo_txt ORDER BY i64_col) AS rn FROM f WHERE i64_col < 5000000100 ORDER BY lo_txt, rn LIMIT 25",
+        "SELECT f.i64_col, f.u8_col, d.dv FROM f ASOF JOIN d ON f.u8_col >= d.dk WHERE f.i64_col < 5000000050 ORDER BY f.i64_col LIMIT 20",
+    ]
+    var oc = PlannerOptions()
+    oc.device = CPU
+    for qi in range(len(queries)):
+        var rc = sql(cat_c, queries[qi], oc)
+        var rw = sql(cat_w, queries[qi], oc)
+        if rows_of(rc.table) != rows_of(rw.table):
+            fail("W6.3b CPU compact vs wide mismatch on query " + String(qi) + ":\ncompact=" + rows_of(rc.table) + "\nwide=" + rows_of(rw.table))
+
+    # Also test GPU on compact host SharedTable (zero-pack direct upload!)
+    if gpu_available():
+        var ctx = DeviceContext()
+        var dt_sc = DeviceTable(sc, ctx)
+        var dt_dc = DeviceTable(dc, ctx)
+        var og = PlannerOptions()
+        og.device = GPU
+        og.device_tables = [dt_sc, dt_dc]
+        for qi in range(3):
+            var rg = sql(cat_c, queries[qi], og)
+            var rw = sql(cat_w, queries[qi], oc)
+            if rows_of(rg.table) != rows_of(rw.table):
+                fail("W6.3b GPU compact vs wide mismatch on query " + String(qi))
+        dt_sc.release()
+        dt_dc.release()
+
+    # 4. Verify Frame, range_aggregate, read_block on compact SharedTable
+    var fr_c = Frame(sc)
+    var fr_w = Frame(sw)
+    var ra_c = range_aggregate(fr_c, [0, 2, 3, 4], 100, 12_000)
+    var ra_w = range_aggregate(fr_w, [0, 2, 3, 4], 100, 12_000)
+    for k in range(4):
+        if ra_c.columns[k].count != ra_w.columns[k].count or ra_c.columns[k].sum != ra_w.columns[k].sum:
+            fail("W6.3b range_aggregate mismatch at col " + String(k))
+    var bv_c = List[Int64](length=2 * 50, fill=0)
+    var bn_c = List[UInt8](length=2 * 50, fill=0)
+    var bv_w = List[Int64](length=2 * 50, fill=0)
+    var bn_w = List[UInt8](length=2 * 50, fill=0)
+    read_block(fr_c, [0, 3], 100, 150, bv_c, bn_c)
+    read_block(fr_w, [0, 3], 100, 150, bv_w, bn_w)
+    for i in range(100):
+        if bv_c[i] != bv_w[i] or bn_c[i] != bn_w[i]:
+            fail("W6.3b read_block mismatch at idx " + String(i))
+
+    # 5. Verify Arrow C Data Interface export on compact SharedTable does not crash or corrupt
+    var arr = unsafe_alloc[UInt8](ARRAY_BYTES)
+    export_array(sc, Int(arr), 5, 64)
+    release_array(Int(arr))
+    arr.free()
+
+    # 6. Verify Parquet write round-trip of a compact Table preserves every value & null bit
+    write_parquet(rt_path, sc, row_group_rows=6_000)
+    var pr_rt = read_parquet(rt_path)
+    var rt = pr_rt.take_table().share()
+    if rt.rows() != N:
+        fail("W6.3b round-trip row count mismatch")
+    for r in range(N):
+        for c in range(sc.columns()):
+            if rt.is_null(c, r) != sw.is_null(c, r):
+                fail("W6.3b round-trip null mismatch at c=" + String(c) + " r=" + String(r))
+            if not rt.is_null(c, r) and rt.get(c, r) != sw.get(c, r):
+                if sc.kind(c) == TEXT:
+                    if rt.text_of(c, Int(rt.get(c, r))) != sw.text_of(c, Int(sw.get(c, r))):
+                        fail("W6.3b round-trip text mismatch at c=" + String(c) + " r=" + String(r))
+                else:
+                    fail("W6.3b round-trip value mismatch at c=" + String(c) + " r=" + String(r))
+
+    # 7. Verify single-owner widen_to_i64 via append() on a compact Table (regression for libero ASAP UAF)
+    var pr_mut = read_parquet(path)
+    var mut_t = pr_mut.take_table()
+    if mut_t.col_dtype(0) != COL_DT_U8 or mut_t.col_dtype(3) != COL_DT_I32:
+        fail("W6.3b expected compact table before append")
+    mut_t.append(0, Int64(999999))          # triggers widen_to_i64 on U8 column
+    mut_t.append(3, Int64(5_000_000_000))   # triggers widen_to_i64 on I32 column
+    if mut_t.col_dtype(0) != COL_DT_I64 or mut_t.col_dtype(3) != COL_DT_I64:
+        fail("W6.3b expected widen_to_i64 after append")
+    for r in range(N):
+        if mut_t.is_null(0, r) != sw.is_null(0, r) or (not mut_t.is_null(0, r) and mut_t.get(0, r) != sw.get(0, r)):
+            fail("W6.3b U8 widen_to_i64 corrupted row " + String(r) + ": got " + String(mut_t.get(0, r)) + " want " + String(sw.get(0, r)))
+        if mut_t.is_null(3, r) != sw.is_null(3, r) or (not mut_t.is_null(3, r) and mut_t.get(3, r) != sw.get(3, r)):
+            fail("W6.3b I32 widen_to_i64 corrupted row " + String(r) + ": got " + String(mut_t.get(3, r)) + " want " + String(sw.get(3, r)))
+    if mut_t.get(0, N) != 999999 or mut_t.get(3, N) != 5_000_000_000:
+        fail("W6.3b appended values after widen mismatch")
+
+    print("PASS test_w63_compact_host_columns")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
@@ -647,3 +850,4 @@ def main() raises:
     test_w60_row_id_overflow_guards()
     test_w61_column_view()
     test_w62_streaming_scan_device_table()
+    test_w63_compact_host_columns()

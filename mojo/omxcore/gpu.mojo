@@ -914,9 +914,21 @@ struct DeviceTable(ImplicitlyCopyable):
                                     if nr == 0:
                                         continue
                                     var cv = rgs[k].col_view(c)
-                                    if not _pack_u8_checked(cv.addr, hb_a + off, nr):
-                                        fatal_error = "DeviceTable(scan): Parquet footer statistics lied for UInt8 column `" + scan.schema.name(c) + "`"
-                                        raise Error(fatal_error)
+                                    if cv.dtype == COL_DT_U8:
+                                        _ = external_call["memcpy", Int](hb_a + off, cv.addr, nr)
+                                    elif cv.dtype == COL_DT_I32:
+                                        var sp = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=cv.addr)
+                                        var dp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=hb_a + off)
+                                        for i in range(nr):
+                                            var v = sp[i]
+                                            if v < 0 or v > 255:
+                                                fatal_error = "DeviceTable(scan): Parquet footer statistics lied for UInt8 column `" + scan.schema.name(c) + "`"
+                                                raise Error(fatal_error)
+                                            dp[i] = UInt8(v)
+                                    else:
+                                        if not _pack_u8_checked(cv.addr, hb_a + off, nr):
+                                            fatal_error = "DeviceTable(scan): Parquet footer statistics lied for UInt8 column `" + scan.schema.name(c) + "`"
+                                            raise Error(fatal_error)
                                     off += nr
                                 var dst = mem[].data_u8[data_idx[c]].create_sub_buffer[DType.uint8](row0, b_rows)
                                 ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_u8[stg_idx[c]].unsafe_ptr())
@@ -927,9 +939,17 @@ struct DeviceTable(ImplicitlyCopyable):
                                     if nr == 0:
                                         continue
                                     var cv = rgs[k].col_view(c)
-                                    if not _pack_i32_checked(cv.addr, hb_a + 4 * off, nr):
-                                        fatal_error = "DeviceTable(scan): Parquet footer statistics lied for Int32 column `" + scan.schema.name(c) + "`"
-                                        raise Error(fatal_error)
+                                    if cv.dtype == COL_DT_I32:
+                                        _ = external_call["memcpy", Int](hb_a + 4 * off, cv.addr, nr * 4)
+                                    elif cv.dtype == COL_DT_U8:
+                                        var sp = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=cv.addr)
+                                        var dp = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=hb_a + 4 * off)
+                                        for i in range(nr):
+                                            dp[i] = Int32(sp[i])
+                                    else:
+                                        if not _pack_i32_checked(cv.addr, hb_a + 4 * off, nr):
+                                            fatal_error = "DeviceTable(scan): Parquet footer statistics lied for Int32 column `" + scan.schema.name(c) + "`"
+                                            raise Error(fatal_error)
                                     off += nr
                                 var dst = mem[].data_i32[data_idx[c]].create_sub_buffer[DType.int32](row0, b_rows)
                                 ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_i32[stg_idx[c]].unsafe_ptr())
@@ -940,7 +960,7 @@ struct DeviceTable(ImplicitlyCopyable):
                                     if nr == 0:
                                         continue
                                     var cv = rgs[k].col_view(c)
-                                    _ = external_call["memcpy", Int](hb_a + 8 * off, cv.addr, nr * 8)
+                                    cv.copy_range_to_i64(0, nr, hb_a + 8 * off)
                                     off += nr
                                 var dst = mem[].data[data_idx[c]].create_sub_buffer[DType.int64](row0, b_rows)
                                 ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_i64[stg_idx[c]].unsafe_ptr())

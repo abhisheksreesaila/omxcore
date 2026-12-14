@@ -67,8 +67,10 @@ struct JoinKeys(Movable):
     var pcomp: List[List[Int64]]
     var layout: String               # for the notes: how several keys became one
     var bk_addr: Int                 # the arrays the kernel reads: the lists above, or a column's own values when no key had to change
+    var bk_dtype: Int32              # W6.3b: physical dtype of bk_addr (COL_DT_I64, COL_DT_I32, COL_DT_U8)
     var bo_addr: Int                 # (a `ok` address of 0: every row may match)
     var pk_addr: Int
+    var pk_dtype: Int32              # W6.3b: physical dtype of pk_addr (COL_DT_I64, COL_DT_I32, COL_DT_U8)
     var po_addr: Int
     var own_pcol: Int                # W6.3a: >= 0 when single plain probe column is the key directly (even when compact on host)
     var pack2_col0: Int              # >= 0 when 2 plain probe columns are packed as (c0 - lo0) + (c1 - lo1) * span0
@@ -80,8 +82,10 @@ struct JoinKeys(Movable):
 
     def __init__(out self):
         self.bk_addr = 0
+        self.bk_dtype = COL_DT_I64
         self.bo_addr = 0
         self.pk_addr = 0
+        self.pk_dtype = COL_DT_I64
         self.po_addr = 0
         self.own_pcol = -1
         self.pack2_col0 = -1
@@ -472,24 +476,14 @@ def normalize_keys(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: Li
         var ps = pt.scale(pcols[0])
         var numeric = kind == INT.value or kind == DECIMAL.value
         if (numeric and bs == ps) or kind == DATE.value or kind == TIMESTAMP.value or kind == BOOL.value:
-            # the key is the column itself (zero-copy when 8-byte; parallel widen if compact on host, deferred if GPU-resident probe)
+            # W6.3b: zero-copy directly on UInt8 / Int32 / Int64 host columns (no Int64 widening!)
             var bv = bt.col_view(bcols[0])
-            if bv.elem_bytes() == 8:
-                keys.bk_addr = bv.addr
-            else:
-                keys.bkeys = List[Int64](unsafe_uninit_length=bt.rows())
-                _copy_view_to_i64_par(bv, Int(keys.bkeys.unsafe_ptr()), bt.rows(), threads)
-                keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
+            keys.bk_addr = bv.addr
+            keys.bk_dtype = bv.dtype
             keys.own_pcol = pcols[0]
             var pv = pt.col_view(pcols[0])
-            if pv.elem_bytes() == 8:
-                keys.pk_addr = pv.addr
-            elif defer_probe_pack2:
-                keys.pk_addr = 0
-            else:
-                keys.pkeys = List[Int64](unsafe_uninit_length=pt.rows())
-                _copy_view_to_i64_par(pv, Int(keys.pkeys.unsafe_ptr()), pt.rows(), threads)
-                keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
+            keys.pk_addr = pv.addr
+            keys.pk_dtype = pv.dtype
             keys.bo_addr = _ok_bytes(bt, bcols[0], keys.bok)
             keys.po_addr = _ok_bytes(pt, pcols[0], keys.pok)
             keys.layout = "one key (the column itself)"
@@ -655,12 +649,8 @@ def make_key_plan(bt: SharedTable, ps: SharedTable, bcols: List[Int], pcols: Lis
             plan.own = True
             plan.layout = "one key (the column itself)"
             var bv = bt.col_view(bcols[0])
-            if bv.elem_bytes() == 8:
-                keys.bk_addr = bv.addr
-            else:
-                keys.bkeys = List[Int64](unsafe_uninit_length=bt.rows())
-                _copy_view_to_i64_par(bv, Int(keys.bkeys.unsafe_ptr()), bt.rows(), 0)
-                keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
+            keys.bk_addr = bv.addr
+            keys.bk_dtype = bv.dtype
             keys.bo_addr = _ok_bytes(bt, bcols[0], keys.bok)
             plan.kinds.append(kind)
             return plan^
@@ -751,12 +741,8 @@ def probe_chunk_keys(plan: KeyPlan, chunk: SharedTable, pcols: List[Int], mut ke
     var n = chunk.rows()
     if plan.own:
         var pv = chunk.col_view(pcols[0])
-        if pv.elem_bytes() == 8:
-            keys.pk_addr = pv.addr
-        else:
-            keys.pkeys = List[Int64](unsafe_uninit_length=n)
-            _copy_view_to_i64_par(pv, Int(keys.pkeys.unsafe_ptr()), n, 0)
-            keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
+        keys.pk_addr = pv.addr
+        keys.pk_dtype = pv.dtype
         keys.po_addr = _ok_bytes(chunk, pcols[0], keys.pok)
         return
     keys.pok = List[UInt8](length=n, fill=1)
@@ -831,7 +817,7 @@ def join_pairs(m: JoinMap, keys: JoinKeys, n_probe: Int, budget_rows: Int, threa
         raise Error("a LEFT join on keys too wide to pack into one int64 (several columns whose value ranges multiply past 2^62) is not supported yet: " +
                     "join on fewer or narrower keys, or write it as an inner join (F-155)")
     var info = List[Int64](length=4, fill=0)
-    var rc = hj_probe_pairs(m, keys.pk_addr, keys.po_addr, n_probe, threads, budget_rows, Int(info.unsafe_ptr()), outer)
+    var rc = hj_probe_pairs(m, keys.pk_addr, keys.po_addr, n_probe, threads, budget_rows, Int(info.unsafe_ptr()), outer, keys.pk_dtype)
     if rc == E_BUDGET:
         raise Error("the join produces " + commas(Int(info[0])) + " rows, past the join's memory budget of " + commas(budget_rows) + " rows: filter either side first, " +
                     "join on a unique key, or raise the budget (`PlannerOptions.join_budget`, `mx --join-budget`); a join that spills to disk is not built yet")
@@ -867,7 +853,7 @@ def select_rows(m: JoinMap, keys: JoinKeys, n_probe: Int, fmode: Int, threads: I
         return out^
     if not keys.verify:
         var info = List[Int64](length=2, fill=0)
-        _ = hj_probe_select(m, keys.pk_addr, keys.po_addr, n_probe, threads, fmode, Int(info.unsafe_ptr()))
+        _ = hj_probe_select(m, keys.pk_addr, keys.po_addr, n_probe, threads, fmode, Int(info.unsafe_ptr()), keys.pk_dtype)
         out.n = Int(info[0])
         out.probe_a = Int(info[1])
         return out^

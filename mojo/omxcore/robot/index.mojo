@@ -288,7 +288,7 @@ struct MomentIndex(Movable):
                 if n not in have:
                     raise fail(OMX_E_FORMAT, "`" + path + "`: a moments index needs the columns dataset, robot, episode, t, task, "
                                "seconds, vector; `" + n + "` is missing")
-            res = read_parquet(String(path), moment_columns())
+            res = read_parquet(String(path), moment_columns(), compact=False)
         except e:
             if code_of(e) != OMX_OK:
                 raise e^

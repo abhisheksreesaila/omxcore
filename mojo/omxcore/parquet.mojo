@@ -1688,24 +1688,25 @@ def _to_stored(leaf: _Leaf, raw: Int64) raises -> Int64:
     return raw
 
 
-def read_parquet(path: String, job: JobCtl = JobCtl()) raises -> ParquetResult:
+def read_parquet(path: String, job: JobCtl = JobCtl(), compact: Bool = True) raises -> ParquetResult:
     """Reads a Parquet file (written by omxcore, pyarrow, DuckDB, ...) into a Table, plus its "omx" metadata. `job` (F-175): the
-    background job it runs for; a cancel is seen between row groups."""
-    return _read_parquet(path, List[String](), False, job)
+    background job it runs for; a cancel is seen between row groups. `compact` (W6.3b): store narrow integer/date/bool/text
+    columns in UInt8/Int32 host buffers (pass `compact=False` when raw 8-byte Int64 zero-copy buffers are required)."""
+    return _read_parquet(path, List[String](), False, job, False, compact)
 
 
-def read_parquet(path: String, columns: List[String], job: JobCtl = JobCtl()) raises -> ParquetResult:
+def read_parquet(path: String, columns: List[String], job: JobCtl = JobCtl(), compact: Bool = True) raises -> ParquetResult:
     """F-228: reads only the top-level `columns` named (in the file's order, whatever the order given); the others are skipped
     unread, so a file with a column the engine has no kind for (a list of lists, a struct) still gives the rest. A name the file
     does not have raises."""
-    return _read_parquet(path, columns, True, job)
+    return _read_parquet(path, columns, True, job, False, compact)
 
 
 def read_parquet_exact(path: String, columns: List[String]) raises -> ParquetResult:
     """F-229 review: `read_parquet(path, columns)`, except that a list column of numbers is held exactly (VECTOR with scale VEC_F64 for
     float leaves, VEC_I64 for integer leaves: `vecs64` beside the float32 `vecs`) and may be a list of lists (each row flattened in order:
     lerobot's (C, 1, 1) image stats read as C values). A NULL or empty inner list raises."""
-    return _read_parquet(path, columns, True, JobCtl(), True)
+    return _read_parquet(path, columns, True, JobCtl(), True, False)
 
 
 def parquet_columns(path: String) raises -> List[String]:
@@ -1803,7 +1804,160 @@ def parquet_schema(path: String, mut into: Table, hint_names: List[String] = Lis
     return (total, dims_known)
 
 
-def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl, exact: Bool = False) raises -> ParquetResult:
+def _plan_compact_dtype(kind: ColumnKind, leaf: _Leaf, groups: List[List[_ChunkMeta]], ch_idx: Int,
+                        total_rows: Int, text_words: Int = -1) -> Int32:
+    """W6.2 / W6.3b: upfront compact column width (no widen-on-overflow on normal files, never reads min_be/max_be)."""
+    if kind == FLOAT:
+        return COL_DT_F64
+    if kind == VECTOR:
+        return COL_DT_I64
+    if kind == BOOL:
+        return COL_DT_U8
+    if kind == TEXT:
+        var nw = text_words if text_words >= 0 else total_rows
+        if nw <= 256:
+            return COL_DT_U8
+        if nw <= 2_147_483_647:
+            return COL_DT_I32
+        return COL_DT_I64
+    var is_dec = leaf.converted == CT_DECIMAL or leaf.logical == 5
+    var is_signed_i32 = leaf.ptype == PT_INT32 and (is_dec or not _is_unsigned(leaf))
+    var is_signed_i64 = leaf.ptype == PT_INT64 and not _is_timestamp(leaf) and (is_dec or not _is_unsigned(leaf))
+    if not is_signed_i32 and not is_signed_i64:
+        return COL_DT_I64
+    var want_stat = 4 if is_signed_i32 else 8
+    var all_stats = len(groups) > 0
+    var have_any = False
+    var lo = Int64.MAX
+    var hi = Int64.MIN
+    for g in range(len(groups)):
+        if ch_idx >= len(groups[g]):
+            all_stats = False
+            break
+        ref ch = groups[g][ch_idx]
+        var nr = ch.group_rows if ch.group_rows >= 0 else ch.values
+        if nr == 0 or (ch.nulls >= 0 and ch.nulls == nr):
+            continue
+        if ch.stat_n != want_stat:
+            all_stats = False
+            break
+        lo = min(lo, ch.min_le)
+        hi = max(hi, ch.max_le)
+        have_any = True
+    if all_stats and have_any:
+        if lo >= 0 and hi <= 255:
+            return COL_DT_U8
+        if lo >= -2147483648 and hi <= 2147483647:
+            return COL_DT_I32
+        return COL_DT_I64
+    return COL_DT_I32 if is_signed_i32 else COL_DT_I64
+
+
+def _pack_host_u8(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
+    """W6.3b: packs `n` Int64s -> UInt8 in parallel; returns False if any value is outside [0, 255]."""
+    if n <= 0:
+        return True
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(n):
+            var v = s[i]
+            if v < 0 or v > 255:
+                return False
+            d[i] = UInt8(v)
+        return True
+    var chunk = (n + nw - 1) // nw
+    var bads = List[Int64](length=nw, fill=0)
+    var bads_a = Int(bads.unsafe_ptr())
+
+    def work(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var bad = Int64(0)
+        for i in range(i0, i1):
+            var v = s[i]
+            if v < 0 or v > 255:
+                bad = 1
+            d[i] = UInt8(v)
+        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+
+    par_n(work, nw, nw)
+    var ok = True
+    for w in range(nw):
+        if bads[w] != 0:
+            ok = False
+    _ = bads^
+    return ok
+
+
+def _pack_host_i32(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
+    """W6.3b: packs `n` Int64s -> Int32 in parallel; returns False if any value is outside [-2^31, 2^31-1]."""
+    if n <= 0:
+        return True
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(n):
+            var v = s[i]
+            if v < -2147483648 or v > 2147483647:
+                return False
+            d[i] = Int32(v)
+        return True
+    var chunk = (n + nw - 1) // nw
+    var bads = List[Int64](length=nw, fill=0)
+    var bads_a = Int(bads.unsafe_ptr())
+
+    def work(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var bad = Int64(0)
+        for i in range(i0, i1):
+            var v = s[i]
+            if v < -2147483648 or v > 2147483647:
+                bad = 1
+            d[i] = Int32(v)
+        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+
+    par_n(work, nw, nw)
+    var ok = True
+    for w in range(nw):
+        if bads[w] != 0:
+            ok = False
+    _ = bads^
+    return ok
+
+
+def _shrink_i32_to_u8(src_addr: Int, dst_addr: Int, n: Int):
+    """W6.3b: shrinks `n` validated [0..255] Int32 codes -> UInt8 in parallel."""
+    if n <= 0:
+        return
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(n):
+            d[i] = UInt8(s[i])
+        return
+    var chunk = (n + nw - 1) // nw
+
+    def work(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        for i in range(i0, i1):
+            d[i] = UInt8(s[i])
+
+    par_n(work, nw, nw)
+
+
+def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl, exact: Bool = False, compact: Bool = True) raises -> ParquetResult:
     var file = _open_file(path)
     var n = _file_size(file, path)
     if n < 12:
@@ -1851,18 +2005,37 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
         widx[c].col = Int(t.cols.unsafe_ptr() + outs[c])
     for c in range(len(cols)):
         widxs.append(Int(widx.unsafe_ptr() + c))
+    var max_rg_rows = 0
     for g in range(len(groups)):
         if plan.n_leaves > 0 and len(groups[g]) == plan.n_leaves:
             var n_g = groups[g][0].group_rows if groups[g][0].group_rows >= 0 else groups[g][0].values
             if len(cols) > 0:
                 n_g = groups[g][plan.flat_chunk[0]].values
             _check_claim("`" + path + "` row group " + String(g), n_g, t.columns())
+            if n_g > max_rg_rows:
+                max_rg_rows = n_g
             total += n_g                                        # each part checked, so the sum cannot wrap
             _check_claim("`" + path + "`", total, t.columns())
     job.stage(STAGE_READ)
     job.add_total(total)
-    for c in range(len(cols)):                                  # size every column once; the pages write every row
-        t.cols[outs[c]].values = List[Int64](unsafe_uninit_length=total)
+    # W6.3b: choose compact physical column widths up front and allocate compact host storage directly
+    var col_dts = List[Int32]()
+    var scratch = List[List[Int64]]()
+    for c in range(len(cols)):
+        ref col = t.cols[outs[c]]
+        var dt = _plan_compact_dtype(col.kind, cols[c], groups, plan.flat_chunk[c], total) if (compact and total > 0) else col.data_dtype()
+        col_dts.append(dt)
+        if dt == COL_DT_U8:
+            col.storage_dt = COL_DT_U8
+            col.values_u8 = List[UInt8](unsafe_uninit_length=total)
+            scratch.append(List[Int64](unsafe_uninit_length=max(max_rg_rows, 1)))
+        elif dt == COL_DT_I32:
+            col.storage_dt = COL_DT_I32
+            col.values_i32 = List[Int32](unsafe_uninit_length=total)
+            scratch.append(List[Int64](unsafe_uninit_length=max(max_rg_rows, 1)))
+        else:
+            col.values = List[Int64](unsafe_uninit_length=total)
+            scratch.append(List[Int64]())
     var vstate = List[_VecState]()
     for _ in range(len(plan.nested)):
         vstate.append(_VecState())
@@ -1875,10 +2048,36 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
             raise Error("`" + path + "`: row group " + String(g) + " has " + String(len(groups[g])) +
                         " columns, the schema " + String(plan.n_leaves))
         var metas = List[_ChunkMeta]()
+        var ext_addrs = List[Int]()
         for k in range(len(cols)):
             metas.append(groups[g][plan.flat_chunk[k]].copy())
-        _decode_group(bases, ns, metas, ids, outs, widxs, True, cols, row0, t)
+            var dt = col_dts[k]
+            if dt == COL_DT_U8 or dt == COL_DT_I32:
+                ext_addrs.append(Int(scratch[k].unsafe_ptr()))
+            else:
+                ext_addrs.append(t.cols[outs[k]].view().addr + row0 * 8)
+        var ext_p = Int(UnsafePointer(to=ext_addrs)) if len(cols) > 0 else 0
+        _decode_group(bases, ns, metas, ids, outs, widxs, True, cols, row0, t, ext=ext_p, ext_rel=True)
+        _ = ext_addrs^
         var g_rows = metas[0].values if len(metas) > 0 else -1
+        if g_rows > 0:
+            for k in range(len(cols)):
+                var dt = col_dts[k]
+                if dt == COL_DT_U8 or dt == COL_DT_I32:
+                    ref col = t.cols[outs[k]]
+                    var sa = Int(scratch[k].unsafe_ptr())
+                    var ok: Bool
+                    if dt == COL_DT_U8:
+                        ok = _pack_host_u8(sa, Int(col.values_u8.unsafe_ptr()) + row0, g_rows)
+                    else:
+                        ok = _pack_host_i32(sa, Int(col.values_i32.unsafe_ptr()) + row0 * 4, g_rows)
+                    if not ok:
+                        # Lying footer statistics on a third-party file: gracefully widen this column to Int64
+                        col.widen_to_i64()
+                        _ = external_call["memcpy", Int](col.view().addr + row0 * 8, sa, g_rows * 8)
+                        _ = len(scratch[k])
+                        col_dts[k] = col.data_dtype()
+                        scratch[k] = List[Int64]()
         for v in range(len(plan.nested)):
             ref nd = plan.nested[v]
             var got = _read_vector_chunk(base, n, groups[g][nd.chunk], nd, t.cols[nd.out], vstate[v])
@@ -1891,12 +2090,20 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
         if g_rows > 0:
             row0 += g_rows
             job.advance(g_rows)
+    _ = scratch^
     for c in range(len(cols)):                                  # (a presized column holds exactly the rows read)
         ref col = t.cols[outs[c]]
-        if len(col.values) > row0:
-            col.values.shrink(row0)
+        col.shrink_values(row0)
         if len(col.validity) > (row0 + 7) // 8:
             col.validity.shrink((row0 + 7) // 8)
+        # W6.3b: low-cardinality TEXT columns (<= 256 words) shrink from Int32 -> UInt8 (4x smaller)
+        if col.kind == TEXT and col.storage_dt == COL_DT_I32 and row0 > 0 and len(col.dict[].words) <= 256:
+            var u8 = List[UInt8](unsafe_uninit_length=row0)
+            _shrink_i32_to_u8(Int(col.values_i32.unsafe_ptr()), Int(u8.unsafe_ptr()), row0)
+            _ = len(col.values_i32)
+            col.values_u8 = u8^
+            col.values_i32 = List[Int32]()
+            col.storage_dt = COL_DT_U8
     for v in range(len(plan.nested)):
         _finish_vector(t.cols[plan.nested[v].out], plan.nested[v], vstate[v])
     t.check()
@@ -1912,7 +2119,7 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
                 if g >= len(footer.sorting) or len(footer.sorting[g]) == 0 or footer.sorting[g][0] != ch_idx:
                     ok = False
                     break
-                if g_starts[g] > 0 and col.values[g_starts[g]] < col.values[g_starts[g] - 1]:
+                if g_starts[g] > 0 and col.get(g_starts[g]) < col.get(g_starts[g] - 1):
                     ok = False
                     break
             if ok:
@@ -3741,7 +3948,7 @@ def _dedupe_misses(mut pages: List[_Page], ctx: Int, total: Int):
 
 def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf_ids: List[Int], out_cols: List[Int],
                   widxs: List[Int], add_words: Bool, leaves: List[_Leaf], row0: Int, mut t: Table, words_only: Bool = False,
-                  ext: Int = 0) raises:
+                  ext: Int = 0, ext_rel: Bool = False) raises:
     """Decodes one row group: chunk k (`metas[k]`, at `bases[k]` / `ns[k]`, leaf `leaf_ids[k]`) becomes rows
     row0.. of table column `out_cols[k]`, whose TEXT words are found in `widxs[k]` (a `_WordIndex` over the table's
     column) and, when `add_words`, added to it. `words_only`: only the TEXT words are added to the table (a dictionary build).
@@ -3843,7 +4050,8 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
                     if p.split:
                         _prep_page(p, ctx, leaf, _step_cuts(p.nvals))
                     else:
-                        _decode_page(p, ctx, leaf, 0 if words_only else Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p.row * 8, tbl)
+                        var p_off = (p.row - ctx.row0) if ext_rel else p.row
+                        _decode_page(p, ctx, leaf, 0 if words_only else Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8, tbl)
             except e:
                 p.err = String(e)
         if len(ja) == 1:
@@ -3866,10 +4074,11 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
             ref leaf = (Pointer[_Leaf, MutUntrackedOrigin](unsafe_from_address=la) + ctx.leaf)[]
             ref col = (Pointer[Column, MutUntrackedOrigin](unsafe_from_address=cola) + ctx.col)[]
             try:
+                var p_off = (p.row - ctx.row0) if ext_rel else p.row
                 if k < 0:
-                    _decode_page(p, ctx, leaf, Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p.row * 8, tbl)
+                    _decode_page(p, ctx, leaf, Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8, tbl)
                 else:
-                    _decode_slice(p, k, ctx, leaf, Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p.row * 8)
+                    _decode_slice(p, k, ctx, leaf, Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8)
             except e:
                 if k < 0:
                     p.err = String(e)
@@ -3935,7 +4144,8 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
             ref p = (page + Pointer[Int, MutUntrackedOrigin](unsafe_from_address=fa)[j])[]
             ref ctx = (Pointer[_Ctx, MutUntrackedOrigin](unsafe_from_address=ca) + p.ctx)[]
             ref col = (Pointer[Column, MutUntrackedOrigin](unsafe_from_address=cola) + ctx.col)[]
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p.row * 8)
+            var p_off = (p.row - ctx.row0) if ext_rel else p.row
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8)
             var codes = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(p.miss.code.unsafe_ptr()))
             for r in range(p.nvals):
                 var v = dst[r]
@@ -3953,10 +4163,20 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
         ref col = t.cols[ctxs[p.ctx].col]
         col.nulls += p.nulls
         if p.nulls > 0:
+            var need_rows = max(col.row_count(), row0 + rows)
+            var need_bytes = (need_rows + 7) // 8
             if len(col.validity) == 0:
-                col.validity = List[UInt8](length=((len(col.values) if ext == 0 else row0 + rows) + 7) // 8, fill=0xFF)
+                col.validity = List[UInt8](length=need_bytes, fill=0xFF)
+            elif len(col.validity) < need_bytes:
+                col.validity.resize(need_bytes, 0xFF)
             _assign_bits(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(col.validity.unsafe_ptr())), p.row,
                          UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr())), p.nvals)
+    if ext != 0:
+        for k in range(len(out_cols)):                  # keep existing validity bitmaps extended over null-free row groups
+            ref col = t.cols[out_cols[k]]
+            var need_bytes = (max(col.row_count(), row0 + rows) + 7) // 8
+            if 0 < len(col.validity) < need_bytes:
+                col.validity.resize(need_bytes, 0xFF)
     _ = pages^
     _ = ctxs^
     _ = ob^
@@ -4187,50 +4407,14 @@ struct ParquetScan(Copyable, Movable):
         return self.null_count(c) != 0
 
     def compact_dtype(self, c: Int) raises -> Int32:
-        """W6.2: upfront compact GPU column width (no widen-on-overflow, never reads big-endian decimal stats)."""
+        """W6.2 / W6.3b: upfront compact column width (no widen-on-overflow, never reads big-endian decimal stats)."""
         var k = self.schema.kind(c)
         if k == FLOAT:
             return COL_DT_F64
         if k == VECTOR or self._info[].is_csv:
             return COL_DT_I64
-        if k == BOOL:
-            return COL_DT_U8
-        if k == TEXT:
-            var nw = self.word_count(c)
-            if nw <= 256:
-                return COL_DT_U8
-            if nw <= 2_147_483_647:
-                return COL_DT_I32
-            return COL_DT_I64
-        ref leaf = self._info[].leaves[c]
-        var is_dec = leaf.converted == CT_DECIMAL or leaf.logical == 5
-        var is_signed_i32 = leaf.ptype == PT_INT32 and (is_dec or not _is_unsigned(leaf))
-        var is_signed_i64 = leaf.ptype == PT_INT64 and not _is_timestamp(leaf) and (is_dec or not _is_unsigned(leaf))
-        if not is_signed_i32 and not is_signed_i64:
-            return COL_DT_I64
-        var want_stat = 4 if is_signed_i32 else 8
-        var all_stats = len(self._info[].groups) > 0
-        var have_any = False
-        var lo = Int64.MAX
-        var hi = Int64.MIN
-        for g in range(len(self._info[].groups)):
-            var nr = self.group_rows(g)
-            ref ch = self._info[].groups[g][c]
-            if nr == 0 or (ch.nulls >= 0 and ch.nulls == nr):
-                continue
-            if ch.stat_n != want_stat:
-                all_stats = False
-                break
-            lo = min(lo, ch.min_le)
-            hi = max(hi, ch.max_le)
-            have_any = True
-        if all_stats and have_any:
-            if lo >= 0 and hi <= 255:
-                return COL_DT_U8
-            if lo >= -2147483648 and hi <= 2147483647:
-                return COL_DT_I32
-            return COL_DT_I64
-        return COL_DT_I32 if is_signed_i32 else COL_DT_I64
+        var nw = self.word_count(c) if k == TEXT else -1
+        return _plan_compact_dtype(k, self._info[].leaves[c], self._info[].groups, c, self.rows(), nw)
 
     def group_null_count(self, g: Int, c: Int) -> Int:
         """The nulls row group `g` states for column `c` in its Statistics, -1 when it states none."""
@@ -4444,6 +4628,28 @@ struct ParquetScan(Copyable, Movable):
             widxs.append(Int(info.widx.unsafe_ptr() + c) if self.schema.kind(c) == TEXT else 0)
         _decode_group(bases, ns, metas, cols, outs, widxs, False, info.leaves, 0, t, ext=ext)
         _ = maps^
+        if ext == 0 and t.rows() > 0:
+            var nr = t.rows()
+            for k in range(len(cols)):
+                var dt = self.compact_dtype(cols[k])
+                if dt == COL_DT_U8:
+                    ref col = t.cols[k]
+                    var u8 = List[UInt8](unsafe_uninit_length=nr)
+                    var ok = _pack_host_u8(col.view().addr, Int(u8.unsafe_ptr()), nr)
+                    _ = col.row_count()
+                    if ok:
+                        col.values_u8 = u8^
+                        col.values = List[Int64]()
+                        col.storage_dt = COL_DT_U8
+                elif dt == COL_DT_I32:
+                    ref col = t.cols[k]
+                    var i32 = List[Int32](unsafe_uninit_length=nr)
+                    var ok = _pack_host_i32(col.view().addr, Int(i32.unsafe_ptr()), nr)
+                    _ = col.row_count()
+                    if ok:
+                        col.values_i32 = i32^
+                        col.values = List[Int64]()
+                        col.storage_dt = COL_DT_I32
         t.check()
         return t^
 

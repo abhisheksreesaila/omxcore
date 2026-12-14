@@ -234,12 +234,12 @@ def _dim_text(t: Table, c: Int) -> String:
 
 def _read_one(path: String, skip_stats: Bool, keep_task_min: Bool = False) raises -> ParquetResult:
     if not skip_stats:
-        return read_parquet(path)
+        return read_parquet(path, compact=False)
     var keep = List[String]()
     for name in parquet_columns(path):
         if not name.startswith("stats/") or (keep_task_min and name == "stats/task_index/min"):
             keep.append(name)
-    return read_parquet(path, keep)
+    return read_parquet(path, keep, compact=False)
 
 
 def _read_checked(trust: FileTrust, path: String, skip_stats: Bool, keep_task_min: Bool = False) raises -> ParquetResult:
@@ -845,7 +845,7 @@ def open_lerobot(path: String) raises -> Dataset:
     try:
         var sr = parquet_schema(rp0, fschema_t, hint_names, hint_dims)
         if not sr[1]:
-            var r0 = read_parquet(rp0)
+            var r0 = read_parquet(rp0, compact=False)
             swap(fschema_t, r0.table)
             fschema_t = take_rows(fschema_t^.share(), List[Int]())
         close_quietly(f0)

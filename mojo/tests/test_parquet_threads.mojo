@@ -78,8 +78,8 @@ def main() raises:
             expect(same, "codec " + String(codec) + " threads " + String(c) + ": the bytes differ from the single-thread file")
         var back = read_parquet("many.parquet")
         expect(back.table.rows() == n, "rows read back: " + String(back.table.rows()))
-        expect(back.table.cols[0].values[24_999] == 1_024_999, "id of the last row: " + String(back.table.cols[0].values[24_999]))
-        expect(back.table.cols[3].values[7] == 19_000, "day of row 7: " + String(back.table.cols[3].values[7]))
+        expect(back.table.get(0, 24_999) == 1_024_999, "id of the last row: " + String(back.table.get(0, 24_999)))
+        expect(back.table.get(3, 7) == 19_000, "day of row 7: " + String(back.table.get(3, 7)))
 
     # one row group with columns of several pages (a page holds about 1 MB: 131,072 INT rows, 262,144 DATE rows): the pages of a column are
     # made side by side and laid out in order; every value reads back

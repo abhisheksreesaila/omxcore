@@ -793,7 +793,7 @@ def run_pending[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: Sql
                         var pkl = List[Int](); pkl.append(kc)
                         normalize_keys(catalog.sources[ci].table, catalog.sources[ti].table, bkl, pkl, rkeys, opts.threads)
                         if not rkeys.verify:
-                            var rm = hj_build(rkeys.bk_addr, rkeys.bo_addr, catalog.sources[ci].rows(), opts.threads, True)
+                            var rm = hj_build(rkeys.bk_addr, rkeys.bo_addr, catalog.sources[ci].rows(), opts.threads, True, False, rkeys.bk_dtype)
                             var rpick = select_rows(rm, rkeys, catalog.sources[ti].rows(), PM_SEMI, opts.threads)
                             if rpick.n * 2 < catalog.sources[ti].rows():
                                 var compact = gather_rows_table(catalog.sources[ti].table, keep_c, rpick, opts.threads)

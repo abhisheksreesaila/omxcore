@@ -12,11 +12,12 @@ value copy of it that the front closure captures; the arrays it points to live i
 both alive for the whole kernel call.
 """
 from std.memory import ArcPointer
-from .table import SharedTable, Table, COL_DT_I32, COL_DT_U8
+from .table import SharedTable, Table, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .bind import SqlSource
 from .query import Program, OP_LOAD_COL, OP_LOADI, OP_ISNULL
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC
-from .kernels.hashjoin_cpu import JoinMap, MapView, load_view, hj_probe_block, hj_probe_left_block, hj_filter_block, hj_probe_block_rep
+from .kernels.hashjoin_cpu import (JoinMap, MapView, load_view, hj_probe_block_dt, hj_probe_left_block_dt,
+                                    hj_filter_block_dt, hj_probe_block_rep_dt)
 from .kargs import KernelRun
 from .joincore import JoinKeys, KeyPlan, probe_chunk_keys
 
@@ -171,6 +172,7 @@ struct FrontSpec(ImplicitlyCopyable, Movable):
     """Plain values for the front closure: nothing here owns memory."""
     var view: MapView
     var keys_a: Int
+    var keys_dt: Int32               # W6.3b: COL_DT_* physical dtype of `keys_a`
     var ok_a: Int
     var tbl_a: Int                   # the program's column table of the probe table ([row start, end, pointers...])
     var n_words: Int                 # program columns
@@ -190,7 +192,7 @@ struct FrontSpec(ImplicitlyCopyable, Movable):
     var off_exp: Int                 # ... its state (8 words) and the active rows' arrays (block row, first partner, partners), in the scratch
     var rows_a: Int                  # ... the map's array of build rows
     var n_stages: Int                # a star: how many dimensions, ...
-    var stages_a: Int                # ... and their 15 words each (the map's 13, the probe keys' address, the NULL flags' address)
+    var stages_a: Int                # ... and their 16 words each (the map's 13, probe keys addr, NULL flags addr, keys dtype)
 
     def __init__(out self):
         self.n_stages = 0
@@ -202,6 +204,7 @@ struct FrontSpec(ImplicitlyCopyable, Movable):
         self.rows_a = 0
         self.view = MapView(JoinMap())
         self.keys_a = 0
+        self.keys_dt = COL_DT_I64
         self.ok_a = 0
         self.tbl_a = 0
         self.n_words = 0
@@ -258,6 +261,7 @@ def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpe
     elif pred_splits(p, fj.n_probe_cols):
         run.code[8] = Int32(PM_SPLIT)
     fs.keys_a = fj.keys.pk_addr
+    fs.keys_dt = fj.keys.pk_dtype
     fs.ok_a = fj.keys.po_addr
     fs.n_words = len(p.cols)
     fs.n_partner = len(fj.partner)
@@ -294,11 +298,12 @@ def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpe
         run.i64(rb)[4 * j + 3] = Int64(pv.dtype)
     fs.bvals_a = Int(run.i64(rb))
     fs.n_stages = len(fj.stages)
-    var rs = run.region(max(15 * fs.n_stages, 1))
+    var rs = run.region(max(16 * fs.n_stages, 1))
     for k in range(fs.n_stages):
-        MapView(fj.stages[k].map[]).store(run.i64(rs) + 15 * k)
-        run.i64(rs)[15 * k + 13] = Int64(fj.stages[k].keys.pk_addr)
-        run.i64(rs)[15 * k + 14] = Int64(fj.stages[k].keys.po_addr)
+        MapView(fj.stages[k].map[]).store(run.i64(rs) + 16 * k)
+        run.i64(rs)[16 * k + 13] = Int64(fj.stages[k].keys.pk_addr)
+        run.i64(rs)[16 * k + 14] = Int64(fj.stages[k].keys.po_addr)
+        run.i64(rs)[16 * k + 15] = Int64(fj.stages[k].keys.pk_dtype)
     fs.stages_a = Int(run.i64(rs))
     fs.tbl_a = run.table_address()
     fs.off_prow = _align8(fs.n_words * 8)
@@ -322,18 +327,17 @@ def jf_front(fs: FrontSpec, i0: Int, n_arg: Int, sel: IP, ws: BP) -> Int:
     if fs.n_stages > 0:
         return _jf_star(fs, i0, n, sel, ws)
     var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow)
-    var keys = LP(unsafe_from_address=fs.keys_a)
     var okp = BP(unsafe_from_address=fs.ok_a if fs.ok_a != 0 else Int(ws))
     var kept: Int
     if fs.expand:
-        return _jf_expand(fs, i0, n, sel, ws, prow, keys, okp)
+        return _jf_expand(fs, i0, n, sel, ws, prow, okp)
     if fs.fmode == FM_INNER:
-        kept = hj_probe_block(fs.view, keys, okp, fs.ok_a != 0, i0, sel, n, prow)
+        kept = hj_probe_block_dt(fs.view, fs.keys_a, fs.keys_dt, okp, fs.ok_a != 0, i0, sel, n, prow)
     elif fs.fmode == FM_LEFT:
-        hj_probe_left_block(fs.view, keys, okp, fs.ok_a != 0, i0, sel, n, prow)
+        hj_probe_left_block_dt(fs.view, fs.keys_a, fs.keys_dt, okp, fs.ok_a != 0, i0, sel, n, prow)
         kept = n
     else:
-        kept = hj_filter_block(fs.view, keys, okp, fs.ok_a != 0, i0, sel, n, fs.fmode)
+        kept = hj_filter_block_dt(fs.view, fs.keys_a, fs.keys_dt, okp, fs.ok_a != 0, i0, sel, n, fs.fmode)
     if kept == 0:
         return 0
     _gather(fs, i0, ws, sel, prow, kept)
@@ -409,7 +413,7 @@ def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
         lc[slot + 1] = Int64(-i0)
 
 
-def _jf_expand(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP, prow: IP, keys: LP, okp: BP) -> Int:
+def _jf_expand(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP, prow: IP, okp: BP) -> Int:
     """One round of a block over a map whose keys repeat. The first call for a block probes its rows and keeps the list of those with partners (all of
     them in a LEFT join, a row without one has no partners to put out but its NULL ones); each call puts out the next partner of every row in the list
     and drops the rows that have no more, then says in its return value (`FRONT_MORE`) whether another round remains."""
@@ -419,7 +423,7 @@ def _jf_expand(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP, prow: IP, keys: 
     var cnt = st + VEC
     var left = fs.fmode == FM_LEFT
     if stt[0] == 0:
-        stt[2] = Int64(hj_probe_block_rep(fs.view, keys, okp, fs.ok_a != 0, i0, sel, n, act, st, cnt, left))
+        stt[2] = Int64(hj_probe_block_rep_dt(fs.view, fs.keys_a, fs.keys_dt, okp, fs.ok_a != 0, i0, sel, n, act, st, cnt, left))
         stt[1] = 0
     var r = Int(stt[1])
     var nact = Int(stt[2])
@@ -449,12 +453,13 @@ def _jf_star(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
     partner row of each block row in its own array), then the partners' columns are gathered for the rows that survived all of them."""
     var kept = n
     for st in range(fs.n_stages):
-        var w = LP(unsafe_from_address=fs.stages_a) + 15 * st
+        var w = LP(unsafe_from_address=fs.stages_a) + 16 * st
         var view = load_view(w)
-        var keys = LP(unsafe_from_address=Int(w[13]))
+        var keys_a = Int(w[13])
         var has_ok = w[14] != 0
+        var keys_dt = Int32(w[15])
         var okp = BP(unsafe_from_address=Int(w[14]) if has_ok else Int(ws))
-        kept = hj_probe_block(view, keys, okp, has_ok, i0, sel, kept, IP(unsafe_from_address=Int(ws) + fs.off_prow + st * VEC * 4), True)
+        kept = hj_probe_block_dt(view, keys_a, keys_dt, okp, has_ok, i0, sel, kept, IP(unsafe_from_address=Int(ws) + fs.off_prow + st * VEC * 4), True)
         if kept == 0:
             return 0
     var lc = LP(unsafe_from_address=Int(ws))

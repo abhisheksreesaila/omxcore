@@ -163,6 +163,9 @@ struct Column(Movable):
     var kind: ColumnKind
     var scale: Int
     var values: List[Int64]
+    var values_i32: List[Int32]        # W6.3b: compact 4-byte host storage when storage_dt == COL_DT_I32
+    var values_u8: List[UInt8]         # W6.3b: compact 1-byte host storage when storage_dt == COL_DT_U8
+    var storage_dt: Int32              # W6.3b: physical buffer dtype (COL_DT_I64, COL_DT_F64, COL_DT_I32, COL_DT_U8)
     var high: List[Int64]              # F-192: a total past int64 (a SUM, a window SUM): the upper 64 bits of each 128-bit value, `values` holding the lower 64; empty while every value fits int64
     var validity: List[UInt8]          # empty: no nulls
     var nulls: Int
@@ -170,7 +173,7 @@ struct Column(Movable):
     var dim: Int                       # VECTOR: values a row (0 for every other kind)
     var vecs: List[Float32]            # VECTOR: rows * dim float32 values, row-major (a NULL row holds zeros)
     var vecs64: List[Float64]          # VECTOR with scale VEC_F64 / VEC_I64 / VEC_F64_C11: the same values exactly (empty otherwise)
-    var ordered_rows: Int              # F-249: len(values) when verified non-decreasing & null-free, -1 when known unsorted/nullable, else unknown
+    var ordered_rows: Int              # F-249: row_count() when verified non-decreasing & null-free, -1 when known unsorted/nullable, else unknown
     var ndv_cache: Int64               # cached column_ndv on immutable SharedTable (-1: uncomputed); reset on mutation
 
     def __init__(out self, name: String, kind: ColumnKind, scale: Int, dim: Int = 0):
@@ -181,6 +184,9 @@ struct Column(Movable):
         self.vecs = List[Float32]()
         self.vecs64 = List[Float64]()
         self.values = List[Int64]()
+        self.values_i32 = List[Int32]()
+        self.values_u8 = List[UInt8]()
+        self.storage_dt = COL_DT_F64 if kind == FLOAT else COL_DT_I64
         self.high = List[Int64]()
         self.validity = List[UInt8]()
         self.nulls = 0
@@ -191,28 +197,88 @@ struct Column(Movable):
 
     def row_count(self) -> Int:
         """Number of rows stored in this column."""
+        if self.storage_dt == COL_DT_U8:
+            return len(self.values_u8)
+        if self.storage_dt == COL_DT_I32:
+            return len(self.values_i32)
         return len(self.values)
 
     def data_dtype(self) -> Int32:
         """Physical dtype code of this column's value buffer (COL_DT_*)."""
-        return COL_DT_F64 if self.kind == FLOAT else COL_DT_I64
+        return self.storage_dt
 
     def get(self, row: Int) -> Int64:
         """Reads row `row` as a widened Int64 (0 for NULL; check `is_null`)."""
+        if self.storage_dt == COL_DT_U8:
+            return Int64(self.values_u8[row])
+        if self.storage_dt == COL_DT_I32:
+            return Int64(self.values_i32[row])
         return self.values[row]
 
     def view(self) -> ColumnView:
         """Physical descriptor of this column's data buffer and validity bitmap."""
-        return ColumnView(Int(self.values.unsafe_ptr()), self.data_dtype(), self.row_count(), self.validity_address())
+        if self.storage_dt == COL_DT_U8:
+            return ColumnView(Int(self.values_u8.unsafe_ptr()), COL_DT_U8, len(self.values_u8), self.validity_address())
+        if self.storage_dt == COL_DT_I32:
+            return ColumnView(Int(self.values_i32.unsafe_ptr()), COL_DT_I32, len(self.values_i32), self.validity_address())
+        return ColumnView(Int(self.values.unsafe_ptr()), self.storage_dt, len(self.values), self.validity_address())
+
+    def widen_to_i64(mut self):
+        """W6.3b: widens a compact unshared column to 8-byte Int64 storage (called before any single-owner mutation)."""
+        if self.storage_dt == COL_DT_U8:
+            var n = len(self.values_u8)
+            var out = List[Int64](unsafe_uninit_length=n)
+            for i in range(n):
+                out[i] = Int64(self.values_u8[i])
+            self.values = out^
+            self.values_u8 = List[UInt8]()
+            self.storage_dt = COL_DT_F64 if self.kind == FLOAT else COL_DT_I64
+            self.ndv_cache = -1
+        elif self.storage_dt == COL_DT_I32:
+            var n = len(self.values_i32)
+            var out = List[Int64](unsafe_uninit_length=n)
+            for i in range(n):
+                out[i] = Int64(self.values_i32[i])
+            self.values = out^
+            self.values_i32 = List[Int32]()
+            self.storage_dt = COL_DT_F64 if self.kind == FLOAT else COL_DT_I64
+            self.ndv_cache = -1
+
+    def shrink_values(mut self, n: Int):
+        """W6.3b: trims the active physical value buffer to `n` rows."""
+        if self.storage_dt == COL_DT_U8:
+            if len(self.values_u8) > n:
+                self.values_u8.shrink(n)
+        elif self.storage_dt == COL_DT_I32:
+            if len(self.values_i32) > n:
+                self.values_i32.shrink(n)
+        else:
+            if len(self.values) > n:
+                self.values.shrink(n)
 
     def copy_values_from(mut self, src: Column):
-        """W6.3a: copies `src`'s physical value buffer into this unshared column."""
-        self.values = src.values.copy()
+        """W6.3b: copies `src`'s physical value buffer (preserving compact UInt8/Int32 storage) into this unshared column."""
+        self.storage_dt = src.storage_dt
+        if src.storage_dt == COL_DT_U8:
+            self.values = List[Int64]()
+            self.values_i32 = List[Int32]()
+            self.values_u8 = src.values_u8.copy()
+        elif src.storage_dt == COL_DT_I32:
+            self.values = List[Int64]()
+            self.values_i32 = src.values_i32.copy()
+            self.values_u8 = List[UInt8]()
+        else:
+            self.values = src.values.copy()
+            self.values_i32 = List[Int32]()
+            self.values_u8 = List[UInt8]()
         self.ndv_cache = -1
 
     def clear_values(mut self):
-        """W6.3a: clears this column's physical value buffer."""
+        """W6.3b: clears this column's physical value buffer and resets storage to default 8-byte width."""
         self.values.clear()
+        self.values_i32 = List[Int32]()
+        self.values_u8 = List[UInt8]()
+        self.storage_dt = COL_DT_F64 if self.kind == FLOAT else COL_DT_I64
         self.ndv_cache = -1
 
     def byte_size(self) -> Int:
@@ -220,6 +286,8 @@ struct Column(Movable):
         return self.row_count() * col_elem_bytes(self.data_dtype()) + len(self.validity)
 
     def push(mut self, value: Int64, valid: Bool):
+        if self.storage_dt == COL_DT_U8 or self.storage_dt == COL_DT_I32:
+            self.widen_to_i64()
         self.ndv_cache = -1
         var i = self.row_count()
         if not valid:
