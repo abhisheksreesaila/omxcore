@@ -12,7 +12,7 @@ value copy of it that the front closure captures; the arrays it points to live i
 both alive for the whole kernel call.
 """
 from std.memory import ArcPointer
-from .table import SharedTable, Table
+from .table import SharedTable, Table, COL_DT_I32, COL_DT_U8
 from .bind import SqlSource
 from .query import Program, OP_LOAD_COL, OP_LOADI, OP_ISNULL
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC
@@ -284,13 +284,14 @@ def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpe
         run.i64(rv)[i] = Int64(valid[i])
     fs.data_a = Int(run.i64(rd))
     fs.valid_a = Int(run.i64(rv))
-    var rb = run.region(max(3 * fs.n_partner, 1))
+    var rb = run.region(max(4 * fs.n_partner, 1))
     for j in range(fs.n_partner):
         var c = fj.partner[j]
         var pv = fj.partner_table[j].col_view(c)
-        run.i64(rb)[3 * j] = Int64(pv.addr)
-        run.i64(rb)[3 * j + 1] = Int64(pv.validity)
-        run.i64(rb)[3 * j + 2] = Int64(fj.partner_stage[j])
+        run.i64(rb)[4 * j] = Int64(pv.addr)
+        run.i64(rb)[4 * j + 1] = Int64(pv.validity)
+        run.i64(rb)[4 * j + 2] = Int64(fj.partner_stage[j])
+        run.i64(rb)[4 * j + 3] = Int64(pv.dtype)
     fs.bvals_a = Int(run.i64(rb))
     fs.n_stages = len(fj.stages)
     var rs = run.region(max(15 * fs.n_stages, 1))
@@ -352,21 +353,44 @@ def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
         var u = Int(dat[2 * e])
         var q = Int(dat[2 * e + 1])
         var dst = LP(unsafe_from_address=Int(ws) + fs.off_vals + u * VEC * 8)
-        var src = LP(unsafe_from_address=Int(bv[3 * u]))
-        if fs.fmode == FM_LEFT:
-            for t in range(kept):
-                var r = Int(prow[t])
-                if r >= 0:
-                    dst[Int(sel[t])] = src[r]                         # an unmatched row's value is never read: its validity bit is clear
+        var saddr = Int(bv[4 * u])
+        var sdt = Int32(bv[4 * u + 3]) & 255
+        if sdt == COL_DT_U8:
+            var src = BP(unsafe_from_address=saddr)
+            if fs.fmode == FM_LEFT:
+                for t in range(kept):
+                    var r = Int(prow[t])
+                    if r >= 0:
+                        dst[Int(sel[t])] = Int64(src[r])
+            else:
+                for t in range(kept):
+                    dst[Int(sel[t])] = Int64(src[Int(prow[t])])
+        elif sdt == COL_DT_I32:
+            var src = IP(unsafe_from_address=saddr)
+            if fs.fmode == FM_LEFT:
+                for t in range(kept):
+                    var r = Int(prow[t])
+                    if r >= 0:
+                        dst[Int(sel[t])] = Int64(src[r])
+            else:
+                for t in range(kept):
+                    dst[Int(sel[t])] = Int64(src[Int(prow[t])])
         else:
-            for t in range(kept):
-                dst[Int(sel[t])] = src[Int(prow[t])]
+            var src = LP(unsafe_from_address=saddr)
+            if fs.fmode == FM_LEFT:
+                for t in range(kept):
+                    var r = Int(prow[t])
+                    if r >= 0:
+                        dst[Int(sel[t])] = src[r]                     # an unmatched row's value is never read: its validity bit is clear
+            else:
+                for t in range(kept):
+                    dst[Int(sel[t])] = src[Int(prow[t])]
         lc[q] = Int64(Int(dst)) - Int64(i0 * 8)
     var vd = LP(unsafe_from_address=fs.valid_a)
     for e in range(fs.n_valid):
         var u = Int(vd[2 * e])
         var slot = Int(vd[2 * e + 1])
-        var valid_bits = Int(bv[3 * u + 1])
+        var valid_bits = Int(bv[4 * u + 1])
         var left = fs.fmode == FM_LEFT
         if valid_bits == 0 and not left:
             continue                                                  # the build column has no NULL: the program reads it as always valid
@@ -443,20 +467,33 @@ def _jf_star(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
         var u = Int(dat[2 * e])
         var q = Int(dat[2 * e + 1])
         var dst = LP(unsafe_from_address=Int(ws) + fs.off_vals + u * VEC * 8)
-        var src = LP(unsafe_from_address=Int(bv[3 * u]))
-        var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow + Int(bv[3 * u + 2]) * VEC * 4)
-        for t in range(kept):
-            var r0 = Int(sel[t])
-            dst[r0] = src[Int(prow[r0])]
+        var saddr = Int(bv[4 * u])
+        var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow + Int(bv[4 * u + 2]) * VEC * 4)
+        var sdt = Int32(bv[4 * u + 3]) & 255
+        if sdt == COL_DT_U8:
+            var src = BP(unsafe_from_address=saddr)
+            for t in range(kept):
+                var r0 = Int(sel[t])
+                dst[r0] = Int64(src[Int(prow[r0])])
+        elif sdt == COL_DT_I32:
+            var src = IP(unsafe_from_address=saddr)
+            for t in range(kept):
+                var r0 = Int(sel[t])
+                dst[r0] = Int64(src[Int(prow[r0])])
+        else:
+            var src = LP(unsafe_from_address=saddr)
+            for t in range(kept):
+                var r0 = Int(sel[t])
+                dst[r0] = src[Int(prow[r0])]
         lc[q] = Int64(Int(dst)) - Int64(i0 * 8)
     var vd = LP(unsafe_from_address=fs.valid_a)
     for e in range(fs.n_valid):
         var u = Int(vd[2 * e])
         var slot = Int(vd[2 * e + 1])
-        var valid_bits = Int(bv[3 * u + 1])
+        var valid_bits = Int(bv[4 * u + 1])
         if valid_bits == 0:
             continue                                                  # the dimension's column has no NULL: the program reads it as always valid
-        var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow + Int(bv[3 * u + 2]) * VEC * 4)
+        var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow + Int(bv[4 * u + 2]) * VEC * 4)
         var bits = BP(unsafe_from_address=Int(ws) + fs.off_bits + u * (VEC // 8))
         for z in range(VEC // 8):
             bits[z] = 0

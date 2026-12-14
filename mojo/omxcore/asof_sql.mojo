@@ -85,7 +85,7 @@ def _filter_side_table[P: Planner](t: SharedTable, tab_name: String, tab_alias: 
     for c in range(t.columns()):
         if t.kind(c) != VECTOR:
             var oc = flat.add_column(t.name(c), t.kind(c), scale=t.scale(c))
-            flat.cols[oc].values = t._table[].cols[c].values.copy()
+            flat.cols[oc].copy_values_from(t._table[].cols[c])
             flat.cols[oc].high = t._table[].cols[c].high.copy()
             flat.cols[oc].validity = t._table[].cols[c].validity.copy()
             flat.cols[oc].nulls = t._table[].cols[c].nulls

@@ -402,7 +402,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
     var n = hi - lo
     var has = len(col.validity) > 0
     var vp = _BytePtr(unsafe_from_address=Int(col.validity.unsafe_ptr()))
-    var vals = _WordPtr(unsafe_from_address=Int(col.values.unsafe_ptr()))
+    var cv = col.view()
     var present = n
     if has:
         present = 0
@@ -445,7 +445,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
                 continue
-            acc |= UInt64(vals[row]) << UInt64(nbits)
+            acc |= UInt64(cv.get(row)) << UInt64(nbits)
             nbits += w
             while nbits >= 8:
                 bp[o] = UInt8(acc & 0xFF)
@@ -469,7 +469,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
                 continue
-            if vals[row] != 0:
+            if cv.get(row) != 0:
                 bp[k >> 3] |= UInt8(1) << UInt8(k & 7)
             k += 1
     elif col.kind == DATE:
@@ -480,7 +480,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
                 continue
-            var v = vals[row]
+            var v = cv.get(row)
             if v < Int64(Int32.MIN) or v > Int64(Int32.MAX):
                 raise Error("column `" + col.name + "`: day " + String(v) + " does not fit a Parquet DATE")
             (bp + o).bitcast[Int32]().store[alignment=1](Int32(v))
@@ -493,7 +493,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
                 continue
-            (bp + o).bitcast[Float32]().store[alignment=1](Float32(Float64(from_bits=UInt64(vals[row]))))
+            (bp + o).bitcast[Float32]().store[alignment=1](Float32(Float64(from_bits=UInt64(cv.get(row)))))
             o += 4
     else:                                               # INT, DECIMAL, FLOAT: PLAIN int64 (a FLOAT's bits are the DOUBLE's)
         var at = len(body)
@@ -504,7 +504,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
                 continue
-            var v = vals[row]
+            var v = cv.get(row)
             if decimal and (v >= Int64(MAX_DECIMAL) or v <= -Int64(MAX_DECIMAL)):
                 raise Error("column `" + col.name + "`: " + String(v) + " does not fit DECIMAL(18, " +
                             String(col.scale) + ") (more than 18 digits)")
@@ -1028,7 +1028,7 @@ struct ParquetWriter(Movable):
                     if has_bm and col.is_null(r):
                         c_nulls += 1
                     else:
-                        var v = col.values[r]
+                        var v = col.get(r)
                         if v < lo_v:
                             lo_v = v
                         if v > hi_v:
@@ -1050,8 +1050,8 @@ struct ParquetWriter(Movable):
             if ok and hi - lo > 1:
                 for r in range(lo + 1, hi):
                     for sc in self.sorting_cols:
-                        var a = t.cols[sc].values[r - 1]
-                        var b = t.cols[sc].values[r]
+                        var a = t.cols[sc].get(r - 1)
+                        var b = t.cols[sc].get(r)
                         if a < b:
                             break
                         if a > b:
@@ -1070,7 +1070,7 @@ struct ParquetWriter(Movable):
                     elif not ord:
                         ord = True
                         for r in range(lo + 1, hi):
-                            if t.cols[c].values[r] < t.cols[c].values[r - 1]:
+                            if t.cols[c].get(r) < t.cols[c].get(r - 1):
                                 ord = False
                                 break
                     if ord:

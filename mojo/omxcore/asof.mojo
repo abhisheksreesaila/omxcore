@@ -19,7 +19,7 @@ from std.sys.info import is_apple_gpu
 from max.gpu.host import DeviceContext
 from max.gpu import thread_idx, block_idx
 from max.gpu.memory import AddressSpace
-from .table import (Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN,
+from .table import (Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN,
                     VECTOR, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC)
 from .query import CPU, GPU, AUTO
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
@@ -271,8 +271,8 @@ def _extract_by_col(t: SharedTable, c: Int, mul: Int64, text_map: List[Int32], u
     var n = t.rows()
     out_vals = List[Int64](length=n, fill=0)
     var kind = t.kind(c)
-    var src_a = Int(t.values(c).unsafe_ptr())
-    var val_a = t._table[].cols[c].validity_address()
+    var src_cv = t.col_view(c)
+    var val_a = src_cv.validity
     var map_a = Int(text_map.unsafe_ptr()) if len(text_map) > 0 else 0
     var map_n = len(text_map)
     var out_a = Int(out_vals.unsafe_ptr())
@@ -282,7 +282,6 @@ def _extract_by_col(t: SharedTable, c: Int, mul: Int64, text_map: List[Int32], u
     def work(tid: Int) {imm}:
         var lo = n * tid // tasks
         var hi = n * (tid + 1) // tasks
-        var sp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_a)
         var op = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_a)
         var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=vm_a)
         var mp = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=map_a)
@@ -292,7 +291,7 @@ def _extract_by_col(t: SharedTable, c: Int, mul: Int64, text_map: List[Int32], u
             if val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
                 vp[i] = 0
                 continue
-            var raw = sp[i]
+            var raw = src_cv.get(i)
             if kind == FLOAT:
                 var fx = Float64(from_bits=UInt64(raw))
                 if fx != fx:
@@ -705,8 +704,8 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
         r_by_cols.append(vals^)
 
     # Extract right time column and update r_valid for NULL / NaN / scale overflow
-    var rt_src_a = Int(rt.values(r_time).unsafe_ptr())
-    var rt_val_a = rt._table[].cols[r_time].validity_address()
+    var rt_cv = rt.col_view(r_time)
+    var rt_val_a = rt_cv.validity
     var raw_t_i64 = List[Int64]()
     var raw_t_f64 = List[Float64]()
     if is_float:
@@ -723,7 +722,6 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
     def extract_t(tid: Int) {imm}:
         var lo = nr * tid // tasks
         var hi = nr * (tid + 1) // tasks
-        var sp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=rt_src_a)
         var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=rv_a)
         var ip = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ti_a)
         var fp = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=tf_a)
@@ -733,7 +731,7 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
             if rt_val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=rt_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
                 vp[i] = 0
                 continue
-            var raw = sp[i]
+            var raw = rt_cv.get(i)
             if is_float:
                 var fx = Float64(from_bits=UInt64(raw))
                 if fx != fx:
@@ -1120,8 +1118,9 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
         return matches^
 
     # Prepare left query keys and validity
-    var lt_val_a = left._table[].cols[spec.l_time].validity_address()
-    var fast_left_i64 = n_by == 0 and not is_float and l_mul == 1 and lt_val_a == 0
+    var lt_cv = left.col_view(spec.l_time)
+    var lt_val_a = lt_cv.validity
+    var fast_left_i64 = n_by == 0 and not is_float and l_mul == 1 and lt_val_a == 0 and lt_cv.elem_bytes() == 8
     var l_valid = List[UInt8]()
     var has_l_valid = not fast_left_i64
     var l_by_flat = List[Int64]()
@@ -1152,10 +1151,9 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
                     l_by_flat[i * n_by + b] = bc[i]
             _ = l_by_cols^
 
-        var lt_src_a = Int(left.values(spec.l_time).unsafe_ptr())
         if is_float:
             l_time_f64 = List[Float64](length=nl, fill=0.0)
-        elif l_mul != 1:
+        elif l_mul != 1 or lt_cv.elem_bytes() != 8:
             l_time_i64 = List[Int64](length=nl, fill=0)
         var lti_a = Int(l_time_i64.unsafe_ptr()) if len(l_time_i64) > 0 else 0
         var ltf_a = Int(l_time_f64.unsafe_ptr()) if len(l_time_f64) > 0 else 0
@@ -1168,7 +1166,6 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
         def prep_l(tid: Int) {imm}:
             var lo = nl * tid // tasks
             var hi = nl * (tid + 1) // tasks
-            var sp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=lt_src_a)
             var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=lv_a)
             var ip = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=lti_a)
             var fp = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=ltf_a)
@@ -1178,7 +1175,7 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
                 if lt_val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=lt_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
                     vp[i] = 0
                     continue
-                var raw = sp[i]
+                var raw = lt_cv.get(i)
                 if is_float:
                     var fx = Float64(from_bits=UInt64(raw))
                     if fx != fx:
@@ -1192,6 +1189,8 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
                         vp[i] = 0
                         continue
                     ip[i] = sc[1]
+                elif lti_a != 0:
+                    ip[i] = raw
 
         if tasks == 1:
             prep_l(0)
@@ -1202,9 +1201,9 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
                 raise Error("ASOF JOIN: scaling left time column `" + left.name(spec.l_time) + "` overflows 64-bit DECIMAL")
         _ = l_scale_ovf^
 
-    var l_i64_addr = Int(l_time_i64.unsafe_ptr()) if len(l_time_i64) > 0 else Int(left.values(spec.l_time).unsafe_ptr())
+    var l_i64_addr = Int(l_time_i64.unsafe_ptr()) if len(l_time_i64) > 0 else lt_cv.addr
     var l_f64_addr = Int(l_time_f64.unsafe_ptr()) if len(l_time_f64) > 0 else 0
-    var r_i64_addr = Int(prep.r_time_i64.unsafe_ptr()) if len(prep.r_time_i64) > 0 else Int(right.values(spec.r_time).unsafe_ptr())
+    var r_i64_addr = Int(prep.r_time_i64.unsafe_ptr()) if len(prep.r_time_i64) > 0 else right.col_view(spec.r_time).addr
     var r_f64_addr = Int(prep.r_time_f64.unsafe_ptr()) if len(prep.r_time_f64) > 0 else 0
 
     _run_search(l_i64_addr, l_f64_addr, is_float, l_valid, has_l_valid, l_by_flat, n_by, nl,
@@ -1243,9 +1242,9 @@ def _gather_col_indexed(src_t: SharedTable, src_c: Int, name: String, row_idx: L
         if has_v64:
             dst.vecs64 = List[Float64](length=m * dim, fill=0.0)
 
-    var src_val_a = src.validity_address()
+    var src_cv = src.view()
+    var src_val_a = src_cv.validity
     var idx_a = Int(row_idx.unsafe_ptr())
-    var sv_a = Int(src.values.unsafe_ptr())
     var dv_a = Int(dst.values.unsafe_ptr())
     var sh_a = Int(src.high.unsafe_ptr()) if has_wide else 0
     var dh_a = Int(dst.high.unsafe_ptr()) if has_wide else 0
@@ -1270,7 +1269,6 @@ def _gather_col_indexed(src_t: SharedTable, src_c: Int, name: String, row_idx: L
         var r_lo = b_lo * 8
         var r_hi = min(b_hi * 8, m)
         var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=idx_a)
-        var sv = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=sv_a)
         var dv = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dv_a)
         var sh = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=sh_a)
         var dh = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dh_a)
@@ -1289,7 +1287,7 @@ def _gather_col_indexed(src_t: SharedTable, src_c: Int, name: String, row_idx: L
                 bmp[o >> 3] &= ~(UInt8(1) << UInt8(o & 7))
                 local_nulls += 1
                 continue
-            dv[o] = sv[r]
+            dv[o] = src_cv.get(r)
             if has_wide:
                 dh[o] = sh[r]
             if is_vec:
@@ -1525,8 +1523,8 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
         _extract_by_col(spine, lc, mul, prep.text_l_maps[b], lk == TEXT, vals, s_valid)
         l_by_cols.append(vals^)
 
-    var st_val_a = spine._table[].cols[l_time].validity_address()
-    var st_src = spine.values(l_time).unsafe_ptr()
+    var st_cv = spine.col_view(l_time)
+    var st_val_a = st_cv.validity
     var anchor_i64 = List[Int64](length=nl, fill=0)
     var anchor_f64 = List[Float64](length=nl, fill=0.0)
     for i in range(nl):
@@ -1535,7 +1533,7 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
         if st_val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=st_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
             s_valid[i] = 0
             continue
-        var raw = st_src[i]
+        var raw = st_cv.get(i)
         if is_float:
             var fx = Float64(from_bits=UInt64(raw))
             if fx != fx:
@@ -1551,7 +1549,7 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
             anchor_i64[i] = raw
 
     # Locate each spine row's segment in `prep` and build clamped `N * K` query arrays
-    var r_i64_addr = Int(prep.r_time_i64.unsafe_ptr()) if len(prep.r_time_i64) > 0 else Int(source.values(r_time).unsafe_ptr())
+    var r_i64_addr = Int(prep.r_time_i64.unsafe_ptr()) if len(prep.r_time_i64) > 0 else source.col_view(r_time).addr
     var r_f64_addr = Int(prep.r_time_f64.unsafe_ptr()) if len(prep.r_time_f64) > 0 else 0
     var has_f32_time = is_float and (spine.scale(l_time) == F32_COLUMN or source.scale(r_time) == F32_COLUMN)
 
@@ -1727,20 +1725,20 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
 
     var c_pad = out.add_column(unique_name("is_pad", used_names), BOOL)
     out.cols[c_pad].values = List[Int64](length=nk, fill=0)
-    var src_t_vals = source.values(r_time).unsafe_ptr()
+    var src_t_cv = source.col_view(r_time)
     var tol_u64 = tol_i64.cast[DType.uint64]()
     for idx in range(nk):
         var mr = Int(matches.r_idx[idx])
         var pad = clamped_pad[idx] != 0 or mr < 0
         if not pad and has_tol:
             if is_float:
-                var mv = Float64(from_bits=UInt64(src_t_vals[mr]))
+                var mv = Float64(from_bits=UInt64(src_t_cv.get(mr)))
                 var diff = mv - raw_time_f64[idx]
                 if diff < 0.0:
                     diff = -diff
                 pad = diff > tol_s
             else:
-                var mv = src_t_vals[mr] * r_mul
+                var mv = src_t_cv.get(mr) * r_mul
                 var rv = raw_time_i64[idx]
                 var dist = (mv.cast[DType.uint64]() - rv.cast[DType.uint64]()) if mv >= rv else (rv.cast[DType.uint64]() - mv.cast[DType.uint64]())
                 pad = dist > tol_u64

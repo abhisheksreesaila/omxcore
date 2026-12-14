@@ -211,11 +211,11 @@ def _rows_of(ds: LeRobotDataset, fr: SharedTable, episodes: List[Int]) raises ->
         if e not in slot:
             slot[e] = len(got)
             got.append(List[Int]())
-    var vals = fr.values(ei_c)
+    var cv = fr.col_view(ei_c)
     for r in range(fr.rows()):
         if fr.is_null(ei_c, r):
             continue
-        var k = slot.get(Int(vals[r]), -1)
+        var k = slot.get(Int(cv.get(r)), -1)
         if k >= 0:
             got[k].append(r)
     for k in range(len(got)):
@@ -569,13 +569,13 @@ def _value(t: Table, c: Int, r: Int, d: Int) -> Float64:
     if col.kind == VECTOR:
         return Float64(col.vecs[r * col.dim + d])
     if col.kind == FLOAT:
-        return Float64(from_bits=UInt64(col.values[r]))
+        return Float64(from_bits=UInt64(col.get(r)))
     if col.kind == DECIMAL:
         var p = 1.0
         for _ in range(col.scale):
             p *= 10.0
-        return Float64(col.values[r]) / p
-    return Float64(col.values[r])
+        return Float64(col.get(r)) / p
+    return Float64(col.get(r))
 
 
 def _stats(t: Table, c: Int, lo: Int, hi: Int) -> _Stats:

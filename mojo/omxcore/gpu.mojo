@@ -1303,6 +1303,7 @@ def _stage_load(addr: Int, table: SharedTable, ext: List[Int] = List[Int](), row
         var n = table.rows() if rows < 0 else rows           # (ext: the values are in the caller's buffers, the table has none)
         m.data_addr = List[Int]()
         m.valid_addr = List[Int]()
+        var wide_bufs = List[List[Int64]]()
         for c in range(table.columns()):
             if c >= len(m.data):                      # a column not seen before: its buffers
                 m.data.append(m.ctx.enqueue_create_buffer[DType.int64](max(n, 1)))
@@ -1318,7 +1319,13 @@ def _stage_load(addr: Int, table: SharedTable, ext: List[Int] = List[Int](), row
                     m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ext[c]))
                 else:
                     var dst = m.data[c].create_sub_buffer[DType.int64](0, n)
-                    m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=table.col_view(c).addr))
+                    var cv = table.col_view(c)
+                    if cv.elem_bytes() == 8:
+                        m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr))
+                    else:
+                        var w = cv.to_i64_list()
+                        m.ctx.enqueue_copy(dst_buf=dst, src_ptr=w.unsafe_ptr())
+                        wide_bufs.append(w^)
             m.data_addr.append(Int(m.data[c].unsafe_ptr()))
             var nbytes = len(table._table[].cols[c].validity)
             if nbytes > 0:
@@ -1331,6 +1338,7 @@ def _stage_load(addr: Int, table: SharedTable, ext: List[Int] = List[Int](), row
             else:
                 m.valid_addr.append(0)
         m.ctx.synchronize()
+        _ = wide_bufs^
 
 
 def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_used: List[Bool], r0: Int, rows: Int,
@@ -1345,6 +1353,7 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
         m.data_addr = List[Int]()
         m.valid_addr = List[Int]()
         var hosts = List[List[UInt8]]()                  # (kept to the end: the copies read them until the wait)
+        var wide_bufs = List[List[Int64]]()
         for c in range(table.columns()):
             if c >= len(m.data):
                 m.data.append(m.ctx.enqueue_create_buffer[DType.int64](1))
@@ -1355,8 +1364,18 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
                 if m.data_cap[c] != rows:
                     m.data[c] = m.ctx.enqueue_create_buffer[DType.int64](rows)
                     m.data_cap[c] = rows
-                var src = (ext[c] if len(ext) > 0 else table.col_view(c).addr) + 8 * r0
-                m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src))
+                if len(ext) > 0:
+                    var src = ext[c] + 8 * r0
+                    m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src))
+                else:
+                    var cv = table.col_view(c)
+                    if cv.elem_bytes() == 8:
+                        m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr + 8 * r0))
+                    else:
+                        var w = List[Int64](unsafe_uninit_length=rows)
+                        cv.copy_range_to_i64(r0, rows, Int(w.unsafe_ptr()))
+                        m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=w.unsafe_ptr())
+                        wide_bufs.append(w^)
             m.data_addr.append(Int(m.data[c].unsafe_ptr()))
             var have = len(table._table[].cols[c].validity)
             if valid_used[c] and have > 0:
@@ -1376,6 +1395,7 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
                 m.valid_addr.append(0)
         m.ctx.synchronize()
         _ = hosts^
+        _ = wide_bufs^
 
 
 def _stage_data(addr: Int, c: Int) -> Int:
@@ -1452,8 +1472,15 @@ def _res_fill(res: Int, table: SharedTable, data_used: List[Bool], valid_used: L
                     m.make_room(size, limit)
                     var b = m.ctx.enqueue_create_buffer[DType.uint8](size)
                     if kind == 0:
-                        var src = table.col_view(c).addr + 8 * r0
-                        m.ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src))
+                        var cv = table.col_view(c)
+                        if cv.elem_bytes() == 8:
+                            var src = cv.addr + 8 * r0
+                            m.ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src))
+                        else:
+                            var host = List[UInt8](unsafe_uninit_length=size)
+                            cv.copy_range_to_i64(r0, rows, Int(host.unsafe_ptr()))
+                            m.ctx.enqueue_copy(dst_buf=b, src_ptr=host.unsafe_ptr())
+                            hosts.append(host^)
                     else:
                         var host = List[UInt8](length=size, fill=0)
                         var src = table._table[].cols[c].validity.unsafe_ptr()

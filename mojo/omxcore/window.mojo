@@ -152,6 +152,7 @@ struct _FnRun(Copyable, Movable):
     var def_val: Int64
     var argv: Int                    # address of the argument column's values (0: none)
     var argvalid: Int                # address of its validity bitmap (0: no nulls)
+    var arg_wide: List[Int64]        # W6.3: widened Int64 buffer when argument column uses compact host storage
     var is_float: Bool
     var scale: Int
     var keys: List[Int64]            # min / max: a comparable key per row
@@ -172,6 +173,7 @@ struct _FnRun(Copyable, Movable):
         self.def_val = 0
         self.argv = 0
         self.argvalid = 0
+        self.arg_wide = List[Int64]()
         self.is_float = False
         self.scale = 0
         self.keys = List[Int64]()
@@ -395,16 +397,17 @@ def _col_keys(t: Table, c: Int) -> List[Int64]:
     var n = t.rows()
     var keys = List[Int64](length=n, fill=0)
     ref col = t.cols[c]
+    var cv = col.view()
     if col.kind == FLOAT:
         for i in range(n):
-            keys[i] = 0 if col.is_null(i) else float_key(col.values[i])
+            keys[i] = 0 if col.is_null(i) else float_key(cv.get(i))
     elif col.kind == TEXT:
         var ranks = text_ranks(col.dict[].words)
         for i in range(n):
-            keys[i] = 0 if col.is_null(i) else ranks[Int(col.values[i])]
+            keys[i] = 0 if col.is_null(i) else ranks[Int(cv.get(i))]
     else:
         for i in range(n):
-            keys[i] = 0 if col.is_null(i) else col.values[i]
+            keys[i] = 0 if col.is_null(i) else cv.get(i)
     return keys^
 
 
@@ -521,7 +524,12 @@ def _prepare(t: Table, g: WinGroup, n: Int, threads: Int, job: JobCtl, mut outs:
         fr.def_val = f.def_val
         if f.arg >= 0:
             ref ac = t.cols[f.arg]
-            fr.argv = Int(ac.values.unsafe_ptr())
+            var av = ac.view()
+            if av.elem_bytes() == 8:
+                fr.argv = av.addr
+            else:
+                fr.arg_wide = av.to_i64_list()
+                fr.argv = Int(fr.arg_wide.unsafe_ptr())
             fr.argvalid = ac.validity_address()
             fr.is_float = ac.kind == FLOAT
             fr.scale = ac.scale

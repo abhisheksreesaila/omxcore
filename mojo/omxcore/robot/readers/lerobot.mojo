@@ -181,18 +181,17 @@ def _append_rows(mut dst: Table, src: Table, what: String) raises:
             var remap = List[Int](capacity=len(s.dict[].words))
             for w in range(len(s.dict[].words)):
                 remap.append(dst.add_word(c, s.dict[].words[w]))
+            var sv = s.view()
             for r in range(n):
                 var valid = not s.is_null(r)
-                dst.cols[c].push(Int64(remap[Int(s.values[r])]) if valid else 0, valid)
+                dst.cols[c].push(Int64(remap[Int(sv.get(r))]) if valid else 0, valid)
             continue
         if s.kind == VECTOR:
             d.vecs.extend(s.vecs.copy())
             d.vecs64.extend(s.vecs64.copy())             # (exact values: read_parquet_exact)
-        if len(s.validity) == 0 and len(d.validity) == 0:
-            d.values.extend(s.values.copy())
-        else:
-            for r in range(n):
-                d.push(s.values[r], not s.is_null(r))
+        var sv = s.view()
+        for r in range(n):
+            d.push(sv.get(r), not s.is_null(r))
 
 
 def episode_stats(ds: Dataset, names: List[String]) raises -> Table:
@@ -450,12 +449,12 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
     for r in range(fr.rows()):
         if fr.cols[fe].is_null(r):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " has no episode_index (every frame is in an episode)")
-        var e = Int(fr.cols[fe].values[r])
+        var e = Int(fr.cols[fe].get(r))
         var row = ds._ep_index.get(e, -1)
         if row < 0:
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " names episode " + String(e) + ", which its episodes table does not list")
         count[row] += 1
-        var ts = Float64(from_bits=UInt64(fr.cols[ft].values[r])) if not fr.cols[ft].is_null(r) else 0.0
+        var ts = Float64(from_bits=UInt64(fr.cols[ft].get(r))) if not fr.cols[ft].is_null(r) else 0.0
         if fr.cols[ft].is_null(r) or not _finite64(ts):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(e) + ") has timestamp " +
                        (String("NULL") if fr.cols[ft].is_null(r) else String(ts)) + " (seconds from the episode's start: a finite number)")
@@ -474,9 +473,9 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
         for r in range(fr.rows()):
             if fr.cols[fc].is_null(r):
                 continue
-            var ts = Float64(from_bits=UInt64(fr.cols[tc].values[r])) if not fr.cols[tc].is_null(r) else 0.0
+            var ts = Float64(from_bits=UInt64(fr.cols[tc].get(r))) if not fr.cols[tc].is_null(r) else 0.0
             if fr.cols[tc].is_null(r) or not _finite64(ts):
-                raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(fr.cols[fe].values[r]) + ") names a `" + cam +
+                raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(fr.cols[fe].get(r)) + ") names a `" + cam +
                            ".file` with `" + cam + ".ts` " + (String("NULL") if fr.cols[tc].is_null(r) else String(ts)) +
                            " (the frame's time in that file: a finite number)")
 
@@ -499,7 +498,7 @@ def _with_episode_tasks(ep: SharedTable, min_task: List[Int64], task_keys: List[
             continue
         ref sc = ep._table[].cols[c]
         var nc = out.add_vector_column(sc.name, sc.dim, sc.scale) if sc.kind == VECTOR else out.add_column(sc.name, sc.kind, scale=sc.scale)
-        out.cols[nc].values = sc.values.copy()
+        out.cols[nc].copy_values_from(sc)
         out.cols[nc].validity = sc.validity.copy()
         out.cols[nc].nulls = sc.nulls
         out.cols[nc].high = sc.high.copy()

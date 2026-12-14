@@ -17,7 +17,7 @@ call these.
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
 from std.bit import pop_count, count_trailing_zeros
-from .table import Table, SharedTable, Column, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, VECTOR
+from .table import Table, SharedTable, Column, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .holistic import float_key
 from .gpu import human_bytes
 from .kernels._fpenv import par_n, core_count
@@ -70,6 +70,7 @@ struct JoinKeys(Movable):
     var bo_addr: Int                 # (a `ok` address of 0: every row may match)
     var pk_addr: Int
     var po_addr: Int
+    var own_pcol: Int                # W6.3a: >= 0 when single plain probe column is the key directly (even when compact on host)
     var pack2_col0: Int              # >= 0 when 2 plain probe columns are packed as (c0 - lo0) + (c1 - lo1) * span0
     var pack2_col1: Int
     var pack2_lo0: Int64
@@ -82,6 +83,7 @@ struct JoinKeys(Movable):
         self.bo_addr = 0
         self.pk_addr = 0
         self.po_addr = 0
+        self.own_pcol = -1
         self.pack2_col0 = -1
         self.pack2_col1 = -1
         self.pack2_lo0 = 0
@@ -114,15 +116,15 @@ def _column_keys(t: SharedTable, c: Int, kind: Int, mul: Int64, translate: List[
     var n = t.rows()
     vals = List[Int64](length=n, fill=0)
     ok = List[UInt8](length=n, fill=1)
-    var src = t.values(c).unsafe_ptr()
-    var valid = _valid_bits(t, c)
+    var cv = t.col_view(c)
+    var valid = cv.validity
     var vp = vals.unsafe_ptr()
     var op = ok.unsafe_ptr()
     for i in range(n):
         if valid != 0 and (Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)[i >> 3] >> UInt8(i & 7)) & 1 == 0:
             op[i] = 0
             continue
-        var v = src[i]
+        var v = cv.get(i)
         if kind == FLOAT.value:
             vp[i] = float_key(v)
         elif kind == TEXT.value:
@@ -157,8 +159,8 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
     if n == 0:
         t.cache_ndv(c, 0)
         return 0
-    var src = t.values(c).unsafe_ptr()
-    var valid = _valid_bits(t, c)
+    var cv = t.col_view(c)
+    var valid = cv.validity
     var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
     var target = min(n, 8192)
     var slots = 1 << 14
@@ -187,7 +189,7 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
             seen_rows[rh] = Int32(i)
         drawn += 1
         if valid == 0 or (bits[i >> 3] >> UInt8(i & 7)) & 1 != 0:
-            var v = src[i]
+            var v = cv.get(i)
             var h = Int(_mix(UInt64(v)) >> 47) & (slots - 1)
             while counts[h] != 0 and keys[h] != v:
                 h = (h + 1) & (slots - 1)
@@ -254,10 +256,16 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
     var nb = bt.rows()
     var np = pt.rows()
     var bsrc = List[Int](length=nk, fill=0)
+    var bdt = List[Int32](length=nk, fill=COL_DT_I64)
     var psrc = List[Int](length=nk, fill=0)
+    var pdt = List[Int32](length=nk, fill=COL_DT_I64)
     for j in range(nk):
-        bsrc[j] = Int(bt.values(bcols[j]).unsafe_ptr())
-        psrc[j] = Int(pt.values(pcols[j]).unsafe_ptr())
+        var bv = bt.col_view(bcols[j])
+        var pv = pt.col_view(pcols[j])
+        bsrc[j] = bv.addr
+        bdt[j] = bv.dtype
+        psrc[j] = pv.addr
+        pdt[j] = pv.dtype
     var T = max(1, min(threads if threads > 0 else core_count(), nb // 65536 + 1))
     var mins = List[Int64](length=T * nk, fill=Int64.MAX)
     var maxs = List[Int64](length=T * nk, fill=Int64.MIN)
@@ -268,13 +276,27 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
         var a = nb * t // T
         var b = nb * (t + 1) // T
         for j in range(nk):
-            var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
             var lo = Int64.MAX
             var hi = Int64.MIN
-            for i in range(a, b):
-                var v = src[i]
-                lo = min(lo, v)
-                hi = max(hi, v)
+            var dt_lo = bdt[j] & 255
+            if dt_lo == COL_DT_U8:
+                var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                for i in range(a, b):
+                    var v = Int64(src[i])
+                    lo = min(lo, v)
+                    hi = max(hi, v)
+            elif dt_lo == COL_DT_I32:
+                var src = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                for i in range(a, b):
+                    var v = Int64(src[i])
+                    lo = min(lo, v)
+                    hi = max(hi, v)
+            else:
+                var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                for i in range(a, b):
+                    var v = src[i]
+                    lo = min(lo, v)
+                    hi = max(hi, v)
             mnp[t * nk + j] = lo
             mxp[t * nk + j] = hi
 
@@ -309,11 +331,21 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
         for i in range(a, b):
             bk[i] = 0
         for j in range(nk):
-            var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
             var lo = los[j]
             var st = strides[j]
-            for i in range(a, b):
-                bk[i] = Int64(UInt64(bk[i]) + UInt64(src[i] - lo) * st)
+            var dt_lo = bdt[j] & 255
+            if dt_lo == COL_DT_U8:
+                var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                for i in range(a, b):
+                    bk[i] = Int64(UInt64(bk[i]) + UInt64(Int64(src[i]) - lo) * st)
+            elif dt_lo == COL_DT_I32:
+                var src = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                for i in range(a, b):
+                    bk[i] = Int64(UInt64(bk[i]) + UInt64(Int64(src[i]) - lo) * st)
+            else:
+                var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                for i in range(a, b):
+                    bk[i] = Int64(UInt64(bk[i]) + UInt64(src[i] - lo) * st)
 
     par_n(build_keys, TB, TB)
     if nk == 2:
@@ -343,16 +375,34 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
             pk[i] = 0
             po[i] = 1
         for j in range(nk):
-            var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=psrc[j])
             var lo = los[j]
             var sp = spans[j]
             var st = strides[j]
-            for i in range(a, b):
-                var d = UInt64(src[i] - lo)
-                if d >= sp:
-                    po[i] = 0                                         # outside the build side's range: it cannot match
-                else:
-                    pk[i] = Int64(UInt64(pk[i]) + d * st)
+            var dt_lo = pdt[j] & 255
+            if dt_lo == COL_DT_U8:
+                var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=psrc[j])
+                for i in range(a, b):
+                    var d = UInt64(Int64(src[i]) - lo)
+                    if d >= sp:
+                        po[i] = 0
+                    else:
+                        pk[i] = Int64(UInt64(pk[i]) + d * st)
+            elif dt_lo == COL_DT_I32:
+                var src = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=psrc[j])
+                for i in range(a, b):
+                    var d = UInt64(Int64(src[i]) - lo)
+                    if d >= sp:
+                        po[i] = 0
+                    else:
+                        pk[i] = Int64(UInt64(pk[i]) + d * st)
+            else:
+                var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=psrc[j])
+                for i in range(a, b):
+                    var d = UInt64(src[i] - lo)
+                    if d >= sp:
+                        po[i] = 0                                     # outside the build side's range: it cannot match
+                    else:
+                        pk[i] = Int64(UInt64(pk[i]) + d * st)
 
     par_n(probe_keys, TP, TP)
     keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
@@ -361,8 +411,20 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
 
 
 def materialize_probe_pack2(mut keys: JoinKeys, pt: SharedTable, threads: Int = 0):
-    """Materializes deferred 2-key packed probe arrays on CPU if a GPU fused join fell back to CPU."""
-    if keys.pk_addr != 0 or keys.pack2_col0 < 0:
+    """Materializes deferred 2-key packed or compact-own probe arrays on CPU if a GPU fused join fell back to CPU."""
+    if keys.pk_addr != 0:
+        return
+    if keys.own_pcol >= 0 and keys.pack2_col0 < 0:
+        var np = pt.rows()
+        var cv = pt.col_view(keys.own_pcol)
+        if cv.elem_bytes() == 8:
+            keys.pk_addr = cv.addr
+        else:
+            keys.pkeys = List[Int64](unsafe_uninit_length=np)
+            _copy_view_to_i64_par(cv, Int(keys.pkeys.unsafe_ptr()), np, threads)
+            keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
+        return
+    if keys.pack2_col0 < 0:
         return
     var np = pt.rows()
     keys.pkeys = List[Int64](unsafe_uninit_length=np)
@@ -371,8 +433,8 @@ def materialize_probe_pack2(mut keys: JoinKeys, pt: SharedTable, threads: Int = 
         keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
         keys.po_addr = Int(keys.pok.unsafe_ptr())
         return
-    var s0 = Int(pt.values(keys.pack2_col0).unsafe_ptr())
-    var s1 = Int(pt.values(keys.pack2_col1).unsafe_ptr())
+    var cv0 = pt.col_view(keys.pack2_col0)
+    var cv1 = pt.col_view(keys.pack2_col1)
     var lo0 = keys.pack2_lo0
     var sp0 = keys.pack2_span0
     var lo1 = keys.pack2_lo1
@@ -382,13 +444,11 @@ def materialize_probe_pack2(mut keys: JoinKeys, pt: SharedTable, threads: Int = 
     var TP = max(1, min(threads if threads > 0 else core_count(), np // 65536 + 1))
 
     def work(t: Int) {imm}:
-        var c0 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=s0)
-        var c1 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=s1)
         var a = np * t // TP
         var b = np * (t + 1) // TP
         for i in range(a, b):
-            var d0 = UInt64(c0[i] - lo0)
-            var d1 = UInt64(c1[i] - lo1)
+            var d0 = UInt64(cv0.get(i) - lo0)
+            var d1 = UInt64(cv1.get(i) - lo1)
             if d0 >= sp0 or d1 >= sp1:
                 pk[i] = 0
                 po[i] = 0
@@ -412,9 +472,24 @@ def normalize_keys(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: Li
         var ps = pt.scale(pcols[0])
         var numeric = kind == INT.value or kind == DECIMAL.value
         if (numeric and bs == ps) or kind == DATE.value or kind == TIMESTAMP.value or kind == BOOL.value:
-            # the key is the column itself: no pass over the rows, only the NULL flags (when there are any)
-            keys.bk_addr = Int(bt.values(bcols[0]).unsafe_ptr())
-            keys.pk_addr = Int(pt.values(pcols[0]).unsafe_ptr())
+            # the key is the column itself (zero-copy when 8-byte; parallel widen if compact on host, deferred if GPU-resident probe)
+            var bv = bt.col_view(bcols[0])
+            if bv.elem_bytes() == 8:
+                keys.bk_addr = bv.addr
+            else:
+                keys.bkeys = List[Int64](unsafe_uninit_length=bt.rows())
+                _copy_view_to_i64_par(bv, Int(keys.bkeys.unsafe_ptr()), bt.rows(), threads)
+                keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
+            keys.own_pcol = pcols[0]
+            var pv = pt.col_view(pcols[0])
+            if pv.elem_bytes() == 8:
+                keys.pk_addr = pv.addr
+            elif defer_probe_pack2:
+                keys.pk_addr = 0
+            else:
+                keys.pkeys = List[Int64](unsafe_uninit_length=pt.rows())
+                _copy_view_to_i64_par(pv, Int(keys.pkeys.unsafe_ptr()), pt.rows(), threads)
+                keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
             keys.bo_addr = _ok_bytes(bt, bcols[0], keys.bok)
             keys.po_addr = _ok_bytes(pt, pcols[0], keys.pok)
             keys.layout = "one key (the column itself)"
@@ -579,7 +654,13 @@ def make_key_plan(bt: SharedTable, ps: SharedTable, bcols: List[Int], pcols: Lis
         if (numeric and bt.scale(bcols[0]) == ps.scale(pcols[0])) or kind == DATE.value or kind == TIMESTAMP.value or kind == BOOL.value:
             plan.own = True
             plan.layout = "one key (the column itself)"
-            keys.bk_addr = Int(bt.values(bcols[0]).unsafe_ptr())
+            var bv = bt.col_view(bcols[0])
+            if bv.elem_bytes() == 8:
+                keys.bk_addr = bv.addr
+            else:
+                keys.bkeys = List[Int64](unsafe_uninit_length=bt.rows())
+                _copy_view_to_i64_par(bv, Int(keys.bkeys.unsafe_ptr()), bt.rows(), 0)
+                keys.bk_addr = Int(keys.bkeys.unsafe_ptr())
             keys.bo_addr = _ok_bytes(bt, bcols[0], keys.bok)
             plan.kinds.append(kind)
             return plan^
@@ -669,7 +750,13 @@ def probe_chunk_keys(plan: KeyPlan, chunk: SharedTable, pcols: List[Int], mut ke
     `keys`)."""
     var n = chunk.rows()
     if plan.own:
-        keys.pk_addr = Int(chunk.values(pcols[0]).unsafe_ptr())
+        var pv = chunk.col_view(pcols[0])
+        if pv.elem_bytes() == 8:
+            keys.pk_addr = pv.addr
+        else:
+            keys.pkeys = List[Int64](unsafe_uninit_length=n)
+            _copy_view_to_i64_par(pv, Int(keys.pkeys.unsafe_ptr()), n, 0)
+            keys.pk_addr = Int(keys.pkeys.unsafe_ptr())
         keys.po_addr = _ok_bytes(chunk, pcols[0], keys.pok)
         return
     keys.pok = List[UInt8](length=n, fill=1)
@@ -677,14 +764,14 @@ def probe_chunk_keys(plan: KeyPlan, chunk: SharedTable, pcols: List[Int], mut ke
     for j in range(plan.nk):
         var kind = plan.kinds[j]
         var pv = List[Int64](length=n, fill=0)
-        var src = chunk.values(pcols[j]).unsafe_ptr()
-        var valid = _valid_bits(chunk, pcols[j])
+        var cv = chunk.col_view(pcols[j])
+        var valid = cv.validity
         var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
         for i in range(n):
             if valid != 0 and (bits[i >> 3] >> UInt8(i & 7)) & 1 == 0:
                 keys.pok[i] = 0
                 continue
-            var v = src[i]
+            var v = cv.get(i)
             if kind == FLOAT.value:
                 pv[i] = float_key(v)
             elif kind == TEXT.value:
@@ -848,7 +935,8 @@ struct JoinSide(Movable):
         return self.kept
 
 
-def _copy_i64_par(src: Int, dst: Int, n: Int, threads: Int):
+def _copy_view_to_i64_par(cv: ColumnView, dst: Int, n: Int, threads: Int):
+    """W6.3a: copies `n` elements of `cv` widened to Int64 into `dst` in parallel."""
     if n <= 0:
         return
     var tasks = max(1, min(threads if threads > 0 else core_count(), n // 65536 + 1))
@@ -857,29 +945,49 @@ def _copy_i64_par(src: Int, dst: Int, n: Int, threads: Int):
         var a = n * t // tasks
         var b = n * (t + 1) // tasks
         if b > a:
-            _ = external_call["memcpy", Int](dst + a * 8, src + a * 8, (b - a) * 8)
+            cv.copy_range_to_i64(a, b - a, dst + a * 8)
 
     par_n(work, tasks, tasks)
 
 
-def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a: Int, threads: Int, may_be_neg: Bool = True):
+def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a: Int, threads: Int, may_be_neg: Bool = True, src_dt: Int32 = COL_DT_I64):
     """dst[i] = src[rows[i]] (and the NULL byte from the validity bits), over slices of the rows in parallel. A row number of -1 (a LEFT join's
     unmatched row) is a NULL: the value 0 and a NULL byte."""
     var tasks = max(1, min(threads if threads > 0 else core_count(), n // 32768 + 1))
+    var dt_lo = src_dt & 255
 
     def work(t: Int) {imm}:
-        var s = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=src)
         var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=rows_a)
         var dst = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=dst_a)
         var a = n * t // tasks
         var b = n * (t + 1) // tasks
-        if may_be_neg:
-            for i in range(a, b):
-                var r = Int(rows[i])
-                dst[i] = s[r] if r >= 0 else 0
+        if dt_lo == COL_DT_U8:
+            var s = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=src)
+            if may_be_neg:
+                for i in range(a, b):
+                    var r = Int(rows[i])
+                    dst[i] = Int64(s[r]) if r >= 0 else 0
+            else:
+                for i in range(a, b):
+                    dst[i] = Int64(s[Int(rows[i])])
+        elif dt_lo == COL_DT_I32:
+            var s = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=src)
+            if may_be_neg:
+                for i in range(a, b):
+                    var r = Int(rows[i])
+                    dst[i] = Int64(s[r]) if r >= 0 else 0
+            else:
+                for i in range(a, b):
+                    dst[i] = Int64(s[Int(rows[i])])
         else:
-            for i in range(a, b):
-                dst[i] = s[Int(rows[i])]
+            var s = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=src)
+            if may_be_neg:
+                for i in range(a, b):
+                    var r = Int(rows[i])
+                    dst[i] = s[r] if r >= 0 else 0
+            else:
+                for i in range(a, b):
+                    dst[i] = s[Int(rows[i])]
         if nul_a != 0:
             var nd = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=nul_a)
             var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
@@ -913,9 +1021,10 @@ def gather_join(left: JoinSide, right: JoinSide, pairs: JoinPairs, left_builds: 
             var kind = sd.table.kind(c)
             var col = t.add_column(names[at] if len(names) > 0 else _unique_name(t, sd.table.name(c)), kind, scale=sd.table.scale(c))
             at += 1
+            var cv = sd.table.col_view(c)
             var vals = List[Int64](unsafe_uninit_length=n)
             if is_ident:
-                _copy_i64_par(Int(sd.table.values(c).unsafe_ptr()), Int(vals.unsafe_ptr()), n, threads)
+                _copy_view_to_i64_par(cv, Int(vals.unsafe_ptr()), n, threads)
                 t.cols[col].values = vals^
                 if sd.table.null_count(c) > 0:
                     t.cols[col].validity = sd.table._table[].cols[c].validity.copy()
@@ -925,8 +1034,8 @@ def gather_join(left: JoinSide, right: JoinSide, pairs: JoinPairs, left_builds: 
             else:
                 var has_nulls = sd.table.null_count(c) > 0 or (outer and is_build)       # outer: the build side's columns hold NULLs for unmatched rows
                 var nul = List[UInt8](length=n if has_nulls else 0, fill=0)
-                _gather_column(Int(sd.table.values(c).unsafe_ptr()), _valid_bits(sd.table, c), rows_a, n, Int(vals.unsafe_ptr()),
-                               Int(nul.unsafe_ptr()) if has_nulls else 0, threads, outer and is_build)
+                _gather_column(cv.addr, cv.validity, rows_a, n, Int(vals.unsafe_ptr()),
+                               Int(nul.unsafe_ptr()) if has_nulls else 0, threads, outer and is_build, cv.dtype)
                 if kind == TEXT:                                          # the side's whole dictionary, codes unchanged (shared, not copied)
                     t.share_dictionary(col, sd.table, c)
                 _fill_column_owned(t.cols[col], vals^, nul^)
@@ -1040,8 +1149,9 @@ def compact_side(side: JoinSide, threads: Int) raises -> JoinSide:
         var vals = List[Int64](unsafe_uninit_length=m)
         var has_nulls = side.table.null_count(c) > 0
         var nul = List[UInt8](length=m if has_nulls else 0, fill=0)
-        _gather_column(Int(side.table.values(c).unsafe_ptr()), _valid_bits(side.table, c), Int(rows.unsafe_ptr()), m, Int(vals.unsafe_ptr()),
-                       Int(nul.unsafe_ptr()) if has_nulls else 0, threads)
+        var cv = side.table.col_view(c)
+        _gather_column(cv.addr, cv.validity, Int(rows.unsafe_ptr()), m, Int(vals.unsafe_ptr()),
+                       Int(nul.unsafe_ptr()) if has_nulls else 0, threads, True, cv.dtype)
         if kind == TEXT:
             out.share_dictionary(col, side.table, c)
         _fill_column_owned(out.cols[col], vals^, nul^)
@@ -1203,8 +1313,9 @@ def compact_side_from_bitmask(table: SharedTable, src_cols: List[Int], src_key_c
         var has_nulls = table.null_count(c) > 0
         var nul = List[UInt8](length=m if has_nulls else 0, fill=0)
         if m > 0:
-            _gather_column(Int(table.values(c).unsafe_ptr()), _valid_bits(table, c), Int(rows.unsafe_ptr()), m, Int(vals.unsafe_ptr()),
-                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads)
+            var cv = table.col_view(c)
+            _gather_column(cv.addr, cv.validity, Int(rows.unsafe_ptr()), m, Int(vals.unsafe_ptr()),
+                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads, True, cv.dtype)
         if kind == TEXT:
             out.share_dictionary(col, table, c)
         _fill_column_owned(out.cols[col], vals^, nul^)
@@ -1230,8 +1341,9 @@ def gather_rows_table(table: SharedTable, src_cols: List[Int], pick: JoinPairs, 
         var has_nulls = table.null_count(c) > 0
         var nul = List[UInt8](length=m if has_nulls else 0, fill=0)
         if m > 0:
-            _gather_column(Int(table.values(c).unsafe_ptr()), _valid_bits(table, c), pick.probe_a, m, Int(vals.unsafe_ptr()),
-                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads, False)
+            var cv = table.col_view(c)
+            _gather_column(cv.addr, cv.validity, pick.probe_a, m, Int(vals.unsafe_ptr()),
+                           Int(nul.unsafe_ptr()) if has_nulls else 0, threads, False, cv.dtype)
         if kind == TEXT:
             out.share_dictionary(col, table, c)
         _fill_column_owned(out.cols[col], vals^, nul^)

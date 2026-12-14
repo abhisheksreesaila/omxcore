@@ -1278,7 +1278,7 @@ def _eval_where_keep(ds: Dataset, frames: SharedTable, where_sql: String,
             continue
         var dc_idx = tagged.add_vector_column(sc.name, sc.dim, scale=sc.scale) if sc.kind == VECTOR else tagged.add_column(sc.name, sc.kind, scale=sc.scale)
         ref dc = tagged.cols[dc_idx]
-        dc.values = sc.values.copy()
+        dc.copy_values_from(sc)
         dc.high = sc.high.copy()
         dc.validity = sc.validity.copy()
         dc.nulls = sc.nulls

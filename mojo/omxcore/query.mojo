@@ -2022,7 +2022,33 @@ def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) rai
         consts.append(0.0)
     var set_bytes: List[UInt8] = p.set_bytes.copy() if len(p.set_bytes) > 0 else [0]
     var set_meta: List[Int64] = p.set_meta.copy() if len(p.set_meta) > 0 else [0, 0, 0]
-    var dtypes = resolve_program_dtypes(chunks[0], p)
+    var first_nonempty = -1
+    for k in range(nc):
+        if chunks[k].rows() > 0:
+            first_nonempty = k
+            break
+    var dtypes = resolve_program_dtypes(chunks[first_nonempty], p)
+    # W6.3a: verify every non-empty chunk in the batch shares the same resolved physical dtypes; if a chunk differs, run per-chunk and merge.
+    var uniform_dt = True
+    for k in range(first_nonempty + 1, nc):
+        if chunks[k].rows() == 0:
+            continue
+        for i in range(len(p.cols)):
+            var c = p.cols[i]
+            var lo_dt = Int(p.dtypes[i]) & 255
+            if c >= 0 and c < chunks[k].columns() and (lo_dt == DT_I64 or lo_dt == 8):
+                if chunks[k].col_dtype(c) != chunks[first_nonempty].col_dtype(c):
+                    uniform_dt = False
+                    break
+        if not uniform_dt:
+            break
+    if not uniform_dt:
+        var ops = _slot_ops(p)
+        var acc = _identity_partial(p.n_slots, p.groups, ops)
+        for k in range(nc):
+            if chunks[k].rows() > 0:
+                _merge_partial(acc, _run_cpu(chunks[k], p, 0, 0, -1, 0, workers), ops, workers)
+        return acc^
     var tbl = List[Int64](capacity=nc * (2 + len(p.cols)))
     var r0 = 0
     var active = 0

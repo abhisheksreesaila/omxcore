@@ -19,7 +19,7 @@ number of threads; MIN / MAX of a FLOAT put NaN above +inf (MAX is NaN when the 
 wins); MIN / MAX of TEXT use the case-insensitive order of `Frame.permutation` (bytes break ties); nulls are skipped as SQL skips them.
 """
 from std.memory import Pointer
-from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
+from .table import SharedTable, ColumnKind, ColumnView, COL_DT_I64, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from .frame import Frame, _text_less
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import LP, BP
@@ -182,14 +182,16 @@ def _prep_table(t: SharedTable, cols: List[Int], need_seen: Bool) raises -> _Pre
         var w = len(t.dictionary(c)) if t.kind(c) == TEXT and need_seen else 0
         p.words.append(w)
         p.seen.append(List[UInt8](length=max(w, 1), fill=0))
-        p.meta.append(Int(t.values(c).unsafe_ptr()))
-        p.meta.append(t._table[].cols[c].validity_address())
+        var cv = t.col_view(c)
+        p.meta.append(cv.addr)
+        p.meta.append(cv.validity)
         p.meta.append(t.kind(c).value)
         p.meta.append(t.scale(c))
         p.meta.append(0)
         p.meta.append(0)
         p.meta.append(Int(p.seen[k].unsafe_ptr()))
         p.meta.append(w)
+        p.meta.append(Int(cv.dtype))
     return p^
 
 
@@ -272,14 +274,16 @@ def _prep_frame(f: Frame, cols: List[Int], order: List[Int], identity: Bool, a: 
             for pr in pairs:
                 p.afrom.append(pr[0])
                 p.ato.append(pr[1])
-        p.meta.append(0 if f.scan else Int(f.base.values(c).unsafe_ptr()))
-        p.meta.append(0 if f.scan else f.base._table[].cols[c].validity_address())
+        var fcv = ColumnView(0, COL_DT_I64, 0, 0) if f.scan else f.base.col_view(c)
+        p.meta.append(fcv.addr)
+        p.meta.append(fcv.validity)
         p.meta.append(kind.value)
         p.meta.append(f.base.scale(c))
         p.meta.append(len(p.afrom) - off)
         p.meta.append(off)
         p.meta.append(Int(p.seen[k].unsafe_ptr()))
         p.meta.append(w)
+        p.meta.append(Int(fcv.dtype))
     return p^
 
 
@@ -326,9 +330,9 @@ def _gather_mem(d: Int, k: Int, order: Int, lo: Int, hi: Int, vout: LP, nout: BP
     var palive = BP(unsafe_from_address=dp[6])
     var pvals = LP(unsafe_from_address=dp[7]) + k * ncrow
     var pnull = BP(unsafe_from_address=dp[8]) + k * ncrow
-    var m = NP(unsafe_from_address=dp[9]) + k * 8
-    var vals = LP(unsafe_from_address=m[0])
+    var m = NP(unsafe_from_address=dp[9]) + k * 9
     var vaddr = m[1]
+    var cv = ColumnView(m[0], Int32(m[8]), nbase, vaddr)
     var valid = BP(unsafe_from_address=vaddr)
     var na = m[4]
     var afrom = LP(unsafe_from_address=dp[10])
@@ -352,7 +356,7 @@ def _gather_mem(d: Int, k: Int, order: Int, lo: Int, hi: Int, vout: LP, nout: BP
                 vout[i] = 0
                 nout[i] = 1
             else:
-                var v = vals[r]
+                var v = cv.get(r)
                 if na > 0:
                     v = _alias_of(afrom, ato, m[5], na, v)
                 vout[i] = v
@@ -420,8 +424,8 @@ def _gather_scan(f: Frame, cols: List[Int], d: Int, order: Int, lo: Int, hi: Int
             at[gs[i]] += 1
     ref cache = f.cache[]
     for k in range(ncols):
-        var na = meta[k * 8 + 4]
-        var off = meta[k * 8 + 5]
+        var na = meta[k * 9 + 4]
+        var off = meta[k * 9 + 5]
         for g in range(groups):
             var s = counts[g]
             var e = counts[g + 1]
@@ -429,8 +433,8 @@ def _gather_scan(f: Frame, cols: List[Int], d: Int, order: Int, lo: Int, hi: Int
                 continue
             var slot = cache.fetch(f.scan.value(), g, cols[k])
             ref t = cache.tables[slot]
-            var vals = t.cols[0].values.unsafe_ptr()
-            var vaddr = t.cols[0].validity_address()
+            var cv = t.cols[0].view()
+            var vaddr = cv.validity
             var valid = BP(unsafe_from_address=vaddr)
             var start = f.starts[g]
             for q in range(s, e):
@@ -440,7 +444,7 @@ def _gather_scan(f: Frame, cols: List[Int], d: Int, order: Int, lo: Int, hi: Int
                     vout[k * n + i] = 0
                     nout[k * n + i] = 1
                 else:
-                    var v = vals[r]
+                    var v = cv.get(r)
                     if na > 0:
                         v = _alias_of(afrom, ato, off, na, v)
                     vout[k * n + i] = v
@@ -549,8 +553,8 @@ def _run_mem(p: _Prep, order: Int, a: Int, b: Int) -> Tuple[List[Int64], Int]:
                     _ = vb^
                     _ = nb^
                     return
-                _reduce(meta[k * 8 + 2], vp, np, hi - lo, LP(unsafe_from_address=ra) + (m * ncols + k) * _REC,
-                        BP(unsafe_from_address=meta[k * 8 + 6]))
+                _reduce(meta[k * 9 + 2], vp, np, hi - lo, LP(unsafe_from_address=ra) + (m * ncols + k) * _REC,
+                        BP(unsafe_from_address=meta[k * 9 + 6]))
         _ = vb^
         _ = nb^
 
@@ -587,8 +591,8 @@ def _run_scan(f: Frame, p: _Prep, order: Int, a: Int, b: Int) raises -> Tuple[Li
         if bad >= 0:
             break
         for k in range(ncols):
-            _reduce(meta[k * 8 + 2], vp + k * (hi - lo), np + k * (hi - lo), hi - lo, ra + (m * ncols + k) * _REC,
-                    BP(unsafe_from_address=meta[k * 8 + 6]))
+            _reduce(meta[k * 9 + 2], vp + k * (hi - lo), np + k * (hi - lo), hi - lo, ra + (m * ncols + k) * _REC,
+                    BP(unsafe_from_address=meta[k * 9 + 6]))
     _ = vb^
     _ = nb^
     _ = d^

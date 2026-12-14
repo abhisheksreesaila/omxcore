@@ -170,7 +170,7 @@ struct _ChunkCache(Movable):
 
 
 def _chunk_bytes(t: Table) -> Int:
-    return len(t.cols[0].values) * 8 + len(t.cols[0].validity)
+    return t.cols[0].byte_size()
 
 
 @fieldwise_init
@@ -924,7 +924,7 @@ struct Frame(Movable):
                         tbl = self.scan.value().read_group(seg, [c])^.share()
                         tc = 0
                 var some_nulls = tbl.null_count(tc) > 0
-                var vals = tbl.values(tc)
+                var cv = tbl.col_view(tc)
                 for row in range(lo, hi):
                     if row & (JOB_SORT_STEP - 1) == 0:
                         job.check()
@@ -946,7 +946,7 @@ struct Frame(Movable):
                         raw = 0
                         is_null = True
                     else:
-                        raw = vals[row - lo]
+                        raw = cv.get(row - lo)
                     if is_null:
                         nulls.append(row)
                         continue
@@ -1122,7 +1122,7 @@ struct Frame(Movable):
 def _clear_rows(mut t: Table):
     """Empties every column's values and nulls, keeping the columns and their words."""
     for c in range(len(t.cols)):
-        t.cols[c].values.clear()
+        t.cols[c].clear_values()
         t.cols[c].validity.clear()
         t.cols[c].nulls = 0
 
@@ -1140,23 +1140,24 @@ def _push(mut t: Table, c: Int, src: Table, sc: Int, row: Int, remap: List[Int64
     if src.cols[sc].is_null(row):
         t.append_null(c)
     else:
-        var v = src.cols[sc].values[row]
+        var v = src.cols[sc].get(row)
         t.append(c, remap[Int(v)] if len(remap) > 0 else v)
 
 
 def _push_run(mut dst: Column, src: Column, lo: Int, hi: Int, remap: List[Int64]):
     """Appends rows lo..hi of `src` (the file's values; text codes already the file-wide ones) to `dst`, a merged text
     code as the code it reads as. A column with no nulls so far is copied as it is."""
+    var sv = src.view()
     if src.nulls == 0 and len(dst.validity) == 0 and len(remap) == 0:
-        dst.values.reserve(len(dst.values) + hi - lo)
         for i in range(lo, hi):
-            dst.values.append(src.values[i])
+            dst.push(sv.get(i), True)
         return
     for i in range(lo, hi):
         if src.is_null(i):
             dst.push(0, False)
         else:
-            dst.push(remap[Int(src.values[i])] if len(remap) > 0 else src.values[i], True)
+            var v = sv.get(i)
+            dst.push(remap[Int(v)] if len(remap) > 0 else v, True)
 
 
 def _ascii_lower(b: UInt8) -> UInt8:

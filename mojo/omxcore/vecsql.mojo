@@ -406,7 +406,7 @@ def _build_groups(t: SharedTable, c: Int) raises -> GroupLayout:
     if t.is_wide(c):
         raise Error("nearest-k per group: GROUP BY a DECIMAL column holding values past int64 (`" + t.name(c) + "`) is not supported yet")
     var n = t.rows()
-    var vals = t.values(c)
+    var cv = t.col_view(c)
     var validity = t._table[].cols[c].validity.copy()
     var nullable = len(validity) > 0
     var is_float = t.kind(c) == FLOAT
@@ -416,7 +416,8 @@ def _build_groups(t: SharedTable, c: Int) raises -> GroupLayout:
     for r in range(n):
         if nullable and (validity[r >> 3] >> UInt8(r & 7)) & 1 == 0:
             continue
-        var v = float_key(vals[r]) if is_float else vals[r]
+        var raw = cv.get(r)
+        var v = float_key(raw) if is_float else raw
         lo = min(lo, v)
         hi = max(hi, v)
     var null_id = -1
@@ -431,7 +432,8 @@ def _build_groups(t: SharedTable, c: Int) raises -> GroupLayout:
                     next += 1
                 ids[r] = Int32(null_id)
                 continue
-            var v = float_key(vals[r]) if is_float else vals[r]
+            var raw = cv.get(r)
+            var v = float_key(raw) if is_float else raw
             var at = Int(v - lo)
             if slot[at] < 0:
                 slot[at] = Int32(next)
@@ -446,7 +448,8 @@ def _build_groups(t: SharedTable, c: Int) raises -> GroupLayout:
                     next += 1
                 ids[r] = Int32(null_id)
                 continue
-            var v = float_key(vals[r]) if is_float else vals[r]
+            var raw = cv.get(r)
+            var v = float_key(raw) if is_float else raw
             var g = seen.get(v, -1)
             if g < 0:
                 g = next
@@ -760,7 +763,7 @@ def _shadow_without_vecs(t: SharedTable) raises -> Table:
         else:
             var oc = out.add_column(sc.name, sc.kind, scale=sc.scale)
             ref dc = out.cols[oc]
-            dc.values = sc.values.copy()
+            dc.copy_values_from(sc)
             dc.high = sc.high.copy()
             dc.validity = sc.validity.copy()
             dc.nulls = sc.nulls
@@ -1144,7 +1147,8 @@ def _compute_vec_agg_for_group(t: SharedTable, spec: _VecAggSpec, rows: List[Int
                     sub_rows.append(List[Int]())
                 sg = null_sub
             else:
-                var kv = float_key(gc.values[r]) if g_float else gc.values[r]
+                var raw = gc.get(r)
+                var kv = float_key(raw) if g_float else raw
                 sg = sub_map.get(kv, -1)
                 if sg < 0:
                     sg = len(sub_rows)

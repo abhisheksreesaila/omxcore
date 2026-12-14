@@ -20,6 +20,7 @@ that any number of sessions copy without copying the columns.
 """
 from std.atomic import Atomic
 from std.collections import Dict
+from std.ffi import external_call
 from std.memory import ArcPointer
 from .vgroups import GroupCache
 
@@ -115,6 +116,36 @@ struct ColumnView(ImplicitlyCopyable):
         var bits = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.validity)
         return (bits[row >> 3] >> UInt8(row & 7)) & 1 == 0
 
+    def copy_range_to_i64(self, start: Int, count: Int, dst_addr: Int):
+        """W6.3a: copies `count` rows starting at `start` into `dst_addr` widened to Int64."""
+        if count <= 0:
+            return
+        var lo = self.dtype & 255
+        if lo == COL_DT_U8:
+            var src = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.addr) + start
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst_addr)
+            for i in range(count):
+                dst[i] = Int64(src[i])
+        elif lo == COL_DT_I32:
+            var src = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.addr) + start
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst_addr)
+            for i in range(count):
+                dst[i] = Int64(src[i])
+        elif lo == COL_DT_F32:
+            var src = UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=self.addr) + start
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst_addr)
+            for i in range(count):
+                dst[i] = Int64(Float64(src[i]).to_bits())
+        else:
+            _ = external_call["memcpy", Int](dst_addr, self.addr + start * 8, count * 8)
+
+    def to_i64_list(self) -> List[Int64]:
+        """W6.3a: returns a widened Int64 copy of all `self.rows` values."""
+        var out = List[Int64](unsafe_uninit_length=self.rows)
+        if self.rows > 0:
+            self.copy_range_to_i64(0, self.rows, Int(out.unsafe_ptr()))
+        return out^
+
 
 struct WordDict(Movable):
     """A TEXT column's dictionary: the words by code and the code of each word. Columns hold it through an `ArcPointer`, so a table made from another's
@@ -173,6 +204,20 @@ struct Column(Movable):
     def view(self) -> ColumnView:
         """Physical descriptor of this column's data buffer and validity bitmap."""
         return ColumnView(Int(self.values.unsafe_ptr()), self.data_dtype(), self.row_count(), self.validity_address())
+
+    def copy_values_from(mut self, src: Column):
+        """W6.3a: copies `src`'s physical value buffer into this unshared column."""
+        self.values = src.values.copy()
+        self.ndv_cache = -1
+
+    def clear_values(mut self):
+        """W6.3a: clears this column's physical value buffer."""
+        self.values.clear()
+        self.ndv_cache = -1
+
+    def byte_size(self) -> Int:
+        """W6.3a: resident byte footprint of this column's values and validity bitmap."""
+        return self.row_count() * col_elem_bytes(self.data_dtype()) + len(self.validity)
 
     def push(mut self, value: Int64, valid: Bool):
         self.ndv_cache = -1

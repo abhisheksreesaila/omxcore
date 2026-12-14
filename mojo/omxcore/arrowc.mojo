@@ -337,13 +337,31 @@ def _column_array(a: Int, t: SharedTable, c: Int, start: Int, n: Int) raises:
     var nulls = _nulls(t, c, start, n)
     var vmap = t._table[].cols[c].validity_address() if nulls > 0 else 0       # the engine's bitmap (read only)
     var keep = Optional[SharedTable](t)
+    var cv = t.col_view(c)
     if (k == INT and not _wide(t, c)) or k == TIMESTAMP or k == FLOAT or k == TEXT:
         var b = _Blocks()
-        var data = Int(t.values(c).unsafe_ptr())
-        if data == 0:
-            data = b.alloc(16)
-        var bufs: List[Int] = [vmap, data]
-        _array(a, n, nulls, start, bufs, 0, k == TEXT, keep, b^)
+        if cv.elem_bytes() == 8:
+            var data = cv.addr
+            if data == 0:
+                data = b.alloc(16)
+            var bufs: List[Int] = [vmap, data]
+            _array(a, n, nulls, start, bufs, 0, k == TEXT, keep, b^)
+        else:
+            var valid = 0
+            var shared = nulls > 0 and start % 8 == 0
+            if nulls > 0:
+                if shared:
+                    valid = vmap + start // 8
+                else:
+                    valid = b.alloc((n + 7) // 8)
+                    for i in range(n):
+                        if not t.is_null(c, start + i):
+                            _bit(valid, i)
+            var data = b.alloc(max(8 * n, 16))
+            if n > 0:
+                cv.copy_range_to_i64(start, n, data)
+            var bufs: List[Int] = [valid, data]
+            _array(a, n, nulls, 0, bufs, 0, k == TEXT, keep if shared else None, b^)
         if k == TEXT:
             _dictionary(_get(a, _A_DICTIONARY), t, c)
         return
@@ -370,23 +388,22 @@ def _column_array(a: Int, t: SharedTable, c: Int, start: Int, n: Int) raises:
             for i in range(n):
                 if not t.is_null(c, start + i):
                     _bit(valid, i)
-    var v = t.values(c)
     var data: Int
     if k == BOOL:
         data = b.alloc((n + 7) // 8)
         for i in range(n):
-            if v[start + i] != 0:
+            if cv.get(start + i) != 0:
                 _bit(data, i)
     elif k == DATE:
         data = b.alloc(4 * n)
         var o = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=data)
         for i in range(n):
-            o[i] = Int32(v[start + i])
+            o[i] = Int32(cv.get(start + i))
     else:                                                                     # DECIMAL, a wide INT / DECIMAL: decimal128
         data = b.alloc(16 * n)
         var o = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data)
         for i in range(n):
-            o[2 * i] = v[start + i]
+            o[2 * i] = cv.get(start + i)
             o[2 * i + 1] = t.get_high(c, start + i)
     var bufs: List[Int] = [valid, data]
     _array(a, n, nulls, 0, bufs, 0, False, keep if shared else None, b^)
@@ -541,7 +558,7 @@ def column_data(t: SharedTable, c: Int) -> Int:
         return 0                                                     # the header's promise: NULL for a column with no rows (capacity aside)
     if t.kind(c) == VECTOR:
         return Int(t.vectors(c).unsafe_ptr())
-    return Int(t.values(c).unsafe_ptr())
+    return t.col_view(c).addr
 
 
 # ---- import (F-241): an ArrowArrayStream into a Table ------------------------------------------------------------------

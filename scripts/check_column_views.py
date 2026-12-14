@@ -22,29 +22,26 @@ PAT = re.compile(r"\.values\b")
 # Migrated files (`gpu.mojo`, `jfront.mojo`, `kargs.mojo`, `rows.mojo`, and any new file) must stay at 0.
 # As W6.3 migrates legacy callers to `ColumnView` / builders, lower these caps — never raise them.
 ALLOWLIST = {
-    "mojo/omxcore/arrowc.mojo": 8,
-    "mojo/omxcore/asof.mojo": 17,
-    "mojo/omxcore/asof_sql.mojo": 7,
-    "mojo/omxcore/blocks.mojo": 3,
-    "mojo/omxcore/csv.mojo": 3,
-    "mojo/omxcore/csvscan.mojo": 1,
-    "mojo/omxcore/exec.mojo": 1,      # _fill_column unshared output builder
-    "mojo/omxcore/frame.mojo": 10,
-    "mojo/omxcore/joincore.mojo": 19,
-    "mojo/omxcore/joinq.mojo": 2,
-    "mojo/omxcore/parquet.mojo": 60,
-    "mojo/omxcore/post.mojo": 1,
-    "mojo/omxcore/postwide.mojo": 3,
-    "mojo/omxcore/query.mojo": 4,     # QueryResult.values + unshared scratch builders
-    "mojo/omxcore/robot/export.mojo": 9,
-    "mojo/omxcore/robot/index.mojo": 6,
-    "mojo/omxcore/robot/loader.mojo": 4,
-    "mojo/omxcore/robot/readers/lerobot.mojo": 10,
-    "mojo/omxcore/robot/readers/mcap.mojo": 5,
-    "mojo/omxcore/sqlexec.mojo": 2,   # unshared Table concat builder
-    "mojo/omxcore/vecsql.mojo": 10,
-    "mojo/omxcore/window.mojo": 6,
-    "mojo/omxcore/winsql.mojo": 5,
+    "mojo/omxcore/arrowc.mojo": 5,           # Arrow import unshared column builders
+    "mojo/omxcore/asof.mojo": 8,             # unshared output builders
+    "mojo/omxcore/asof_sql.mojo": 5,         # unshared row-id / joined output builders
+    "mojo/omxcore/csv.mojo": 3,              # CSV reader unshared output builders
+    "mojo/omxcore/csvscan.mojo": 1,          # CSV scan unshared output builder
+    "mojo/omxcore/exec.mojo": 1,             # _fill_column unshared output builder
+    "mojo/omxcore/joincore.mojo": 3,         # unshared output builders
+    "mojo/omxcore/joinq.mojo": 2,            # unshared output builders
+    "mojo/omxcore/parquet.mojo": 54,         # Parquet reader builders + _ChunkMeta/_Page `.values` fields
+    "mojo/omxcore/post.mojo": 1,             # unshared output builder
+    "mojo/omxcore/postwide.mojo": 3,         # unshared wide-result rank rewrite
+    "mojo/omxcore/query.mojo": 4,            # QueryResult.values + unshared scratch builders
+    "mojo/omxcore/robot/export.mojo": 5,     # unshared take_rows output rewrite
+    "mojo/omxcore/robot/index.mojo": 1,      # unshared capacity reserve
+    "mojo/omxcore/robot/loader.mojo": 2,     # unshared row-id builder
+    "mojo/omxcore/robot/readers/mcap.mojo": 5,  # unshared take_rows output rewrite
+    "mojo/omxcore/sqlexec.mojo": 1,          # unshared Table concat builder
+    "mojo/omxcore/vecsql.mojo": 5,           # unshared output builders
+    "mojo/omxcore/window.mojo": 2,           # unshared window output swap
+    "mojo/omxcore/winsql.mojo": 5,           # unshared wide-window rank rewrite
 }
 
 

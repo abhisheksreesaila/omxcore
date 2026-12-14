@@ -1568,6 +1568,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
             for s in range(n_stages):
                 var m_arc = fj.stream.value()[].stages[s].map if is_stream else (fj.stages[s].map if is_star else fj.map)
                 ref m = m_arc[]
+                var own_pc_s = -1 if is_stream else (fj.stages[s].keys.own_pcol if is_star else fj.keys.own_pcol)
                 var pk_addr_s = 0 if is_stream else (fj.stages[s].keys.pk_addr if is_star else fj.keys.pk_addr)
                 var po_addr_s = 0 if is_stream else (fj.stages[s].keys.po_addr if is_star else fj.keys.po_addr)
                 var p2_c0 = -1 if is_stream else (fj.stages[s].keys.pack2_col0 if is_star else fj.keys.pack2_col0)
@@ -1610,12 +1611,17 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     pk2_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c1))
                 else:
                     var matched_col = -1
-                    for c in range(probe.columns()):
-                        if pk_addr_s == probe.col_view(c).addr:
-                            pk_dev = g.dt.value().data_address(c)
-                            pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
-                            matched_col = c
-                            break
+                    if own_pc_s >= 0 and own_pc_s < probe.columns():
+                        pk_dev = g.dt.value().data_address(own_pc_s)
+                        pk_dt = _pk_dt_code(g.dt.value().col_dtype(own_pc_s))
+                        matched_col = own_pc_s
+                    else:
+                        for c in range(probe.columns()):
+                            if pk_addr_s == probe.col_view(c).addr:
+                                pk_dev = g.dt.value().data_address(c)
+                                pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
+                                matched_col = c
+                                break
                     if pk_dev == 0 and pk_addr_s != 0 and probe.rows() > 0:
                         var pkb = ctx.enqueue_create_buffer[DType.int64](probe.rows())
                         ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
@@ -1944,6 +1950,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                 for s in range(n_stages):
                     var m_arc = fjv.stream.value()[].stages[s].map if is_stream else (fjv.stages[s].map if is_star else fjv.map)
                     ref m = m_arc[]
+                    var own_pc_s = -1 if is_stream else (fjv.stages[s].keys.own_pcol if is_star else fjv.keys.own_pcol)
                     var pk_addr_s = 0 if is_stream else (fjv.stages[s].keys.pk_addr if is_star else fjv.keys.pk_addr)
                     var po_addr_s = 0 if is_stream else (fjv.stages[s].keys.po_addr if is_star else fjv.keys.po_addr)
                     var p2_c0 = -1 if is_stream else (fjv.stages[s].keys.pack2_col0 if is_star else fjv.keys.pack2_col0)
@@ -1986,12 +1993,17 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                         pk2_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c1))
                     else:
                         var matched_col = -1
-                        for c in range(chunk.columns()):
-                            if pk_addr_s == chunk.col_view(c).addr:
-                                pk_dev = g.dt.value().data_address(c)
-                                pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
-                                matched_col = c
-                                break
+                        if own_pc_s >= 0 and own_pc_s < chunk.columns():
+                            pk_dev = g.dt.value().data_address(own_pc_s)
+                            pk_dt = _pk_dt_code(g.dt.value().col_dtype(own_pc_s))
+                            matched_col = own_pc_s
+                        else:
+                            for c in range(chunk.columns()):
+                                if pk_addr_s == chunk.col_view(c).addr:
+                                    pk_dev = g.dt.value().data_address(c)
+                                    pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
+                                    matched_col = c
+                                    break
                         if pk_dev == 0 and pk_addr_s != 0 and chunk.rows() > 0:
                             var pkb = ctx.enqueue_create_buffer[DType.int64](chunk.rows())
                             ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
@@ -3002,9 +3014,10 @@ def _sample_table(t: SharedTable, need: List[Bool]) -> Optional[SharedTable]:
             var vals = List[Int64](unsafe_uninit_length=m)
             var at = 0
             ref src = t._table[].cols[c]
+            var sv = src.view()
             for st in starts:
                 var k = min(COUNT_SAMPLE_BLOCK, n - st)
-                _ = external_call["memcpy", Int](Int(vals.unsafe_ptr()) + at * 8, Int(src.values.unsafe_ptr()) + st * 8, k * 8)
+                sv.copy_range_to_i64(st, k, Int(vals.unsafe_ptr()) + at * 8)
                 at += k
             out.cols[oc].values = vals^
             if len(src.validity) > 0:

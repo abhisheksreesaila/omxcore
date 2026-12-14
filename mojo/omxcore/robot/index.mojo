@@ -379,7 +379,7 @@ struct MomentIndex(Movable):
             ref sc = old._table[].cols[src_cols[i]]
             var oc = t.add_vector_column(names[i], dim) if i == 6 else t.add_column(names[i], sc.kind, scale=sc.scale)
             ref dc = t.cols[oc]
-            dc.values = sc.values.copy()
+            dc.copy_values_from(sc)
             dc.validity = sc.validity.copy()
             dc.nulls = sc.nulls
             if sc.kind == TEXT:
@@ -471,7 +471,7 @@ struct MomentIndex(Movable):
             ref sc = old._table[].cols[src_cols[i]]
             var oc = t.add_vector_column(names[i], self.dim) if i == 6 else t.add_column(names[i], sc.kind, scale=sc.scale)
             ref dc = t.cols[oc]
-            dc.values = sc.values.copy()
+            dc.copy_values_from(sc)
             dc.validity = sc.validity.copy()
             dc.nulls = sc.nulls
             if sc.kind == TEXT:
@@ -581,7 +581,7 @@ struct MomentIndex(Movable):
                 dc.dict = sc.dict
             dc.values = List[Int64](capacity=len(keep))
             for r in keep:
-                dc.push(sc.values[r], not sc.is_null(r))
+                dc.push(sc.get(r), not sc.is_null(r))
             if sc.kind == VECTOR:
                 dc.vecs = List[Float32](capacity=len(keep) * sc.dim)
                 var p = sc.vecs.unsafe_ptr()
