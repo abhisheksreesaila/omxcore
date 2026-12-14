@@ -381,3 +381,12 @@ def test_w60b_stream_auto_decoded_size_branch(tmp_path: Path):
     assert rc_m == 0, f"mx failed: {data_m} {stderr_m}"
     assert data_m["rows"] == [[n]]
     assert any("read into memory" in nt for nt in data_m.get("notes", [])), data_m.get("notes")
+
+
+def test_w61_column_view_guard():
+    """W6.1 CI guard: no new raw `.values` accesses outside table.mojo and the shrinking allowlist."""
+    p = subprocess.run(
+        ["python3", str(ROOT / "scripts/check_column_views.py")],
+        capture_output=True, text=True, check=False,
+    )
+    assert p.returncode == 0, f"check_column_views.py failed:\n{p.stdout}\n{p.stderr}"

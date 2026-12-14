@@ -31,7 +31,7 @@ Semantics, as the app's stand-in (mojoui frame_gpu.group_sum), plus nulls:
 from std.time import perf_counter_ns
 from std.atomic import Atomic
 from std.memory import Pointer
-from .table import SharedTable, Table, TEXT, FLOAT, INT, DECIMAL, DATE, BOOL, VECTOR, TIMESTAMP
+from .table import SharedTable, Table, TEXT, FLOAT, INT, DECIMAL, DATE, BOOL, VECTOR, TIMESTAMP, COL_DT_I64
 from .parquet import ParquetScan, _GroupPlan, _GroupReader, _open_plan, _copy_bits, _count_bits
 from .frame import Frame, Overlay, _eval_row, _eval_row_t
 from .expr import (MAX_QUANTILE_BINS, Expr, Node, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST,
@@ -1910,6 +1910,20 @@ def cpu_code(p: Program) -> List[Int32]:
     return code^
 
 
+def resolve_program_dtypes(t: SharedTable, p: Program) -> List[Int32]:
+    """W6.1: resolves `p.dtypes` against the table's physical column dtypes (preserving high bits for encoded dtypes)."""
+    var dtypes = p.dtypes.copy()
+    var n = t.columns()
+    for i in range(len(p.cols)):
+        var c = p.cols[i]
+        var lo_dt = Int(dtypes[i]) & 255
+        if c >= 0 and c < n and (lo_dt == DT_I64 or lo_dt == 8):
+            dtypes[i] = (dtypes[i] & ~Int32(255)) | t.col_dtype(c)
+    if len(dtypes) == 0:
+        dtypes.append(COL_DT_I64)
+    return dtypes^
+
+
 def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: Int = -1, ctl_addr: Int = 0, workers: Int = 0) raises -> QueryResult:
     """The kernel over rows [start, end) (all by default). `ctl_addr`: the control block of a holistic query
     (`_mat_hook`), whose pairs the kernel materializes while it aggregates."""
@@ -1928,16 +1942,14 @@ def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: In
     var tbl: List[Int64] = [0, Int64(n)]
     for c in p.cols:
         if c >= 0:
-            tbl.append(Int64(Int(t.values(c).unsafe_ptr())))
+            tbl.append(Int64(t.col_view(c).addr))
         elif c == -1_000_000 or c == -5_000_000:
             tbl.append(0)
         elif c == -4_000_000:
             tbl.append(Int64(mask_addr))
         else:
-            tbl.append(Int64(t._table[].cols[-1 - c].validity_address()))
-    var dtypes = p.dtypes.copy()
-    if len(dtypes) == 0:
-        dtypes.append(DT_I64)
+            tbl.append(Int64(t.col_view(-1 - c).validity))
+    var dtypes = resolve_program_dtypes(t, p)
     var out_vals = List[Float64](length=p.n_slots * p.groups, fill=0.0)
     var out_cnt = List[Int64](length=p.groups, fill=0)
     var threads = workers if workers > 0 else core_count()
@@ -1982,9 +1994,7 @@ def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) rai
         consts.append(0.0)
     var set_bytes: List[UInt8] = p.set_bytes.copy() if len(p.set_bytes) > 0 else [0]
     var set_meta: List[Int64] = p.set_meta.copy() if len(p.set_meta) > 0 else [0, 0, 0]
-    var dtypes = p.dtypes.copy()
-    if len(dtypes) == 0:
-        dtypes.append(DT_I64)
+    var dtypes = resolve_program_dtypes(chunks[0], p)
     var tbl = List[Int64](capacity=nc * (2 + len(p.cols)))
     var r0 = 0
     var active = 0
@@ -2001,13 +2011,14 @@ def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) rai
                 if (Int(p.dtypes[i]) & 255) == 7:
                     tbl.append(0)
                 else:
-                    tbl.append(Int64(Int(chunks[k].values(c).unsafe_ptr()) - r0 * 8))
+                    var cv = chunks[k].col_view(c)
+                    tbl.append(Int64(cv.addr - r0 * cv.elem_bytes()))
             elif c == -1_000_000:
                 tbl.append(Int64(-r0))
             elif c == -5_000_000 or c == -4_000_000:
                 tbl.append(0)
             else:
-                tbl.append(Int64(chunks[k]._table[].cols[-1 - c].validity_address()))
+                tbl.append(Int64(chunks[k].col_view(-1 - c).validity))
         r0 = r1
         active += 1
     var out_vals = List[Float64](length=max(p.n_slots * p.groups, 1), fill=0.0)

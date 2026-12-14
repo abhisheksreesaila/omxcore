@@ -15,7 +15,7 @@ min / max combine; hashed groups merge by key) folds into one.
 """
 from std.time import perf_counter_ns
 from std.math import exp, log
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
@@ -1244,17 +1244,17 @@ def _sample_col_max_abs(t: SharedTable, c: Int) -> Int128:
     var n = t.rows()
     if n <= 0 or c < 0 or c >= t.columns():
         return Int128(0)
-    var vals = t.values(c).unsafe_ptr()
+    var cv = t.col_view(c)
     var step = max(n // 1024, 1)
     var best = Int128(0)
     var i = 0
     while i < n:
-        var v = Int128(vals[i])
+        var v = Int128(cv.get(i))
         var av = -v if v < 0 else v
         if av > best:
             best = av
         i += step
-    var last = Int128(vals[n - 1])
+    var last = Int128(cv.get(n - 1))
     var al = -last if last < 0 else last
     if al > best:
         best = al
@@ -1408,13 +1408,27 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     partner_valid[j] = pdt.value().validity_address(bc)
                     partner_dt[j] = pdt.value().col_dtype(bc)
                 else:
+                    var pv = ptbl.col_view(bc)
                     if need_pdata[j] and ptbl.rows() > 0:
-                        var b = ctx.enqueue_create_buffer[DType.int64](ptbl.rows())
-                        ctx.enqueue_copy(dst_buf=b, src_ptr=ptbl.values(bc).unsafe_ptr())
-                        partner_data[j] = Int(b.unsafe_ptr())
-                        i64_bufs.append(b^)
+                        if pv.dtype == COL_DT_U8:
+                            var b = ctx.enqueue_create_buffer[DType.uint8](ptbl.rows())
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pv.addr))
+                            partner_data[j] = Int(b.unsafe_ptr())
+                            partner_dt[j] = COL_DT_U8
+                            u8_bufs.append(b^)
+                        elif pv.dtype == COL_DT_I32:
+                            var b = ctx.enqueue_create_buffer[DType.int32](ptbl.rows())
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=pv.addr))
+                            partner_data[j] = Int(b.unsafe_ptr())
+                            partner_dt[j] = COL_DT_I32
+                            i32_bufs.append(b^)
+                        else:
+                            var b = ctx.enqueue_create_buffer[DType.int64](ptbl.rows())
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pv.addr))
+                            partner_data[j] = Int(b.unsafe_ptr())
+                            i64_bufs.append(b^)
                     if need_pvalid[j]:
-                        var va = ptbl._table[].cols[bc].validity_address()
+                        var va = pv.validity
                         if va != 0 and ptbl.rows() > 0:
                             var nb = (ptbl.rows() + 7) // 8 + 8
                             var vb = ctx.enqueue_create_buffer[DType.uint8](nb)
@@ -1497,7 +1511,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 else:
                     var matched_col = -1
                     for c in range(probe.columns()):
-                        if pk_addr_s == Int(probe.values(c).unsafe_ptr()):
+                        if pk_addr_s == probe.col_view(c).addr:
                             pk_dev = g.dt.value().data_address(c)
                             pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
                             matched_col = c
@@ -1732,11 +1746,13 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
             var cols = List[Int64]()
             var cstage = List[Int32]()
             var stages_host = List[Int64](length=max(n_stages, 1) * JOIN_STAGE_WORDS, fill=0)
+            var partner_dt_h = List[Int32]()
             if has_fj:
                 ref fjv = fj.value()[]
                 var np = len(fjv.partner)
                 var partner_data = List[Int](length=np, fill=0)
                 var partner_valid = List[Int](length=np, fill=0)
+                partner_dt_h = List[Int32](length=np, fill=COL_DT_I64)
                 var need_pdata = List[Bool](length=np, fill=False)
                 var need_pvalid = List[Bool](length=np, fill=False)
                 for i in range(len(p.cols)):
@@ -1761,14 +1777,29 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     if bdt and bdt.value().is_resident():
                         partner_data[j] = bdt.value().data_address(bc)
                         partner_valid[j] = bdt.value().validity_address(bc)
+                        partner_dt_h[j] = bdt.value().col_dtype(bc)
                     else:
+                        var bv = btbl.col_view(bc)
                         if need_pdata[j] and bn > 0:
-                            var b = ctx.enqueue_create_buffer[DType.int64](bn)
-                            ctx.enqueue_copy(dst_buf=b, src_ptr=btbl.values(bc).unsafe_ptr())
-                            partner_data[j] = Int(b.unsafe_ptr())
-                            i64_bufs.append(b^)
+                            if bv.dtype == COL_DT_U8:
+                                var b = ctx.enqueue_create_buffer[DType.uint8](bn)
+                                ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bv.addr))
+                                partner_data[j] = Int(b.unsafe_ptr())
+                                partner_dt_h[j] = COL_DT_U8
+                                u8_bufs.append(b^)
+                            elif bv.dtype == COL_DT_I32:
+                                var b = ctx.enqueue_create_buffer[DType.int32](bn)
+                                ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=bv.addr))
+                                partner_data[j] = Int(b.unsafe_ptr())
+                                partner_dt_h[j] = COL_DT_I32
+                                i32_bufs.append(b^)
+                            else:
+                                var b = ctx.enqueue_create_buffer[DType.int64](bn)
+                                ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bv.addr))
+                                partner_data[j] = Int(b.unsafe_ptr())
+                                i64_bufs.append(b^)
                         if need_pvalid[j] and bn > 0:
-                            var va = btbl._table[].cols[bc].validity_address()
+                            var va = bv.validity
                             if va != 0:
                                 var nb = (bn + 7) // 8
                                 var vb = ctx.enqueue_create_buffer[DType.uint8](nb)
@@ -1831,7 +1862,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     else:
                         var matched_col = -1
                         for c in range(chunk.columns()):
-                            if pk_addr_s == Int(chunk.values(c).unsafe_ptr()):
+                            if pk_addr_s == chunk.col_view(c).addr:
                                 pk_dev = g.dt.value().data_address(c)
                                 pk_dt = _pk_dt_code(g.dt.value().col_dtype(c))
                                 matched_col = c
@@ -1939,9 +1970,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                         if c >= fjv2.n_probe_cols:
                             var p_idx = c - fjv2.n_probe_cols
                             if p_idx < np2:
-                                var bdt2 = _find_device_table(fjv2.partner_table[p_idx], opts)
-                                if bdt2 and bdt2.value().is_resident():
-                                    dtypes[i] = (dtypes[i] & ~Int32(255)) | bdt2.value().col_dtype(fjv2.partner[p_idx])
+                                dtypes[i] = (dtypes[i] & ~Int32(255)) | partner_dt_h[p_idx]
                         elif c >= 0:
                             dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
             else:

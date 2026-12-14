@@ -60,6 +60,58 @@ comptime VEC_F64 = 64
 comptime VEC_I64 = 65
 comptime VEC_F64_C11 = 66
 
+# W6.1: physical column buffer dtypes (matching pipeline_cpu.mojo / pipeline_gpu.mojo / gpu.mojo).
+comptime COL_DT_I32: Int32 = 0
+comptime COL_DT_I64: Int32 = 1
+comptime COL_DT_F32: Int32 = 2
+comptime COL_DT_F64: Int32 = 3
+comptime COL_DT_U8: Int32 = 4
+
+
+def col_elem_bytes(dtype: Int32) -> Int:
+    """Byte width of one element in a physical column buffer."""
+    var lo = dtype & 255
+    if lo == COL_DT_U8:
+        return 1
+    if lo == COL_DT_I32 or lo == COL_DT_F32:
+        return 4
+    return 8
+
+
+struct ColumnView(ImplicitlyCopyable):
+    """W6.1: physical read-only descriptor of a column's data buffer and validity bitmap."""
+    var addr: Int
+    var dtype: Int32            # COL_DT_I32 (0), COL_DT_I64 (1), COL_DT_F64 (3), COL_DT_U8 (4)
+    var rows: Int
+    var validity: Int           # Arrow validity bitmap address, or 0 when null-free
+
+    def __init__(out self, addr: Int, dtype: Int32, rows: Int, validity: Int):
+        self.addr = addr
+        self.dtype = dtype
+        self.rows = rows
+        self.validity = validity
+
+    def elem_bytes(self) -> Int:
+        return col_elem_bytes(self.dtype)
+
+    def get(self, row: Int) -> Int64:
+        """Reads row `row` as a widened Int64 (sign-extended for Int32, zero-extended for UInt8)."""
+        var lo = self.dtype & 255
+        if lo == COL_DT_U8:
+            return Int64(UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+        if lo == COL_DT_I32:
+            return Int64(UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+        return UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=self.addr)[row]
+
+    def get_float(self, row: Int) -> Float64:
+        return Float64(from_bits=UInt64(self.get(row)))
+
+    def is_null(self, row: Int) -> Bool:
+        if self.validity == 0:
+            return False
+        var bits = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.validity)
+        return (bits[row >> 3] >> UInt8(row & 7)) & 1 == 0
+
 
 struct WordDict(Movable):
     """A TEXT column's dictionary: the words by code and the code of each word. Columns hold it through an `ArcPointer`, so a table made from another's
@@ -103,13 +155,29 @@ struct Column(Movable):
         self.ordered_rows = 0 if track else -2
         self.ndv_cache = -1
 
+    def row_count(self) -> Int:
+        """Number of rows stored in this column."""
+        return len(self.values)
+
+    def data_dtype(self) -> Int32:
+        """Physical dtype code of this column's value buffer (COL_DT_*)."""
+        return COL_DT_F64 if self.kind == FLOAT else COL_DT_I64
+
+    def get(self, row: Int) -> Int64:
+        """Reads row `row` as a widened Int64 (0 for NULL; check `is_null`)."""
+        return self.values[row]
+
+    def view(self) -> ColumnView:
+        """Physical descriptor of this column's data buffer and validity bitmap."""
+        return ColumnView(Int(self.values.unsafe_ptr()), self.data_dtype(), self.row_count(), self.validity_address())
+
     def push(mut self, value: Int64, valid: Bool):
         self.ndv_cache = -1
-        var i = len(self.values)
+        var i = self.row_count()
         if not valid:
             self.ordered_rows = -1
         elif self.ordered_rows == i:
-            if i == 0 or value >= self.values[i - 1]:
+            if i == 0 or value >= self.get(i - 1):
                 self.ordered_rows = i + 1
             else:
                 self.ordered_rows = -1
@@ -130,7 +198,7 @@ struct Column(Movable):
             return -1
         if len(self.high) > 0 or self.ordered_rows < 0:
             return 0
-        return 1 if self.ordered_rows == len(self.values) else 0
+        return 1 if self.ordered_rows == self.row_count() else 0
 
     def validity_address(self) -> Int:
         """The validity bitmap's address (Arrow layout), 0 when the column has no nulls (for the kernels)."""
@@ -201,7 +269,7 @@ struct Table(Movable):
         return False
 
     def rows(self) -> Int:
-        return len(self.cols[0].values) if len(self.cols) > 0 else 0
+        return self.cols[0].row_count() if len(self.cols) > 0 else 0
 
     def columns(self) -> Int:
         return len(self.cols)
@@ -229,14 +297,16 @@ struct Table(Movable):
     def check(self) raises:
         """Raises when the columns do not all have the same number of rows (or a wide column's upper words are not one per row, or a VECTOR's values are not dim a row)."""
         for c in range(len(self.cols)):
-            if self.cols[c].kind == VECTOR and len(self.cols[c].vecs) != len(self.cols[c].values) * self.cols[c].dim:
-                raise Error("column `" + self.cols[c].name + "` has " + _rows(len(self.cols[c].values)) + " but " + String(len(self.cols[c].vecs)) +
+            var nr = self.cols[c].row_count()
+            if self.cols[c].kind == VECTOR and len(self.cols[c].vecs) != nr * self.cols[c].dim:
+                raise Error("column `" + self.cols[c].name + "` has " + _rows(nr) + " but " + String(len(self.cols[c].vecs)) +
                             " values (a VECTOR of " + String(self.cols[c].dim) + " holds that many a row)")
-            if len(self.cols[c].high) != 0 and len(self.cols[c].high) != len(self.cols[c].values):
-                raise Error("column `" + self.cols[c].name + "` has " + _rows(len(self.cols[c].values)) + " but " + String(len(self.cols[c].high)) + " upper words")
+            if len(self.cols[c].high) != 0 and len(self.cols[c].high) != nr:
+                raise Error("column `" + self.cols[c].name + "` has " + _rows(nr) + " but " + String(len(self.cols[c].high)) + " upper words")
         for c in range(1, len(self.cols)):
-            if len(self.cols[c].values) != self.rows():
-                raise Error("column `" + self.cols[c].name + "` has " + _rows(len(self.cols[c].values)) +
+            var nr = self.cols[c].row_count()
+            if nr != self.rows():
+                raise Error("column `" + self.cols[c].name + "` has " + _rows(nr) +
                             ", column `" + self.cols[0].name + "` has " + _rows(self.rows()))
 
     # ── building ────────────────────────────────────────────────────────────────────────────────
@@ -336,11 +406,11 @@ struct Table(Movable):
 
     def get(self, c: Int, row: Int) -> Int64:
         """The stored value (0 for a null: ask `is_null`). Not range-checked (the hot path): c and row must exist."""
-        return self.cols[c].values[row]
+        return self.cols[c].get(row)
 
     def get_float(self, c: Int, row: Int) -> Float64:
         """A FLOAT cell (a null reads 0.0: ask `is_null`)."""
-        return Float64(from_bits=UInt64(self.cols[c].values[row]))
+        return Float64(from_bits=UInt64(self.cols[c].get(row)))
 
     def dim(self, c: Int) -> Int:
         """A VECTOR column's values a row (0 for every other kind)."""
@@ -363,7 +433,7 @@ struct Table(Movable):
 
     def get_high(self, c: Int, row: Int) -> Int64:
         """The upper 64 bits of a cell: its sign extension for a column that is not wide."""
-        return self.cols[c].high[row] if len(self.cols[c].high) > 0 else self.cols[c].values[row] >> 63
+        return self.cols[c].high[row] if len(self.cols[c].high) > 0 else self.cols[c].get(row) >> 63
 
     def any_wide(self) -> Bool:
         for c in range(len(self.cols)):
@@ -384,9 +454,19 @@ struct Table(Movable):
     def mark_ordered(mut self, c: Int, ordered: Bool):
         """Records whether column `c` was verified non-decreasing across all current rows (only when null-free)."""
         if ordered and self.cols[c].nulls == 0 and len(self.cols[c].high) == 0:
-            self.cols[c].ordered_rows = len(self.cols[c].values)
+            self.cols[c].ordered_rows = self.cols[c].row_count()
         else:
             self.cols[c].ordered_rows = -1
+
+    def col_view(self, c: Int) -> ColumnView:
+        """Physical descriptor of column `c` (data address, COL_DT_* dtype, row count, validity bitmap)."""
+        return self.cols[c].view()
+
+    def col_dtype(self, c: Int) -> Int32:
+        return self.cols[c].data_dtype()
+
+    def col_elem_bytes(self, c: Int) -> Int:
+        return col_elem_bytes(self.cols[c].data_dtype())
 
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
         """The column's values, read-only and without a copy, valid until the column next changes."""
@@ -489,6 +569,16 @@ struct SharedTable(ImplicitlyCopyable):
         var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(UnsafePointer(to=self._table[].cols[c].ndv_cache)))
         Atomic[Scalar[DType.int64]].store(p, Int64(val))
 
+    def col_view(self, c: Int) -> ColumnView:
+        """Physical descriptor of column `c` (data address, COL_DT_* dtype, row count, validity bitmap)."""
+        return self._table[].col_view(c)
+
+    def col_dtype(self, c: Int) -> Int32:
+        return self._table[].col_dtype(c)
+
+    def col_elem_bytes(self, c: Int) -> Int:
+        return self._table[].col_elem_bytes(c)
+
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
         """The column's values, read-only, without a copy; the span lives no longer than this handle. Do not reassign
         or drop the handle while using its spans (if it held the last reference, the columns are freed)."""
@@ -527,7 +617,7 @@ def take_rows(t: SharedTable, rows: List[Int], cols: List[Int] = List[Int]()) ra
             dst.dict = src.dict
         var wide = len(src.high) > 0
         for r in rows:
-            dst.push(src.values[r], not src.is_null(r))
+            dst.push(src.get(r), not src.is_null(r))
             if wide:
                 dst.high.append(src.high[r])
             if src.kind == VECTOR:

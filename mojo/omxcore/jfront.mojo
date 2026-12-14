@@ -287,8 +287,9 @@ def front_spec(mut run: KernelRun, fj: FusedJoin, p: Program) raises -> FrontSpe
     var rb = run.region(max(3 * fs.n_partner, 1))
     for j in range(fs.n_partner):
         var c = fj.partner[j]
-        run.i64(rb)[3 * j] = Int64(Int(fj.partner_table[j].values(c).unsafe_ptr()))
-        run.i64(rb)[3 * j + 1] = Int64(fj.partner_table[j]._table[].cols[c].validity_address())
+        var pv = fj.partner_table[j].col_view(c)
+        run.i64(rb)[3 * j] = Int64(pv.addr)
+        run.i64(rb)[3 * j + 1] = Int64(pv.validity)
         run.i64(rb)[3 * j + 2] = Int64(fj.partner_stage[j])
     fs.bvals_a = Int(run.i64(rb))
     fs.n_stages = len(fj.stages)

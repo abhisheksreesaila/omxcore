@@ -16,7 +16,7 @@ from .query import Program, MAGIC, cpu_code
 from .kernels._fpenv import core_count
 from .kernels.pipeline_cpu import IP, LP, FP, BP, pipeline_keyed, pipeline_fused, _no_front
 from .kernels.hashagg_cpu import hash_aggregate
-from .exec import _table_addresses
+from .exec import _table_addresses, _table_dtypes
 
 
 struct KernelRun(Movable):
@@ -47,9 +47,7 @@ struct KernelRun(Movable):
         if len(self.set_meta) == 0:
             self.set_meta = [0, 0, 0]
         self.tbl = _table_addresses(t, p, mask_addr, row0, rows)
-        self.dtypes = p.dtypes.copy()
-        if len(self.dtypes) == 0:
-            self.dtypes.append(1)
+        self.dtypes = _table_dtypes(t, p)
         self.out_vals = List[Float64](length=max(p.n_slots, 1) * max(groups, 1), fill=0.0)
         self.out_cnt = List[Int64](length=max(groups, 1), fill=0)
         self.regions = List[List[Int64]]()

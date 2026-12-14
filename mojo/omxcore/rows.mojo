@@ -19,7 +19,7 @@ from std.memory import ArcPointer
 from std.atomic import Atomic
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .frame import text_ranks, _radix_order
 from .job import JobCtl, STAGE_AGGREGATE, STAGE_FINISH, STAGE_SORT, STAGE_WRITE      # F-175
 from .sortspill import SpillSort, run_row_cap, sort_budget_bytes      # F-167
@@ -496,6 +496,7 @@ struct _CopyTask(ParTask):
     """F-255: part i (COPY_PART_ROWS rows) of a column copied out: `ids` 0 copies values [i0, i1) of `src` in order (a computed column; `canon`: a FLOAT,
     every NaN made the one NaN), else gathers `src` at the rows `ids` (a plain column; `valid`: its validity bitmap, a cleared bit a NULL flag of 1)."""
     var src: Int
+    var src_dt: Int32       # W6.1: physical dtype of `src` when gathering (COL_DT_U8 / COL_DT_I32 / COL_DT_I64)
     var nul: Int            # the NULL flags of a computed column, 0 when none
     var ids: Int
     var valid: Int
@@ -504,15 +505,15 @@ struct _CopyTask(ParTask):
     var m: Int
     var canon: Bool
 
-    def __init__(out self, src: Int, nul: Int, ids: Int, valid: Int, dst: Int, dnul: Int, m: Int, canon: Bool):
-        self.src = src; self.nul = nul; self.ids = ids; self.valid = valid; self.dst = dst; self.dnul = dnul; self.m = m; self.canon = canon
+    def __init__(out self, src: Int, nul: Int, ids: Int, valid: Int, dst: Int, dnul: Int, m: Int, canon: Bool, src_dt: Int32 = COL_DT_I64):
+        self.src = src; self.src_dt = src_dt; self.nul = nul; self.ids = ids; self.valid = valid; self.dst = dst; self.dnul = dnul; self.m = m; self.canon = canon
 
     def run(self, i: Int):
         var i0 = i * COPY_PART_ROWS
         var i1 = min(self.m, i0 + COPY_PART_ROWS)
-        var p = LP(unsafe_from_address=self.src)
         var d = LP(unsafe_from_address=self.dst)
         if self.ids == 0:
+            var p = LP(unsafe_from_address=self.src)
             if self.canon:                                        # every NaN is the one NaN (DuckDB's: equal to itself, past every number)
                 for j in range(i0, i1):
                     var x = Float64(from_bits=UInt64(p[j]))
@@ -527,8 +528,19 @@ struct _CopyTask(ParTask):
                     dn[j] = ns[j]
             return
         var ids = IP(unsafe_from_address=self.ids)
-        for j in range(i0, i1):
-            d[j] = p[Int(ids[j])]
+        var lo = self.src_dt & 255
+        if lo == COL_DT_U8:
+            var pb = BP(unsafe_from_address=self.src)
+            for j in range(i0, i1):
+                d[j] = Int64(pb[Int(ids[j])])
+        elif lo == COL_DT_I32:
+            var pi = IP(unsafe_from_address=self.src)
+            for j in range(i0, i1):
+                d[j] = Int64(pi[Int(ids[j])])
+        else:
+            var p = LP(unsafe_from_address=self.src)
+            for j in range(i0, i1):
+                d[j] = p[Int(ids[j])]
         if self.valid != 0:
             var bits = BP(unsafe_from_address=self.valid)
             var dn = BP(unsafe_from_address=self.dnul)
@@ -561,7 +573,8 @@ def _append_gathered(mut dst: ValCol, chunk: SharedTable, pos: Int, ids: IP, m: 
     """Appends the values of chunk column `pos` at the rows `ids` (the plain columns of the select list; F-255: on every thread)."""
     var at = len(dst.v)
     dst.v.resize(unsafe_uninit_length=at + m)                    # every slot is written by the copy
-    var valid = chunk._table[].cols[pos].validity_address()
+    var cv = chunk.col_view(pos)
+    var valid = cv.validity
     var dnul = 0
     if valid != 0:
         if len(dst.nul) == 0:
@@ -571,7 +584,7 @@ def _append_gathered(mut dst: ValCol, chunk: SharedTable, pos: Int, ids: IP, m: 
     elif len(dst.nul) > 0:
         dst.nul.resize(at + m, 0)
     if m > 0:
-        _copy_parts(_CopyTask(Int(chunk.values(pos).unsafe_ptr()), 0, Int(ids), valid, Int(dst.v.unsafe_ptr() + at), dnul, m, False), m, threads)
+        _copy_parts(_CopyTask(cv.addr, 0, Int(ids), valid, Int(dst.v.unsafe_ptr() + at), dnul, m, False, cv.dtype), m, threads)
 
 
 struct _Item(Copyable, Movable):
@@ -1243,15 +1256,15 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
                     has_tbl = True
                 if has_tbl and sparse_tbl.rows() * 2 < nwords:
                     var nr = sparse_tbl.rows()
-                    var vals = sparse_tbl.values(sparse_col)
-                    var has_n = sparse_tbl.null_count(sparse_col) > 0
+                    var cv = sparse_tbl.col_view(sparse_col)
+                    var has_n = cv.validity != 0
                     var at = List[Int32](length=nwords, fill=-1)
                     var present = List[Int]()
                     var words = List[String]()
                     for r in range(nr):
-                        if has_n and sparse_tbl.is_null(sparse_col, r):
+                        if has_n and cv.is_null(r):
                             continue
-                        var code = Int(vals[r])
+                        var code = Int(cv.get(r))
                         if code >= 0 and code < nwords and at[code] < 0:
                             at[code] = Int32(len(present))
                             present.append(code)

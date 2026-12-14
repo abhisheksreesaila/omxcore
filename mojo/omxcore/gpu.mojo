@@ -32,7 +32,7 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import is_defined, CompilationTarget, has_apple_gpu_accelerator
 from std.os import getenv
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
-from .table import SharedTable, FLOAT
+from .table import SharedTable, FLOAT, COL_DT_I32, COL_DT_I64, COL_DT_F64, COL_DT_U8
 from .vgroups import GroupLayout
 from .kernels._fpenv import par_n, core_count
 
@@ -481,15 +481,16 @@ struct DeviceTable(ImplicitlyCopyable):
             var plan_dt = List[Int32]()
             var need = 0
             for c in range(table.columns()):
-                var dt: Int32 = 3 if table.kind(c) == FLOAT else 1
-                var elem_sz = 8
-                if do_compact and n > 0 and table.kind(c) != FLOAT:
-                    var mm = _col_minmax(Int(table.values(c).unsafe_ptr()), n)
+                var cv = table.col_view(c)
+                var dt: Int32 = cv.dtype
+                var elem_sz = cv.elem_bytes()
+                if do_compact and n > 0 and dt == COL_DT_I64 and table.kind(c) != FLOAT:
+                    var mm = _col_minmax(cv.addr, n)
                     if mm[0] >= 0 and mm[1] <= 255:
-                        dt = 4
+                        dt = COL_DT_U8
                         elem_sz = 1
                     elif mm[0] >= -2147483648 and mm[1] <= 2147483647:
-                        dt = 0
+                        dt = COL_DT_I32
                         elem_sz = 4
                 plan_dt.append(dt)
                 need += elem_sz * max(n, 1) + len(table._table[].cols[c].validity) + 4 * len(table._table[].cols[c].vecs)
@@ -502,31 +503,38 @@ struct DeviceTable(ImplicitlyCopyable):
                 if gpu_fail_piece() == 0:
                     raise Error(INJECTED_OOM)
                 for c in range(table.columns()):
+                    var cv = table.col_view(c)
                     var dt = plan_dt[c]
-                    if dt == 4 and n > 0:
-                        var h_u8 = List[UInt8](unsafe_uninit_length=n)
-                        _pack_u8(Int(table.values(c).unsafe_ptr()), Int(h_u8.unsafe_ptr()), n)
+                    if dt == COL_DT_U8 and n > 0:
                         var buf = ctx.enqueue_create_buffer[DType.uint8](n)
-                        ctx.enqueue_copy(dst_buf=buf, src_ptr=h_u8.unsafe_ptr())
-                        ctx.synchronize()                    # keep h_u8 alive until H2D finishes; avoids holding all staging buffers at once
-                        _ = h_u8^
+                        if cv.dtype == COL_DT_U8:
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=cv.addr))
+                        else:
+                            var h_u8 = List[UInt8](unsafe_uninit_length=n)
+                            _pack_u8(cv.addr, Int(h_u8.unsafe_ptr()), n)
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=h_u8.unsafe_ptr())
+                            ctx.synchronize()                    # keep h_u8 alive until H2D finishes; avoids holding all staging buffers at once
+                            _ = h_u8^
                         s.data_addr.append(Int(buf.unsafe_ptr()))
                         mem[].data_u8.append(buf^)
                         s.bytes += n
-                    elif dt == 0 and n > 0:
-                        var h_i32 = List[Int32](unsafe_uninit_length=n)
-                        _pack_i32(Int(table.values(c).unsafe_ptr()), Int(h_i32.unsafe_ptr()), n)
+                    elif dt == COL_DT_I32 and n > 0:
                         var buf = ctx.enqueue_create_buffer[DType.int32](n)
-                        ctx.enqueue_copy(dst_buf=buf, src_ptr=h_i32.unsafe_ptr())
-                        ctx.synchronize()                    # keep h_i32 alive until H2D finishes
-                        _ = h_i32^
+                        if cv.dtype == COL_DT_I32:
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=cv.addr))
+                        else:
+                            var h_i32 = List[Int32](unsafe_uninit_length=n)
+                            _pack_i32(cv.addr, Int(h_i32.unsafe_ptr()), n)
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=h_i32.unsafe_ptr())
+                            ctx.synchronize()                    # keep h_i32 alive until H2D finishes
+                            _ = h_i32^
                         s.data_addr.append(Int(buf.unsafe_ptr()))
                         mem[].data_i32.append(buf^)
                         s.bytes += 4 * n
                     else:
                         var buf = ctx.enqueue_create_buffer[DType.int64](max(n, 1))
                         if n > 0:                            # an empty column has no host memory to copy from
-                            ctx.enqueue_copy(dst_buf=buf, src_ptr=table.values(c).unsafe_ptr())
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr))
                         s.data_addr.append(Int(buf.unsafe_ptr()))
                         mem[].data.append(buf^)
                         s.bytes += 8 * max(n, 1)
@@ -830,7 +838,7 @@ def _stage_load(addr: Int, table: SharedTable, ext: List[Int] = List[Int](), row
                     m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ext[c]))
                 else:
                     var dst = m.data[c].create_sub_buffer[DType.int64](0, n)
-                    m.ctx.enqueue_copy(dst_buf=dst, src_ptr=table.values(c).unsafe_ptr())
+                    m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=table.col_view(c).addr))
             m.data_addr.append(Int(m.data[c].unsafe_ptr()))
             var nbytes = len(table._table[].cols[c].validity)
             if nbytes > 0:
@@ -867,7 +875,7 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
                 if m.data_cap[c] != rows:
                     m.data[c] = m.ctx.enqueue_create_buffer[DType.int64](rows)
                     m.data_cap[c] = rows
-                var src = (ext[c] if len(ext) > 0 else Int(table.values(c).unsafe_ptr())) + 8 * r0
+                var src = (ext[c] if len(ext) > 0 else table.col_view(c).addr) + 8 * r0
                 m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src))
             m.data_addr.append(Int(m.data[c].unsafe_ptr()))
             var have = len(table._table[].cols[c].validity)
@@ -964,7 +972,7 @@ def _res_fill(res: Int, table: SharedTable, data_used: List[Bool], valid_used: L
                     m.make_room(size, limit)
                     var b = m.ctx.enqueue_create_buffer[DType.uint8](size)
                     if kind == 0:
-                        var src = Int(table.values(c).unsafe_ptr()) + 8 * r0
+                        var src = table.col_view(c).addr + 8 * r0
                         m.ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src))
                     else:
                         var host = List[UInt8](length=size, fill=0)

@@ -9,9 +9,9 @@ generic helpers at the end of this file (`_order_rows`, `_top_rows`, `_to_table`
 """
 from std.memory import ArcPointer
 from .joincore import _fill_column_owned
-from .table import Table, SharedTable, Column, ColumnKind, WordDict, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
+from .table import Table, SharedTable, Column, ColumnKind, ColumnView, WordDict, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .frame import NULL_EDIT, text_ranks, _radix_order
-from .query import Program, _ScanMask, _group_mask
+from .query import Program, _ScanMask, _group_mask, resolve_program_dtypes
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import IP, LP, FP, BP
 from .bind import Catalog, SqlSource, BoundQuery, SortKey, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_STR, B_AND, B_CMP, C_EQ, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_NEG, B_ADD, B_SUB, DERIVED_BASE
@@ -28,19 +28,27 @@ def _table_addresses(t: SharedTable, p: Program, mask_addr: Int, row0: Int = 0, 
     var n = t.columns()
     # F-175: rows row0 .. row0 + rows of the table as a table of its own (a multiple of 8, so the bitmaps line up): the kernel's hashed
     # aggregate has no start row, so a background job's ranges are views, not arguments
-    var vo = Int64(8 * row0)
     var bo = Int64(row0 // 8)
     for c in p.cols:
         if c >= 0:
-            tbl.append(Int64(Int(t.values(c).unsafe_ptr())) + vo if c < n else Int64(0))
+            if c < n:
+                var v = t.col_view(c)
+                tbl.append(Int64(v.addr) + Int64(v.elem_bytes() * row0))
+            else:
+                tbl.append(Int64(0))
         elif c == -1_000_000 or c == -5_000_000:
             tbl.append(0)
         elif c == -4_000_000:
             tbl.append(Int64(mask_addr) + (bo if mask_addr != 0 else 0))
         else:
-            var va = Int64(t._table[].cols[-1 - c].validity_address()) if -1 - c < n else Int64(0)
+            var va = Int64(t.col_view(-1 - c).validity) if -1 - c < n else Int64(0)
             tbl.append(va + (bo if va != 0 else 0))
     return tbl^
+
+
+def _table_dtypes(t: SharedTable, p: Program) -> List[Int32]:
+    """W6.1: resolves `p.dtypes` against the table's physical column dtypes."""
+    return resolve_program_dtypes(t, p)
 
 
 # ── sources: statistics, the delta table, the program's inputs ───────────────────────────────────────
@@ -59,26 +67,24 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
     var his = List[Int64](length=tasks, fill=Int64.MIN)
     var seen = List[Int64](length=tasks, fill=0)
     var ups = List[Int64](length=tasks, fill=0)                 # F-222: the slice never goes down
-    var vp = Int(t.values(c).unsafe_ptr())
-    var valid = t._table[].cols[c].validity_address()
+    var cv = t.col_view(c)
     var lp = Int(los.unsafe_ptr())
     var hp = Int(his.unsafe_ptr())
     var sp = Int(seen.unsafe_ptr())
     var upp = Int(ups.unsafe_ptr())
 
     def work(i: Int) {imm}:
-        var vals = LP(unsafe_from_address=vp)
-        var bits = BP(unsafe_from_address=valid)
+        var bits = BP(unsafe_from_address=cv.validity)
         var lo = Int64.MAX
         var hi = Int64.MIN
         var any = Int64(0)
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
-        if valid == 0:
+        if cv.validity == 0:
             var up = True
-            var prev = vals[a] if b > a else Int64(0)
+            var prev = cv.get(a) if b > a else Int64(0)
             for r in range(a, b):
-                var v = vals[r]
+                var v = cv.get(r)
                 lo = min(lo, v)
                 hi = max(hi, v)
                 up = up and v >= prev
@@ -88,7 +94,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
         else:
             for r in range(a, b):
                 if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
-                    var v = vals[r]
+                    var v = cv.get(r)
                     lo = min(lo, v)
                     hi = max(hi, v)
                     any = 1
@@ -108,11 +114,10 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
             lo = min(lo, los[i])
             hi = max(hi, his[i])
             any = True
-    var ordered = valid == 0 and n > 0                          # (a column with a validity bitmap may hold NULLs: not called ordered)
-    var vals = LP(unsafe_from_address=vp)
+    var ordered = cv.validity == 0 and n > 0                     # (a column with a validity bitmap may hold NULLs: not called ordered)
     for i in range(tasks):
         var b = n * (i + 1) // tasks
-        if ups[i] == 0 or (i + 1 < tasks and vals[b] < vals[b - 1]):
+        if ups[i] == 0 or (i + 1 < tasks and cv.get(b) < cv.get(b - 1)):
             ordered = False
     return (any, lo, hi, ordered)
 
@@ -158,27 +163,25 @@ def _column_ordered(t: SharedTable, c: Int) -> Bool:
         return st > 0
     var tasks = max(1, min(core_count(), n // 65536))
     var ok = List[Int64](length=tasks, fill=1)
-    var vp = Int(t.values(c).unsafe_ptr())
+    var cv = t.col_view(c)
     var op = Int(ok.unsafe_ptr())
 
     def work(i: Int) {imm}:
-        var vals = LP(unsafe_from_address=vp)
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
         var good = True
         for r in range(a + 1, b):
-            if vals[r] < vals[r - 1]:
+            if cv.get(r) < cv.get(r - 1):
                 good = False
                 break
         LP(unsafe_from_address=op)[i] = Int64(1) if good else Int64(0)
 
     par_n(work, tasks, tasks)
-    var vals = LP(unsafe_from_address=vp)
     for i in range(tasks):
         if ok[i] == 0:
             return False
         var b = n * (i + 1) // tasks
-        if i + 1 < tasks and vals[b] < vals[b - 1]:
+        if i + 1 < tasks and cv.get(b) < cv.get(b - 1):
             return False
     return True
 

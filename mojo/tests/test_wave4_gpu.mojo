@@ -3,6 +3,8 @@
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult,
                      INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable)
+from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F64, col_elem_bytes
+from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
 from max.gpu.host import DeviceContext
 
@@ -380,6 +382,53 @@ def test_w60_row_id_overflow_guards() raises:
     print("PASS test_w60_row_id_overflow_guards")
 
 
+def test_w61_column_view() raises:
+    # Verify ColumnView across UInt8, Int32, Int64, Float64 buffers + Arrow validity bitmap
+    var u8_buf: List[UInt8] = [0, 7, 255]
+    var i32_buf: List[Int32] = [-2147483648, -42, 2147483647]
+    var i64_buf: List[Int64] = [-9000000000000, 0, 9000000000000]
+    var valid_bits: List[UInt8] = [0b101]     # row 0 valid, row 1 null, row 2 valid
+
+    var vu8 = ColumnView(Int(u8_buf.unsafe_ptr()), COL_DT_U8, 3, Int(valid_bits.unsafe_ptr()))
+    var vi32 = ColumnView(Int(i32_buf.unsafe_ptr()), COL_DT_I32, 3, 0)
+    var vi64 = ColumnView(Int(i64_buf.unsafe_ptr()), COL_DT_I64, 3, 0)
+
+    if vu8.elem_bytes() != 1 or vi32.elem_bytes() != 4 or vi64.elem_bytes() != 8 or col_elem_bytes(COL_DT_F64) != 8:
+        fail("unexpected elem_bytes")
+    if vu8.get(0) != 0 or vu8.get(1) != 7 or vu8.get(2) != 255:
+        fail("u8 ColumnView.get mismatch")
+    if vu8.is_null(0) or not vu8.is_null(1) or vu8.is_null(2):
+        fail("ColumnView.is_null mismatch")
+    if vi32.get(0) != -2147483648 or vi32.get(1) != -42 or vi32.get(2) != 2147483647:
+        fail("i32 ColumnView.get sign-extension mismatch")
+    if vi64.get(0) != -9000000000000 or vi64.get(2) != 9000000000000:
+        fail("i64 ColumnView.get mismatch")
+    _ = u8_buf^, i32_buf^, i64_buf^, valid_bits^
+
+    # Verify Table / SharedTable col_view and resolve_program_dtypes
+    var t = Table.empty()
+    var ci = t.add_column("i", INT)
+    var cf = t.add_column("f", FLOAT)
+    t.append(ci, 123)
+    t.append_float(cf, 3.5)
+    t.append_null(ci)
+    t.append_float(cf, -2.25)
+    var st = t^.share()
+    var svi = st.col_view(ci)
+    var svf = st.col_view(cf)
+    if svi.rows != 2 or svi.dtype != COL_DT_I64 or svi.get(0) != 123 or not svi.is_null(1):
+        fail("SharedTable INT col_view mismatch")
+    if svf.rows != 2 or svf.dtype != COL_DT_F64 or svf.get_float(0) != 3.5 or svf.get_float(1) != -2.25:
+        fail("SharedTable FLOAT col_view mismatch")
+    var p = Program(2)
+    p.cols = [ci, cf, 99]
+    p.dtypes = [Int32(DT_I64), Int32(DT_F64), Int32(DT_I64)]
+    var rd = resolve_program_dtypes(st, p)
+    if len(rd) != 3 or rd[0] != COL_DT_I64 or rd[1] != COL_DT_F64 or rd[2] != COL_DT_I64:
+        fail("resolve_program_dtypes mismatch")
+    print("PASS test_w61_column_view")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
@@ -387,3 +436,4 @@ def main() raises:
     test_ndv_cache_and_invalidation()
     test_mode_bits_gpu_hashed_high_group_cardinality()
     test_w60_row_id_overflow_guards()
+    test_w61_column_view()
