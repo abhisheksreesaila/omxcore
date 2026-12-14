@@ -755,6 +755,10 @@ def test_w63_compact_host_columns() raises:
         "SELECT f.u8_col, f.i32_col, d.dv FROM f JOIN d ON f.u8_col = d.dk WHERE f.i32_col > 495 ORDER BY f.i64_col LIMIT 20",
         "SELECT lo_txt, i32_col, sum(i32_col) OVER (PARTITION BY lo_txt ORDER BY i64_col ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS rsum, row_number() OVER (PARTITION BY lo_txt ORDER BY i64_col) AS rn FROM f WHERE i64_col < 5000000100 ORDER BY lo_txt, rn LIMIT 25",
         "SELECT f.i64_col, f.u8_col, d.dv FROM f ASOF JOIN d ON f.u8_col >= d.dk WHERE f.i64_col < 5000000050 ORDER BY f.i64_col LIMIT 20",
+        "SELECT i64_col, day, dec_col FROM f ORDER BY day ASC, i64_col ASC LIMIT 10",
+        "SELECT i64_col, day, dec_col FROM f ORDER BY day DESC, i64_col DESC LIMIT 10",
+        "SELECT i64_col, dec_col FROM f ORDER BY dec_col ASC, i64_col ASC LIMIT 10",
+        "SELECT i64_col, dec_col FROM f ORDER BY dec_col DESC, i64_col DESC LIMIT 10",
     ]
     var oc = PlannerOptions()
     oc.device = CPU
@@ -764,15 +768,29 @@ def test_w63_compact_host_columns() raises:
         if rows_of(rc.table) != rows_of(rw.table):
             fail("W6.3b CPU compact vs wide mismatch on query " + String(qi) + ":\ncompact=" + rows_of(rc.table) + "\nwide=" + rows_of(rw.table))
 
-    # Also test GPU on compact host SharedTable (zero-pack direct upload!)
+    # Also test scan-backed SQL (including Top-N front on narrow null-free DATE/DECIMAL/U8 keys!)
+    var cat_scan = Catalog()
+    cat_scan.add_scan("f", scan)
+    cat_scan.add_table("d", dc)
+    for qi in [0, 1, 2, 6, 7, 8, 9]:
+        var rs = sql(cat_scan, queries[qi], oc)
+        var rw = sql(cat_w, queries[qi], oc)
+        if rows_of(rs.table) != rows_of(rw.table):
+            fail("W6.3b scan compact vs wide mismatch on query " + String(qi))
+
+    # Also test GPU on compact host SharedTable (zero-pack direct upload + compact=0 guaranteed int64!)
     if gpu_available():
         var ctx = DeviceContext()
         var dt_sc = DeviceTable(sc, ctx)
         var dt_dc = DeviceTable(dc, ctx)
+        var dt_wide0 = DeviceTable(sc, ctx, compact=0)
+        if dt_wide0.col_dtype(0) != COL_DT_I64 or dt_wide0.col_dtype(3) != COL_DT_I64:
+            fail("W6.3b expected DeviceTable(sc, compact=0) to honor compact=0 int64 guarantee")
+        dt_wide0.release()
         var og = PlannerOptions()
         og.device = GPU
         og.device_tables = [dt_sc, dt_dc]
-        for qi in range(3):
+        for qi in [0, 1, 2, 3, 6, 7, 8, 9]:
             var rg = sql(cat_c, queries[qi], og)
             var rw = sql(cat_w, queries[qi], oc)
             if rows_of(rg.table) != rows_of(rw.table):
@@ -798,11 +816,112 @@ def test_w63_compact_host_columns() raises:
         if bv_c[i] != bv_w[i] or bn_c[i] != bn_w[i]:
             fail("W6.3b read_block mismatch at idx " + String(i))
 
-    # 5. Verify Arrow C Data Interface export on compact SharedTable does not crash or corrupt
+    # 5. Verify Arrow C Data Interface export on compact SharedTable produces exact int64 buffer values
     var arr = unsafe_alloc[UInt8](ARRAY_BYTES)
     export_array(sc, Int(arr), 5, 64)
+    # ArrowArray struct layout (arrowc.mojo): _A_BUFFERS = 5, _A_CHILDREN = 6
+    var children_p = UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=Int(arr))[6])
+    for check_c in [0, 3]:  # col 0 = U8 INT, col 3 = I32 INT -> both exported as int64 ("l") with offset 0
+        var child_a = children_p[check_c]
+        var bufs_p = UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=child_a)[5])
+        var vals_p = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=bufs_p[1])
+        for i in range(64):
+            if not sw.is_null(check_c, 5 + i) and vals_p[i] != sw.get(check_c, 5 + i):
+                release_array(Int(arr))
+                arr.free()
+                fail("W6.3b Arrow export value mismatch at c=" + String(check_c) + " i=" + String(i))
     release_array(Int(arr))
     arr.free()
+
+    # 5b. Nulls confined to ONLY first, ONLY middle, or ONLY last row group + null-free U8 Top-N front
+    var p_mrg = "/tmp/omxcore_test_w63_mrg_nulls.parquet"
+    var tm = Table.empty()
+    var cm_u8 = tm.add_column("u_nn", INT)   # null-free [0, 200] -> U8 (tests Top-N front on U8!)
+    var cm_n0 = tm.add_column("n_first", INT)
+    var cm_n1 = tm.add_column("n_mid", INT)
+    var cm_n2 = tm.add_column("n_last", INT)
+    var cm_id = tm.add_column("id", INT)
+    for i in range(3000):
+        tm.append(cm_u8, Int64((i * 73) % 200))
+        if i < 1000 and i % 11 == 0:
+            tm.append_null(cm_n0)
+        else:
+            tm.append(cm_n0, Int64(i % 150))
+        if 1000 <= i < 2000 and i % 13 == 0:
+            tm.append_null(cm_n1)
+        else:
+            tm.append(cm_n1, Int64((i % 500) - 250))
+        if i >= 2000 and i % 17 == 0:
+            tm.append_null(cm_n2)
+        else:
+            tm.append(cm_n2, Int64(i % 180))
+        tm.append(cm_id, Int64(i))
+    write_parquet(p_mrg, tm^.share(), row_group_rows=1000)
+    var pr_mc = read_parquet(p_mrg)
+    var pr_mw = read_parquet(p_mrg, compact=False)
+    var smc = pr_mc.take_table().share()
+    var smw = pr_mw.take_table().share()
+    if smc.col_dtype(0) != COL_DT_U8 or smc.col_dtype(1) != COL_DT_U8 or smc.col_dtype(2) != COL_DT_I32 or smc.col_dtype(3) != COL_DT_U8:
+        fail("W6.3b expected U8/U8/I32/U8 for multi-RG null table")
+    for r in range(3000):
+        for c in range(5):
+            if smc.is_null(c, r) != smw.is_null(c, r) or (not smc.is_null(c, r) and smc.get(c, r) != smw.get(c, r)):
+                fail("W6.3b multi-RG null mismatch at c=" + String(c) + " r=" + String(r))
+    var cat_mc = Catalog()
+    cat_mc.add_table("m", smc)
+    var cat_mw = Catalog()
+    cat_mw.add_table("m", smw)
+    var cat_ms = Catalog()
+    cat_ms.add_scan("m", scan_parquet(p_mrg))
+    for tq in [
+        "SELECT id, u_nn FROM m ORDER BY u_nn ASC, id ASC LIMIT 7",
+        "SELECT id, u_nn FROM m ORDER BY u_nn DESC, id DESC LIMIT 7",
+    ]:
+        var r_mc = sql(cat_mc, tq, oc)
+        var r_mw = sql(cat_mw, tq, oc)
+        var r_ms = sql(cat_ms, tq, oc)
+        if rows_of(r_mc.table) != rows_of(r_mw.table) or rows_of(r_ms.table) != rows_of(r_mw.table):
+            fail("W6.3b U8 Top-N front mismatch on: " + tq)
+
+    # 5c. Lying footer statistics: patch max_le in Parquet footer to claim <= 10 when actual value is 1000
+    var p_lie = "/tmp/omxcore_test_w63_lying_stats.parquet"
+    var tl = Table.empty()
+    var cl_v = tl.add_column("v", INT)
+    for i in range(1000):
+        tl.append(cl_v, Int64(1000 if i == 500 else (i % 10)))
+    write_parquet(p_lie, tl^.share(), row_group_rows=1000)
+    # Locate the 8-byte little-endian max_le=1000 (0xE8,0x03,0x00,0x00,0x00,0x00,0x00,0x00) in the footer and overwrite with 10
+    var f_in = open(p_lie, "r")
+    var fbytes = f_in.read_bytes()
+    f_in.close()
+    var flen = Int(fbytes[len(fbytes) - 8]) | (Int(fbytes[len(fbytes) - 7]) << 8) | (Int(fbytes[len(fbytes) - 6]) << 16) | (Int(fbytes[len(fbytes) - 5]) << 24)
+    var fstart = len(fbytes) - 8 - flen
+    var patched = 0
+    for idx in range(fstart, len(fbytes) - 16):
+        if (fbytes[idx] == 0xE8 and fbytes[idx + 1] == 0x03 and fbytes[idx + 2] == 0 and fbytes[idx + 3] == 0
+                and fbytes[idx + 4] == 0 and fbytes[idx + 5] == 0 and fbytes[idx + 6] == 0 and fbytes[idx + 7] == 0):
+            fbytes[idx] = 10
+            fbytes[idx + 1] = 0
+            patched += 1
+    if patched == 0:
+        fail("W6.3b test setup failed: could not locate max_le=1000 in Parquet footer")
+    var f_out = open(p_lie, "w")
+    f_out.write_bytes(fbytes)
+    f_out.close()
+    var pr_lie = read_parquet(p_lie)
+    var t_lie = pr_lie.take_table().share()
+    if t_lie.col_dtype(0) != COL_DT_I64 or t_lie.get(0, 500) != 1000:
+        fail("W6.3b read_parquet should gracefully widen lying-stats column to Int64 with exact value 1000")
+    if gpu_available():
+        var scan_lie = scan_parquet(p_lie)
+        var lie_raised = False
+        try:
+            var _dt_lie = DeviceTable(scan_lie, DeviceContext(), compact=1)
+        except e:
+            if "statistics lied" in String(e):
+                lie_raised = True
+        if not lie_raised:
+            fail("W6.3b DeviceTable(scan) must raise on lying footer statistics")
 
     # 6. Verify Parquet write round-trip of a compact Table preserves every value & null bit
     write_parquet(rt_path, sc, row_group_rows=6_000)

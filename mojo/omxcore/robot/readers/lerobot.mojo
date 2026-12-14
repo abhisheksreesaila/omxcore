@@ -189,9 +189,12 @@ def _append_rows(mut dst: Table, src: Table, what: String) raises:
         if s.kind == VECTOR:
             d.vecs.extend(s.vecs.copy())
             d.vecs64.extend(s.vecs64.copy())             # (exact values: read_parquet_exact)
-        var sv = s.view()
-        for r in range(n):
-            d.push(sv.get(r), not s.is_null(r))
+        if len(s.validity) == 0 and len(d.validity) == 0:
+            d.append_range_nonnull(s, 0, n)
+        else:
+            var sv = s.view()
+            for r in range(n):
+                d.push(sv.get(r), not s.is_null(r))
 
 
 def episode_stats(ds: Dataset, names: List[String]) raises -> Table:

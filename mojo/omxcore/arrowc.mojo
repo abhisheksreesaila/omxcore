@@ -553,11 +553,13 @@ def export_stream(t: SharedTable, chunk_rows: Int, out_stream: Int):
 
 
 def column_data(t: SharedTable, c: Int) -> Int:
-    """The engine's own storage of column c: the int64 slots (every kind but VECTOR), or a VECTOR's float32 rows; 0 when empty."""
+    """The engine's own storage of column c: the int64 slots (8-byte columns; Robot C API tables load with `compact=False`),
+    or a VECTOR's float32 rows; 0 when empty."""
     if t.rows() == 0:
         return 0                                                     # the header's promise: NULL for a column with no rows (capacity aside)
     if t.kind(c) == VECTOR:
         return Int(t.vectors(c).unsafe_ptr())
+    debug_assert(t.col_elem_bytes(c) == 8, "column_data called on compact host column; load with compact=False for int64 zero-copy C API")
     return t.col_view(c).addr
 
 

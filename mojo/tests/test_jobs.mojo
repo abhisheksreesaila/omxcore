@@ -77,7 +77,7 @@ def same_table(a: Table, b: Table) -> Bool:
         if x.name != y.name or x.kind != y.kind or x.scale != y.scale or x.nulls != y.nulls:
             return False
         for r in range(a.rows()):
-            if x.is_null(r) != y.is_null(r) or x.values[r] != y.values[r]:
+            if x.is_null(r) != y.is_null(r) or (not x.is_null(r) and x.get(r) != y.get(r)):
                 return False
         if x.kind == TEXT:
             if len(x.dict[].words) != len(y.dict[].words):

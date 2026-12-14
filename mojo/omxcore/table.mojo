@@ -273,6 +273,21 @@ struct Column(Movable):
             self.values_u8 = List[UInt8]()
         self.ndv_cache = -1
 
+    def append_range_nonnull(mut self, src: Column, lo: Int, hi: Int):
+        """W6.3b: bulk-appends non-null rows `[lo, hi)` of `src` into a non-null unshared column (avoids per-row `push`)."""
+        var count = hi - lo
+        if count <= 0:
+            return
+        if self.storage_dt == COL_DT_U8 or self.storage_dt == COL_DT_I32:
+            self.widen_to_i64()
+        self.ndv_cache = -1
+        self.ordered_rows = -1
+        var old_n = len(self.values)
+        self.values.resize(old_n + count, 0)
+        var sv = src.view()
+        sv.copy_range_to_i64(lo, count, Int(self.values.unsafe_ptr()) + old_n * 8)
+        _ = src.row_count()
+
     def clear_values(mut self):
         """W6.3b: clears this column's physical value buffer and resets storage to default 8-byte width."""
         self.values.clear()
@@ -585,7 +600,12 @@ struct Table(Movable):
         return col_elem_bytes(self.cols[c].data_dtype())
 
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
-        """The column's values, read-only and without a copy, valid until the column next changes."""
+        """The column's 8-byte Int64 backing values without a copy, valid until the column next changes.
+        Only valid for 8-byte columns (`COL_DT_I64` / `COL_DT_F64`, e.g. tables built via `append` or
+        `read_parquet(..., compact=False)`); compact Parquet columns (`COL_DT_U8` / `COL_DT_I32`) hold an
+        empty `values` buffer — use `col_view(c)` or `get(c, row)` for width-agnostic reads."""
+        debug_assert(self.cols[c].data_dtype() == COL_DT_I64 or self.cols[c].data_dtype() == COL_DT_F64,
+                     "Table.values(c) called on compact column; use col_view(c), get(c, row), or read_parquet(..., compact=False)")
         var p = Pointer[Int64, origin_of(self)](unsafe_from_address=Int(self.cols[c].values.unsafe_ptr()))
         return Span[Int64, origin_of(self)](unsafe_ptr=p, length=len(self.cols[c].values))
 
@@ -696,8 +716,11 @@ struct SharedTable(ImplicitlyCopyable):
         return self._table[].col_elem_bytes(c)
 
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
-        """The column's values, read-only, without a copy; the span lives no longer than this handle. Do not reassign
-        or drop the handle while using its spans (if it held the last reference, the columns are freed)."""
+        """The column's 8-byte Int64 backing values without a copy; the span lives no longer than this handle.
+        Only valid for 8-byte columns (`COL_DT_I64` / `COL_DT_F64`); compact Parquet columns (`COL_DT_U8` / `COL_DT_I32`)
+        hold an empty `values` buffer — use `col_view(c)` or `get(c, row)` (or load with `read_parquet(..., compact=False)`)."""
+        debug_assert(self._table[].cols[c].data_dtype() == COL_DT_I64 or self._table[].cols[c].data_dtype() == COL_DT_F64,
+                     "SharedTable.values(c) called on compact column; use col_view(c), get(c, row), or read_parquet(..., compact=False)")
         var p = Pointer[Int64, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].values.unsafe_ptr()))
         return Span[Int64, origin_of(self)](unsafe_ptr=p, length=len(self._table[].cols[c].values))
 

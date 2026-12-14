@@ -4233,6 +4233,7 @@ struct _ScanInfo(Movable):
     var gpu_oom_free: Int            # F-189: the free GPU bytes when a query over this file last ran out of GPU memory (0: none did)
     var csv: CsvSource
     var file_map: _Mapped            # W6.0b: persistent read-only whole-file mmap for Parquet scans (avoids per-chunk mmap/munmap TLB shootdowns)
+    var compact_dt_cache: List[Int32] # W6.3b: cached upfront compact_dtype per column (-1: uncomputed; atomic load/store for parallel read_group)
 
     def __init__(out self, path: String, var file: FileHandle, size: Int, var leaves: List[_Leaf],
                  var groups: List[List[_ChunkMeta]], var rows_of: List[Int], var metadata: String, var dicts: Table):
@@ -4245,6 +4246,7 @@ struct _ScanInfo(Movable):
         self.gpu_oom_free = 0
         self.csv = CsvSource()
         self.file_map = _Mapped()
+        self.compact_dt_cache = List[Int32](length=len(leaves), fill=-1)
         self.extra = List[String]()
         self.sorting = List[List[Int]]()
         self.tz_names = List[String]()
@@ -4407,14 +4409,20 @@ struct ParquetScan(Copyable, Movable):
         return self.null_count(c) != 0
 
     def compact_dtype(self, c: Int) raises -> Int32:
-        """W6.2 / W6.3b: upfront compact column width (no widen-on-overflow, never reads big-endian decimal stats)."""
+        """W6.2 / W6.3b: upfront compact column width (cached per column; no widen-on-overflow, never reads big-endian decimal stats)."""
         var k = self.schema.kind(c)
         if k == FLOAT:
             return COL_DT_F64
         if k == VECTOR or self._info[].is_csv:
             return COL_DT_I64
+        var cp = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(self._info[].compact_dt_cache.unsafe_ptr()) + 4 * c)
+        var cached = Atomic[Scalar[DType.int32]].load(cp)
+        if cached >= 0:
+            return cached
         var nw = self.word_count(c) if k == TEXT else -1
-        return _plan_compact_dtype(k, self._info[].leaves[c], self._info[].groups, c, self.rows(), nw)
+        var dt = _plan_compact_dtype(k, self._info[].leaves[c], self._info[].groups, c, self.rows(), nw)
+        Atomic[Scalar[DType.int32]].store(cp, dt)
+        return dt
 
     def group_null_count(self, g: Int, c: Int) -> Int:
         """The nulls row group `g` states for column `c` in its Statistics, -1 when it states none."""

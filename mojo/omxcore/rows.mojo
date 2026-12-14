@@ -831,11 +831,11 @@ def _topk_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     return True
 
 
-def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, k: Int, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
-    """F-207: the top-N dynamic filter, a fused front stage. Once the calling worker's heap is full, a row whose first sort key is strictly worse than the
-    heap's worst cannot enter it (the hook would drop it the same way, after the program had read the filter's columns and every key's): this pass reads that one
-    column and lists the rows that can, so the program's predicate and the other keys are read for those rows alone. Ties stay (the later keys decide). The
-    block's column table is the chunk's own (the kernel reads the block through `ws`). Control block words as `_topk_hook`'s."""
+def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, k: Int, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
+    """F-207 / W6.3b: the top-N dynamic filter, a fused front stage (supports UInt8, Int32, and Int64 sort key columns).
+    Once the calling worker's heap is full, a row whose first sort key is strictly worse than the heap's worst cannot enter
+    it: this pass reads that one column and lists the rows that can, so the program's predicate and other keys are read for
+    those rows alone. Ties stay (the later keys decide). The block's column table is the chunk's own."""
     var cols = LP(unsafe_from_address=tbl_a) + (k * (2 + nwords) + 2)
     var lc = LP(unsafe_from_address=Int(ws))
     for q in range(nwords):
@@ -849,16 +849,38 @@ def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, k: Int, i0: Int,
         return n
     var ns = Int(ctl[0])
     var thr = LP(unsafe_from_address=Int(ctl[6]))[me * (K + 1) * ns + Int(ctl[10])]       # the worst kept row's first key
-    var x = LP(unsafe_from_address=Int(cols[qcol])) + i0
     var kept = 0
-    if ctl[11] != 0:                                                                       # descending: strictly smaller is worse
-        for j in range(n):
-            sel[kept] = Int32(j)
-            kept += 1 if x[j] >= thr else 0
+    var base_a = Int(cols[qcol])
+    if qdt == COL_DT_U8:
+        var x = BP(unsafe_from_address=base_a) + i0
+        if ctl[11] != 0:
+            for j in range(n):
+                sel[kept] = Int32(j)
+                kept += 1 if Int64(x[j]) >= thr else 0
+        else:
+            for j in range(n):
+                sel[kept] = Int32(j)
+                kept += 1 if Int64(x[j]) <= thr else 0
+    elif qdt == COL_DT_I32:
+        var x = IP(unsafe_from_address=base_a) + i0
+        if ctl[11] != 0:
+            for j in range(n):
+                sel[kept] = Int32(j)
+                kept += 1 if Int64(x[j]) >= thr else 0
+        else:
+            for j in range(n):
+                sel[kept] = Int32(j)
+                kept += 1 if Int64(x[j]) <= thr else 0
     else:
-        for j in range(n):
-            sel[kept] = Int32(j)
-            kept += 1 if x[j] <= thr else 0
+        var x = LP(unsafe_from_address=base_a) + i0
+        if ctl[11] != 0:                                                                   # descending: strictly smaller is worse
+            for j in range(n):
+                sel[kept] = Int32(j)
+                kept += 1 if x[j] >= thr else 0
+        else:
+            for j in range(n):
+                sel[kept] = Int32(j)
+                kept += 1 if x[j] <= thr else 0
     return kept
 
 
@@ -928,9 +950,10 @@ def _run_topk(t: SharedTable, sp: SqlProgram, mask_addr: Int, K: Int, key_slot: 
         var ctl_a = Int(cw)
         var tbl_a = run.table_address()
         var nwords = len(p.cols)
+        var qdt = run.dtypes[fq] & 255
 
         def topn(k: Int, i0: Int, n: Int, sel: IP, ws: BP) {imm} -> Int:
-            return _topn_front(ctl_a, tbl_a, nwords, fq, k, i0, n, sel, ws)
+            return _topn_front(ctl_a, tbl_a, nwords, fq, qdt, k, i0, n, sel, ws)
 
         rc = run.fused(_topk_hook, topn, nwords * 8 + 64, True, 1, 0, t.rows(), threads)
     else:

@@ -956,6 +956,7 @@ struct Frame(Movable):
                     rows.append(row)
                     if spilling and len(keys) >= cap:
                         _perm_run(spill, keys, rows, descending, spill_dir, job)
+                _ = tbl
         if spill:                                             # F-167: the last pairs are a run too; the runs merge into the answer
             _perm_run(spill, keys, rows, descending, spill_dir, job)
             var dicts = DictAccess(Table.empty().share(), Optional[ParquetScan](), List[List[String]]())
@@ -1146,18 +1147,18 @@ def _push(mut t: Table, c: Int, src: Table, sc: Int, row: Int, remap: List[Int64
 
 def _push_run(mut dst: Column, src: Column, lo: Int, hi: Int, remap: List[Int64]):
     """Appends rows lo..hi of `src` (the file's values; text codes already the file-wide ones) to `dst`, a merged text
-    code as the code it reads as. A column with no nulls so far is copied as it is."""
-    var sv = src.view()
+    code as the code it reads as. A column with no nulls so far is copied in bulk."""
     if src.nulls == 0 and len(dst.validity) == 0 and len(remap) == 0:
-        for i in range(lo, hi):
-            dst.push(sv.get(i), True)
+        dst.append_range_nonnull(src, lo, hi)
         return
+    var sv = src.view()
     for i in range(lo, hi):
         if src.is_null(i):
             dst.push(0, False)
         else:
             var v = sv.get(i)
             dst.push(remap[Int(v)] if len(remap) > 0 else v, True)
+    _ = src.row_count()
 
 
 def _ascii_lower(b: UInt8) -> UInt8:

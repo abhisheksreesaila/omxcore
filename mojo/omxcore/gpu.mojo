@@ -653,8 +653,8 @@ struct DeviceTable(ImplicitlyCopyable):
             var need = 0
             for c in range(table.columns()):
                 var cv = table.col_view(c)
-                var dt: Int32 = cv.dtype
-                var elem_sz = cv.elem_bytes()
+                var dt: Int32 = (COL_DT_F64 if table.kind(c) == FLOAT else COL_DT_I64) if compact == 0 else cv.dtype
+                var elem_sz = col_elem_bytes(dt)
                 if do_compact and n > 0 and dt == COL_DT_I64 and table.kind(c) != FLOAT:
                     var mm = _col_minmax(cv.addr, n)
                     if mm[0] >= 0 and mm[1] <= 255:
@@ -705,7 +705,13 @@ struct DeviceTable(ImplicitlyCopyable):
                     else:
                         var buf = ctx.enqueue_create_buffer[DType.int64](max(n, 1))
                         if n > 0:                            # an empty column has no host memory to copy from
-                            ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr))
+                            if cv.elem_bytes() == 8:
+                                ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr))
+                            else:
+                                var h_i64 = cv.to_i64_list()
+                                ctx.enqueue_copy(dst_buf=buf, src_ptr=h_i64.unsafe_ptr())
+                                ctx.synchronize()            # keep h_i64 alive until H2D finishes
+                                _ = h_i64^
                         s.data_addr.append(Int(buf.unsafe_ptr()))
                         mem[].data.append(buf^)
                         s.bytes += 8 * max(n, 1)
