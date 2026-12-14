@@ -18,8 +18,8 @@ Only the latest verified measurements are listed here. Older reports are in [arc
 | | CPU | — | — | **18 / 22** (1.48× gm · 1.50× SUM) | **20 / 22** (3.08× gm · 5.12× SUM) |
 | **Colab H100** *(26c + H100 80 GB HBM3)* | **AUTO** | — | — | **22 / 22** (**2.24× gm · 1.98× SUM**) | *queued* |
 | | CPU | — | — | **17 / 22** (1.30× gm · 1.31× SUM) | *queued* |
-| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.12× gm · 2.57× SUM**) | *queued* |
-| | CPU | — | — | **20 / 22** (1.40× gm · 1.43× SUM) | *queued* |
+| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.13× gm · 2.60× SUM**) *(W6.4)* | *83 GB RAM: DuckDB spills* |
+| | CPU | — | — | **21 / 22** (1.49× gm · 1.44× SUM) *(W6.4)* | — |
 | **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
 | | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
 | **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
@@ -58,15 +58,16 @@ Compact `DeviceTable` (`UInt8`/`Int32`/`Int64`) cuts SF10 VRAM **2.9×** (`8,900
 
 ## Colab A100: 12-core Xeon, NVIDIA A100-SXM4 (40 GB), 83 GB RAM, DuckDB 1.5.1
 
-### TPC-H SF10 In-Memory ([Wave 5 A100 SF10 report](2026-12-14-wave5/a100-sf10-inmem.md))
+### TPC-H SF10 In-Memory ([Wave 6.4 A100 SF10 report](2026-12-14-wave6/a100-sf10-inmem.md), [Wave 5 report](2026-12-14-wave5/a100-sf10-inmem.md))
 
-Measured at `56e6d0b` (Wave 5, 22/22 parity `TOTAL FAILS: 0`).
+Measured at `2a13ce8` (Wave 6.4: W6.3 compact host columns + zero-copy typed join keys + W6.4 adaptive `column_ndv`; 22/22 parity `TOTAL FAILS: 0`; GPU upload `1,591 → 1,059 ms`, **1.50× faster**):
 
 | set | cpu (12-core Xeon) | resident GPU (A100 40 GB) | resident AUTO (A100 40 GB) |
 |---|---|---|---|
-| TPC-H, SF10 (all 22 queries) | **20 / 22, 1.40x gm, 1.43x SUM** (4,186 ms vs 5,967 ms) | **22 / 22, 2.77x gm, 2.32x SUM** (2,574 ms vs 5,967 ms) | **22 / 22, 3.12x gm, 2.57x SUM** (2,320 ms vs 5,967 ms) |
+| TPC-H, SF10 (all 22 queries, W6.4) | **21 / 22, 1.49x gm, 1.44x SUM** (4,007 ms vs 5,767 ms) | **22 / 22, 3.05x gm, 2.55x SUM** (2,263 ms vs 5,767 ms) | **22 / 22, 3.13x gm, 2.60x SUM** (2,222 ms vs 5,767 ms) |
+| TPC-H, SF10 (Wave 5 `56e6d0b`) | 20 / 22, 1.40x gm, 1.43x SUM (4,186 ms vs 5,967 ms) | 22 / 22, 2.77x gm, 2.32x SUM (2,574 ms vs 5,967 ms) | 22 / 22, 3.12x gm, 2.57x SUM (2,320 ms vs 5,967 ms) |
 
-Highlights on A100 SF10 Resident AUTO (22/22 sweep, every query ≥ 1.51×, beating forced GPU by 11%): Q1 **16.65x** (23.2 ms vs 386.6 ms), Q19 **12.74x**, Q6 **9.46x**, Q12 **6.67x**, Q4 **5.39x**, Q14 **4.67x**, Q10 **3.99x**, Q5 **3.22x**, Q15 **3.01x**, Q18 **2.85x**, Q11 **2.69x** (up from 0.95x in Wave 4!), Q21 **2.65x**, Q20 **1.74x**, Q2 **1.73x**.
+Highlights on A100 SF10 Resident AUTO (W6.4, 22/22 sweep, **every query ≥ 1.60×**): Q1 **18.24x** (21.1 ms vs 384.7 ms), Q19 **14.20x**, Q6 **8.77x**, Q12 **6.53x**, Q14 **5.38x**, Q4 **5.22x**, Q10 **4.03x**, Q15 **3.61x**, Q18 **3.24x**, Q5 **2.58x**, Q17 **2.56x**, Q11 **2.48x**, Q21 **2.32x**, Q3 **1.98x**, Q20 **1.81x**, Q9 **1.69x**, Q13 **1.66x**, Q7 **1.64x**, Q22 **1.62x**, Q2 **1.60x**, Q8 **1.60x**, Q16 **1.60x**.
 
 ## Colab G4: 48-core Xeon, NVIDIA RTX PRO 6000 Blackwell (96 GB), 176 GB RAM, DuckDB 1.5.1
 
