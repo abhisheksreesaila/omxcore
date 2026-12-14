@@ -80,24 +80,63 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
         var any = Int64(0)
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
+        var dt_lo = cv.dtype & 255
         if cv.validity == 0:
             var up = True
-            var prev = cv.get(a) if b > a else Int64(0)
-            for r in range(a, b):
-                var v = cv.get(r)
-                lo = min(lo, v)
-                hi = max(hi, v)
-                up = up and v >= prev
-                prev = v
+            if dt_lo == COL_DT_U8:
+                var vals = BP(unsafe_from_address=cv.addr)
+                var prev = Int64(vals[a]) if b > a else Int64(0)
+                for r in range(a, b):
+                    var v = Int64(vals[r])
+                    lo = min(lo, v)
+                    hi = max(hi, v)
+                    up = up and v >= prev
+                    prev = v
+            elif dt_lo == COL_DT_I32:
+                var vals = IP(unsafe_from_address=cv.addr)
+                var prev = Int64(vals[a]) if b > a else Int64(0)
+                for r in range(a, b):
+                    var v = Int64(vals[r])
+                    lo = min(lo, v)
+                    hi = max(hi, v)
+                    up = up and v >= prev
+                    prev = v
+            else:
+                var vals = LP(unsafe_from_address=cv.addr)
+                var prev = vals[a] if b > a else Int64(0)
+                for r in range(a, b):
+                    var v = vals[r]
+                    lo = min(lo, v)
+                    hi = max(hi, v)
+                    up = up and v >= prev
+                    prev = v
             any = Int64(1) if b > a else Int64(0)
             LP(unsafe_from_address=upp)[i] = Int64(1) if up else Int64(0)
         else:
-            for r in range(a, b):
-                if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
-                    var v = cv.get(r)
-                    lo = min(lo, v)
-                    hi = max(hi, v)
-                    any = 1
+            if dt_lo == COL_DT_U8:
+                var vals = BP(unsafe_from_address=cv.addr)
+                for r in range(a, b):
+                    if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
+                        var v = Int64(vals[r])
+                        lo = min(lo, v)
+                        hi = max(hi, v)
+                        any = 1
+            elif dt_lo == COL_DT_I32:
+                var vals = IP(unsafe_from_address=cv.addr)
+                for r in range(a, b):
+                    if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
+                        var v = Int64(vals[r])
+                        lo = min(lo, v)
+                        hi = max(hi, v)
+                        any = 1
+            else:
+                var vals = LP(unsafe_from_address=cv.addr)
+                for r in range(a, b):
+                    if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
+                        var v = vals[r]
+                        lo = min(lo, v)
+                        hi = max(hi, v)
+                        any = 1
         LP(unsafe_from_address=lp)[i] = lo
         LP(unsafe_from_address=hp)[i] = hi
         LP(unsafe_from_address=sp)[i] = any
@@ -170,10 +209,25 @@ def _column_ordered(t: SharedTable, c: Int) -> Bool:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
         var good = True
-        for r in range(a + 1, b):
-            if cv.get(r) < cv.get(r - 1):
-                good = False
-                break
+        var dt_lo = cv.dtype & 255
+        if dt_lo == COL_DT_U8:
+            var vals = BP(unsafe_from_address=cv.addr)
+            for r in range(a + 1, b):
+                if vals[r] < vals[r - 1]:
+                    good = False
+                    break
+        elif dt_lo == COL_DT_I32:
+            var vals = IP(unsafe_from_address=cv.addr)
+            for r in range(a + 1, b):
+                if vals[r] < vals[r - 1]:
+                    good = False
+                    break
+        else:
+            var vals = LP(unsafe_from_address=cv.addr)
+            for r in range(a + 1, b):
+                if vals[r] < vals[r - 1]:
+                    good = False
+                    break
         LP(unsafe_from_address=op)[i] = Int64(1) if good else Int64(0)
 
     par_n(work, tasks, tasks)

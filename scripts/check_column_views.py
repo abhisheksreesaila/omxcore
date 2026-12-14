@@ -36,6 +36,11 @@ ALLOWLIST = {
     "mojo/omxcore/post.mojo": 1,
     "mojo/omxcore/postwide.mojo": 3,
     "mojo/omxcore/query.mojo": 4,     # QueryResult.values + unshared scratch builders
+    "mojo/omxcore/robot/export.mojo": 9,
+    "mojo/omxcore/robot/index.mojo": 6,
+    "mojo/omxcore/robot/loader.mojo": 4,
+    "mojo/omxcore/robot/readers/lerobot.mojo": 10,
+    "mojo/omxcore/robot/readers/mcap.mojo": 5,
     "mojo/omxcore/sqlexec.mojo": 2,   # unshared Table concat builder
     "mojo/omxcore/vecsql.mojo": 10,
     "mojo/omxcore/window.mojo": 6,
@@ -47,7 +52,7 @@ def main() -> int:
     strict = "--strict" in sys.argv[1:]
     errors = []
     notes = []
-    files = sorted(glob.glob(os.path.join(ROOT, "mojo/omxcore/*.mojo")))
+    files = sorted(glob.glob(os.path.join(ROOT, "mojo/omxcore/**/*.mojo"), recursive=True))
     for path in files:
         rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
         if rel == "mojo/omxcore/table.mojo":

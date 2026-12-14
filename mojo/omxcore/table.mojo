@@ -95,12 +95,15 @@ struct ColumnView(ImplicitlyCopyable):
         return col_elem_bytes(self.dtype)
 
     def get(self, row: Int) -> Int64:
-        """Reads row `row` as a widened Int64 (sign-extended for Int32, zero-extended for UInt8)."""
+        """Reads row `row` as a widened Int64 (sign-extended for Int32, zero-extended for UInt8, widened Float64 bits for Float32)."""
         var lo = self.dtype & 255
         if lo == COL_DT_U8:
             return Int64(UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
         if lo == COL_DT_I32:
             return Int64(UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+        if lo == COL_DT_F32:
+            var f = Float64(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+            return Int64(f.to_bits())
         return UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=self.addr)[row]
 
     def get_float(self, row: Int) -> Float64:

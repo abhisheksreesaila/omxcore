@@ -3,7 +3,7 @@
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult,
                      INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable)
-from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F64, col_elem_bytes
+from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
 from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
 from max.gpu.host import DeviceContext
@@ -403,7 +403,11 @@ def test_w61_column_view() raises:
         fail("i32 ColumnView.get sign-extension mismatch")
     if vi64.get(0) != -9000000000000 or vi64.get(2) != 9000000000000:
         fail("i64 ColumnView.get mismatch")
-    _ = u8_buf^, i32_buf^, i64_buf^, valid_bits^
+    var f32_buf: List[Float32] = [Float32(1.5), Float32(-2.25)]
+    var vf32 = ColumnView(Int(f32_buf.unsafe_ptr()), COL_DT_F32, 2, 0)
+    if vf32.elem_bytes() != 4 or vf32.get_float(0) != 1.5 or vf32.get_float(1) != -2.25:
+        fail("f32 ColumnView mismatch")
+    _ = u8_buf^, i32_buf^, i64_buf^, f32_buf^, valid_bits^
 
     # Verify Table / SharedTable col_view and resolve_program_dtypes
     var t = Table.empty()
@@ -421,11 +425,11 @@ def test_w61_column_view() raises:
     if svf.rows != 2 or svf.dtype != COL_DT_F64 or svf.get_float(0) != 3.5 or svf.get_float(1) != -2.25:
         fail("SharedTable FLOAT col_view mismatch")
     var p = Program(2)
-    p.cols = [ci, cf, 99]
-    p.dtypes = [Int32(DT_I64), Int32(DT_F64), Int32(DT_I64)]
+    p.cols = [ci, cf, ci, 99]
+    p.dtypes = [Int32(DT_I64) | (Int32(3) << 8), Int32(DT_F64), Int32(8) | (Int32(2) << 8), Int32(DT_I64)]
     var rd = resolve_program_dtypes(st, p)
-    if len(rd) != 3 or rd[0] != COL_DT_I64 or rd[1] != COL_DT_F64 or rd[2] != COL_DT_I64:
-        fail("resolve_program_dtypes mismatch")
+    if len(rd) != 4 or rd[0] != (COL_DT_I64 | (Int32(3) << 8)) or rd[1] != COL_DT_F64 or rd[2] != (COL_DT_I64 | (Int32(2) << 8)) or rd[3] != COL_DT_I64:
+        fail("resolve_program_dtypes mismatch (including high-bit preservation)")
     print("PASS test_w61_column_view")
 
 
