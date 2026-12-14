@@ -2,7 +2,7 @@
 
 Only the latest verified measurements are listed here. Older reports are in [archive/](archive/) and the per-milestone files in this folder, and they're history: don't quote them.
 
-**Measured 2026-12-13–14 (Wave 5 `56e6d0b` on RTX 3090, Colab A100 SF10, and Colab G4 SF100 all 22 queries; Wave 4 `61b4403` on Colab G4 SF1/SF10).** Earlier baseline (2026-11-12 at `2fadfb0`): [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
+**Measured 2026-12-13–14 (Wave 5 `56e6d0b` across RTX 3090, Colab A100 SF10, and Colab G4 SF1/SF10/SF100; Wave 6.2 `c42cce2` 1-billion-row RTX 3090 Resident AUTO).** Earlier baseline (2026-11-12 at `2fadfb0`): [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
 
 **Method:**
 - **Fresh-process CLI (`scripts/gate_scoreboard.py`):** `mx sql --stream never` against DuckDB 1.5.1, the 22 TPC-H SQL texts and 100 seeded random queries (`scripts/bench_random/`), on typed TPC-H Parquet. Fresh process per `(engine, query, run)`, tables loaded outside the clock, no warm-up, median of 3. Every result checked equal to DuckDB's (0 differences).
@@ -14,8 +14,8 @@ Only the latest verified measurements are listed here. Older reports are in [arc
 
 | Machine | Mode | Random SF1 (CLI) | TPC-H SF1 (CLI) | TPC-H SF10 (In-Mem) | TPC-H SF100 (In-Mem, 600M rows) |
 |---|---|---:|---:|---:|---:|
-| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **94 / 100** (2.68×) | **19 / 22** (1.64×) | **19 / 22** (1.88× gm) | **21 / 22** (**4.53× gm · 7.41× SUM**) |
-| | CPU | **94 / 100** (2.70×) | **19 / 22** (1.61×) | 13 / 22 (1.24× gm) | **20 / 22** (3.08× gm · 5.12× SUM) |
+| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **95 / 100** (2.89×) | **22 / 22** (1.87×) | **22 / 22** (**2.11× gm · 1.93× SUM**) | **21 / 22** (**4.53× gm · 7.41× SUM**) |
+| | CPU | — | — | **18 / 22** (1.48× gm · 1.50× SUM) | **20 / 22** (3.08× gm · 5.12× SUM) |
 | **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.12× gm · 2.57× SUM**) | *queued* |
 | | CPU | — | — | **20 / 22** (1.40× gm · 1.43× SUM) | *queued* |
 | **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
@@ -41,6 +41,19 @@ Only the latest verified measurements are listed here. Older reports are in [arc
 
 Compact `DeviceTable` (`UInt8`/`Int32`/`Int64`) cuts SF10 VRAM **2.9×** (`8,900 MB` → `3,079 MB`: `lineitem` `2,459 MB`, `orders` `386 MB`, `partsupp` `152 MB`, `part` `40 MB`, `customer` `37 MB`, `supplier` `5 MB`; uploaded in `1.40 s`).
 
+### 1-Billion-Row Parquet → Compact GPU AUTO (Wave 6.2, RTX 3090 24 GB)
+
+`DeviceTable(scan_parquet(...))` streams `1,000,000,000` rows (`2.05 GB` ZSTD, 999 row groups) directly into `13.0 GiB` compact VRAM (`UInt8`/`UInt8`/`Int32`/`Int32`/`Int32`, vs `40 GB` Int64) in `8.4 s` without materializing a host table. All 5 queries verified bit-exact vs DuckDB 1.5.1 (median of 3):
+
+| 1-Billion-Row Query | DuckDB 1.5.1 (24c) | omxcore W6.0b CPU stream | **omxcore W6.2 Resident AUTO (RTX 3090)** | **AUTO vs DuckDB** |
+|---|---:|---:|---:|---:|
+| Global filter + 4 aggs | 819 ms | 3,332 ms | **97.1 ms** | **8.43x** |
+| Dense 1,000 groups | 1,040 ms | 4,794 ms | **267.4 ms** | **3.89x** |
+| Wide sum (10 groups) | 629 ms | 2,506 ms | **211.4 ms** | **2.98x** |
+| 1M-group dense agg + Top-20 | 3,923 ms *(9.3 GB RAM)* | 7,528 ms | **231.5 ms** | **16.95x** |
+| 1B × 1M fused join + 150 groups | 1,532 ms | 5,393 ms | **408.1 ms** | **3.75x** |
+| **SUM (5 × 1B-row queries)** | **7,943 ms** | **23,553 ms** | **1,215.5 ms** | **6.53x** |
+
 ## Colab A100: 12-core Xeon, NVIDIA A100-SXM4 (40 GB), 83 GB RAM, DuckDB 1.5.1
 
 ### TPC-H SF10 In-Memory ([Wave 5 A100 SF10 report](2026-12-14-wave5/a100-sf10-inmem.md))
@@ -55,23 +68,23 @@ Highlights on A100 SF10 Resident AUTO (22/22 sweep, every query ≥ 1.51×, beat
 
 ## Colab G4: 48-core Xeon, NVIDIA RTX PRO 6000 Blackwell (96 GB), 176 GB RAM, DuckDB 1.5.1
 
-### Fresh-process CLI ([Wave 4 G4 SF1](2026-12-13-wave4/g4-sf1-cli.md), [Wave 3 G4 SF10](2026-12-13-wave3/sf10-cpu-g4-xeon48.md))
+### Fresh-process CLI ([Wave 5 G4 SF1](2026-12-14-wave5/g4-sf1-cli.md), [Wave 5 G4 SF10](2026-12-14-wave5/g4-sf10-cli.md))
 
-Measured at `61b4403` (SF1, 0 differences vs DuckDB 1.5.1) and `24290f2` (SF10):
+Measured at `56e6d0b` (Wave 5, 0 differences vs DuckDB 1.5.1):
 
-| set | cpu (48-core Xeon) | auto (48-core Xeon) | equal DuckDB |
+| set | auto (48-core Xeon) | 90% gate | equal DuckDB |
 |---|---|---|---|
-| random queries, SF1 | **94 / 100, 2.70x** (PASSES 90% gate) | **94 / 100, 2.68x** (PASSES 90% gate) | 100 / 100 |
-| TPC-H, SF1 | **19 / 22, 1.61x** (21/22 within 10%) | **19 / 22, 1.64x** (21/22 within 10%) | 22 / 22 |
-| TPC-H, SF10 *(Wave 3)* | **14 / 22, 1.25x** (18/22 within 10%) | — | 22 / 22 |
+| random queries, SF1 | **95 / 100, 2.89x** (96/100 within 10%) | **PASS** | 100 / 100 |
+| TPC-H, SF1 | **22 / 22, 1.87x** (100% sweep!) | **PASS** | 22 / 22 |
+| TPC-H, SF10 | **17 / 22, 1.33x** (19/22 within 10%) | — | 22 / 22 |
 
-### TPC-H SF10 & SF100 In-Memory ([Wave 4 G4 SF10](2026-12-13-wave4/g4-sf10-inmem.md), [Wave 5 G4 SF100 all 22 queries](2026-12-14-wave5/g4-sf100-inmem.md))
+### TPC-H SF10 & SF100 In-Memory ([Wave 5 G4 SF10](2026-12-14-wave5/g4-sf10-inmem.md), [Wave 5 G4 SF100 all 22 queries](2026-12-14-wave5/g4-sf100-inmem.md))
 
-Measured at `56e6d0b` (Wave 5 SF100, all 22 queries, 22/22 parity, all 8 tables resident in `30.8 GiB` compact VRAM) and `61b4403` (Wave 4 SF10, 22/22 parity `TOTAL FAILS: 0`).
+Measured at `56e6d0b` (Wave 5, 22/22 parity `TOTAL FAILS: 0`; all 8 SF100 tables resident in `30.8 GiB` compact VRAM).
 
 | set | cpu (48-core Xeon) | resident GPU (Blackwell 96 GB) | resident AUTO (Blackwell 96 GB) |
 |---|---|---|---|
-| TPC-H, SF10 (all 22 queries) | **13 / 22, 1.24x gm, 1.30x SUM** (861 ms vs 1,118 ms) | **19 / 22, 1.87x gm, 1.78x SUM** (629 ms vs 1,118 ms) | **19 / 22, 1.88x gm, 1.79x SUM** (625 ms vs 1,118 ms) |
+| TPC-H, SF10 (all 22 queries) | **18 / 22, 1.48x gm, 1.50x SUM** (749 ms vs 1,123 ms) | **22 / 22, 2.18x gm, 2.01x SUM** (559 ms vs 1,123 ms) | **22 / 22, 2.11x gm, 1.93x SUM** (581 ms vs 1,123 ms) |
 | TPC-H, SF100 (all 22 queries, 600M rows) | **20 / 22, 3.08x gm, 5.12x SUM** (9,229 ms vs 47,228 ms) | **21 / 22, 3.75x gm, 5.92x SUM** (7,974 ms vs 47,228 ms) | **21 / 22, 4.53x gm, 7.41x SUM** (6,373 ms vs 47,228 ms) |
 
 Highlights on SF100 Resident AUTO (all 22 queries, 600M `lineitem` rows; beating forced GPU by 25%): Q18 **40.96x** (268 ms vs 10,994 ms), Q1 **26.42x** (258 ms vs 6,814 ms), Q9 **11.85x** (1,068 ms vs 12,663 ms), Q13 **10.18x** (521 ms vs 5,308 ms), Q19 **8.02x**, Q14 **6.62x**, Q2 **6.24x**, Q12 **5.24x**, Q11 **5.09x**, Q17 **4.41x**, Q15 **3.89x**, Q16 **3.63x**, Q6 **3.60x**, Q7 **3.50x**, Q10 **3.20x**, Q8 **3.02x**, Q20 **2.67x**, Q4 **2.38x**, Q3 **2.18x**, Q22 **1.99x**, Q21 **1.78x**.
