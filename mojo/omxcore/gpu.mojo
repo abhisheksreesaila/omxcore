@@ -30,9 +30,11 @@ Why it looks like this:
 from std.memory import ArcPointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import is_defined, CompilationTarget, has_apple_gpu_accelerator
-from std.os import getenv
+from std.os import getenv, stat
+from std.ffi import external_call
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
-from .table import SharedTable, FLOAT, COL_DT_I32, COL_DT_I64, COL_DT_F64, COL_DT_U8
+from .table import Table, SharedTable, FLOAT, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_F64, COL_DT_U8, col_elem_bytes
+from .parquet import ParquetScan
 from .vgroups import GroupLayout
 from .kernels._fpenv import par_n, core_count
 
@@ -313,6 +315,167 @@ def _pack_i32(src_addr: Int, dst_addr: Int, n: Int):
     par_n(worker, nw, nw)
 
 
+def _pack_u8_checked(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
+    """W6.2: packs Int64 -> UInt8, returning False if any value lies outside [0, 255]."""
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var bad = False
+        for i in range(n):
+            var v = s[i]
+            if v < 0 or v > 255:
+                bad = True
+            d[i] = UInt8(v)
+        return not bad
+    var chunk = (n + nw - 1) // nw
+    var bads = List[Int64](length=nw, fill=0)
+    var bads_a = Int(bads.unsafe_ptr())
+
+    def worker(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var bad = Int64(0)
+        for i in range(i0, i1):
+            var v = s[i]
+            if v < 0 or v > 255:
+                bad = 1
+            d[i] = UInt8(v)
+        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+
+    par_n(worker, nw, nw)
+    var ok = True
+    for w in range(nw):
+        if bads[w] != 0:
+            ok = False
+    _ = bads^
+    return ok
+
+
+def _pack_i32_checked(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
+    """W6.2: packs Int64 -> Int32, returning False if any value lies outside [-2^31, 2^31-1]."""
+    var nw = min(max(core_count(), 1), 32)
+    if n < 262_144 or nw <= 1:
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var bad = False
+        for i in range(n):
+            var v = s[i]
+            if v < -2147483648 or v > 2147483647:
+                bad = True
+            d[i] = Int32(v)
+        return not bad
+    var chunk = (n + nw - 1) // nw
+    var bads = List[Int64](length=nw, fill=0)
+    var bads_a = Int(bads.unsafe_ptr())
+
+    def worker(w: Int) {imm}:
+        var i0 = w * chunk
+        var i1 = min(n, i0 + chunk)
+        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
+        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var bad = Int64(0)
+        for i in range(i0, i1):
+            var v = s[i]
+            if v < -2147483648 or v > 2147483647:
+                bad = 1
+            d[i] = Int32(v)
+        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+
+    par_n(worker, nw, nw)
+    var ok = True
+    for w in range(nw):
+        if bads[w] != 0:
+            ok = False
+    _ = bads^
+    return ok
+
+
+def _concat_valid_rg(src_valid_addr: Int, nr: Int, row0: Int, mut tail_byte: UInt8, mut dst: List[UInt8]) -> Int:
+    """W6.2: bit-shifts a row group's Arrow validity bitmap (or all-valid when `src_valid_addr == 0`) starting at
+    global row `row0`, appending all newly completed bytes into `dst` and updating `tail_byte` with the trailing
+    `(row0 + nr) & 7` bits. Returns the number of complete bytes appended."""
+    if nr <= 0:
+        return 0
+    var bit_off = row0 & 7
+    var total_bits = bit_off + nr
+    var full_bytes = total_bits >> 3
+    var new_off = total_bits & 7
+    var sbytes = (nr + 7) >> 3
+    if src_valid_addr == 0:
+        for b in range(full_bytes):
+            if b == 0 and bit_off > 0:
+                dst.append(tail_byte | UInt8((0xFF << bit_off) & 0xFF))
+            else:
+                dst.append(UInt8(0xFF))
+        if new_off > 0:
+            var mask = UInt8((1 << new_off) - 1)
+            if full_bytes == 0:
+                tail_byte = (tail_byte | UInt8((0xFF << bit_off) & 0xFF)) & mask
+            else:
+                tail_byte = mask
+        else:
+            tail_byte = 0
+        return full_bytes
+    var src = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=src_valid_addr)
+    if bit_off == 0:
+        for b in range(full_bytes):
+            dst.append(src[b])
+        if new_off > 0:
+            tail_byte = src[full_bytes] & UInt8((1 << new_off) - 1)
+        else:
+            tail_byte = 0
+        return full_bytes
+    var rshift = UInt8(8 - bit_off)
+    var lshift = UInt8(bit_off)
+    for b in range(full_bytes):
+        var lo_part = tail_byte if b == 0 else (src[b - 1] >> rshift)
+        var hi_part = (src[b] << lshift) & UInt8(0xFF)
+        dst.append(lo_part | hi_part)
+    if new_off > 0:
+        var mask = UInt8((1 << new_off) - 1)
+        var lo_part = tail_byte if full_bytes == 0 else (src[full_bytes - 1] >> rshift)
+        var hi_part = ((src[full_bytes] << lshift) & UInt8(0xFF)) if full_bytes < sbytes else UInt8(0)
+        tail_byte = (lo_part | hi_part) & mask
+    else:
+        tail_byte = 0
+    return full_bytes
+
+
+def _decode_rg_batch(scan: ParquetScan, cols: List[Int], g0: Int, count: Int) raises -> List[SharedTable]:
+    """W6.2: decodes `count` consecutive row groups `[g0, g0 + count)` in parallel across CPU threads."""
+    var out = List[SharedTable]()
+    if count <= 1:
+        for k in range(count):
+            out.append(scan.read_group(g0 + k, cols).share())
+        return out^
+    for _ in range(count):
+        out.append(Table.empty().share())
+    var errs = List[String](length=count, fill=String())
+    var out_a = Int(out.unsafe_ptr())
+    var errs_a = Int(errs.unsafe_ptr())
+    var sc_a = Int(UnsafePointer(to=scan))
+    var cols_a = Int(UnsafePointer(to=cols))
+
+    def worker(k: Int) {imm}:
+        ref sc = UnsafePointer[ParquetScan, ImmutAnyOrigin](unsafe_from_address=sc_a)[]
+        ref cl = UnsafePointer[List[Int], ImmutAnyOrigin](unsafe_from_address=cols_a)[]
+        try:
+            var tbl = sc.read_group(g0 + k, cl).share()
+            UnsafePointer[SharedTable, MutAnyOrigin](unsafe_from_address=out_a)[k] = tbl
+        except e:
+            UnsafePointer[String, MutAnyOrigin](unsafe_from_address=errs_a)[k] = String(e)
+
+    par_n(worker, count, min(count, max(core_count(), 1)))
+    for k in range(count):
+        if errs[k].byte_length() > 0:
+            raise Error(errs[k])
+    _ = errs^
+    return out^
+
+
 struct _GpuMemory(Movable):
     """What lives on the device. Built and used only inside `comptime if HAS_GPU`."""
     var ctx: DeviceContext
@@ -398,7 +561,11 @@ struct _Resident(Movable):
 
 
 struct _DeviceState(Movable):
-    var table: SharedTable                           # the table this mirrors, held so its identity cannot be reused
+    var table: SharedTable                           # the table this mirrors (or scan.schema for a scan-backed DeviceTable)
+    var scan: Optional[ParquetScan]                  # W6.2: held alive so the scan's open file, mapping and dictionaries stay valid
+    var scan_id: Int                                 # W6.2: scan.scan_identity() when scan-backed, 0 when table-backed
+    var scan_size: Int                               # W6.2: file size recorded when bound
+    var scan_mtime_ns: Int64                         # W6.2: file mtime (ns) recorded when bound (-1 if stat unavailable)
     var rows: Int
     var live: Bool
     var bytes: Int
@@ -414,6 +581,10 @@ struct _DeviceState(Movable):
 
     def __init__(out self, table: SharedTable, rows: Int):
         self.table = table
+        self.scan = None
+        self.scan_id = 0
+        self.scan_size = 0
+        self.scan_mtime_ns = -1
         self.rows = rows
         self.live = True
         self.bytes = 0
@@ -578,6 +749,287 @@ struct DeviceTable(ImplicitlyCopyable):
         else:
             raise Error(NO_GPU_MESSAGE)
 
+    def __init__(out self, scan: ParquetScan, compact: Int = -1) raises:
+        """W6.2: streams `scan`'s row groups directly into compact GPU buffers on the default GPU (device 0),
+        without materializing the full host table."""
+        comptime if HAS_GPU:
+            if not gpu_available():
+                raise Error("DeviceTable: no GPU found")
+            self = Self(scan, DeviceContext(), compact)
+        else:
+            raise Error(NO_GPU_MESSAGE)
+
+    def __init__(out self, scan: ParquetScan, ctx: DeviceContext, compact: Int = -1) raises:
+        """W6.2: streams `scan` directly into a compact `DeviceTable` on `ctx` with upfront width selection
+        (no widen-on-overflow) and bounded host staging RAM (~256-384 MiB even for 1B+ rows)."""
+        comptime if HAS_GPU:
+            if scan.is_csv():
+                raise Error("DeviceTable(scan): streaming upload supports Parquet scans (not CSV scans)")
+            scan.check_unchanged()
+            var n = scan.rows()
+            var ncols = scan.schema.columns()
+            self._s = ArcPointer(_DeviceState(scan.schema, n))
+            var mem = unsafe_alloc[_GpuMemory](1)
+            mem.unsafe_write(_GpuMemory(ctx.copy()))
+            self._s[].gpu = Int(mem)
+            ref s = self._s[]
+            s.scan = scan.copy()
+            s.scan_id = scan.scan_identity()
+            s.scan_size = scan.file_bytes()
+            try:
+                var st = stat(scan.path())
+                s.scan_mtime_ns = Int64(st.st_mtimespec.as_nanoseconds())
+            except:
+                s.scan_mtime_ns = -1
+
+            var do_compact = (compact == 1) or (compact < 0 and n >= COMPACT_MIN_ROWS and gpu_budget_override(Int(ctx.id())) < 0)
+            var plan_dt = List[Int32]()
+            var has_valid = List[Bool]()
+            var need = 0
+            for c in range(ncols):
+                var dt: Int32 = scan.compact_dtype(c) if do_compact else (COL_DT_F64 if scan.schema.kind(c) == FLOAT else COL_DT_I64)
+                var elem_sz = col_elem_bytes(dt)
+                var hv = n > 0 and scan.might_have_nulls(c)
+                plan_dt.append(dt)
+                has_valid.append(hv)
+                need += elem_sz * max(n, 1)
+                if hv:
+                    need += (n + 7) // 8
+                if scan.schema.kind(c) == VECTOR and n > 0:
+                    need += 4 * n * scan.schema.dim(c)
+            s.need = need
+            var budget = gpu_budget(ctx)
+            if s.need > budget:
+                s.oom_free = 0
+                return
+
+            var data_idx = List[Int](length=ncols, fill=-1)
+            var valid_idx = List[Int](length=ncols, fill=-1)
+            var vec_idx = List[Int](length=ncols, fill=-1)
+            var stats_error = String()
+            try:
+                if gpu_fail_piece() == 0:
+                    raise Error(INJECTED_OOM)
+                # 1. Allocate contiguous device buffers for all n rows
+                for c in range(ncols):
+                    var dt = plan_dt[c]
+                    if dt == COL_DT_U8 and n > 0:
+                        var buf = ctx.enqueue_create_buffer[DType.uint8](n)
+                        s.data_addr.append(Int(buf.unsafe_ptr()))
+                        data_idx[c] = len(mem[].data_u8)
+                        mem[].data_u8.append(buf^)
+                        s.bytes += n
+                    elif dt == COL_DT_I32 and n > 0:
+                        var buf = ctx.enqueue_create_buffer[DType.int32](n)
+                        s.data_addr.append(Int(buf.unsafe_ptr()))
+                        data_idx[c] = len(mem[].data_i32)
+                        mem[].data_i32.append(buf^)
+                        s.bytes += 4 * n
+                    else:
+                        var buf = ctx.enqueue_create_buffer[DType.int64](max(n, 1))
+                        s.data_addr.append(Int(buf.unsafe_ptr()))
+                        data_idx[c] = len(mem[].data)
+                        mem[].data.append(buf^)
+                        s.bytes += 8 * max(n, 1)
+                    s.col_dtype.append(dt)
+                    if has_valid[c]:
+                        var vbytes = (n + 7) // 8
+                        var vb = ctx.enqueue_create_buffer[DType.uint8](vbytes)
+                        s.valid_addr.append(Int(vb.unsafe_ptr()))
+                        valid_idx[c] = len(mem[].valid)
+                        mem[].valid.append(vb^)
+                        s.bytes += vbytes
+                    else:
+                        s.valid_addr.append(0)
+                    if scan.schema.kind(c) == VECTOR and n > 0:
+                        var nv = n * scan.schema.dim(c)
+                        var fb = ctx.enqueue_create_buffer[DType.float32](nv)
+                        s.vec_addr.append(Int(fb.unsafe_ptr()))
+                        vec_idx[c] = len(mem[].vecs)
+                        mem[].vecs.append(fb^)
+                        s.bytes += 4 * nv
+                    else:
+                        s.vec_addr.append(0)
+
+                # 2. Stream row groups in parallel CPU batches -> pinned host staging -> contiguous H2D sub-buffers
+                var nrg = scan.row_groups()
+                if n > 0 and nrg > 0:
+                    var all_cols = List[Int]()
+                    for c in range(ncols):
+                        all_cols.append(c)
+                    var max_rg_rows = 1
+                    for g in range(nrg):
+                        var gr = scan.group_rows(g)
+                        if gr > max_rg_rows:
+                            max_rg_rows = gr
+                    var rg_dec_bytes = max(max_rg_rows * max(ncols, 1) * 8, 1)
+                    var batch_rgs = max(1, min(min(core_count(), 16), (256 * 1024 * 1024) // rg_dec_bytes))
+                    var stage_rows_cap = min(n, max_rg_rows * batch_rgs)
+
+                    var stg_u8 = List[HostBuffer[DType.uint8]]()
+                    var stg_i32 = List[HostBuffer[DType.int32]]()
+                    var stg_i64 = List[HostBuffer[DType.int64]]()
+                    var stg_idx = List[Int](length=ncols, fill=-1)
+                    for c in range(ncols):
+                        var dt = plan_dt[c]
+                        if dt == COL_DT_U8:
+                            stg_idx[c] = len(stg_u8)
+                            stg_u8.append(ctx.enqueue_create_host_buffer[DType.uint8](stage_rows_cap))
+                        elif dt == COL_DT_I32:
+                            stg_idx[c] = len(stg_i32)
+                            stg_i32.append(ctx.enqueue_create_host_buffer[DType.int32](stage_rows_cap))
+                        else:
+                            stg_idx[c] = len(stg_i64)
+                            stg_i64.append(ctx.enqueue_create_host_buffer[DType.int64](stage_rows_cap))
+                    ctx.synchronize()                # ensure pinned staging allocations exist before writing
+
+                    var tail_bytes = List[UInt8](length=ncols, fill=0)
+                    var valid_dst_off = List[Int](length=ncols, fill=0)
+                    var row0 = 0
+                    var g = 0
+                    while g < nrg:
+                        var b_cnt = min(batch_rgs, nrg - g)
+                        var rgs = _decode_rg_batch(scan, all_cols, g, b_cnt)
+                        var b_rows = 0
+                        for k in range(b_cnt):
+                            b_rows += rgs[k].rows()
+                        if b_rows == 0:
+                            g += b_cnt
+                            continue
+                        if row0 + b_rows > n:
+                            stats_error = "DeviceTable(scan): decoded rows exceed Parquet footer row count"
+                            raise Error(stats_error)
+                        var valid_chunks = List[List[UInt8]]()
+                        var vec_chunks = List[List[Float32]]()
+                        for c in range(ncols):
+                            var dt = plan_dt[c]
+                            var off = 0
+                            if dt == COL_DT_U8:
+                                var hb_a = Int(stg_u8[stg_idx[c]].unsafe_ptr())
+                                for k in range(b_cnt):
+                                    var nr = rgs[k].rows()
+                                    if nr == 0:
+                                        continue
+                                    var cv = rgs[k].col_view(c)
+                                    if not _pack_u8_checked(cv.addr, hb_a + off, nr):
+                                        stats_error = "DeviceTable(scan): Parquet footer statistics lied for UInt8 column `" + scan.schema.name(c) + "`"
+                                        raise Error(stats_error)
+                                    off += nr
+                                var dst = mem[].data_u8[data_idx[c]].create_sub_buffer[DType.uint8](row0, b_rows)
+                                ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_u8[stg_idx[c]].unsafe_ptr())
+                            elif dt == COL_DT_I32:
+                                var hb_a = Int(stg_i32[stg_idx[c]].unsafe_ptr())
+                                for k in range(b_cnt):
+                                    var nr = rgs[k].rows()
+                                    if nr == 0:
+                                        continue
+                                    var cv = rgs[k].col_view(c)
+                                    if not _pack_i32_checked(cv.addr, hb_a + 4 * off, nr):
+                                        stats_error = "DeviceTable(scan): Parquet footer statistics lied for Int32 column `" + scan.schema.name(c) + "`"
+                                        raise Error(stats_error)
+                                    off += nr
+                                var dst = mem[].data_i32[data_idx[c]].create_sub_buffer[DType.int32](row0, b_rows)
+                                ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_i32[stg_idx[c]].unsafe_ptr())
+                            else:
+                                var hb_a = Int(stg_i64[stg_idx[c]].unsafe_ptr())
+                                for k in range(b_cnt):
+                                    var nr = rgs[k].rows()
+                                    if nr == 0:
+                                        continue
+                                    var cv = rgs[k].col_view(c)
+                                    _ = external_call["memcpy", Int](hb_a + 8 * off, cv.addr, nr * 8)
+                                    off += nr
+                                var dst = mem[].data[data_idx[c]].create_sub_buffer[DType.int64](row0, b_rows)
+                                ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_i64[stg_idx[c]].unsafe_ptr())
+
+                            # Validity bitmap: verify null-free claims or bit-shift concatenate across row groups
+                            if not has_valid[c]:
+                                for k in range(b_cnt):
+                                    if rgs[k].null_count(c) > 0:
+                                        stats_error = "DeviceTable(scan): Parquet footer statistics lied about zero nulls for column `" + scan.schema.name(c) + "`"
+                                        raise Error(stats_error)
+                            else:
+                                var vchunk = List[UInt8](capacity=(b_rows + 8) // 8 + 1)
+                                var r_cur = row0
+                                var tb = tail_bytes[c]
+                                for k in range(b_cnt):
+                                    var nr = rgs[k].rows()
+                                    if nr == 0:
+                                        continue
+                                    _ = _concat_valid_rg(rgs[k].col_view(c).validity, nr, r_cur, tb, vchunk)
+                                    r_cur += nr
+                                tail_bytes[c] = tb
+                                var n_full = len(vchunk)
+                                if n_full > 0:
+                                    var vdst = mem[].valid[valid_idx[c]].create_sub_buffer[DType.uint8](valid_dst_off[c], n_full)
+                                    ctx.enqueue_copy(dst_buf=vdst, src_ptr=vchunk.unsafe_ptr())
+                                    valid_dst_off[c] += n_full
+                                    valid_chunks.append(vchunk^)
+
+                            # VECTOR column float32 data
+                            if vec_idx[c] >= 0:
+                                var d = scan.schema.dim(c)
+                                var fchunk = List[Float32](unsafe_uninit_length=b_rows * d)
+                                var foff = 0
+                                for k in range(b_cnt):
+                                    var nr = rgs[k].rows()
+                                    if nr == 0:
+                                        continue
+                                    var nv_k = nr * d
+                                    _ = external_call["memcpy", Int](Int(fchunk.unsafe_ptr()) + 4 * foff, Int(rgs[k].vectors(c).unsafe_ptr()), 4 * nv_k)
+                                    foff += nv_k
+                                var fdst = mem[].vecs[vec_idx[c]].create_sub_buffer[DType.float32](row0 * d, b_rows * d)
+                                ctx.enqueue_copy(dst_buf=fdst, src_ptr=fchunk.unsafe_ptr())
+                                vec_chunks.append(fchunk^)
+
+                        # Sync before freeing rgs / valid_chunks / vec_chunks and reusing pinned staging buffers
+                        ctx.synchronize()
+                        _ = valid_chunks^
+                        _ = vec_chunks^
+                        _ = rgs^
+                        row0 += b_rows
+                        g += b_cnt
+
+                    if row0 != n:
+                        stats_error = "DeviceTable(scan): decoded row count (" + String(row0) + ") differs from Parquet footer (" + String(n) + ")"
+                        raise Error(stats_error)
+
+                    # Flush final partial validity byte if n is not a multiple of 8
+                    if (n & 7) != 0:
+                        var final_bytes = List[List[UInt8]]()
+                        for c in range(ncols):
+                            if has_valid[c]:
+                                var fb: List[UInt8] = [tail_bytes[c]]
+                                var vdst = mem[].valid[valid_idx[c]].create_sub_buffer[DType.uint8](valid_dst_off[c], 1)
+                                ctx.enqueue_copy(dst_buf=vdst, src_ptr=fb.unsafe_ptr())
+                                final_bytes.append(fb^)
+                        ctx.synchronize()
+                        _ = final_bytes^
+                    _ = stg_u8^, stg_i32^, stg_i64^
+                ctx.synchronize()
+                s.resident = True
+            except e:
+                try:
+                    ctx.synchronize()
+                except:
+                    pass
+                mem[].data = List[DeviceBuffer[DType.int64]]()
+                mem[].data_i32 = List[DeviceBuffer[DType.int32]]()
+                mem[].data_u8 = List[DeviceBuffer[DType.uint8]]()
+                mem[].valid = List[DeviceBuffer[DType.uint8]]()
+                mem[].vecs = List[DeviceBuffer[DType.float32]]()
+                s.data_addr = List[Int]()
+                s.col_dtype = List[Int32]()
+                s.valid_addr = List[Int]()
+                s.vec_addr = List[Int]()
+                s.bytes = 0
+                if stats_error.byte_length() > 0:
+                    s.live = False
+                    raise Error(stats_error)
+                s.oom_free = max(gpu_free_bytes(ctx), 1)
+        else:
+            raise Error(NO_GPU_MESSAGE)
+
     def context(self) raises -> DeviceContext:
         comptime if HAS_GPU:
             if self._s[].gpu == 0:
@@ -637,10 +1089,33 @@ struct DeviceTable(ImplicitlyCopyable):
     def forget_oom(self):
         self._s[].oom_free = 0
 
+    def is_scan(self) -> Bool:
+        """W6.2: True when this DeviceTable was streamed directly from a `ParquetScan` (no host table)."""
+        return self._s[].scan_id != 0
+
     def mirrors(self, table: SharedTable) -> Bool:
         """Was this made from `table` (the same shared columns, not merely an equal-looking table)? The device table
         holds the table's handle, so the columns it mirrors cannot be freed and their address reused by another."""
-        return Int(self._s[].table._table[].cols.unsafe_ptr()) == Int(table._table[].cols.unsafe_ptr())
+        return self._s[].scan_id == 0 and Int(self._s[].table._table[].cols.unsafe_ptr()) == Int(table._table[].cols.unsafe_ptr())
+
+    def mirrors_scan(self, scan: ParquetScan) -> Bool:
+        """W6.2: Was this made from `scan` (the same shared `_ScanInfo`)?"""
+        return self._s[].scan_id != 0 and self._s[].scan_id == scan.scan_identity()
+
+    def scan_unchanged(self) -> Bool:
+        """W6.2: True when the underlying scan file's size and mtime still match what was uploaded."""
+        if self._s[].scan_id == 0 or not self._s[].scan:
+            return True
+        ref sc = self._s[].scan.value()
+        try:
+            sc.check_unchanged()
+            if self._s[].scan_mtime_ns >= 0:
+                var st = stat(sc.path())
+                if Int64(st.st_mtimespec.as_nanoseconds()) != self._s[].scan_mtime_ns:
+                    return False
+        except:
+            return False
+        return True
 
     def data_address(self, c: Int) -> Int:
         return self._s[].data_addr[c]

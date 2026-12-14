@@ -1025,12 +1025,12 @@ def _bad_op(ins: List[Int32]) -> Int:
     return -1
 
 
-def _gpu_blocker(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, two_pass: Bool, fj: Bool) -> String:
+def _gpu_blocker(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, two_pass: Bool, fj: Bool, scan_resident: Bool = False) -> String:
     """Why the GPU programs cannot run this query's aggregate stage ("" when they can)."""
     if q.rows:
         return "a query without aggregates runs on the CPU"
-    if not fj and src.kind != SRC_TABLE:
-        return "a " + ("frame" if src.kind == SRC_FRAME else "Parquet or CSV scan") + " runs on the CPU (the GPU runs a table)"
+    if not fj and src.kind != SRC_TABLE and not (src.kind == SRC_SCAN and scan_resident):
+        return "a " + ("frame" if src.kind == SRC_FRAME else "Parquet or CSV scan") + " runs on the CPU (the GPU runs a table or an attached DeviceTable(scan))"
     if plan.group == G_HASHED:
         if APPLE_GPU or plan.runs or plan.key_words() < 1 or plan.key_words() > MAX_HASH_KEYS:
             return "hashed groups run on the CPU (sorted runs, too many keys, or Apple GPU)"
@@ -1047,18 +1047,58 @@ def _gpu_blocker(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     return String()
 
 
+def _stream_join_gpu_ok(ps: ProbeStream, dt: DeviceTable) -> Bool:
+    """W6.2: True when a streamed join's probe is a resident scan-backed DeviceTable and every join stage
+    uses GPU-direct probe keys (single own column or null-free 2-key pack)."""
+    if not dt.is_resident() or ps.src.kind != SRC_SCAN or len(ps.src.overlay.mask) > 0 or len(ps.src.overlay.delta) > 0:
+        return False
+    if len(ps.stages) < 1 or len(ps.stages) > MAX_JOIN_STAGES:
+        return False
+    for s in range(len(ps.stages)):
+        ref kpl = ps.stages[s].plan
+        ref pcols = ps.stages[s].pcols
+        if kpl.own and len(pcols) == 1:
+            continue
+        if (kpl.packed and kpl.nk == 2 and len(pcols) == 2 and
+            len(kpl.pmuls) >= 2 and kpl.pmuls[0] == 1 and kpl.pmuls[1] == 1 and
+            len(kpl.translates) >= 2 and len(kpl.translates[0]) == 0 and len(kpl.translates[1]) == 0 and
+            dt.validity_address(pcols[0]) == 0 and dt.validity_address(pcols[1]) == 0):
+            continue
+        return False
+    return True
+
+
 def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgram, opts: PlannerOptions, two_pass: Bool,
                  fj: Optional[ArcPointer[FusedJoin]] = None) -> _Gpu:
-    """CPU never touches the GPU. AUTO runs on the CPU unless a DeviceTable of this table is attached (its data is resident: uploading per query costs more than
-    the CPU's answer), the table has `opts.gpu_min_rows` rows (the builder's rule) and the GPU programs run the query. GPU runs what the programs run, uploading
-    the table for the query when none is attached. Everything else is the CPU with the reason."""
+    """CPU never touches the GPU. AUTO runs on the CPU unless a DeviceTable of this table or scan is attached (its data is resident: uploading per query costs more than
+    the CPU's answer), the source has `opts.gpu_min_rows` rows (the builder's rule) and the GPU programs run the query. GPU runs what the programs run, uploading
+    a table for the query when none is attached. Everything else is the CPU with the reason."""
     var g = _Gpu(opts.device)
     if opts.device == CPU:
         return g^
     var has_fj = Bool(fj)
     if has_fj:
         ref f = fj.value()[]
-        if Bool(f.stream) or len(f.stages) > MAX_JOIN_STAGES:
+        if Bool(f.stream):
+            ref psv = f.stream.value()[]
+            var sfound = _find_device_table_src(psv.src, opts)
+            if not sfound or not _stream_join_gpu_ok(psv, sfound.value()) or sfound.value().rows() < 500_000:
+                g.why = "a streamed or wide join runs on the CPU"
+                return g^
+            var blocker = _gpu_blocker(src, q, plan, sp, two_pass, True, True)
+            if blocker.byte_length() > 0:
+                g.why = blocker^
+                return g^
+            comptime if HAS_GPU:
+                if not gpu_available():
+                    g.why = "no GPU found"
+                    return g^
+                g.use = True
+                g.uploaded = False
+            else:
+                g.why = "no GPU on this build"
+            return g^
+        if len(f.stages) > MAX_JOIN_STAGES:
             g.why = "a streamed or wide join runs on the CPU"
             return g^
         var blocker = _gpu_blocker(src, q, plan, sp, two_pass, True)
@@ -1078,15 +1118,17 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
         else:
             g.why = "no GPU on this build"
         return g^
-    if opts.device == AUTO and src.kind == SRC_TABLE and src.rows() < opts.gpu_min_rows:
+    var attached_dt = _find_device_table_src(src, opts)
+    var attached = Bool(attached_dt)
+    var scan_resident = src.kind == SRC_SCAN and attached and attached_dt.value().is_resident()
+    if opts.device == AUTO and (src.kind == SRC_TABLE or scan_resident) and src.rows() < opts.gpu_min_rows:
         g.why = "the table has " + String(src.rows()) + " rows, under the " + String(opts.gpu_min_rows) + " AUTO runs on the GPU"
         return g^
-    var blocker = _gpu_blocker(src, q, plan, sp, two_pass, False)
+    var blocker = _gpu_blocker(src, q, plan, sp, two_pass, False, scan_resident)
     if blocker.byte_length() > 0:
         g.why = blocker^
         return g^
-    var attached = _attached(src, opts)
-    if plan.group == G_HASHED and (not attached or src.rows() < 500_000):
+    if plan.group == G_HASHED and (not attached or not attached_dt.value().is_resident() or src.rows() < 500_000):
         g.why = "hashed groups on a non-resident or small table run on the CPU"
         return g^
     if opts.device == AUTO and not attached:
@@ -1112,9 +1154,23 @@ def _find_device_table(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceT
     return None
 
 
+def _find_device_table_src(src: SqlSource, opts: PlannerOptions) -> Optional[DeviceTable]:
+    """W6.2: finds a live attached DeviceTable for `src` (either a `SRC_TABLE` or an unedited `SRC_SCAN`)."""
+    if src.kind == SRC_TABLE:
+        return _find_device_table(src.table, opts)
+    if src.kind == SRC_SCAN and Bool(src.scan) and len(src.overlay.mask) == 0 and len(src.overlay.delta) == 0 and not src.scan.value().is_csv():
+        ref sc = src.scan.value()
+        if Bool(opts.device_table) and opts.device_table.value().is_live() and opts.device_table.value().mirrors_scan(sc) and opts.device_table.value().scan_unchanged():
+            return opts.device_table.value()
+        for i in range(len(opts.device_tables)):
+            if opts.device_tables[i].is_live() and opts.device_tables[i].mirrors_scan(sc) and opts.device_tables[i].scan_unchanged():
+                return opts.device_tables[i]
+    return None
+
+
 def _attached(src: SqlSource, opts: PlannerOptions) -> Bool:
-    """A live DeviceTable made from this source's table is attached."""
-    return src.kind == SRC_TABLE and Bool(_find_device_table(src.table, opts))
+    """A live DeviceTable made from this source's table or scan is attached."""
+    return Bool(_find_device_table_src(src, opts))
 
 
 def _side_opts(opts: PlannerOptions) -> PlannerOptions:
@@ -1178,22 +1234,27 @@ def _join_rows_out(opts: PlannerOptions, defer_probe: Int, lrows: Int, rrows: In
 
 
 def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu, fj: Optional[ArcPointer[FusedJoin]] = None) raises:
-    """The device copy of the table: the attached one, else the table is uploaded for this query (every column: `DeviceTable` takes a whole table). A table that
+    """The device copy of the table or scan: the attached one, else the table is uploaded for this query (every column: `DeviceTable` takes a whole table). A table that
     does not fit stays unresident (it runs in pieces). A copy uploaded by an earlier run of this query (the 128-bit retry) is released first."""
     g.dt = None
     if fj:
+        if fj.value()[].stream:
+            var found = _find_device_table_src(fj.value()[].stream.value()[].src, opts)
+            if found:
+                g.dt = found.value()
+            return
         var found = _find_device_table(fj.value()[].probe, opts)
         if found:
             g.dt = found.value()
         return
-    var found = _find_device_table(src.table, opts) if src.kind == SRC_TABLE else Optional[DeviceTable](None)
+    var found = _find_device_table_src(src, opts)
     if found:
         g.dt = found.value()
-    else:
+    elif src.kind == SRC_TABLE:
         g.dt = DeviceTable(src.table)
 
 
-def _gpu_chunk(chunk: SharedTable, sp: SqlProgram, mut g: _Gpu, job: JobCtl) raises -> Optional[QueryResult]:
+def _gpu_chunk(chunk: SharedTable, sp: SqlProgram, mut g: _Gpu, job: JobCtl, col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
     """The program over the chunk on the GPU, or None (the CPU answers; `g.declined` says why). Same program, same answer."""
     comptime if HAS_GPU:
         var fb = String()
@@ -1201,11 +1262,14 @@ def _gpu_chunk(chunk: SharedTable, sp: SqlProgram, mut g: _Gpu, job: JobCtl) rai
         var none = List[UInt8]()
         var r = QueryResult()
         if dt.is_resident():
-            var got = _run_gpu(dt, chunk, sp.p, none, False, fb, sp.set_bytes, sp.set_meta)
+            var got = _run_gpu(dt, chunk, sp.p, none, False, fb, sp.set_bytes, sp.set_meta, col_map)
             if not got:
                 g.declined = fb^
                 return None
             r = got.take()
+        elif dt.is_scan():
+            g.declined = "the attached scan DeviceTable is not resident in VRAM"
+            return None
         else:
             r = _run_gpu_pieces(dt, chunk, sp.p, none, False, fb, job, sp.set_bytes, sp.set_meta)
         g.ran = True
@@ -1272,6 +1336,14 @@ def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0)
     if x.op == B_COL:
         if src.kind == SRC_TABLE:
             return _sample_col_max_abs(src.table, Int(x.value))
+        if src.kind == SRC_SCAN and Bool(src.scan):
+            var r = src.scan.value().column_range(Int(x.value))
+            if r[0]:
+                var lo = Int128(r[1])
+                var hi = Int128(r[2])
+                var alo = -lo if lo < 0 else lo
+                var ahi = -hi if hi < 0 else hi
+                return max(alo, ahi)
         return Int128(0)
     if x.op == B_NEG:
         return _expr_max_abs(rexprs, x.a, src, depth + 1)
@@ -1316,7 +1388,7 @@ def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0)
 def _needs_wide_sums(src: SqlSource, q: BoundQuery, plan: PhysicalPlan) -> Bool:
     """Wave 4A: predicts when an integer/DECIMAL SUM on a very large table (>=100M rows) will overflow int64,
     avoiding a doomed first pass over the whole table before retrying in 128-bit split-sum mode."""
-    if src.kind != SRC_TABLE or src.rows() < 100_000_000 or not _sums_integers(q):
+    if (src.kind != SRC_TABLE and src.kind != SRC_SCAN) or src.rows() < 100_000_000 or not _sums_integers(q):
         return False
     var divs = max(plan.domain if plan.group == G_DENSE else 1, 1)
     var per_g = Int128(src.rows() // divs)
@@ -1329,12 +1401,13 @@ def _needs_wide_sums(src: SqlSource, q: BoundQuery, plan: PhysicalPlan) -> Bool:
 
 
 def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
-                         opts: PlannerOptions, mut g: _Gpu) raises -> Optional[QueryResult]:
-    """Wave 2B: Runs a dense/global fused join (single inner/left/semi/anti or multi-dimension star) on the GPU
-    against a resident probe DeviceTable, uploading only compact JoinMaps and needed build-side columns."""
+                         opts: PlannerOptions, mut g: _Gpu, col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
+    """Wave 2B / W6.2: Runs a dense/global fused join (single inner/left/semi/anti or multi-dimension star) on the GPU
+    against a resident probe DeviceTable (table-backed or scan-backed), uploading only compact JoinMaps and needed build-side columns."""
     comptime if HAS_GPU:
         ref p = sp.p
-        var n_stages = len(fj.stages) if len(fj.stages) > 0 else 1
+        var is_stream = Bool(fj.stream)
+        var n_stages = len(fj.stream.value()[].stages) if is_stream else (len(fj.stages) if len(fj.stages) > 0 else 1)
         if n_stages < 1 or n_stages > MAX_JOIN_STAGES or not g.dt.value().is_resident():
             return None
         var ctx = g.dt.value().context()
@@ -1397,6 +1470,10 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                         need_pvalid[tc - fj.n_probe_cols] = True
                 elif tc >= fj.n_probe_cols:
                     need_pdata[tc - fj.n_probe_cols] = True
+                elif tc < 0 and tc != -1_000_000 and tc != -5_000_000:
+                    var vtc = -1 - tc
+                    if vtc >= fj.n_probe_cols:
+                        need_pvalid[vtc - fj.n_probe_cols] = True
             for j in range(np):
                 if not need_pdata[j] and not need_pvalid[j]:
                     continue
@@ -1454,7 +1531,8 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     cols.append(Int64(partner_data[p_idx]))
                 elif c >= 0:
                     cstage.append(Int32(-1))
-                    cols.append(Int64(g.dt.value().data_address(c)))
+                    var sc = col_map[c] if len(col_map) > 0 else c
+                    cols.append(Int64(g.dt.value().data_address(sc)))
                 elif c == -1_000_000 or c == -5_000_000:
                     cstage.append(Int32(-1))
                     cols.append(0)
@@ -1466,7 +1544,8 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                         cols.append(Int64(partner_valid[p_idx]))
                     else:
                         cstage.append(Int32(-1))
-                        cols.append(Int64(g.dt.value().validity_address(tc)))
+                        var sc = col_map[tc] if len(col_map) > 0 else tc
+                        cols.append(Int64(g.dt.value().validity_address(sc)))
             if len(cols) == 0:
                 cols.append(0)
                 cstage.append(Int32(-1))
@@ -1478,7 +1557,8 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     if c >= fj.n_probe_cols:
                         dtypes[i] = (dtypes[i] & ~Int32(255)) | partner_dt[c - fj.n_probe_cols]
                     elif c >= 0:
-                        dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
+                        var sc = col_map[c] if len(col_map) > 0 else c
+                        dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(sc)
             if len(dtypes) == 0:
                 dtypes.append(DT_I64)
 
@@ -1486,24 +1566,44 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
             var stages_host = List[Int64](length=n_stages * JOIN_STAGE_WORDS, fill=0)
             var is_star = len(fj.stages) > 0
             for s in range(n_stages):
-                var m_arc = fj.stages[s].map if is_star else fj.map
+                var m_arc = fj.stream.value()[].stages[s].map if is_stream else (fj.stages[s].map if is_star else fj.map)
                 ref m = m_arc[]
-                var pk_addr_s = fj.stages[s].keys.pk_addr if is_star else fj.keys.pk_addr
-                var po_addr_s = fj.stages[s].keys.po_addr if is_star else fj.keys.po_addr
-                var p2_c0 = fj.stages[s].keys.pack2_col0 if is_star else fj.keys.pack2_col0
-                var p2_c1 = fj.stages[s].keys.pack2_col1 if is_star else fj.keys.pack2_col1
-                var p2_lo0 = fj.stages[s].keys.pack2_lo0 if is_star else fj.keys.pack2_lo0
-                var p2_sp0 = fj.stages[s].keys.pack2_span0 if is_star else fj.keys.pack2_span0
-                var p2_lo1 = fj.stages[s].keys.pack2_lo1 if is_star else fj.keys.pack2_lo1
-                var p2_sp1 = fj.stages[s].keys.pack2_span1 if is_star else fj.keys.pack2_span1
-                var fmode_s = 0 if is_star else fj.fmode
+                var pk_addr_s = 0 if is_stream else (fj.stages[s].keys.pk_addr if is_star else fj.keys.pk_addr)
+                var po_addr_s = 0 if is_stream else (fj.stages[s].keys.po_addr if is_star else fj.keys.po_addr)
+                var p2_c0 = -1 if is_stream else (fj.stages[s].keys.pack2_col0 if is_star else fj.keys.pack2_col0)
+                var p2_c1 = -1 if is_stream else (fj.stages[s].keys.pack2_col1 if is_star else fj.keys.pack2_col1)
+                var p2_lo0: Int64 = 0 if is_stream else (fj.stages[s].keys.pack2_lo0 if is_star else fj.keys.pack2_lo0)
+                var p2_sp0: UInt64 = 0 if is_stream else (fj.stages[s].keys.pack2_span0 if is_star else fj.keys.pack2_span0)
+                var p2_lo1: Int64 = 0 if is_stream else (fj.stages[s].keys.pack2_lo1 if is_star else fj.keys.pack2_lo1)
+                var p2_sp1: UInt64 = 0 if is_stream else (fj.stages[s].keys.pack2_span1 if is_star else fj.keys.pack2_span1)
+                var fmode_s = (0 if fj.stream.value()[].star else fj.stream.value()[].fmode) if is_stream else (0 if is_star else fj.fmode)
                 var pk_dev = 0
                 var pk2_dev = 0
                 var pk_dt = 0
                 var pk2_dt = 0
                 var po_dev = 0
                 var ok_is_bits = 0
-                if p2_c0 >= 0 and p2_c1 >= 0:
+                if is_stream:
+                    ref kpl = fj.stream.value()[].stages[s].plan
+                    ref pcols = fj.stream.value()[].stages[s].pcols
+                    if kpl.own:
+                        var sc = pcols[0]
+                        pk_dev = g.dt.value().data_address(sc)
+                        pk_dt = _pk_dt_code(g.dt.value().col_dtype(sc))
+                        po_dev = g.dt.value().validity_address(sc)
+                        ok_is_bits = 1 if po_dev != 0 else 0
+                    else:
+                        p2_c0 = pcols[0]
+                        p2_c1 = pcols[1]
+                        p2_lo0 = kpl.los[0]
+                        p2_sp0 = kpl.spans[0]
+                        p2_lo1 = kpl.los[1]
+                        p2_sp1 = kpl.spans[1]
+                        pk_dev = g.dt.value().data_address(p2_c0)
+                        pk2_dev = g.dt.value().data_address(p2_c1)
+                        pk_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c0))
+                        pk2_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c1))
+                elif p2_c0 >= 0 and p2_c1 >= 0:
                     pk_dev = g.dt.value().data_address(p2_c0)
                     pk2_dev = g.dt.value().data_address(p2_c1)
                     pk_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c0))
@@ -1635,7 +1735,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), Int(d_cstage.unsafe_ptr()),
                 n_stages, Int(d_stages.unsafe_ptr()),
                 split_mode, p.pre_n, new_pre, new_post,
-                -1 if p.keyed else 0, G, A, 0, probe.rows(),
+                -1 if p.keyed else 0, G, A, 0, g.dt.value().rows(),
                 Int(d_vals.unsafe_ptr()), Int(d_cnt.unsafe_ptr()), Int(d_ident.unsafe_ptr()),
                 Int(d_scratch.unsafe_ptr()), n_regs, len(code), agg_base, n_blocks, Int(d_ovf.unsafe_ptr()))
             if rc != 0:
@@ -1679,8 +1779,9 @@ def _next_pow2(x: Int) -> Int:
 
 
 def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: Int,
-                    fj: Optional[ArcPointer[FusedJoin]], opts: PlannerOptions, mut g: _Gpu) raises -> Optional[Partial]:
-    """Wave 2C: Lock-free GPU hashed group-by for plain scan or fused single/star join on a resident DeviceTable."""
+                    fj: Optional[ArcPointer[FusedJoin]], opts: PlannerOptions, mut g: _Gpu,
+                    col_map: List[Int] = List[Int]()) raises -> Optional[Partial]:
+    """Wave 2C / W6.2: Lock-free GPU hashed group-by for plain scan or fused single/star join on a resident DeviceTable."""
     comptime if HAS_GPU and not APPLE_GPU:
         if not g.dt or not g.dt.value().is_resident():
             return None
@@ -1688,10 +1789,11 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
             return None
         ref p = sp.p
         var has_fj = Bool(fj)
+        var is_stream = has_fj and Bool(fj.value()[].stream)
         var n_stages = 0
         var is_star = False
         if has_fj:
-            n_stages = len(fj.value()[].stages) if len(fj.value()[].stages) > 0 else 1
+            n_stages = len(fj.value()[].stream.value()[].stages) if is_stream else (len(fj.value()[].stages) if len(fj.value()[].stages) > 0 else 1)
             is_star = len(fj.value()[].stages) > 0
             if n_stages < 1 or n_stages > MAX_JOIN_STAGES:
                 return None
@@ -1816,14 +1918,16 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                             cols.append(Int64(partner_valid[p_idx]))
                         else:
                             cstage.append(Int32(-1))
-                            cols.append(Int64(g.dt.value().validity_address(c)))
+                            var sc = col_map[c] if len(col_map) > 0 else c
+                            cols.append(Int64(g.dt.value().validity_address(sc)))
                     elif c >= fjv.n_probe_cols:
                         var p_idx = c - fjv.n_probe_cols
                         cstage.append(Int32(fjv.partner_stage[p_idx]))
                         cols.append(Int64(partner_data[p_idx]))
                     elif c >= 0:
                         cstage.append(Int32(-1))
-                        cols.append(Int64(g.dt.value().data_address(c)))
+                        var sc = col_map[c] if len(col_map) > 0 else c
+                        cols.append(Int64(g.dt.value().data_address(sc)))
                     elif c == -1_000_000 or c == -5_000_000:
                         cstage.append(Int32(-1))
                         cols.append(0)
@@ -1835,26 +1939,47 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                             cols.append(Int64(partner_valid[p_idx]))
                         else:
                             cstage.append(Int32(-1))
-                            cols.append(Int64(g.dt.value().validity_address(tc)))
+                            var sc = col_map[tc] if len(col_map) > 0 else tc
+                            cols.append(Int64(g.dt.value().validity_address(sc)))
                 for s in range(n_stages):
-                    var m_arc = fjv.stages[s].map if is_star else fjv.map
+                    var m_arc = fjv.stream.value()[].stages[s].map if is_stream else (fjv.stages[s].map if is_star else fjv.map)
                     ref m = m_arc[]
-                    var pk_addr_s = fjv.stages[s].keys.pk_addr if is_star else fjv.keys.pk_addr
-                    var po_addr_s = fjv.stages[s].keys.po_addr if is_star else fjv.keys.po_addr
-                    var p2_c0 = fjv.stages[s].keys.pack2_col0 if is_star else fjv.keys.pack2_col0
-                    var p2_c1 = fjv.stages[s].keys.pack2_col1 if is_star else fjv.keys.pack2_col1
-                    var p2_lo0 = fjv.stages[s].keys.pack2_lo0 if is_star else fjv.keys.pack2_lo0
-                    var p2_sp0 = fjv.stages[s].keys.pack2_span0 if is_star else fjv.keys.pack2_span0
-                    var p2_lo1 = fjv.stages[s].keys.pack2_lo1 if is_star else fjv.keys.pack2_lo1
-                    var p2_sp1 = fjv.stages[s].keys.pack2_span1 if is_star else fjv.keys.pack2_span1
-                    var fmode_s = 0 if is_star else fjv.fmode
+                    var pk_addr_s = 0 if is_stream else (fjv.stages[s].keys.pk_addr if is_star else fjv.keys.pk_addr)
+                    var po_addr_s = 0 if is_stream else (fjv.stages[s].keys.po_addr if is_star else fjv.keys.po_addr)
+                    var p2_c0 = -1 if is_stream else (fjv.stages[s].keys.pack2_col0 if is_star else fjv.keys.pack2_col0)
+                    var p2_c1 = -1 if is_stream else (fjv.stages[s].keys.pack2_col1 if is_star else fjv.keys.pack2_col1)
+                    var p2_lo0: Int64 = 0 if is_stream else (fjv.stages[s].keys.pack2_lo0 if is_star else fjv.keys.pack2_lo0)
+                    var p2_sp0: UInt64 = 0 if is_stream else (fjv.stages[s].keys.pack2_span0 if is_star else fjv.keys.pack2_span0)
+                    var p2_lo1: Int64 = 0 if is_stream else (fjv.stages[s].keys.pack2_lo1 if is_star else fjv.keys.pack2_lo1)
+                    var p2_sp1: UInt64 = 0 if is_stream else (fjv.stages[s].keys.pack2_span1 if is_star else fjv.keys.pack2_span1)
+                    var fmode_s = (0 if fjv.stream.value()[].star else fjv.stream.value()[].fmode) if is_stream else (0 if is_star else fjv.fmode)
                     var pk_dev = 0
                     var pk2_dev = 0
                     var pk_dt = 0
                     var pk2_dt = 0
                     var po_dev = 0
                     var ok_is_bits = 0
-                    if p2_c0 >= 0 and p2_c1 >= 0:
+                    if is_stream:
+                        ref kpl = fjv.stream.value()[].stages[s].plan
+                        ref pcols = fjv.stream.value()[].stages[s].pcols
+                        if kpl.own:
+                            var sc = pcols[0]
+                            pk_dev = g.dt.value().data_address(sc)
+                            pk_dt = _pk_dt_code(g.dt.value().col_dtype(sc))
+                            po_dev = g.dt.value().validity_address(sc)
+                            ok_is_bits = 1 if po_dev != 0 else 0
+                        else:
+                            p2_c0 = pcols[0]
+                            p2_c1 = pcols[1]
+                            p2_lo0 = kpl.los[0]
+                            p2_sp0 = kpl.spans[0]
+                            p2_lo1 = kpl.los[1]
+                            p2_sp1 = kpl.spans[1]
+                            pk_dev = g.dt.value().data_address(p2_c0)
+                            pk2_dev = g.dt.value().data_address(p2_c1)
+                            pk_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c0))
+                            pk2_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c1))
+                    elif p2_c0 >= 0 and p2_c1 >= 0:
                         pk_dev = g.dt.value().data_address(p2_c0)
                         pk2_dev = g.dt.value().data_address(p2_c1)
                         pk_dt = _pk_dt_code(g.dt.value().col_dtype(p2_c0))
@@ -1951,11 +2076,14 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     var c = p.cols[i]
                     cstage.append(Int32(-1))
                     if c >= 0:
-                        cols.append(Int64(g.dt.value().data_address(c)))
+                        var sc = col_map[c] if len(col_map) > 0 else c
+                        cols.append(Int64(g.dt.value().data_address(sc)))
                     elif c == -1_000_000 or c == -5_000_000:
                         cols.append(0)
                     else:
-                        cols.append(Int64(g.dt.value().validity_address(-1 - c)))
+                        var tc = -1 - c
+                        var sc = col_map[tc] if len(col_map) > 0 else tc
+                        cols.append(Int64(g.dt.value().validity_address(sc)))
             if len(cols) == 0:
                 cols.append(0)
                 cstage.append(Int32(-1))
@@ -1972,13 +2100,15 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                             if p_idx < np2:
                                 dtypes[i] = (dtypes[i] & ~Int32(255)) | partner_dt_h[p_idx]
                         elif c >= 0:
-                            dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
+                            var sc = col_map[c] if len(col_map) > 0 else c
+                            dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(sc)
             else:
                 for i in range(len(p.cols)):
                     var lo_dt = Int(dtypes[i]) & 255
                     var c = p.cols[i]
                     if c >= 0 and (lo_dt == DT_I64 or lo_dt == 8):
-                        dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(c)
+                        var sc = col_map[c] if len(col_map) > 0 else c
+                        dtypes[i] = (dtypes[i] & ~Int32(255)) | g.dt.value().col_dtype(sc)
             if len(dtypes) == 0:
                 dtypes.append(DT_I64)
 
@@ -2048,7 +2178,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), Int(d_cstage.unsafe_ptr()),
                     n_stages, Int(d_stages.unsafe_ptr()),
                     split_mode, p.pre_n, new_pre, new_post,
-                    nkw, A, 0, chunk.rows(),
+                    nkw, A, 0, g.dt.value().rows(),
                     Int(d_ht_state.unsafe_ptr()), Int(d_ht_keys.unsafe_ptr()), Int(d_ht_vals.unsafe_ptr()), Int(d_ht_cnt.unsafe_ptr()),
                     Int(d_ident.unsafe_ptr()), need_init_vals, ht_cap, Int(d_ht_full.unsafe_ptr()),
                     Int(d_occ.unsafe_ptr()), Int(d_ngroups.unsafe_ptr()),
@@ -2421,11 +2551,49 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     var ns_load = 0
     opts.job.stage(STAGE_AGGREGATE)
     opts.job.add_total(chunk_rows_total(lsrc, ch))
+    var resident_scan_done = False
+    if lsrc.kind == SRC_SCAN and gpu.dt and gpu.dt.value().is_resident() and not sp.p.mat and not two_pass and len(lsrc.overlay.mask) == 0 and len(lsrc.overlay.delta) == 0:
+        var dt_s = gpu.dt.value()
+        var cmap = ps.value()[].used.copy() if ps else used.copy()
+        if plan.group == G_HASHED:
+            if not plan.runs:
+                var est_g = min(max(dt_s.rows() // 16, 65_536), 524_288)
+                if ps:
+                    ref psv = ps.value()[]
+                    if len(psv.stages) > 1:
+                        est_g = max(psv.stages[0].map[].nvalid, 65_536)
+                    elif psv.stages[0].map[].mode == MODE_BITS:
+                        var mk = _map_keys(psv.stages[0].map[])
+                        var base_est = min(opts.join_est_rows, min(dt_s.rows(), 4_194_304)) if opts.join_est_rows > 0 else min(max(dt_s.rows() // 16, 65_536), 524_288)
+                        est_g = min(max(mk, base_est), max(dt_s.rows(), 16_384))
+                    else:
+                        est_g = max(psv.stages[0].map[].nvalid, 16_384)
+                var hgot = _run_hashed_gpu(lsrc.table, sp, plan.key_words(), est_g, fj, opts, gpu, cmap)
+                if hgot:
+                    pacc.add(hgot.take(), ops, threads)
+                    opts.job.advance(dt_s.rows())
+                    resident_scan_done = True
+        elif fj:
+            var gpu_got = _run_dense_fused_gpu(lsrc.table, sp, fj.value()[], opts, gpu, cmap)
+            if gpu_got:
+                _merge_partial(dense_acc, gpu_got.take(), ops, threads)
+                opts.job.advance(dt_s.rows())
+                resident_scan_done = True
+        else:
+            var on_gpu = _gpu_chunk(lsrc.table, sp, gpu, opts.job, cmap)
+            if on_gpu:
+                _merge_partial(dense_acc, on_gpu.take(), ops, threads)
+                opts.job.advance(dt_s.rows())
+                resident_scan_done = True
+        if not resident_scan_done:
+            gpu.dt = None
+            if gpu.declined.byte_length() > 0:
+                notes.append("gpu fallback: " + gpu.declined + " (fell back to full Parquet CPU streaming decode)")
     var batch = List[SharedTable]()                                   # a scan's row groups decoded ahead, a worker each
     var batch_at = 0
     var max_workers = threads if threads > 0 else core_count()
     var rg_rows = 1
-    if scan_mode:
+    if scan_mode and not resident_scan_done:
         for g in ch.groups:
             var gr = lsrc.scan.value().group_rows(g)
             if gr > rg_rows:
@@ -2436,7 +2604,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     var read_ahead = scan_mode and not ch.masked and (not fj or ps) and ch.n() > 1 and batch_size > 1
     var can_batch_cpu = (read_ahead and not fj and not ps and not sp.p.mat and plan.group != G_HASHED
                          and not gpu.dt and not ch.masked and not sp.p.repro and not opts.job.active())
-    var i = 0
+    var i = ch.n() if resident_scan_done else 0
     while i < ch.n():
         opts.job.check()                                              # F-175: between chunks (a scan's row groups)
         var t_load = perf_counter_ns()
@@ -2496,7 +2664,10 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
                     " outside the range of a group key that the footer gave")
     var ms_run = Float64(perf_counter_ns() - t_run) / 1e6
     var ms_load = Float64(ns_load) / 1e6
-    if lsrc.kind == SRC_FRAME:
+    if resident_scan_done:
+        notes.append("ran: resident GPU scan " + lsrc.name + ": " + commas(gpu.dt.value().rows()) + " rows (0 row groups decoded on CPU)" +
+                     (" (fused GPU join)" if ps else ""))
+    elif lsrc.kind == SRC_FRAME:
         notes.append("ran: frame " + lsrc.name + ": " + commas(lsrc.table.rows()) + " shared rows (the changed ones masked out) + " +
                      commas(delta_rows) + " changed or appended rows" + (" (streamed through the join)" if ps else ""))
     elif scan_mode:

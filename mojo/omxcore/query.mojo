@@ -529,10 +529,15 @@ struct Query(Movable, ViewSource):
         Explicit rather than a process-wide registry: Mojo has no safe mutable globals, the app owns the one
         DeviceTable next to its SharedTable and hands it to each session's queries, and a handle that was made
         from another table is refused here, not silently answered with the wrong data."""
-        if self.scan:
-            raise Error("on_device: a Parquet scan runs on the CPU, one row group at a time")
         if self.jn:
             raise Error("on_device: a Query that starts with a join runs on the CPU (the join is fused into the pipeline)")
+        if self.scan:
+            if self.framed:
+                raise Error("on_device: a Frame over a Parquet scan runs on the CPU, one row group at a time")
+            if not device_table.mirrors_scan(self.scan.value()):
+                raise Error("on_device: this DeviceTable was not made from the query's Parquet scan")
+            self.device = device_table
+            return self^
         if not device_table.mirrors(self.base):
             raise Error("on_device: this DeviceTable was not made from the query's table")
         self.device = device_table
@@ -783,6 +788,24 @@ struct Query(Movable, ViewSource):
         if self.jn:
             return compute_joined(self, device, job)                    # F-204 (joinq.mojo)
         if self.scan:
+            if not self.framed and self.device and self.device.value().is_resident() and device != CPU:
+                comptime if HAS_GPU:
+                    var dt = self.device.value()
+                    var holistic_s = False
+                    for node in self.nodes:
+                        for a in node.aggs:
+                            holistic_s = holistic_s or a.kind >= A_DISTINCT
+                    if not holistic_s and (device == GPU or dt.rows() >= AUTO_GPU_MIN_ROWS):
+                        var t0_s = perf_counter_ns()
+                        var prog_s = _lower(self.base, self.nodes, False, False)
+                        if not prog_s.has_float:
+                            var fb_s = String()
+                            var got_s = _run_gpu(dt, self.base, prog_s, List[UInt8](), device == GPU, fb_s)
+                            if got_s:
+                                var res_s = got_s.take()
+                                res_s.milliseconds = Float64(perf_counter_ns() - t0_s) / 1e6
+                                res_s.device = GPU
+                                return res_s^
             var scan_nodes = self.nodes.copy()
             if self.framed:                              # formulas inlined, merges remapped (as below)
                 for i in range(len(scan_nodes)):
@@ -2570,15 +2593,18 @@ def _mask_slice(mask: List[UInt8], r0: Int, rows: Int) -> List[UInt8]:
 
 
 def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], strict: Bool, mut fallback: String,
-             set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64]()) raises -> Optional[QueryResult]:
+             set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
+             col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
     var data = List[Int]()
     var valid = List[Int]()
     var cdt = List[Int32]()
-    for c in range(t.columns()):
-        data.append(dt.data_address(c))
-        valid.append(dt.validity_address(c))
-        cdt.append(dt.col_dtype(c))
-    return _run_gpu_cols(dt.context(), data, valid, t.rows(), t, p, mask, strict, fallback, 1, set_bytes, set_meta, cdt)
+    var n_cols = len(col_map) if len(col_map) > 0 else t.columns()
+    for c in range(n_cols):
+        var sc = col_map[c] if len(col_map) > 0 else c
+        data.append(dt.data_address(sc))
+        valid.append(dt.validity_address(sc))
+        cdt.append(dt.col_dtype(sc))
+    return _run_gpu_cols(dt.context(), data, valid, dt.rows(), t, p, mask, strict, fallback, 1, set_bytes, set_meta, cdt)
 
 
 def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, t: SharedTable, p: Program,

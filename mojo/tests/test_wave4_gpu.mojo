@@ -1,8 +1,9 @@
 # Wave 4 GPU regressions: compact DeviceTable (UInt8 / Int32 / Int64 / FLOAT + NULLs),
 # fused joins & hashed group-by on compact tables, and 128-bit wide-sum Mode 0 (ns > 48)
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
-from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult,
-                     INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable)
+from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult, Query, col, sum as agg_sum, count as agg_count,
+                     INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable, write_parquet, scan_parquet)
+from omxcore.gpu import _concat_valid_rg, _pack_u8_checked, _pack_i32_checked
 from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
 from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
@@ -433,6 +434,161 @@ def test_w61_column_view() raises:
     print("PASS test_w61_column_view")
 
 
+def test_w62_streaming_scan_device_table() raises:
+    """W6.2: streaming ParquetScan -> compact DeviceTable with prime row-group validity concat, dense/hashed/wide/fused-join GPU queries."""
+    if not gpu_available():
+        print("SKIP test_w62_streaming_scan_device_table (no GPU)")
+        return
+    # Test _pack_u8_checked and _pack_i32_checked bounds validation (catches lying footer statistics)
+    var s_ok_u8: List[Int64] = [0, 128, 255]
+    var s_bad_u8_hi: List[Int64] = [0, 256, 1]
+    var s_bad_u8_lo: List[Int64] = [0, -1, 1]
+    var d_u8 = List[UInt8](length=3, fill=0)
+    if not _pack_u8_checked(Int(s_ok_u8.unsafe_ptr()), Int(d_u8.unsafe_ptr()), 3):
+        fail("_pack_u8_checked rejected valid [0, 255] values")
+    if _pack_u8_checked(Int(s_bad_u8_hi.unsafe_ptr()), Int(d_u8.unsafe_ptr()), 3):
+        fail("_pack_u8_checked accepted 256")
+    if _pack_u8_checked(Int(s_bad_u8_lo.unsafe_ptr()), Int(d_u8.unsafe_ptr()), 3):
+        fail("_pack_u8_checked accepted -1")
+    _ = s_ok_u8^, s_bad_u8_hi^, s_bad_u8_lo^, d_u8^
+
+    var s_ok_i32: List[Int64] = [-2147483648, 0, 2147483647]
+    var s_bad_i32_hi: List[Int64] = [0, 2147483648, 1]
+    var s_bad_i32_lo: List[Int64] = [0, -2147483649, 1]
+    var d_i32 = List[Int32](length=3, fill=0)
+    if not _pack_i32_checked(Int(s_ok_i32.unsafe_ptr()), Int(d_i32.unsafe_ptr()), 3):
+        fail("_pack_i32_checked rejected valid Int32 range")
+    if _pack_i32_checked(Int(s_bad_i32_hi.unsafe_ptr()), Int(d_i32.unsafe_ptr()), 3):
+        fail("_pack_i32_checked accepted 2^31")
+    if _pack_i32_checked(Int(s_bad_i32_lo.unsafe_ptr()), Int(d_i32.unsafe_ptr()), 3):
+        fail("_pack_i32_checked accepted -2^31 - 1")
+    _ = s_ok_i32^, s_bad_i32_hi^, s_bad_i32_lo^, d_i32^
+
+    # First unit-test _concat_valid_rg on prime non-byte-aligned chunk sizes (3, 10, 2, 13, 9) with mixed null/all-valid chunks!
+    var chunk_lens: List[Int] = [3, 10, 2, 13, 9]
+    var expected = List[Bool]()
+    var out_bytes = List[UInt8]()
+    var tb = UInt8(0)
+    var r0 = 0
+    for ci in range(len(chunk_lens)):
+        var cl = chunk_lens[ci]
+        if ci == 1:
+            # All-valid chunk (src_valid_addr == 0)
+            for _ in range(cl):
+                expected.append(True)
+            _ = _concat_valid_rg(0, cl, r0, tb, out_bytes)
+        else:
+            var cb = List[UInt8](length=(cl + 7) // 8, fill=0)
+            for j in range(cl):
+                var ok = ((r0 + j) % 3 != 0)
+                expected.append(ok)
+                if ok:
+                    cb[j >> 3] |= UInt8(1) << UInt8(j & 7)
+            _ = _concat_valid_rg(Int(cb.unsafe_ptr()), cl, r0, tb, out_bytes)
+            _ = cb^
+        r0 += cl
+    if (r0 & 7) != 0:
+        out_bytes.append(tb)
+    if len(out_bytes) != (r0 + 7) // 8:
+        fail("_concat_valid_rg byte count mismatch")
+    for idx in range(r0):
+        var got_ok = ((out_bytes[idx >> 3] >> UInt8(idx & 7)) & 1) != 0
+        if got_ok != expected[idx]:
+            fail("_concat_valid_rg bit mismatch at row " + String(idx))
+
+    var path = "/tmp/omxcore_test_w62_scan.parquet"
+    var N = 500_003
+    var t = Table.empty()
+    var c_u8 = t.add_column("u8", INT)
+    var c_i32 = t.add_column("i32", INT)
+    var c_i64 = t.add_column("i64", INT)
+    var c_txt = t.add_column("txt", TEXT)
+    var c_nul = t.add_column("nul", INT)
+    var c_fk = t.add_column("fk", INT)
+    var words: List[String] = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    for i in range(N):
+        t.append(c_u8, Int64(i % 200))
+        t.append(c_i32, Int64((i % 20_000) - 10_000))
+        t.append(c_i64, Int64(5_000_000_000) + Int64(i % 1000))
+        t.append_text(c_txt, words[i % 5])
+        # row_group_rows = 70,000 (last rg has 10,003 rows): rg 1 has 0 nulls; other rgs have sparse nulls!
+        if (i < 70_000 or i >= 140_000) and (i % 17 == 0):
+            t.append_null(c_nul)
+        else:
+            t.append(c_nul, Int64((i % 500) - 100))
+        t.append(c_fk, Int64(i % 1000))
+    var st = t^.share()
+    write_parquet(path, st, row_group_rows=70_000)
+
+    var scan = scan_parquet(path)
+    var ctx = DeviceContext()
+    var dt = DeviceTable(scan, ctx, compact=1)
+    if not dt.is_scan() or not dt.is_resident():
+        fail("expected scan-backed DeviceTable to be resident")
+    if not dt.mirrors_scan(scan) or dt.mirrors(scan.schema):
+        fail("unexpected mirrors / mirrors_scan identity")
+    if dt.col_dtype(c_u8) != COL_DT_U8 or dt.col_dtype(c_i32) != COL_DT_I32 or dt.col_dtype(c_i64) != COL_DT_I64 or dt.col_dtype(c_txt) != COL_DT_U8 or dt.col_dtype(c_nul) != COL_DT_I32 or dt.col_dtype(c_fk) != COL_DT_I32:
+        fail("unexpected scan compact col_dtypes: " + String(dt.col_dtype(c_u8)) + "," + String(dt.col_dtype(c_i32)) + "," +
+             String(dt.col_dtype(c_i64)) + "," + String(dt.col_dtype(c_txt)) + "," + String(dt.col_dtype(c_nul)) + "," + String(dt.col_dtype(c_fk)))
+
+    # Build a small dimension table for fused scan-probe GPU join
+    var dim = Table.empty()
+    var c_dk = dim.add_column("dk", INT)
+    var c_cat = dim.add_column("cat", INT)
+    var c_wt = dim.add_column("wt", INT)
+    for k in range(1000):
+        dim.append(c_dk, Int64(k))
+        dim.append(c_cat, Int64(k % 12))
+        dim.append(c_wt, Int64((k % 7) + 1))
+    var sdim = dim^.share()
+
+    var cat = Catalog()
+    cat.add_scan("s", scan)
+    cat.add_table("d", sdim)
+
+    var oc = PlannerOptions()
+    oc.device = CPU
+    var og = PlannerOptions()
+    og.device = GPU
+    og.device_tables = [dt]
+
+    var queries: List[String] = [
+        # 1. Global agg + non-byte-aligned NULLs across mixed null/non-null row groups
+        "SELECT count(*), count(nul), sum(nul), min(nul), max(nul), sum(i64) FROM s WHERE nul IS NOT NULL OR u8 < 10",
+        # 2. Dense GROUP BY compact UInt8 + TEXT filter
+        "SELECT u8, count(*), count(nul), sum(i32) FROM s WHERE txt = 'gamma' OR txt = 'alpha' GROUP BY u8 ORDER BY u8 LIMIT 20",
+        # 3. Hashed GROUP BY high-cardinality Int32
+        "SELECT i32, count(*), sum(nul) FROM s WHERE u8 >= 50 GROUP BY i32 ORDER BY i32 LIMIT 20",
+        # 4. 128-bit wide sum (forces Int64 overflow retry directly on resident scan DeviceTable)
+        "SELECT u8 % 4 AS b, sum(i64 * 1000000) AS ws FROM s GROUP BY u8 % 4 ORDER BY b",
+        # 5. Fused GPU join (scan-backed resident probe x table build)
+        "SELECT d.cat, count(*), sum(s.nul * d.wt) FROM s JOIN d ON s.fk = d.dk WHERE s.u8 >= 20 AND d.wt >= 3 GROUP BY d.cat ORDER BY d.cat",
+    ]
+    for q in queries:
+        var rc = sql(cat, q, oc)
+        var rg = sql(cat, q, og)
+        if rg.device != GPU:
+            fail("expected W6.2 scan query on GPU, got CPU (" + rg.fallback_reason + "): " + q)
+        if rows_of(rc.table) != rows_of(rg.table):
+            fail("W6.2 GPU scan mismatch on " + q + ":\nCPU:\n" + rows_of(rc.table) + "\nGPU:\n" + rows_of(rg.table))
+
+    # 6. Query builder API on_device(DeviceTable(scan))
+    var q_cpu = Query(scan).where(col("u8") >= 50).agg(agg_count(), agg_sum(col("nul"))).compute(CPU)
+    var q_gpu = Query(scan).on_device(dt).where(col("u8") >= 50).agg(agg_count(), agg_sum(col("nul"))).compute(GPU)
+    if q_gpu.device != GPU or q_gpu.values(0)[0] != q_cpu.values(0)[0] or q_gpu.values(1)[0] != q_cpu.values(1)[0]:
+        fail("W6.2 Query(scan).on_device(dt) mismatch")
+
+    dt.release()
+    # After release, AUTO falls back cleanly to CPU streaming and still matches
+    var oa = PlannerOptions()
+    oa.device = AUTO
+    oa.device_tables = [dt]
+    var r_after = sql(cat, queries[0], oa)
+    if r_after.device != CPU:
+        fail("expected CPU fallback after DeviceTable.release()")
+    print("PASS test_w62_streaming_scan_device_table")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
@@ -441,3 +597,4 @@ def main() raises:
     test_mode_bits_gpu_hashed_high_group_cardinality()
     test_w60_row_id_overflow_guards()
     test_w61_column_view()
+    test_w62_streaming_scan_device_table()

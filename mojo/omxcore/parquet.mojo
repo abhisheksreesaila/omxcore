@@ -55,7 +55,7 @@ from .fan import ParTask, run_tasks                              # F-187
 from .kernels._fpenv import par_n, core_count
 from std.collections import Dict
 from std.memory import ArcPointer
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC
+from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC, COL_DT_I32, COL_DT_I64, COL_DT_F64, COL_DT_U8
 from .arrowschema import arrow_fixed_sizes, arrow_timestamp_zones, arrow_schema_of
 from .mapped import _Mapped, _MAP_ALIGN, file_seek
 from .csv import CsvOptions
@@ -1018,11 +1018,7 @@ struct ParquetWriter(Movable):
         var chunks = List[_Chunk]()
         for c in range(cols):                                # (a VECTOR's chunk counts its level entries, not its rows)
             ref col = t.cols[c]
-            var want_stats = col.kind == TIMESTAMP
-            if not want_stats and (col.kind == INT or col.kind == DECIMAL or col.kind == DATE):
-                for sc in self.sorting_cols:
-                    if sc == c:
-                        want_stats = True
+            var want_stats = col.kind == INT or col.kind == DECIMAL or col.kind == DATE or col.kind == TIMESTAMP
             if want_stats:
                 var c_nulls = 0
                 var lo_v = Int64.MAX
@@ -4169,6 +4165,72 @@ struct ParquetScan(Copyable, Movable):
     def file_bytes(self) -> Int:
         """The size of the file in bytes."""
         return self._info[].size
+
+    def path(self) -> String:
+        """The file path this scan was opened from."""
+        return self._info[].path
+
+    def scan_identity(self) -> Int:
+        """Stable identity of this scan's shared `_ScanInfo` while any handle lives."""
+        return Int(UnsafePointer(to=self._info[]))
+
+    def check_unchanged(self) raises:
+        """Verifies the underlying file size has not changed since open."""
+        self._info[].check_unchanged()
+
+    def might_have_nulls(self, c: Int) -> Bool:
+        """W6.2: False when the Parquet schema or footer guarantees column `c` has zero nulls."""
+        if self._info[].is_csv:
+            return True
+        if self._info[].leaves[c].repetition != OPTIONAL:
+            return False
+        return self.null_count(c) != 0
+
+    def compact_dtype(self, c: Int) raises -> Int32:
+        """W6.2: upfront compact GPU column width (no widen-on-overflow, never reads big-endian decimal stats)."""
+        var k = self.schema.kind(c)
+        if k == FLOAT:
+            return COL_DT_F64
+        if k == VECTOR or self._info[].is_csv:
+            return COL_DT_I64
+        if k == BOOL:
+            return COL_DT_U8
+        if k == TEXT:
+            var nw = self.word_count(c)
+            if nw <= 256:
+                return COL_DT_U8
+            if nw <= 2_147_483_647:
+                return COL_DT_I32
+            return COL_DT_I64
+        ref leaf = self._info[].leaves[c]
+        var is_dec = leaf.converted == CT_DECIMAL or leaf.logical == 5
+        var is_signed_i32 = leaf.ptype == PT_INT32 and (is_dec or not _is_unsigned(leaf))
+        var is_signed_i64 = leaf.ptype == PT_INT64 and not _is_timestamp(leaf) and (is_dec or not _is_unsigned(leaf))
+        if not is_signed_i32 and not is_signed_i64:
+            return COL_DT_I64
+        var want_stat = 4 if is_signed_i32 else 8
+        var all_stats = len(self._info[].groups) > 0
+        var have_any = False
+        var lo = Int64.MAX
+        var hi = Int64.MIN
+        for g in range(len(self._info[].groups)):
+            var nr = self.group_rows(g)
+            ref ch = self._info[].groups[g][c]
+            if nr == 0 or (ch.nulls >= 0 and ch.nulls == nr):
+                continue
+            if ch.stat_n != want_stat:
+                all_stats = False
+                break
+            lo = min(lo, ch.min_le)
+            hi = max(hi, ch.max_le)
+            have_any = True
+        if all_stats and have_any:
+            if lo >= 0 and hi <= 255:
+                return COL_DT_U8
+            if lo >= -2147483648 and hi <= 2147483647:
+                return COL_DT_I32
+            return COL_DT_I64
+        return COL_DT_I32 if is_signed_i32 else COL_DT_I64
 
     def group_null_count(self, g: Int, c: Int) -> Int:
         """The nulls row group `g` states for column `c` in its Statistics, -1 when it states none."""
