@@ -271,7 +271,8 @@ def load_file(mut cat: Catalog, name: String, path: String, stream: String, memo
             return True
         var scan = scan_or.take()
         var memory = memory_bytes if memory_bytes > 0 else physical_memory()
-        var streamed = stream == "always" or (stream == "auto" and memory > 0 and scan.file_bytes() * 4 > memory)
+        var decoded = scan.rows() * scan.columns() * 8
+        var streamed = stream == "always" or (stream == "auto" and memory > 0 and (scan.file_bytes() * 4 > memory or (memory >= (128 << 20) and decoded * 2 > memory)))
         if streamed:
             cat.add_scan(name, scan)
             notes.append("file " + path + ": streamed a row group at a time (" + String(scan.row_groups()) + " row groups, " + String(scan.rows()) + " rows)")

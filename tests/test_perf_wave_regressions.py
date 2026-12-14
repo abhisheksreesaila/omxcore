@@ -322,3 +322,32 @@ def test_wave5_parquet_export_dictionary_compact_no_leak(tmp_path: Path):
         if "ORDER BY" not in sql:
             got.sort()
         assert got == want, f"row mismatch for {label}"
+
+
+def test_w60b_multi_chunk_streaming_dense_agg_nulls_and_parallel_merge(tmp_path: Path):
+    """W6.0b: multi-chunk _run_cpu_chunks (with OP_ISNULL bit_base=-r0), persistent file_map, and parallel _merge_partial (>65K groups)."""
+    p = tmp_path / "stream_rg.parquet"
+    n = 140_000
+    # 20 row groups of 7,000 rows (non-multiple-of-8 offset = 7000 is divisible by 8, use 7003 so bit_base=-r0 tests non-byte-aligned chunks!)
+    g_hi = [i % 70_000 for i in range(n)]  # 70,000 groups (> 65,536 -> hits parallel _merge_partial!)
+    g_lo = [i % 5 for i in range(n)]
+    val = [None if (i % 13 == 0) else ((i % 1000) - 250) for i in range(n)]
+    pq.write_table(pa.table({"g_hi": g_hi, "g_lo": g_lo, "val": val}), p, row_group_size=7003)
+
+    con = duckdb.connect(":memory:")
+    con.execute(f"CREATE TABLE t AS SELECT * FROM read_parquet('{p}')")
+
+    queries = [
+        # Exercises multi-chunk _run_cpu_chunks + OP_ISNULL with non-byte-aligned chunk offsets + parallel _merge_partial (>65K groups)
+        "SELECT g_hi, count(*) AS c, count(val) AS cv, sum(val) AS sv, min(val) AS mn, max(val) AS mx "
+        "FROM t WHERE val IS NOT NULL OR g_lo = 2 GROUP BY g_hi ORDER BY sv DESC NULLS LAST, g_hi ASC LIMIT 25",
+        # Exercises streaming top-k _read_ahead over 20 row groups with NULLs
+        "SELECT g_hi, g_lo, val FROM t WHERE g_lo IN (1, 3) ORDER BY val DESC NULLS LAST, g_hi ASC LIMIT 30",
+    ]
+    for sql in queries:
+        want = con.execute(sql).fetchall()
+        for stream in ("always", "never"):
+            rc, data, stderr = _run_mx(sql, {"t": p}, device="auto", extra=["--stream", stream])
+            assert rc == 0, f"mx (--stream {stream}) failed: {data} {stderr}"
+            got = [tuple(r) for r in data["rows"]]
+            assert got == want, f"mismatch (--stream {stream}) for {sql}:\ngot={got[:5]}\nwant={want[:5]}"

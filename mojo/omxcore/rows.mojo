@@ -39,7 +39,7 @@ from .sqleval import ValCol
 from .kargs import KernelRun
 from .jfront import FusedJoin, ProbeStream, chunk_join, front_spec, jf_front
 from .holistic import float_key
-from .exec import (_put_column_owned, _put_rows_owned, _table_addresses, _alias_lists, _Chunks, _open_chunks, _load_chunk, chunk_rows_total, _check_footer, _Inputs, _inputs, _gather,
+from .exec import (_put_column_owned, _put_rows_owned, _read_ahead, _table_addresses, _alias_lists, _Chunks, _open_chunks, _load_chunk, chunk_rows_total, _check_footer, _Inputs, _inputs, _gather,
                    _order_rows, _to_table)
 
 
@@ -1288,10 +1288,25 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
     var best_ord = List[Int64]()                                 # an edited frame: the frame row of each kept row (ties go to the earlier row)
     opts.job.stage(STAGE_AGGREGATE)
     opts.job.add_total(chunk_rows_total(src, ch))
+    var tk_batch = List[SharedTable]()
+    var tk_at = 0
+    var tk_workers = opts.threads if opts.threads > 0 else core_count()
+    var tk_rg_rows = max(src.scan.value().group_rows(ch.groups[0]), 1) if (scan_mode and len(ch.groups) > 0) else 1
+    var tk_rg_bytes = max(tk_rg_rows * max(len(ch.used), 1) * 8, 1)
+    var tk_batch_size = max(1, min(tk_workers, min(max(1, (384 * 1024 * 1024) // tk_rg_bytes), 24)))
+    var tk_ra = scan_mode and not ch.masked and (not fj or ps) and ch.n() > 1 and tk_batch_size > 1
     for i in range(ch.n()):
         opts.job.check()                                         # F-175: between chunks
         var t_load = perf_counter_ns()
-        var chunk = _load_chunk(src, ch, i)
+        var chunk: SharedTable
+        if tk_ra and i < ch.shared():
+            if i >= tk_at + len(tk_batch):
+                tk_at = i
+                tk_batch = _read_ahead(src, ch, i, min(tk_batch_size, ch.shared() - i), opts.threads)
+            chunk = tk_batch[i - tk_at]
+            ch.mask_addr = 0
+        else:
+            chunk = _load_chunk(src, ch, i)
         if trust:
             _check_footer(src, ch, i, chunk)
         ns_load += perf_counter_ns() - t_load

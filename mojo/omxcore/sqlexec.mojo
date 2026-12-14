@@ -18,7 +18,7 @@ from std.math import exp, log
 from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
-from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
+from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
                     OVERFLOW_MESSAGE, overflow_message, CPU, GPU, AUTO, MAGIC, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT,
                     OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
 from .kernels._fpenv import core_count, par_n
@@ -2394,11 +2394,34 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     opts.job.add_total(chunk_rows_total(lsrc, ch))
     var batch = List[SharedTable]()                                   # a scan's row groups decoded ahead, a worker each
     var batch_at = 0
-    var batch_size = max(1, min(threads if threads > 0 else core_count(), 8))
+    var max_workers = threads if threads > 0 else core_count()
+    var rg_rows = max(lsrc.scan.value().group_rows(ch.groups[0]), 1) if (scan_mode and len(ch.groups) > 0) else 1
+    var rg_bytes = max(rg_rows * max(len(ch.used), 1) * 8, 1)
+    var cap_by_mem = max(1, (384 * 1024 * 1024) // rg_bytes)
+    var batch_size = max(1, min(max_workers, min(cap_by_mem, 24)))
     var read_ahead = scan_mode and not ch.masked and (not fj or ps) and ch.n() > 1 and batch_size > 1
-    for i in range(ch.n()):
+    var can_batch_cpu = (read_ahead and not fj and not ps and not sp.p.mat and plan.group != G_HASHED
+                         and not gpu.dt and not ch.masked and not sp.p.repro and not opts.job.active())
+    var i = 0
+    while i < ch.n():
         opts.job.check()                                              # F-175: between chunks (a scan's row groups)
         var t_load = perf_counter_ns()
+        if can_batch_cpu and i < ch.shared():
+            var b_cnt = min(batch_size, ch.shared() - i)
+            batch = _read_ahead(lsrc, ch, i, b_cnt, threads)
+            if trust:
+                for k in range(b_cnt):
+                    _check_footer(lsrc, ch, i + k, batch[k])
+            ns_load += perf_counter_ns() - t_load
+            var br = _run_cpu_chunks(batch, sp.p, threads)
+            _merge_partial(dense_acc, br, ops)
+            var b_rows = 0
+            for k in range(b_cnt):
+                b_rows += batch[k].rows()
+            opts.job.advance(b_rows)
+            batch = List[SharedTable]()
+            i += b_cnt
+            continue
         var chunk: SharedTable
         if read_ahead and i < ch.shared():
             if i >= batch_at + len(batch):
@@ -2431,6 +2454,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
         _ = hbuf^
         if trial and plan.group == G_HASHED and ch.n() > 1 and i + 1 < ch.n() and _too_many_pairs(pacc.group_count() * ch.n() // (i + 1), pacc.group_count(), pacc.passed_count()):
             raise Error(TWO_PHASE_DECLINED)                           # (a scan's row groups: the groups so far, by the share of the chunks read)
+        i += 1
     if sp.guard_slot >= 0 and dense_acc.counts[sp.guard_slot] > 0:
         raise Error(LIE + String(dense_acc.counts[sp.guard_slot]) + (" row lies" if dense_acc.counts[sp.guard_slot] == 1 else " rows lie") +
                     " outside the range of a group key that the footer gave")

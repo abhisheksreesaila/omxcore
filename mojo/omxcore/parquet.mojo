@@ -4019,6 +4019,7 @@ struct _ScanInfo(Movable):
     var is_csv: Bool                 # F-178: the rows are a CSV file's (`scan_csv`): `csv` holds its row groups, and `leaves` / `groups` are made from it
     var gpu_oom_free: Int            # F-189: the free GPU bytes when a query over this file last ran out of GPU memory (0: none did)
     var csv: CsvSource
+    var file_map: _Mapped            # W6.0b: persistent read-only whole-file mmap for Parquet scans (avoids per-chunk mmap/munmap TLB shootdowns)
 
     def __init__(out self, path: String, var file: FileHandle, size: Int, var leaves: List[_Leaf],
                  var groups: List[List[_ChunkMeta]], var rows_of: List[Int], var metadata: String, var dicts: Table):
@@ -4030,6 +4031,7 @@ struct _ScanInfo(Movable):
         self.is_csv = False
         self.gpu_oom_free = 0
         self.csv = CsvSource()
+        self.file_map = _Mapped()
         self.extra = List[String]()
         self.sorting = List[List[Int]]()
         self.tz_names = List[String]()
@@ -4362,9 +4364,21 @@ struct ParquetScan(Copyable, Movable):
         for k in range(len(cols)):
             var c = cols[k]
             _ = t.add_column(self.schema.name(c), self.schema.kind(c), scale=self.schema.scale(c))
-            var src = _chunk_source(info.file._get_raw_fd(), info.size, info.path, info.groups[g][c], info.leaves[c], maps)
-            bases.append(src[0])
-            ns.append(src[1])
+            if info.file_map.data != 0:
+                ref cm = info.groups[g][c]
+                if cm.values == 0:
+                    bases.append(0)
+                    ns.append(0)
+                else:
+                    var lo = cm.dict_off if cm.dict_off > 0 and cm.dict_off < cm.data_off else cm.data_off
+                    if lo <= 0 or cm.size <= 0 or cm.size > info.size - lo:
+                        raise Error("column `" + info.leaves[c].name + "`: a column chunk lies outside the file (corrupt file)")
+                    bases.append(info.file_map.data)
+                    ns.append(lo + cm.size)
+            else:
+                var src = _chunk_source(info.file._get_raw_fd(), info.size, info.path, info.groups[g][c], info.leaves[c], maps)
+                bases.append(src[0])
+                ns.append(src[1])
             metas.append(info.groups[g][c].copy())
             outs.append(k)
             widxs.append(Int(info.widx.unsafe_ptr() + c) if self.schema.kind(c) == TEXT else 0)
@@ -4624,6 +4638,11 @@ def scan_parquet(path: String) raises -> ParquetScan:
         rows_of.append(footer.groups[g][0].values if n_cols > 0 else 0)
         groups.append(footer.groups[g].copy())
     var info = _ScanInfo(path, file^, size, cols^, groups^, rows_of^, footer.omx.copy(), dicts^)
+    if size > 0:
+        try:
+            info.file_map = _Mapped(info.file._get_raw_fd(), 0, size, path)
+        except:
+            pass
     info.extra = footer.extra.copy()
     info.sorting = footer.sorting.copy()
     if footer.arrow.byte_length() > 0:

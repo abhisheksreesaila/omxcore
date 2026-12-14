@@ -1966,6 +1966,73 @@ def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: In
     return r^
 
 
+def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) raises -> QueryResult:
+    """W6.0b: runs `p` over multiple contiguous chunks in ONE kernel call via pipeline_cpu's chunk table (avoids per-chunk output alloc & merge)."""
+    var nc = len(chunks)
+    var total_rows = 0
+    for k in range(nc):
+        total_rows += chunks[k].rows()
+    if total_rows == 0:
+        return _identity_partial(p.n_slots, p.groups, _slot_ops(p))
+    var code = cpu_code(p)
+    var consts = List[Float64]()
+    for v in p.consts:
+        consts.append(Float64(from_bits=UInt64(v)))
+    if len(consts) == 0:
+        consts.append(0.0)
+    var set_bytes: List[UInt8] = p.set_bytes.copy() if len(p.set_bytes) > 0 else [0]
+    var set_meta: List[Int64] = p.set_meta.copy() if len(p.set_meta) > 0 else [0, 0, 0]
+    var dtypes = p.dtypes.copy()
+    if len(dtypes) == 0:
+        dtypes.append(DT_I64)
+    var tbl = List[Int64](capacity=nc * (2 + len(p.cols)))
+    var r0 = 0
+    var active = 0
+    for k in range(nc):
+        var nr = chunks[k].rows()
+        if nr == 0:
+            continue
+        var r1 = r0 + nr
+        tbl.append(Int64(r0))
+        tbl.append(Int64(r1))
+        for i in range(len(p.cols)):
+            var c = p.cols[i]
+            if c >= 0:
+                if (Int(p.dtypes[i]) & 255) == 7:
+                    tbl.append(0)
+                else:
+                    tbl.append(Int64(Int(chunks[k].values(c).unsafe_ptr()) - r0 * 8))
+            elif c == -1_000_000:
+                tbl.append(Int64(-r0))
+            elif c == -5_000_000 or c == -4_000_000:
+                tbl.append(0)
+            else:
+                tbl.append(Int64(chunks[k]._table[].cols[-1 - c].validity_address()))
+        r0 = r1
+        active += 1
+    var out_vals = List[Float64](length=max(p.n_slots * p.groups, 1), fill=0.0)
+    var out_cnt = List[Int64](length=max(p.groups, 1), fill=0)
+    var threads = workers if workers > 0 else core_count()
+    var rc: Int
+    if p.keyed:
+        rc = pipeline_keyed[type_of(_key_from_reg0)](Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
+                                            Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), active, Int(dtypes.unsafe_ptr()),
+                                            p.groups, 0, total_rows, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()),
+                                            threads, _key_from_reg0, p.repro)
+    else:
+        rc = pipeline_plain(Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
+                            Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), active, Int(dtypes.unsafe_ptr()),
+                            0, 1, 0, total_rows, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), threads, p.repro)
+    _ = code^, consts^, set_bytes^, set_meta^, tbl^, dtypes^
+    if rc == E_OVERFLOW:
+        raise Error(overflow_message(p.conv_text()))
+    if rc != 0:
+        raise Error("the CPU kernel failed with code " + String(rc))
+    var r = _make_result(p, out_vals, out_cnt)
+    _ = out_vals^
+    return r^
+
+
 comptime JOB_RANGE_ROWS = 1 << 21        # F-175: rows a background job's plain query runs between two cancel checks
 
 
@@ -2082,7 +2149,72 @@ def slot_identity(op: Int) -> Int:
 def _merge_partial(mut acc: QueryResult, r: QueryResult, ops: List[Int]) raises:
     """Folds the partial result `r` (a window, a row group) into `acc`: sums and counts add (a total past int64
     raises, as one run does), min / max combine."""
-    for s in range(len(ops)):
+    var ng = len(acc.counts)
+    var nops = len(ops)
+    if ng >= 65_536 and core_count() > 1:
+        var nw = min(core_count(), (ng + 16_383) // 16_384)
+        var chunk = (ng + nw - 1) // nw
+        var ovf = List[Int64](length=1, fill=0)
+        var ovf_a = Int(ovf.unsafe_ptr())
+        var acc_cnt_a = Int(acc.counts.unsafe_ptr())
+        var r_cnt_a = Int(r.counts.unsafe_ptr())
+        var acc_sp = List[Int](capacity=nops)
+        var r_sp = List[Int](capacity=nops)
+        for s in range(nops):
+            acc_sp.append(Int(acc.slots[s].unsafe_ptr()))
+            r_sp.append(Int(r.slots[s].unsafe_ptr()))
+        var asp_a = Int(acc_sp.unsafe_ptr())
+        var rsp_a = Int(r_sp.unsafe_ptr())
+        var ops_a = Int(ops.unsafe_ptr())
+
+        def merge_w(w: Int) {imm}:
+            var i0 = w * chunk
+            var i1 = min(ng, i0 + chunk)
+            if i0 >= i1:
+                return
+            var asp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=asp_a)
+            var rsp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=rsp_a)
+            var op_p = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=ops_a)
+            var hit_ovf = False
+            for s in range(nops):
+                var op = op_p[s]
+                var ap = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=asp[s])
+                var bp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=rsp[s])
+                if op >= A_FSUM:
+                    for x in range(i0, i1):
+                        ap[x] = fold_float(op, ap[x], bp[x])
+                elif op == A_MIN:
+                    for x in range(i0, i1):
+                        if bp[x] < ap[x]:
+                            ap[x] = bp[x]
+                elif op == A_MAX:
+                    for x in range(i0, i1):
+                        if bp[x] > ap[x]:
+                            ap[x] = bp[x]
+                else:
+                    for x in range(i0, i1):
+                        var a = Int64(ap[x])
+                        var b = Int64(bp[x])
+                        var y = a + b
+                        if ((a ^ y) & (b ^ y)) < 0:
+                            hit_ovf = True
+                        ap[x] = Int(y)
+            var ac = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=acc_cnt_a)
+            var bc = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=r_cnt_a)
+            for x in range(i0, i1):
+                ac[x] += bc[x]
+            if hit_ovf:
+                Atomic[Scalar[DType.int64]].store(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=ovf_a), 1)
+
+        par_n(merge_w, nw, nw)
+        var failed = ovf[0] != 0
+        _ = acc_sp^
+        _ = r_sp^
+        _ = ovf^
+        if failed:
+            raise Error(OVERFLOW_MESSAGE)
+        return
+    for s in range(nops):
         for x in range(len(acc.slots[s])):
             var a = acc.slots[s][x]
             var b = r.slots[s][x]
@@ -2097,7 +2229,7 @@ def _merge_partial(mut acc: QueryResult, r: QueryResult, ops: List[Int]) raises:
                 if ((Int64(a) ^ y) & (Int64(b) ^ y)) < 0:
                     raise Error(OVERFLOW_MESSAGE)
                 acc.slots[s][x] = Int(y)
-    for x in range(len(acc.counts)):
+    for x in range(ng):
         acc.counts[x] += r.counts[x]
 
 
