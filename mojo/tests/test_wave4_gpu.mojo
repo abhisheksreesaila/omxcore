@@ -252,7 +252,15 @@ def test_auto_compaction_at_1m_rows() raises:
     oa.device = AUTO
     oa.device_table = dt
     oa.device_tables = [dt]
-    expect_same(cat, "SELECT count(*), sum(u8), sum(i32), sum(i64) FROM m WHERE u8 >= 10 AND i32 < 0", oa, "auto-compact 1M AUTO")
+    var q = "SELECT count(*), sum(u8), sum(i32), sum(i64) FROM m WHERE u8 >= 10 AND i32 < 0"
+    var oc = PlannerOptions()
+    oc.device = CPU
+    var rc = sql(cat, q, oc)
+    var ra = sql(cat, q, oa)
+    if ra.device != GPU:
+        fail("expected 1M-row auto-compact AUTO query to run on GPU, got CPU: " + ra.fallback_reason)
+    if rows_of(rc.table) != rows_of(ra.table):
+        fail("auto-compact 1M AUTO mismatch:\nCPU:\n" + rows_of(rc.table) + "\nAUTO:\n" + rows_of(ra.table))
     dt.release()
     print("PASS test_auto_compaction_at_1m_rows")
 
