@@ -18,6 +18,7 @@ first); its value slot holds 0. A column with no nulls has no bitmap.
 A `Table` is built by one owner (`add_column`, `append*`), then `share()`d: a `SharedTable` is a read-only handle
 that any number of sessions copy without copying the columns.
 """
+from std.atomic import Atomic
 from std.collections import Dict
 from std.memory import ArcPointer
 from .vgroups import GroupCache
@@ -84,6 +85,7 @@ struct Column(Movable):
     var vecs: List[Float32]            # VECTOR: rows * dim float32 values, row-major (a NULL row holds zeros)
     var vecs64: List[Float64]          # VECTOR with scale VEC_F64 / VEC_I64 / VEC_F64_C11: the same values exactly (empty otherwise)
     var ordered_rows: Int              # F-249: len(values) when verified non-decreasing & null-free, -1 when known unsorted/nullable, else unknown
+    var ndv_cache: Int64               # cached column_ndv on immutable SharedTable (-1: uncomputed); reset on mutation
 
     def __init__(out self, name: String, kind: ColumnKind, scale: Int, dim: Int = 0):
         self.name = name
@@ -99,8 +101,10 @@ struct Column(Movable):
         self.dict = ArcPointer(WordDict())
         var track = kind == INT or kind == DECIMAL or kind == DATE or kind == TIMESTAMP or kind == BOOL
         self.ordered_rows = 0 if track else -2
+        self.ndv_cache = -1
 
     def push(mut self, value: Int64, valid: Bool):
+        self.ndv_cache = -1
         var i = len(self.values)
         if not valid:
             self.ordered_rows = -1
@@ -476,6 +480,14 @@ struct SharedTable(ImplicitlyCopyable):
 
     def ordered_state(self, c: Int) -> Int:
         return self._table[].ordered_state(c)
+
+    def cached_ndv(self, c: Int) -> Int:
+        var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(UnsafePointer(to=self._table[].cols[c].ndv_cache)))
+        return Int(Atomic[Scalar[DType.int64]].load(p))
+
+    def cache_ndv(self, c: Int, val: Int):
+        var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(UnsafePointer(to=self._table[].cols[c].ndv_cache)))
+        Atomic[Scalar[DType.int64]].store(p, Int64(val))
 
     def values(self, c: Int) -> Span[Int64, origin_of(self)]:
         """The column's values, read-only, without a copy; the span lives no longer than this handle. Do not reassign

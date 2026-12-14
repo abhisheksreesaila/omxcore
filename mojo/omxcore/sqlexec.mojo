@@ -2132,7 +2132,8 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
                     est_g = max(fjv.stages[0].map[].nvalid, 65_536)
                 elif fjv.map[].mode == MODE_BITS:
                     var mk = _map_keys(fjv.map[])
-                    est_g = max(mk, 16_384) if mk > 0 else min(max(n // 16, 65_536), 524_288)
+                    var base_est = min(opts.join_est_rows, 4_194_304) if opts.join_est_rows > 0 else min(max(n // 16, 65_536), 524_288)
+                    est_g = max(mk, base_est)
                 else:
                     est_g = max(fjv.map[].nvalid, 16_384)
             var hgot = _run_hashed_gpu(chunk, sp, plan.key_words(), est_g, fj, opts, gpu)

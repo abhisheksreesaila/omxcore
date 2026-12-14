@@ -3,6 +3,7 @@
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult,
                      INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable)
+from omxcore.joincore import column_ndv
 from max.gpu.host import DeviceContext
 
 
@@ -265,7 +266,34 @@ def test_auto_compaction_at_1m_rows() raises:
     print("PASS test_auto_compaction_at_1m_rows")
 
 
+def test_ndv_cache_and_invalidation() raises:
+    var t = Table.empty()
+    var ck = t.add_column("k", INT)
+    for i in range(100):
+        t.append(ck, Int64(i % 10))
+    if t.cols[ck].ndv_cache != -1:
+        fail("expected fresh column ndv_cache == -1")
+    # Mutating via push after setting a sentinel resets ndv_cache
+    t.cols[ck].ndv_cache = 999
+    t.append(ck, Int64(10))
+    if t.cols[ck].ndv_cache != -1:
+        fail("expected Column.push to invalidate ndv_cache")
+    var st = t^.share()
+    if st.cached_ndv(ck) != -1:
+        fail("expected uncomputed SharedTable cached_ndv == -1")
+    var n1 = column_ndv(st, ck)
+    if n1 != 11:
+        fail("expected exact ndv=11, got " + String(n1))
+    if st.cached_ndv(ck) != 11:
+        fail("expected cached_ndv == 11 after first call, got " + String(st.cached_ndv(ck)))
+    var n2 = column_ndv(st, ck)
+    if n2 != n1:
+        fail("cached ndv mismatch: " + String(n2) + " vs " + String(n1))
+    print("PASS test_ndv_cache_and_invalidation")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
     test_auto_compaction_at_1m_rows()
+    test_ndv_cache_and_invalidation()

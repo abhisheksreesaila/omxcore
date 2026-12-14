@@ -13,7 +13,7 @@ from .frame import NULL_EDIT, text_ranks, _radix_order
 from .query import Program, _ScanMask, _group_mask
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import IP, LP, FP, BP
-from .bind import Catalog, SqlSource, BoundQuery, SortKey, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_STR, B_AND, B_CMP, C_EQ, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_NEG, B_ADD, B_SUB
+from .bind import Catalog, SqlSource, BoundQuery, SortKey, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_STR, B_AND, B_CMP, C_EQ, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_NEG, B_ADD, B_SUB, DERIVED_BASE
 from .planner import Stats, ColStat
 from .sqlprog import DictAccess, collect_columns
 from .sqleval import ValCol
@@ -539,6 +539,7 @@ def _top_rows(cols: List[ValCol], order: List[SortKey], dicts: DictAccess, n: In
 
 def _fill_column(mut col: Column, vals: List[Int64], nul: List[UInt8]):
     col.values = vals.copy()
+    col.ndv_cache = -1
     if len(nul) > 0:
         var n = len(vals)
         col.validity = List[UInt8](length=(n + 7) // 8, fill=0xFF)
@@ -561,11 +562,26 @@ def _unique_name(t: Table, name: String) -> String:
     return name + "_" + String(i)
 
 
+def _can_share_dict(vc: ValCol, dicts: DictAccess) -> Bool:
+    """True when `vc`'s TEXT codes index directly into `dicts.table`'s column `vc.src` with no overlay words."""
+    if not (vc.kind == TEXT.value and vc.n() > 0 and vc.src >= 0 and vc.src < DERIVED_BASE
+            and not Bool(dicts.scan) and vc.src < dicts.table.columns()
+            and dicts.table.kind(vc.src) == TEXT
+            and (vc.src >= len(dicts.extra) or len(dicts.extra[vc.src]) == 0)):
+        return False
+    # Tiny outputs (e.g. LIMIT 100) compact in microseconds; avoid keeping a huge source dict alive for them.
+    return vc.n() > 256 or len(dicts.table.dictionary(vc.src)) <= 4096
+
+
 def _put_column(mut t: Table, name: String, vc: ValCol, dicts: DictAccess) raises:
-    """Adds `vc` to the table as a column called `name`; a TEXT column gets a compact dictionary of the words actually present."""
+    """Adds `vc` to the table as a column called `name`; a TEXT column shares the source dictionary when its codes index straight into it, else compacts the words present."""
     var kind = ColumnKind(vc.kind)
     var c = t.add_column(_unique_name(t, name), kind, scale=vc.scale)
     if vc.kind == TEXT.value:
+        if _can_share_dict(vc, dicts):
+            t.share_dictionary(c, dicts.table, vc.src)
+            _fill_column(t.cols[c], vc.v, vc.nul)
+            return
         var n = vc.n()
         var mx = 0
         for r in range(n):
@@ -586,12 +602,14 @@ def _put_column(mut t: Table, name: String, vc: ValCol, dicts: DictAccess) raise
 
 
 def _put_column_owned(mut t: Table, name: String, mut vc: ValCol, dicts: DictAccess) raises:
-    """`_put_column` for a column nobody needs afterwards: its values move into the table (a TEXT column's codes are remapped as before)."""
-    if vc.kind == TEXT.value:
+    """`_put_column` for a column nobody needs afterwards: its values move into the table (a TEXT column shares the source dictionary when possible, else remaps)."""
+    if vc.kind == TEXT.value and not _can_share_dict(vc, dicts):
         _put_column(t, name, vc, dicts)
         return
     var kind = ColumnKind(vc.kind)
     var c = t.add_column(_unique_name(t, name), kind, scale=vc.scale)
+    if vc.kind == TEXT.value:
+        t.share_dictionary(c, dicts.table, vc.src)
     var vals = List[Int64]()
     var nul = List[UInt8]()
     swap(vals, vc.v)

@@ -150,8 +150,12 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
     rows) would otherwise show no repeats. The sample's repeated values give the estimate: m rows of d equally frequent values collide in about m(m-1) / (2d)
     pairs, so d is about m(m-1) / (2 x pairs) (a key that never collides is taken as unique; the estimate is at least the distinct values seen and at most
     the rows). An order of magnitude is what the join order needs."""
+    var cached = t.cached_ndv(c)
+    if cached >= 0:
+        return cached
     var n = t.rows()
     if n == 0:
+        t.cache_ndv(c, 0)
         return 0
     var src = t.values(c).unsafe_ptr()
     var valid = _valid_bits(t, c)
@@ -195,13 +199,17 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
             counts[h] += 1
             m += 1
     if m == 0:
+        t.cache_ndv(c, 0)
         return 0
     if target == n:
+        t.cache_ndv(c, distinct)
         return distinct                                            # every row was looked at: exact
     var est = n
     if pairs > 0:
         est = Int(Float64(m) * Float64(m - 1) / (2.0 * Float64(pairs)))
-    return max(min(est, n), distinct)
+    var res = max(min(est, n), distinct)
+    t.cache_ndv(c, res)
+    return res
 
 
 def unmatchable_not_null(mut keys: JoinKeys, lo: Int64, hi: Int64, probe: SharedTable, c: Int, n: Int):
@@ -927,6 +935,7 @@ def gather_join(left: JoinSide, right: JoinSide, pairs: JoinPairs, left_builds: 
 
 def _fill_column_owned(mut col: Column, var vals: List[Int64], var nul: List[UInt8]):
     col.values = vals^
+    col.ndv_cache = -1
     if len(nul) > 0:
         var n = len(col.values)
         col.validity = List[UInt8](length=(n + 7) // 8, fill=0xFF)

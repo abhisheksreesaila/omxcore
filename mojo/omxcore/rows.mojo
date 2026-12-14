@@ -1224,11 +1224,55 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
         key_nf.append(o.nulls_first)
         ref x = q.rexprs[o.expr]
         if x.kind == TEXT.value:
-            var words = List[String]()
-            for c in range(dicts.count(x.src)):
-                words.append(dicts.word(x.src, c))
-            ranks.append(text_ranks(words))
-            key_rank.append(Int(ranks[len(ranks) - 1].unsafe_ptr()))
+            var nwords = dicts.count(x.src)
+            var done_sparse = False
+            if x.op == B_COL and not scan_mode and not ch.has_delta and not ch.masked and len(src.overlay.aliases) == 0 and nwords > 1024:
+                var col_idx = Int(x.value)
+                var has_tbl = False
+                var sparse_tbl = src.table
+                var sparse_col = col_idx
+                if fj and not ps:
+                    ref fjv = fj.value()[]
+                    if col_idx >= 0 and col_idx < fjv.n_probe_cols and col_idx < fjv.probe.columns():
+                        sparse_tbl = fjv.probe
+                        sparse_col = col_idx
+                        has_tbl = True
+                    elif col_idx >= fjv.n_probe_cols:
+                        var p_idx = col_idx - fjv.n_probe_cols
+                        if p_idx < len(fjv.partner):
+                            sparse_tbl = fjv.partner_table[p_idx]
+                            sparse_col = fjv.partner[p_idx]
+                            has_tbl = True
+                elif not fj and col_idx >= 0 and col_idx < src.table.columns():
+                    has_tbl = True
+                if has_tbl and sparse_tbl.rows() * 2 < nwords:
+                    var nr = sparse_tbl.rows()
+                    var vals = sparse_tbl.values(sparse_col)
+                    var has_n = sparse_tbl.null_count(sparse_col) > 0
+                    var at = List[Int32](length=nwords, fill=-1)
+                    var present = List[Int]()
+                    var words = List[String]()
+                    for r in range(nr):
+                        if has_n and sparse_tbl.is_null(sparse_col, r):
+                            continue
+                        var code = Int(vals[r])
+                        if code >= 0 and code < nwords and at[code] < 0:
+                            at[code] = Int32(len(present))
+                            present.append(code)
+                            words.append(dicts.word(x.src, code))
+                    var pr = text_ranks(words)
+                    var full_r = List[Int64](length=nwords, fill=0)
+                    for j in range(len(present)):
+                        full_r[present[j]] = pr[j]
+                    ranks.append(full_r^)
+                    key_rank.append(Int(ranks[len(ranks) - 1].unsafe_ptr()))
+                    done_sparse = True
+            if not done_sparse:
+                var words = List[String]()
+                for c in range(nwords):
+                    words.append(dicts.word(x.src, c))
+                ranks.append(text_ranks(words))
+                key_rank.append(Int(ranks[len(ranks) - 1].unsafe_ptr()))
         elif x.kind == FLOAT.value:
             key_rank.append(-1)
         else:
