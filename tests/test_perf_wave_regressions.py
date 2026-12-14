@@ -325,23 +325,25 @@ def test_wave5_parquet_export_dictionary_compact_no_leak(tmp_path: Path):
 
 
 def test_w60b_multi_chunk_streaming_dense_agg_nulls_and_parallel_merge(tmp_path: Path):
-    """W6.0b: multi-chunk _run_cpu_chunks (with OP_ISNULL bit_base=-r0), persistent file_map, and parallel _merge_partial (>65K groups)."""
+    """W6.0b: multi-chunk _run_cpu_chunks (with OP_ISNULL bit_base=-r0), persistent file_map, parallel _merge_partial (>65K groups), and top-k read-ahead."""
     p = tmp_path / "stream_rg.parquet"
-    n = 140_000
-    # 20 row groups of 7,000 rows (non-multiple-of-8 offset = 7000 is divisible by 8, use 7003 so bit_base=-r0 tests non-byte-aligned chunks!)
-    g_hi = [i % 70_000 for i in range(n)]  # 70,000 groups (> 65,536 -> hits parallel _merge_partial!)
+    n = 280_000
+    # 70,000 groups with 280,000 rows (<= 4x rows -> planned DENSE!) and prime row_group_size=70,003 (non-byte-aligned chunks -> tests bit_base=-r0!).
+    g_hi = [i % 70_000 for i in range(n)]
     g_lo = [i % 5 for i in range(n)]
     val = [None if (i % 13 == 0) else ((i % 1000) - 250) for i in range(n)]
-    pq.write_table(pa.table({"g_hi": g_hi, "g_lo": g_lo, "val": val}), p, row_group_size=7003)
+    pq.write_table(pa.table({"g_hi": g_hi, "g_lo": g_lo, "val": val}), p, row_group_size=70_003)
 
     con = duckdb.connect(":memory:")
     con.execute(f"CREATE TABLE t AS SELECT * FROM read_parquet('{p}')")
 
     queries = [
-        # Exercises multi-chunk _run_cpu_chunks + OP_ISNULL with non-byte-aligned chunk offsets + parallel _merge_partial (>65K groups)
+        # Small-group dense agg: guaranteed multi-chunk _run_cpu_chunks + OP_ISNULL with non-byte-aligned chunk offsets
+        "SELECT g_lo, count(*) AS c, count(val) AS cv, sum(val) AS sv FROM t WHERE val IS NOT NULL OR g_lo = 2 GROUP BY g_lo ORDER BY g_lo",
+        # 70,000-group dense agg (280K rows / 70K groups = 4 -> DENSE): hits BOTH _run_cpu_chunks AND parallel _merge_partial (>65,536 groups)
         "SELECT g_hi, count(*) AS c, count(val) AS cv, sum(val) AS sv, min(val) AS mn, max(val) AS mx "
         "FROM t WHERE val IS NOT NULL OR g_lo = 2 GROUP BY g_hi ORDER BY sv DESC NULLS LAST, g_hi ASC LIMIT 25",
-        # Exercises streaming top-k _read_ahead over 20 row groups with NULLs
+        # Exercises streaming top-k _read_ahead with NULLs
         "SELECT g_hi, g_lo, val FROM t WHERE g_lo IN (1, 3) ORDER BY val DESC NULLS LAST, g_hi ASC LIMIT 30",
     ]
     for sql in queries:
@@ -351,3 +353,31 @@ def test_w60b_multi_chunk_streaming_dense_agg_nulls_and_parallel_merge(tmp_path:
             assert rc == 0, f"mx (--stream {stream}) failed: {data} {stderr}"
             got = [tuple(r) for r in data["rows"]]
             assert got == want, f"mismatch (--stream {stream}) for {sql}:\ngot={got[:5]}\nwant={want[:5]}"
+            if stream == "always" and "GROUP BY g_hi" in sql:
+                assert any("group: dense" in nt for nt in data.get("notes", [])), f"expected dense group-by, got {data.get('notes')}"
+
+
+def test_w60b_stream_auto_decoded_size_branch(tmp_path: Path):
+    """W6.0b: --stream auto streams highly-compressed Parquet whose decoded RAM exceeds memory/2 even when file size << memory/4."""
+    import numpy as np
+    p = tmp_path / "compressed.parquet"
+    n = 4_500_000
+    # 4.5M rows x 2 constant/RLE columns: < 200 KB on disk, 72 MB decoded (> 128 MiB / 2 -> triggers decoded-size auto-streaming!)
+    c0 = pa.array(np.zeros(n, dtype=np.int32))
+    c1 = pa.array(np.ones(n, dtype=np.int32))
+    pq.write_table(pa.table({"a": c0, "b": c1}), p, compression="zstd", row_group_size=500_000)
+    assert p.stat().st_size < 1_000_000
+
+    mem_128m = str(128 * 1024 * 1024)
+    # 4.5M * 16 * 2 = 144 MB > 128 MB -> must stream under --stream auto --memory 128 MiB
+    rc_s, data_s, stderr_s = _run_mx("SELECT count(*) FROM t", {"t": p}, device="auto", extra=["--stream", "auto", "--memory", mem_128m])
+    assert rc_s == 0, f"mx failed: {data_s} {stderr_s}"
+    assert data_s["rows"] == [[n]]
+    assert any("streamed a row group at a time" in nt for nt in data_s.get("notes", [])), data_s.get("notes")
+
+    # With 512 MiB memory (> 144 MB), the same file reads into memory
+    mem_512m = str(512 * 1024 * 1024)
+    rc_m, data_m, stderr_m = _run_mx("SELECT count(*) FROM t", {"t": p}, device="auto", extra=["--stream", "auto", "--memory", mem_512m])
+    assert rc_m == 0, f"mx failed: {data_m} {stderr_m}"
+    assert data_m["rows"] == [[n]]
+    assert any("read into memory" in nt for nt in data_m.get("notes", [])), data_m.get("notes")

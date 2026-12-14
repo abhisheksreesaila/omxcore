@@ -2174,7 +2174,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             job.advance(n)
         else:
             r = _run_cpu_job(chunk, sp.p, mask_addr, threads, job)          # (row ranges for a big table: a cancel is seen between them)
-    _merge_partial(dense_acc, r, ops)
+    _merge_partial(dense_acc, r, ops, threads)
 
 
 # ── hashed groups with holistic aggregates: a second pass maps each row to its group ─────────────────
@@ -2395,7 +2395,12 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     var batch = List[SharedTable]()                                   # a scan's row groups decoded ahead, a worker each
     var batch_at = 0
     var max_workers = threads if threads > 0 else core_count()
-    var rg_rows = max(lsrc.scan.value().group_rows(ch.groups[0]), 1) if (scan_mode and len(ch.groups) > 0) else 1
+    var rg_rows = 1
+    if scan_mode:
+        for g in ch.groups:
+            var gr = lsrc.scan.value().group_rows(g)
+            if gr > rg_rows:
+                rg_rows = gr
     var rg_bytes = max(rg_rows * max(len(ch.used), 1) * 8, 1)
     var cap_by_mem = max(1, (384 * 1024 * 1024) // rg_bytes)
     var batch_size = max(1, min(max_workers, min(cap_by_mem, 24)))
@@ -2408,13 +2413,14 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
         var t_load = perf_counter_ns()
         if can_batch_cpu and i < ch.shared():
             var b_cnt = min(batch_size, ch.shared() - i)
+            batch = List[SharedTable]()
             batch = _read_ahead(lsrc, ch, i, b_cnt, threads)
             if trust:
                 for k in range(b_cnt):
                     _check_footer(lsrc, ch, i + k, batch[k])
             ns_load += perf_counter_ns() - t_load
             var br = _run_cpu_chunks(batch, sp.p, threads)
-            _merge_partial(dense_acc, br, ops)
+            _merge_partial(dense_acc, br, ops, threads)
             var b_rows = 0
             for k in range(b_cnt):
                 b_rows += batch[k].rows()
@@ -2426,6 +2432,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
         if read_ahead and i < ch.shared():
             if i >= batch_at + len(batch):
                 batch_at = i
+                batch = List[SharedTable]()
                 batch = _read_ahead(lsrc, ch, i, min(batch_size, ch.shared() - i), threads)
             chunk = batch[i - batch_at]
             ch.mask_addr = 0

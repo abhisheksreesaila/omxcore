@@ -3985,10 +3985,7 @@ def _file_size(file: FileHandle, path: String) raises -> Int:
 
 
 def _chunk_source(fd: Int, size: Int, path: String, meta: _ChunkMeta, leaf: _Leaf, mut maps: List[_Mapped]) raises -> Tuple[Int, Int]:
-    """Maps one column chunk's bytes (never the whole file); returns the (base, bound) `_walk_chunk` takes: base + a
-    file offset is that byte's address, bound is the offset just past the chunk. Known limit: if the file is truncated
-    while the mapping is decoded, touching a vanished page is a bus error; a change between row groups is caught by
-    `_check_unchanged`."""
+    """Fallback per-column-chunk mapping (used when `_ScanInfo.file_map` is not mapped); returns (base, bound) for `_walk_chunk`."""
     if meta.values == 0:
         return (0, 0)
     var lo = meta.dict_off if meta.dict_off > 0 and meta.dict_off < meta.data_off else meta.data_off
@@ -4052,8 +4049,9 @@ struct _ScanInfo(Movable):
 
 
 struct ParquetScan(Copyable, Movable):
-    """A Parquet file opened for streaming: its footer and columns, none of the data. `Query(scan)` runs a query over it
-    one row group at a time (query.mojo); copies share everything, including the open file.
+    """A Parquet file opened for streaming: its footer, schema, and a read-only whole-file mapping (demand-paged by the OS
+    page cache so clean file pages stay reclaimable without per-chunk mmap/munmap churn). `Query(scan)` decodes one row group
+    or batch at a time; copies share everything, including the open file and mapping.
 
     A TEXT code is the code `read_parquet` gives the word (first seen, in file order), so a filter literal or a
     group count taken here is right for the query. A TEXT column's file-wide dictionary is built the first time it is

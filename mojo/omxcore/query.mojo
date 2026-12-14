@@ -2146,13 +2146,14 @@ def slot_identity(op: Int) -> Int:
     return 0
 
 
-def _merge_partial(mut acc: QueryResult, r: QueryResult, ops: List[Int]) raises:
+def _merge_partial(mut acc: QueryResult, r: QueryResult, ops: List[Int], threads: Int = 0) raises:
     """Folds the partial result `r` (a window, a row group) into `acc`: sums and counts add (a total past int64
     raises, as one run does), min / max combine."""
     var ng = len(acc.counts)
     var nops = len(ops)
-    if ng >= 65_536 and core_count() > 1:
-        var nw = min(core_count(), (ng + 16_383) // 16_384)
+    var max_w = threads if threads > 0 else core_count()
+    if ng >= 65_536 and max_w > 1:
+        var nw = min(max_w, (ng + 16_383) // 16_384)
         var chunk = (ng + nw - 1) // nw
         var ovf = List[Int64](length=1, fill=0)
         var ovf_a = Int(ovf.unsafe_ptr())
@@ -3155,7 +3156,7 @@ def _morsel_task(plan: _GroupPlan, gfile: Int, r0: Int, r1: Int, used: List[Int]
             continue
         try:
             var r = _run_cpu(shared, _lower(shared, nodes, True, gm_addr != 0), gm_addr + (b0 - r0) // 8 if gm_addr != 0 else 0, 0, rows, 0, 1)
-            _merge_partial(part, r, ops)
+            _merge_partial(part, r, ops, 1)
             for k in range(len(used)):
                 tally[k] += shared._table[].cols[k].nulls
         except e:

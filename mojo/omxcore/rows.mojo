@@ -1291,7 +1291,12 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
     var tk_batch = List[SharedTable]()
     var tk_at = 0
     var tk_workers = opts.threads if opts.threads > 0 else core_count()
-    var tk_rg_rows = max(src.scan.value().group_rows(ch.groups[0]), 1) if (scan_mode and len(ch.groups) > 0) else 1
+    var tk_rg_rows = 1
+    if scan_mode:
+        for g in ch.groups:
+            var gr = src.scan.value().group_rows(g)
+            if gr > tk_rg_rows:
+                tk_rg_rows = gr
     var tk_rg_bytes = max(tk_rg_rows * max(len(ch.used), 1) * 8, 1)
     var tk_batch_size = max(1, min(tk_workers, min(max(1, (384 * 1024 * 1024) // tk_rg_bytes), 24)))
     var tk_ra = scan_mode and not ch.masked and (not fj or ps) and ch.n() > 1 and tk_batch_size > 1
@@ -1302,6 +1307,7 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
         if tk_ra and i < ch.shared():
             if i >= tk_at + len(tk_batch):
                 tk_at = i
+                tk_batch = List[SharedTable]()
                 tk_batch = _read_ahead(src, ch, i, min(tk_batch_size, ch.shared() - i), opts.threads)
             chunk = tk_batch[i - tk_at]
             ch.mask_addr = 0
