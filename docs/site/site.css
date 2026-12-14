@@ -126,27 +126,20 @@ svg text { font-family: var(--oq-font-mono); font-size: 10px; fill: var(--oq-ink
 body { padding-top: 38px; }
 html { scroll-padding-top: 122px; }
 .oq-root .brand-isl, .oq-top .topnav, .isl-r { top: 52px !important; }
-.ox-bar { position: fixed; top: 0; left: 0; right: 0; height: 38px; box-sizing: border-box; z-index: 55; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 18px; background: #09090b; border-bottom: 1px solid rgba(255,255,255,.08); font: 550 12.5px/1 "Geist", system-ui, sans-serif; color: rgba(255,255,255,.72); }
-html.oq-light .ox-bar { background: #f4f4f6; border-bottom-color: rgba(0,0,0,.09); color: rgba(15,15,20,.72); }
+.ox-bar { position: fixed; top: 0; left: 0; right: 0; height: 38px; box-sizing: border-box; z-index: 55; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 18px; background: var(--oq-surface-1); border-bottom: 1px solid rgb(var(--oq-state) / .08); font: 550 12.5px/1 "Geist", system-ui, sans-serif; color: rgb(var(--oq-state) / .72); }
 .ox-bar a { text-decoration: none; color: inherit; }
-.ox-bar-brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 750; font-size: 13.5px; letter-spacing: -.02em; color: #f5f5f7; white-space: nowrap; flex: none; }
-html.oq-light .ox-bar-brand { color: #111114; }
+.ox-bar-brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 750; font-size: 13.5px; letter-spacing: -.02em; color: var(--oq-ink); white-space: nowrap; flex: none; }
 .ox-bar-brand svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .ox-bar-links { display: flex; align-items: center; gap: 3px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; min-width: 0; }
 .ox-bar-links::-webkit-scrollbar { display: none; }
 .ox-bar-links a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; white-space: nowrap; transition: background .16s, color .16s; }
-.ox-bar-links a:hover { color: #fff; background: rgba(255,255,255,.08); }
-html.oq-light .ox-bar-links a:hover { color: #111; background: rgba(0,0,0,.06); }
-.ox-bar-links a i { width: 6px; height: 6px; border-radius: 50%; background: var(--ox, #a1a1aa); flex: none; }
+.ox-bar-links a:hover { color: var(--oq-ink); background: rgb(var(--oq-state) / .08); }
+.ox-bar-links a i { width: 6px; height: 6px; border-radius: 50%; background: var(--ox, var(--oq-ink-2)); flex: none; }
 .ox-bar-links a em { font: 500 10.5px/1 "Geist Mono", ui-monospace, monospace; font-style: normal; opacity: .62; }
-.ox-bar-links a.on { color: #fff; background: color-mix(in srgb, var(--ox, #fff) 18%, rgba(255,255,255,.06)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ox, #fff) 45%, transparent); }
-html.oq-light .ox-bar-links a.on { color: #0b0b0d; background: color-mix(in srgb, var(--ox, #000) 15%, rgba(0,0,0,.04)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ox, #000) 45%, transparent); }
+.ox-bar-links a.on { color: var(--oq-ink); background: color-mix(in srgb, var(--ox, var(--oq-ink)) 18%, rgb(var(--oq-state) / .06)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ox, var(--oq-ink)) 45%, transparent); }
 .ox-bar-links a.on em { opacity: .9; }
-.ox-bar-sep { width: 1px; height: 12px; background: rgba(255,255,255,.14); margin: 0 3px; flex: none; }
-html.oq-light .ox-bar-sep { background: rgba(0,0,0,.14); }
-.ox-bar-gh { white-space: nowrap; font-size: 12px; color: rgba(255,255,255,.65); flex: none; }
-html.oq-light .ox-bar-gh { color: rgba(0,0,0,.62); }
-.ox-bar-gh:hover { color: #fff; }
-html.oq-light .ox-bar-gh:hover { color: #000; }
+.ox-bar-sep { width: 1px; height: 12px; background: rgb(var(--oq-state) / .14); margin: 0 3px; flex: none; }
+.ox-bar-gh { white-space: nowrap; font-size: 12px; color: rgb(var(--oq-state) / .65); flex: none; }
+.ox-bar-gh:hover { color: var(--oq-ink); }
 @media (max-width: 1020px) { .ox-bar-links a em { display: none; } }
 @media (max-width: 680px) { .ox-bar { padding: 0 12px; gap: 8px; } .ox-bar-gh { display: none; } }
