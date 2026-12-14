@@ -281,8 +281,12 @@ struct Column(Movable):
         if self.storage_dt == COL_DT_U8 or self.storage_dt == COL_DT_I32:
             self.widen_to_i64()
         self.ndv_cache = -1
-        self.ordered_rows = -1
         var old_n = len(self.values)
+        if self.ordered_rows == old_n:
+            if src.ordered_state() == 1 and (old_n == 0 or src.get(lo) >= self.values[old_n - 1]):
+                self.ordered_rows = old_n + count
+            else:
+                self.ordered_rows = -1
         self.values.resize(old_n + count, 0)
         var sv = src.view()
         sv.copy_range_to_i64(lo, count, Int(self.values.unsafe_ptr()) + old_n * 8)
@@ -293,8 +297,11 @@ struct Column(Movable):
         self.values.clear()
         self.values_i32 = List[Int32]()
         self.values_u8 = List[UInt8]()
+        self.high.clear()
         self.storage_dt = COL_DT_F64 if self.kind == FLOAT else COL_DT_I64
         self.ndv_cache = -1
+        var track = self.kind == INT or self.kind == DECIMAL or self.kind == DATE or self.kind == TIMESTAMP or self.kind == BOOL
+        self.ordered_rows = 0 if track else -2
 
     def byte_size(self) -> Int:
         """W6.3a: resident byte footprint of this column's values and validity bitmap."""

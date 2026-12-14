@@ -151,9 +151,10 @@ def _column_keys(t: SharedTable, c: Int, kind: Int, mul: Int64, translate: List[
 
 
 def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
-    """The number of distinct non-NULL values of a column (the join planner's statistic), from a sample of 16,384 distinct rows chosen at random (every row of
-    a smaller table: exact). Rows are drawn at random positions, not at a stride: a column that is clustered (sorted keys, each repeated on neighbouring
-    rows) would otherwise show no repeats. The sample's repeated values give the estimate: m rows of d equally frequent values collide in about m(m-1) / (2d)
+    """The number of distinct non-NULL values of a column (the join planner's statistic), from a random sample of distinct rows whose size scales with the
+    table (every row of a table <= 8,192 rows: exact; up to 131,072 rows for >= 150M-row tables so the birthday-paradox collision estimator stays accurate
+    through SF100 / 1B+ rows). Rows are drawn at random positions, not at a stride: a clustered column (sorted keys, each repeated on neighbouring rows)
+    would otherwise show no repeats. The sample's repeated values give the estimate: m rows of d equally frequent values collide in about m(m-1) / (2d)
     pairs, so d is about m(m-1) / (2 x pairs) (a key that never collides is taken as unique; the estimate is at least the distinct values seen and at most
     the rows). An order of magnitude is what the join order needs."""
     var cached = t.cached_ndv(c)
@@ -166,11 +167,26 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
     var cv = t.col_view(c)
     var valid = cv.validity
     var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
-    var target = min(n, 8192)
-    var slots = 1 << 14
+    var target: Int
+    var slots: Int
+    if n <= 8192:
+        target = n
+        slots = 1 << 14
+    elif n < 2_000_000:
+        target = 8192
+        slots = 1 << 14
+    elif n < 20_000_000:
+        target = 32768
+        slots = 1 << 16
+    elif n < 150_000_000:
+        target = 65536
+        slots = 1 << 17
+    else:
+        target = 131072
+        slots = 1 << 18
     var keys = List[Int64](length=slots, fill=0)
     var counts = List[Int32](length=slots, fill=0)
-    var seen_rows = List[Int32](length=slots, fill=-1)              # the rows drawn so far (each is drawn once)
+    var seen_rows = List[Int64](length=slots, fill=-1)              # the rows drawn so far (each is drawn once; Int64 avoids 2^31 wrap)
     var distinct = 0
     var pairs = 0
     var m = 0
@@ -181,7 +197,7 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
         if target < n:
             seed = _mix(seed)
             i = Int(seed % UInt64(n))
-            var rh = Int(_mix(UInt64(i)) >> 47) & (slots - 1)
+            var rh = Int(_mix(UInt64(i)) >> 32) & (slots - 1)
             var dup = False
             while seen_rows[rh] >= 0:
                 if Int(seen_rows[rh]) == i:
@@ -190,11 +206,11 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
                 rh = (rh + 1) & (slots - 1)
             if dup:
                 continue
-            seen_rows[rh] = Int32(i)
+            seen_rows[rh] = Int64(i)
         drawn += 1
         if valid == 0 or (bits[i >> 3] >> UInt8(i & 7)) & 1 != 0:
             var v = cv.get(i)
-            var h = Int(_mix(UInt64(v)) >> 47) & (slots - 1)
+            var h = Int(_mix(UInt64(v)) >> 32) & (slots - 1)
             while counts[h] != 0 and keys[h] != v:
                 h = (h + 1) & (slots - 1)
             if counts[h] == 0:
@@ -212,7 +228,7 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
         return distinct                                            # every row was looked at: exact
     var est = n
     if pairs > 0:
-        est = Int(Float64(m) * Float64(m - 1) / (2.0 * Float64(pairs)))
+        est = min(Int(Float64(m) * Float64(m - 1) / (2.0 * Float64(pairs))), n - 1)
     var res = max(min(est, n), distinct)
     t.cache_ndv(c, res)
     return res

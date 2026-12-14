@@ -960,6 +960,115 @@ def test_w63_compact_host_columns() raises:
     print("PASS test_w63_compact_host_columns")
 
 
+def test_w64_scale_ndv_and_column_metadata() raises:
+    """W6.4: adaptive column_ndv at large scale (SF100 / 1B+) + clear_values / append_range_nonnull ordered_rows."""
+    # 1. Column.clear_values() must reset ordered_rows (and clear high) so a same-length descending refill is not reported sorted.
+    var t_clr = Table.empty()
+    _ = t_clr.add_column("ts", TIMESTAMP)
+    for v in range(4):
+        t_clr.append(0, Int64(v + 1))
+    t_clr.cols[0].high.append(1)
+    if t_clr.cols[0].ordered_state() != 0:
+        fail("expected ordered_state == 0 while high is non-empty")
+    t_clr.cols[0].clear_values()
+    if len(t_clr.cols[0].high) != 0:
+        fail("clear_values must clear high")
+    if t_clr.cols[0].ordered_state() != 1:
+        fail("expected ordered_state == 1 on empty column after clear_values")
+    for v in range(4):
+        t_clr.append(0, Int64(4 - v))
+    if t_clr.cols[0].ordered_state() != -1:
+        fail("clear_values left stale ordered_rows: descending refill got ordered_state=" + String(t_clr.cols[0].ordered_state()))
+
+    # 2. Column.append_range_nonnull() preserves ordered_rows across monotonic sorted chunks (including lo > 0) and drops it on dips / unsorted inputs.
+    var s1 = Table.empty()
+    _ = s1.add_column("x", INT)
+    s1.append(0, 5)
+    s1.append(0, 10)
+    s1.append(0, 20)
+    s1.append(0, 30)
+    var s2 = Table.empty()
+    _ = s2.add_column("x", INT)
+    s2.append(0, 30)
+    s2.append(0, 40)
+    var s3 = Table.empty()
+    _ = s3.add_column("x", INT)
+    s3.append(0, 25)
+    s3.append(0, 50)
+    var s4 = Table.empty()
+    _ = s4.add_column("x", INT)
+    s4.append(0, 5)
+    s4.append(0, 1)
+
+    var dst = Table.empty()
+    _ = dst.add_column("x", INT)
+    dst.cols[0].append_range_nonnull(s1.cols[0], 1, 4)
+    if dst.cols[0].ordered_state() != 1 or dst.get(0, 0) != 10 or dst.get(0, 2) != 30:
+        fail("append_range_nonnull on sorted slice [1, 4) should preserve ordered_state == 1 and exact values")
+    dst.cols[0].append_range_nonnull(s2.cols[0], 0, 2)
+    if dst.cols[0].ordered_state() != 1:
+        fail("append_range_nonnull on non-decreasing src2 should preserve ordered_state == 1")
+    dst.cols[0].append_range_nonnull(s3.cols[0], 0, 2)
+    if dst.cols[0].ordered_state() != -1:
+        fail("append_range_nonnull with boundary dip (25 < 40) must set ordered_state == -1")
+
+    var dst2 = Table.empty()
+    _ = dst2.add_column("x", INT)
+    dst2.cols[0].append_range_nonnull(s4.cols[0], 0, 2)
+    if dst2.cols[0].ordered_state() != -1:
+        fail("append_range_nonnull from unsorted src4 must set ordered_state == -1")
+
+    # 3. column_ndv 65,536-sample tier (n = 20M):
+    #    - fk: 5M distinct (4 rows/key) -> within [2.5M, 10M]
+    #    - pk: 20M unique -> exact 20M
+    #    - near_u: 19M distinct (1M duplicated pairs) -> must detect collisions and return < 20M
+    #      (fails with old 8192 sample which sees 0 collisions, and fails without the pairs > 0 -> <= n - 1 clamp)
+    comptime N20 = 20_000_000
+    var t20 = Table.empty()
+    _ = t20.add_column("fk", INT)
+    _ = t20.add_column("pk", INT)
+    _ = t20.add_column("near_u", INT)
+    var fk_buf = List[Int32](unsafe_uninit_length=N20)
+    var pk_buf = List[Int32](unsafe_uninit_length=N20)
+    var nu_buf = List[Int32](unsafe_uninit_length=N20)
+    for i in range(N20):
+        fk_buf[i] = Int32(i >> 2)
+        pk_buf[i] = Int32(i)
+        nu_buf[i] = Int32(i - 1) if (i % 20 == 1) else Int32(i)
+    t20.cols[0].storage_dt = COL_DT_I32
+    t20.cols[0].values_i32 = fk_buf^
+    t20.cols[1].storage_dt = COL_DT_I32
+    t20.cols[1].values_i32 = pk_buf^
+    t20.cols[2].storage_dt = COL_DT_I32
+    t20.cols[2].values_i32 = nu_buf^
+    var s20 = t20^.share()
+    var ndv_fk = column_ndv(s20, 0)
+    var ndv_pk = column_ndv(s20, 1)
+    var ndv_nu = column_ndv(s20, 2)
+    if ndv_fk < 2_500_000 or ndv_fk > 10_000_000:
+        fail("column_ndv(20M rows, 5M distinct) out of range: got " + String(ndv_fk))
+    if ndv_pk != N20:
+        fail("column_ndv(20M unique) must equal 20,000,000, got " + String(ndv_pk))
+    if ndv_nu >= N20:
+        fail("column_ndv(20M rows, 19M distinct) must not report unique, got " + String(ndv_nu))
+
+    # 4. column_ndv 131,072-sample tier (n = 150M, slots = 1 << 18, UInt8 -> 143 MB): exercises full 18-bit hash table.
+    comptime N150 = 150_000_000
+    var t150 = Table.empty()
+    _ = t150.add_column("tag", INT)
+    var tag_buf = List[UInt8](unsafe_uninit_length=N150)
+    for i in range(N150):
+        tag_buf[i] = UInt8(i % 200)
+    t150.cols[0].storage_dt = COL_DT_U8
+    t150.cols[0].values_u8 = tag_buf^
+    var s150 = t150^.share()
+    var ndv_tag = column_ndv(s150, 0)
+    if ndv_tag < 180 or ndv_tag > 220:
+        fail("column_ndv(150M rows, 200 distinct) out of range: got " + String(ndv_tag))
+
+    print("PASS test_w64_scale_ndv_and_column_metadata (ndv_fk=" + String(ndv_fk) + ", ndv_pk=" + String(ndv_pk) + ", ndv_tag=" + String(ndv_tag) + ")")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
@@ -970,3 +1079,4 @@ def main() raises:
     test_w61_column_view()
     test_w62_streaming_scan_device_table()
     test_w63_compact_host_columns()
+    test_w64_scale_ndv_and_column_metadata()
