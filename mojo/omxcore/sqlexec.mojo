@@ -1338,7 +1338,7 @@ def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0)
             return _sample_col_max_abs(src.table, Int(x.value))
         if src.kind == SRC_SCAN and Bool(src.scan):
             var r = src.scan.value().column_range(Int(x.value))
-            if r[0]:
+            if r[0] and r[1] <= r[2]:
                 var lo = Int128(r[1])
                 var hi = Int128(r[2])
                 var alo = -lo if lo < 0 else lo
@@ -2589,6 +2589,8 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
             gpu.dt = None
             if gpu.declined.byte_length() > 0:
                 notes.append("gpu fallback: " + gpu.declined + " (fell back to full Parquet CPU streaming decode)")
+    elif lsrc.kind == SRC_SCAN and gpu.dt:
+        gpu.dt = None
     var batch = List[SharedTable]()                                   # a scan's row groups decoded ahead, a worker each
     var batch_at = 0
     var max_workers = threads if threads > 0 else core_count()

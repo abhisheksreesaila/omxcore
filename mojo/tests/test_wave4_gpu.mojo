@@ -1,7 +1,7 @@
 # Wave 4 GPU regressions: compact DeviceTable (UInt8 / Int32 / Int64 / FLOAT + NULLs),
 # fused joins & hashed group-by on compact tables, and 128-bit wide-sum Mode 0 (ns > 48)
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
-from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult, Query, col, sum as agg_sum, count as agg_count,
+from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult, Query, col, sum as agg_sum, count as agg_count, min_of,
                      INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable, write_parquet, scan_parquet)
 from omxcore.gpu import _concat_valid_rg, _pack_u8_checked, _pack_i32_checked
 from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
@@ -572,11 +572,60 @@ def test_w62_streaming_scan_device_table() raises:
         if rows_of(rc.table) != rows_of(rg.table):
             fail("W6.2 GPU scan mismatch on " + q + ":\nCPU:\n" + rows_of(rc.table) + "\nGPU:\n" + rows_of(rg.table))
 
-    # 6. Query builder API on_device(DeviceTable(scan))
-    var q_cpu = Query(scan).where(col("u8") >= 50).agg(agg_count(), agg_sum(col("nul"))).compute(CPU)
-    var q_gpu = Query(scan).on_device(dt).where(col("u8") >= 50).agg(agg_count(), agg_sum(col("nul"))).compute(GPU)
-    if q_gpu.device != GPU or q_gpu.values(0)[0] != q_cpu.values(0)[0] or q_gpu.values(1)[0] != q_cpu.values(1)[0]:
-        fail("W6.2 Query(scan).on_device(dt) mismatch")
+    # 6. Query builder API on_device(DeviceTable(scan)) with nullable filter, count(col), min_of, and nullable group_by key!
+    var q_cpu = Query(scan).where(col("nul") < 12).agg(agg_count(), agg_count(col("nul")), min_of(col("nul")), agg_sum(col("nul"))).compute(CPU)
+    var q_gpu = Query(scan).on_device(dt).where(col("nul") < 12).agg(agg_count(), agg_count(col("nul")), min_of(col("nul")), agg_sum(col("nul"))).compute(GPU)
+    if (q_gpu.device != GPU or q_gpu.values(0)[0] != q_cpu.values(0)[0] or q_gpu.values(1)[0] != q_cpu.values(1)[0]
+            or q_gpu.values(2)[0] != q_cpu.values(2)[0] or q_gpu.values(3)[0] != q_cpu.values(3)[0]):
+        fail("W6.2 Query(scan).on_device(dt) nullable filter/count/min mismatch: gpu=" +
+             String(q_gpu.values(0)[0]) + "," + String(q_gpu.values(1)[0]) + "," + String(q_gpu.values(2)[0]) + " cpu=" +
+             String(q_cpu.values(0)[0]) + "," + String(q_cpu.values(1)[0]) + "," + String(q_cpu.values(2)[0]))
+
+    # Nullable group_by key + count(col) + min_of on positive values (so NULL-as-0 would return wrong group 0 / min 0!)
+    var p_nul = "/tmp/omxcore_test_w62_nulkey.parquet"
+    var tn = Table.empty()
+    var cn_k = tn.add_column("k", INT)
+    var cn_v = tn.add_column("v", INT)
+    for i in range(60_000):
+        if i % 4 == 0:
+            tn.append_null(cn_k)
+        else:
+            tn.append(cn_k, Int64(i % 3))
+        if i % 5 == 0:
+            tn.append_null(cn_v)
+        else:
+            tn.append(cn_v, Int64(10 + (i % 50)))
+    write_parquet(p_nul, tn^.share(), row_group_rows=10_000)
+    var sn = scan_parquet(p_nul)
+    var dtn = DeviceTable(sn, ctx, compact=1)
+    var g_cpu = Query(sn).group_by(col("k"), groups=3).agg(agg_count(), agg_count(col("v")), min_of(col("v"))).compute(CPU)
+    var g_gpu = Query(sn).on_device(dtn).group_by(col("k"), groups=3).agg(agg_count(), agg_count(col("v")), min_of(col("v"))).compute(GPU)
+    if g_gpu.device != GPU:
+        fail("expected nullable group_by Query(scan).on_device to run on GPU")
+    for grp in range(3):
+        if (g_gpu.values(0)[grp] != g_cpu.values(0)[grp] or g_gpu.values(1)[grp] != g_cpu.values(1)[grp]
+                or g_gpu.values(2)[grp] != g_cpu.values(2)[grp]):
+            fail("W6.2 nullable group_by mismatch at grp " + String(grp) + ": gpu=" +
+                 String(g_gpu.values(0)[grp]) + "," + String(g_gpu.values(1)[grp]) + "," + String(g_gpu.values(2)[grp]) +
+                 " cpu=" + String(g_cpu.values(0)[grp]) + "," + String(g_cpu.values(1)[grp]) + "," + String(g_cpu.values(2)[grp]))
+    # Verify scan_unchanged() prevents stale GPU results when the path is rewritten
+    if not dtn.scan_unchanged():
+        fail("expected dtn.scan_unchanged() == True before rewrite")
+    var f_touch = open(p_nul, "w")
+    f_touch.write("rewritten")
+    f_touch.close()
+    if dtn.scan_unchanged():
+        fail("expected dtn.scan_unchanged() == False after file rewrite")
+    dtn.release()
+
+    # 7. Verify non-OOM file-change/decode error raises from DeviceTable(scan) instead of silently returning is_resident()==False
+    var raised_changed = False
+    try:
+        var _bad_dt = DeviceTable(sn, ctx, compact=1)
+    except:
+        raised_changed = True
+    if not raised_changed:
+        fail("expected DeviceTable(scan) to raise on truncated/changed file instead of treating as OOM")
 
     dt.release()
     # After release, AUTO falls back cleanly to CPU streaming and still matches

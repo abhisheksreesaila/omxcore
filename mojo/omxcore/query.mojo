@@ -788,7 +788,7 @@ struct Query(Movable, ViewSource):
         if self.jn:
             return compute_joined(self, device, job)                    # F-204 (joinq.mojo)
         if self.scan:
-            if not self.framed and self.device and self.device.value().is_resident() and device != CPU:
+            if not self.framed and self.device and self.device.value().is_resident() and self.device.value().scan_unchanged() and device != CPU:
                 comptime if HAS_GPU:
                     var dt = self.device.value()
                     var holistic_s = False
@@ -797,7 +797,10 @@ struct Query(Movable, ViewSource):
                             holistic_s = holistic_s or a.kind >= A_DISTINCT
                     if not holistic_s and (device == GPU or dt.rows() >= AUTO_GPU_MIN_ROWS):
                         var t0_s = perf_counter_ns()
-                        var prog_s = _lower(self.base, self.nodes, False, False)
+                        var nullable_s = List[Bool]()
+                        for c in range(self.base.columns()):
+                            nullable_s.append(dt.validity_address(c) != 0)
+                        var prog_s = _lower(self.base, self.nodes, False, False, nullable_s)
                         if not prog_s.has_float:
                             var fb_s = String()
                             var got_s = _run_gpu(dt, self.base, prog_s, List[UInt8](), device == GPU, fb_s)
@@ -1391,14 +1394,15 @@ def _null_mask(mut p: Program, table_col: Int) -> Int:
     return at
 
 
-def _valid_of(mut p: Program, e: Expr, t: SharedTable) raises -> Int:
+def _valid_of(mut p: Program, e: Expr, t: SharedTable, nullable: List[Bool] = List[Bool]()) raises -> Int:
     """An int register: 1 where every column e reads is non-null, else 0. -1 when e reads no nullable column."""
     var out = -1
     for name in e.columns():
         var c = t.column(name)
         if t.kind(c) == VECTOR:
             raise Error(vector_refusal(t.name(c)))
-        if t.null_count(c) == 0:
+        var may_null = nullable[c] if len(nullable) > 0 else (t.null_count(c) > 0)
+        if not may_null:
             continue
         var isnull = p.reg()
         p.emit(OP_ISNULL, isnull, _null_mask(p, c))
@@ -1451,7 +1455,8 @@ comptime SRC_WORDS = 11                  # control block words per value source
 comptime CTL_PLACEHOLDER = Int64(0x5A5A5A5A5A5A5A5A)
 
 
-def _lower(t: SharedTable, nodes: List[PlanNode], force_counts: Bool, masked: Bool) raises -> Program:
+def _lower(t: SharedTable, nodes: List[PlanNode], force_counts: Bool, masked: Bool,
+           nullable: List[Bool] = List[Bool]()) raises -> Program:
     """The plan as one kernel program. `force_counts` (a frame's query): every non-count aggregate carries its non-null
     count (an edit can null a cell of a column the shared data has no nulls in). `masked`: the predicate also skips
     the shared rows the session changed (the frame mask, filled in by `_run_cpu`)."""
@@ -1498,7 +1503,7 @@ def _lower(t: SharedTable, nodes: List[PlanNode], force_counts: Bool, masked: Bo
         if not f.is_bool():
             raise Error("a filter must be a comparison (==, <, between, &, |, ~), not a value")
         var r = _compile_expr(p, f, t)
-        var v = _valid_of(p, f, t)
+        var v = _valid_of(p, f, t, nullable)
         if v >= 0:
             var vf = p.reg()
             p.emit(OP_ICMP, vf, v, _const_reg(p, 1), 24)            # valid == 1, as a boolean
@@ -1511,7 +1516,7 @@ def _lower(t: SharedTable, nodes: List[PlanNode], force_counts: Bool, masked: Bo
         ref key = an.exprs[0]
         if key.is_bool():
             raise Error("a group key must be a value, not a comparison")
-        var kv = _valid_of(p, key, t)                      # a null key: the row is left out
+        var kv = _valid_of(p, key, t, nullable)                      # a null key: the row is left out
         if kv >= 0:
             var vf = p.reg()
             p.emit(OP_ICMP, vf, kv, _const_reg(p, 1), 24)
@@ -1559,7 +1564,7 @@ def _lower(t: SharedTable, nodes: List[PlanNode], force_counts: Bool, masked: Bo
                 if a.arg.is_bool():
                     raise Error("an aggregate needs a value, not a comparison")
                 p.section = 1
-                var hv = _valid_of(p, a.arg, t)
+                var hv = _valid_of(p, a.arg, t, nullable)
                 if hv >= 0:
                     p.src_valid[src] = p.keep(hv, False)
                 var vs = _compile_typed(p, a.arg, t)
@@ -1569,7 +1574,7 @@ def _lower(t: SharedTable, nodes: List[PlanNode], force_counts: Bool, masked: Bo
                 p.reset_temps()
             continue
         p.section = 1
-        var valid = _valid_of(p, a.arg, t)
+        var valid = _valid_of(p, a.arg, t, nullable)
         if valid < 0 and force_counts:
             valid = _const_reg(p, 1)
         if a.kind != A_COUNT:

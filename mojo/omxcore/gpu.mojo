@@ -806,8 +806,13 @@ struct DeviceTable(ImplicitlyCopyable):
             var data_idx = List[Int](length=ncols, fill=-1)
             var valid_idx = List[Int](length=ncols, fill=-1)
             var vec_idx = List[Int](length=ncols, fill=-1)
-            var stats_error = String()
+            var stg_u8 = List[HostBuffer[DType.uint8]]()
+            var stg_i32 = List[HostBuffer[DType.int32]]()
+            var stg_i64 = List[HostBuffer[DType.int64]]()
+            var fatal_error = String()
+            var in_gpu_alloc = False
             try:
+                in_gpu_alloc = True
                 if gpu_fail_piece() == 0:
                     raise Error(INJECTED_OOM)
                 # 1. Allocate contiguous device buffers for all n rows
@@ -866,9 +871,6 @@ struct DeviceTable(ImplicitlyCopyable):
                     var batch_rgs = max(1, min(min(core_count(), 16), (256 * 1024 * 1024) // rg_dec_bytes))
                     var stage_rows_cap = min(n, max_rg_rows * batch_rgs)
 
-                    var stg_u8 = List[HostBuffer[DType.uint8]]()
-                    var stg_i32 = List[HostBuffer[DType.int32]]()
-                    var stg_i64 = List[HostBuffer[DType.int64]]()
                     var stg_idx = List[Int](length=ncols, fill=-1)
                     for c in range(ncols):
                         var dt = plan_dt[c]
@@ -882,6 +884,7 @@ struct DeviceTable(ImplicitlyCopyable):
                             stg_idx[c] = len(stg_i64)
                             stg_i64.append(ctx.enqueue_create_host_buffer[DType.int64](stage_rows_cap))
                     ctx.synchronize()                # ensure pinned staging allocations exist before writing
+                    in_gpu_alloc = False
 
                     var tail_bytes = List[UInt8](length=ncols, fill=0)
                     var valid_dst_off = List[Int](length=ncols, fill=0)
@@ -897,8 +900,8 @@ struct DeviceTable(ImplicitlyCopyable):
                             g += b_cnt
                             continue
                         if row0 + b_rows > n:
-                            stats_error = "DeviceTable(scan): decoded rows exceed Parquet footer row count"
-                            raise Error(stats_error)
+                            fatal_error = "DeviceTable(scan): decoded rows exceed Parquet footer row count"
+                            raise Error(fatal_error)
                         var valid_chunks = List[List[UInt8]]()
                         var vec_chunks = List[List[Float32]]()
                         for c in range(ncols):
@@ -912,8 +915,8 @@ struct DeviceTable(ImplicitlyCopyable):
                                         continue
                                     var cv = rgs[k].col_view(c)
                                     if not _pack_u8_checked(cv.addr, hb_a + off, nr):
-                                        stats_error = "DeviceTable(scan): Parquet footer statistics lied for UInt8 column `" + scan.schema.name(c) + "`"
-                                        raise Error(stats_error)
+                                        fatal_error = "DeviceTable(scan): Parquet footer statistics lied for UInt8 column `" + scan.schema.name(c) + "`"
+                                        raise Error(fatal_error)
                                     off += nr
                                 var dst = mem[].data_u8[data_idx[c]].create_sub_buffer[DType.uint8](row0, b_rows)
                                 ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_u8[stg_idx[c]].unsafe_ptr())
@@ -925,8 +928,8 @@ struct DeviceTable(ImplicitlyCopyable):
                                         continue
                                     var cv = rgs[k].col_view(c)
                                     if not _pack_i32_checked(cv.addr, hb_a + 4 * off, nr):
-                                        stats_error = "DeviceTable(scan): Parquet footer statistics lied for Int32 column `" + scan.schema.name(c) + "`"
-                                        raise Error(stats_error)
+                                        fatal_error = "DeviceTable(scan): Parquet footer statistics lied for Int32 column `" + scan.schema.name(c) + "`"
+                                        raise Error(fatal_error)
                                     off += nr
                                 var dst = mem[].data_i32[data_idx[c]].create_sub_buffer[DType.int32](row0, b_rows)
                                 ctx.enqueue_copy(dst_buf=dst, src_ptr=stg_i32[stg_idx[c]].unsafe_ptr())
@@ -946,8 +949,8 @@ struct DeviceTable(ImplicitlyCopyable):
                             if not has_valid[c]:
                                 for k in range(b_cnt):
                                     if rgs[k].null_count(c) > 0:
-                                        stats_error = "DeviceTable(scan): Parquet footer statistics lied about zero nulls for column `" + scan.schema.name(c) + "`"
-                                        raise Error(stats_error)
+                                        fatal_error = "DeviceTable(scan): Parquet footer statistics lied about zero nulls for column `" + scan.schema.name(c) + "`"
+                                        raise Error(fatal_error)
                             else:
                                 var vchunk = List[UInt8](capacity=(b_rows + 8) // 8 + 1)
                                 var r_cur = row0
@@ -991,8 +994,8 @@ struct DeviceTable(ImplicitlyCopyable):
                         g += b_cnt
 
                     if row0 != n:
-                        stats_error = "DeviceTable(scan): decoded row count (" + String(row0) + ") differs from Parquet footer (" + String(n) + ")"
-                        raise Error(stats_error)
+                        fatal_error = "DeviceTable(scan): decoded row count (" + String(row0) + ") differs from Parquet footer (" + String(n) + ")"
+                        raise Error(fatal_error)
 
                     # Flush final partial validity byte if n is not a multiple of 8
                     if (n & 7) != 0:
@@ -1005,14 +1008,16 @@ struct DeviceTable(ImplicitlyCopyable):
                                 final_bytes.append(fb^)
                         ctx.synchronize()
                         _ = final_bytes^
-                    _ = stg_u8^, stg_i32^, stg_i64^
+                in_gpu_alloc = False
                 ctx.synchronize()
+                _ = stg_u8^, stg_i32^, stg_i64^
                 s.resident = True
             except e:
                 try:
                     ctx.synchronize()
                 except:
                     pass
+                _ = stg_u8^, stg_i32^, stg_i64^
                 mem[].data = List[DeviceBuffer[DType.int64]]()
                 mem[].data_i32 = List[DeviceBuffer[DType.int32]]()
                 mem[].data_u8 = List[DeviceBuffer[DType.uint8]]()
@@ -1023,9 +1028,9 @@ struct DeviceTable(ImplicitlyCopyable):
                 s.valid_addr = List[Int]()
                 s.vec_addr = List[Int]()
                 s.bytes = 0
-                if stats_error.byte_length() > 0:
+                if fatal_error.byte_length() > 0 or not in_gpu_alloc:
                     s.live = False
-                    raise Error(stats_error)
+                    raise Error(fatal_error if fatal_error.byte_length() > 0 else String(e))
                 s.oom_free = max(gpu_free_bytes(ctx), 1)
         else:
             raise Error(NO_GPU_MESSAGE)
