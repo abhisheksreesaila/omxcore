@@ -3,7 +3,7 @@
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult,
                      INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO, gpu_available, DeviceTable)
-from omxcore.joincore import column_ndv
+from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
 from max.gpu.host import DeviceContext
 
 
@@ -357,9 +357,33 @@ def test_mode_bits_gpu_hashed_high_group_cardinality() raises:
     print("PASS test_mode_bits_gpu_hashed_high_group_cardinality")
 
 
+def test_w60_row_id_overflow_guards() raises:
+    # Just below 2^31 is accepted
+    check_row_id_limit(MAX_I32_ROWS - 1, "row query")
+    # At or above 2^31 raises cleanly instead of silently wrapping Int32
+    var raised_chk = False
+    try:
+        check_row_id_limit(MAX_I32_ROWS, "row query")
+    except e:
+        if "2^31" in String(e):
+            raised_chk = True
+    if not raised_chk:
+        fail("expected check_row_id_limit(2^31) to raise")
+    var raised_bm = False
+    try:
+        _ = extract_bitmask_ids(0, MAX_I32_ROWS, 1)
+    except e:
+        if "2^31" in String(e):
+            raised_bm = True
+    if not raised_bm:
+        fail("expected extract_bitmask_ids(2^31) to raise")
+    print("PASS test_w60_row_id_overflow_guards")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
     test_auto_compaction_at_1m_rows()
     test_ndv_cache_and_invalidation()
     test_mode_bits_gpu_hashed_high_group_cardinality()
+    test_w60_row_id_overflow_guards()

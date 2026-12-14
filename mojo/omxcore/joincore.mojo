@@ -1078,8 +1078,18 @@ def count_bitmask(mask_addr: Int, n: Int, threads: Int) -> Int:
     return tot
 
 
-def extract_bitmask_ids(mask_addr: Int, n: Int, threads: Int) -> List[Int32]:
+comptime MAX_I32_ROWS = 1 << 31
+
+
+def check_row_id_limit(n: Int, what: String) raises:
+    """Guards 32-bit row-index paths against silent Int32 wrap past 2^31 - 1 rows."""
+    if n >= MAX_I32_ROWS:
+        raise Error(what + ": a chunk of 2^31 rows or more is not supported (row numbers are 32-bit); stream or split the table first")
+
+
+def extract_bitmask_ids(mask_addr: Int, n: Int, threads: Int) raises -> List[Int32]:
     """Parallel exact-order extraction of passing row indices from an `n`-bit packed UInt32 bitmask."""
+    check_row_id_limit(n, "filter")
     var nw = (n + 31) // 32
     if nw == 0:
         return List[Int32]()

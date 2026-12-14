@@ -32,7 +32,7 @@ from .fan import ParTask, run_tasks
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, pipeline_keyed
 from .sql import sql_error
 from .bind import SqlSource, BoundQuery, SortKey, B_COL, B_LIT, SRC_FRAME, SRC_SCAN, pow10_checked
-from .joincore import JOIN_BUDGET_BYTES, build_budget_error, extract_bitmask_ids, unpack_bitmask_to_flags, and_bitmask_bytes
+from .joincore import JOIN_BUDGET_BYTES, build_budget_error, check_row_id_limit, extract_bitmask_ids, unpack_bitmask_to_flags, and_bitmask_bytes
 from .planner import PhysicalPlan, PlannerOptions, commas
 from .sqlprog import SqlProgram, DictAccess, lower_rows, bkey, collect_columns
 from .sqleval import ValCol
@@ -425,6 +425,7 @@ def _read_heaps(run: KernelRun, counter_r: Int, sizes_r: Int, vals_r: Int, nuls_
 
 def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: Int, threads: Int, fj: Optional[ArcPointer[FusedJoin]]) raises -> RowChunk:
     """The kernel over rows [start, stop) of one chunk; the selected rows and the computed values, in row order."""
+    check_row_id_limit(stop, "row query")
     ref p = sp.p
     var total = stop - start
     var out = RowChunk()
@@ -869,6 +870,7 @@ def _run_topk(t: SharedTable, sp: SqlProgram, mask_addr: Int, K: Int, key_slot: 
               key_rank: List[Int], threads: Int, fj: Optional[ArcPointer[FusedJoin]], fq: Int = -1) raises -> RowChunk:
     """The kernel over the whole chunk with each worker keeping its best K rows; the union of the heaps (at most workers x K rows,
     unordered), as the row numbers and the values of every slot."""
+    check_row_id_limit(t.rows(), "top-k query")
     ref p = sp.p
     var ns = len(sp.row_vregs)
     var nk = len(key_slot)
@@ -1062,6 +1064,7 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
         if ps:
             fji = ArcPointer(chunk_join(ps.value()[], chunk))
         var n_rows = chunk.rows()
+        check_row_id_limit(n_rows, "row query")
         var step = n_rows
         if plan.early_stop:                                     # read the chunk in slices, so a LIMIT stops it early
             step = max(VEC * 16, ((need * 4) // VEC + 1) * VEC)
@@ -1297,6 +1300,7 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
         scanned += chunk.rows()
         if chunk.rows() == 0:
             continue
+        check_row_id_limit(chunk.rows(), "top-k query")
         var fji = fj
         if ps:
             fji = ArcPointer(chunk_join(ps.value()[], chunk))
