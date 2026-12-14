@@ -16,6 +16,8 @@ Only the latest verified measurements are listed here. Older reports are in [arc
 |---|---|---:|---:|---:|---:|
 | **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **95 / 100** (2.89×) | **22 / 22** (1.87×) | **22 / 22** (**2.11× gm · 1.93× SUM**) | **21 / 22** (**4.53× gm · 7.41× SUM**) |
 | | CPU | — | — | **18 / 22** (1.48× gm · 1.50× SUM) | **20 / 22** (3.08× gm · 5.12× SUM) |
+| **Colab H100** *(26c + H100 80 GB HBM3)* | **AUTO** | — | — | **22 / 22** (**2.24× gm · 1.98× SUM**) | *queued* |
+| | CPU | — | — | **17 / 22** (1.30× gm · 1.31× SUM) | *queued* |
 | **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.12× gm · 2.57× SUM**) | *queued* |
 | | CPU | — | — | **20 / 22** (1.40× gm · 1.43× SUM) | *queued* |
 | **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
@@ -91,7 +93,15 @@ Highlights on SF100 Resident AUTO (all 22 queries, 600M `lineitem` rows; beating
 
 ## Colab H100: 26-core Xeon, NVIDIA H100 (80 GB HBM3), DuckDB 1.5.1
 
-Pre-Wave 4 SF100 diagnostic run at `24290f2` ([H100 SF100 pre-Wave 4 report](2026-12-13-wave3/sf100-inmem-h100-pre-wave4.md)): CPU **11 / 16, 1.29x gm, 1.18x SUM** (`15,998 ms` vs `18,934 ms`). Uncompacted `lineitem` (`71.5 GiB` as 16×`Int64`) missed H100's 90% VRAM budget (`70.6 GiB`) by `< 1 GiB` — directly driving Wave 4's compact `UInt8`/`Int32` residency (`30.8 GiB` for all 8 SF100 tables), now queued for Wave 5 H100 SF10 & 22-query SF100 runs.
+### TPC-H SF10 In-Memory ([Wave 5 H100 SF10 report](2026-12-14-wave5/h100-sf10-inmem.md))
+
+Measured at `56e6d0b` (Wave 5, 22/22 parity `TOTAL FAILS: 0`):
+
+| set | cpu (26-core Xeon) | resident GPU (H100 80 GB) | resident AUTO (H100 80 GB) |
+|---|---|---|---|
+| TPC-H, SF10 (all 22 queries) | **17 / 22, 1.30x gm, 1.31x SUM** (1,568 ms vs 2,052 ms) | **20 / 22, 2.14x gm, 1.83x SUM** (1,124 ms vs 2,052 ms) | **22 / 22, 2.24x gm, 1.98x SUM** (1,034 ms vs 2,052 ms) |
+
+Pre-Wave 4 SF100 diagnostic run at `24290f2` ([H100 SF100 pre-Wave 4 report](2026-12-13-wave3/sf100-inmem-h100-pre-wave4.md)): CPU **11 / 16, 1.29x gm, 1.18x SUM** (`15,998 ms` vs `18,934 ms`). Uncompacted `lineitem` (`71.5 GiB` as 16×`Int64`) missed H100's 90% VRAM budget (`70.6 GiB`) by `< 1 GiB` — directly driving Wave 4's compact `UInt8`/`Int32` residency (`30.8 GiB` for all 8 SF100 tables).
 
 ## M4 Mac: 10-core CPU, Apple GPU, DuckDB 1.5.6 *(2026-11-12, pre-Waves 1–5)* ([SF1](2026-11-12-m4-night/sf1-all.md), [SF10 TPC-H](2026-11-12-m4-night/sf10-tpch.md), [SF10 random](2026-11-12-m4-night/sf10-random-cpu.md))
 
