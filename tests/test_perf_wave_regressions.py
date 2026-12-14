@@ -232,79 +232,76 @@ def test_python_gpu_scratch_size_for_ns_between_49_and_96(monkeypatch):
         )
 
 
-def test_wave5_shared_dict_and_sparse_topk_text_order(tmp_path: Path):
-    """Wave 5B: _put_column zero-copy WordDict sharing + sparse top-k text_ranks preserve exact order & NULLs."""
-    p = tmp_path / "items.parquet"
-    n = 6_000
-    # 6,000 distinct words (> 4096) with periodic NULLs to exercise shared-dict + sparse text_ranks + NULL handling
-    ids = list(range(n))
-    cats = [i % 10 for i in range(n)]
-    names = [None if i % 17 == 0 else f"item_{5999 - i:05d}" for i in range(n)]
-    mixed = [None if i % 19 == 0 else (f"Item_{5999 - i:05d}" if i % 2 == 0 else f"item_{5999 - i:05d}") for i in range(n)]
-    scores = [float((i * 37) % 50) for i in range(n)]
-    pq.write_table(pa.table({"id": ids, "cat": cats, "name": names, "mixed": mixed, "score": scores}), p)
+def test_wave5_sparse_topk_text_order_on_fused_joins(tmp_path: Path):
+    """Wave 5 review must-fix #1: sparse top-k text_ranks on fused joins uses inp.pos[x.value] for probe & partner columns."""
+    small_p = tmp_path / "small.parquet"
+    big_p = tmp_path / "big.parquet"
+    n_small = 300
+    n_big = 6_000  # > 1024 words and n_small * 2 < n_big -> triggers sparse text_ranks on both probe & partner sides!
+    pq.write_table(pa.table({
+        "pad_s": [i * 3 for i in range(n_small)],
+        "k": [i * 19 for i in range(n_small)],
+        "stag": [f"s_{i:04d}" for i in range(n_small)],
+    }), small_p)
+    pq.write_table(pa.table({
+        "pad_b0": [i * 5 for i in range(n_big)],
+        "pad_b1": [i * 7 for i in range(n_big)],
+        "k": list(range(n_big)),
+        "txt": [None if i % 29 == 0 else f"val_{(i * 997) % n_big:05d}" for i in range(n_big)],
+        "score": [float((i * 13) % 17) for i in range(n_big)],
+    }), big_p)
 
     con = duckdb.connect(":memory:")
-    con.execute(f"CREATE TABLE items AS SELECT * FROM read_parquet('{p}')")
+    con.execute(f"CREATE TABLE s AS SELECT * FROM read_parquet('{small_p}')")
+    con.execute(f"CREATE TABLE b AS SELECT * FROM read_parquet('{big_p}')")
 
-    # 1. Subquery outputs 600 rows (> 256 -> shares 6,000-word dict), outer top-k sorts by TEXT with NULLs (sparse text_ranks)
-    sql_topk = (
-        "WITH sub AS (SELECT id, name, score FROM items WHERE cat = 3) "
-        "SELECT id, name, score FROM sub ORDER BY score DESC, name ASC NULLS LAST, id ASC LIMIT 25"
-    )
-    # 2. Outer top-k with DESC + NULLS FIRST
-    sql_desc = (
-        "WITH sub AS (SELECT id, name, score FROM items WHERE cat = 3) "
-        "SELECT id, name FROM sub ORDER BY name DESC NULLS FIRST, id ASC LIMIT 30"
-    )
-    # 3. Tiny output (<= 256 rows) exercises compaction guard
-    sql_tiny = "SELECT id, name FROM items WHERE id < 40 ORDER BY name ASC NULLS LAST, id ASC"
-
-    for sql in (sql_topk, sql_desc, sql_tiny):
+    # Exercises both build-side partner text column and probe-side text column (when big is filtered), inner + left joins, ASC + DESC + NULLS
+    queries = [
+        "SELECT b.txt, s.stag, b.score FROM s JOIN b ON s.k = b.k ORDER BY b.txt ASC NULLS LAST, s.k ASC LIMIT 15",
+        "SELECT b.txt, s.stag, b.score FROM s JOIN b ON s.k = b.k ORDER BY b.txt DESC NULLS FIRST, s.k ASC LIMIT 15",
+        "SELECT b.txt, s.stag, b.score FROM s LEFT JOIN b ON s.k = b.k ORDER BY b.score DESC, b.txt ASC NULLS LAST, s.k ASC LIMIT 15",
+        "SELECT b.txt, s.stag, b.score FROM b JOIN s ON b.k = s.k ORDER BY b.txt ASC NULLS LAST, b.k ASC LIMIT 15",
+        "SELECT b.txt, s.stag, b.score FROM b JOIN s ON b.k = s.k ORDER BY b.txt DESC NULLS FIRST, b.k ASC LIMIT 15",
+        "SELECT b.txt, b.k FROM b WHERE b.k < 400 ORDER BY b.txt ASC NULLS LAST, b.k ASC LIMIT 15",
+    ]
+    for sql in queries:
         want = con.execute(sql).fetchall()
         for dev in ("cpu", "auto"):
-            rc, data, stderr = _run_mx(sql, {"items": p}, device=dev)
+            rc, data, stderr = _run_mx(sql, {"s": small_p, "b": big_p}, device=dev)
             assert rc == 0, f"mx ({dev}) failed on {sql}: {data} {stderr}"
             got = [tuple(r) for r in data["rows"]]
             assert got == want, f"mismatch on {dev} for {sql}:\ngot={got[:5]}\nwant={want[:5]}"
 
-    # 4. Mixed-case sparse top-k must match full sort (omxcore's case-insensitive + byte tie-break collation)
-    sql_mc_full = "WITH sub AS (SELECT id, mixed FROM items WHERE cat = 3) SELECT id, mixed FROM sub ORDER BY mixed ASC NULLS LAST, id ASC"
-    sql_mc_topk = sql_mc_full + " LIMIT 25"
-    rc_f, data_f, _ = _run_mx(sql_mc_full, {"items": p}, device="cpu")
-    rc_k, data_k, _ = _run_mx(sql_mc_topk, {"items": p}, device="cpu")
-    assert rc_f == 0 and rc_k == 0
-    assert data_k["rows"] == data_f["rows"][:25]
 
+def test_wave5_parquet_export_dictionary_compact_no_leak(tmp_path: Path):
+    """Wave 5 review must-fix #2: filtered SQL output compacts TEXT dictionaries (no filtered-out tenant values leak into Parquet)."""
+    u_p = tmp_path / "users.parquet"
+    out_p = tmp_path / "tenant7.parquet"
+    n = 10_000
+    tenants = [i % 10 for i in range(n)]
+    emails = [f"secret_tenant{i % 10}_user{i:05d}@example.com" for i in range(n)]
+    extra = [f"note_tenant{i % 10}_{i:05d}" for i in range(n)]
+    pq.write_table(pa.table({"id": list(range(n)), "tenant": tenants, "email": emails, "note": extra}), u_p)
 
-def test_wave5_mode_bits_semi_join_high_group_cardinality(tmp_path: Path):
-    """Wave 5A: MODE_BITS join grouping by a high-cardinality probe column (Q11/Q20 shape) matches DuckDB across CPU/GPU/AUTO."""
-    fact_p = tmp_path / "fact.parquet"
-    dim_p = tmp_path / "dim.parquet"
-    n_dim = 1_000
-    n_fact = 200_000
-    pq.write_table(pa.table({
-        "dk": list(range(n_dim)),
-        "keep": [1 if i % 4 == 0 else 0 for i in range(n_dim)],
-    }), dim_p)
-    pq.write_table(pa.table({
-        "fk": [i % n_dim for i in range(n_fact)],
-        "grp": [(i * 131) % 40_000 for i in range(n_fact)],
-        "val": [(i % 97) + 1 for i in range(n_fact)],
-    }), fact_p)
-
-    sql = (
-        "SELECT f.grp, sum(f.val) AS sv, count(*) AS cnt "
-        "FROM fact f JOIN dim d ON f.fk = d.dk "
-        "WHERE d.keep = 1 GROUP BY f.grp HAVING sum(f.val) > 50 ORDER BY sv DESC, f.grp ASC LIMIT 50"
-    )
+    # 1,000 rows (> 256) with 2 TEXT columns (exercises parallel direct compaction in _put_rows_owned)
+    sql = "SELECT id, email, note FROM u WHERE tenant = 7"
+    cmd = [
+        str(MX), "sql", "--device", "cpu", "--stream", "never",
+        "-t", f"u={u_p}", "--format", "parquet", "--out", str(out_p), sql,
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert p.returncode == 0, f"mx parquet export failed: {p.stdout} {p.stderr}"
+    # Inspect the ACTUAL decompressed Parquet dictionary pages (catches leaks even under compression!)
+    dict_tbl = pq.read_table(out_p, read_dictionary=["email", "note"])
+    assert dict_tbl.num_rows == 1_000
+    for col_name, prefix in (("email", "secret_tenant7_"), ("note", "note_tenant7_")):
+        col_dict = dict_tbl[col_name].combine_chunks().dictionary.to_pylist()
+        assert len(col_dict) == 1_000, f"expected compact 1,000-word dict for {col_name}, got {len(col_dict)}"
+        assert all(w.startswith(prefix) for w in col_dict), f"leaked non-tenant7 word in {col_name} dictionary!"
+    # Also verify exact row equality with DuckDB
+    got_tbl = pq.read_table(out_p)
     con = duckdb.connect(":memory:")
-    con.execute(f"CREATE TABLE fact AS SELECT * FROM read_parquet('{fact_p}')")
-    con.execute(f"CREATE TABLE dim AS SELECT * FROM read_parquet('{dim_p}')")
-    want = con.execute(sql).fetchall()
-
-    for dev in ("cpu", "gpu", "auto"):
-        rc, data, stderr = _run_mx(sql, {"fact": fact_p, "dim": dim_p}, device=dev)
-        assert rc == 0, f"mx ({dev}) failed: {data} {stderr}"
-        got = [tuple(r) for r in data["rows"]]
-        assert got == want, f"mismatch on {dev}: got={got[:5]} want={want[:5]}"
+    con.execute(f"CREATE TABLE u AS SELECT * FROM read_parquet('{u_p}')")
+    want = con.execute(sql + " ORDER BY id").fetchall()
+    got = sorted(zip(got_tbl["id"].to_pylist(), got_tbl["email"].to_pylist(), got_tbl["note"].to_pylist()))
+    assert got == want

@@ -2132,8 +2132,8 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
                     est_g = max(fjv.stages[0].map[].nvalid, 65_536)
                 elif fjv.map[].mode == MODE_BITS:
                     var mk = _map_keys(fjv.map[])
-                    var base_est = min(opts.join_est_rows, 4_194_304) if opts.join_est_rows > 0 else min(max(n // 16, 65_536), 524_288)
-                    est_g = max(mk, base_est)
+                    var base_est = min(opts.join_est_rows, min(n, 4_194_304)) if opts.join_est_rows > 0 else min(max(n // 16, 65_536), 524_288)
+                    est_g = min(max(mk, base_est), max(n, 16_384))
                 else:
                     est_g = max(fjv.map[].nvalid, 16_384)
             var hgot = _run_hashed_gpu(chunk, sp, plan.key_words(), est_g, fj, opts, gpu)
@@ -4074,15 +4074,61 @@ def _run_multiway[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: LogicalPl
                            " (" + String(len(gcols)) + " columns kept" + (", counted: its filter may run in the last join's pipeline" if is_deferred else "") + "), " + _ms(Float64(perf_counter_ns() - t_leaf) / 1e6) + " ms")
         leaves.append(_Leaf(table, cols^, gcols^, gtable^, rows, base_rows, is_deferred, is_streamed))
     var t_ndv = perf_counter_ns()
-    for k in range(len(q.edge_a)):
+    var ne = len(q.edge_a)
+    var todo_t = List[Int]()
+    var todo_c = List[Int]()
+    for k in range(ne):
         var ta = table_of_column(q, q.edge_a[k])
         var tb = table_of_column(q, q.edge_b[k])
         js.edge_a.append(ta)
         js.edge_b.append(tb)
-        var raw_a = -1 if leaves[ta].streamed else column_ndv(leaves[ta].table, leaves[ta].cols[_position(leaves[ta].gcols, q.edge_a[k])], threads)
-        var raw_b = -1 if leaves[tb].streamed else column_ndv(leaves[tb].table, leaves[tb].cols[_position(leaves[tb].gcols, q.edge_b[k])], threads)
-        js.uniq_a.append(raw_a >= 0 and raw_a == leaves[ta].table.rows() and not leaves[ta].table.null_count(leaves[ta].cols[_position(leaves[ta].gcols, q.edge_a[k])]) > 0)
-        js.uniq_b.append(raw_b >= 0 and raw_b == leaves[tb].table.rows() and not leaves[tb].table.null_count(leaves[tb].cols[_position(leaves[tb].gcols, q.edge_b[k])]) > 0)
+        if not leaves[ta].streamed:
+            var ca = leaves[ta].cols[_position(leaves[ta].gcols, q.edge_a[k])]
+            if leaves[ta].table.cached_ndv(ca) < 0:
+                var dup = False
+                for j in range(len(todo_t)):
+                    if todo_t[j] == ta and todo_c[j] == ca:
+                        dup = True
+                        break
+                if not dup:
+                    todo_t.append(ta)
+                    todo_c.append(ca)
+        if not leaves[tb].streamed:
+            var cb = leaves[tb].cols[_position(leaves[tb].gcols, q.edge_b[k])]
+            if leaves[tb].table.cached_ndv(cb) < 0:
+                var dup = False
+                for j in range(len(todo_t)):
+                    if todo_t[j] == tb and todo_c[j] == cb:
+                        dup = True
+                        break
+                if not dup:
+                    todo_t.append(tb)
+                    todo_c.append(cb)
+    if len(todo_t) >= 2 and threads != 1:
+        var n_todo = len(todo_t)
+        var leaves_addr = Int(leaves.unsafe_ptr())
+        var tt_addr = Int(todo_t.unsafe_ptr())
+        var tc_addr = Int(todo_c.unsafe_ptr())
+        var nworkers = min(threads if threads > 0 else core_count(), n_todo)
+
+        def ndv_worker(idx: Int) {imm}:
+            var ta = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tt_addr)[idx]
+            var ca = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tc_addr)[idx]
+            ref tbl = UnsafePointer[_Leaf, MutAnyOrigin](unsafe_from_address=leaves_addr)[ta].table
+            _ = column_ndv(tbl, ca, 1)
+
+        par_n(ndv_worker, n_todo, nworkers)
+        _ = todo_t^
+        _ = todo_c^
+    for k in range(ne):
+        var ta = js.edge_a[k]
+        var tb = js.edge_b[k]
+        var ca = -1 if leaves[ta].streamed else leaves[ta].cols[_position(leaves[ta].gcols, q.edge_a[k])]
+        var cb = -1 if leaves[tb].streamed else leaves[tb].cols[_position(leaves[tb].gcols, q.edge_b[k])]
+        var raw_a = -1 if leaves[ta].streamed else column_ndv(leaves[ta].table, ca, threads)
+        var raw_b = -1 if leaves[tb].streamed else column_ndv(leaves[tb].table, cb, threads)
+        js.uniq_a.append(raw_a >= 0 and raw_a == leaves[ta].table.rows() and not leaves[ta].table.null_count(ca) > 0)
+        js.uniq_b.append(raw_b >= 0 and raw_b == leaves[tb].table.rows() and not leaves[tb].table.null_count(cb) > 0)
         js.ndv_a.append(-1 if leaves[ta].streamed else _ndv_after_filter(leaves[ta], raw_a))
         js.ndv_b.append(-1 if leaves[tb].streamed else _ndv_after_filter(leaves[tb], raw_b))
     for k in range(len(q.edge_a)):

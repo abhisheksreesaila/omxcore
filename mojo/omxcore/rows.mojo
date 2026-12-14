@@ -39,7 +39,7 @@ from .sqleval import ValCol
 from .kargs import KernelRun
 from .jfront import FusedJoin, ProbeStream, chunk_join, front_spec, jf_front
 from .holistic import float_key
-from .exec import (_put_column_owned, _table_addresses, _alias_lists, _Chunks, _open_chunks, _load_chunk, chunk_rows_total, _check_footer, _Inputs, _inputs, _gather,
+from .exec import (_put_column_owned, _put_rows_owned, _table_addresses, _alias_lists, _Chunks, _open_chunks, _load_chunk, chunk_rows_total, _check_footer, _Inputs, _inputs, _gather,
                    _order_rows, _to_table)
 
 
@@ -1151,18 +1151,11 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
             fin[i] = i
     var table: Table
     if len(q.rorder) == 0 and offset == 0 and limit < 0:
-        # every row, in the order collected: the collected columns become the result's (the last use of a column moves it)
-        table = Table.empty()
-        var last = List[Int](length=len(items), fill=-1)
+        # every row, in the order collected: the collected columns become the result's (the last use of a column moves it; multiple direct TEXT columns compact in parallel)
+        var routs_it = List[Int](capacity=len(q.routs))
         for k in range(len(q.routs)):
-            last[_item_of(items, q, q.routs[k])] = k
-        for k in range(len(q.routs)):
-            var it = _item_of(items, q, q.routs[k])
-            if last[it] == k:
-                _put_column_owned(table, q.out_names[k], cols[it], dicts)
-            else:
-                var dup = cols[it].copy()
-                _put_column_owned(table, q.out_names[k], dup, dicts)
+            routs_it.append(_item_of(items, q, q.routs[k]))
+        table = _put_rows_owned(q.out_names, routs_it, cols, dicts)
     else:
         var lo = min(offset, len(fin))
         var hi = len(fin) if limit < 0 else min(len(fin), lo + limit)
@@ -1227,7 +1220,8 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
             var nwords = dicts.count(x.src)
             var done_sparse = False
             if x.op == B_COL and not scan_mode and not ch.has_delta and not ch.masked and len(src.overlay.aliases) == 0 and nwords > 1024:
-                var col_idx = Int(x.value)
+                var raw_idx = Int(x.value)
+                var col_idx = inp.pos[raw_idx] if (raw_idx >= 0 and raw_idx < len(inp.pos)) else -1
                 var has_tbl = False
                 var sparse_tbl = src.table
                 var sparse_col = col_idx

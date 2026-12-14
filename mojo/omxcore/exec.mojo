@@ -7,8 +7,9 @@ opens them, `_load_chunk` gives chunk i and the address of its mask, `_check_foo
 in `sqlexec.mojo` (dense, hashed and holistic aggregates) and `rows.mojo` (materialized rows, top-k); both finish through the
 generic helpers at the end of this file (`_order_rows`, `_top_rows`, `_to_table`), which work on columns of values (`ValCol`).
 """
+from std.memory import ArcPointer
 from .joincore import _fill_column_owned
-from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
+from .table import Table, SharedTable, Column, ColumnKind, WordDict, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .query import Program, _ScanMask, _group_mask
 from .kernels._fpenv import core_count, par_n
@@ -562,25 +563,52 @@ def _unique_name(t: Table, name: String) -> String:
     return name + "_" + String(i)
 
 
-def _can_share_dict(vc: ValCol, dicts: DictAccess) -> Bool:
-    """True when `vc`'s TEXT codes index directly into `dicts.table`'s column `vc.src` with no overlay words."""
-    if not (vc.kind == TEXT.value and vc.n() > 0 and vc.src >= 0 and vc.src < DERIVED_BASE
+def _is_direct_table_text(vc: ValCol, dicts: DictAccess) -> Bool:
+    """True when `vc`'s TEXT codes come straight from `dicts.table` column `vc.src` with no scan or overlay words."""
+    return (vc.kind == TEXT.value and vc.src >= 0 and vc.src < DERIVED_BASE
             and not Bool(dicts.scan) and vc.src < dicts.table.columns()
             and dicts.table.kind(vc.src) == TEXT
-            and (vc.src >= len(dicts.extra) or len(dicts.extra[vc.src]) == 0)):
-        return False
-    # Tiny outputs (e.g. LIMIT 100) compact in microseconds; avoid keeping a huge source dict alive for them.
-    return vc.n() > 256 or len(dicts.table.dictionary(vc.src)) <= 4096
+            and (vc.src >= len(dicts.extra) or len(dicts.extra[vc.src]) == 0))
+
+
+def _compact_text_col_direct(mut col: Column, vc: ValCol, src_tbl: SharedTable):
+    """Builds a compact dictionary of ONLY the words present in `vc` (no unfiltered words leak) without redundant hash lookups."""
+    var n = vc.n()
+    var src_words = src_tbl.dictionary(vc.src)
+    var nw = len(src_words)
+    var mx = 0
+    for r in range(n):
+        if not vc.is_null(r):
+            var v = Int(vc.v[r])
+            if v > mx:
+                mx = v
+    var remap = List[Int32](length=mx + 1, fill=-1)
+    var codes = List[Int64](length=n, fill=0)
+    var wd = WordDict()
+    var next_c = 0
+    for r in range(n):
+        if vc.is_null(r):
+            continue
+        var old = Int(vc.v[r])
+        if old >= 0 and old < nw:
+            if remap[old] < 0:
+                remap[old] = Int32(next_c)
+                var w = src_words[old]
+                wd.words.append(w)
+                wd.codes[w] = next_c
+                next_c += 1
+            codes[r] = Int64(remap[old])
+    col.dict = ArcPointer(wd^)
+    _fill_column_owned(col, codes^, vc.nul.copy())
 
 
 def _put_column(mut t: Table, name: String, vc: ValCol, dicts: DictAccess) raises:
-    """Adds `vc` to the table as a column called `name`; a TEXT column shares the source dictionary when its codes index straight into it, else compacts the words present."""
+    """Adds `vc` to the table as a column called `name`; a TEXT column gets a compact dictionary of the words actually present."""
     var kind = ColumnKind(vc.kind)
     var c = t.add_column(_unique_name(t, name), kind, scale=vc.scale)
     if vc.kind == TEXT.value:
-        if _can_share_dict(vc, dicts):
-            t.share_dictionary(c, dicts.table, vc.src)
-            _fill_column(t.cols[c], vc.v, vc.nul)
+        if _is_direct_table_text(vc, dicts):
+            _compact_text_col_direct(t.cols[c], vc, dicts.table)
             return
         var n = vc.n()
         var mx = 0
@@ -602,14 +630,12 @@ def _put_column(mut t: Table, name: String, vc: ValCol, dicts: DictAccess) raise
 
 
 def _put_column_owned(mut t: Table, name: String, mut vc: ValCol, dicts: DictAccess) raises:
-    """`_put_column` for a column nobody needs afterwards: its values move into the table (a TEXT column shares the source dictionary when possible, else remaps)."""
-    if vc.kind == TEXT.value and not _can_share_dict(vc, dicts):
+    """`_put_column` for a column nobody needs afterwards: its values move into the table (a TEXT column's codes are remapped as before)."""
+    if vc.kind == TEXT.value:
         _put_column(t, name, vc, dicts)
         return
     var kind = ColumnKind(vc.kind)
     var c = t.add_column(_unique_name(t, name), kind, scale=vc.scale)
-    if vc.kind == TEXT.value:
-        t.share_dictionary(c, dicts.table, vc.src)
     var vals = List[Int64]()
     var nul = List[UInt8]()
     swap(vals, vc.v)
@@ -619,8 +645,82 @@ def _put_column_owned(mut t: Table, name: String, mut vc: ValCol, dicts: DictAcc
 
 def _to_table(q: BoundQuery, outs: List[ValCol], dicts: DictAccess) raises -> Table:
     var t = Table.empty()
+    var todo_c = List[Int]()
+    var todo_i = List[Int]()
+    var nrows = outs[0].n() if len(outs) > 0 else 0
     for i in range(len(outs)):
-        _put_column(t, q.out_names[i], outs[i], dicts)
+        if nrows >= 512 and _is_direct_table_text(outs[i], dicts):
+            var c = t.add_column(_unique_name(t, q.out_names[i]), TEXT, scale=outs[i].scale)
+            todo_c.append(c)
+            todo_i.append(i)
+        else:
+            _put_column(t, q.out_names[i], outs[i], dicts)
+    var nt = len(todo_c)
+    if nt >= 2:
+        var cols_addr = Int(t.cols.unsafe_ptr())
+        var outs_addr = Int(outs.unsafe_ptr())
+        var tc_addr = Int(todo_c.unsafe_ptr())
+        var ti_addr = Int(todo_i.unsafe_ptr())
+        var src_tbl = dicts.table
+
+        def compact_one(k: Int) {imm}:
+            var c = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tc_addr)[k]
+            var i = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=ti_addr)[k]
+            ref dst = UnsafePointer[Column, MutAnyOrigin](unsafe_from_address=cols_addr)[c]
+            ref vc = UnsafePointer[ValCol, MutAnyOrigin](unsafe_from_address=outs_addr)[i]
+            _compact_text_col_direct(dst, vc, src_tbl)
+
+        par_n(compact_one, nt, min(core_count(), nt))
+        _ = todo_c^
+        _ = todo_i^
+    else:
+        for k in range(nt):
+            _compact_text_col_direct(t.cols[todo_c[k]], outs[todo_i[k]], dicts.table)
+    return t^
+
+
+def _put_rows_owned(names: List[String], routs_it: List[Int], mut cols: List[ValCol], dicts: DictAccess) raises -> Table:
+    """Moves non-TEXT columns into a new Table and compacts multiple direct TEXT columns in parallel."""
+    var t = Table.empty()
+    var n_out = len(routs_it)
+    var last = List[Int](length=len(cols), fill=-1)
+    for k in range(n_out):
+        last[routs_it[k]] = k
+    var nrows = cols[routs_it[0]].n() if n_out > 0 else 0
+    var todo_c = List[Int]()
+    var todo_it = List[Int]()
+    for k in range(n_out):
+        var it = routs_it[k]
+        if nrows >= 512 and _is_direct_table_text(cols[it], dicts):
+            var c = t.add_column(_unique_name(t, names[k]), TEXT, scale=cols[it].scale)
+            todo_c.append(c)
+            todo_it.append(it)
+        elif last[it] == k:
+            _put_column_owned(t, names[k], cols[it], dicts)
+        else:
+            var dup = cols[it].copy()
+            _put_column_owned(t, names[k], dup, dicts)
+    var nt = len(todo_c)
+    if nt >= 2:
+        var tcols_addr = Int(t.cols.unsafe_ptr())
+        var cols_addr = Int(cols.unsafe_ptr())
+        var tc_addr = Int(todo_c.unsafe_ptr())
+        var ti_addr = Int(todo_it.unsafe_ptr())
+        var src_tbl = dicts.table
+
+        def compact_one(k: Int) {imm}:
+            var c = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tc_addr)[k]
+            var it = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=ti_addr)[k]
+            ref dst = UnsafePointer[Column, MutAnyOrigin](unsafe_from_address=tcols_addr)[c]
+            ref vc = UnsafePointer[ValCol, MutAnyOrigin](unsafe_from_address=cols_addr)[it]
+            _compact_text_col_direct(dst, vc, src_tbl)
+
+        par_n(compact_one, nt, min(core_count(), nt))
+        _ = todo_c^
+        _ = todo_it^
+    else:
+        for k in range(nt):
+            _compact_text_col_direct(t.cols[todo_c[k]], cols[todo_it[k]], dicts.table)
     return t^
 
 

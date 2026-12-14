@@ -2588,6 +2588,7 @@ def _adopt_ext(t: SharedTable, ext: List[Int], rows: Int):
         for i in range(rows):
             v[i] = src[i]
         t._table[].cols[c].values = v^
+        t._table[].cols[c].ndv_cache = -1
 
 
 def _gpu_ranges(addr: Int, ctx: DeviceContext, t: SharedTable, ext: List[Int], p: Program, mask: List[UInt8], rows: Int,

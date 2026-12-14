@@ -292,8 +292,74 @@ def test_ndv_cache_and_invalidation() raises:
     print("PASS test_ndv_cache_and_invalidation")
 
 
+def test_mode_bits_gpu_hashed_high_group_cardinality() raises:
+    """Wave 5A: MODE_BITS join grouping by a high-cardinality sparse probe key runs on GPU hashed group-by and matches CPU."""
+    if not gpu_available():
+        print("SKIP test_mode_bits_gpu_hashed_high_group_cardinality (no GPU)")
+        return
+    var n_dim = 4_000
+    var n_fact = 1_200_000
+    var d = Table.empty()
+    var c_dk = d.add_column("dk", INT)
+    var c_keep = d.add_column("keep", INT)
+    for i in range(n_dim):
+        d.append(c_dk, Int64(i))
+        d.append(c_keep, Int64(1 if i % 4 == 0 else 0))
+    var sd = d^.share()
+
+    var f = Table.empty()
+    var c_fk = f.add_column("fk", INT)
+    var c_grp = f.add_column("grp", INT)
+    var c_val = f.add_column("val", INT)
+    for i in range(n_fact):
+        f.append(c_fk, Int64(i % n_dim))
+        # Sparse domain [0 .. 5,000,000] with 200,000 distinct keys -> forces hashed group-by (not dense)
+        f.append(c_grp, Int64((i % 200_000) * 25))
+        f.append(c_val, Int64((i % 97) + 1))
+    var sf = f^.share()
+
+    var ctx = DeviceContext()
+    var dtf = DeviceTable(sf, ctx)
+    var dtd = DeviceTable(sd, ctx)
+    var cat = Catalog()
+    cat.add_table("fact", sf)
+    cat.add_table("dim", sd)
+
+    # No dim column in SELECT/GROUP BY -> presence bitmap (MODE_BITS); sparse grp -> GPU hashed group-by
+    var q = (
+        "SELECT f.grp, sum(f.val) AS sv, count(*) AS cnt "
+        "FROM fact f JOIN dim d ON f.fk = d.dk "
+        "WHERE d.keep = 1 GROUP BY f.grp HAVING sum(f.val) > 100 ORDER BY sv DESC, f.grp ASC LIMIT 20"
+    )
+    var oc = PlannerOptions()
+    oc.device = CPU
+    var og = PlannerOptions()
+    og.device = AUTO
+    og.device_table = dtf
+    og.device_tables = [dtf, dtd]
+    var rc = sql(cat, q, oc)
+    var rg = sql(cat, q, og)
+    if rg.device != GPU:
+        fail("expected MODE_BITS hashed join to run on GPU, got CPU: " + rg.fallback_reason)
+    var saw_bits = False
+    var saw_hashed = False
+    for nt in rg.notes:
+        if "presence bitmap" in nt:
+            saw_bits = True
+        if "group: hashed" in nt:
+            saw_hashed = True
+    if not saw_bits or not saw_hashed:
+        fail("expected presence bitmap + hashed group-by in notes; saw_bits=" + String(saw_bits) + " saw_hashed=" + String(saw_hashed))
+    if rows_of(rc.table) != rows_of(rg.table):
+        fail("MODE_BITS GPU hashed mismatch:\nCPU:\n" + rows_of(rc.table) + "\nAUTO:\n" + rows_of(rg.table))
+    dtf.release()
+    dtd.release()
+    print("PASS test_mode_bits_gpu_hashed_high_group_cardinality")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
     test_auto_compaction_at_1m_rows()
     test_ndv_cache_and_invalidation()
+    test_mode_bits_gpu_hashed_high_group_cardinality()

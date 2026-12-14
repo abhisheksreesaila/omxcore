@@ -160,8 +160,8 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
     var src = t.values(c).unsafe_ptr()
     var valid = _valid_bits(t, c)
     var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
-    var target = min(n, 16384)
-    var slots = 1 << 15
+    var target = min(n, 8192)
+    var slots = 1 << 14
     var keys = List[Int64](length=slots, fill=0)
     var counts = List[Int32](length=slots, fill=0)
     var seen_rows = List[Int32](length=slots, fill=-1)              # the rows drawn so far (each is drawn once)
