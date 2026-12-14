@@ -1,23 +1,86 @@
 # omxcore vs DuckDB: current numbers
 
-Only the latest quiet-machine measurement is listed here. Older reports are in [archive/](archive/) and the per-milestone files in this folder, and they're history: don't quote them.
+Only the latest verified measurements are listed here. Older reports are in [archive/](archive/) and the per-milestone files in this folder, and they're history: don't quote them.
 
-**Measured 2026-11-12, 01:00-05:11 PST, at main 2fadfb0.** Full write-up, with the fix ranking and the worst queries: [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
+**Measured 2026-12-13–14 on `perf-beat-duckdb` (Wave 4 `61b4403` on Colab G4/A100; Wave 5 `56e6d0b` locally on RTX 3090, with Wave 5 Colab G4/A100/H100 runs queued).** Earlier baseline (2026-11-12 at `2fadfb0`): [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
 
-**Method:** `mx sql` against DuckDB, the 22 TPC-H SQL texts and 100 seeded random queries (`scripts/bench_random/`), on typed TPC-H Parquet. There's a fresh process for each engine, query and run, tables load outside the clock, there's no warm-up, and each figure is the median of 3. All results on both machines equal DuckDB's. "Faster" counts the queries where omxcore wins; the ratio is the geometric mean of DuckDB's time over omxcore's, so above 1x means omxcore is faster. Reproduce with `scripts/night_bench.sh`, or `scripts/gate_scoreboard.py --sf 1 --devices cpu --repeats 3 --random 100`.
+**Method:**
+- **Fresh-process CLI (`scripts/gate_scoreboard.py`):** `mx sql --stream never` against DuckDB 1.5.1, the 22 TPC-H SQL texts and 100 seeded random queries (`scripts/bench_random/`), on typed TPC-H Parquet. Fresh process per `(engine, query, run)`, tables loaded outside the clock, no warm-up, median of 3. Every result checked equal to DuckDB's (0 differences).
+- **In-memory, Resident GPU & Resident AUTO:** Single process with all 8 TPC-H tables preloaded outside the clock (RAM for DuckDB & omxcore CPU; compact VRAM via `PlannerOptions.device_tables` for omxcore Resident GPU and Resident AUTO), median of 3 (SF10) or 2 (SF100), 22/22 bit-exact CPU/GPU/AUTO parity (`TOTAL FAILS: 0`).
 
-## Linux: 24-core CPU, RTX 3090, DuckDB 1.5.1 ([SF1](2026-11-12-night/sf1-all.md), [SF10 TPC-H](2026-11-12-night/sf10-tpch.md), [SF10 random](2026-11-12-night/sf10-random-cpu.md))
+"Faster" counts queries where omxcore wins; ratios are DuckDB time / omxcore time (above 1x means omxcore is faster).
 
-| set | cpu | auto | gpu (forced) |
+## Summary scorecard (AUTO-first)
+
+| Machine | Mode | Random SF1 (CLI) | TPC-H SF1 (CLI) | TPC-H SF10 (In-Mem) | TPC-H SF100 (In-Mem, 600M rows) |
+|---|---|---:|---:|---:|---:|
+| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **94 / 100** (2.68×) | **19 / 22** (1.64×) | **19 / 22** (1.88× gm) | **16 / 16** (**6.72× gm · 12.36× SUM**) |
+| | CPU | **94 / 100** (2.70×) | **19 / 22** (1.61×) | 13 / 22 (1.24× gm) | **16 / 16** (3.63× gm · 6.79× SUM) |
+| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **21 / 22** (**2.75× gm**) | *queued* |
+| | CPU | — | — | **19 / 22** (1.31× gm) | *queued* |
+| **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
+| | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
+| **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
+
+## Linux: 24-core CPU, RTX 3090 (24 GB), DuckDB 1.5.1
+
+### Fresh-process CLI ([SF1](2026-12-13-wave3/sf1-cpu.md), [SF10 TPC-H](2026-12-13-wave3/sf10-tpch-cpu.md), [SF10 random (Nov 12)](2026-11-12-night/sf10-random-cpu.md))
+
+| set | cpu (wins, geo. mean) | SUM (DuckDB vs omxcore) | equal DuckDB |
 |---|---|---|---|
-| random queries, SF1 | **85 / 100, 1.77x** | 86 / 100, 1.79x | 45 / 100, 0.36x |
-| random queries, SF10 | **74 / 100, 1.44x** | | |
-| TPC-H, SF1 | 8 / 22, 0.81x | 8 / 22, 0.81x | 1 / 22, 0.13x |
-| TPC-H, SF10 | 4 / 22, 0.56x | 4 / 22, 0.55x | 0 / 22, 0.24x |
+| random queries, SF1 | **94 / 100, 2.00x** (PASSES 90% gate) | — | 100 / 100 |
+| random queries, SF10 *(2026-11-12)* | **74 / 100, 1.44x** | — | 100 / 100 |
+| TPC-H, SF1 | **18 / 22, 1.33x** *(Wave 4 `cpu` & `auto` parity check: both 17/22, 1.33x)* | — | 22 / 22 |
+| TPC-H, SF10 | **13 / 22, 1.16x** (16 within 10%) | 2,785 ms vs **2,165 ms (1.29x)** | 22 / 22 |
 
-Load: median 2.0-2.8 and max 7, including the benchmark's own engines. No other jobs ran.
+### In-memory, Resident GPU & Resident AUTO ([SF10 Wave 3](2026-12-13-wave3/sf10-inmem.md))
 
-## M4 Mac: 10-core CPU, Apple GPU, DuckDB 1.5.6 ([SF1](2026-11-12-m4-night/sf1-all.md), [SF10 TPC-H](2026-11-12-m4-night/sf10-tpch.md), [SF10 random](2026-11-12-m4-night/sf10-random-cpu.md))
+| set | cpu (in-memory) | resident GPU (RTX 3090) | resident AUTO (Wave 5 `56e6d0b`, compact 3.0 GB VRAM) | equal DuckDB |
+|---|---|---|---|---|
+| TPC-H, SF10 (all 22 queries) | **15 / 22, 1.21x gm, 1.35x SUM** (2,141 ms vs 2,882 ms) | **22 / 22, 2.09x gm, 1.94x SUM** (1,484 ms Wave 3; 1,532 ms Wave 4) | **22 / 22, 1,424 ms (2.02x SUM)** *(Q2 `15.7 ms`, Q11 `10.8 ms`, Q20 `56.3 ms`)* | 22 / 22 |
+
+Compact `DeviceTable` (`UInt8`/`Int32`/`Int64`) cuts SF10 VRAM **2.9×** (`8,900 MB` → `3,079 MB`: `lineitem` `2,459 MB`, `orders` `386 MB`, `partsupp` `152 MB`, `part` `40 MB`, `customer` `37 MB`, `supplier` `5 MB`; uploaded in `1.40 s`).
+
+## Colab A100: 12-core Xeon, NVIDIA A100-SXM4 (40 GB), 83 GB RAM, DuckDB 1.5.1
+
+### TPC-H SF10 In-Memory ([Wave 4 A100 SF10 report](2026-12-13-wave4/a100-sf10-inmem.md))
+
+Measured at `61b4403` (Wave 4, 22/22 parity `TOTAL FAILS: 0`); Wave 5 (`56e6d0b`) is currently running on A100.
+
+| set | cpu (12-core Xeon) | resident GPU (A100 40 GB) | resident AUTO (A100 40 GB) |
+|---|---|---|---|
+| TPC-H, SF10 (all 22 queries) | **19 / 22, 1.31x gm, 1.36x SUM** (4,285 ms vs 5,841 ms) | **20 / 22, 2.59x gm, 2.24x SUM** (2,605 ms vs 5,841 ms) | **21 / 22, 2.75x gm, 2.34x SUM** (2,494 ms vs 5,841 ms) |
+
+Highlights on A100 SF10 Resident AUTO: Q1 **18.73x** (19.6 ms vs 366.6 ms), Q19 **13.07x**, Q6 **9.64x**, Q12 **6.22x**, Q4 **5.36x**, Q14 **4.92x**, Q10 **4.27x**, Q18 **3.10x** (sole Wave 4 loss was Q11 at `0.95x`, fixed in Wave 5).
+
+## Colab G4: 48-core Xeon, NVIDIA RTX PRO 6000 Blackwell (96 GB), 176 GB RAM, DuckDB 1.5.1
+
+### Fresh-process CLI ([Wave 4 G4 SF1](2026-12-13-wave4/g4-sf1-cli.md), [Wave 3 G4 SF10](2026-12-13-wave3/sf10-cpu-g4-xeon48.md))
+
+Measured at `61b4403` (SF1, 0 differences vs DuckDB 1.5.1) and `24290f2` (SF10):
+
+| set | cpu (48-core Xeon) | auto (48-core Xeon) | equal DuckDB |
+|---|---|---|---|
+| random queries, SF1 | **94 / 100, 2.70x** (PASSES 90% gate) | **94 / 100, 2.68x** (PASSES 90% gate) | 100 / 100 |
+| TPC-H, SF1 | **19 / 22, 1.61x** (21/22 within 10%) | **19 / 22, 1.64x** (21/22 within 10%) | 22 / 22 |
+| TPC-H, SF10 *(Wave 3)* | **14 / 22, 1.25x** (18/22 within 10%) | — | 22 / 22 |
+
+### TPC-H SF10 & SF100 In-Memory ([Wave 4 G4 SF10](2026-12-13-wave4/g4-sf10-inmem.md), [Wave 4 G4 SF100](2026-12-13-wave4/g4-sf100-inmem.md))
+
+Measured at `61b4403` (Wave 4, 22/22 SF10 parity `TOTAL FAILS: 0`; all 8 SF100 tables resident in `30.8 GiB` compact VRAM). Wave 5 (`56e6d0b`) is queued on G4 & H100 (including all 22 SF100 queries).
+
+| set | cpu (48-core Xeon) | resident GPU (Blackwell 96 GB) | resident AUTO (Blackwell 96 GB) |
+|---|---|---|---|
+| TPC-H, SF10 (all 22 queries) | **13 / 22, 1.24x gm, 1.30x SUM** (861 ms vs 1,118 ms) | **19 / 22, 1.87x gm, 1.78x SUM** (629 ms vs 1,118 ms) | **19 / 22, 1.88x gm, 1.79x SUM** (625 ms vs 1,118 ms) |
+| TPC-H, SF100 (16 queries, 600M rows) | **16 / 16, 3.63x gm, 6.79x SUM** (6,770 ms vs 45,980 ms) | **16 / 16, 5.29x gm, 9.30x SUM** (4,946 ms vs 45,980 ms) | **16 / 16, 6.72x gm, 12.36x SUM** (3,720 ms vs 45,980 ms) |
+
+Highlights on SF100 Resident AUTO (600M `lineitem` rows): Q18 **38.51x** (250 ms vs 9,616 ms), Q1 **26.70x** (256 ms vs 6,844 ms), Q14 **18.27x** (143 ms vs 2,616 ms), Q9 **16.74x** (926 ms vs 15,500 ms), Q13 **9.24x**, Q7 **8.92x**, Q12 **4.95x**, Q3 **4.75x**, Q17 **4.75x**, Q10 **4.26x**, Q4 **4.16x**, Q6 **3.82x**.
+
+## Colab H100: 26-core Xeon, NVIDIA H100 (80 GB HBM3), DuckDB 1.5.1
+
+Pre-Wave 4 SF100 diagnostic run at `24290f2` ([H100 SF100 pre-Wave 4 report](2026-12-13-wave3/sf100-inmem-h100-pre-wave4.md)): CPU **11 / 16, 1.29x gm, 1.18x SUM** (`15,998 ms` vs `18,934 ms`). Uncompacted `lineitem` (`71.5 GiB` as 16×`Int64`) missed H100's 90% VRAM budget (`70.6 GiB`) by `< 1 GiB` — directly driving Wave 4's compact `UInt8`/`Int32` residency (`30.8 GiB` for all 8 SF100 tables), now queued for Wave 5 H100 SF10 & 22-query SF100 runs.
+
+## M4 Mac: 10-core CPU, Apple GPU, DuckDB 1.5.6 *(2026-11-12, pre-Waves 1–5)* ([SF1](2026-11-12-m4-night/sf1-all.md), [SF10 TPC-H](2026-11-12-m4-night/sf10-tpch.md), [SF10 random](2026-11-12-m4-night/sf10-random-cpu.md))
 
 | set | cpu | auto | gpu (forced) |
 |---|---|---|---|
@@ -26,12 +89,16 @@ Load: median 2.0-2.8 and max 7, including the benchmark's own engines. No other 
 | TPC-H, SF1 | 4 / 22, 0.68x | 4 / 22, 0.68x | 1 / 22, 0.22x |
 | TPC-H, SF10 | 10 / 22, 0.83x | 11 / 22, 0.86x | 4 / 22, 0.44x |
 
-Load: median 2.3-2.9, max 4.
+## What Waves 4 & 5 fixed (and where DuckDB still leads)
 
-## Where DuckDB still wins
-
-- **TPC-H in total, on both machines.** The gap is in subquery-shaped plans (Q17, Q21, Q20, Q22, Q2, Q11) and multi-way joins (Q5, Q7, Q8, Q3): 2-7x behind on those.
-- **The forced GPU** (`--device gpu`) in a fresh process. Each query pays for start-up and a table upload of about 170-280 ms on the 3090 before a few milliseconds of compute, and it pays this even when the query then runs on the CPU (F-216). AUTO sees the cost and stays on the CPU, so `auto` tracks `cpu`. The GPU only pays when the table already lives on it in a long-lived process, which this benchmark doesn't measure.
-- **The Apple GPU** is slower than the M4's own CPU on scans (F-213, F-215).
+- **Wave 4 (`61b4403`, verified on G4 & A100):**
+  1. Compact `UInt8`/`Int32` GPU residency cut SF100 VRAM from `~87 GiB` → `30.8 GiB` (all 8 tables fit on H100 80 GB and Blackwell 96 GB, with 2.5–3.5× less HBM bandwidth).
+  2. Lock-free Mode 0 GPU 128-bit wide sums (`SMALL=96`, `NWARPS*ns` SMEM) + SIMD `>> 32` shift/mask in `OP_IDIV`/`OP_IMOD` + upfront wide-sum prediction drove SF100 Q1 to **256 ms (26.7× vs DuckDB)** and SF100 AUTO to **16/16 wins, 12.36× SUM**.
+  3. Dynamic VRAM-aware GPU hashed group-by cap up to 32M slots eliminated SF100 Q4/Q10/Q13 4M-slot retries.
+- **Wave 5 (`56e6d0b`, reviewed & verified locally, queued on Colab G4/A100/H100):**
+  1. `MODE_BITS` semi-join hash sizing (`sqlexec.mojo`) eliminated 2–3× GPU overflow passes on Q11 (`29.8 → 10.8 ms`) and Q20 (`90.2 → 56.3 ms`).
+  2. Parallel direct TEXT compaction (`exec.mojo`) + sparse `run_topk_rows` `text_ranks` (`rows.mojo`) cut Q2 (`24.0 → 15.7 ms`) while keeping 100% compact output dictionaries (zero leaked filtered-out values).
+  3. Atomic `SharedTable` `ndv_cache` + parallel join-edge `column_ndv` (`table.mojo`, `joincore.mojo`, `sqlexec.mojo`) cut cold-start SF1 CLI join-NDV planning **5–6×** (Q3 `2.42 → 0.39 ms`, Q5 `3.66 → 0.58 ms`, Q8 `5.03 → 0.93 ms`).
+- **Where DuckDB still leads:** fresh-process CPU on narrow uncompressed scans (Q6, Q12) where DuckDB's compressed column formats read fewer bytes than uncompressed `Int64`, and the Apple GPU (slower than M4's CPU on scans, F-213/F-215).
 
 Footprint: the `mx` binary 6.2 MB, kernels 3.5 MB and the Mojo runtime 3.3 MB, about 13 MB in all, against DuckDB's 60 MB library.

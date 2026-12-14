@@ -2245,13 +2245,15 @@ def _finish_holistic(mut r: QueryResult, mut hs: HolStates) raises:
 
 def _reg_fields(op: Int) -> Int:
     """Which of an instruction's operands d, a, b, c name registers: bit 0 = d, bit 1 = a, bit 2 = b, bit 3 = c."""
-    if op == OP_SELECT:
-        return 15                                         # d = a ? b : c, all four are registers (F-191: c was left unrenumbered, a read past the registers)
-    if op == OP_LOAD_CONST or op == OP_LOADI or op == OP_ISNULL:
+    if op == OP_SELECT or op == 36:                       # OP_SELECT, OP_BETWEEN
+        return 15                                         # d = a ? b : c, all four are registers
+    if op == OP_LOAD_CONST or op == OP_LOADI or op == OP_ISNULL or op == 56 or op == 38 or op == 1:  # OP_ICMPCOL=56, OP_CMPC=38, OP_LOAD_COL=1
         return 1
-    if op == OP_F2I or op == OP_NOT:
+    if op == OP_F2I or op == 19 or op == OP_NOT or op == 37 or op == 47 or op == 48:  # OP_I2F=19, OP_IN_SET=37, OP_TAB=47, OP_ISET=48
         return 3
-    if op >= OP_AGG_ISUM:
+    if op == 49:                                          # OP_FLAG: only a is a register
+        return 2
+    if op >= 50 and op <= 55:                             # OP_AGG_SUM .. OP_AGG_IMAX
         return 2                                          # an aggregate: d is the slot, a the value register
     return 7
 
@@ -2283,6 +2285,40 @@ def _compact_registers(pred_reg: Int, mut code: List[Int32]) -> Tuple[Int, Int]:
     return (n, Int(map[pred_reg]) if pred_reg >= 0 else -1)
 
 
+def _compact_registers_split(pred_reg: Int, pre_reg: Int, post_reg: Int, mut code: List[Int32], keep_low: Int = 1) -> Tuple[Int, Int, Int, Int]:
+    """Like `_compact_registers`, also returning the remapped `pre_reg` and `post_reg` for split predicates,
+    and keeping registers 0 .. keep_low - 1 pinned in order (e.g. hashed group-by key words)."""
+    var used = List[Bool](length=MAX_REGS, fill=False)
+    for r in range(min(max(keep_low, 1), MAX_REGS)):
+        used[r] = True
+    if pred_reg >= 0:
+        used[pred_reg] = True
+    if pre_reg >= 0:
+        used[pre_reg] = True
+    if post_reg >= 0:
+        used[post_reg] = True
+    for i in range(len(code) // 5):
+        var f = _reg_fields(Int(code[i * 5]))
+        for k in range(4):
+            if (f >> k) & 1 != 0:
+                used[Int(code[i * 5 + 1 + k])] = True
+    var map = List[Int32](length=MAX_REGS, fill=0)
+    var n = 0
+    for r in range(MAX_REGS):
+        if used[r]:
+            map[r] = Int32(n)
+            n += 1
+    for i in range(len(code) // 5):
+        var f = _reg_fields(Int(code[i * 5]))
+        for k in range(4):
+            if (f >> k) & 1 != 0:
+                code[i * 5 + 1 + k] = map[Int(code[i * 5 + 1 + k])]
+    return (n,
+            Int(map[pred_reg]) if pred_reg >= 0 else -1,
+            Int(map[pre_reg]) if pre_reg >= 0 else -1,
+            Int(map[post_reg]) if post_reg >= 0 else -1)
+
+
 comptime OVERFLOW_MESSAGE = "a sum or an expression passed the int64 range (about 9.2e18)"
 comptime WIDE_LITERAL_MESSAGE = "a number past the int64 range can only be compared with or combined with totals after aggregation (HAVING, the select list, ORDER BY), not read in a row"
 comptime FOOTER_LIE = "footer statistics wrong: "              # the prefix `run_sql` reads to run a query again without a file's statistics
@@ -2307,7 +2343,8 @@ struct _QueryBuffers(Movable):
     var cols: DeviceBuffer[DType.int64]
     var dtypes: DeviceBuffer[DType.int32]
     var ident: DeviceBuffer[DType.float64]
-    var set: DeviceBuffer[DType.int64]
+    var set_bytes: DeviceBuffer[DType.uint8]
+    var set_meta: DeviceBuffer[DType.int64]
     var vals: DeviceBuffer[DType.float64]
     var cnt: DeviceBuffer[DType.int64]
     var scratch: DeviceBuffer[DType.float64]
@@ -2315,13 +2352,14 @@ struct _QueryBuffers(Movable):
     var mask: DeviceBuffer[DType.uint8]
 
     def __init__(out self, ctx: DeviceContext, n_code: Int, n_cols: Int, n_dtypes: Int, slots: Int, groups: Int,
-                 scratch_words: Int, mask_len: Int) raises:
+                 scratch_words: Int, mask_len: Int, set_bytes_len: Int = 0, set_meta_len: Int = 0) raises:
         self.code = ctx.enqueue_create_buffer[DType.int32](n_code)
         self.consts = ctx.enqueue_create_buffer[DType.float64](MAX_CONSTS)
         self.cols = ctx.enqueue_create_buffer[DType.int64](n_cols)
         self.dtypes = ctx.enqueue_create_buffer[DType.int32](n_dtypes)
         self.ident = ctx.enqueue_create_buffer[DType.float64](slots)
-        self.set = ctx.enqueue_create_buffer[DType.int64](4)             # no string sets: a dummy
+        self.set_bytes = ctx.enqueue_create_buffer[DType.uint8](max(set_bytes_len, 8))
+        self.set_meta = ctx.enqueue_create_buffer[DType.int64](max(set_meta_len, 4))
         self.vals = ctx.enqueue_create_buffer[DType.float64](slots * groups)
         self.cnt = ctx.enqueue_create_buffer[DType.int64](groups)
         self.scratch = ctx.enqueue_create_buffer[DType.float64](scratch_words)
@@ -2387,17 +2425,22 @@ def _mask_slice(mask: List[UInt8], r0: Int, rows: Int) -> List[UInt8]:
     return out^
 
 
-def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], strict: Bool, mut fallback: String) raises -> Optional[QueryResult]:
+def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], strict: Bool, mut fallback: String,
+             set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64]()) raises -> Optional[QueryResult]:
     var data = List[Int]()
     var valid = List[Int]()
+    var cdt = List[Int32]()
     for c in range(t.columns()):
         data.append(dt.data_address(c))
         valid.append(dt.validity_address(c))
-    return _run_gpu_cols(dt.context(), data, valid, t.rows(), t, p, mask, strict, fallback, 1)
+        cdt.append(dt.col_dtype(c))
+    return _run_gpu_cols(dt.context(), data, valid, t.rows(), t, p, mask, strict, fallback, 1, set_bytes, set_meta, cdt)
 
 
 def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, t: SharedTable, p: Program,
-                  mask: List[UInt8], strict: Bool, mut fallback: String, piece: Int = 0) raises -> Optional[QueryResult]:
+                  mask: List[UInt8], strict: Bool, mut fallback: String, piece: Int = 0,
+                  set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
+                  col_dtypes: List[Int32] = List[Int32]()) raises -> Optional[QueryResult]:
     """The lowered program on the device table (kernels/pipeline_gpu.mojo, keyed mode: the group id is register 0).
     Same answers as `_run_cpu`: exact int64 totals, the overflow flag raises the same error.
 
@@ -2439,7 +2482,7 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
     try:
         if piece > 0 and gpu_fail_piece() == piece:
             raise Error(INJECTED_OOM)
-        made = _QueryBuffers(ctx, len(code), max(len(p.cols), 1), max(len(p.dtypes), 1), A, G, scratch_words, len(mask))
+        made = _QueryBuffers(ctx, len(code), max(len(p.cols), 1), max(len(p.dtypes), 1), A, G, scratch_words, len(mask), len(set_bytes), len(set_meta))
     except e:
         fallback = OOM_PREFIX + "allocate the query's buffers: " + String(e)
         return None
@@ -2449,7 +2492,8 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
     ref d_cols = b.cols
     ref d_dt = b.dtypes
     ref d_ident = b.ident
-    ref d_set = b.set
+    ref d_set_bytes = b.set_bytes
+    ref d_set_meta = b.set_meta
     ref d_vals = b.vals
     ref d_cnt = b.cnt
     ref d_scratch = b.scratch
@@ -2469,6 +2513,12 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
     if len(cols) == 0:
         cols.append(0)
     var dtypes = p.dtypes.copy()
+    if len(col_dtypes) > 0:
+        for i in range(len(p.cols)):
+            var c = p.cols[i]
+            var lo_dt = Int(dtypes[i]) & 255
+            if c >= 0 and c < len(col_dtypes) and (lo_dt == DT_I64 or lo_dt == 8):
+                dtypes[i] = (dtypes[i] & ~Int32(255)) | col_dtypes[c]
     if len(dtypes) == 0:
         dtypes.append(DT_I64)
     var ident = List[Float64](length=A, fill=0.0)
@@ -2484,10 +2534,17 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
     ctx.enqueue_copy(dst_buf=d_cols, src_ptr=cols.unsafe_ptr())
     ctx.enqueue_copy(dst_buf=d_dt, src_ptr=dtypes.unsafe_ptr())
     ctx.enqueue_copy(dst_buf=d_ident, src_ptr=ident.unsafe_ptr())
-    ctx.enqueue_memset(d_set, 0)
+    if len(set_bytes) > 0:
+        ctx.enqueue_copy(dst_buf=d_set_bytes, src_ptr=set_bytes.unsafe_ptr())
+    else:
+        ctx.enqueue_memset(d_set_bytes, 0)
+    if len(set_meta) > 0:
+        ctx.enqueue_copy(dst_buf=d_set_meta, src_ptr=set_meta.unsafe_ptr())
+    else:
+        ctx.enqueue_memset(d_set_meta, 0)
     ctx.enqueue_memset(d_ovf, 0)
-    var rc = run_pipeline_gpu(ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_set.unsafe_ptr()),
-                              Int(d_set.unsafe_ptr()), Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()),
+    var rc = run_pipeline_gpu(ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_set_bytes.unsafe_ptr()),
+                              Int(d_set_meta.unsafe_ptr()), Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()),
                               -1 if p.keyed else 0, G, A, 0, n_rows, Int(d_vals.unsafe_ptr()),
                               Int(d_cnt.unsafe_ptr()), Int(d_ident.unsafe_ptr()), Int(d_scratch.unsafe_ptr()),
                               n_regs, len(code), agg_base, n_blocks, 1, 0, Int(d_ovf.unsafe_ptr()), True)
@@ -2531,6 +2588,7 @@ def _adopt_ext(t: SharedTable, ext: List[Int], rows: Int):
         for i in range(rows):
             v[i] = src[i]
         t._table[].cols[c].values = v^
+        t._table[].cols[c].ndv_cache = -1
 
 
 def _gpu_ranges(addr: Int, ctx: DeviceContext, t: SharedTable, ext: List[Int], p: Program, mask: List[UInt8], rows: Int,
@@ -2630,7 +2688,8 @@ def _gpu_ranges(addr: Int, ctx: DeviceContext, t: SharedTable, ext: List[Int], p
     return acc^
 
 
-def _run_gpu_pieces(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], strict: Bool, mut fallback: String, job: JobCtl) raises -> QueryResult:
+def _run_gpu_pieces(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], strict: Bool, mut fallback: String, job: JobCtl,
+                    set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64]()) raises -> QueryResult:
     """A table over the GPU budget (no device copy), on `GPU` and on `AUTO` (F-196): the program over row-range pieces, each merged as
     `_gpu_ranges` merges them. Unlike a scan's groups, the pieces are kept on the device between queries (`_Resident`, least
     recently used out first, under the budget), cut the same way for queries of a similar shape (a power of two rows, so
@@ -2726,6 +2785,8 @@ def _run_gpu_pieces(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt
                 var ndp = Int(UnsafePointer(to=next_data))
                 var nvp = Int(UnsafePointer(to=next_valid))
                 var nsp = Int(UnsafePointer(to=next_staged))
+                var sbp = Int(UnsafePointer(to=set_bytes))
+                var smp = Int(UnsafePointer(to=set_meta))
                 var n0 = starts[order[j + 1]] if prefetch else 0
                 var nm = lens[order[j + 1]] if prefetch else 0
                 var fail_next = gpu_fail_piece() == j + 2
@@ -2739,7 +2800,9 @@ def _run_gpu_pieces(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt
                                 Pointer[SharedTable, MutUntrackedOrigin](unsafe_from_address=tp)[],
                                 Pointer[Program, MutUntrackedOrigin](unsafe_from_address=pp)[],
                                 Pointer[List[UInt8], MutUntrackedOrigin](unsafe_from_address=msp)[], strict,
-                                Pointer[String, MutUntrackedOrigin](unsafe_from_address=wp)[])
+                                Pointer[String, MutUntrackedOrigin](unsafe_from_address=wp)[], 0,
+                                Pointer[List[UInt8], MutUntrackedOrigin](unsafe_from_address=sbp)[],
+                                Pointer[List[Int64], MutUntrackedOrigin](unsafe_from_address=smp)[])
                         except e:
                             Pointer[String, MutUntrackedOrigin](unsafe_from_address=rp)[] = String(e)
                     else:

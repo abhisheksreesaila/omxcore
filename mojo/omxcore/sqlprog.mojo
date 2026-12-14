@@ -307,6 +307,19 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
         parts.append(List[String]())
     var parts_addr = Int(parts.unsafe_ptr())
 
+    var fast_sub = False
+    var sub_lo = 0
+    var sub_len = 0
+    if t.func == TF_SUBSTR and len(t.ints) > 1 and t.ints[0] >= 1 and (t.ints[1] == 1 or t.ints[1] == 2):
+        fast_sub = True
+        sub_lo = t.ints[0] - 1
+        sub_len = t.ints[1]
+    elif t.func == TF_LEFT and (t.ints[0] == 1 or t.ints[0] == 2):
+        fast_sub = True
+        sub_lo = 0
+        sub_len = t.ints[0]
+    var sub_hi = sub_lo + sub_len
+
     def work(i: Int) {imm}:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
@@ -316,19 +329,53 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
         var pp = UnsafePointer[List[String], MutAnyOrigin](unsafe_from_address=parts_addr)
         var seen = Dict[String, Int]()
         var words = List[String]()
-        for k in range(a, b):
-            var w: String
-            if k < nbase:
-                w = t.to_text(bp[k])
-            else:
-                w = t.to_text(ep[k - nbase])
-            var hit = seen.get(w)
-            if hit:
-                outp[k] = Int64(hit.value())
-            else:
-                seen[w] = len(words)
-                outp[k] = Int64(len(words))
-                words.append(w)
+        if fast_sub:
+            var fmap = List[Int32](length=16384 if sub_len == 2 else 128, fill=-1)
+            for k in range(a, b):
+                var s_ptr = (bp + k) if k < nbase else (ep + (k - nbase))
+                var sl = s_ptr[].byte_length()
+                if sl >= sub_hi:
+                    var sb = s_ptr[].unsafe_ptr()
+                    var ascii = True
+                    for q in range(sub_hi):
+                        if sb[q] >= 128:
+                            ascii = False
+                            break
+                    if ascii:
+                        var key = (Int(sb[sub_lo]) << 7) | Int(sb[sub_lo + 1]) if sub_len == 2 else Int(sb[sub_lo])
+                        var slot = Int(fmap[key])
+                        if slot >= 0:
+                            outp[k] = Int64(slot)
+                            continue
+                        var w = String(s_ptr[][byte=sub_lo:sub_hi])
+                        var idx = len(words)
+                        seen[w] = idx
+                        fmap[key] = Int32(idx)
+                        outp[k] = Int64(idx)
+                        words.append(w)
+                        continue
+                var w = t.to_text(s_ptr[])
+                var hit = seen.get(w)
+                if hit:
+                    outp[k] = Int64(hit.value())
+                else:
+                    seen[w] = len(words)
+                    outp[k] = Int64(len(words))
+                    words.append(w)
+        else:
+            for k in range(a, b):
+                var w: String
+                if k < nbase:
+                    w = t.to_text(bp[k])
+                else:
+                    w = t.to_text(ep[k - nbase])
+                var hit = seen.get(w)
+                if hit:
+                    outp[k] = Int64(hit.value())
+                else:
+                    seen[w] = len(words)
+                    outp[k] = Int64(len(words))
+                    words.append(w)
         pp[i] = words^
 
     if tasks == 1:
@@ -338,19 +385,32 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
     _ = parts.unsafe_ptr()                                          # (the list lives to here: the tasks wrote through its address)
     var words = List[String]()
     var seen = Dict[String, Int]()
-    var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
+    var maps = List[List[Int]]()
     for i in range(tasks):
-        var map = List[Int](length=len(parts[i]), fill=0)
+        var mp = List[Int](length=len(parts[i]), fill=0)
         for j in range(len(parts[i])):
             var hit = seen.get(parts[i][j])
             if hit:
-                map[j] = hit.value()
+                mp[j] = hit.value()
             else:
                 seen[parts[i][j]] = len(words)
-                map[j] = len(words)
+                mp[j] = len(words)
                 words.append(parts[i][j])
+        maps.append(mp^)
+    var maps_addr = Int(maps.unsafe_ptr())
+
+    def remap(i: Int) {imm}:
+        var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
+        var mp = UnsafePointer[List[Int], MutAnyOrigin](unsafe_from_address=maps_addr)
+        var mptr = mp[i].unsafe_ptr()  # lifetime: ok (owned by `maps`, kept alive past par_n)
         for k in range(n * i // tasks, n * (i + 1) // tasks):
-            outp[k] = Int64(map[Int(outp[k])])
+            outp[k] = Int64(mptr[Int(outp[k])])
+
+    if tasks == 1:
+        remap(0)
+    else:
+        par_n(remap, tasks, tasks)
+    _ = maps^
     return words^
 
 
@@ -676,8 +736,46 @@ struct _Emitter(Movable):
         self.free(b)
         return a
 
-    def truth(mut self, cond: Int) raises -> Int:
-        """A register that is 1.0 where the condition is true and 0.0 where it is false or unknown."""
+    def _conj_pure(self, e: Int) -> Bool:
+        """Whether reordering `e` among AND conjuncts cannot change error or overflow flags (no arithmetic overflow, casts, divisions, CASE, or CONCAT)."""
+        var x = self.rx[e].copy()
+        if x.op == B_COL or x.op == B_LIT or x.op == B_STR or x.op == B_NULL:
+            return True
+        if x.op == B_CMP or x.op == B_AND or x.op == B_OR or x.op == B_DISTINCT:
+            return self._conj_pure(x.a) and self._conj_pure(x.b)
+        if x.op == B_NOT or x.op == B_ISNULL or x.op == B_BOOLIS or x.op == B_I2F or x.op == B_DATEPART or x.op == B_DATETRUNC:
+            return self._conj_pure(x.a)
+        if x.op == B_IN or x.op == B_TFN:
+            return self._conj_pure(x.a)
+        return False
+
+    def _conj_cols(self, e: Int, mut cols: List[Int]):
+        var x = self.rx[e].copy()
+        if x.op == B_COL:
+            var c = Int(x.value)
+            for ex in cols:
+                if ex == c:
+                    return
+            cols.append(c)
+            return
+        if x.a >= 0:
+            self._conj_cols(x.a, cols)
+        if x.b >= 0:
+            self._conj_cols(x.b, cols)
+        for it in x.items:
+            if it >= 0:
+                self._conj_cols(it, cols)
+
+    def _collect_and_parts(self, e: Int, mut out: List[Int]):
+        if self.rx[e].op == B_AND:
+            var a = self.rx[e].a
+            var b = self.rx[e].b
+            self._collect_and_parts(a, out)
+            self._collect_and_parts(b, out)
+        else:
+            out.append(e)
+
+    def _truth_single(mut self, cond: Int) raises -> Int:
         if self.known_ok(cond) and self.may_be_unknown(cond):
             return self.known(cond, True)
         var w = self.boolean(cond)
@@ -686,6 +784,85 @@ struct _Emitter(Movable):
             self.ins(24, w.reg, w.reg, one)
             self.free(one)
         return w.reg
+
+    def truth(mut self, cond: Int) raises -> Int:
+        """A register that is 1.0 where the condition is true and 0.0 where it is false or unknown."""
+        if self.rx[cond].op == B_AND and self.guard < 0:
+            var parts = List[Int]()
+            self._collect_and_parts(cond, parts)
+            if len(parts) >= 2:
+                var all_pure = True
+                for e in parts:
+                    if not self._conj_pure(e):
+                        all_pure = False
+                        break
+                if all_pure:
+                    var p_ncols = List[Int]()
+                    var p_col0 = List[Int]()
+                    var range_cnt = Dict[Int, Int]()
+                    for e in parts:
+                        var cs = List[Int]()
+                        self._conj_cols(e, cs)
+                        p_ncols.append(len(cs))
+                        var c0 = cs[0] if len(cs) > 0 else -1
+                        p_col0.append(c0)
+                        if len(cs) == 1 and self.rx[e].op == B_CMP:
+                            var cmp_op = Int(self.rx[e].value)
+                            if cmp_op >= 20 and cmp_op <= 23:
+                                var cur = range_cnt.get(c0)
+                                range_cnt[c0] = (cur.value() if cur else 0) + 1
+                    var tiers = List[Int]()
+                    for i in range(len(parts)):
+                        var e = parts[i]
+                        var nc = p_ncols[i]
+                        var c0 = p_col0[i]
+                        var op = self.rx[e].op
+                        var t = 3
+                        if nc == 0:
+                            t = 0
+                        elif nc == 1:
+                            if op == B_CMP:
+                                var cop = Int(self.rx[e].value)
+                                if cop == 24:
+                                    t = 0
+                                elif cop >= 20 and cop <= 23:
+                                    var rc = range_cnt.get(c0)
+                                    t = 0 if (rc and rc.value() >= 2) else 1
+                                else:
+                                    t = 1
+                            elif op == B_IN:
+                                t = 0 if len(self.rx[e].items) <= 4 else 1
+                            elif op == B_ISNULL:
+                                t = 1
+                            else:
+                                t = 2
+                        tiers.append(t)
+                    # Stable insertion sort by (tier, col0) so selective single-column predicates & paired ranges run first
+                    var order = List[Int]()
+                    for i in range(len(parts)):
+                        order.append(i)
+                    for i in range(1, len(order)):
+                        var j = i
+                        while j > 0:
+                            var a = order[j - 1]
+                            var b = order[j]
+                            var swap = False
+                            if tiers[a] > tiers[b]:
+                                swap = True
+                            elif tiers[a] == tiers[b] and p_ncols[a] == 1 and p_ncols[b] == 1 and p_col0[a] > p_col0[b]:
+                                swap = True
+                            if not swap:
+                                break
+                            order[j] = a
+                            order[j - 1] = b
+                            j -= 1
+                    var acc = self._truth_single(parts[order[0]])
+                    for i in range(1, len(order)):
+                        var r = self._truth_single(parts[order[i]])
+                        self.ins(OP_AND, acc, acc, r)
+                        self.free(r)
+                    return acc
+        return self._truth_single(cond)
 
     # -- F-212: a condition over nullable columns without the 0.5 of three-valued logic ------------------------------------------------
     # `boolean()` keeps an unknown as 0.5 in a float register and `truth` compares it with 1.0 (a float compare): a program the Apple GPU's
@@ -2904,9 +3081,9 @@ def lower_sql(q: BoundQuery, plan: PhysicalPlan, var nullable: List[Bool], var p
             if wide and not v.fl:                                     # F-192: floor(v / 2^32) and v mod 2^32 summed apart: each sum is exact in int64 up to 2^31 rows
                 var c32 = e.const_i(4294967296)
                 var upper = e.tmp()
-                e.ins(OP_IDIV, upper, kept, c32)
+                e.ins(OP_IDIV, upper, kept, c32, 32)
                 var lower = e.tmp()
-                e.ins(OP_IMOD, lower, kept, c32)
+                e.ins(OP_IMOD, lower, kept, c32, 32)
                 e.free(c32)
                 var kept_hi = e.keep(upper)
                 var kept_lo = e.keep(lower)

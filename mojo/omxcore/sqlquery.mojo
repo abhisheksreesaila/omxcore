@@ -15,7 +15,7 @@ Each statement then goes to the engine as the one-SELECT statement it was before
 """
 from std.time import perf_counter_ns
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, F32_COLUMN
-from .query import OVERFLOW_MESSAGE, GPU
+from .query import OVERFLOW_MESSAGE, GPU, AUTO
 from .sql import (SqlStatement, SqlQuery, SqlExpr, SelectItem, TableRef, WinSpec, Cte, SubQuery, OrderItem, parse_query, sql_error, lower_ascii, EXPLAIN_NONE, EXPLAIN_ANALYZE,
                   SET_NONE, SET_UNION_ALL, SET_UNION, SET_INTERSECT, SET_EXCEPT, split_copy, CopyTo, CTE_AUTO, CTE_MATERIALIZED, CTE_INLINED,
                   X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, X_PARAM, JK_INNER, JK_LEFT)
@@ -25,6 +25,8 @@ from .subq import (SIDE_OUTER, side_of, Scope, scope_of, Flat, flatten, flat_sou
 from .setops import union_all
 from .planner import Planner, RulePlanner, PlannerOptions
 from .sqlexec import SqlResult, run_plain
+from .joincore import JoinKeys, normalize_keys, select_rows, gather_rows_table
+from .kernels.hashjoin_cpu import hj_build, PM_SEMI
 from .parquet import write_parquet, ZSTD, SNAPPY, UNCOMPRESSED, DEFAULT_ROW_GROUP
 from .viewkey import view_key
 from .sink import ResultSink
@@ -736,15 +738,82 @@ def run_pending[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: Sql
             k.where = and_node(k, k.where, len(k.exprs) - 1)
             reduced = True
     if not reduced and len(s.rk_joined) > 0 and len(s.rk_inner) == 0 and ci >= 0 and ki >= 0 and catalog.sources[ci].rows() * den < catalog.sources[ki].rows():
-        # F-202: D's table is joined to others (TPC-H Q2's partsupp with supplier, nation, region): the outer rows' distinct keys, when there are few, become an
-        # IN list on the key column, and the join runs over the few rows of D's table that match them
+        # Wave 3D: D's table is joined to others (e.g. Q2's partsupp with supplier/nation/region): direct presence semi-join on the inner table
+        # before the joins (works at any key cardinality, avoids building huge AST IN lists, and prunes unused columns like ps_comment).
         var parts = s.rk_joined[0].split("\x01")
         var oname = st.exprs[s.rk_outer[0]].text
         var oc = -1
         for c in range(catalog.sources[ci].table.columns()):
             if lower_ascii(catalog.sources[ci].table.name(c)) == lower_ascii(oname):
                 oc = c
-        if oc >= 0 and catalog.sources[ci].kind == SRC_TABLE and catalog.sources[ci].table.kind(oc) == INT and len(parts) == 2:     # (a Frame's base rows are not the rows it holds)
+        if (oc >= 0 and len(parts) == 2 and k.join_kind == JK_INNER and not k.is_asof
+                and catalog.sources[ci].kind == SRC_TABLE and len(catalog.sources[ci].overlay.mask) == 0 and len(catalog.sources[ci].overlay.delta) == 0):
+            var sc_k = scope_of(k, catalog)
+            var fe = find_entry(sc_k, String(parts[0]), String(parts[1]))
+            var ke = fe[0]
+            var kc = fe[1]
+            if ke >= 0 and kc >= 0:
+                var tt = _entry_table(k, ke)
+                var ti = catalog.find(tt[0])
+                var okind = catalog.sources[ci].table.kind(oc)
+                var kkind = catalog.sources[ti].table.kind(kc) if ti >= 0 else VECTOR
+                var key_compat = (okind == kkind and okind != VECTOR) or (okind == INT and kkind == DECIMAL) or (okind == DECIMAL and kkind == INT)
+                var has_ambig = False
+                if ti >= 0 and key_compat:
+                    var skip_sub = List[Bool](length=len(k.exprs), fill=False)
+                    for sub_k in k.subs:
+                        for xi in sub_k.inner:
+                            skip_sub[xi] = True
+                    for ni in range(len(k.exprs)):
+                        if k.exprs[ni].kind == X_COL and not skip_sub[ni]:
+                            if find_entry(sc_k, k.exprs[ni].text2, k.exprs[ni].text)[0] == -2:
+                                has_ambig = True
+                                break
+                if (ti >= 0 and key_compat and not has_ambig and catalog.sources[ti].kind == SRC_TABLE
+                        and len(catalog.sources[ti].overlay.mask) == 0 and len(catalog.sources[ti].overlay.delta) == 0
+                        and catalog.sources[ci].rows() * 4 < catalog.sources[ti].rows()):
+                    var has_star = False
+                    for it in k.items:
+                        if it.star:
+                            has_star = True
+                    var keep_c = List[Int]()
+                    if has_star:
+                        for c in range(catalog.sources[ti].table.columns()):
+                            keep_c.append(c)
+                    else:
+                        keep_c = _read_columns(k, sc_k, ke)
+                    var has_vec = False
+                    for c in keep_c:
+                        if catalog.sources[ti].table.kind(c) == VECTOR:
+                            has_vec = True
+                            break
+                    if not has_vec:
+                        var rkeys = JoinKeys()
+                        var bkl = List[Int](); bkl.append(oc)
+                        var pkl = List[Int](); pkl.append(kc)
+                        normalize_keys(catalog.sources[ci].table, catalog.sources[ti].table, bkl, pkl, rkeys, opts.threads)
+                        if not rkeys.verify:
+                            var rm = hj_build(rkeys.bk_addr, rkeys.bo_addr, catalog.sources[ci].rows(), opts.threads, True)
+                            var rpick = select_rows(rm, rkeys, catalog.sources[ti].rows(), PM_SEMI, opts.threads)
+                            if rpick.n * 2 < catalog.sources[ti].rows():
+                                var compact = gather_rows_table(catalog.sources[ti].table, keep_c, rpick, opts.threads)
+                                var nm = run.fresh("__t", catalog)
+                                catalog.add_table(nm, compact^.share())
+                                var shown_k = _shown(tt[0], tt[1])
+                                if ke == 0:
+                                    k.table = nm
+                                    k.table_alias = shown_k
+                                    k.table_is_file = False
+                                elif ke == 1:
+                                    k.right_table = nm
+                                    k.right_alias = shown_k
+                                    k.right_is_file = False
+                                else:
+                                    k.extra[ke - 2].name = nm
+                                    k.extra[ke - 2].alias = shown_k
+                                    k.extra[ke - 2].is_file = False
+                                reduced = True
+        if not reduced and oc >= 0 and catalog.sources[ci].kind == SRC_TABLE and catalog.sources[ci].table.kind(oc) == INT and len(parts) == 2:     # (a Frame's base rows are not the rows it holds)
             var seen = Dict[Int, Bool]()
             var vals = List[Int64]()
             var usable = True
@@ -1538,7 +1607,10 @@ def run_stages[P: Planner](mut run: QueryRun, mut catalog: Catalog, var st: SqlS
             cs.items.append(SelectItem(len(cs.exprs) - 1, String("c"), True, st.table_line, st.table_col))
             cs.where = _and_chain(cs, plain)
             var tmc = Int(perf_counter_ns())
-            var rc = run_plain(catalog, cs^, run.text, planner, opts)
+            var c_opts = opts.copy()
+            if c_opts.device == GPU:
+                c_opts.device = AUTO
+            var rc = run_plain(catalog, cs^, run.text, planner, c_opts)
             var cnt = Int(rc.table.get(0, 0))
             if cnt < inner_rows:
                 var ps = clone_shell(st)
@@ -1572,8 +1644,18 @@ def run_stages[P: Planner](mut run: QueryRun, mut catalog: Catalog, var st: SqlS
         var stage = clone_shell(st)
         stage.wins = List[WinSpec]()
         var shown = _shown(st.table, st.table_alias)
-        stage.items.append(SelectItem(-1, shown if (steps[i].d.byte_length() > 0) else String(), False, st.table_line, st.table_col, True))
         stage.table_alias = st.table_alias
+        if merge_last and not flattened:
+            var sc_s = scope_of(st, catalog)
+            var pcols = _read_columns(st, sc_s, 0)
+            var pexprs = List[Int]()
+            var pnames = List[String]()
+            for c in pcols:
+                pexprs.append(column_node(stage, sc_s.real[0][c], shown, st.table_line, st.table_col))
+                pnames.append(sc_s.real[0][c])
+            set_items(stage, pexprs, pnames)
+        else:
+            stage.items.append(SelectItem(-1, shown if (steps[i].d.byte_length() > 0) else String(), False, st.table_line, st.table_col, True))
         var w = steps[i].conj
         if i == 0:
             for p in plain:

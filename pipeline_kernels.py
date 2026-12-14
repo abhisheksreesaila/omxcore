@@ -573,8 +573,10 @@ def run_pipeline_gpu(program: PipelineProgram, columns: Union[Sequence[np.ndarra
         out_cnt = take("out_cnt", n_groups * 8)
         repro = reproducible if reproducible is not None else _reproducible_now()
         ns = (n_slots + 1) * n_groups
-        # (CUDA only: the Python path never runs on an Apple GPU, whose mode 5 would need scratch_rows' sizing)
-        block_rows = ns if ns <= 48 or (repro and ns <= REPRO_MAX_NS) else 0
+        # Ask the library for the exact mode so Python and libmxpipeline_gpu never drift on SMALL/mode thresholds.
+        # (CUDA only: the Python path never runs on an Apple GPU, whose mode 5 would need scratch_rows' sizing.)
+        mode = lib.mx_pipeline_gpu_mode(n_groups, n_slots, dp.n_regs, dp.code_ints, 1 if repro else 0)
+        block_rows = ns if mode in (0, 3, 4) else 0
         scratch = take("scratch", max(max_blocks * block_rows * 8, 8))
         ovf = take("ovf", 8)                       # the kernel sets it when an integer sum passes int64 (F-060)
         cu.h2d(ovf, np.zeros(1, dtype=np.int64))

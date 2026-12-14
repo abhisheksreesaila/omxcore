@@ -49,7 +49,7 @@ Outputs: out_vals float64[n_aggs * n_groups] (sum/min/max per agg and group),
 from std.memory.alloc import unsafe_alloc
 from std.memory import Pointer, unsafe_memset_zero
 from _fpenv import par, par_n, start_pool
-from std.sys import simd_width_of, CompilationTarget
+from std.sys import simd_width_of, CompilationTarget, prefetch, PrefetchOptions
 from std.atomic import Atomic
 from std.math import floor
 from std.ffi import external_call
@@ -390,13 +390,34 @@ def _icmp_col_t[T: DType](d: FP, addr: Int, i0: Int, n: Int, k: Int64, cmp: Int)
 def _icmp_col_run(d: FP, addr: Int, dtype: Int, i0: Int, sel: IP, use_sel: Bool, n: Int, k: Int64, cmp: Int):
     """OP_ICMPCOL: rows [i0, i0 + n) (or the rows `sel` names) of a column against k. The column's dtype is read as OP_LOADI reads it."""
     if use_sel:
-        _load_coli(d, addr, dtype, i0, sel, use_sel, n)             # the gathered rows, widened to int64, then compared in place
-        var x = _ibits(d)
-        for i in range(n):
-            var v = x[i]
-            var r = (v < k) if cmp == OP_LT else (v <= k) if cmp == OP_LE else (v > k) if cmp == OP_GT else \
-                    (v >= k) if cmp == OP_GE else (v == k) if cmp == OP_EQ else (v != k)
-            d[i] = 1.0 if r else 0.0
+        if dtype != 0 and dtype != 4:
+            var src = _lp(addr) + i0
+            if cmp == OP_LT:
+                for i in range(n):
+                    d[i] = 1.0 if src[Int(sel[i])] < k else 0.0
+            elif cmp == OP_LE:
+                for i in range(n):
+                    d[i] = 1.0 if src[Int(sel[i])] <= k else 0.0
+            elif cmp == OP_GT:
+                for i in range(n):
+                    d[i] = 1.0 if src[Int(sel[i])] > k else 0.0
+            elif cmp == OP_GE:
+                for i in range(n):
+                    d[i] = 1.0 if src[Int(sel[i])] >= k else 0.0
+            elif cmp == OP_EQ:
+                for i in range(n):
+                    d[i] = 1.0 if src[Int(sel[i])] == k else 0.0
+            else:
+                for i in range(n):
+                    d[i] = 1.0 if src[Int(sel[i])] != k else 0.0
+        else:
+            _load_coli(d, addr, dtype, i0, sel, use_sel, n)
+            var x = _ibits(d)
+            for i in range(n):
+                var v = x[i]
+                var r = (v < k) if cmp == OP_LT else (v <= k) if cmp == OP_LE else (v > k) if cmp == OP_GT else \
+                        (v >= k) if cmp == OP_GE else (v == k) if cmp == OP_EQ else (v != k)
+                d[i] = 1.0 if r else 0.0
     elif dtype == 0:
         _icmp_col_t[DType.int32](d, addr, i0, n, k, cmp)
     elif dtype == 4:
@@ -435,6 +456,19 @@ def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
             dd[i] = min(xa[i], xb[i]) if OP == OP_IMIN else max(xa[i], xb[i])
             i += 1
         return
+    comptime if OP == OP_IDIV or OP == OP_IMOD:
+        if cmp > 0 and cmp < 63:
+            var sh = Int64(cmp)
+            var m = (Int64(1) << sh) - 1
+            var i = 0
+            while i + W <= n:
+                var x = xa.load[width=W](i)
+                dd.store(i, (x >> sh) if OP == OP_IDIV else (x & m))
+                i += W
+            while i < n:
+                dd[i] = (xa[i] >> sh) if OP == OP_IDIV else (xa[i] & m)
+                i += 1
+            return
     for i in range(n):
         var x = xa[i]
         var y = xb[i]
@@ -811,22 +845,49 @@ def _iset(d: FP, a: FP, bytes: BP, off: Int, cap: Int, has_min: Int, n: Int):
         lg += 1
     var shift = UInt64(64 - lg)
     var mask = cap - 1
-    for i in range(n):
-        var x = xa[i]
-        var hit = False
-        if x == Int64.MIN:
-            hit = has_min != 0
-        else:
-            var h = Int((UInt64(x) * UInt64(0x9E3779B97F4A7C15)) >> shift)
-            while True:
-                var y = tab[h]
-                if y == x:
-                    hit = True
-                    break
-                if y == Int64.MIN:
-                    break
-                h = (h + 1) & mask
-        d[i] = 1.0 if hit else 0.0
+    if cap < 32768:
+        for i in range(n):
+            var x = xa[i]
+            var hit = False
+            if x == Int64.MIN:
+                hit = has_min != 0
+            else:
+                var h = Int((UInt64(x) * UInt64(0x9E3779B97F4A7C15)) >> shift)
+                while True:
+                    var y = tab[h]
+                    if y == x:
+                        hit = True
+                        break
+                    if y == Int64.MIN:
+                        break
+                    h = (h + 1) & mask
+            d[i] = 1.0 if hit else 0.0
+        return
+    var i = 0
+    var hs = SIMD[DType.int32, 16](0)
+    while i < n:
+        var g = min(16, n - i)
+        for j in range(g):
+            var h = Int((UInt64(xa[i + j]) * UInt64(0x9E3779B97F4A7C15)) >> shift)
+            hs[j] = Int32(h)
+            prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](tab + h)
+        for j in range(g):
+            var x = xa[i + j]
+            var hit = False
+            if x == Int64.MIN:
+                hit = has_min != 0
+            else:
+                var h = Int(hs[j])
+                while True:
+                    var y = tab[h]
+                    if y == x:
+                        hit = True
+                        break
+                    if y == Int64.MIN:
+                        break
+                    h = (h + 1) & mask
+            d[i + j] = 1.0 if hit else 0.0
+        i += g
 
 
 def _in_set(d: FP, a: FP, bytes: BP, off: Int, length: Int, lo: Int, n: Int):
@@ -985,16 +1046,14 @@ comptime HUGE = 1 << 21
 
 
 def big_alloc(n: Int) -> Int:
-    """Address of n bytes that are written right after allocation, in parallel: 2 MiB-aligned and
-    marked for transparent huge pages above 2 MiB, so first-touch faults are 512x fewer (24 threads
-    faulting 4 KiB pages serialize on the kernel's mm lock: ~25 ms for 50 MB). Free with free_big."""
+    """Address of n bytes that are written right after allocation, in parallel: 2 MiB-aligned above 2 MiB, so the kernel can back them
+    with huge pages when it has some free (THP `enabled=always`). F-256: not marked MADV_HUGEPAGE: under THP `defrag=madvise` a marked
+    region's first touch compacts memory synchronously when free 2 MiB blocks are scarce, which cost Q5's hash build 10 to 30x
+    (hashjoin_cpu.mojo `_alloc`). Free with free_big."""
     if n < HUGE:
         return Int(unsafe_alloc[UInt8](max(n, 1), alignment=64))
     var size = (n + HUGE - 1) // HUGE * HUGE
-    var b = unsafe_alloc[UInt8](size, alignment=HUGE)
-    comptime if CompilationTarget.is_linux():                         # 14 is Linux's MADV_HUGEPAGE: not Darwin's
-        _ = external_call["madvise", Int32](Int(b), size, Int32(14))
-    return Int(b)
+    return Int(unsafe_alloc[UInt8](size, alignment=HUGE))
 
 
 def free_big(a: Int):
@@ -1028,6 +1087,9 @@ struct Prog(Copyable, Movable):
     var post_reg: Int
     var nl: Int      # partial lanes per (agg, group)
     var ovf: LP      # set to 1 by any integer sum (OP_AGG_ISUM) that passes int64; the caller's flag cell
+    var n_cuts: Int  # conjunctive AND short-circuit boundaries inside pred (0..8)
+    var cut_idx: SIMD[DType.int32, 8]
+    var cut_reg: SIMD[DType.int32, 8]
 
     def __init__(out self, code: IP, consts: FP, set_bytes: BP, set_meta: LP,
                  tbl: LP, n_chunks: Int, dtypes: IP, gids: IP, n_groups: Int, has_gids: Bool, ovf: LP):
@@ -1060,10 +1122,225 @@ struct Prog(Copyable, Movable):
             self.nl = 4                     # group's rows are added must not depend on the aggregate list
         else:
             self.nl = 1
+        self.n_cuts = 0
+        self.cut_idx = SIMD[DType.int32, 8](0)
+        self.cut_reg = SIMD[DType.int32, 8](0)
+        var pc_cnt = self.n_pre if self.split else self.n_pred
+        var pc_reg = self.pre_reg if self.split else self.pred_reg
+        if pc_cnt >= 4 and pc_reg >= 0 and self.n_regs <= 64:
+            self._find_cuts(self.n_pro, pc_cnt, pc_reg)
+
+    def _find_cuts(mut self, pbase: Int, pcount: Int, target_reg: Int):
+        """Detects safe conjunctive AND short-circuit cut points across different columns in pred[0..pcount)."""
+        # Abort if any OP_FLAG appears in the predicate range (preserve exact error-flag semantics).
+        for k in range(pcount):
+            if Int(self.instr(pbase, k)[0]) == OP_FLAG:
+                return
+        var cand_cut = SIMD[DType.int32, 16](0)
+        var cand_reg = SIMD[DType.int32, 16](0)
+        var cand_and = SIMD[DType.int32, 16](0)
+        var n_cand = 0
+        var want = target_reg
+        var k = pcount - 1
+        while k >= 0 and n_cand < 16:
+            var ins = self.instr(pbase, k)
+            if Int(ins[1]) == want:
+                if Int(ins[0]) != OP_AND:
+                    break
+                var ra = Int(ins[2])
+                var rb = Int(ins[3])
+                var ka = -1
+                var kb = -1
+                var j = k - 1
+                while j >= 0 and (ka < 0 or kb < 0):
+                    var d = Int(self.instr(pbase, j)[1])
+                    if ka < 0 and d == ra:
+                        ka = j
+                    if kb < 0 and d == rb:
+                        kb = j
+                    j -= 1
+                if ka < 0 or kb < 0 or ka == kb:
+                    break
+                var early_k = ka if ka < kb else kb
+                var early_r = ra if ka < kb else rb
+                cand_cut[n_cand] = Int32(early_k + 1)
+                cand_reg[n_cand] = Int32(early_r)
+                cand_and[n_cand] = Int32(k)
+                n_cand += 1
+                want = early_r
+                k = early_k
+                continue
+            k -= 1
+        if n_cand == 0:
+            return
+        # Evaluate candidates in forward order (reverse of cand_*).
+        var seg_start = 0
+        var cur_cols = UInt64(0)
+        var post_end = self.n_pred + self.n_body
+        for idx in range(n_cand - 1, -1, -1):
+            var cut = Int(cand_cut[idx])
+            var creg = Int(cand_reg[idx])
+            var and_at = Int(cand_and[idx])
+            var next_cut = Int(cand_cut[idx - 1]) if idx > 0 else pcount
+            var seg_cols = _col_mask(self, pbase + seg_start, cut - seg_start)
+            cur_cols |= seg_cols
+            var next_cols = _col_mask(self, pbase + cut, next_cut - cut)
+            # Only cut when the next segment introduces a new column (keep same-column range bounds in one SIMD pass).
+            if cur_cols == 0 or (next_cols & ~cur_cols) == 0:
+                continue
+            # Safety: no register written (non-const) in [0, cut) other than creg may be read before overwrite after cut;
+            # and creg itself must only be read by `and_at` before overwrite.
+            var written = UInt64(0)
+            for j in range(cut):
+                var ins_j = self.instr(pbase, j)
+                var op_j = Int(ins_j[0])
+                if op_j != OP_LOAD_CONST:
+                    var d_j = Int(ins_j[1])
+                    if d_j >= 0 and d_j < 64:
+                        written |= UInt64(1) << UInt64(d_j)
+            if creg >= 0 and creg < 64:
+                written &= ~(UInt64(1) << UInt64(creg))
+            var over = UInt64(0)
+            var creg_over = False
+            var safe = True
+            for j in range(cut, post_end):
+                var ins_j = self.instr(pbase, j)
+                var op_j = Int(ins_j[0])
+                var rmask = _read_reg_mask(op_j, ins_j)
+                if (rmask & written & ~over) != 0:
+                    safe = False
+                    break
+                if (not creg_over) and creg >= 0 and creg < 64 and ((rmask >> UInt64(creg)) & 1) != 0:
+                    if j != and_at:
+                        safe = False
+                        break
+                var d_j = Int(ins_j[1])
+                if d_j >= 0 and d_j < 64:
+                    over |= UInt64(1) << UInt64(d_j)
+                    if d_j == creg:
+                        creg_over = True
+            if safe:
+                for a in range(self.n_aggs):
+                    var ins_a = self.instr(self.n_pro + self.n_pred + self.n_body, a)
+                    var ra = Int(ins_a[2])
+                    if ra >= 0 and ra < 64:
+                        if (((written & ~over) >> UInt64(ra)) & 1) != 0:
+                            safe = False
+                            break
+                        if (not creg_over) and ra == creg:
+                            safe = False
+                            break
+            if safe and self.n_cuts < 8:
+                self.cut_idx[self.n_cuts] = Int32(cut)
+                self.cut_reg[self.n_cuts] = Int32(creg)
+                self.n_cuts += 1
+                seg_start = cut
+                cur_cols = 0
 
     @always_inline
     def instr(self, base: Int, k: Int) -> IP:
         return self.code + (HDR + (base + k) * 5)
+
+
+@always_inline
+def _read_reg_mask(op: Int, ins: IP) -> UInt64:
+    """Bitmask of register indices read by instruction `ins`."""
+    if op == OP_LOAD_COL or op == OP_LOADI or op == OP_LOAD_CONST or op == OP_ICMPCOL or op == OP_CMPC or op == OP_STR or op == OP_ISNULL or op == OP_ROWID:
+        return 0
+    if op == OP_NOT or op == OP_FLOOR or op == OP_F32 or op == OP_F2I or op == OP_I2F or op == OP_IN_SET or op == OP_TAB or op == OP_ISET or op == OP_FLAG:
+        var r2 = Int(ins[2])
+        return (UInt64(1) << UInt64(r2)) if (r2 >= 0 and r2 < 64) else 0
+    var m = UInt64(0)
+    var r2 = Int(ins[2])
+    var r3 = Int(ins[3])
+    if r2 >= 0 and r2 < 64:
+        m |= UInt64(1) << UInt64(r2)
+    if r3 >= 0 and r3 < 64:
+        m |= UInt64(1) << UInt64(r3)
+    if op == OP_SELECT or op == OP_BETWEEN:
+        var r4 = Int(ins[4])
+        if r4 >= 0 and r4 < 64:
+            m |= UInt64(1) << UInt64(r4)
+    return m
+
+
+def _col_mask(p: Prog, base: Int, count: Int) -> UInt64:
+    """Bitmask of table column indices (< 64) read by instructions [base, base + count)."""
+    var m = UInt64(0)
+    for k in range(count):
+        var ins = p.instr(base, k)
+        var op = Int(ins[0])
+        if op == OP_LOAD_COL or op == OP_LOADI or op == OP_ICMPCOL or op == OP_CMPC or op == OP_STR or op == OP_ISNULL:
+            var c = Int(ins[2])
+            if c >= 0 and c < 64:
+                m |= UInt64(1) << UInt64(c)
+    return m
+
+
+@always_inline
+def _run_pred_staged(p: Prog, regs: FP, cols: LP, pbase: Int, pcount: Int, target_reg: Int,
+                     i0: Int, sel: IP, use_sel: Bool, n: Int) -> Int:
+    """Evaluates pred[0..pcount) with adaptive conjunctive AND short-circuiting across columns."""
+    if p.n_cuts == 0:
+        _run_ops(p, regs, cols, pbase, pcount, i0, sel, use_sel, n)
+        var pr0 = regs + target_reg * VEC
+        var kk0 = 0
+        if use_sel:
+            for j in range(n):
+                sel[kk0] = sel[j]
+                kk0 += 1 if pr0[j] != 0.0 else 0
+        else:
+            for j in range(n):
+                sel[kk0] = Int32(j)
+                kk0 += 1 if pr0[j] != 0.0 else 0
+        return kk0
+    var nsel = n
+    var us = use_sel
+    var seg_start = 0
+    var sparse_lim = n >> 2    # switch from contiguous SIMD to indirect sel[] at <= 25% selectivity to skip reading remaining columns
+    for s in range(p.n_cuts):
+        var cut = Int(p.cut_idx[s])
+        var creg = Int(p.cut_reg[s])
+        _run_ops(p, regs, cols, pbase + seg_start, cut - seg_start, i0, sel, us, nsel)
+        var pr = regs + creg * VEC
+        if us:
+            var kk = 0
+            for j in range(nsel):
+                sel[kk] = sel[j]
+                kk += 1 if pr[j] != 0.0 else 0
+            nsel = kk
+            if nsel == 0:
+                return 0
+            for j in range(nsel):
+                pr[j] = 1.0
+        else:
+            var hits = 0
+            for j in range(nsel):
+                hits += 1 if pr[j] != 0.0 else 0
+            if hits == 0:
+                return 0
+            if hits <= sparse_lim:
+                var kk = 0
+                for j in range(nsel):
+                    sel[kk] = Int32(j)
+                    kk += 1 if pr[j] != 0.0 else 0
+                nsel = kk
+                us = True
+                for j in range(nsel):
+                    pr[j] = 1.0
+        seg_start = cut
+    _run_ops(p, regs, cols, pbase + seg_start, pcount - seg_start, i0, sel, us, nsel)
+    var pr = regs + target_reg * VEC
+    var kk = 0
+    if us:
+        for j in range(nsel):
+            sel[kk] = sel[j]
+            kk += 1 if pr[j] != 0.0 else 0
+    else:
+        for j in range(nsel):
+            sel[kk] = Int32(j)
+            kk += 1 if pr[j] != 0.0 else 0
+    return kk
 
 
 def _run_ops(p: Prog, regs: FP, cols: LP, base: Int, count: Int, i0: Int, sel: IP,
@@ -1132,9 +1409,9 @@ def _run_ops(p: Prog, regs: FP, cols: LP, base: Int, count: Int, i0: Int, sel: I
             var ra = regs + Int(ins[2]) * VEC
             var rb = regs + Int(ins[3]) * VEC
             if op == OP_IDIV:
-                _int_op2[OP_IDIV](d, ra, rb, 0, n, p.ovf)
+                _int_op2[OP_IDIV](d, ra, rb, Int(ins[4]), n, p.ovf)
             elif op == OP_IMOD:
-                _int_op2[OP_IMOD](d, ra, rb, 0, n, p.ovf)
+                _int_op2[OP_IMOD](d, ra, rb, Int(ins[4]), n, p.ovf)
             elif op == OP_IMIN:
                 _int_op2[OP_IMIN](d, ra, rb, 0, n, p.ovf)
             elif op == OP_IMAX:
@@ -1249,6 +1526,53 @@ def _accumulate(p: Prog, regs: FP, gp: IP, n: Int, pv: FP, pc: LP):
                 j += 1
         return
     var lm = NL - 1
+    if NL == 1:
+        for j in range(n):
+            var g = Int(gp[j])
+            if g >= 0 and g < G:
+                pc[g] += 1
+        for a in range(A):
+            var ins = p.instr(p.n_pro + p.n_pred + p.n_body, a)
+            var kind = Int(ins[0])
+            var r = regs + Int(ins[2]) * VEC
+            var base = pv + a * G
+            if kind == OP_AGG_SUM:
+                for j in range(n):
+                    var g = Int(gp[j])
+                    if g >= 0 and g < G:
+                        base[g] += r[j]
+            elif kind == OP_AGG_ISUM:
+                var ib = _ibits(base)
+                var ir = _ibits(r)
+                var ov = Int64(0)
+                for j in range(n):
+                    var g = Int(gp[j])
+                    if g >= 0 and g < G:
+                        var x = ib[g]
+                        var y = ir[j]
+                        var s = x + y
+                        ov |= (x ^ s) & (y ^ s)
+                        ib[g] = s
+                if ov < 0:
+                    p.ovf[0] = 1
+            elif _is_iext(kind):
+                var xb = _ibits(base)
+                var xr = _ibits(r)
+                for j in range(n):
+                    var g = Int(gp[j])
+                    if g >= 0 and g < G:
+                        xb[g] = _iext(kind, xb[g], xr[j])
+            elif kind == OP_AGG_MIN:
+                for j in range(n):
+                    var g = Int(gp[j])
+                    if g >= 0 and g < G:
+                        base[g] = min(base[g], r[j])
+            else:
+                for j in range(n):
+                    var g = Int(gp[j])
+                    if g >= 0 and g < G:
+                        base[g] = max(base[g], r[j])
+        return
     for j in range(n):
         var g = Int(gp[j])
         if g >= 0 and g < G:
@@ -1265,11 +1589,19 @@ def _accumulate(p: Prog, regs: FP, gp: IP, n: Int, pv: FP, pc: LP):
                     base[g * NL + (j & lm)] += r[j]
         elif kind == OP_AGG_ISUM:
             var ib = _ibits(base)
+            var ir = _ibits(r)
+            var ov = Int64(0)
             for j in range(n):
                 var g = Int(gp[j])
                 if g >= 0 and g < G:
-                    var q = ib + (g * NL + (j & lm))
-                    q[0] = _iadd(q[0], _ibits(r)[j], p.ovf)
+                    var idx = g * NL + (j & lm)
+                    var x = ib[idx]
+                    var y = ir[j]
+                    var s = x + y
+                    ov |= (x ^ s) & (y ^ s)
+                    ib[idx] = s
+            if ov < 0:
+                p.ovf[0] = 1
         elif _is_iext(kind):
             var xb = _ibits(base)
             var xr = _ibits(r)
@@ -1532,12 +1864,7 @@ def _process_range[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                     if (pre or split) and not first_round:
                         nsel = front(k, i0, n, sel, ws)               # (a later round of the same block: the rows are the front stage's own)
                     elif pre or split:
-                        _run_ops(p, regs, cols, p.n_pro, p.n_pre if split else p.n_pred, i0, sel, False, n)
-                        var pr0 = regs + (p.pre_reg if split else p.pred_reg) * VEC
-                        var kk0 = 0
-                        for i in range(n):
-                            sel[kk0] = Int32(i)
-                            kk0 += 1 if pr0[i] != 0.0 else 0
+                        var kk0 = _run_pred_staged(p, regs, cols, p.n_pro, p.n_pre if split else p.n_pred, p.pre_reg if split else p.pred_reg, i0, sel, False, n)
                         nsel = front(k, i0, kk0 | FRONT_PRESEL, sel, ws) if kk0 > 0 else 0
                     else:
                         nsel = front(k, i0, n, sel, ws)
@@ -1556,23 +1883,11 @@ def _process_range[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                         nsel = kk
                         use_sel = nsel < n
                     elif nsel > 0 and p.pred_reg >= 0 and not pre:
-                        _run_ops(p, regs, bcols, p.n_pro, p.n_pred, i0, sel, use_sel, nsel)
-                        var pr = regs + p.pred_reg * VEC
-                        var kk = 0
-                        for j in range(nsel):
-                            sel[kk] = sel[j] if use_sel else Int32(j)
-                            kk += 1 if pr[j] != 0.0 else 0
-                        nsel = kk
-                        use_sel = nsel < n
+                        nsel = _run_pred_staged(p, regs, bcols, p.n_pro, p.n_pred, p.pred_reg, i0, sel, use_sel, nsel)
+                        use_sel = use_sel or (nsel < n)
                 else:
                     if p.pred_reg >= 0:
-                        _run_ops(p, regs, cols, p.n_pro, p.n_pred, i0, sel, False, n)
-                        var pr = regs + p.pred_reg * VEC
-                        var kk = 0
-                        for i in range(n):
-                            sel[kk] = Int32(i)
-                            kk += 1 if pr[i] != 0.0 else 0
-                        nsel = kk
+                        nsel = _run_pred_staged(p, regs, cols, p.n_pro, p.n_pred, p.pred_reg, i0, sel, False, n)
                         use_sel = nsel < n
                 if nsel > 0:
                     _run_ops(p, regs, bcols, p.n_pro + p.n_pred, p.n_body, i0, sel, use_sel, nsel)

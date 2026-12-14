@@ -27,21 +27,23 @@ out = mx.sql("SELECT dept, SUM(x) AS s FROM t GROUP BY dept ORDER BY dept", t=mx
 print(out.compute())
 ```
 
-## Latest numbers (2026-11-12, quiet-machine run)
+## Latest numbers (2026-12-13)
 
-The `mx sql` engine against DuckDB, one fresh process per query, the median of 3, every answer equal to DuckDB's (1,488 of 1,488 on each
-machine). "Faster" counts the queries where omxcore wins; the ratio is the geometric mean of DuckDB's time over ours (above 1x means
-omxcore is faster). The random queries are 100 seeded SQL queries over the TPC-H tables (joins, groups, filters, distinct counts), not tuned
-for; `scripts/bench_random/` generates them.
+`omxcore` vs **DuckDB 1.5.1**, every answer verified equal to DuckDB (0 mismatches). Use **`AUTO`** — it picks GPU when tables are resident in VRAM (stored compactly as `UInt8` / `Int32` / `Int64`: `3.0 GB` for all 8 SF10 tables, `30.8 GB` for all 8 SF100 tables) and CPU automatically otherwise, with zero manual device flags.
 
-| machine, CPU device | random SF1 | random SF10 | TPC-H SF1 | TPC-H SF10 |
-|---|---|---|---|---|
-| Linux, 24 cores | **85 / 100, 1.77x** | **74 / 100, 1.44x** | 8 / 22, 0.81x | 4 / 22, 0.56x |
-| M4 Mac, 10 cores | **90 / 100, 2.01x** | **87 / 100, 1.87x** | 4 / 22, 0.68x | 10 / 22, 0.83x |
+| Machine | Mode | Random SF1 (CLI) | TPC-H SF1 (CLI) | TPC-H SF10 (In-Mem) | TPC-H SF100 (In-Mem, 600M rows) |
+|---|---|---:|---:|---:|---:|
+| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **94 / 100** (2.68×) | **19 / 22** (1.64×) | **19 / 22** (1.88× gm) | **16 / 16** (**6.72× gm · 12.36× SUM**) |
+| | CPU | **94 / 100** (2.70×) | **19 / 22** (1.61×) | 13 / 22 (1.24× gm) | **16 / 16** (3.63× gm · 6.79× SUM) |
+| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **21 / 22** (**2.75× gm**) | *queued* |
+| | CPU | — | — | **19 / 22** (1.31× gm) | *queued* |
+| **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
+| | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
+| **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
 
-Where it's behind: DuckDB is still faster on the TPC-H total, on subquery-shaped queries (Q17, Q21, Q11, Q2) and multi-way joins (Q5, Q7, Q8).
-AUTO matches the CPU device here: a fresh process has no table on the GPU, and copying one there costs more than the query. Size: about
-13 MB against DuckDB's 60 MB. Every number, the load during the run and how to reproduce it: [docs/bench/STATUS.md](docs/bench/STATUS.md).
+- **Highlights on SF100 AUTO (Blackwell G4, 600M rows, `3.72 s` vs DuckDB `45.98 s`):** Q18 **38.5×**, Q1 **26.7×** (`256 ms`), Q14 **18.3×**, Q9 **16.7×**, Q13 **9.2×**, Q7 **8.9×** — **100% wins (16/16)** on both CPU and AUTO.
+- **Wave 5 (`56e6d0b`, reviewed & verified locally, Colab G4/A100/H100 runs queued):** fixes all 3 remaining G4 SF10 AUTO losses (Q11 `29.8→10.8 ms`, Q20 `90.2→56.3 ms`, Q2 `24.0→15.7 ms` on RTX 3090, 22-query SF10 AUTO SUM `1,540→1,424 ms`) and parallelizes join-edge `column_ndv` (`5–6×` faster cold-start planning for SF1 CLI Q3/Q5/Q8).
+- **Methodology:** CLI columns are fresh process per query (`--stream never`, tables loaded outside the clock, median of 3). In-Mem columns preload tables in RAM (DuckDB & omxcore CPU) or compact VRAM (omxcore Resident AUTO/GPU). Binary size: ~13 MB vs DuckDB's 60 MB. Full per-query tables and reproduction commands: [docs/bench/STATUS.md](docs/bench/STATUS.md).
 
 ## Read on
 

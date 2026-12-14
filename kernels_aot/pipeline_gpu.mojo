@@ -52,6 +52,7 @@ Build:
 
 from max.gpu.host import DeviceContext
 from std.math import ceildiv, floor
+from std.bit import pop_count
 from max.gpu import thread_idx, block_idx, grid_dim, barrier
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.memory import AddressSpace, external_memory
@@ -70,9 +71,11 @@ comptime APPLE_GPU = has_apple_gpu_accelerator() or is_defined["OMXCORE_APPLE_GP
 comptime WORD = DType.int64 if APPLE_GPU else F64
 comptime SMEM_LIMIT: Int = (32 if APPLE_GPU else 48) * 1024     # dynamic shared memory per block: Apple 32 KB, NVIDIA 48 KB
 comptime BLOCK: Int = 256
-comptime SMALL: Int = 48            # per-thread accumulators (mode 0)
+comptime SMALL: Int = 96            # per-thread accumulators (mode 0; covers wide 128-bit sums like TPC-H Q1)
 comptime HDR: Int = 16
 comptime MAX_CONSTS: Int = 64
+comptime MAX_LOCAL_REGS: Int = 48   # per-thread local register file (0 bytes of SMEM for modes 0..3)
+comptime MAX_SMEM_COLS: Int = 64    # cached column base pointers & dtypes in SMEM
 comptime WARPS: Int = BLOCK // 32
 comptime LIM53 = Int64(1) << 53         # an int64 value outside +-2^53 is not exact as a double
 comptime REPRO_MAX_NS: Int = 4096   # most (slots + 1) * groups the ordered mode holds (pipeline_kernels.REPRO_MAX_NS)
@@ -114,12 +117,16 @@ comptime OP_IMOD = 43           #   floor //, Mojo's Int64 %, x // 0 = x % 0 = 0
 comptime OP_IMIN = 44           #   INT64_MIN // -1 sets *ovf
 comptime OP_IMAX = 45
 comptime OP_ICMP = 46           # 1.0 / 0.0 float register: a <cmp in operand c> b
+comptime OP_TAB = 47            # dst = table[a - lo] (int64 bits out, 0 outside)
+comptime OP_ISET = 48           # dst = 1.0 if int64 in hash set s else 0.0
+comptime OP_FLAG = 49           # *ovf = 1 if a != 0
 comptime OP_AGG_SUM = 50
 comptime OP_AGG_MIN = 51
 comptime OP_AGG_MAX = 52
 comptime OP_AGG_ISUM = 53       # sum of an "int" register in int64 (F-060, F-060b): the slot's float64 word holds int64 bits
 comptime OP_AGG_IMIN = 54       # min / max of an "int" register in int64 (F-060c): the slot's float64 word holds int64 bits
 comptime OP_AGG_IMAX = 55
+comptime OP_ICMPCOL = 56        # fused load+icmp against int64 constant
 
 comptime SH = AddressSpace.SHARED
 # Device memory reached through an address passed as an integer: on an Apple GPU a pointer made from an integer must
@@ -251,17 +258,11 @@ def _iadd_value[W: DType](a: Scalar[W], v: Scalar[W], ovf: LP) -> Scalar[W]:
 
 @always_inline
 def _imul_ovf(x: Int64, y: Int64) -> Bool:
-    """Does x * y pass int64? Both inside [-2^31, 2^31) cannot; otherwise exact (divide back, after the two
-    quotients that trap)."""
+    """Does x * y pass int64? Both inside [-2^31, 2^31) cannot; otherwise exact 128-bit product (no 64-bit GPU division)."""
     if ((x + 2147483648) | (y + 2147483648)) >> 32 == 0:
         return False
-    if x == 0 or y == 0:
-        return False
-    if x == -1:
-        return y == Int64.MIN
-    if y == -1:
-        return x == Int64.MIN
-    return (x * y) // x != y
+    var prod = Int128(x) * Int128(y)
+    return prod != Int128(x * y)
 
 
 @always_inline
@@ -287,13 +288,14 @@ def _bp(addr: Int) -> BP:
 
 @always_inline
 def _load(addr: Int, dtype: Int, row: Int) -> Float64:
-    if dtype == 2:
+    var d = dtype & 255
+    if d == 2:
         return Pointer[Float32, MutUntrackedOrigin, address_space=KAS](unsafe_from_address=addr)[row].cast[F64]()
-    elif dtype == 0:
+    elif d == 0:
         return _ip(addr)[row].cast[F64]()
-    elif dtype == 3:
+    elif d == 3:
         return _fp(addr)[row]
-    elif dtype == 1:
+    elif d == 1:
         return _lp(addr)[row].cast[F64]()
     else:
         return _bp(addr)[row].cast[F64]()
@@ -302,9 +304,10 @@ def _load(addr: Int, dtype: Int, row: Int) -> Float64:
 @always_inline
 def _load_i[W: DType = F64](addr: Int, dtype: Int, row: Int) -> Scalar[W]:
     """OP_LOADI: the column value widened to int64, as the bits of the register's word."""
-    if dtype == 0:
+    var d = dtype & 255
+    if d == 0:
         return _word_of[W](_ip(addr)[row].cast[DType.int64]())
-    elif dtype == 4:
+    elif d == 4:
         return _word_of[W](_bp(addr)[row].cast[DType.int64]())
     return _word_of[W](_lp(addr)[row])               # 1: int64, 8: int64 read only here (exact past 2^53)
 
@@ -370,14 +373,15 @@ def _cmp_i(cmp: Int, x: Int64, t: Int64) -> Bool:
 @always_inline
 def _cmpc(addr: Int, dtype: Int, row: Int, thr: Float64, cmp: Int, na: Bool) -> Float64:
     """column[row] <cmp> thr in the column's own type (thr was rounded on the host)."""
-    if dtype == 2:
+    var d = dtype & 255
+    if d == 2:
         var x = Pointer[Float32, MutUntrackedOrigin, address_space=KAS](unsafe_from_address=addr)[row]
         return _b(_cmp_f(cmp, x, thr.cast[DType.float32](), na))
-    elif dtype == 0:
+    elif d == 0:
         return _b(_cmp_i(cmp, _ip(addr)[row].cast[DType.int64](), Int64(thr)))
-    elif dtype == 3:
+    elif d == 3:
         return _b(_cmp_d(cmp, _fp(addr)[row], thr, na))
-    elif dtype == 1:
+    elif d == 1:
         return _b(_cmp_i(cmp, _lp(addr)[row], Int64(thr)))
     return _b(_cmp_i(cmp, _bp(addr)[row].cast[DType.int64](), Int64(thr)))
 
@@ -601,28 +605,88 @@ def _run[RPT: Int, B: Int](
                     var y = _i64_of(b[k * B])
                     if op == OP_IDIV:
                         var q = Int64(0)
-                        if y == -1 and x == Int64.MIN:
+                        if cmp > 0 and cmp < 63:
+                            q = x >> Int64(cmp)
+                        elif y == -1 and x == Int64.MIN:
                             ovf[0] = 1
                             q = x
                         elif y != 0:
                             q = x // y
                         d[k * B] = _word_of(q)
                     elif op == OP_IMOD:
-                        d[k * B] = _word_of(0 if y == 0 or y == -1 else x % y)
+                        if cmp > 0 and cmp < 63:
+                            d[k * B] = _word_of(x & ((Int64(1) << Int64(cmp)) - 1))
+                        else:
+                            d[k * B] = _word_of(0 if y == 0 or y == -1 else x % y)
                     elif op == OP_IMIN:
                         d[k * B] = _word_of(min(x, y))
                     elif op == OP_IMAX:
                         d[k * B] = _word_of(max(x, y))
                     else:
                         d[k * B] = _b(_cmp_i(cmp, x, y))
+        elif op == OP_TAB:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var length = UInt64(Int(set_meta[s * 3 + 1]))
+            var lo = set_meta[s * 3 + 2]
+            var tab = _lp(Int(set_bytes) + off)
+            var a = regs + Int(ins[2]) * TILE + tid
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0:
+                    var dk = _i64_of(a[k * B]) - lo
+                    d[k * B] = _word_of(tab[Int(dk)] if UInt64(dk) < length else Int64(0))
+        elif op == OP_ISET:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var cap = Int(set_meta[s * 3 + 1])
+            var has_min = Int(set_meta[s * 3 + 2])
+            var tab = _lp(Int(set_bytes) + off)
+            var lg = 0
+            while (1 << lg) < cap:
+                lg += 1
+            var shift = UInt64(64 - lg)
+            var cmask = cap - 1
+            var a = regs + Int(ins[2]) * TILE + tid
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0:
+                    var x = _i64_of(a[k * B])
+                    var hit = False
+                    if x == Int64.MIN:
+                        hit = has_min != 0
+                    else:
+                        var h = Int((UInt64(x) * UInt64(0x9E3779B97F4A7C15)) >> shift)
+                        while True:
+                            var y = tab[h]
+                            if y == x:
+                                hit = True
+                                break
+                            if y == Int64.MIN:
+                                break
+                            h = (h + 1) & cmask
+                    d[k * B] = _b(hit)
+        elif op == OP_FLAG:
+            var a = regs + Int(ins[2]) * TILE + tid
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0 and _nz(a[k * B]):
+                    ovf[0] = 1
+        elif op == OP_ICMPCOL:
+            var c = Int(ins[2])
+            var addr = Int(cols[c])
+            var dt = Int(dts[c])
+            var thr = _i64_of(consts[Int(ins[3])])
+            var cmp = Int(ins[4])
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0:
+                    var x = _i64_of(_load_i(addr, dt, row_base + tid + k * B))
+                    d[k * B] = _b(_cmp_i(cmp, x, thr))
 
 
 comptime SLP = Pointer[Int64, MutUntrackedOrigin, address_space=SH]
 
 
 def _run_int[RPT: Int, B: Int](
-    code: SIP, base: Int, count: Int, regs: SLP, consts: SLP, cols: LP, dts: IP, tid: Int, row_base: Int, mask: Int,
-    ovf: LP,
+    code: SIP, base: Int, count: Int, regs: SLP, consts: SLP, cols: LP, dts: IP,
+    set_bytes: BP, set_meta: LP, tid: Int, row_base: Int, mask: Int, ovf: LP,
 ):
     """`_run` on an Int64 word (Apple's GPU, F-183): the integer instructions of the Mojo API's programs, with the same
     results and overflow rules; booleans are 0 / 1. A float instruction (the host never sends one, see
@@ -710,20 +774,80 @@ def _run_int[RPT: Int, B: Int](
                     var y = b[k * B]
                     if op == OP_IDIV:
                         var q = Int64(0)
-                        if y == -1 and x == Int64.MIN:
+                        if cmp > 0 and cmp < 63:
+                            q = x >> Int64(cmp)
+                        elif y == -1 and x == Int64.MIN:
                             ovf[0] = 1
                             q = x
                         elif y != 0:
                             q = x // y
                         d[k * B] = q
                     elif op == OP_IMOD:
-                        d[k * B] = 0 if y == 0 or y == -1 else x % y
+                        if cmp > 0 and cmp < 63:
+                            d[k * B] = x & ((Int64(1) << Int64(cmp)) - 1)
+                        else:
+                            d[k * B] = 0 if y == 0 or y == -1 else x % y
                     elif op == OP_IMIN:
                         d[k * B] = min(x, y)
                     elif op == OP_IMAX:
                         d[k * B] = max(x, y)
                     else:
                         d[k * B] = Int64(1) if _cmp_i(cmp, x, y) else Int64(0)
+        elif op == OP_TAB:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var length = UInt64(Int(set_meta[s * 3 + 1]))
+            var lo = set_meta[s * 3 + 2]
+            var tab = _lp(Int(set_bytes) + off)
+            var a = regs + Int(ins[2]) * TILE + tid
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0:
+                    var dk = a[k * B] - lo
+                    d[k * B] = tab[Int(dk)] if UInt64(dk) < length else Int64(0)
+        elif op == OP_ISET:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var cap = Int(set_meta[s * 3 + 1])
+            var has_min = Int(set_meta[s * 3 + 2])
+            var tab = _lp(Int(set_bytes) + off)
+            var lg = 0
+            while (1 << lg) < cap:
+                lg += 1
+            var shift = UInt64(64 - lg)
+            var cmask = cap - 1
+            var a = regs + Int(ins[2]) * TILE + tid
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0:
+                    var x = a[k * B]
+                    var hit = False
+                    if x == Int64.MIN:
+                        hit = has_min != 0
+                    else:
+                        var h = Int((UInt64(x) * UInt64(0x9E3779B97F4A7C15)) >> shift)
+                        while True:
+                            var y = tab[h]
+                            if y == x:
+                                hit = True
+                                break
+                            if y == Int64.MIN:
+                                break
+                            h = (h + 1) & cmask
+                    d[k * B] = Int64(1) if hit else Int64(0)
+        elif op == OP_FLAG:
+            var a = regs + Int(ins[2]) * TILE + tid
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0 and a[k * B] != 0:
+                    ovf[0] = 1
+        elif op == OP_ICMPCOL:
+            var c = Int(ins[2])
+            var addr = Int(cols[c])
+            var dt = Int(dts[c])
+            var thr = consts[Int(ins[3])]
+            var cmp = Int(ins[4])
+            comptime for k in range(RPT):
+                if (mask >> k) & 1 != 0:
+                    var x = _load_i[DType.int64](addr, dt, row_base + tid + k * B)
+                    d[k * B] = Int64(1) if _cmp_i(cmp, x, thr) else Int64(0)
         else:
             ovf[0] = 1                                   # a float instruction: not on an Int64 word
 
@@ -738,11 +862,22 @@ def _run_w[RPT: Int, B: Int, W: DType](
         _run[RPT, B](code, base, count, rebind[SFP](regs), rebind[SFP](consts), cols, dts, set_bytes, set_meta, tid,
                      row_base, mask, ovf)
     else:
-        _run_int[RPT, B](code, base, count, rebind[SLP](regs), rebind[SLP](consts), cols, dts, tid, row_base, mask, ovf)
+        _run_int[RPT, B](code, base, count, rebind[SLP](regs), rebind[SLP](consts), cols, dts, set_bytes, set_meta, tid, row_base, mask, ovf)
+
+
+@always_inline
+def _col_addr(c: Int, n_cached: Int, sm_cols: SLP, cols: LP) -> Int:
+    return Int(sm_cols[c]) if c < n_cached else Int(cols[c])
+
+
+@always_inline
+def _col_dt(c: Int, n_cached: Int, sm_dts: SIP, dts: IP) -> Int:
+    return Int(sm_dts[c]) if c < n_cached else Int(dts[c])
 
 
 comptime INT_WORD_OPS: List[Int] = [OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_F2I, OP_AND, OP_OR, OP_NOT,
-                                    OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP]
+                                    OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP,
+                                    OP_TAB, OP_ISET, OP_FLAG, OP_ICMPCOL]
 
 
 def int_word_program_ok(code: List[Int32], n_ins: Int, agg_base: Int) -> Bool:
@@ -801,13 +936,15 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     var G = n_groups
     var A = n_slots
 
-    # dynamic shared memory: [register file | constants | warp partials | program]
+    var ns = (A + 1) * G
+    # dynamic shared memory: [register file | constants | sm_cols | warp partials | accs | sm_dts | program]
     # sized at launch by _smem_bytes; bound: SMEM_LIMIT (run_pipeline_gpu refuses a larger launch with -5)
     var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
     var regs = smem
     var consts = smem + n_regs * TILE
-    var wpart = consts + MAX_CONSTS
-    var accs = wpart + NWARPS * SMALL     # per-thread accumulators in shared memory (mode 3)
+    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var wpart = consts + MAX_CONSTS + MAX_SMEM_COLS
+    var accs = wpart + (NWARPS * ns if (mode == 0 or mode == 3) else 0)     # per-thread accumulators in shared memory (mode 3)
     var acc_words = (n_slots + 1) * n_groups * B if mode == 3 else ((n_slots + 1) * n_groups if (mode == 1 or mode == 4) else 0)
     var tg = (accs + acc_words).bitcast[Int32]()      # mode 4: this tile's group id per row (-1: not counted)
     if mode == 4:
@@ -815,7 +952,10 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     comptime if W != F64:
         if mode == 5:
             acc_words += TILE // 2
-    var code = (accs + acc_words).bitcast[Int32]()
+    var sm_dts = (accs + acc_words).bitcast[Int32]()
+    var code = sm_dts + MAX_SMEM_COLS
+    var cols = _lp(cols_a)
+    var dts = _ip(dtypes_a)
     var i = tid
     while i < code_ints:
         code[i] = _ip(code_a)[i]
@@ -830,9 +970,14 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     var n_pred = Int(code[3])
     var n_body = Int(code[4])
     var pred_reg = Int(code[6])
+    var n_cached = min(Int(code[7]), MAX_SMEM_COLS)
+    i = tid
+    while i < n_cached:
+        sm_cols[i] = cols[i]
+        sm_dts[i] = dts[i]
+        i += B
+    barrier()
     var agg_base = n_pro + n_pred + n_body
-    var cols = _lp(cols_a)
-    var dts = _ip(dtypes_a)
     var set_bytes = _bp(set_bytes_a)
     var set_meta = _lp(set_meta_a)
     var keyed = gids_a == -1                     # keyed mode (F-137): the group id comes from register 0 of the body
@@ -845,7 +990,6 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     _run_w[RPT, B, W](code, 0, n_pro, regs, consts, cols, dts, set_bytes, set_meta, tid, 0, all_rows, ovf)
 
     var acc = stack_allocation[SMALL, Scalar[W]]()
-    var ns = (A + 1) * G
     if mode == 0:
         for a in range(A):
             var init = _ident[W](Int(code[HDR + (agg_base + a) * 5]))
@@ -1076,16 +1220,18 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
                 kind = Int(code[HDR + (agg_base + s_ // G) * 5])
             var w = _warp_reduce(kind, acc[s_] if mode == 0 else accs[s_ * B + tid], ovf)
             if lane == 0:
-                wpart[warp * SMALL + s_] = w
+                wpart[warp * ns + s_] = w
         barrier()
-        if tid < ns:
+        var j = tid
+        while j < ns:
             var kind = OP_AGG_SUM
-            if tid < A * G:
-                kind = Int(code[HDR + (agg_base + tid // G) * 5])
-            var r = wpart[tid]
+            if j < A * G:
+                kind = Int(code[HDR + (agg_base + j // G) * 5])
+            var r = wpart[j]
             for w in range(1, NWARPS):
-                r = _combine(kind, r, wpart[w * SMALL + tid], ovf)
-            _wp[W](scratch_a)[Int(block_idx.x) * ns + tid] = r
+                r = _combine(kind, r, wpart[w * ns + j], ovf)
+            _wp[W](scratch_a)[Int(block_idx.x) * ns + j] = r
+            j += B
     else:
         comptime if W == F64:
             var faccs = rebind[SFP](accs)
@@ -1228,6 +1374,10 @@ def _rows_per_thread(n_regs: Int, n_groups: Int, n_slots: Int) -> Int:
     return 2 if (n_regs <= 6 and n_groups == 1 and n_slots <= 2) else 1
 
 
+def _rpt_for(mode: Int, n_regs: Int, n_groups: Int, n_slots: Int) -> Int:
+    return _rows_per_thread(n_regs, n_groups, n_slots)
+
+
 def _block_threads(mode: Int) -> Int:
     return 128 if mode == 3 else BLOCK
 
@@ -1237,8 +1387,12 @@ def _smem_bytes(mode: Int, n_groups: Int, n_slots: Int, n_regs: Int, code_ints: 
     (the Mojo API's big programs): NARROW_B-thread blocks (128; 64 on an Apple GPU), a smaller register file per block."""
     var ns = (n_slots + 1) * n_groups
     var bsz = NARROW_B if narrow else _block_threads(mode)
-    var tile = bsz * _rows_per_thread(n_regs, n_groups, n_slots)
-    var smem = n_regs * tile * 8 + MAX_CONSTS * 8 + code_ints * 4 + (bsz // 32) * SMALL * 8
+    var rpt = 1 if narrow else _rpt_for(mode, n_regs, n_groups, n_slots)
+    var tile = bsz * rpt
+    var reg_bytes = n_regs * tile * 8
+    var smem = reg_bytes + (MAX_CONSTS + MAX_SMEM_COLS) * 8 + (code_ints + MAX_SMEM_COLS) * 4
+    if mode == 0 or mode == 3:
+        smem += (bsz // 32) * ns * 8
     if mode == 3:
         smem += ns * bsz * 8
     elif mode == 1:
@@ -1262,10 +1416,13 @@ def _choose_mode(n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int, repro
     var ns = (n_slots + 1) * G
     var mode = 0 if G == 1 and ns <= SMALL else 2
     if G > 1:
-        # few groups: per-thread accumulators in shared memory (128-thread blocks); otherwise one shared
-        # table of accumulators per block, folded into the output with global atomics, if it fits
+        # few groups: per-thread accumulators in shared memory (128-thread blocks); otherwise lock-free mode 0
+        # (including narrow blocks when allowed), then shared atomics (mode 1)
         if ns <= SMALL and _smem_bytes(3, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT:
             mode = 3
+        elif ns <= SMALL and (_smem_bytes(0, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT or
+                              (allow_narrow and _smem_bytes(0, G, n_slots, n_regs, code_ints, True) <= SMEM_LIMIT)):
+            mode = 0
         elif _smem_bytes(1, G, n_slots, n_regs, code_ints) <= SMEM_LIMIT:
             mode = 1
     if repro != 0 and (mode == 1 or mode == 2):
@@ -1306,7 +1463,7 @@ def _grid_blocks(mode: Int, n_groups: Int, n_slots: Int, n_regs: Int, code_ints:
     """The blocks a launch of `rows` rows in `mode` uses: one per tile up to `per_sm` resident blocks per core, and never
     more than `scratch_rows` in the modes that keep per-block rows."""
     var bsz = NARROW_B if narrow else _block_threads(mode)
-    var rpt = 1 if narrow else _rows_per_thread(n_regs, n_groups, n_slots)
+    var rpt = 1 if narrow else _rpt_for(mode, n_regs, n_groups, n_slots)
     var smem = _smem_bytes(mode, n_groups, n_slots, n_regs, code_ints, narrow)
     var per_sm = max(1, min(8, (100 * 1024) // smem, 1536 // bsz))
     var blocks = min(ceildiv(rows, bsz * rpt), max(n_blocks, 1) * per_sm)
@@ -1355,7 +1512,7 @@ def run_pipeline_gpu(
         return mode
     var narrow = narrow_ok and _narrow(mode, G, A, n_regs, code_ints)
     var bsz = NARROW_B if narrow else _block_threads(mode)
-    var rpt = 1 if narrow else _rows_per_thread(n_regs, G, A)
+    var rpt = 1 if narrow else _rpt_for(mode, n_regs, G, A)
     var smem = _smem_bytes(mode, G, A, n_regs, code_ints, narrow)
     if smem > SMEM_LIMIT:            # _choose_mode keeps every plan within it; never launch past the target's limit
         return -5
@@ -1423,3 +1580,1317 @@ def mx_pipeline_gpu(
                                 n_blocks, repeat, repro, ovf_a)
     except:
         return -1
+
+
+# ── Wave 2B: GPU Fused Joins (single inner/left/semi/anti + multi-dimension star joins) ──────────────
+
+comptime MAX_JOIN_STAGES: Int = 4
+comptime JOIN_STAGE_WORDS: Int = 22
+comptime JMODE_EMPTY: Int = 0
+comptime JMODE_DIRECT: Int = 1
+comptime JMODE_HASH: Int = 2
+comptime JMODE_BITS: Int = 3
+comptime JFM_INNER: Int = 0
+comptime JFM_LEFT: Int = 1
+comptime JPM_SEMI: Int = 2
+comptime JPM_ANTI: Int = 3
+comptime JPM_ANTI_NA: Int = 4
+comptime JPM_NONE: Int = 5
+
+
+@always_inline
+def _gpu_mix(h: UInt64) -> UInt64:
+    var z = h
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    return z ^ (z >> 31)
+
+
+@always_inline
+def _gpu_bloom_hit(bloom_a: Int, bmask: UInt64, h: UInt64) -> Bool:
+    var bits = (UInt64(1) << (h & 63)) | (UInt64(1) << ((h >> 6) & 63)) | (UInt64(1) << ((h >> 12) & 63))
+    var bp = Pointer[UInt64, MutUntrackedOrigin, address_space=KAS](unsafe_from_address=bloom_a)
+    return (bp[Int((h >> 18) & bmask)] & bits) == bits
+
+
+@always_inline
+def _load_key_i64(addr: Int, dt_code: Int, row: Int) -> Int64:
+    """Loads a join probe key from a compact (1=Int32, 2=UInt8) or Int64 (0) column."""
+    if dt_code == 1:
+        return _ip(addr)[row].cast[DType.int64]()
+    if dt_code == 2:
+        return _bp(addr)[row].cast[DType.int64]()
+    return _lp(addr)[row]
+
+
+@always_inline
+def _gpu_probe_stage(st: SLP, row: Int) -> Tuple[Bool, Int32, Int32]:
+    """Probes one join stage for `row`. Returns (keep, brow_or_csroff, count).
+    For unique/left/semi/anti, count is 1 and brow_or_csroff is the build row (-1 on left-miss or semi/anti).
+    For CSR repeated keys (unique == 0), brow_or_csroff is the offset in csr_addr and count is the partner count."""
+    var fmode = Int(st[1])
+    if fmode == JPM_NONE:
+        return (False, Int32(-1), Int32(0))
+    var s5 = Int(st[5])
+    var po_a = Int(st[4])
+    var usable = True
+    if po_a != 0:
+        if (s5 & 1) == 0:
+            usable = _bp(po_a)[row] != 0
+        else:
+            usable = ((Int(_bp(po_a)[row >> 3]) >> (row & 7)) & 1) != 0
+    if not usable:
+        if fmode == JFM_LEFT or fmode == JPM_ANTI:
+            return (True, Int32(-1), Int32(1))
+        return (False, Int32(-1), Int32(0))
+    var jmode = Int(st[0])
+    var unique = Int(st[2]) != 0
+    var present = False
+    var start = Int32(-1)
+    var count = Int32(0)
+    if jmode != JMODE_EMPTY:
+        var k: Int64 = 0
+        var in_pack = True
+        var pk_dt = (s5 >> 8) & 255
+        var pk2_a = Int(st[16])
+        if pk2_a != 0:
+            var pk2_dt = (s5 >> 16) & 255
+            var d0 = UInt64(_load_key_i64(Int(st[3]), pk_dt, row) - st[17])
+            var d1 = UInt64(_load_key_i64(pk2_a, pk2_dt, row) - st[19])
+            var sp0 = UInt64(st[18])
+            var sp1 = UInt64(st[20])
+            if d0 >= sp0 or d1 >= sp1:
+                in_pack = False
+            else:
+                k = Int64(d0 + d1 * UInt64(st[21]))
+        else:
+            k = _load_key_i64(Int(st[3]), pk_dt, row)
+        var lo = st[6]
+        var span_u = UInt64(st[7])
+        var du = UInt64(k) - UInt64(lo)
+        if in_pack and du <= span_u:
+            if jmode == JMODE_BITS:
+                var ok = True
+                var bloom_a = Int(st[9])
+                if bloom_a != 0:
+                    ok = _gpu_bloom_hit(bloom_a, UInt64(st[10]), _gpu_mix(UInt64(k)))
+                if ok:
+                    var bm = _bp(Int(st[8]))
+                    if ((Int(bm[Int(du) >> 3]) >> (Int(du) & 7)) & 1) != 0:
+                        present = True
+                        start = Int32(0)
+                        count = Int32(1)
+            elif jmode == JMODE_DIRECT:
+                var ok = True
+                var bm_a = Int(st[8])
+                if bm_a != 0:
+                    ok = ((Int(_bp(bm_a)[Int(du) >> 3]) >> (Int(du) & 7)) & 1) != 0
+                if ok:
+                    var da = _ip(Int(st[11]))
+                    if unique:
+                        var v = da[Int(du)]
+                        if v >= 0:
+                            present = True
+                            start = v
+                            count = Int32(1)
+                    else:
+                        var end_i = da[Int(du)]
+                        var beg_i = da[Int(du) - 1] if du > 0 else Int32(0)
+                        if end_i > beg_i:
+                            present = True
+                            start = beg_i
+                            count = end_i - beg_i
+            elif jmode == JMODE_HASH:
+                var ok = True
+                var bm_a = Int(st[8])
+                var h = UInt64(0)
+                var has_h = False
+                if bm_a != 0:
+                    ok = ((Int(_bp(bm_a)[Int(du) >> 3]) >> (Int(du) & 7)) & 1) != 0
+                else:
+                    var bloom_a = Int(st[9])
+                    if bloom_a != 0:
+                        h = _gpu_mix(UInt64(k))
+                        has_h = True
+                        ok = _gpu_bloom_hit(bloom_a, UInt64(st[10]), h)
+                if ok:
+                    if not has_h:
+                        h = _gpu_mix(UInt64(k))
+                    var pbits = Int(st[14])
+                    var part = Int(h >> UInt64(64 - pbits)) if pbits > 0 else 0
+                    var eoff = _lp(Int(st[12]))
+                    var e0 = Int(eoff[part])
+                    var mask = UInt64(Int(eoff[part + 1]) - e0 - 1)
+                    var tab = Int(st[13]) + 16 * e0
+                    var pos = Int(h & mask)
+                    while True:
+                        var e = tab + 16 * pos
+                        var cnt = _ip(e + 8)[0]
+                        if cnt == 0:
+                            break
+                        if _lp(e)[0] == k:
+                            present = True
+                            start = _ip(e + 12)[0]
+                            count = Int32(1) if unique else cnt
+                            break
+                        pos = Int(UInt64(pos + 1) & mask)
+    if fmode == JFM_INNER:
+        return (present, start, count)
+    if fmode == JFM_LEFT:
+        return (True, start if present else Int32(-1), count if present else Int32(1))
+    if fmode == JPM_SEMI:
+        return (present, Int32(-1), Int32(1) if present else Int32(0))
+    if fmode == JPM_ANTI or fmode == JPM_ANTI_NA:
+        return (not present, Int32(-1), Int32(1) if not present else Int32(0))
+    return (False, Int32(-1), Int32(0))
+
+
+@always_inline
+def _col_stage(c: Int, n_cached: Int, sm_cstage: SIP, cstage: IP) -> Int:
+    return Int(sm_cstage[c]) if c < n_cached else Int(cstage[c])
+
+
+def _run_join_f64[B: Int](
+    code: SIP, base: Int, count: Int, regs: SFP, consts: SFP,
+    sm_cols: SLP, sm_dts: SIP, sm_cstage: SIP, n_cached: Int,
+    cols: LP, dts: IP, cstage: IP, set_bytes: BP, set_meta: LP,
+    tid: Int, row: Int, brows: SIMD[DType.int32, 4], ovf: LP,
+):
+    for n in range(count):
+        var ins = code + (HDR + (base + n) * 5)
+        var op = Int(ins[0])
+        var d = regs + Int(ins[1]) * B + tid
+        if op == OP_LOADI:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            d[0] = _word_of(Int64(0)) if r_eff < 0 else _load_i(_col_addr(c, n_cached, sm_cols, cols), _col_dt(c, n_cached, sm_dts, dts), r_eff)
+        elif op == OP_LOAD_CONST:
+            d[0] = consts[Int(ins[2])]
+        elif op == OP_LOAD_COL:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            d[0] = 0.0 if r_eff < 0 else _load(_col_addr(c, n_cached, sm_cols, cols), _col_dt(c, n_cached, sm_dts, dts), r_eff)
+        elif op == OP_ICMPCOL:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            var x = Int64(0) if r_eff < 0 else _i64_of(_load_i(_col_addr(c, n_cached, sm_cols, cols), _col_dt(c, n_cached, sm_dts, dts), r_eff))
+            d[0] = _b(_cmp_i(Int(ins[4]), x, _i64_of(consts[Int(ins[3])])))
+        elif op == OP_CMPC:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            var thr = consts[Int(ins[3])]
+            var cmp = Int(ins[4]) & 255
+            var na = (Int(ins[4]) >> 8) != 0
+            d[0] = 0.0 if r_eff < 0 else _cmpc(_col_addr(c, n_cached, sm_cols, cols), _col_dt(c, n_cached, sm_dts, dts), r_eff, thr, cmp, na)
+        elif op >= OP_IADD and op <= OP_I2F:
+            var av = regs[Int(ins[2]) * B + tid]
+            if op == OP_F2I:
+                d[0] = _word_of(Int64(av))
+            elif op == OP_I2F:
+                var v = _i64_of(av)
+                if v > LIM53 or v < -LIM53:
+                    ovf[0] = 1
+                d[0] = Float64(v)
+            else:
+                var x = _i64_of(av)
+                var y = _i64_of(regs[Int(ins[3]) * B + tid])
+                var r = x + y
+                if op == OP_ISUB:
+                    r = x - y
+                    if ((x ^ y) & (x ^ r)) < 0:
+                        ovf[0] = 1
+                elif op == OP_IMUL:
+                    r = x * y
+                    if _imul_ovf(x, y):
+                        ovf[0] = 1
+                elif ((x ^ r) & (y ^ r)) < 0:
+                    ovf[0] = 1
+                d[0] = _word_of(r)
+        elif op < OP_LT:
+            var x = regs[Int(ins[2]) * B + tid]
+            var y = regs[Int(ins[3]) * B + tid]
+            var r = x + y
+            if op == OP_MUL:
+                r = x * y
+            elif op == OP_SUB:
+                r = x - y
+            elif op == OP_DIV:
+                r = x / y
+            elif op == OP_MOD:
+                r = x % y
+                if r != 0.0 and ((x < 0.0) != (y < 0.0)):
+                    r = r - y
+            d[0] = r
+        elif op < OP_AND:
+            d[0] = _b(_cmp_d(op, regs[Int(ins[2]) * B + tid], regs[Int(ins[3]) * B + tid], Int(ins[4]) != 0))
+        elif op < OP_NOT:
+            var x = _nz(regs[Int(ins[2]) * B + tid])
+            var y = _nz(regs[Int(ins[3]) * B + tid])
+            d[0] = _b(x and y) if op == OP_AND else _b(x or y)
+        elif op == OP_NOT:
+            d[0] = _b(not _nz(regs[Int(ins[2]) * B + tid]))
+        elif op == OP_FLOOR:
+            d[0] = floor(regs[Int(ins[2]) * B + tid])
+        elif op == OP_F32:
+            d[0] = Float64(Float32(regs[Int(ins[2]) * B + tid]))
+        elif op == OP_SELECT:
+            d[0] = regs[Int(ins[3]) * B + tid] if _nz(regs[Int(ins[2]) * B + tid]) else regs[Int(ins[4]) * B + tid]
+        elif op == OP_BETWEEN:
+            var v = regs[Int(ins[2]) * B + tid]
+            d[0] = _b(v >= regs[Int(ins[3]) * B + tid] and v <= regs[Int(ins[4]) * B + tid])
+        elif op == OP_IN_SET:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var length = Float64(Int(set_meta[s * 3 + 1]))
+            var lo = Float64(Int(set_meta[s * 3 + 2]))
+            var x = regs[Int(ins[2]) * B + tid] - lo
+            var hit = 0.0
+            if x >= 0.0 and x < length:
+                if set_bytes[off + Int(x)] != 0:
+                    hit = 1.0
+            d[0] = hit
+        elif op == OP_ISNULL:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            if r_eff < 0:
+                d[0] = 1.0
+            else:
+                var slot = _col_dt(c, n_cached, sm_dts, dts) >> 8
+                var vaddr = _col_addr(slot, n_cached, sm_cols, cols)
+                var null = 0.0
+                if vaddr != 0:
+                    var valid = _bp(vaddr)
+                    var bit = _col_addr(slot + 1, n_cached, sm_cols, cols) + r_eff
+                    if ((Int(valid[bit >> 3]) >> (bit & 7)) & 1) == 0:
+                        null = 1.0
+                d[0] = null
+        elif op >= OP_IDIV and op <= OP_ICMP:
+            var x = _i64_of(regs[Int(ins[2]) * B + tid])
+            var y = _i64_of(regs[Int(ins[3]) * B + tid])
+            var cmp = Int(ins[4])
+            if op == OP_IDIV:
+                var q = Int64(0)
+                if cmp > 0 and cmp < 63:
+                    q = x >> Int64(cmp)
+                elif y == -1 and x == Int64.MIN:
+                    ovf[0] = 1
+                    q = x
+                elif y != 0:
+                    q = x // y
+                d[0] = _word_of(q)
+            elif op == OP_IMOD:
+                if cmp > 0 and cmp < 63:
+                    d[0] = _word_of(x & ((Int64(1) << Int64(cmp)) - 1))
+                else:
+                    d[0] = _word_of(0 if y == 0 or y == -1 else x % y)
+            elif op == OP_IMIN:
+                d[0] = _word_of(min(x, y))
+            elif op == OP_IMAX:
+                d[0] = _word_of(max(x, y))
+            else:
+                d[0] = _b(_cmp_i(cmp, x, y))
+        elif op == OP_TAB:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var length = UInt64(Int(set_meta[s * 3 + 1]))
+            var lo = set_meta[s * 3 + 2]
+            var tab = _lp(Int(set_bytes) + off)
+            var dk = _i64_of(regs[Int(ins[2]) * B + tid]) - lo
+            d[0] = _word_of(tab[Int(dk)] if UInt64(dk) < length else Int64(0))
+        elif op == OP_ISET:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var cap = Int(set_meta[s * 3 + 1])
+            var has_min = Int(set_meta[s * 3 + 2])
+            var tab = _lp(Int(set_bytes) + off)
+            var lg = 0
+            while (1 << lg) < cap:
+                lg += 1
+            var shift = UInt64(64 - lg)
+            var cmask = cap - 1
+            var x = _i64_of(regs[Int(ins[2]) * B + tid])
+            var hit = False
+            if x == Int64.MIN:
+                hit = has_min != 0
+            else:
+                var h = Int((UInt64(x) * UInt64(0x9E3779B97F4A7C15)) >> shift)
+                while True:
+                    var y = tab[h]
+                    if y == x:
+                        hit = True
+                        break
+                    if y == Int64.MIN:
+                        break
+                    h = (h + 1) & cmask
+            d[0] = _b(hit)
+        elif op == OP_FLAG:
+            if _nz(regs[Int(ins[2]) * B + tid]):
+                ovf[0] = 1
+
+
+def _run_join_int[B: Int](
+    code: SIP, base: Int, count: Int, regs: SLP, consts: SLP,
+    sm_cols: SLP, sm_dts: SIP, sm_cstage: SIP, n_cached: Int,
+    cols: LP, dts: IP, cstage: IP, set_bytes: BP, set_meta: LP,
+    tid: Int, row: Int, brows: SIMD[DType.int32, 4], ovf: LP,
+):
+    for n in range(count):
+        var ins = code + (HDR + (base + n) * 5)
+        var op = Int(ins[0])
+        var d = regs + Int(ins[1]) * B + tid
+        if op == OP_LOADI:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            d[0] = Int64(0) if r_eff < 0 else _load_i[DType.int64](_col_addr(c, n_cached, sm_cols, cols), _col_dt(c, n_cached, sm_dts, dts), r_eff)
+        elif op == OP_LOAD_CONST:
+            d[0] = consts[Int(ins[2])]
+        elif op == OP_ICMPCOL:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            var x = Int64(0) if r_eff < 0 else _load_i[DType.int64](_col_addr(c, n_cached, sm_cols, cols), _col_dt(c, n_cached, sm_dts, dts), r_eff)
+            d[0] = Int64(1) if _cmp_i(Int(ins[4]), x, consts[Int(ins[3])]) else Int64(0)
+        elif op == OP_IADD or op == OP_ISUB or op == OP_IMUL:
+            var x = regs[Int(ins[2]) * B + tid]
+            var y = regs[Int(ins[3]) * B + tid]
+            var r = x + y
+            if op == OP_ISUB:
+                r = x - y
+                if ((x ^ y) & (x ^ r)) < 0:
+                    ovf[0] = 1
+            elif op == OP_IMUL:
+                r = x * y
+                if _imul_ovf(x, y):
+                    ovf[0] = 1
+            elif ((x ^ r) & (y ^ r)) < 0:
+                ovf[0] = 1
+            d[0] = r
+        elif op == OP_F2I:
+            d[0] = regs[Int(ins[2]) * B + tid]
+        elif op == OP_AND or op == OP_OR:
+            var x = regs[Int(ins[2]) * B + tid] != 0
+            var y = regs[Int(ins[3]) * B + tid] != 0
+            d[0] = Int64(1) if (x and y if op == OP_AND else x or y) else Int64(0)
+        elif op == OP_NOT:
+            d[0] = Int64(1) if regs[Int(ins[2]) * B + tid] == 0 else Int64(0)
+        elif op == OP_SELECT:
+            d[0] = regs[Int(ins[3]) * B + tid] if regs[Int(ins[2]) * B + tid] != 0 else regs[Int(ins[4]) * B + tid]
+        elif op == OP_ISNULL:
+            var c = Int(ins[2])
+            var st = _col_stage(c, n_cached, sm_cstage, cstage)
+            var r_eff = row if st < 0 else Int(brows[st])
+            if r_eff < 0:
+                d[0] = Int64(1)
+            else:
+                var slot = _col_dt(c, n_cached, sm_dts, dts) >> 8
+                var vaddr = _col_addr(slot, n_cached, sm_cols, cols)
+                var null = Int64(0)
+                if vaddr != 0:
+                    var valid = _bp(vaddr)
+                    var bit = _col_addr(slot + 1, n_cached, sm_cols, cols) + r_eff
+                    if ((Int(valid[bit >> 3]) >> (bit & 7)) & 1) == 0:
+                        null = 1
+                d[0] = null
+        elif op >= OP_IDIV and op <= OP_ICMP:
+            var x = regs[Int(ins[2]) * B + tid]
+            var y = regs[Int(ins[3]) * B + tid]
+            var cmp = Int(ins[4])
+            if op == OP_IDIV:
+                var q = Int64(0)
+                if cmp > 0 and cmp < 63:
+                    q = x >> Int64(cmp)
+                elif y == -1 and x == Int64.MIN:
+                    ovf[0] = 1
+                    q = x
+                elif y != 0:
+                    q = x // y
+                d[0] = q
+            elif op == OP_IMOD:
+                if cmp > 0 and cmp < 63:
+                    d[0] = x & ((Int64(1) << Int64(cmp)) - 1)
+                else:
+                    d[0] = 0 if y == 0 or y == -1 else x % y
+            elif op == OP_IMIN:
+                d[0] = min(x, y)
+            elif op == OP_IMAX:
+                d[0] = max(x, y)
+            else:
+                d[0] = Int64(1) if _cmp_i(cmp, x, y) else Int64(0)
+        elif op == OP_TAB:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var length = UInt64(Int(set_meta[s * 3 + 1]))
+            var lo = set_meta[s * 3 + 2]
+            var tab = _lp(Int(set_bytes) + off)
+            var dk = regs[Int(ins[2]) * B + tid] - lo
+            d[0] = tab[Int(dk)] if UInt64(dk) < length else Int64(0)
+        elif op == OP_ISET:
+            var s = Int(ins[3])
+            var off = Int(set_meta[s * 3])
+            var cap = Int(set_meta[s * 3 + 1])
+            var has_min = Int(set_meta[s * 3 + 2])
+            var tab = _lp(Int(set_bytes) + off)
+            var lg = 0
+            while (1 << lg) < cap:
+                lg += 1
+            var shift = UInt64(64 - lg)
+            var cmask = cap - 1
+            var x = regs[Int(ins[2]) * B + tid]
+            var hit = False
+            if x == Int64.MIN:
+                hit = has_min != 0
+            else:
+                var h = Int((UInt64(x) * UInt64(0x9E3779B97F4A7C15)) >> shift)
+                while True:
+                    var y = tab[h]
+                    if y == x:
+                        hit = True
+                        break
+                    if y == Int64.MIN:
+                        break
+                    h = (h + 1) & cmask
+            d[0] = Int64(1) if hit else Int64(0)
+        elif op == OP_FLAG:
+            if regs[Int(ins[2]) * B + tid] != 0:
+                ovf[0] = 1
+        else:
+            ovf[0] = 1
+
+
+@always_inline
+def _run_join_w[B: Int, W: DType](
+    code: SIP, base: Int, count: Int, regs: SWP[W], consts: SWP[W],
+    sm_cols: SLP, sm_dts: SIP, sm_cstage: SIP, n_cached: Int,
+    cols: LP, dts: IP, cstage: IP, set_bytes: BP, set_meta: LP,
+    tid: Int, row: Int, brows: SIMD[DType.int32, 4], ovf: LP,
+):
+    comptime if W == F64:
+        _run_join_f64[B](code, base, count, rebind[SFP](regs), rebind[SFP](consts),
+                         sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+    else:
+        _run_join_int[B](code, base, count, rebind[SLP](regs), rebind[SLP](consts),
+                         sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+
+
+def pipeline_join_kernel[B: Int, W: DType](
+    code_a_i64: Int64, consts_a_i64: Int64, set_bytes_a_i64: Int64, set_meta_a_i64: Int64,
+    cols_a_i64: Int64, dtypes_a_i64: Int64, cstage_a_i64: Int64,
+    n_stages_i64: Int64, stages_a_i64: Int64,
+    split_mode_i64: Int64, n_pre_i64: Int64, pre_reg_i64: Int64, post_reg_i64: Int64,
+    gids_a_i64: Int64, n_groups_i64: Int64, n_slots_i64: Int64,
+    row0_i64: Int64, row_end_i64: Int64, out_vals_a_i64: Int64, out_cnt_a_i64: Int64, scratch_a_i64: Int64,
+    n_regs_i64: Int64, code_ints_i64: Int64, mode_i64: Int64, ovf_a_i64: Int64,
+):
+    var code_a = Int(code_a_i64)
+    var consts_a = Int(consts_a_i64)
+    var set_bytes_a = Int(set_bytes_a_i64)
+    var set_meta_a = Int(set_meta_a_i64)
+    var cols_a = Int(cols_a_i64)
+    var dtypes_a = Int(dtypes_a_i64)
+    var cstage_a = Int(cstage_a_i64)
+    var n_stages = Int(n_stages_i64)
+    var stages_a = Int(stages_a_i64)
+    var split_mode = Int(split_mode_i64)
+    var n_pre = Int(n_pre_i64)
+    var pre_reg = Int(pre_reg_i64)
+    var post_reg = Int(post_reg_i64)
+    var gids_a = Int(gids_a_i64)
+    var G = Int(n_groups_i64)
+    var A = Int(n_slots_i64)
+    var row0 = Int(row0_i64)
+    var row_end = Int(row_end_i64)
+    var out_vals = _wp[W](Int(out_vals_a_i64))
+    var out_cnt = _lp(Int(out_cnt_a_i64))
+    var scratch_a = Int(scratch_a_i64)
+    var n_regs = Int(n_regs_i64)
+    var code_ints = Int(code_ints_i64)
+    var mode = Int(mode_i64)
+    var ovf = _lp(Int(ovf_a_i64))
+    comptime NWARPS = B // 32
+    var tid = Int(thread_idx.x)
+
+    var ns = (A + 1) * G
+    var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
+    var regs = smem
+    var consts = smem + n_regs * B
+    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var sm_stages = sm_cols + MAX_SMEM_COLS
+    var wpart = consts + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS
+    var accs = wpart + (NWARPS * ns if (mode == 0 or mode == 3) else 0)
+    var acc_words = (A + 1) * G * B if mode == 3 else ((A + 1) * G if mode == 1 else 0)
+    var sm_dts = (accs + acc_words).bitcast[Int32]()
+    var sm_cstage = sm_dts + MAX_SMEM_COLS
+    var code = sm_cstage + MAX_SMEM_COLS
+
+    var cols = _lp(cols_a)
+    var dts = _ip(dtypes_a)
+    var cstage = _ip(cstage_a)
+    var i = tid
+    while i < code_ints:
+        code[i] = _ip(code_a)[i]
+        i += B
+    i = tid
+    while i < MAX_CONSTS:
+        consts[i] = _wp[W](consts_a)[i]
+        i += B
+    i = tid
+    var st_words = n_stages * JOIN_STAGE_WORDS
+    while i < st_words:
+        sm_stages[i] = _lp(stages_a)[i]
+        i += B
+    barrier()
+
+    var n_pro = Int(code[2])
+    var n_pred = Int(code[3])
+    var n_body = Int(code[4])
+    var pred_reg = Int(code[6])
+    var n_cached = min(Int(code[7]), MAX_SMEM_COLS)
+    i = tid
+    while i < n_cached:
+        sm_cols[i] = cols[i]
+        sm_dts[i] = dts[i]
+        sm_cstage[i] = cstage[i]
+        i += B
+    barrier()
+
+    var agg_base = n_pro + n_pred + n_body
+    var set_bytes = _bp(set_bytes_a)
+    var set_meta = _lp(set_meta_a)
+    if n_pro > 0:
+        var pro_brows = SIMD[DType.int32, 4](-1)
+        _run_join_w[B, W](code, 0, n_pro, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, 0, pro_brows, ovf)
+    var keyed = gids_a == -1
+    var acc = stack_allocation[SMALL, Scalar[W]]()
+    if mode == 0:
+        for a in range(A):
+            var init = _ident[W](Int(code[HDR + (agg_base + a) * 5]))
+            for g in range(G):
+                acc[a * G + g] = init
+        for g in range(G):
+            acc[A * G + g] = 0
+    elif mode == 3:
+        for a in range(A):
+            var init = _ident[W](Int(code[HDR + (agg_base + a) * 5]))
+            for g in range(G):
+                accs[(a * G + g) * B + tid] = init
+        for g in range(G):
+            accs[(A * G + g) * B + tid] = 0
+    elif mode == 1:
+        var j = tid
+        while j < ns:
+            accs[j] = _ident[W](Int(code[HDR + (agg_base + j // G) * 5])) if j < A * G else 0
+            j += B
+        barrier()
+
+    var st0_unique = Int(sm_stages[2]) != 0
+    var st0_csr_a = Int(sm_stages[15])
+    var n_tiles = ceildiv(row_end - row0, B)
+    var tile = Int(block_idx.x)
+    var step = Int(grid_dim.x)
+    while tile < n_tiles:
+        var row = row0 + tile * B + tid
+        if row < row_end:
+            var brows = SIMD[DType.int32, 4](-1)
+            var pre_ok = True
+            if split_mode == 1 and pred_reg >= 0:
+                _run_join_w[B, W](code, n_pro, n_pred, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                pre_ok = _nz(regs[pred_reg * B + tid])
+            elif split_mode == 2:
+                _run_join_w[B, W](code, n_pro, n_pre, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                pre_ok = _nz(regs[pre_reg * B + tid])
+            if pre_ok:
+                var p0 = _gpu_probe_stage(sm_stages, row)
+                if p0[0]:
+                    var start0 = p0[1]
+                    var cnt0 = Int(p0[2])
+                    for exp_i in range(cnt0):
+                        if st0_unique or start0 < 0 or st0_csr_a == 0:
+                            brows[0] = start0
+                        else:
+                            brows[0] = _ip(st0_csr_a)[Int(start0) + exp_i]
+                        var ok = True
+                        for s_idx in range(1, n_stages):
+                            var ps = _gpu_probe_stage(sm_stages + s_idx * JOIN_STAGE_WORDS, row)
+                            if not ps[0]:
+                                ok = False
+                                break
+                            brows[s_idx] = ps[1]
+                        if ok:
+                            if split_mode == 2:
+                                _run_join_w[B, W](code, n_pro + n_pre, n_pred - n_pre, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                                ok = _nz(regs[post_reg * B + tid])
+                            elif split_mode == 0 and pred_reg >= 0:
+                                _run_join_w[B, W](code, n_pro, n_pred, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                                ok = _nz(regs[pred_reg * B + tid])
+                        if ok:
+                            _run_join_w[B, W](code, n_pro + n_pred, n_body, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                            var g = _key_group(regs[tid], G) if keyed else 0
+                            if g >= 0 and g < G:
+                                if mode == 0:
+                                    acc[A * G + g] += 1
+                                    for a in range(A):
+                                        var ins = code + (HDR + (agg_base + a) * 5)
+                                        var kind = Int(ins[0])
+                                        var v = regs[Int(ins[2]) * B + tid]
+                                        var ptr = acc + (a * G + g)
+                                        if kind == OP_AGG_SUM:
+                                            ptr[0] += v
+                                        elif kind == OP_AGG_ISUM:
+                                            ptr[0] = _iadd_value(ptr[0], v, ovf)
+                                        elif kind == OP_AGG_IMIN or kind == OP_AGG_IMAX:
+                                            ptr[0] = _iext_words(kind, ptr[0], v)
+                                        elif kind == OP_AGG_MIN:
+                                            ptr[0] = min(ptr[0], v)
+                                        else:
+                                            ptr[0] = max(ptr[0], v)
+                                elif mode == 3:
+                                    accs[(A * G + g) * B + tid] += 1
+                                    for a in range(A):
+                                        var ins = code + (HDR + (agg_base + a) * 5)
+                                        var kind = Int(ins[0])
+                                        var v = regs[Int(ins[2]) * B + tid]
+                                        var ptr = accs + ((a * G + g) * B + tid)
+                                        if kind == OP_AGG_SUM:
+                                            ptr[0] += v
+                                        elif kind == OP_AGG_ISUM:
+                                            ptr[0] = _iadd_value(ptr[0], v, ovf)
+                                        elif kind == OP_AGG_IMIN or kind == OP_AGG_IMAX:
+                                            ptr[0] = _iext_words(kind, ptr[0], v)
+                                        elif kind == OP_AGG_MIN:
+                                            ptr[0] = min(ptr[0], v)
+                                        else:
+                                            ptr[0] = max(ptr[0], v)
+                                else:
+                                    comptime if W == F64:
+                                        var faccs = rebind[SFP](accs)
+                                        var fvals = rebind[FP](out_vals)
+                                        if mode == 1:
+                                            _atomic_add_f64(faccs + (A * G + g), 1.0)
+                                            for a in range(A):
+                                                var ins = code + (HDR + (agg_base + a) * 5)
+                                                var kind = Int(ins[0])
+                                                var v = rebind[Float64](regs[Int(ins[2]) * B + tid])
+                                                var ptr = faccs + (a * G + g)
+                                                if kind == OP_AGG_SUM:
+                                                    _atomic_add_f64(ptr, v)
+                                                elif kind == OP_AGG_ISUM:
+                                                    var yv = _i64_of(v)
+                                                    _note_ovf(_atomic_add_bits(ptr, yv), yv, ovf)
+                                                elif kind == OP_AGG_IMIN:
+                                                    _atomic_min_bits(ptr, _i64_of(v))
+                                                elif kind == OP_AGG_IMAX:
+                                                    _atomic_max_bits(ptr, _i64_of(v))
+                                                elif kind == OP_AGG_MIN:
+                                                    _atomic_min_f64(ptr, v)
+                                                else:
+                                                    _atomic_max_f64(ptr, v)
+                                        else:
+                                            _atomic_add_i64(out_cnt + g, Int64(1))
+                                            for a in range(A):
+                                                var ins = code + (HDR + (agg_base + a) * 5)
+                                                var kind = Int(ins[0])
+                                                var v = rebind[Float64](regs[Int(ins[2]) * B + tid])
+                                                var ptr = fvals + (a * G + g)
+                                                if kind == OP_AGG_SUM:
+                                                    _atomic_add_f64(ptr, v)
+                                                elif kind == OP_AGG_ISUM:
+                                                    var yv = _i64_of(v)
+                                                    _note_ovf(_atomic_add_bits(ptr, yv), yv, ovf)
+                                                elif kind == OP_AGG_IMIN:
+                                                    _atomic_min_bits(ptr, _i64_of(v))
+                                                elif kind == OP_AGG_IMAX:
+                                                    _atomic_max_bits(ptr, _i64_of(v))
+                                                elif kind == OP_AGG_MIN:
+                                                    _atomic_min_f64(ptr, v)
+                                                else:
+                                                    _atomic_max_f64(ptr, v)
+        tile += step
+
+    if mode == 0 or mode == 3:
+        var lane = tid & 31
+        var warp = tid >> 5
+        for s_ in range(ns):
+            var kind = OP_AGG_SUM
+            if s_ < A * G:
+                kind = Int(code[HDR + (agg_base + s_ // G) * 5])
+            var w = _warp_reduce(kind, acc[s_] if mode == 0 else accs[s_ * B + tid], ovf)
+            if lane == 0:
+                wpart[warp * ns + s_] = w
+        barrier()
+        var j = tid
+        while j < ns:
+            var kind = OP_AGG_SUM
+            if j < A * G:
+                kind = Int(code[HDR + (agg_base + j // G) * 5])
+            var r = wpart[j]
+            for w in range(1, NWARPS):
+                r = _combine(kind, r, wpart[w * ns + j], ovf)
+            _wp[W](scratch_a)[Int(block_idx.x) * ns + j] = r
+            j += B
+    else:
+        comptime if W == F64:
+            var faccs = rebind[SFP](accs)
+            var fvals = rebind[FP](out_vals)
+            if mode == 1:
+                barrier()
+                var j = tid
+                while j < ns:
+                    var kind = OP_AGG_SUM
+                    if j < A * G:
+                        kind = Int(code[HDR + (agg_base + j // G) * 5])
+                    var v = faccs[j]
+                    if j >= A * G:
+                        if v != 0.0:
+                            _atomic_add_i64(out_cnt + (j - A * G), Int64(v))
+                    elif kind == OP_AGG_ISUM:
+                        if _i64_of(v) != 0:
+                            var yv = _i64_of(v)
+                            _note_ovf(_atomic_add_bits(fvals + j, yv), yv, ovf)
+                    elif kind == OP_AGG_SUM:
+                        if v != 0.0:
+                            _atomic_add_f64(fvals + j, v)
+                    elif kind == OP_AGG_IMIN:
+                        if _i64_of(v) != Int64.MAX:
+                            _atomic_min_bits(fvals + j, _i64_of(v))
+                    elif kind == OP_AGG_IMAX:
+                        if _i64_of(v) != Int64.MIN:
+                            _atomic_max_bits(fvals + j, _i64_of(v))
+                    elif kind == OP_AGG_MIN:
+                        if v != Float64.MAX:
+                            _atomic_min_f64(fvals + j, v)
+                    else:
+                        if v != -Float64.MAX:
+                            _atomic_max_f64(fvals + j, v)
+                    j += B
+
+
+def _join_smem_bytes(mode: Int, n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int, bsz: Int) -> Int:
+    var ns = (n_slots + 1) * n_groups
+    var wpart_words = (bsz // 32) * ns if (mode == 0 or mode == 3) else 0
+    var smem = (n_regs * bsz + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS + wpart_words) * 8 + (code_ints + 2 * MAX_SMEM_COLS) * 4
+    if mode == 3:
+        smem += ns * bsz * 8
+    elif mode == 1:
+        smem += ns * 8
+    return smem
+
+
+def _choose_join_mode(n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int, bsz: Int) -> Int:
+    var G = n_groups
+    var ns = (n_slots + 1) * G
+    if ns <= SMALL:
+        if G > 1 and _join_smem_bytes(3, G, n_slots, n_regs, code_ints, bsz) <= SMEM_LIMIT:
+            return 3
+        if _join_smem_bytes(0, G, n_slots, n_regs, code_ints, bsz) <= SMEM_LIMIT:
+            return 0
+    comptime if APPLE_GPU:
+        return -6
+    if _join_smem_bytes(1, G, n_slots, n_regs, code_ints, bsz) <= SMEM_LIMIT:
+        return 1
+    if _join_smem_bytes(2, G, n_slots, n_regs, code_ints, bsz) <= SMEM_LIMIT:
+        return 2
+    return -5
+
+
+def join_scratch_words(n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int, n_blocks: Int) -> Int:
+    comptime B = 64 if APPLE_GPU else 128
+    var mode = _choose_join_mode(n_groups, n_slots, n_regs, code_ints, B)
+    if mode == 0 or mode == 3:
+        return max(n_blocks, 1) * 8 * (n_slots + 1) * n_groups
+    return 1
+
+
+def run_pipeline_join_gpu(
+    ctx: DeviceContext,
+    code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
+    cols_a: Int, dtypes_a: Int, cstage_a: Int,
+    n_stages: Int, stages_a: Int,
+    split_mode: Int, n_pre: Int, pre_reg: Int, post_reg: Int,
+    gids_a: Int, n_groups: Int, n_slots: Int,
+    start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, ident_a: Int,
+    scratch_a: Int, n_regs: Int, code_ints: Int, agg_base: Int,
+    n_blocks: Int, ovf_a: Int,
+) raises -> Int:
+    if n_slots < 0 or n_groups < 1 or n_stages < 1 or n_stages > MAX_JOIN_STAGES:
+        return -2
+    comptime B = 64 if APPLE_GPU else 128
+    var mode = _choose_join_mode(n_groups, n_slots, n_regs, code_ints, B)
+    if mode < 0:
+        return mode
+    var smem = _join_smem_bytes(mode, n_groups, n_slots, n_regs, code_ints, B)
+    if smem > SMEM_LIMIT:
+        return -5
+    var small = 1 if (mode == 0 or mode == 3) else 0
+    var total = n_slots * n_groups
+    if small == 0 or end <= start:
+        ctx.enqueue_function[init_kernel[WORD]](
+            Int64(out_vals_a), Int64(out_cnt_a), Int64(ident_a), Int64(n_groups), Int64(total),
+            grid_dim=ceildiv(max(total, n_groups), BLOCK), block_dim=BLOCK)
+    if end > start:
+        var per_sm = max(1, min(8, (100 * 1024) // smem, 1536 // B))
+        var blocks = max(1, min(ceildiv(end - start, B), max(n_blocks, 1) * per_sm))
+        ctx.enqueue_function[pipeline_join_kernel[B, WORD]](
+            Int64(code_a), Int64(consts_a), Int64(set_bytes_a), Int64(set_meta_a),
+            Int64(cols_a), Int64(dtypes_a), Int64(cstage_a),
+            Int64(n_stages), Int64(stages_a),
+            Int64(split_mode), Int64(n_pre), Int64(pre_reg), Int64(post_reg),
+            Int64(gids_a), Int64(n_groups), Int64(n_slots),
+            Int64(start), Int64(end), Int64(out_vals_a), Int64(out_cnt_a), Int64(scratch_a),
+            Int64(n_regs), Int64(code_ints), Int64(mode), Int64(ovf_a),
+            grid_dim=blocks, block_dim=B, shared_mem_bytes=smem)
+        if small != 0:
+            comptime if WORD == F64:
+                ctx.enqueue_function[merge_kernel](
+                    Int64(code_a), Int64(scratch_a), Int64(out_vals_a), Int64(out_cnt_a), Int64(blocks), Int64(n_groups), Int64(n_slots), Int64(agg_base), Int64(ident_a), Int64(ovf_a),
+                    grid_dim=ceildiv((n_slots + 1) * n_groups, BLOCK), block_dim=BLOCK)
+            else:
+                ctx.enqueue_function[merge_kernel_int](
+                    Int64(code_a), Int64(scratch_a), Int64(out_vals_a), Int64(out_cnt_a), Int64(blocks), Int64(n_groups), Int64(n_slots), Int64(agg_base), Int64(ident_a), Int64(ovf_a),
+                    grid_dim=ceildiv((n_slots + 1) * n_groups, BLOCK), block_dim=BLOCK)
+    ctx.synchronize()
+    return 0
+
+
+# ── Wave 2C: 1-pass GPU warp-ballot bitmask filter (zero atomics, exact row order) ──
+
+def _filter_smem_bytes(n_regs: Int, code_ints: Int, bsz: Int) -> Int:
+    return n_regs * bsz * 8 + (MAX_CONSTS + MAX_SMEM_COLS) * 8 + (code_ints + MAX_SMEM_COLS) * 4
+
+
+def filter_mask_kernel[B: Int, W: DType](
+    code_a: Int64, consts_a: Int64, set_bytes_a: Int64, set_meta_a: Int64,
+    cols_a: Int64, dts_a: Int64, n_rows_64: Int64,
+    out_mask_a: Int64, n_regs_64: Int64, code_ints_64: Int64, ovf_a: Int64,
+):
+    """Evaluates `pred` for every row in [0, n_rows) and writes 1 packed UInt32 per 32 rows
+    (bit (row & 31) = 1 iff row passes). Zero atomics, 1 coalesced 4-byte store per warp,
+    exact input row order preserved."""
+    var n_rows = Int(n_rows_64)
+    var n_regs = Int(n_regs_64)
+    var code_ints = Int(code_ints_64)
+    var ovf = _lp(Int(ovf_a))
+    var tid = Int(thread_idx.x)
+    var lane = tid & 31
+    var wid = tid >> 5
+    var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
+    var regs = smem
+    var consts = smem + n_regs * B
+    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var sm_dts = (sm_cols + MAX_SMEM_COLS).bitcast[Int32]()
+    var code = sm_dts + MAX_SMEM_COLS
+    var cols = _lp(Int(cols_a))
+    var dts = _ip(Int(dts_a))
+    var i = tid
+    while i < code_ints:
+        code[i] = _ip(Int(code_a))[i]
+        i += B
+    i = tid
+    while i < MAX_CONSTS:
+        consts[i] = _wp[W](Int(consts_a))[i]
+        i += B
+    barrier()
+    var n_pro = Int(code[2])
+    var n_pred = Int(code[3])
+    var pred_reg = Int(code[6])
+    var n_cached = min(Int(code[7]), MAX_SMEM_COLS)
+    i = tid
+    while i < n_cached:
+        sm_cols[i] = cols[i]
+        sm_dts[i] = dts[i]
+        i += B
+    barrier()
+    var set_bytes = _bp(Int(set_bytes_a))
+    var set_meta = _lp(Int(set_meta_a))
+    var out_mask = Pointer[UInt32, MutUntrackedOrigin, address_space=KAS](unsafe_from_address=Int(out_mask_a))
+    if n_pro > 0:
+        _run_w[1, B, W](code, 0, n_pro, regs, consts, cols, dts, set_bytes, set_meta, tid, 0, 1, ovf)
+    var n_tiles = ceildiv(n_rows, B)
+    var tile = Int(block_idx.x)
+    var step = Int(grid_dim.x)
+    var n_words = ceildiv(n_rows, 32)
+    while tile < n_tiles:
+        var row_base = tile * B
+        var row = row_base + tid
+        var valid = 1 if row < n_rows else 0
+        var keep = valid != 0
+        if keep and pred_reg >= 0:
+            _run_w[1, B, W](code, n_pro, n_pred, regs, consts, cols, dts, set_bytes, set_meta, tid, row_base, valid, ovf)
+            keep = _nz(regs[pred_reg * B + tid])
+        var wbit: UInt32 = (UInt32(1) << UInt32(lane)) if keep else UInt32(0)
+        var off = 16
+        while off > 0:
+            wbit |= shuffle_down(SIMD[DType.uint32, 1](wbit), UInt32(off))[0]
+            off >>= 1
+        var widx = tile * (B // 32) + wid
+        if lane == 0 and widx < n_words:
+            out_mask[widx] = wbit
+        tile += step
+
+
+def run_filter_mask_gpu(
+    ctx: DeviceContext,
+    code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
+    cols_a: Int, dts_a: Int, n_rows: Int,
+    out_mask_a: Int, n_regs: Int, code_ints: Int, n_blocks: Int, ovf_a: Int,
+) raises -> Int:
+    if n_rows <= 0:
+        return 0
+    comptime B = 128 if APPLE_GPU else BLOCK
+    var smem = _filter_smem_bytes(n_regs, code_ints, B)
+    if smem > SMEM_LIMIT:
+        return -5
+    var per_sm = max(1, min(8, (100 * 1024) // max(smem, 1), 1536 // B))
+    var blocks = max(1, min(ceildiv(n_rows, B), max(n_blocks, 1) * per_sm))
+    ctx.enqueue_function[filter_mask_kernel[B, WORD]](
+        Int64(code_a), Int64(consts_a), Int64(set_bytes_a), Int64(set_meta_a),
+        Int64(cols_a), Int64(dts_a), Int64(n_rows),
+        Int64(out_mask_a), Int64(n_regs), Int64(code_ints), Int64(ovf_a),
+        grid_dim=blocks, block_dim=B, shared_mem_bytes=smem)
+    return 0
+
+
+# ── Wave 2C: Lock-free, deadlock-free GPU Hashed Group-By (plain scan + fused join) ──
+
+comptime MAX_HASH_KEYS: Int = 16
+comptime MAX_HASH_PROBE: Int = 256
+
+
+@always_inline
+def _atomic_load_acq_i32(ptr: IP) -> Int32:
+    # llvm.load ordering: acquire = 4
+    var r = __mlir_op.`llvm.load`[ordering = __mlir_attr.`4 : i64`, alignment = __mlir_attr.`4 : i64`, _type = __mlir_type.i32](_llvm_ptr[KAS, DType.int32](ptr))
+    return __mlir_op.`builtin.unrealized_conversion_cast`[_type = __mlir_type[Int32]](r)
+
+
+@always_inline
+def _atomic_max_i32_acq(ptr: IP, val: Int32) -> Int32:
+    # bin_op 7 = signed max; ordering 4 = acquire
+    var v = __mlir_op.`builtin.unrealized_conversion_cast`[_type = __mlir_type.i32](val)
+    var r = __mlir_op.`llvm.atomicrmw`[bin_op = __mlir_attr.`7 : i64`, ordering = __mlir_attr.`4 : i64`, _type = __mlir_type.i32](_llvm_ptr[KAS, DType.int32](ptr), v)
+    return __mlir_op.`builtin.unrealized_conversion_cast`[_type = __mlir_type[Int32]](r)
+
+
+@always_inline
+def _atomic_exch_i32_rel(ptr: IP, val: Int32):
+    # bin_op 0 = xchg; ordering 5 = release
+    var v = __mlir_op.`builtin.unrealized_conversion_cast`[_type = __mlir_type.i32](val)
+    _ = __mlir_op.`llvm.atomicrmw`[bin_op = __mlir_attr.`0 : i64`, ordering = __mlir_attr.`5 : i64`, _type = __mlir_type.i32](_llvm_ptr[KAS, DType.int32](ptr), v)
+
+
+@always_inline
+def _atomic_add_i64_ret(ptr: LP, val: Int64) -> Int64:
+    var v = __mlir_op.`builtin.unrealized_conversion_cast`[_type = __mlir_type.i64](val)
+    var r = __mlir_op.`llvm.atomicrmw`[bin_op = __mlir_attr.`1 : i64`, ordering = __mlir_attr.`2 : i64`, _type = __mlir_type.i64](_llvm_ptr[KAS, DType.int64](ptr), v)
+    return __mlir_op.`builtin.unrealized_conversion_cast`[_type = __mlir_type[Int64]](r)
+
+
+@always_inline
+def _hash_keys_gpu(kv: Pointer[Int64, MutUntrackedOrigin], nkw: Int) -> UInt64:
+    var h = UInt64(0x9E3779B97F4A7C15)
+    for k in range(nkw):
+        var x = UInt64(kv[k])
+        x = (x ^ (x >> 30)) * UInt64(0xBF58476D1CE4E5B9)
+        x = (x ^ (x >> 27)) * UInt64(0x94D049BB133111EB)
+        x = x ^ (x >> 31)
+        h ^= x + UInt64(0x9E3779B97F4A7C15) + (h << 6) + (h >> 2)
+    return h
+
+
+def init_hashed_vals_kernel(
+    vals_a: Int64, ident_a: Int64, cap_64: Int64, n_slots_64: Int64,
+):
+    var cap = Int(cap_64)
+    var A = Int(n_slots_64)
+    var idx = Int(block_idx.x) * BLOCK + Int(thread_idx.x)
+    var tot = cap * A
+    if idx < tot:
+        var a = idx % A
+        _fp(Int(vals_a))[idx] = _fp(Int(ident_a))[a]
+
+
+def _hashed_smem_bytes(n_regs: Int, code_ints: Int, bsz: Int) -> Int:
+    return (n_regs * bsz + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS) * 8 + (code_ints + 2 * MAX_SMEM_COLS) * 4
+
+
+def pipeline_hashed_kernel[B: Int](
+    code_a: Int64, consts_a: Int64, set_bytes_a: Int64, set_meta_a: Int64,
+    cols_a: Int64, dts_a: Int64, cstage_a: Int64,
+    n_stages_64: Int64, stages_a: Int64,
+    split_mode_64: Int64, n_pre_64: Int64, pre_reg_64: Int64, post_reg_64: Int64,
+    nkw_64: Int64, n_slots_64: Int64, start_64: Int64, end_64: Int64,
+    ht_state_a: Int64, ht_keys_a: Int64, ht_vals_a: Int64, ht_cnt_a: Int64,
+    ht_cap_64: Int64, ht_full_a: Int64,
+    n_regs_64: Int64, code_ints_64: Int64, ovf_a: Int64,
+):
+    """Lock-free, deadlock-free open-addressed GPU hashed group-by for plain scan (n_stages==0)
+    or fused single/star join (n_stages==1..4). Keys are read from registers 0..nkw-1."""
+    var n_stages = Int(n_stages_64)
+    var split_mode = Int(split_mode_64)
+    var n_pre = Int(n_pre_64)
+    var pre_reg = Int(pre_reg_64)
+    var post_reg = Int(post_reg_64)
+    var nkw = Int(nkw_64)
+    var A = Int(n_slots_64)
+    var row0 = Int(start_64)
+    var row_end = Int(end_64)
+    var cap = Int(ht_cap_64)
+    var mask = cap - 1
+    var n_regs = Int(n_regs_64)
+    var code_ints = Int(code_ints_64)
+    var ovf = _lp(Int(ovf_a))
+    var ht_state = _ip(Int(ht_state_a))
+    var ht_keys = _lp(Int(ht_keys_a))
+    var ht_vals = _fp(Int(ht_vals_a))
+    var ht_cnt = _lp(Int(ht_cnt_a))
+    var ht_full = _lp(Int(ht_full_a))
+    var tid = Int(thread_idx.x)
+
+    var smem = external_memory[Float64, address_space=SH, alignment=16]()
+    var regs = smem
+    var consts = smem + n_regs * B
+    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var sm_stages = sm_cols + MAX_SMEM_COLS
+    var sm_dts = (sm_stages + MAX_JOIN_STAGES * JOIN_STAGE_WORDS).bitcast[Int32]()
+    var sm_cstage = sm_dts + MAX_SMEM_COLS
+    var code = sm_cstage + MAX_SMEM_COLS
+    var cols = _lp(Int(cols_a))
+    var dts = _ip(Int(dts_a))
+    var cstage = _ip(Int(cstage_a))
+    var i = tid
+    while i < code_ints:
+        code[i] = _ip(Int(code_a))[i]
+        i += B
+    i = tid
+    while i < MAX_CONSTS:
+        consts[i] = _fp(Int(consts_a))[i]
+        i += B
+    var st_words = n_stages * JOIN_STAGE_WORDS
+    i = tid
+    while i < st_words:
+        sm_stages[i] = _lp(Int(stages_a))[i]
+        i += B
+    barrier()
+
+    var n_pro = Int(code[2])
+    var n_pred = Int(code[3])
+    var n_body = Int(code[4])
+    var pred_reg = Int(code[6])
+    var n_cached = min(Int(code[7]), MAX_SMEM_COLS)
+    i = tid
+    while i < n_cached:
+        sm_cols[i] = cols[i]
+        sm_dts[i] = dts[i]
+        sm_cstage[i] = cstage[i] if n_stages > 0 else Int32(-1)
+        i += B
+    barrier()
+
+    var agg_base = n_pro + n_pred + n_body
+    var set_bytes = _bp(Int(set_bytes_a))
+    var set_meta = _lp(Int(set_meta_a))
+    var brows = SIMD[DType.int32, 4](-1)
+    var kv = stack_allocation[MAX_HASH_KEYS, Int64]()
+    if n_pro > 0:
+        _run_join_w[B, F64](code, 0, n_pro, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, 0, brows, ovf)
+
+    var st0_unique = (sm_stages[2] != 0) if n_stages > 0 else True
+    var st0_csr_a = Int(sm_stages[15]) if n_stages > 0 else 0
+    var n_tiles = ceildiv(row_end - row0, B)
+    var tile = Int(block_idx.x)
+    var step = Int(grid_dim.x)
+    while tile < n_tiles:
+        var row = row0 + tile * B + tid
+        if row < row_end:
+            var pre_ok = True
+            if n_stages == 0:
+                if pred_reg >= 0:
+                    _run_join_w[B, F64](code, n_pro, n_pred, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                    pre_ok = _nz(regs[pred_reg * B + tid])
+            elif split_mode == 1 and pred_reg >= 0:
+                _run_join_w[B, F64](code, n_pro, n_pred, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                pre_ok = _nz(regs[pred_reg * B + tid])
+            elif split_mode == 2:
+                _run_join_w[B, F64](code, n_pro, n_pre, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                pre_ok = _nz(regs[pre_reg * B + tid])
+
+            if pre_ok:
+                var cnt0 = 1
+                var start0 = Int32(-1)
+                var p0_ok = True
+                if n_stages > 0:
+                    var p0 = _gpu_probe_stage(sm_stages, row)
+                    p0_ok = p0[0]
+                    start0 = p0[1]
+                    cnt0 = Int(p0[2])
+                if p0_ok:
+                    for exp_i in range(cnt0):
+                        if n_stages > 0:
+                            if st0_unique or start0 < 0 or st0_csr_a == 0:
+                                brows[0] = start0
+                            else:
+                                brows[0] = _ip(st0_csr_a)[Int(start0) + exp_i]
+                        var ok = True
+                        for s_idx in range(1, n_stages):
+                            var ps = _gpu_probe_stage(sm_stages + s_idx * JOIN_STAGE_WORDS, row)
+                            if not ps[0]:
+                                ok = False
+                                break
+                            brows[s_idx] = ps[1]
+                        if ok and n_stages > 0:
+                            if split_mode == 2:
+                                _run_join_w[B, F64](code, n_pro + n_pre, n_pred - n_pre, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                                ok = _nz(regs[post_reg * B + tid])
+                            elif split_mode == 0 and pred_reg >= 0:
+                                _run_join_w[B, F64](code, n_pro, n_pred, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                                ok = _nz(regs[pred_reg * B + tid])
+                        if ok:
+                            _run_join_w[B, F64](code, n_pro + n_pred, n_body, regs, consts, sm_cols, sm_dts, sm_cstage, n_cached, cols, dts, cstage, set_bytes, set_meta, tid, row, brows, ovf)
+                            for k in range(nkw):
+                                kv[k] = _i64_of(regs[k * B + tid])
+                            var slot = Int(_hash_keys_gpu(kv, nkw)) & mask
+                            var probes = 0
+                            var found = -1
+                            # Lock-free, deadlock-free open-addressing insert (warp-reconvergent)
+                            while found < 0 and probes < MAX_HASH_PROBE:
+                                var st = _atomic_load_acq_i32(ht_state + slot)
+                                if st == 2:
+                                    var eq = True
+                                    var base_k = slot * nkw
+                                    for k in range(nkw):
+                                        if ht_keys[base_k + k] != kv[k]:
+                                            eq = False
+                                            break
+                                    if eq:
+                                        found = slot
+                                    else:
+                                        slot = (slot + 1) & mask
+                                        probes += 1
+                                elif st == 0:
+                                    var old = _atomic_max_i32_acq(ht_state + slot, 1)
+                                    if old == 0:
+                                        var base_k = slot * nkw
+                                        for k in range(nkw):
+                                            ht_keys[base_k + k] = kv[k]
+                                        _atomic_exch_i32_rel(ht_state + slot, 2)
+                                        found = slot
+                                    # if old == 1 or 2: let loop reconverge so next iteration sees st == 2
+                                # if st == 1: let loop reconverge so writer finishes and publishes 2
+                            if found < 0:
+                                ht_full[0] = 1
+                            else:
+                                _atomic_add_i64(ht_cnt + found, 1)
+                                var vbase = found * A
+                                for a in range(A):
+                                    var ins = code + (HDR + (agg_base + a) * 5)
+                                    var kind = Int(ins[0])
+                                    var v = regs[Int(ins[2]) * B + tid]
+                                    var p = ht_vals + (vbase + a)
+                                    if kind == OP_AGG_ISUM:
+                                        var yv = _i64_of(v)
+                                        _note_ovf(_atomic_add_bits(p, yv), yv, ovf)
+                                    elif kind == OP_AGG_SUM:
+                                        _atomic_add_f64(p, v)
+                                    elif kind == OP_AGG_IMIN:
+                                        _atomic_min_bits(p, _i64_of(v))
+                                    elif kind == OP_AGG_IMAX:
+                                        _atomic_max_bits(p, _i64_of(v))
+                                    elif kind == OP_AGG_MIN:
+                                        _atomic_min_f64(p, v)
+                                    else:
+                                        _atomic_max_f64(p, v)
+        tile += step
+
+
+def collect_hashed_slots_kernel(
+    ht_state_a: Int64, cap_64: Int64, occ_a: Int64, ngroups_a: Int64,
+):
+    var cap = Int(cap_64)
+    var idx = Int(block_idx.x) * BLOCK + Int(thread_idx.x)
+    if idx < cap and _ip(Int(ht_state_a))[idx] == 2:
+        var out_i = Int(_atomic_add_i64_ret(_lp(Int(ngroups_a)), 1))
+        _ip(Int(occ_a))[out_i] = Int32(idx)
+
+
+def gather_hashed_kernel(
+    occ_a: Int64, ngroups_64: Int64, nkw_64: Int64, n_slots_64: Int64,
+    ht_keys_a: Int64, ht_vals_a: Int64, ht_cnt_a: Int64,
+    out_kw_a: Int64, out_vals_a: Int64, out_cnt_a: Int64,
+):
+    var g = Int(ngroups_64)
+    var nkw = Int(nkw_64)
+    var A = Int(n_slots_64)
+    var idx = Int(block_idx.x) * BLOCK + Int(thread_idx.x)
+    if idx < g:
+        var slot = Int(_ip(Int(occ_a))[idx])
+        _lp(Int(out_cnt_a))[idx] = _lp(Int(ht_cnt_a))[slot]
+        var hkeys = _lp(Int(ht_keys_a))
+        var okw = _lp(Int(out_kw_a))
+        for k in range(nkw):
+            okw[k * g + idx] = hkeys[slot * nkw + k]
+        var hvals = _lp(Int(ht_vals_a))
+        var ovals = _lp(Int(out_vals_a))
+        for a in range(A):
+            ovals[a * g + idx] = hvals[slot * A + a]
+
+
+def run_pipeline_hashed_gpu(
+    ctx: DeviceContext,
+    code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
+    cols_a: Int, dts_a: Int, cstage_a: Int,
+    n_stages: Int, stages_a: Int,
+    split_mode: Int, n_pre: Int, pre_reg: Int, post_reg: Int,
+    nkw: Int, n_slots: Int, start: Int, end: Int,
+    ht_state_a: Int, ht_keys_a: Int, ht_vals_a: Int, ht_cnt_a: Int,
+    ident_a: Int, need_init_vals: Int, ht_cap: Int, ht_full_a: Int,
+    occ_a: Int, ngroups_a: Int,
+    n_regs: Int, code_ints: Int, n_blocks: Int, ovf_a: Int,
+) raises -> Int:
+    comptime if APPLE_GPU:
+        return -6
+    if nkw < 1 or nkw > MAX_HASH_KEYS or n_slots < 0 or n_stages < 0 or n_stages > MAX_JOIN_STAGES:
+        return -2
+    comptime B = 128
+    var smem = _hashed_smem_bytes(n_regs, code_ints, B)
+    if smem > SMEM_LIMIT:
+        return -5
+    if need_init_vals != 0 and n_slots > 0:
+        ctx.enqueue_function[init_hashed_vals_kernel](
+            Int64(ht_vals_a), Int64(ident_a), Int64(ht_cap), Int64(n_slots),
+            grid_dim=ceildiv(ht_cap * n_slots, BLOCK), block_dim=BLOCK)
+    if end > start:
+        var per_sm = max(1, min(8, (100 * 1024) // max(smem, 1), 1536 // B))
+        var blocks = max(1, min(ceildiv(end - start, B), max(n_blocks, 1) * per_sm))
+        ctx.enqueue_function[pipeline_hashed_kernel[B]](
+            Int64(code_a), Int64(consts_a), Int64(set_bytes_a), Int64(set_meta_a),
+            Int64(cols_a), Int64(dts_a), Int64(cstage_a),
+            Int64(n_stages), Int64(stages_a),
+            Int64(split_mode), Int64(n_pre), Int64(pre_reg), Int64(post_reg),
+            Int64(nkw), Int64(n_slots), Int64(start), Int64(end),
+            Int64(ht_state_a), Int64(ht_keys_a), Int64(ht_vals_a), Int64(ht_cnt_a),
+            Int64(ht_cap), Int64(ht_full_a),
+            Int64(n_regs), Int64(code_ints), Int64(ovf_a),
+            grid_dim=blocks, block_dim=B, shared_mem_bytes=smem)
+    ctx.enqueue_function[collect_hashed_slots_kernel](
+        Int64(ht_state_a), Int64(ht_cap), Int64(occ_a), Int64(ngroups_a),
+        grid_dim=ceildiv(ht_cap, BLOCK), block_dim=BLOCK)
+    return 0
+
+
+def run_gather_hashed_gpu(
+    ctx: DeviceContext,
+    occ_a: Int, n_groups: Int, nkw: Int, n_slots: Int,
+    ht_keys_a: Int, ht_vals_a: Int, ht_cnt_a: Int,
+    out_kw_a: Int, out_vals_a: Int, out_cnt_a: Int,
+) raises:
+    if n_groups <= 0:
+        return
+    ctx.enqueue_function[gather_hashed_kernel](
+        Int64(occ_a), Int64(n_groups), Int64(nkw), Int64(n_slots),
+        Int64(ht_keys_a), Int64(ht_vals_a), Int64(ht_cnt_a),
+        Int64(out_kw_a), Int64(out_vals_a), Int64(out_cnt_a),
+        grid_dim=ceildiv(n_groups, BLOCK), block_dim=BLOCK)

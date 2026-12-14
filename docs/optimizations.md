@@ -46,7 +46,7 @@ memory. Arrow then wraps that block without copying it.
 | **`parallelize` with capturing closures** | every pass is a closure over its inputs, run on all cores in a few lines (morsel-driven, work-stealing through an atomic counter) |
 | **Compile-time parameters** (`def f[E: ..., keyed: Bool]`, `comptime if`) | one interpreter body compiled into specialized versions (with and without per-block group keys); the key encoder closure is inlined, no virtual call per row |
 | **`SIMD[DType.float64, W]` with `W = simd_width_of[...]()`** | aggregation lanes and vector loads sized for the CPU it was compiled for (AVX2: 4 doubles) |
-| **Systems-level control from a Python-like language** | raw pointers into Arrow buffers, `madvise` for huge pages, `calloc` for lazily zeroed lookup arrays |
+| **Systems-level control from a Python-like language** | raw pointers into Arrow buffers, 2 MiB-aligned buffers the kernel may back with huge pages (never `madvise`d for them: F-256), `calloc` for lazily zeroed lookup arrays |
 
 ## The milestones
 
