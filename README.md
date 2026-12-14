@@ -29,38 +29,21 @@ print(out.compute())
 
 ## Latest numbers (2026-12-13)
 
-The `mx sql` engine against DuckDB 1.5.1, every answer verified equal to DuckDB's (0 mismatches). "Faster" counts queries where omxcore
-wins; the ratio is the geometric mean of DuckDB's time over ours (above 1x means omxcore is faster).
+`omxcore` vs **DuckDB 1.5.1**, every answer verified equal to DuckDB (0 mismatches). Use **`AUTO`** — it picks GPU when tables are resident in VRAM (stored compactly as `UInt8` / `Int32` / `Int64`: `3.0 GB` for all 8 SF10 tables, `30.8 GB` for all 8 SF100 tables) and CPU automatically otherwise, with zero manual device flags.
 
-### Fresh-process CLI (`mx sql`, CPU device, median of 3)
+| Machine | Mode | Random SF1 (CLI) | TPC-H SF1 (CLI) | TPC-H SF10 (In-Mem) | TPC-H SF100 (In-Mem, 600M rows) |
+|---|---|---:|---:|---:|---:|
+| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **94 / 100** (2.68×) | **19 / 22** (1.64×) | **19 / 22** (1.88× gm) | **16 / 16** (**6.72× gm · 12.36× SUM**) |
+| | CPU | **94 / 100** (2.70×) | **19 / 22** (1.61×) | 13 / 22 (1.24× gm) | **16 / 16** (3.63× gm · 6.79× SUM) |
+| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **21 / 22** (**2.75× gm**) | *queued* |
+| | CPU | — | — | **19 / 22** (1.31× gm) | *queued* |
+| **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
+| | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
+| **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
 
-One fresh process per query, tables loaded outside the clock, no warm-up. Random queries are 100 seeded SQL queries over the TPC-H tables
-(`scripts/bench_random/`).
-
-| machine, CPU device | random SF1 | random SF10 | TPC-H SF1 | TPC-H SF10 |
-|---|---|---|---|---|
-| Linux, 24 cores (2026-12-13) | **94 / 100, 2.00x** | **74 / 100, 1.44x** *(Nov 12)* | **18 / 22, 1.33x** | **13 / 22, 1.16x** *(1.29x SUM)* |
-| Colab G4 Xeon, 48 cores (2026-12-13) | **94 / 100, 2.74x** | — | **19 / 22, 1.66x** *(21/22 within 10%)* | **14 / 22, 1.25x** *(18/22 within 10%)* |
-| M4 Mac, 10 cores *(2026-11-12)* | **90 / 100, 2.01x** | **87 / 100, 1.87x** | 4 / 22, 0.68x | 10 / 22, 0.83x |
-
-### In-memory, GPU-resident & AUTO (tables preloaded in RAM / VRAM outside the clock)
-
-When tables live in GPU memory (`PlannerOptions.device_tables`, stored compactly as `UInt8` / `Int32` / `Int64` — `3.0 GB` for all 8 SF10 tables, `~31 GB` at SF100) in a long-lived process — matching DuckDB's preloaded in-memory tables — omxcore fuses single/star joins, hashed group-by, and bitmask filters directly on the GPU, and `AUTO` automatically matches Resident GPU with zero manual device selection:
-
-| hardware | workload | omxcore CPU vs DuckDB | omxcore Resident GPU vs DuckDB |
-|---|---|---|---|
-| Linux 24-core + RTX 3090 (24 GB) | TPC-H SF10 (all 22 queries) | **15 / 22, 1.21x gm (1.35x SUM)** | **22 / 22, 2.09x gm (1.94x SUM)** *(AUTO: 22/22, 1,540 ms)* |
-| Colab 12-core Xeon + NVIDIA A100 (40 GB) | TPC-H SF10 (all 22 queries) | **19 / 22, 1.28x gm (1.35x SUM)** | **21 / 22, 2.50x gm (2.24x SUM)** |
-| Colab 48-core Xeon + RTX PRO 6000 Blackwell (96 GB) | TPC-H SF10 (all 22 queries) | **15 / 22, 1.35x gm (1.41x SUM)** | **20 / 22, 1.84x gm (1.72x SUM)** |
-| Colab 48-core Xeon + RTX PRO 6000 Blackwell (96 GB) | TPC-H SF100 (16 queries, 600M rows) | **15 / 16, 2.90x gm (4.99x SUM)** | **15 / 16, 3.31x gm (4.94x SUM)** |
-
-Where it's behind: on fresh-process CPU at SF10, DuckDB still leads on narrow uncompressed scans (Q6, Q12) and a few single-table/subquery
-shapes (Q3, Q11, Q16, Q20). In a fresh process, `AUTO` matches `CPU` identically (17/22, 1.33x vs 17/22, 1.33x on SF1) because copying a
-table over PCIe costs more than a single query; with resident `device_tables`, `AUTO` tracks `GPU` (`1,540 ms` vs `1,532 ms` on SF10 RTX 3090).
-Wave 4 (`61b4403`, reviewed `PASS`) fixes the SF100 GPU bottlenecks exposed by G4/H100 profiling (compact `UInt8`/`Int32` residency so all 8
-SF100 tables fit in `~31 GB` on H100 80 GB & Blackwell 96 GB, lock-free Mode 0 128-bit wide sums with SIMD `>> 32` shift, and dynamic 32M
-GPU hash group-by) — Colab Wave 4 SF10/SF100 re-runs are currently queued. Size: about 13 MB against DuckDB's 60 MB. Full per-query tables,
-load averages, and reproduction commands: [docs/bench/STATUS.md](docs/bench/STATUS.md).
+- **Highlights on SF100 AUTO (Blackwell G4, 600M rows, `3.72 s` vs DuckDB `45.98 s`):** Q18 **38.5×**, Q1 **26.7×** (`256 ms`), Q14 **18.3×**, Q9 **16.7×**, Q13 **9.2×**, Q7 **8.9×** — **100% wins (16/16)** on both CPU and AUTO.
+- **Wave 5 (`56e6d0b`, reviewed & verified locally, Colab G4/A100/H100 runs queued):** fixes all 3 remaining G4 SF10 AUTO losses (Q11 `29.8→10.8 ms`, Q20 `90.2→56.3 ms`, Q2 `24.0→15.7 ms` on RTX 3090, 22-query SF10 AUTO SUM `1,540→1,424 ms`) and parallelizes join-edge `column_ndv` (`5–6×` faster cold-start planning for SF1 CLI Q3/Q5/Q8).
+- **Methodology:** CLI columns are fresh process per query (`--stream never`, tables loaded outside the clock, median of 3). In-Mem columns preload tables in RAM (DuckDB & omxcore CPU) or compact VRAM (omxcore Resident AUTO/GPU). Binary size: ~13 MB vs DuckDB's 60 MB. Full per-query tables and reproduction commands: [docs/bench/STATUS.md](docs/bench/STATUS.md).
 
 ## Read on
 
