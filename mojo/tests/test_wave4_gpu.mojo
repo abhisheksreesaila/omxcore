@@ -7,6 +7,7 @@ from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult
 from omxcore.gpu import _concat_valid_rg, _pack_u8_checked, _pack_i32_checked
 from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
 from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
+from omxcore.metal_jit import metal_jit_supported, emit_msl_agg
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
 from omxcore.arrowc import export_array, release_array, ARRAY_BYTES
 from std.memory.alloc import unsafe_alloc
@@ -1069,6 +1070,68 @@ def test_w64_scale_ndv_and_column_metadata() raises:
     print("PASS test_w64_scale_ndv_and_column_metadata (ndv_fk=" + String(ndv_fk) + ", ndv_pk=" + String(ndv_pk) + ", ndv_tag=" + String(ndv_tag) + ")")
 
 
+def test_wave7a_metal_jit_codegen() raises:
+    """Wave 7A: verify Metal MSL JIT support gates and generated MSL structure (cross-platform)."""
+    # 1. Support gate checks
+    var p_ok: List[Int32] = [56, 0, 0, 0, 23,   56, 1, 1, 1, 20,   30, 2, 0, 1, 0]
+    var b_ok: List[Int32] = [3, 3, 2, 0, 0,   3, 4, 3, 0, 0,   17, 5, 3, 4, 0]
+    var a_ok: List[Int32] = [53, 0, 5, 0, 0]
+    var dts: List[Int32] = [0, 0, 0, 4]
+    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 1, 1, False):
+        fail("Wave 7A: valid G=1 program rejected")
+    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, True):
+        fail("Wave 7A: valid G=4 A=8 keyed program rejected")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, False):
+        fail("Wave 7A: G>1 non-keyed program must be rejected")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 9, 1, True):
+        fail("Wave 7A: G>8 must be rejected")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 8, 8, True):
+        fail("Wave 7A: (A+1)*G > 64 must be rejected")
+    var dts_f: List[Int32] = [Int32(DT_F64)]
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts_f, 1, 1, 1, False):
+        fail("Wave 7A: DT_F64 column must be rejected")
+    var b_bad: List[Int32] = [11, 0, 0, 0, 0]
+    if metal_jit_supported(p_ok, b_bad, a_ok, dts, 4, 1, 1, False):
+        fail("Wave 7A: unsupported opcode must be rejected")
+
+    # 2. Generated MSL: conjunctive short-circuiting, unsigned wrap + mulhi, INT64_MIN safety, static SSA accs
+    var consts: List[Int64] = [Int64(8766), Int64(9131), Int64(-9223372036854775807) - 1]
+    var has_data: List[Bool] = [True, True, True, True]
+    var msl = emit_msl_agg(p_ok, b_ok, a_ok, 2, 6, consts, dts, has_data, 1, 1, False)
+    if msl.find("if (r0 == 0) continue;") < 0 or msl.find("if (r1 == 0) continue;") < 0:
+        fail("Wave 7A: expected conjunctive OP_AND short-circuiting in MSL:\n" + msl)
+    if msl.find("mulhi(_x, _y)") < 0 or msl.find("(uint64_t)_x * (uint64_t)_y") < 0:
+        fail("Wave 7A: expected unsigned wrap + mulhi overflow check for OP_IMUL")
+    if msl.find("int64_t acc_0_0 = 0LL;") < 0 or msl.find("int64_t cnt_0 = 0LL;") < 0:
+        fail("Wave 7A: expected static SSA accumulators")
+
+    # 3. Predicates with overflow-capable ops must NOT short-circuit
+    var p_ovf: List[Int32] = [3, 0, 0, 0, 0,  3, 1, 1, 0, 0,  17, 2, 0, 1, 0,  30, 3, 0, 2, 0]
+    var msl_ovf = emit_msl_agg(p_ovf, List[Int32](), a_ok, 3, 4, consts, dts, has_data, 1, 1, False)
+    if msl_ovf.find("if (r3 == 0) continue;") < 0 or msl_ovf.find("if (r0 == 0) continue;") >= 0:
+        fail("Wave 7A: overflow-capable pred must not short-circuit:\n" + msl_ovf)
+
+    # 4. OP_ISNULL uses byte pointer cast + OP_LOAD_CONST INT64_MIN literal safety + OP_IDIV shift & floor
+    var dts_null: List[Int32] = [Int32(7 | (1 << 8)), Int32(4)]
+    var has_null: List[Bool] = [False, True]
+    var b_ops: List[Int32] = [
+        41, 0, 0, 0, 0,     # OP_ISNULL col 0 -> slot 1
+        2, 1, 2, 0, 0,      # OP_LOAD_CONST INT64_MIN
+        42, 2, 1, 0, 32,    # OP_IDIV shift 32
+        43, 3, 1, 0, 32,    # OP_IMOD shift 32
+    ]
+    var a_mm: List[Int32] = [54, 0, 2, 0, 0,  55, 1, 3, 0, 0]
+    var msl_ops = emit_msl_agg(List[Int32](), b_ops, a_mm, -1, 4, consts, dts_null, has_null, 2, 2, True)
+    if msl_ops.find("(device const uint8_t *)c1") < 0:
+        fail("Wave 7A: OP_ISNULL must cast validity bitmap to device const uint8_t *")
+    if msl_ops.find("(-9223372036854775807LL - 1LL)") < 0:
+        fail("Wave 7A: INT64_MIN literal must use (-9223372036854775807LL - 1LL)")
+    if msl_ops.find(">> 32;") < 0 or msl_ops.find("else if (_g == 1LL)") < 0:
+        fail("Wave 7A: expected shift div and unrolled G=2 branch")
+
+    print("PASS test_wave7a_metal_jit_codegen")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
@@ -1080,3 +1143,4 @@ def main() raises:
     test_w62_streaming_scan_device_table()
     test_w63_compact_host_columns()
     test_w64_scale_ndv_and_column_metadata()
+    test_wave7a_metal_jit_codegen()

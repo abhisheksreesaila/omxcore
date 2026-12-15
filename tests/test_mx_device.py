@@ -60,6 +60,12 @@ def test_device_cpu_never_touches_the_gpu(mx, data):
     assert "device: CPU (device CPU was asked for)" in res["notes"]
 
 
+import platform
+import sys
+
+IS_APPLE_SILICON = sys.platform == "darwin" and platform.machine() == "arm64"
+
+
 def test_device_gpu_runs_the_aggregates_and_equals_duckdb(mx, data, has_gpu):
     if not has_gpu:
         pytest.skip("no GPU on this machine")
@@ -70,16 +76,26 @@ def test_device_gpu_runs_the_aggregates_and_equals_duckdb(mx, data, has_gpu):
                 "SELECT qty, sum(price) FROM t WHERE price BETWEEN 0 AND 3000 AND region <> 'west' GROUP BY qty ORDER BY qty"]:
         res = check(mx, sql, con, files={"t": path}, ordered=True, extra=("--device", "gpu"))
         assert res["device"] == "gpu", notes_of(res)
-        assert "device: GPU (GPU asked for, the table uploaded for this query)" in res["notes"]
+        if IS_APPLE_SILICON:
+            assert (
+                "device: GPU (GPU asked for, unified memory zero-copy)" in res["notes"]
+                or "device: GPU (GPU asked for, the table uploaded for this query)" in res["notes"]
+            ), notes_of(res)
+        else:
+            assert "device: GPU (GPU asked for, the table uploaded for this query)" in res["notes"]
 
 
 def test_auto_stays_on_the_cpu_without_a_resident_table(mx, data, has_gpu):
-    """The command line has no DeviceTable (uploading per query is slower than the CPU's answer), so AUTO answers on the CPU even over its row threshold
-    and says why; `--device gpu` uploads the table. (AUTO going to the GPU with a DeviceTable attached is tests `mojo/tests/test_sql_gpu.mojo`.)"""
+    """On discrete GPUs, uploading per query is slower than CPU, so AUTO stays on CPU without an attached DeviceTable.
+    On Apple Silicon unified memory, Metal JIT reads host tables zero-copy directly on the GPU."""
     path, con = data
     res = check(mx, AGG, con, files={"t": path}, ordered=True, extra=("--gpu-min-rows", "0"))
-    assert res["device"] == "cpu"
-    assert any(n.startswith("device: CPU (AUTO: no table resident on the GPU") for n in res["notes"]), notes_of(res)
+    if IS_APPLE_SILICON and has_gpu:
+        assert res["device"] == "gpu", notes_of(res)
+        assert "device: GPU (AUTO, unified memory zero-copy)" in res["notes"], notes_of(res)
+    else:
+        assert res["device"] == "cpu"
+        assert any(n.startswith("device: CPU (AUTO: no table resident on the GPU") for n in res["notes"]), notes_of(res)
 
 
 def test_what_the_gpu_programs_do_not_run_stays_on_the_cpu_with_the_reason(mx, data):

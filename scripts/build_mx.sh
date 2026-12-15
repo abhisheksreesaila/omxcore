@@ -10,8 +10,14 @@ bash "$root/scripts/build_mojo_pkg.sh" > "$root/build/pkg-build.log" 2>&1 \
   || { grep -E "error:" -A4 "$root/build/pkg-build.log" | head -40; echo "FAIL (package build)"; exit 1; }
 lib="$root/.pixi/envs/default/lib"
 . "$root/scripts/gpu_target.sh"
+MAC_RPATH=()
+if [[ "$(uname)" == "Darwin" && "$(uname -m)" == "arm64" && -f "$root/c/omx_metal_jit.m" ]]; then
+  clang -O3 -fobjc-arc -shared -framework Metal -framework Foundation \
+    "$root/c/omx_metal_jit.m" -o "$(dirname "$out")/libomxmetal.dylib"
+  MAC_RPATH=(-Xlinker -rpath -Xlinker @executable_path)
+fi
 mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} "$root/mojo/cli/mx.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
-  -Xlinker -rpath -Xlinker "$lib" -o "$out"
+  -Xlinker -rpath -Xlinker "$lib" ${MAC_RPATH[@]+"${MAC_RPATH[@]}"} -o "$out"
 # The same guard as scripts/mojo_test.sh: no libpython, no Mojo Python interop symbols.
 # ldd is GNU only; macOS lists a binary's libraries with otool -L.
 libs_of() { if command -v ldd > /dev/null; then ldd "$1"; else otool -L "$1"; fi; }

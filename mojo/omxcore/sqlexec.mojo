@@ -20,7 +20,8 @@ from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
                     OVERFLOW_MESSAGE, overflow_message, CPU, GPU, AUTO, MAGIC, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT,
-                    OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
+                    OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, _run_metal_jit_table, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
+from .metal_jit import metal_jit_available, metal_jit_supported
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, _no_front, _no_keys, pipeline_keyed
 from .kernels.hashagg_cpu import hash_aggregate
@@ -973,6 +974,7 @@ struct _Gpu(Movable):
     var why: String                  # the CPU: the reason
     var dt: Optional[DeviceTable]
     var uploaded: Bool               # the table was uploaded for this query (no DeviceTable was attached)
+    var metal_zero_copy: Bool        # Wave 7A (Apple Silicon): reads SharedTable directly in unified memory with MSL JIT
     var ran: Bool
     var declined: String             # the GPU was tried and the CPU answered: why
 
@@ -982,6 +984,7 @@ struct _Gpu(Movable):
         self.why = String()
         self.dt = None
         self.uploaded = False
+        self.metal_zero_copy = False
         self.ran = False
         self.declined = String()
 
@@ -997,6 +1000,8 @@ struct _Gpu(Movable):
     def note(self) -> String:
         var who = String("GPU asked for") if self.asked == GPU else String("AUTO")
         if self.ran:
+            if self.metal_zero_copy:
+                return "device: GPU (" + who + ", unified memory zero-copy)"
             return "device: GPU (" + who + (", the table uploaded for this query" if self.uploaded else ", the attached DeviceTable") + ")"
         if self.asked == CPU:
             return "device: CPU (device CPU was asked for)"
@@ -1131,15 +1136,24 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     if plan.group == G_HASHED and (not attached or not attached_dt.value().is_resident() or src.rows() < 500_000):
         g.why = "hashed groups on a non-resident or small table run on the CPU"
         return g^
-    if opts.device == AUTO and not attached:
+    var can_metal_zc = False
+    comptime if HAS_GPU and APPLE_GPU:
+        if src.kind == SRC_TABLE and not attached and plan.group != G_HASHED and metal_jit_available():
+            can_metal_zc = metal_jit_supported(sp.p.pred, sp.p.body, sp.p.aggs, sp.p.dtypes, len(sp.p.cols), sp.p.groups, sp.p.n_slots, sp.p.keyed)
+    if opts.device == AUTO and not attached and not can_metal_zc:
         g.why = "no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query)"
         return g^
     comptime if HAS_GPU:
-        if not gpu_available():
-            g.why = "no GPU found"
-            return g^
-        g.use = True
-        g.uploaded = not attached
+        if can_metal_zc:
+            g.use = True
+            g.uploaded = False
+            g.metal_zero_copy = True
+        else:
+            if not gpu_available():
+                g.why = "no GPU found"
+                return g^
+            g.use = True
+            g.uploaded = not attached
     else:
         g.why = "no GPU on this build"
     return g^
@@ -1237,6 +1251,8 @@ def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu, fj: Optional[Ar
     """The device copy of the table or scan: the attached one, else the table is uploaded for this query (every column: `DeviceTable` takes a whole table). A table that
     does not fit stays unresident (it runs in pieces). A copy uploaded by an earlier run of this query (the 128-bit retry) is released first."""
     g.dt = None
+    if g.metal_zero_copy:
+        return
     if fj:
         if fj.value()[].stream:
             var found = _find_device_table_src(fj.value()[].stream.value()[].src, opts)
@@ -1257,9 +1273,16 @@ def _gpu_open(src: SqlSource, opts: PlannerOptions, mut g: _Gpu, fj: Optional[Ar
 def _gpu_chunk(chunk: SharedTable, sp: SqlProgram, mut g: _Gpu, job: JobCtl, col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
     """The program over the chunk on the GPU, or None (the CPU answers; `g.declined` says why). Same program, same answer."""
     comptime if HAS_GPU:
+        var none = List[UInt8]()
+        if g.metal_zero_copy:
+            var got_m = _run_metal_jit_table(chunk, sp.p, none, sp.set_bytes, sp.set_meta, col_map)
+            if not got_m:
+                g.declined = "Metal JIT declined this program (e.g. 128-bit split exceeded register budget)"
+                return None
+            g.ran = True
+            return got_m.take()
         var fb = String()
         var dt = g.dt.value()
-        var none = List[UInt8]()
         var r = QueryResult()
         if dt.is_resident():
             var got = _run_gpu(dt, chunk, sp.p, none, False, fb, sp.set_bytes, sp.set_meta, col_map)
@@ -2367,7 +2390,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
     elif sp.p.mat:
         r = _run_mat(chunk, sp.p, mask_addr, hs, 0, 0, job)
     else:
-        var on_gpu = _gpu_chunk(chunk, sp, gpu, job) if (gpu.dt and mask_addr == 0) else Optional[QueryResult](None)    # F-191; the GPU kernel takes no overlay mask: a masked chunk stays on the CPU
+        var on_gpu = _gpu_chunk(chunk, sp, gpu, job) if ((gpu.dt or gpu.metal_zero_copy) and mask_addr == 0) else Optional[QueryResult](None)    # F-191; the GPU kernel takes no overlay mask: a masked chunk stays on the CPU
         if on_gpu:
             r = on_gpu.take()
             job.advance(n)

@@ -13,6 +13,11 @@ python3 "$root/scripts/check_list_lifetimes.py" || { echo "FAIL (a list whose ad
 rundir="$(mktemp -d "$TMPDIR/mojo-test-run.XXXXXX")"
 trap 'rm -rf "$rundir"' EXIT
 bash "$root/scripts/build_mojo_pkg.sh" > "$root/build/pkg-build.log" 2>&1 || { grep -E "error:" -A4 "$root/build/pkg-build.log" | head -40; echo "FAIL (package build)"; exit 1; }
+if [[ "$(uname)" == "Darwin" && "$(uname -m)" == "arm64" && -f "$root/c/omx_metal_jit.m" ]]; then
+  clang -O3 -fobjc-arc -shared -framework Metal -framework Foundation \
+    "$root/c/omx_metal_jit.m" -o "$root/build/libomxmetal.dylib"
+  export OMXCORE_METAL_LIB="$root/build/libomxmetal.dylib"
+fi
 lib="$root/.pixi/envs/default/lib"
 out="$rundir/bin"   # per run: two runs in one checkout never rebuild a binary the other is running (failures print their log)
 mkdir -p "$out"

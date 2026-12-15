@@ -9,7 +9,7 @@
 # Every answer is a JSON object on stdout (an error too: {"error": {...}}); the exit status is 0, 1 for a query error and 2 for a usage error.
 # `--vector q.f32` / `--param v1,v2,...` (F-231) bind the query's `?`s in order, a float32 query vector each (`dot(vector, ?)`, sql_params).
 from std.sys import argv, exit, stderr, CompilationTarget
-from std.os import getenv, listdir, stat
+from std.os import getenv, listdir, stat, lstat
 from std.time import perf_counter_ns
 from std.os.path import dirname, isdir, isfile, exists, islink, realpath
 from std.ffi import external_call
@@ -1566,15 +1566,15 @@ def _file_ids(fd: Int32, path: String = "") -> Tuple[Int, Int]:
     """F-231g: (st_dev, st_ino) of descriptor `fd` (fstat), or of `path` itself, its link not followed (lstat), when fd < 0; (-1, -1)
     when it cannot be read. st_ino is the 8 bytes at offset 8 of struct stat on Linux (x86_64 and aarch64) and on macOS (64-bit inodes);
     st_dev is 8 bytes at 0 on Linux, 4 on macOS."""
+    if fd < 0:
+        try:
+            var s = lstat(path)
+            return (Int(s.st_dev), Int(s.st_ino))
+        except:
+            return (-1, -1)
     var buf = List[UInt8](length=_STAT_BYTES, fill=0)
     var at = Int(buf.unsafe_ptr())
-    var rc = Int32(-1)
-    if fd >= 0:
-        rc = external_call["fstat", Int32](fd, at)
-    else:
-        var c = String(path)
-        rc = external_call["lstat", Int32](c.as_c_string_slice().unsafe_ptr(), at)
-        _ = c^
+    var rc = external_call["fstat", Int32](fd, at)
     var dev = -1
     var ino = -1
     if rc == 0:

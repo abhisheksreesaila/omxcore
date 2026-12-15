@@ -39,6 +39,7 @@ from .expr import (MAX_QUANTILE_BINS, Expr, Node, N_COL, N_LIT, N_LITF, N_DIV, N
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import pipeline_keyed, pipeline_plain, E_OVERFLOW, IP, FP, LP, VEC
 from .kernels.pipeline_gpu import run_pipeline_gpu, _choose_mode, scratch_rows, int_word_program_ok, APPLE_GPU, HDR as GPU_HDR
+from .metal_jit import metal_jit_available, metal_jit_supported, run_metal_jit_agg, METAL_JIT_MIN_ROWS
 from max.gpu.host import DeviceContext, DeviceBuffer
 from .gpu import (DeviceTable, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanContext, _scan_context, _stage_load, _stage_range, _stage_data, _stage_valid,
                   _pinned_prepare, _res_open, _res_begin, _res_resident, _res_stage, gpu_budget, gpu_capacity, gpu_free_bytes, human_bytes, gpu_fail_piece, INJECTED_OOM, GPU_RETRY_FACTOR_PERCENT)
@@ -2623,9 +2624,102 @@ def _mask_slice(mask: List[UInt8], r0: Int, rows: Int) -> List[UInt8]:
     return out^
 
 
+def _run_metal_jit_table(t: SharedTable, p: Program, mask: List[UInt8],
+                         set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
+                         col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
+    """Wave 7A (F-213 + F-215): Runs `p` directly over `t`'s host columns on Apple Silicon Metal via zero-copy
+    unified memory and in-process MSL JIT (0 ms upload, SSA hardware registers, RPT=8). Returns None when
+    unavailable or unsupported so the caller falls through cleanly."""
+    if not metal_jit_available():
+        return None
+    var n_rows = t.rows()
+    if n_rows <= 0:
+        return None
+    var n_cols = len(p.cols)
+    var dtypes = p.dtypes.copy()
+    var col_addrs = List[UInt64](length=n_cols, fill=0)
+    var col_bytes = List[UInt64](length=n_cols, fill=0)
+    for i in range(n_cols):
+        var c = p.cols[i]
+        var lo_dt = Int(dtypes[i]) & 255
+        if c >= 0:
+            var sc = col_map[c] if len(col_map) > 0 else c
+            if lo_dt == DT_NULLMASK:
+                col_addrs[i] = 0
+                col_bytes[i] = 0
+            else:
+                var cv = t.col_view(sc)
+                if lo_dt == DT_I64 or lo_dt == 8:
+                    dtypes[i] = (dtypes[i] & ~Int32(255)) | cv.dtype
+                var eff_dt = Int(dtypes[i]) & 255
+                var eb = 1 if eff_dt == 4 else (4 if eff_dt == 0 else 8)
+                col_addrs[i] = UInt64(cv.addr)
+                col_bytes[i] = UInt64(n_rows * eb)
+        elif c == -1_000_000 or c == -5_000_000:
+            col_addrs[i] = 0
+            col_bytes[i] = 0
+        elif c == -4_000_000:
+            dtypes[i] = Int32(4)
+            col_addrs[i] = UInt64(Int(mask.unsafe_ptr())) if len(mask) > 0 else UInt64(0)
+            col_bytes[i] = UInt64(len(mask))
+        else:
+            var sc = col_map[-1 - c] if len(col_map) > 0 else (-1 - c)
+            var va = t.col_view(sc).validity
+            dtypes[i] = Int32(4)
+            col_addrs[i] = UInt64(va)
+            col_bytes[i] = UInt64((n_rows + 7) // 8) if va != 0 else UInt64(0)
+
+    if not metal_jit_supported(p.pred, p.body, p.aggs, dtypes, n_cols, p.groups, p.n_slots, p.keyed):
+        return None
+
+    var ins = p.pred.copy()
+    var n_pred = len(p.pred) // 5
+    var n_body = len(p.body) // 5
+    var n_aggs = len(p.aggs) // 5
+    ins.extend(p.body.copy())
+    ins.extend(p.aggs.copy())
+    var compact = _compact_registers(p.pred_reg, ins)
+    var n_regs = compact[0]
+    var pred_reg = compact[1]
+    var c_pred = List[Int32]()
+    for i in range(n_pred * 5):
+        c_pred.append(ins[i])
+    var c_body = List[Int32]()
+    for i in range(n_body * 5):
+        c_body.append(ins[n_pred * 5 + i])
+    var c_aggs = List[Int32]()
+    for i in range(n_aggs * 5):
+        c_aggs.append(ins[(n_pred + n_body) * 5 + i])
+
+    var out_vals_i64 = List[Int64]()
+    var out_cnt = List[Int64]()
+    var out_ovf: Int64 = 0
+    var rc = run_metal_jit_agg(
+        c_pred, c_body, c_aggs, pred_reg, n_regs, p.consts, dtypes,
+        col_addrs, col_bytes, set_bytes, set_meta,
+        n_rows, p.groups, p.n_slots, p.keyed,
+        out_vals_i64, out_cnt, out_ovf,
+    )
+    _ = t.rows()   # keep SharedTable alive past zero-copy Metal call
+    _ = len(mask)
+    if rc != 0:
+        return None
+    if out_ovf != 0:
+        raise Error(OVERFLOW_MESSAGE)
+    var out_vals = List[Float64](length=p.n_slots * p.groups, fill=0.0)
+    for i in range(p.n_slots * p.groups):
+        out_vals[i] = Float64(from_bits=UInt64(out_vals_i64[i]))
+    return _make_result(p, out_vals, out_cnt)
+
+
 def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], strict: Bool, mut fallback: String,
              set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
              col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
+    comptime if APPLE_GPU:
+        if not dt.is_scan() and metal_jit_available():
+            var mj = _run_metal_jit_table(t, p, mask, set_bytes, set_meta, col_map)
+            if mj:
+                return mj^
     var data = List[Int]()
     var valid = List[Int]()
     var cdt = List[Int32]()

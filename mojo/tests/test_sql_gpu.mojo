@@ -5,6 +5,7 @@
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, GROUP_HASHED, sql, SqlResult, INT, DECIMAL, TEXT, FLOAT, DATE, CPU, GPU, AUTO,
                      gpu_available, DeviceTable)
 from omxcore.gpu import GPU_BUDGET_ENV
+from omxcore.kernels.pipeline_gpu import APPLE_GPU
 from omxcore.query import _compact_registers
 from std.os import getenv, setenv, unsetenv
 
@@ -93,11 +94,20 @@ def same_as_cpu(cat: Catalog, text: String, min_rows: Int = 0, fuse: Bool = True
     if rows_of(got.table) != rows_of(want.table):
         fail(text + "\n--- gpu ---\n" + rows_of(got.table) + "--- cpu ---\n" + rows_of(want.table))
     has_note(got, "device: GPU")
-    # AUTO goes to the GPU only with the table resident (a DeviceTable attached); without one it stays on the CPU and says so
+    # AUTO goes to the GPU only with the table resident (a DeviceTable attached) on discrete GPUs;
+    # on Apple Silicon unified memory, Metal JIT runs zero-copy directly on the host SharedTable.
     var bare = run(cat, text, AUTO, min_rows, fuse=fuse)
-    if bare.device != CPU or rows_of(bare.table) != rows_of(want.table):
-        fail("AUTO without an attached DeviceTable on `" + text + "`:\n" + notes_of(bare))
-    has_note(bare, "device: CPU (AUTO: no table resident on the GPU")
+    if rows_of(bare.table) != rows_of(want.table):
+        fail("AUTO without an attached DeviceTable wrong answer on `" + text + "`:\n" + notes_of(bare))
+    comptime if APPLE_GPU:
+        if bare.device == GPU:
+            has_note(bare, "device: GPU (AUTO, unified memory zero-copy)")
+        else:
+            has_note(bare, "device: CPU (AUTO: no table resident on the GPU")
+    else:
+        if bare.device != CPU:
+            fail("AUTO without an attached DeviceTable on `" + text + "`:\n" + notes_of(bare))
+        has_note(bare, "device: CPU (AUTO: no table resident on the GPU")
     if joined:                                                        # (the joined rows are not the attached table: AUTO has nothing resident to use)
         return
     var auto = run(cat, text, AUTO, min_rows, attach=True, fuse=fuse)
@@ -154,11 +164,18 @@ def main() raises:
     same_as_cpu(cat, "SELECT count(*) FROM t WHERE NOT (qty > 2 AND price < 0)")
     same_as_cpu(cat, "SELECT count(*) FROM t WHERE NOT (qty > 2 OR price < 0)")
     same_as_cpu(cat, "SELECT count(CASE WHEN qty > 2 THEN 1 END), sum(CASE WHEN qty > 2 THEN qty END), max(CASE WHEN qty > 2 THEN price END) FROM t")
-    # EXPLAIN says what would happen, truthfully: an upload when none is attached, the attached copy when there is one, the CPU for AUTO without one
+    # EXPLAIN says what would happen, truthfully: an upload (or unified zero-copy on Apple Silicon) when none is attached,
+    # the attached copy when there is one, and CPU for discrete-GPU AUTO without one.
     var ex_gpu = run(cat, "EXPLAIN " + q, GPU)
-    has_note(ex_gpu, "device: GPU (GPU asked for, the table uploaded for this query)")
+    comptime if APPLE_GPU:
+        has_note(ex_gpu, "device: GPU (GPU asked for, unified memory zero-copy)")
+    else:
+        has_note(ex_gpu, "device: GPU (GPU asked for, the table uploaded for this query)")
     var ex_auto = run(cat, "EXPLAIN " + q, AUTO)
-    has_note(ex_auto, "device: CPU (AUTO: no table resident on the GPU")
+    comptime if APPLE_GPU:
+        has_note(ex_auto, "device: GPU (AUTO, unified memory zero-copy)")
+    else:
+        has_note(ex_auto, "device: CPU (AUTO: no table resident on the GPU")
     var ex_att = run(cat, "EXPLAIN " + q, AUTO, attach=True)
     has_note(ex_att, "device: GPU (AUTO, the attached DeviceTable)")
     # _compact_registers renumbers all four operands of OP_SELECT (d, condition, a, b) when the registers are sparse
