@@ -106,7 +106,27 @@ Measured at `2a13ce8` (Wave 6.4, 22/22 parity `TOTAL FAILS: 0`):
 
 Pre-Wave 4 SF100 diagnostic run at `24290f2` ([H100 SF100 pre-Wave 4 report](2026-12-13-wave3/sf100-inmem-h100-pre-wave4.md)): CPU **11 / 16, 1.29x gm, 1.18x SUM** (`15,998 ms` vs `18,934 ms`). Uncompacted `lineitem` (`71.5 GiB` as 16×`Int64`) missed H100's 90% VRAM budget (`70.6 GiB`) by `< 1 GiB` — directly driving Wave 4's compact `UInt8`/`Int32` residency (`30.8 GiB` for all 8 SF100 tables).
 
-## M4 Mac: 10-core CPU, Apple GPU, DuckDB 1.5.6 *(2026-11-12, pre-Waves 1–5)* ([SF1](2026-11-12-m4-night/sf1-all.md), [SF10 TPC-H](2026-11-12-m4-night/sf10-tpch.md), [SF10 random](2026-11-12-m4-night/sf10-random-cpu.md))
+## M4 Mac: 10-core CPU, Apple GPU, DuckDB 1.5.6
+
+### Wave 7A Native Metal JIT + Zero-Copy Unified Memory (`5d88458`, measured 2026-12-15 on Apple M4 16 GB)
+
+Direct 1-pass `Program → MSL` JIT (`c/omx_metal_jit.m` + `mojo/omxcore/metal_jit.mojo`) with persistent zero-copy `MTLBuffer` pinning (`DeviceTable(lineitem 60M rows)` pins in **2.38 ms**, 0 extra RAM), backward-dataflow conjunctive `OP_AND` short-circuiting, static SSA accumulators (`G ≤ 8`), and atomic-free dense mode (`G = 9..4096`). Measured end-to-end through `sql()` on 60M-row TPC-H SF10 (`exact = True`):
+
+| Query (60M rows, SF10) | DuckDB (M4) | omxcore CPU (M4) | Old M4 GPU *(Nov 12; crashes macOS 26)* | **Wave 7A M4 Metal JIT** | **vs Old GPU** | **vs CPU** | **vs DuckDB** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Q6** | 125.8 ms | 95.4 ms | 3,242.5 ms | **6.92 ms** *(first: 39.5 ms)* | **468×** | **13.8×** | **18.2×** |
+| **Q1** | 329.6 ms | 172.0 ms | 5,229.5 ms | **17.52 ms** *(first: 30.2 ms)* | **298×** | **9.8×** | **18.8×** |
+
+### Wave 7B Direct NVIDIA PTX 7.0 (`sm_80`) JIT (`5d88458`, measured 2026-12-15 on RTX 3090)
+
+Pure-Mojo 1-pass `Program → PTX 7.0` JIT over `libcuda.so.1` (`mojo/omxcore/cuda_jit.mojo`, zero NVRTC/C shim) with rolled `RPT = 8` grid-stride loop, runtime constants buffer, hardware `mul.hi.s64` overflow checks, and predicated warp-shuffle reductions. Measured end-to-end through `sql()` on 60M-row TPC-H SF10 (`exact = True`):
+
+| Query (60M rows, SF10) | omxcore CPU (24c) | Old GPU Interpreter (RTX 3090) | **Wave 7B PTX JIT (RTX 3090)** | **vs Old GPU** | **vs 24c CPU** |
+|---|---:|---:|---:|---:|---:|
+| **Q6** | 25.70 ms | 13.86 ms | **1.18 ms** *(cold: 31.9 ms)* | **11.7×** | **21.8×** |
+| **Q1** | 98.79 ms | 43.50 ms | **2.68 ms** *(cold: 338.6 ms)* | **16.2×** | **36.9×** |
+
+### Earlier M4 Mac Baseline *(2026-11-12, pre-Waves 1–7)* ([SF1](2026-11-12-m4-night/sf1-all.md), [SF10 TPC-H](2026-11-12-m4-night/sf10-tpch.md), [SF10 random](2026-11-12-m4-night/sf10-random-cpu.md))
 
 | set | cpu | auto | gpu (forced) |
 |---|---|---|---|
