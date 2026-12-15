@@ -100,10 +100,9 @@ def same_as_cpu(cat: Catalog, text: String, min_rows: Int = 0, fuse: Bool = True
     if rows_of(bare.table) != rows_of(want.table):
         fail("AUTO without an attached DeviceTable wrong answer on `" + text + "`:\n" + notes_of(bare))
     comptime if APPLE_GPU:
-        if bare.device == GPU:
-            has_note(bare, "device: GPU (AUTO, unified memory zero-copy)")
-        else:
-            has_note(bare, "device: CPU (AUTO: no table resident on the GPU")
+        if bare.device != GPU:
+            fail("AUTO without an attached DeviceTable did not use Apple Metal zero-copy on `" + text + "`:\n" + notes_of(bare))
+        has_note(bare, "device: GPU (AUTO, unified memory zero-copy)")
     else:
         if bare.device != CPU:
             fail("AUTO without an attached DeviceTable on `" + text + "`:\n" + notes_of(bare))

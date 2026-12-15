@@ -12,9 +12,13 @@ lib="$root/.pixi/envs/default/lib"
 . "$root/scripts/gpu_target.sh"
 MAC_RPATH=()
 if [[ "$(uname)" == "Darwin" && "$(uname -m)" == "arm64" && -f "$root/c/omx_metal_jit.m" ]]; then
-  clang -O3 -fobjc-arc -shared -framework Metal -framework Foundation \
-    "$root/c/omx_metal_jit.m" -o "$(dirname "$out")/libomxmetal.dylib"
-  MAC_RPATH=(-Xlinker -rpath -Xlinker @executable_path)
+  if clang -O3 -fobjc-arc -shared -install_name @rpath/libomxmetal.dylib \
+       -framework Metal -framework Foundation \
+       "$root/c/omx_metal_jit.m" -o "$(dirname "$out")/libomxmetal.dylib" 2>/dev/null; then
+    MAC_RPATH=(-Xlinker -rpath -Xlinker @executable_path)
+  else
+    echo "warning: could not build optional libomxmetal.dylib; Metal JIT disabled" >&2
+  fi
 fi
 mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} "$root/mojo/cli/mx.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
   -Xlinker -rpath -Xlinker "$lib" ${MAC_RPATH[@]+"${MAC_RPATH[@]}"} -o "$out"

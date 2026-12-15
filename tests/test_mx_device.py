@@ -4,10 +4,15 @@ AUTO (the default) answers on the CPU unless the table has `--gpu-min-rows` rows
 `--device gpu` runs the single-table integer / DECIMAL aggregates the GPU programs run and says why anything else ran on the CPU. The tables are tiny
 (the GPUs are shared): the threshold is lowered with `--gpu-min-rows 0` instead of building a big table. The GPU checks skip when the machine has no GPU.
 """
+import platform
+import sys
+
 import duckdb
 import pytest
 
 from mx_oracle import check, mx_binary, run_mx
+
+IS_APPLE_SILICON = sys.platform == "darwin" and platform.machine() == "arm64"
 
 
 @pytest.fixture(scope="module")
@@ -58,12 +63,6 @@ def test_device_cpu_never_touches_the_gpu(mx, data):
     res = check(mx, AGG, con, files={"t": path}, ordered=True, extra=("--device", "cpu", "--gpu-min-rows", "0"))
     assert res["device"] == "cpu"
     assert "device: CPU (device CPU was asked for)" in res["notes"]
-
-
-import platform
-import sys
-
-IS_APPLE_SILICON = sys.platform == "darwin" and platform.machine() == "arm64"
 
 
 def test_device_gpu_runs_the_aggregates_and_equals_duckdb(mx, data, has_gpu):

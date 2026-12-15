@@ -39,7 +39,8 @@ from .expr import (MAX_QUANTILE_BINS, Expr, Node, N_COL, N_LIT, N_LITF, N_DIV, N
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import pipeline_keyed, pipeline_plain, E_OVERFLOW, IP, FP, LP, VEC
 from .kernels.pipeline_gpu import run_pipeline_gpu, _choose_mode, scratch_rows, int_word_program_ok, APPLE_GPU, HDR as GPU_HDR
-from .metal_jit import metal_jit_available, metal_jit_supported, run_metal_jit_agg, METAL_JIT_MIN_ROWS
+from .metal_jit import metal_jit_available, metal_jit_supported, run_metal_jit_agg
+from .cuda_jit import (cuda_jit_available, cuda_jit_supported, run_cuda_jit_agg, CUDA_JIT_BLOCK_DIM, CUDA_JIT_RPT)
 from max.gpu.host import DeviceContext, DeviceBuffer
 from .gpu import (DeviceTable, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanContext, _scan_context, _stage_load, _stage_range, _stage_data, _stage_valid,
                   _pinned_prepare, _res_open, _res_begin, _res_resident, _res_stage, gpu_budget, gpu_capacity, gpu_free_bytes, human_bytes, gpu_fail_piece, INJECTED_OOM, GPU_RETRY_FACTOR_PERCENT)
@@ -2626,11 +2627,13 @@ def _mask_slice(mask: List[UInt8], r0: Int, rows: Int) -> List[UInt8]:
 
 def _run_metal_jit_table(t: SharedTable, p: Program, mask: List[UInt8],
                          set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
-                         col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
+                         col_map: List[Int] = List[Int](), pinned_handle: Int = 0) raises -> Optional[QueryResult]:
     """Wave 7A (F-213 + F-215): Runs `p` directly over `t`'s host columns on Apple Silicon Metal via zero-copy
     unified memory and in-process MSL JIT (0 ms upload, SSA hardware registers, RPT=8). Returns None when
     unavailable or unsupported so the caller falls through cleanly."""
     if not metal_jit_available():
+        return None
+    if p.mat or p.has_float or p.repro:
         return None
     var n_rows = t.rows()
     if n_rows <= 0:
@@ -2698,7 +2701,7 @@ def _run_metal_jit_table(t: SharedTable, p: Program, mask: List[UInt8],
         c_pred, c_body, c_aggs, pred_reg, n_regs, p.consts, dtypes,
         col_addrs, col_bytes, set_bytes, set_meta,
         n_rows, p.groups, p.n_slots, p.keyed,
-        out_vals_i64, out_cnt, out_ovf,
+        out_vals_i64, out_cnt, out_ovf, pinned_handle,
     )
     _ = t.rows()   # keep SharedTable alive past zero-copy Metal call
     _ = len(mask)
@@ -2717,9 +2720,12 @@ def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], str
              col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
     comptime if APPLE_GPU:
         if not dt.is_scan() and metal_jit_available():
-            var mj = _run_metal_jit_table(t, p, mask, set_bytes, set_meta, col_map)
+            var mj = _run_metal_jit_table(t, p, mask, set_bytes, set_meta, col_map, dt.metal_pin())
             if mj:
                 return mj^
+            if dt.metal_pin() != 0:
+                fallback = "Apple Silicon zero-copy DeviceTable supports Metal JIT programs"
+                return None
     var data = List[Int]()
     var valid = List[Int]()
     var cdt = List[Int32]()
@@ -2730,6 +2736,168 @@ def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], str
         valid.append(dt.validity_address(sc))
         cdt.append(dt.col_dtype(sc))
     return _run_gpu_cols(dt.context(), data, valid, dt.rows(), t, p, mask, strict, fallback, 1, set_bytes, set_meta, cdt)
+
+
+def _run_cuda_jit_cols(
+    ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, p: Program,
+    mask: List[UInt8], set_bytes: List[UInt8], set_meta: List[Int64],
+    col_dtypes: List[Int32], piece: Int, mut fallback: String,
+) raises -> Optional[QueryResult]:
+    """Wave 7B: Direct Program -> PTX 7.0 (sm_80) JIT on NVIDIA GPUs via libcuda.so.1.
+    Returns None on unsupported program or fallback so `_run_gpu_cols` falls through cleanly."""
+    if n_rows <= 0 or p.mat or p.has_float or p.repro or not cuda_jit_available():
+        return None
+    var n_cols = len(p.cols)
+    var dtypes = p.dtypes.copy()
+    if len(col_dtypes) > 0:
+        for i in range(n_cols):
+            var c = p.cols[i]
+            var lo_dt = Int(dtypes[i]) & 255
+            if c >= 0 and c < len(col_dtypes) and (lo_dt == DT_I64 or lo_dt == 8):
+                dtypes[i] = (dtypes[i] & ~Int32(255)) | col_dtypes[c]
+    if not cuda_jit_supported(p.pred, p.body, p.aggs, dtypes, n_cols, p.groups, p.n_slots, p.keyed):
+        return None
+
+    var A = p.n_slots
+    var G = p.groups
+    var NS = (A + 1) * G
+    var tile = CUDA_JIT_BLOCK_DIM * CUDA_JIT_RPT
+    var need_blocks = (n_rows + tile - 1) // tile
+    var max_blocks = max(ctx.default_device_info.sm_count * 8, 64)
+    var blocks = min(need_blocks, max_blocks)
+    if blocks < 1:
+        blocks = 1
+
+    # Respect injected OOM test hook identically to _run_gpu_cols
+    if piece > 0 and gpu_fail_piece() == piece:
+        fallback = OOM_PREFIX + "allocate the query's buffers: " + INJECTED_OOM
+        return None
+
+    var d_out: DeviceBuffer[DType.int64]
+    var d_ovf: DeviceBuffer[DType.int64]
+    var d_consts: DeviceBuffer[DType.int64]
+    var d_mask: DeviceBuffer[DType.uint8]
+    var d_sb: DeviceBuffer[DType.uint8]
+    var d_sm: DeviceBuffer[DType.int64]
+    try:
+        d_out = ctx.enqueue_create_buffer[DType.int64](blocks * NS)
+        d_ovf = ctx.enqueue_create_buffer[DType.int64](blocks)
+        d_consts = ctx.enqueue_create_buffer[DType.int64](max(len(p.consts), 1))
+        d_mask = ctx.enqueue_create_buffer[DType.uint8](max(len(mask), 1))
+        d_sb = ctx.enqueue_create_buffer[DType.uint8](max(len(set_bytes), 1))
+        d_sm = ctx.enqueue_create_buffer[DType.int64](max(len(set_meta), 1))
+    except e:
+        fallback = OOM_PREFIX + "allocate the query's buffers: " + String(e)
+        return None
+
+    if len(p.consts) > 0:
+        ctx.enqueue_copy(dst_buf=d_consts, src_ptr=p.consts.unsafe_ptr())
+    if len(mask) > 0:
+        ctx.enqueue_copy(dst_buf=d_mask, src_ptr=mask.unsafe_ptr())
+    if len(set_bytes) > 0:
+        ctx.enqueue_copy(dst_buf=d_sb, src_ptr=set_bytes.unsafe_ptr())
+    if len(set_meta) > 0:
+        ctx.enqueue_copy(dst_buf=d_sm, src_ptr=set_meta.unsafe_ptr())
+    ctx.enqueue_memset(d_ovf, 0)
+    ctx.synchronize()   # ensures active CUcontext & H2D visibility before cuLaunchKernel
+
+    var col_addrs = List[UInt64](length=n_cols, fill=0)
+    for i in range(n_cols):
+        var c = p.cols[i]
+        if c >= 0:
+            col_addrs[i] = UInt64(data_addr[c])
+        elif c == -1_000_000 or c == -5_000_000:
+            col_addrs[i] = 0
+        elif c == -4_000_000:
+            col_addrs[i] = UInt64(Int(d_mask.unsafe_ptr())) if len(mask) > 0 else UInt64(0)
+        else:
+            col_addrs[i] = UInt64(valid_addr[-1 - c])
+
+    var ins = p.pred.copy()
+    var n_pred = len(p.pred) // 5
+    var n_body = len(p.body) // 5
+    var n_aggs = len(p.aggs) // 5
+    ins.extend(p.body.copy())
+    ins.extend(p.aggs.copy())
+    var compact = _compact_registers(p.pred_reg, ins)
+    var n_regs = compact[0]
+    var pred_reg = compact[1]
+    var c_pred = List[Int32]()
+    for i in range(n_pred * 5):
+        c_pred.append(ins[i])
+    var c_body = List[Int32]()
+    for i in range(n_body * 5):
+        c_body.append(ins[n_pred * 5 + i])
+    var c_aggs = List[Int32]()
+    for i in range(n_aggs * 5):
+        c_aggs.append(ins[(n_pred + n_body) * 5 + i])
+
+    var rc = run_cuda_jit_agg(
+        c_pred, c_body, c_aggs, pred_reg, n_regs, dtypes,
+        col_addrs, UInt64(Int(d_consts.unsafe_ptr())), UInt64(Int(d_sb.unsafe_ptr())), UInt64(Int(d_sm.unsafe_ptr())),
+        n_rows, G, A, p.keyed, blocks,
+        UInt64(Int(d_out.unsafe_ptr())), UInt64(Int(d_ovf.unsafe_ptr())),
+    )
+    if rc != 0:
+        _ = d_out^, d_ovf^, d_consts^, d_mask^, d_sb^, d_sm^
+        return None
+
+    var h_out = List[Int64](length=blocks * NS, fill=0)
+    var h_ovf = List[Int64](length=blocks, fill=0)
+    ctx.enqueue_copy(dst_ptr=h_out.unsafe_ptr(), src_buf=d_out)
+    ctx.enqueue_copy(dst_ptr=h_ovf.unsafe_ptr(), src_buf=d_ovf)
+    ctx.synchronize()
+    _ = d_out^, d_ovf^, d_consts^, d_mask^, d_sb^, d_sm^
+
+    var any_ovf = False
+    for b in range(blocks):
+        if h_ovf[b] != 0:
+            any_ovf = True
+            break
+
+    var agg_kinds = List[Int](length=max(A, 1), fill=OP_AGG_ISUM)
+    var vals_i64 = List[Int64](length=max(A * G, 1), fill=0)
+    for i in range(n_aggs):
+        var op = Int(c_aggs[i * 5])
+        var sl = Int(c_aggs[i * 5 + 1])
+        if sl >= 0 and sl < A:
+            agg_kinds[sl] = op
+            if op == OP_AGG_IMIN:
+                for g in range(G):
+                    vals_i64[sl * G + g] = Int64.MAX
+            elif op == OP_AGG_IMAX:
+                for g in range(G):
+                    vals_i64[sl * G + g] = Int64.MIN
+
+    var out_cnt = List[Int64](length=G, fill=0)
+    for b in range(blocks):
+        var boff = b * NS
+        for g in range(G):
+            out_cnt[g] += h_out[boff + A * G + g]
+        for a in range(A):
+            var kind = agg_kinds[a]
+            for g in range(G):
+                var idx = a * G + g
+                var v = h_out[boff + idx]
+                if kind == OP_AGG_ISUM:
+                    var cur = vals_i64[idx]
+                    var s = Int64(UInt64(cur) + UInt64(v))
+                    if ((cur ^ s) & (v ^ s)) < 0:
+                        any_ovf = True
+                    vals_i64[idx] = s
+                elif kind == OP_AGG_IMIN:
+                    if v < vals_i64[idx]:
+                        vals_i64[idx] = v
+                elif kind == OP_AGG_IMAX:
+                    if v > vals_i64[idx]:
+                        vals_i64[idx] = v
+
+    if any_ovf:
+        raise Error(OVERFLOW_MESSAGE)
+    var out_vals = List[Float64](length=A * G, fill=0.0)
+    for i in range(A * G):
+        out_vals[i] = Float64(from_bits=UInt64(vals_i64[i]))
+    return _make_result(p, out_vals, out_cnt)
 
 
 def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, t: SharedTable, p: Program,
@@ -2745,6 +2913,13 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
     modes hold, -6, or an instruction its Int64 word does not run), which `strict` (device=GPU) raises instead. A launch
     error, an illegal address or an int64 overflow is a bug or an answer: it always raises. `piece` (> 0): the number
     `MXFRAME_GPU_FAIL_PIECE` is compared with (a test knob that makes this allocation fail)."""
+    comptime if not APPLE_GPU:
+        if n_rows > 0 and cuda_jit_available():
+            var cj = _run_cuda_jit_cols(ctx, data_addr, valid_addr, n_rows, p, mask, set_bytes, set_meta, col_dtypes, piece, fallback)
+            if cj:
+                return cj^
+            if fallback.byte_length() > 0:
+                return None
     var ins = p.pred.copy()
     ins.extend(p.body.copy())
     ins.extend(p.aggs.copy())

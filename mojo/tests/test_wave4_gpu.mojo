@@ -8,6 +8,7 @@ from omxcore.gpu import _concat_valid_rg, _pack_u8_checked, _pack_i32_checked
 from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
 from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
 from omxcore.metal_jit import metal_jit_supported, emit_msl_agg
+from omxcore.cuda_jit import cuda_jit_supported, emit_ptx_agg
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
 from omxcore.arrowc import export_array, release_array, ARRAY_BYTES
 from std.memory.alloc import unsafe_alloc
@@ -1070,66 +1071,178 @@ def test_w64_scale_ndv_and_column_metadata() raises:
     print("PASS test_w64_scale_ndv_and_column_metadata (ndv_fk=" + String(ndv_fk) + ", ndv_pk=" + String(ndv_pk) + ", ndv_tag=" + String(ndv_tag) + ")")
 
 
-def test_wave7a_metal_jit_codegen() raises:
-    """Wave 7A: verify Metal MSL JIT support gates and generated MSL structure (cross-platform)."""
-    # 1. Support gate checks
+def test_wave7_jit_codegen_and_parity() raises:
+    """Wave 7A/7B: verify Metal MSL & NVIDIA PTX JIT support gates, codegen invariants, and live GPU vs CPU differential parity."""
+    # 1. Support gate checks (both Metal and CUDA JIT)
     var p_ok: List[Int32] = [56, 0, 0, 0, 23,   56, 1, 1, 1, 20,   30, 2, 0, 1, 0]
     var b_ok: List[Int32] = [3, 3, 2, 0, 0,   3, 4, 3, 0, 0,   17, 5, 3, 4, 0]
     var a_ok: List[Int32] = [53, 0, 5, 0, 0]
     var dts: List[Int32] = [0, 0, 0, 4]
-    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 1, 1, False):
-        fail("Wave 7A: valid G=1 program rejected")
-    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, True):
-        fail("Wave 7A: valid G=4 A=8 keyed program rejected")
-    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, False):
-        fail("Wave 7A: G>1 non-keyed program must be rejected")
-    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 9, 1, True):
-        fail("Wave 7A: G>8 must be rejected")
-    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 8, 8, True):
-        fail("Wave 7A: (A+1)*G > 64 must be rejected")
+    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 1, 1, False) or not cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 1, 1, False):
+        fail("Wave 7: valid G=1 program rejected")
+    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, True) or not cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, True):
+        fail("Wave 7: valid G=4 A=8 keyed program rejected")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, False) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, False):
+        fail("Wave 7: G>1 non-keyed program must be rejected")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4097, 1, True) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 9, 1, True):
+        fail("Wave 7: group count above cap must be rejected")
+    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 50, 4, True):
+        fail("Wave 7A: dense G=50 A=4 keyed program must be supported")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 50, 11, True) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 8, 10, True):
+        fail("Wave 7: slot count above cap must be rejected")
     var dts_f: List[Int32] = [Int32(DT_F64)]
-    if metal_jit_supported(p_ok, b_ok, a_ok, dts_f, 1, 1, 1, False):
-        fail("Wave 7A: DT_F64 column must be rejected")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts_f, 1, 1, 1, False) or cuda_jit_supported(p_ok, b_ok, a_ok, dts_f, 1, 1, 1, False):
+        fail("Wave 7: DT_F64 column must be rejected")
     var b_bad: List[Int32] = [11, 0, 0, 0, 0]
-    if metal_jit_supported(p_ok, b_bad, a_ok, dts, 4, 1, 1, False):
-        fail("Wave 7A: unsupported opcode must be rejected")
+    if metal_jit_supported(p_ok, b_bad, a_ok, dts, 4, 1, 1, False) or cuda_jit_supported(p_ok, b_bad, a_ok, dts, 4, 1, 1, False):
+        fail("Wave 7: unsupported opcode must be rejected")
 
-    # 2. Generated MSL: conjunctive short-circuiting, unsigned wrap + mulhi, INT64_MIN safety, static SSA accs
-    var consts: List[Int64] = [Int64(8766), Int64(9131), Int64(-9223372036854775807) - 1]
+    # 2. Generated MSL & PTX: constants buffer (constant-independent kernel cache), conjunctive short-circuiting
+    #    including reused registers + trailing OP_IMAX self-copy, unsigned wrap + mulhi / mul.hi.s64, static SSA accs
     var has_data: List[Bool] = [True, True, True, True]
-    var msl = emit_msl_agg(p_ok, b_ok, a_ok, 2, 6, consts, dts, has_data, 1, 1, False)
-    if msl.find("if (r0 == 0) continue;") < 0 or msl.find("if (r1 == 0) continue;") < 0:
-        fail("Wave 7A: expected conjunctive OP_AND short-circuiting in MSL:\n" + msl)
+    var msl = emit_msl_agg(p_ok, b_ok, a_ok, 2, 6, dts, has_data, 1, 1, False)
+    var ptx = emit_ptx_agg(p_ok, b_ok, a_ok, 2, 6, dts, has_data, 1, 1, False)
+    if msl.find("consts[0]") < 0 or msl.find("if (r0 == 0) continue;") < 0 or msl.find("if (r1 == 0) continue;") < 0:
+        fail("Wave 7A: expected consts buffer & conjunctive short-circuiting in MSL:\n" + msl)
     if msl.find("mulhi(_x, _y)") < 0 or msl.find("(uint64_t)_x * (uint64_t)_y") < 0:
         fail("Wave 7A: expected unsigned wrap + mulhi overflow check for OP_IMUL")
-    if msl.find("int64_t acc_0_0 = 0LL;") < 0 or msl.find("int64_t cnt_0 = 0LL;") < 0:
-        fail("Wave 7A: expected static SSA accumulators")
+    if ptx.find(".target sm_80") < 0 or ptx.find("mul.hi.s64") < 0 or ptx.find("shfl.sync.down.b32") < 0:
+        fail("Wave 7B: expected sm_80 PTX with mul.hi.s64 and warp-shuffle reduction:\n" + ptx)
+
+    # Reused-register + trailing OP_IMAX copy (Q6 shape) must short-circuit after each conjunct
+    var p_reuse: List[Int32] = [
+        56, 5, 0, 0, 23,   # r5 = c0 >= consts[0]
+        56, 4, 0, 1, 21,   # r4 = c0 <= consts[1]
+        30, 5, 5, 4, 0,    # r5 = r5 AND r4
+        56, 4, 1, 2, 20,   # r4 = c1 < consts[2]
+        30, 5, 5, 4, 0,    # r5 = r5 AND r4
+        45, 1, 5, 5, 0,    # r1 = max(r5, r5) (copy)
+    ]
+    var msl_r = emit_msl_agg(p_reuse, List[Int32](), a_ok, 1, 6, dts, has_data, 1, 1, False)
+    if msl_r.find("if (r5 == 0) continue;") < 0 or msl_r.find("if (r4 == 0) continue;") < 0:
+        fail("Wave 7A: reused-register Q6 pred must short-circuit:\n" + msl_r)
 
     # 3. Predicates with overflow-capable ops must NOT short-circuit
     var p_ovf: List[Int32] = [3, 0, 0, 0, 0,  3, 1, 1, 0, 0,  17, 2, 0, 1, 0,  30, 3, 0, 2, 0]
-    var msl_ovf = emit_msl_agg(p_ovf, List[Int32](), a_ok, 3, 4, consts, dts, has_data, 1, 1, False)
+    var msl_ovf = emit_msl_agg(p_ovf, List[Int32](), a_ok, 3, 4, dts, has_data, 1, 1, False)
     if msl_ovf.find("if (r3 == 0) continue;") < 0 or msl_ovf.find("if (r0 == 0) continue;") >= 0:
         fail("Wave 7A: overflow-capable pred must not short-circuit:\n" + msl_ovf)
 
-    # 4. OP_ISNULL uses byte pointer cast + OP_LOAD_CONST INT64_MIN literal safety + OP_IDIV shift & floor
+    # 4. OP_ISNULL byte cast, OP_TAB unsigned subtract, OP_IDIV shift & floor
     var dts_null: List[Int32] = [Int32(7 | (1 << 8)), Int32(4)]
     var has_null: List[Bool] = [False, True]
     var b_ops: List[Int32] = [
         41, 0, 0, 0, 0,     # OP_ISNULL col 0 -> slot 1
-        2, 1, 2, 0, 0,      # OP_LOAD_CONST INT64_MIN
+        2, 1, 2, 0, 0,      # OP_LOAD_CONST consts[2]
         42, 2, 1, 0, 32,    # OP_IDIV shift 32
         43, 3, 1, 0, 32,    # OP_IMOD shift 32
     ]
     var a_mm: List[Int32] = [54, 0, 2, 0, 0,  55, 1, 3, 0, 0]
-    var msl_ops = emit_msl_agg(List[Int32](), b_ops, a_mm, -1, 4, consts, dts_null, has_null, 2, 2, True)
-    if msl_ops.find("(device const uint8_t *)c1") < 0:
-        fail("Wave 7A: OP_ISNULL must cast validity bitmap to device const uint8_t *")
-    if msl_ops.find("(-9223372036854775807LL - 1LL)") < 0:
-        fail("Wave 7A: INT64_MIN literal must use (-9223372036854775807LL - 1LL)")
+    var msl_ops = emit_msl_agg(List[Int32](), b_ops, a_mm, -1, 4, dts_null, has_null, 2, 2, True)
+    if msl_ops.find("(device const uint8_t *)c1") < 0 or msl_ops.find("consts[2]") < 0:
+        fail("Wave 7A: OP_ISNULL byte cast or consts[2] load missing")
     if msl_ops.find(">> 32;") < 0 or msl_ops.find("else if (_g == 1LL)") < 0:
         fail("Wave 7A: expected shift div and unrolled G=2 branch")
+    var msl_dense = emit_msl_agg(p_ok, b_ok, a_ok, 2, 6, dts, has_data, 50, 1, True)
+    if msl_dense.find("threadgroup int32_t tg_g[256];") < 0 or msl_dense.find("((uint)_gg & 31u) == tid") < 0:
+        fail("Wave 7A: expected atomic-free dense G=50 Metal path:\n" + msl_dense)
 
-    print("PASS test_wave7a_metal_jit_codegen")
+    # 5. Live GPU vs CPU differential parity on tricky edge cases (runs on RTX 3090 PTX JIT or Apple Metal JIT)
+    if not gpu_available():
+        print("PASS test_wave7_jit_codegen_and_parity (codegen only; no GPU)")
+        return
+
+    var t = Table.empty()
+    var cg = t.add_column("g", INT)
+    var ca = t.add_column("a", INT)
+    var cb = t.add_column("b", INT)
+    var cn = t.add_column("n", INT)
+    var vals_a: List[Int64] = [
+        Int64(0), Int64(1), Int64(-1), Int64(7), Int64(-7),
+        Int64(2147483647), Int64(-2147483648), Int64(3037000499), Int64(-3037000499),
+        Int64(1_000_000_000_000_000), Int64(-1_000_000_000_000_000),
+    ]
+    var vals_b: List[Int64] = [
+        Int64(3), Int64(-3), Int64(2), Int64(-2), Int64(1),
+        Int64(2), Int64(-1), Int64(3037000499), Int64(1000000),
+        Int64(5), Int64(-5),
+    ]
+    for i in range(600):
+        var k = i % len(vals_a)
+        t.append(cg, Int64(i % 4))
+        t.append(ca, vals_a[k])
+        t.append(cb, vals_b[k])
+        if i % 5 == 0:
+            t.append_null(cn)
+        else:
+            t.append(cn, Int64((i % 19) - 9))
+    var st = t^.share()
+    var cat = Catalog()
+    cat.add_table("edge", st)
+    var dt = DeviceTable(st)
+
+    var queries: List[String] = [
+        "SELECT g, sum(a), min(a), max(a), count(n), count(*) FROM edge GROUP BY g ORDER BY g",
+        "SELECT g, sum(a // 3), sum(a % 3), sum(a // -3), sum(a % -3), count(*) FROM edge WHERE a > -2147483648 GROUP BY g ORDER BY g",
+        "SELECT sum(a * b), count(*) FROM edge WHERE a <= 3037000499 AND a >= -3037000499 AND b <= 3037000499",
+        "SELECT g, sum(CASE WHEN n IS NULL THEN 100 ELSE n * 3 END), min(n), max(n) FROM edge GROUP BY g ORDER BY g",
+        "SELECT count(*), sum(a) FROM edge WHERE g IN (0, 2) AND (n IS NULL OR n > 0)",
+        # Cache-reuse test: same query shape, different filter literal!
+        "SELECT count(*), sum(a) FROM edge WHERE g IN (1, 3) AND (n IS NULL OR n > 2)",
+    ]
+    for qi in range(len(queries)):
+        var oc = PlannerOptions()
+        oc.device = CPU
+        var rc = sql(cat, queries[qi], oc)
+        var og = PlannerOptions()
+        og.device = GPU
+        og.device_table = dt
+        var rg = sql(cat, queries[qi], og)
+        if rg.device != GPU or rows_of(rg.table) != rows_of(rc.table):
+            fail("Wave 7 differential mismatch on `" + queries[qi] + "`\nGPU:\n" + rows_of(rg.table) + "\nCPU:\n" + rows_of(rc.table))
+
+    # 128-bit overflow retry parity (sum of huge values > INT64_MAX triggers F-192 retry)
+    var tov = Table.empty()
+    var c_big = tov.add_column("big", INT)
+    var c_grp = tov.add_column("grp", INT)
+    for i in range(20):
+        tov.append(c_big, Int64(1_000_000_000_000_000_000))
+        tov.append(c_grp, Int64(i % 2))
+    var stov = tov^.share()
+    var cat_ov = Catalog()
+    cat_ov.add_table("ov", stov)
+    var dt_ov = DeviceTable(stov)
+    var q_ov = "SELECT grp, sum(big) FROM ov GROUP BY grp ORDER BY grp"
+    var o1 = PlannerOptions()
+    o1.device = CPU
+    var r_ov_c = sql(cat_ov, q_ov, o1)
+    var o2 = PlannerOptions()
+    o2.device = GPU
+    o2.device_table = dt_ov
+    var r_ov_g = sql(cat_ov, q_ov, o2)
+    if rows_of(r_ov_g.table) != rows_of(r_ov_c.table):
+        fail("Wave 7 128-bit overflow retry mismatch:\nGPU:\n" + rows_of(r_ov_g.table) + "\nCPU:\n" + rows_of(r_ov_c.table))
+
+    # Exact multiply overflow detection (3037000500 * 3037000500 > INT64_MAX must raise overflow on GPU just like CPU)
+    var tmul = Table.empty()
+    var cm = tmul.add_column("m", INT)
+    tmul.append(cm, Int64(3037000500))
+    var stmul = tmul^.share()
+    var cat_m = Catalog()
+    cat_m.add_table("tm", stmul)
+    var dt_m = DeviceTable(stmul)
+    var om = PlannerOptions()
+    om.device = GPU
+    om.device_table = dt_m
+    var mul_raised = False
+    try:
+        _ = sql(cat_m, "SELECT sum(m * m) FROM tm", om)
+    except:
+        mul_raised = True
+    if not mul_raised:
+        fail("Wave 7: expected mulhi/mul.hi.s64 overflow error on 3037000500 * 3037000500")
+
+    print("PASS test_wave7_jit_codegen_and_parity")
 
 
 def main() raises:
@@ -1143,4 +1256,4 @@ def main() raises:
     test_w62_streaming_scan_device_table()
     test_w63_compact_host_columns()
     test_w64_scale_ndv_and_column_metadata()
-    test_wave7a_metal_jit_codegen()
+    test_wave7_jit_codegen_and_parity()

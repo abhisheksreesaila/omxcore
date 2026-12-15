@@ -1563,9 +1563,8 @@ def _open_w(path: String, flags: Int32) raises -> Int32:
 
 
 def _file_ids(fd: Int32, path: String = "") -> Tuple[Int, Int]:
-    """F-231g: (st_dev, st_ino) of descriptor `fd` (fstat), or of `path` itself, its link not followed (lstat), when fd < 0; (-1, -1)
-    when it cannot be read. st_ino is the 8 bytes at offset 8 of struct stat on Linux (x86_64 and aarch64) and on macOS (64-bit inodes);
-    st_dev is 8 bytes at 0 on Linux, 4 on macOS."""
+    """F-231g: (st_dev, st_ino) of descriptor `fd` (fstat), or of `path` itself via `std.os.lstat`
+    (link not followed) when fd < 0; (-1, -1) when it cannot be read."""
     if fd < 0:
         try:
             var s = lstat(path)

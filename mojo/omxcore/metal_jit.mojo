@@ -2,23 +2,23 @@
 Wave 7A (F-213 + F-215): Direct `Program` -> Metal Shading Language (MSL) JIT + Zero-Copy Unified Memory backend.
 
 Eliminates all three Apple Silicon GPU bottlenecks in one general framework upgrade:
-  1. Zero-copy unified memory (`MTLResourceStorageModeShared` via `newBufferWithBytesNoCopy` with
-     page-aligned base + byte offset): reads `SharedTable` columns in place (~0.2 ms for 960 MB).
+  1. Zero-copy unified memory (`MTLResourceStorageModeShared` via `newBufferWithBytesNoCopy` for large
+     aligned column buffers >= 4 MiB, with safe copy for small buffers): reads `SharedTable` columns in place.
   2. Direct 1-pass `Program` -> MSL compilation into SSA hardware registers (`RPT = 8`, zero shared-memory
-     register file, zero bytecode opcode dispatch loop, conjunctive predicate short-circuiting).
+     register file, zero bytecode opcode dispatch loop, backward-dataflow conjunctive OP_AND short-circuiting).
   3. Static unrolled per-thread accumulators for small group counts (zero local-memory DRAM spill,
-     zero atomics, 2 KB threadgroup reduction buffer).
+     zero atomics, 2 KB threadgroup reduction buffer) + runtime constants buffer so filter literal changes
+     reuse one compiled PSO.
 
-Compiled in-process by macOS's built-in Metal.framework (`build/libomxmetal.dylib` opened via dlopen),
-with an in-memory PSO cache (0.0 ms warm) and on-disk `MTLBinaryArchive` cache (~0.6 ms cold CLI).
+Compiled in-process by macOS's built-in Metal.framework (`libomxmetal.dylib` opened via `@rpath` /
+`@executable_path` / `OMXCORE_METAL_LIB`), with an in-memory PSO cache and on-disk `MTLBinaryArchive` cache.
 Zero effect on Linux/NVIDIA builds or `-D MXFRAME_NO_GPU` builds.
 """
 
 from std.sys import CompilationTarget, is_defined
 from std.os import getenv
-from std.ffi import OwnedDLHandle, RTLD, _get_global
+from std.ffi import OwnedDLHandle, RTLD, _get_global, external_call
 from std.memory.alloc import unsafe_alloc
-from .table import COL_DT_I32, COL_DT_I64, COL_DT_U8, col_elem_bytes
 
 # Opcodes (mirror kernels_aot/pipeline_gpu.mojo & query.mojo)
 comptime _OP_LOAD_CONST = 2
@@ -53,17 +53,24 @@ comptime _OP_ICMPCOL = 56
 
 comptime METAL_JIT_MAX_COLS = 24
 comptime METAL_JIT_MAX_GROUPS = 8
-comptime METAL_JIT_MAX_ACC = 64
-comptime METAL_JIT_MIN_ROWS = 500_000   # AUTO crossover on Apple Silicon unified memory (zero copy)
+comptime METAL_JIT_MAX_ACC = 80
+comptime METAL_JIT_MAX_DENSE_GROUPS = 4096
+comptime METAL_JIT_MAX_DENSE_SLOTS = 8192
+comptime METAL_JIT_MAX_DENSE_A = 10
 
 comptime _FnAvail = def() thin abi("C") -> Int32
+comptime _FnPinTable = def(Int, Int, Int, Int32) thin abi("C") -> Int
+comptime _FnUnpinTable = def(Int) thin abi("C") -> None
 comptime _FnRunAgg = def(
     UInt64,   # key_hash
     Int,      # msl_src
     Int,      # fn_name
     Int,      # col_addrs
     Int,      # col_bytes
+    Int,      # col_aligns
     Int32,    # n_cols
+    Int,      # consts_ptr
+    UInt64,   # consts_len (bytes)
     Int,      # set_bytes_ptr
     UInt64,   # set_bytes_len
     Int,      # set_meta_ptr
@@ -71,6 +78,8 @@ comptime _FnRunAgg = def(
     UInt64,   # n_rows
     Int32,    # n_groups
     Int32,    # n_slots
+    Int32,    # dense_mode (0=static SSA, 1=atomic-free dense G>8)
+    Int,      # pinned_handle (0 or OmxMetalPinnedTable*)
     Int,      # agg_kinds
     Int,      # ident
     Int,      # out_vals
@@ -79,14 +88,20 @@ comptime _FnRunAgg = def(
 ) thin abi("C") -> Int32
 
 comptime _OPQ = Optional[UnsafePointer[NoneType, MutUntrackedOrigin]]
-# State block: [0]=init (0/1), [1]=ok (0/1), [2]=avail_addr, [3]=run_agg_addr
+# State block: [0]=init, [1]=ok, [2]=avail_addr, [3]=run_agg_addr, [4]=mutex_ptr, [5]=pin_addr, [6]=unpin_addr
 comptime _StateP = UnsafePointer[Int64, MutUntrackedOrigin]
 
 
 def _rt_init() -> _OPQ:
-    var p = unsafe_alloc[Int64](4)
-    for i in range(4):
+    var p = unsafe_alloc[Int64](7)
+    for i in range(7):
         p[i] = 0
+    var mutex = unsafe_alloc[UInt8](64)
+    for i in range(64):
+        mutex[i] = 0
+    comptime if CompilationTarget.is_macos():
+        _ = external_call["pthread_mutex_init", Int32](Int(mutex), 0)
+    p[4] = Int64(Int(mutex))
     return _OPQ(p.bitcast[NoneType]())
 
 
@@ -98,6 +113,16 @@ def _rt_state() -> _StateP:
     return _get_global["omxcore.metal_jit.rt", _rt_init, _rt_keep]().value().bitcast[Int64]()
 
 
+def _rt_lock(st: _StateP):
+    comptime if CompilationTarget.is_macos():
+        _ = external_call["pthread_mutex_lock", Int32](Int(st[4]))
+
+
+def _rt_unlock(st: _StateP):
+    comptime if CompilationTarget.is_macos():
+        _ = external_call["pthread_mutex_unlock", Int32](Int(st[4]))
+
+
 def _try_open(path: String, st: _StateP) -> Bool:
     var mem = unsafe_alloc[OwnedDLHandle](1)              # never freed: library stays loaded for process lifetime
     try:
@@ -107,7 +132,9 @@ def _try_open(path: String, st: _StateP) -> Bool:
         return False
     var fa = mem[].get_symbol[_FnAvail]("omx_metal_available")
     var fr = mem[].get_symbol[_FnRunAgg]("omx_metal_run_agg")
-    if not fa or not fr:
+    var fp = mem[].get_symbol[_FnPinTable]("omx_metal_pin_table")
+    var fu = mem[].get_symbol[_FnUnpinTable]("omx_metal_unpin_table")
+    if not fa or not fr or not fp or not fu:
         return False
     var a_addr = Int(fa.value())
     var r_addr = Int(fr.value())
@@ -116,36 +143,62 @@ def _try_open(path: String, st: _StateP) -> Bool:
         return False
     st[2] = Int64(a_addr)
     st[3] = Int64(r_addr)
+    st[5] = Int64(Int(fp.value()))
+    st[6] = Int64(Int(fu.value()))
     st[1] = 1
     return True
+
+
+def metal_jit_pin_buffers(addrs: List[UInt64], bytes: List[UInt64], aligns: List[Int32]) -> Int:
+    """Pins a table's host buffers as persistent zero-copy MTLBuffers on Apple Silicon (returns handle or 0)."""
+    if len(addrs) == 0 or not metal_jit_available():
+        return 0
+    var st = _rt_state()
+    var p_addr = Int(st[5])
+    if p_addr == 0:
+        return 0
+    var fn_pin = UnsafePointer(to=p_addr).bitcast[_FnPinTable]()[]   # lifetime: ok (read here)
+    var h = fn_pin(Int(addrs.unsafe_ptr()), Int(bytes.unsafe_ptr()), Int(aligns.unsafe_ptr()), Int32(len(addrs)))
+    _ = len(addrs)
+    _ = len(bytes)
+    _ = len(aligns)
+    return h
+
+
+def metal_jit_unpin_buffers(handle: Int):
+    """Releases a pinned MTLBuffer table handle created by `metal_jit_pin_buffers`."""
+    if handle == 0 or not metal_jit_available():
+        return
+    var st = _rt_state()
+    var u_addr = Int(st[6])
+    if u_addr == 0:
+        return
+    var fn_unpin = UnsafePointer(to=u_addr).bitcast[_FnUnpinTable]()[]   # lifetime: ok (read here)
+    fn_unpin(handle)
 
 
 def metal_jit_available() -> Bool:
     """True on macOS Apple Silicon when libomxmetal.dylib loads and finds a unified-memory Metal GPU."""
     comptime if CompilationTarget.is_macos() and CompilationTarget.is_apple_silicon() and not is_defined["OMXCORE_NO_METAL_JIT"]() and not is_defined["MXFRAME_NO_GPU"]():
         var st = _rt_state()
+        _rt_lock(st)
         if st[0] != 0:
-            return st[1] != 0
+            var ok = st[1] != 0
+            _rt_unlock(st)
+            return ok
         st[0] = 1
+        var loaded = False
         var env_p = getenv("OMXCORE_METAL_LIB", "")
-        if env_p.byte_length() > 0 and _try_open(env_p, st):
-            return True
-        if _try_open("libomxmetal.dylib", st):
-            return True
-        if _try_open("build/libomxmetal.dylib", st):
-            return True
-        if _try_open("./libomxmetal.dylib", st):
-            return True
-        return False
+        if env_p.byte_length() > 0:
+            loaded = _try_open(env_p, st)
+        if not loaded:
+            loaded = _try_open("@rpath/libomxmetal.dylib", st)
+        if not loaded:
+            loaded = _try_open("@executable_path/libomxmetal.dylib", st)
+        _rt_unlock(st)
+        return loaded
     else:
         return False
-
-
-def _i64_lit(v: Int64) -> String:
-    """Emits an exact signed 64-bit integer literal in MSL without INT64_MIN unary-minus overflow."""
-    if v == Int64.MIN:
-        return "(-9223372036854775807LL - 1LL)"
-    return String(v) + "LL"
 
 
 def _cmp_op_str(cmp: Int) -> String:
@@ -173,17 +226,22 @@ def _op_supported(op: Int) -> Bool:
     )
 
 
+def _is_dense_mode(n_groups: Int, n_slots: Int) -> Bool:
+    return n_groups > METAL_JIT_MAX_GROUPS or (n_slots + 1) * n_groups > METAL_JIT_MAX_ACC
+
+
 def metal_jit_supported(
     pred: List[Int32], body: List[Int32], aggs: List[Int32],
     dtypes: List[Int32], n_cols: Int, n_groups: Int, n_slots: Int, keyed: Bool = True,
 ) -> Bool:
     """Checks whether this Program can run on the native Metal JIT backend."""
-    if n_cols > METAL_JIT_MAX_COLS or n_groups < 1 or n_groups > METAL_JIT_MAX_GROUPS:
+    if n_cols > METAL_JIT_MAX_COLS or n_groups < 1:
         return False
     if n_groups > 1 and not keyed:
         return False
-    if (n_slots + 1) * n_groups > METAL_JIT_MAX_ACC:
-        return False
+    if _is_dense_mode(n_groups, n_slots):
+        if n_groups > METAL_JIT_MAX_DENSE_GROUPS or n_slots > METAL_JIT_MAX_DENSE_A or (n_slots + 1) * n_groups > METAL_JIT_MAX_DENSE_SLOTS:
+            return False
     for i in range(len(dtypes)):
         var lo = Int(dtypes[i]) & 255
         if lo != 0 and lo != 1 and lo != 4 and lo != 7 and lo != 8:
@@ -212,24 +270,22 @@ def _fnv1a_64(s: String) -> UInt64:
 
 def _emit_inst(
     mut out: String, op: Int, dst: Int, a: Int, b: Int, c: Int,
-    consts: List[Int64], dtypes: List[Int32], col_has_data: List[Bool], indent: String,
+    dtypes: List[Int32], col_has_data: List[Bool], indent: String,
 ):
     var rd = "r" + String(dst)
     if op == _OP_LOADI:
         var dt = Int(dtypes[a]) & 255
         if not col_has_data[a]:
             out += indent + rd + " = 0LL;\n"
-        elif dt == 4:
-            out += indent + rd + " = (int64_t)c" + String(a) + "[idx];\n"
-        elif dt == 0:
+        elif dt == 4 or dt == 0:
             out += indent + rd + " = (int64_t)c" + String(a) + "[idx];\n"
         else:
             out += indent + rd + " = c" + String(a) + "[idx];\n"
     elif op == _OP_LOAD_CONST:
-        out += indent + rd + " = " + _i64_lit(consts[a]) + ";\n"
+        out += indent + rd + " = consts[" + String(a) + "];\n"
     elif op == _OP_ICMPCOL:
         var cmp_s = _cmp_op_str(c)
-        var thr = _i64_lit(consts[b])
+        var thr = "consts[" + String(b) + "]"
         if not col_has_data[a]:
             out += indent + rd + " = (0LL " + cmp_s + " " + thr + ") ? 1LL : 0LL;\n"
         else:
@@ -264,7 +320,7 @@ def _emit_inst(
     elif op == _OP_IMOD:
         if c > 0 and c < 63:
             var mask_v = (Int64(1) << Int64(c)) - 1
-            out += indent + rd + " = r" + String(a) + " & " + _i64_lit(mask_v) + ";\n"
+            out += indent + rd + " = r" + String(a) + " & " + String(mask_v) + "LL;\n"
         else:
             out += indent + "{ int64_t _x = r" + String(a) + ", _y = r" + String(b) + "; if (_y == 0 || _y == -1) { " + rd + " = 0LL; } else { int64_t _rem = _x % _y; if (_rem != 0 && ((_rem ^ _y) < 0)) _rem += _y; " + rd + " = _rem; } }\n"
     elif op == _OP_IMIN:
@@ -274,16 +330,16 @@ def _emit_inst(
     elif op == _OP_ICMP:
         out += indent + rd + " = (r" + String(a) + " " + _cmp_op_str(c) + " r" + String(b) + ") ? 1LL : 0LL;\n"
     elif op == _OP_TAB:
-        out += indent + "{ int64_t _off = set_meta[" + String(b * 3) + "]; uint64_t _len = (uint64_t)set_meta[" + String(b * 3 + 1) + "]; int64_t _lo = set_meta[" + String(b * 3 + 2) + "]; uint64_t _dk = (uint64_t)(r" + String(a) + " - _lo); device const int64_t *_tab = (device const int64_t *)(set_bytes + _off); " + rd + " = (_dk < _len) ? _tab[_dk] : 0LL; }\n"
+        out += indent + "{ int64_t _off = set_meta[" + String(b * 3) + "]; uint64_t _len = (uint64_t)set_meta[" + String(b * 3 + 1) + "]; int64_t _lo = set_meta[" + String(b * 3 + 2) + "]; uint64_t _dk = (uint64_t)r" + String(a) + " - (uint64_t)_lo; device const int64_t *_tab = (device const int64_t *)(set_bytes + _off); " + rd + " = (_dk < _len) ? _tab[_dk] : 0LL; }\n"
     elif op == _OP_ISET:
-        out += indent + "{ int64_t _off = set_meta[" + String(b * 3) + "]; uint64_t _cap = (uint64_t)set_meta[" + String(b * 3 + 1) + "]; int64_t _hmin = set_meta[" + String(b * 3 + 2) + "]; device const int64_t *_tab = (device const int64_t *)(set_bytes + _off); uint _lg = 0; while ((1ULL << _lg) < _cap) _lg++; uint _sh = 64u - _lg; uint64_t _cm = _cap - 1ULL; int64_t _x = r" + String(a) + "; int64_t _hit = 0; if (_x == (-9223372036854775807LL - 1LL)) { _hit = (_hmin != 0) ? 1LL : 0LL; } else { uint64_t _h = ((uint64_t)_x * 0x9E3779B97F4A7C15ULL) >> _sh; while (true) { int64_t _y = _tab[_h]; if (_y == _x) { _hit = 1LL; break; } if (_y == (-9223372036854775807LL - 1LL)) break; _h = (_h + 1ULL) & _cm; } } " + rd + " = _hit; }\n"
+        out += indent + "{ int64_t _off = set_meta[" + String(b * 3) + "]; uint64_t _cap = (uint64_t)set_meta[" + String(b * 3 + 1) + "]; int64_t _hmin = set_meta[" + String(b * 3 + 2) + "]; device const int64_t *_tab = (device const int64_t *)(set_bytes + _off); int64_t _x = r" + String(a) + "; int64_t _hit = 0; if (_x == (-9223372036854775807LL - 1LL)) { _hit = (_hmin != 0) ? 1LL : 0LL; } else if (_cap <= 1ULL) { _hit = (_cap == 1ULL && _tab[0] == _x) ? 1LL : 0LL; } else { uint _lg = 0; while ((1ULL << _lg) < _cap) _lg++; uint _sh = 64u - _lg; uint64_t _cm = _cap - 1ULL; uint64_t _h = ((uint64_t)_x * 0x9E3779B97F4A7C15ULL) >> _sh; while (true) { int64_t _y = _tab[_h]; if (_y == _x) { _hit = 1LL; break; } if (_y == (-9223372036854775807LL - 1LL)) break; _h = (_h + 1ULL) & _cm; } } " + rd + " = _hit; }\n"
     elif op == _OP_FLAG:
         out += indent + "if (r" + String(a) + " != 0) ovf_local = 1;\n"
 
 
 def _emit_pred_short_circuit(
     mut out: String, pred: List[Int32], pred_reg: Int, n_regs: Int,
-    consts: List[Int64], dtypes: List[Int32], col_has_data: List[Bool], indent: String,
+    dtypes: List[Int32], col_has_data: List[Bool], indent: String,
 ):
     """Emits `pred` instructions with automatic conjunctive OP_AND short-circuiting so failed filters skip later column loads."""
     var n_ins = len(pred) // 5
@@ -299,7 +355,7 @@ def _emit_pred_short_circuit(
     if has_side_fx or pred_reg >= n_regs:
         for i in range(n_ins):
             _emit_inst(out, Int(pred[i * 5]), Int(pred[i * 5 + 1]), Int(pred[i * 5 + 2]), Int(pred[i * 5 + 3]), Int(pred[i * 5 + 4]),
-                       consts, dtypes, col_has_data, indent)
+                       dtypes, col_has_data, indent)
         out += indent + "if (r" + String(pred_reg) + " == 0) continue;\n"
         return
 
@@ -334,7 +390,7 @@ def _emit_pred_short_circuit(
         var op = Int(pred[i * 5])
         var d = Int(pred[i * 5 + 1])
         _emit_inst(out, op, d, Int(pred[i * 5 + 2]), Int(pred[i * 5 + 3]), Int(pred[i * 5 + 4]),
-                   consts, dtypes, col_has_data, indent)
+                   dtypes, col_has_data, indent)
         if cut_after[i]:
             out += indent + "if (r" + String(d) + " == 0) continue;\n"
     out += indent + "if (r" + String(pred_reg) + " == 0) continue;\n"
@@ -342,10 +398,11 @@ def _emit_pred_short_circuit(
 
 def emit_msl_agg(
     pred: List[Int32], body: List[Int32], aggs: List[Int32],
-    pred_reg: Int, n_regs: Int, consts: List[Int64], dtypes: List[Int32],
+    pred_reg: Int, n_regs: Int, dtypes: List[Int32],
     col_has_data: List[Bool], n_groups: Int, n_slots: Int, keyed: Bool,
 ) -> String:
-    """Generates a self-contained, zero-spill Metal Shading Language kernel for any supported integer Program."""
+    """Generates a self-contained, zero-spill Metal Shading Language kernel for any supported integer Program.
+    Constants are read from `consts` buffer so changing filter literals reuses one compiled PSO."""
     var n_cols = len(dtypes)
     var G = n_groups
     var A = n_slots
@@ -373,16 +430,94 @@ def emit_msl_agg(
         elif dt == 1 or dt == 8:
             cty = "int64_t"
         s += "    device const " + cty + " *c" + String(i) + " [[buffer(" + String(i) + ")]],\n"
-    s += "    device const uint8_t *set_bytes [[buffer(" + String(n_cols) + ")]],\n"
-    s += "    device const int64_t *set_meta [[buffer(" + String(n_cols + 1) + ")]],\n"
-    s += "    constant uint64_t &n_rows [[buffer(" + String(n_cols + 2) + ")]],\n"
-    s += "    device int64_t *out_blocks [[buffer(" + String(n_cols + 3) + ")]],\n"
-    s += "    device int64_t *ovf_blocks [[buffer(" + String(n_cols + 4) + ")]],\n"
+    s += "    device const int64_t *consts [[buffer(" + String(n_cols) + ")]],\n"
+    s += "    device const uint8_t *set_bytes [[buffer(" + String(n_cols + 1) + ")]],\n"
+    s += "    device const int64_t *set_meta [[buffer(" + String(n_cols + 2) + ")]],\n"
+    s += "    constant uint64_t &n_rows [[buffer(" + String(n_cols + 3) + ")]],\n"
+    s += "    device int64_t *out_blocks [[buffer(" + String(n_cols + 4) + ")]],\n"
+    s += "    device int64_t *ovf_blocks [[buffer(" + String(n_cols + 5) + ")]],\n"
     s += "    uint tid [[thread_index_in_threadgroup]],\n"
     s += "    uint bid [[threadgroup_position_in_grid]],\n"
     s += "    uint bdim [[threads_per_threadgroup]],\n"
     s += "    uint gdim [[threadgroups_per_grid]]\n"
     s += ") {\n"
+    var dense = _is_dense_mode(G, A)
+    if dense:
+        # Atomic-free dense group-by mode (G up to 4096, A <= 10): threadgroup tile + 32-lane residue reduction.
+        s += "    uint64_t boff = (uint64_t)bid * " + String(NS) + "ULL;\n"
+        s += "    int32_t ovf_local = 0;\n"
+        s += "    for (uint _g = tid; _g < " + String(G) + "u; _g += bdim) {\n"
+        s += "        out_blocks[boff + " + String(A * G) + "ULL + (uint64_t)_g] = 0LL;\n"
+        for a in range(A):
+            var init_s = "0LL"
+            if slot_kind[a] == _OP_AGG_IMIN:
+                init_s = "9223372036854775807LL"
+            elif slot_kind[a] == _OP_AGG_IMAX:
+                init_s = "(-9223372036854775807LL - 1LL)"
+            s += "        out_blocks[boff + " + String(a * G) + "ULL + (uint64_t)_g] = " + init_s + ";\n"
+        s += "    }\n"
+        s += "    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n"
+        s += "    threadgroup int32_t tg_g[256];\n"
+        if A > 0:
+            s += "    threadgroup int64_t tg_v[" + String(A * 256) + "];\n"
+        s += "    uint64_t base = (uint64_t)bid * (uint64_t)bdim;\n"
+        s += "    uint64_t stride = (uint64_t)gdim * (uint64_t)bdim;\n"
+        s += "    while (base < n_rows) {\n"
+        s += "        int32_t _my_g = -1;\n"
+        s += "        uint64_t idx = base + (uint64_t)tid;\n"
+        s += "        if (idx < n_rows) {\n"
+        s += "            do {\n"
+        for r in range(max(n_regs, 1)):
+            s += "                int64_t r" + String(r) + " = 0LL;\n"
+        _emit_pred_short_circuit(s, pred, pred_reg, n_regs, dtypes, col_has_data, "                ")
+        for i in range(len(body) // 5):
+            _emit_inst(s, Int(body[i * 5]), Int(body[i * 5 + 1]), Int(body[i * 5 + 2]), Int(body[i * 5 + 3]), Int(body[i * 5 + 4]),
+                       dtypes, col_has_data, "                ")
+        var gexpr_d = "r0" if keyed else "0LL"
+        s += "                int64_t _g = " + gexpr_d + ";\n"
+        s += "                if (_g >= 0 && _g < " + String(G) + "LL) {\n"
+        s += "                    _my_g = (int32_t)_g;\n"
+        for a in range(A):
+            if slot_used[a]:
+                s += "                    tg_v[" + String(a * 256) + "u + tid] = r" + String(slot_src[a]) + ";\n"
+        s += "                }\n"
+        s += "            } while (false);\n"
+        s += "        }\n"
+        s += "        tg_g[tid] = _my_g;\n"
+        s += "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        s += "        if (tid < 32u) {\n"
+        s += "            for (uint _j = 0; _j < bdim; ++_j) {\n"
+        s += "                int32_t _gg = tg_g[_j];\n"
+        s += "                if (_gg >= 0 && ((uint)_gg & 31u) == tid) {\n"
+        s += "                    uint64_t _gi = (uint64_t)_gg;\n"
+        s += "                    out_blocks[boff + " + String(A * G) + "ULL + _gi] += 1LL;\n"
+        for a in range(A):
+            if not slot_used[a]:
+                continue
+            var k = slot_kind[a]
+            var vref = "tg_v[" + String(a * 256) + "u + _j]"
+            var oref = "out_blocks[boff + " + String(a * G) + "ULL + _gi]"
+            if k == _OP_AGG_ISUM:
+                s += "                    { int64_t _x = " + oref + ", _y = " + vref + "; int64_t _s = (int64_t)((uint64_t)_x + (uint64_t)_y); if (((_x ^ _s) & (_y ^ _s)) < 0) ovf_local = 1; " + oref + " = _s; }\n"
+            elif k == _OP_AGG_IMIN:
+                s += "                    " + oref + " = min(" + oref + ", " + vref + ");\n"
+            else:
+                s += "                    " + oref + " = max(" + oref + ", " + vref + ");\n"
+        s += "                }\n"
+        s += "            }\n"
+        s += "        }\n"
+        s += "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        s += "        base += stride;\n"
+        s += "    }\n"
+        s += "    tg_g[tid] = ovf_local; threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        s += "    for (uint _off = bdim >> 1; _off > 0; _off >>= 1) {\n"
+        s += "        if (tid < _off) tg_g[tid] |= tg_g[tid + _off];\n"
+        s += "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        s += "    }\n"
+        s += "    if (tid == 0) ovf_blocks[bid] = (int64_t)tg_g[0];\n"
+        s += "}\n"
+        return s^
+
     s += "    constexpr uint RPT = 8u;\n"
     s += "    uint64_t tile = (uint64_t)bdim * RPT;\n"
     s += "    uint64_t base = (uint64_t)bid * tile + (uint64_t)tid;\n"
@@ -409,13 +544,13 @@ def emit_msl_agg(
     for r in range(max(n_regs, 1)):
         s += "            int64_t r" + String(r) + " = 0LL;\n"
 
-    # 1. Predicate (with automatic conjunctive OP_AND short-circuiting)
-    _emit_pred_short_circuit(s, pred, pred_reg, n_regs, consts, dtypes, col_has_data, "            ")
+    # 1. Predicate (with backward-dataflow conjunctive OP_AND short-circuiting)
+    _emit_pred_short_circuit(s, pred, pred_reg, n_regs, dtypes, col_has_data, "            ")
 
     # 2. Body
     for i in range(len(body) // 5):
         _emit_inst(s, Int(body[i * 5]), Int(body[i * 5 + 1]), Int(body[i * 5 + 2]), Int(body[i * 5 + 3]), Int(body[i * 5 + 4]),
-                   consts, dtypes, col_has_data, "            ")
+                   dtypes, col_has_data, "            ")
 
     # 3. Accumulate into static SSA registers
     if G == 1 and not keyed:
@@ -457,7 +592,7 @@ def emit_msl_agg(
     s += "        base += stride;\n"
     s += "    }\n\n"
 
-    # 4. Block-level reduction in 2 KB threadgroup memory (zero spills, deterministic block output)
+    # 4. Block-level reduction in 2 KB threadgroup memory (handles any power-of-2 bdim <= 256)
     s += "    threadgroup int64_t red[256];\n"
     s += "    uint64_t boff = (uint64_t)bid * " + String(NS) + "ULL;\n"
     for a in range(A):
@@ -494,7 +629,7 @@ def emit_msl_agg(
     s += "        if (tid < _off) red[tid] |= red[tid + _off];\n"
     s += "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     s += "    }\n"
-    s += "    if (tid == 0 && red[0] != 0) ovf_blocks[bid] = 1LL;\n"
+    s += "    if (tid == 0) ovf_blocks[bid] = red[0];\n"
     s += "}\n"
     return s^
 
@@ -506,19 +641,23 @@ def run_metal_jit_agg(
     set_bytes: List[UInt8], set_meta: List[Int64],
     n_rows: Int, n_groups: Int, n_slots: Int, keyed: Bool,
     mut out_vals: List[Int64], mut out_cnt: List[Int64], mut out_ovf: Int64,
+    pinned_handle: Int = 0,
 ) -> Int:
-    """Compiles/caches MSL and runs the zero-copy Metal aggregate kernel. Returns 0 on success, <0 to fall back."""
+    """Runs the Metal JIT kernel over host unified-memory buffers. Returns 0 on success, non-zero on fallback."""
     if not metal_jit_available():
         return -1
-    var n_cols = len(dtypes)
-    if not metal_jit_supported(pred, body, aggs, dtypes, n_cols, n_groups, n_slots):
+    var n_cols = len(col_addrs)
+    if not metal_jit_supported(pred, body, aggs, dtypes, n_cols, n_groups, n_slots, keyed):
         return -2
 
     var col_has_data = List[Bool](length=n_cols, fill=False)
+    var col_aligns = List[Int32](length=max(n_cols, 1), fill=1)
     for i in range(n_cols):
         col_has_data[i] = col_addrs[i] != 0 and col_bytes[i] > 0
+        var lo = Int(dtypes[i]) & 255
+        col_aligns[i] = Int32(1) if lo == 4 else (Int32(4) if lo == 0 else Int32(8))
 
-    var msl = emit_msl_agg(pred, body, aggs, pred_reg, n_regs, consts, dtypes, col_has_data, n_groups, n_slots, keyed)
+    var msl = emit_msl_agg(pred, body, aggs, pred_reg, n_regs, dtypes, col_has_data, n_groups, n_slots, keyed)
     var key_hash = _fnv1a_64(msl)
     var fn_name = String("omx_agg")
 
@@ -538,7 +677,6 @@ def run_metal_jit_agg(
     out_cnt = List[Int64](length=n_groups, fill=0)
     var ovf_box = List[Int64](length=1, fill=0)
 
-    # Ensure NUL-terminated C strings
     var msl_c = msl.as_c_string_slice()
     var fn_c = fn_name.as_c_string_slice()
 
@@ -548,6 +686,7 @@ def run_metal_jit_agg(
 
     var addrs_a = Int(col_addrs.unsafe_ptr()) if n_cols > 0 else Int(dummy_u64.unsafe_ptr())
     var bytes_a = Int(col_bytes.unsafe_ptr()) if n_cols > 0 else Int(dummy_u64.unsafe_ptr())
+    var c_a = Int(consts.unsafe_ptr()) if len(consts) > 0 else Int(dummy_i64.unsafe_ptr())
     var sb_a = Int(set_bytes.unsafe_ptr()) if len(set_bytes) > 0 else Int(dummy_u8.unsafe_ptr())
     var sm_a = Int(set_meta.unsafe_ptr()) if len(set_meta) > 0 else Int(dummy_i64.unsafe_ptr())
 
@@ -560,7 +699,10 @@ def run_metal_jit_agg(
         Int(fn_c.unsafe_ptr()),
         addrs_a,
         bytes_a,
+        Int(col_aligns.unsafe_ptr()),
         Int32(n_cols),
+        c_a,
+        UInt64(len(consts) * 8),
         sb_a,
         UInt64(len(set_bytes)),
         sm_a,
@@ -568,6 +710,8 @@ def run_metal_jit_agg(
         UInt64(n_rows),
         Int32(n_groups),
         Int32(n_slots),
+        Int32(1) if _is_dense_mode(n_groups, n_slots) else Int32(0),
+        pinned_handle,
         Int(agg_kinds.unsafe_ptr()),
         Int(ident.unsafe_ptr()),
         Int(out_vals.unsafe_ptr()),
@@ -575,10 +719,14 @@ def run_metal_jit_agg(
         Int(ovf_box.unsafe_ptr()),
     ))
     # Keep all buffers and strings alive across the C FFI call (Mojo ASAP destructor safety)
+    _ = msl_c
+    _ = fn_c
     _ = msl.byte_length()
     _ = fn_name.byte_length()
     _ = len(col_addrs)
     _ = len(col_bytes)
+    _ = len(col_aligns)
+    _ = len(consts)
     _ = len(set_bytes)
     _ = len(set_meta)
     _ = len(agg_kinds)

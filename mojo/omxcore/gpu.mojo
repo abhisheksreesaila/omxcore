@@ -37,8 +37,10 @@ from .table import Table, SharedTable, FLOAT, VECTOR, COL_DT_I32, COL_DT_I64, CO
 from .parquet import ParquetScan
 from .vgroups import GroupLayout
 from .kernels._fpenv import par_n, core_count
+from .metal_jit import metal_jit_available, metal_jit_pin_buffers, metal_jit_unpin_buffers
 
 comptime HAS_GPU = (CompilationTarget.is_linux() or (CompilationTarget.is_macos() and has_apple_gpu_accelerator())) and not is_defined["MXFRAME_NO_GPU"]()
+comptime _APPLE_GPU_BUILD = CompilationTarget.is_macos() and has_apple_gpu_accelerator() and not is_defined["MXFRAME_NO_GPU"]()
 comptime NO_GPU_MESSAGE = "no GPU on this build"
 
 
@@ -578,6 +580,7 @@ struct _DeviceState(Movable):
     var need: Int                                    # the bytes a whole upload takes
     var oom_free: Int                                # the free bytes when a query last ran out of memory (0: none did); AUTO waits for 1.5x
     var res: Int                                     # F-196: address of the _Resident (the pieces of an over-budget table kept between queries), 0: none
+    var metal_pin: Int                               # Wave 7A (Apple Silicon): persistent zero-copy OmxMetalPinnedTable* handle, 0 on Linux
 
     def __init__(out self, table: SharedTable, rows: Int):
         self.table = table
@@ -592,6 +595,7 @@ struct _DeviceState(Movable):
         self.need = 0
         self.oom_free = 0
         self.res = 0
+        self.metal_pin = 0
         self.data_addr = List[Int]()
         self.col_dtype = List[Int32]()
         self.valid_addr = List[Int]()
@@ -600,6 +604,9 @@ struct _DeviceState(Movable):
 
     def _free_gpu(mut self):
         comptime if HAS_GPU:
+            if self.metal_pin != 0:
+                metal_jit_unpin_buffers(self.metal_pin)
+                self.metal_pin = 0
             if self.res != 0:
                 var r = UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=self.res)
                 try:
@@ -666,6 +673,40 @@ struct DeviceTable(ImplicitlyCopyable):
                 plan_dt.append(dt)
                 need += elem_sz * max(n, 1) + len(table._table[].cols[c].validity) + 4 * len(table._table[].cols[c].vecs)
             s.need = need
+            comptime if _APPLE_GPU_BUILD:
+                if n > 0 and compact != 0 and gpu_budget_override(Int(ctx.id())) < 0 and gpu_fail_piece() != 0 and metal_jit_available():
+                    var has_vec = False
+                    for c in range(table.columns()):
+                        if len(table._table[].cols[c].vecs) > 0:
+                            has_vec = True
+                            break
+                    if not has_vec:
+                        var p_addrs = List[UInt64]()
+                        var p_bytes = List[UInt64]()
+                        var p_aligns = List[Int32]()
+                        for c in range(table.columns()):
+                            var cv = table.col_view(c)
+                            var eb = col_elem_bytes(cv.dtype)
+                            p_addrs.append(UInt64(cv.addr))
+                            p_bytes.append(UInt64(n * eb))
+                            p_aligns.append(Int32(eb))
+                            var nb = len(table._table[].cols[c].validity)
+                            if nb > 0 and cv.validity != 0:
+                                p_addrs.append(UInt64(cv.validity))
+                                p_bytes.append(UInt64(nb))
+                                p_aligns.append(Int32(1))
+                        var pin = metal_jit_pin_buffers(p_addrs, p_bytes, p_aligns)
+                        if pin != 0:
+                            s.metal_pin = pin
+                            for c in range(table.columns()):
+                                var cv = table.col_view(c)
+                                s.data_addr.append(cv.addr)
+                                s.col_dtype.append(cv.dtype)
+                                s.valid_addr.append(cv.validity)
+                                s.vec_addr.append(0)
+                            s.bytes = need
+                            s.resident = True
+                            return
             var budget = gpu_budget(ctx)
             if s.need > budget:
                 s.oom_free = 0
@@ -1082,6 +1123,10 @@ struct DeviceTable(ImplicitlyCopyable):
     def is_resident(self) -> Bool:
         """F-189: the columns are on the device. False for a table over the GPU budget (queries upload row ranges)."""
         return self._s[].live and self._s[].resident
+
+    def metal_pin(self) -> Int:
+        """Wave 7A (Apple Silicon): persistent zero-copy MTLBuffer handle (0 on Linux or non-pinned tables)."""
+        return self._s[].metal_pin if self._s[].live else 0
 
     def needed_bytes(self) -> Int:
         """The device bytes a whole upload of the table takes (what `bytes()` is once it is resident)."""

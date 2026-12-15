@@ -1277,7 +1277,7 @@ def _gpu_chunk(chunk: SharedTable, sp: SqlProgram, mut g: _Gpu, job: JobCtl, col
         if g.metal_zero_copy:
             var got_m = _run_metal_jit_table(chunk, sp.p, none, sp.set_bytes, sp.set_meta, col_map)
             if not got_m:
-                g.declined = "Metal JIT declined this program (e.g. 128-bit split exceeded register budget)"
+                g.declined = "Metal JIT declined this program"
                 return None
             g.ran = True
             return got_m.take()
@@ -4708,6 +4708,8 @@ def _run_sql_once[P: Planner](mut catalog: Catalog, q0: BoundQuery, planner: P, 
                 sp_wide = _lower(src, q, plan, dicts, inp, PHASE_PLAIN if (plan.group == G_HASHED and plan.holistic) else PHASE_ALL, True)
             except lowering:                                                  # (the split sums need more registers than the query has: the error is the total's)
                 raise Error(OVERFLOW_MESSAGE)
+            gpu.ran = False
+            gpu.declined = String()
             res.table = _execute(src, q, plan, opts, dicts, notes, inp, sp_wide^, gpu, trust, fj)
     notes.append(gpu.note())
     res.device = GPU if gpu.ran else CPU
