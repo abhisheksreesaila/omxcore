@@ -172,7 +172,7 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
             if not _gpu_filter_op_ok(Int(p.pred[i * 5])):
                 return None
         var dt_opt = _find_dt_rows(chunk, opts)
-        if not dt_opt or not dt_opt.value().is_resident():
+        if not dt_opt or not dt_opt.value().has_device_buffers():
             return None
         if not gpu_available():
             return None

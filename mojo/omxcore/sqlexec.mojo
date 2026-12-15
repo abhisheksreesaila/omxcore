@@ -1111,7 +1111,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
             g.why = blocker^
             return g^
         var found = _find_device_table(f.probe, opts)
-        if not found or not found.value().is_resident() or f.probe.rows() < 500_000:
+        if not found or not found.value().has_device_buffers() or f.probe.rows() < 500_000:
             g.why = "a join runs on the CPU"
             return g^
         comptime if HAS_GPU:
@@ -1133,7 +1133,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     if blocker.byte_length() > 0:
         g.why = blocker^
         return g^
-    if plan.group == G_HASHED and (not attached or not attached_dt.value().is_resident() or src.rows() < 500_000):
+    if plan.group == G_HASHED and (not attached or not attached_dt.value().has_device_buffers() or src.rows() < 500_000):
         g.why = "hashed groups on a non-resident or small table run on the CPU"
         return g^
     var can_metal_zc = False
@@ -1304,7 +1304,7 @@ def _is_gpu_resident(t: SharedTable, opts: PlannerOptions) -> Bool:
     if not HAS_GPU or opts.device == CPU:
         return False
     var dt = _find_device_table(t, opts)
-    return Bool(dt) and dt.value().is_resident()
+    return Bool(dt) and dt.value().has_device_buffers()
 
 
 def _ensure_fj_probe_keys(fj: Optional[ArcPointer[FusedJoin]], chunk: SharedTable, threads: Int):
@@ -1431,7 +1431,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
         ref p = sp.p
         var is_stream = Bool(fj.stream)
         var n_stages = len(fj.stream.value()[].stages) if is_stream else (len(fj.stages) if len(fj.stages) > 0 else 1)
-        if n_stages < 1 or n_stages > MAX_JOIN_STAGES or not g.dt.value().is_resident():
+        if n_stages < 1 or n_stages > MAX_JOIN_STAGES or not g.dt.value().has_device_buffers():
             return None
         var ctx = g.dt.value().context()
         var split_mode = 0
@@ -1503,7 +1503,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 var ptbl = fj.partner_table[j]
                 var bc = fj.partner[j]
                 var pdt = _find_device_table(ptbl, opts)
-                if pdt and pdt.value().is_resident():
+                if pdt and pdt.value().has_device_buffers():
                     partner_data[j] = pdt.value().data_address(bc)
                     partner_valid[j] = pdt.value().validity_address(bc)
                     partner_dt[j] = pdt.value().col_dtype(bc)
@@ -1826,7 +1826,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     col_map: List[Int] = List[Int]()) raises -> Optional[Partial]:
     """Wave 2C / W6.2: Lock-free GPU hashed group-by for plain scan or fused single/star join on a resident DeviceTable."""
     comptime if HAS_GPU and not APPLE_GPU:
-        if not g.dt or not g.dt.value().is_resident():
+        if not g.dt or not g.dt.value().has_device_buffers():
             return None
         if nkw < 1 or nkw > MAX_HASH_KEYS:
             return None
@@ -1919,7 +1919,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     var bc = fjv.partner[j]
                     var bn = btbl.rows()
                     var bdt = _find_device_table(btbl, opts)
-                    if bdt and bdt.value().is_resident():
+                    if bdt and bdt.value().has_device_buffers():
                         partner_data[j] = bdt.value().data_address(bc)
                         partner_valid[j] = bdt.value().validity_address(bc)
                         partner_dt_h[j] = bdt.value().col_dtype(bc)

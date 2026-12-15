@@ -693,7 +693,7 @@ struct DeviceTable(ImplicitlyCopyable):
                             var nb = len(table._table[].cols[c].validity)
                             if nb > 0 and cv.validity != 0:
                                 p_addrs.append(UInt64(cv.validity))
-                                p_bytes.append(UInt64(nb))
+                                p_bytes.append(UInt64((n + 7) // 8))
                                 p_aligns.append(Int32(1))
                         var pin = metal_jit_pin_buffers(p_addrs, p_bytes, p_aligns)
                         if pin != 0:
@@ -1123,6 +1123,10 @@ struct DeviceTable(ImplicitlyCopyable):
     def is_resident(self) -> Bool:
         """F-189: the columns are on the device. False for a table over the GPU budget (queries upload row ranges)."""
         return self._s[].live and self._s[].resident
+
+    def has_device_buffers(self) -> Bool:
+        """True when this DeviceTable holds MAX GPU DeviceBuffers (not an Apple Silicon host-pinned zero-copy table)."""
+        return self._s[].live and self._s[].resident and self._s[].metal_pin == 0
 
     def metal_pin(self) -> Int:
         """Wave 7A (Apple Silicon): persistent zero-copy MTLBuffer handle (0 on Linux or non-pinned tables)."""

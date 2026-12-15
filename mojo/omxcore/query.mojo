@@ -2840,6 +2840,8 @@ def _run_cuda_jit_cols(
     )
     if rc != 0:
         _ = d_out^, d_ovf^, d_consts^, d_mask^, d_sb^, d_sm^
+        if rc == -4 or rc == -5:
+            raise Error("the CUDA JIT kernel failed with code " + String(rc))
         return None
 
     var h_out = List[Int64](length=blocks * NS, fill=0)
@@ -2904,8 +2906,9 @@ def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int
                   mask: List[UInt8], strict: Bool, mut fallback: String, piece: Int = 0,
                   set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
                   col_dtypes: List[Int32] = List[Int32]()) raises -> Optional[QueryResult]:
-    """The lowered program on the device table (kernels/pipeline_gpu.mojo, keyed mode: the group id is register 0).
-    Same answers as `_run_cpu`: exact int64 totals, the overflow flag raises the same error.
+    """The lowered program on the device table (Wave 7B direct PTX JIT on NVIDIA when supported, falling through to
+    kernels/pipeline_gpu.mojo in keyed mode: the group id is register 0). Same answers as `_run_cpu`: exact int64 totals,
+    the overflow flag raises the same error.
 
     Two things send the query to the CPU (None, and `fallback` says which): the device cannot hold the query's buffers
     (an allocation failed: F-189, on `GPU` too, the caller reruns the piece on the CPU), or the kernel declined the

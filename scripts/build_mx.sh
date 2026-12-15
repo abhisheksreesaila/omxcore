@@ -14,7 +14,7 @@ MAC_RPATH=()
 if [[ "$(uname)" == "Darwin" && "$(uname -m)" == "arm64" && -f "$root/c/omx_metal_jit.m" ]]; then
   if clang -O3 -fobjc-arc -shared -install_name @rpath/libomxmetal.dylib \
        -framework Metal -framework Foundation \
-       "$root/c/omx_metal_jit.m" -o "$(dirname "$out")/libomxmetal.dylib" 2>/dev/null; then
+       "$root/c/omx_metal_jit.m" -o "$(dirname "$out")/libomxmetal.dylib"; then
     MAC_RPATH=(-Xlinker -rpath -Xlinker @executable_path)
   else
     echo "warning: could not build optional libomxmetal.dylib; Metal JIT disabled" >&2

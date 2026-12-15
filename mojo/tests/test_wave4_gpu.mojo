@@ -1242,6 +1242,63 @@ def test_wave7_jit_codegen_and_parity() raises:
     if not mul_raised:
         fail("Wave 7: expected mulhi/mul.hi.s64 overflow error on 3037000500 * 3037000500")
 
+    # Should-fix #2 regression: single lane (row 31 of 32) holding 2^62 must NOT trigger spurious
+    # warp-shuffle overflow (`x + x` in out-of-range lane 31) or false 128-bit retry!
+    var tw = Table.empty()
+    var cw = tw.add_column("v", INT)
+    for i in range(32):
+        tw.append(cw, Int64(1) << 62 if i == 31 else Int64(0))
+    var stw = tw^.share()
+    var cat_w = Catalog()
+    cat_w.add_table("tw", stw)
+    var dt_w = DeviceTable(stw)
+    var ow_c = PlannerOptions()
+    ow_c.device = CPU
+    var rw_c = sql(cat_w, "SELECT sum(v), count(*) FROM tw", ow_c)
+    var ow_g = PlannerOptions()
+    ow_g.device = GPU
+    ow_g.device_table = dt_w
+    var rw_g = sql(cat_w, "SELECT sum(v), count(*) FROM tw", ow_g)
+    if rw_g.device != GPU or rows_of(rw_g.table) != rows_of(rw_c.table):
+        fail("Wave 7: lane-31 2^62 sum mismatch")
+    for n_str in rw_g.notes:
+        if n_str.find("ran again with 128-bit totals") >= 0:
+            fail("Wave 7: spurious warp-shuffle overflow triggered 128-bit retry on 2^62 sum")
+
+    # Must-fix M1 regression: 300,000-row attached DeviceTable running row-returning SELECT ... WHERE
+    # (>= 262,144 rows triggers rows.mojo try_gpu_filter_bitmask) and a fused join; on Apple Silicon
+    # pinned zero-copy DeviceTable, non-Metal GPU consumers must decline cleanly via has_device_buffers().
+    comptime N_BIG = 300_000
+    var tb = Table.empty()
+    var cb_k = tb.add_column("k", INT)
+    var cb_v = tb.add_column("v", INT)
+    for i in range(N_BIG):
+        tb.append(cb_k, Int64(i % 100))
+        tb.append(cb_v, Int64(i % 1000))
+    var stb = tb^.share()
+    var td = Table.empty()
+    var cd_k = td.add_column("dk", INT)
+    var cd_t = td.add_column("tag", INT)
+    for i in range(100):
+        td.append(cd_k, Int64(i))
+        td.append(cd_t, Int64(i % 4))
+    var std = td^.share()
+    var cat_b = Catalog()
+    cat_b.add_table("big", stb)
+    cat_b.add_table("dim", std)
+    var dt_b = DeviceTable(stb)
+    var ob_c = PlannerOptions()
+    ob_c.device = CPU
+    var ob_a = PlannerOptions()
+    ob_a.device = AUTO
+    ob_a.device_table = dt_b
+    var q_rows = "SELECT k, v FROM big WHERE v > 995 ORDER BY k, v LIMIT 10"
+    var q_join = "SELECT dim.tag, sum(big.v), count(*) FROM big JOIN dim ON big.k = dim.dk WHERE big.v > 500 GROUP BY dim.tag ORDER BY dim.tag"
+    if rows_of(sql(cat_b, q_rows, ob_a).table) != rows_of(sql(cat_b, q_rows, ob_c).table):
+        fail("Wave 7 M1 regression: 300k SELECT ... WHERE mismatch with attached DeviceTable")
+    if rows_of(sql(cat_b, q_join, ob_a).table) != rows_of(sql(cat_b, q_join, ob_c).table):
+        fail("Wave 7 M1 regression: 300k fused join mismatch with attached DeviceTable")
+
     print("PASS test_wave7_jit_codegen_and_parity")
 
 

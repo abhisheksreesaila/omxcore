@@ -16,7 +16,7 @@ bash "$root/scripts/build_mojo_pkg.sh" > "$root/build/pkg-build.log" 2>&1 || { g
 if [[ "$(uname)" == "Darwin" && "$(uname -m)" == "arm64" && -f "$root/c/omx_metal_jit.m" ]]; then
   if clang -O3 -fobjc-arc -shared -install_name @rpath/libomxmetal.dylib \
        -framework Metal -framework Foundation \
-       "$root/c/omx_metal_jit.m" -o "$root/build/libomxmetal.dylib" 2>/dev/null; then
+       "$root/c/omx_metal_jit.m" -o "$root/build/libomxmetal.dylib"; then
     export OMXCORE_METAL_LIB="$root/build/libomxmetal.dylib"
   else
     echo "warning: could not build optional libomxmetal.dylib; Metal JIT disabled" >&2

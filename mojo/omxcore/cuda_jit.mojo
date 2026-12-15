@@ -14,7 +14,8 @@ dependency) and forward-compatible `sm_80` PTX (runs natively on Ampere RTX 3090
 Blackwell G4). Zero effect on macOS or `-D MXFRAME_NO_GPU` builds.
 """
 
-from std.sys import CompilationTarget, is_defined
+from std.sys import CompilationTarget, is_defined, stderr
+from std.os import getenv
 from std.ffi import OwnedDLHandle, RTLD, _get_global, external_call
 from std.memory.alloc import unsafe_alloc
 
@@ -481,19 +482,30 @@ def _compute_pred_cuts(pred: List[Int32], pred_reg: Int, n_regs: Int) -> List[Bo
     return cut_after^
 
 
-def _emit_ptx_combine(mut out: String, kind: Int, dst: String, rhs: String):
+def _emit_ptx_combine(mut out: String, kind: Int, dst: String, rhs: String, guard_pred: String = ""):
     if kind == _OP_AGG_ISUM:
         out += "    add.s64 %t1, " + dst + ", " + rhs + ";\n"
         out += "    xor.b64 %t2, " + dst + ", %t1;\n"
         out += "    xor.b64 %t3, " + rhs + ", %t1;\n"
         out += "    and.b64 %t2, %t2, %t3;\n"
         out += "    setp.lt.s64 %p0, %t2, 0;\n"
-        out += "    @%p0 mov.u32 %ovf, 1;\n"
-        out += "    mov.s64 " + dst + ", %t1;\n"
+        if guard_pred.byte_length() > 0:
+            out += "    and.pred %p0, %p0, " + guard_pred + ";\n"
+            out += "    @%p0 mov.u32 %ovf, 1;\n"
+            out += "    @" + guard_pred + " mov.s64 " + dst + ", %t1;\n"
+        else:
+            out += "    @%p0 mov.u32 %ovf, 1;\n"
+            out += "    mov.s64 " + dst + ", %t1;\n"
     elif kind == _OP_AGG_IMIN:
-        out += "    min.s64 " + dst + ", " + dst + ", " + rhs + ";\n"
+        if guard_pred.byte_length() > 0:
+            out += "    @" + guard_pred + " min.s64 " + dst + ", " + dst + ", " + rhs + ";\n"
+        else:
+            out += "    min.s64 " + dst + ", " + dst + ", " + rhs + ";\n"
     else:
-        out += "    max.s64 " + dst + ", " + dst + ", " + rhs + ";\n"
+        if guard_pred.byte_length() > 0:
+            out += "    @" + guard_pred + " max.s64 " + dst + ", " + dst + ", " + rhs + ";\n"
+        else:
+            out += "    max.s64 " + dst + ", " + dst + ", " + rhs + ";\n"
 
 
 def _emit_ptx_reduce_slot(mut out: String, acc_reg: String, kind: Int, slot_i: Int, mut uid: Int):
@@ -505,7 +517,8 @@ def _emit_ptx_reduce_slot(mut out: String, acc_reg: String, kind: Int, slot_i: I
         out += "    shfl.sync.down.b32 %u0, %u0, " + String(off) + ", 31, 0xffffffff;\n"
         out += "    shfl.sync.down.b32 %u1, %u1, " + String(off) + ", 31, 0xffffffff;\n"
         out += "    mov.b64 %t0, {%u0, %u1};\n"
-        _emit_ptx_combine(out, kind, "%x", "%t0")
+        out += "    setp.lt.u32 %p2, %lane, " + String(32 - off) + ";\n"
+        _emit_ptx_combine(out, kind, "%x", "%t0", "%p2")
     out += "    setp.eq.u32 %p0, %lane, 0;\n"
     out += "    @%p0 st.shared.s64 [%wsh], %x;\n"
     out += "    bar.sync 0;\n"
@@ -524,7 +537,8 @@ def _emit_ptx_reduce_slot(mut out: String, acc_reg: String, kind: Int, slot_i: I
         out += "    shfl.sync.down.b32 %u0, %u0, " + String(off) + ", 31, 0xffffffff;\n"
         out += "    shfl.sync.down.b32 %u1, %u1, " + String(off) + ", 31, 0xffffffff;\n"
         out += "    mov.b64 %t0, {%u0, %u1};\n"
-        _emit_ptx_combine(out, kind, "%x", "%t0")
+        out += "    setp.lt.u32 %p2, %tidx, " + String(8 - off) + ";\n"
+        _emit_ptx_combine(out, kind, "%x", "%t0", "%p2")
     out += "    setp.eq.u32 %p1, %tidx, 0;\n"
     out += "    @!%p1 bra L_RED_S_" + lbl + ";\n"
     out += "    add.u64 %addr, %boff, " + String(slot_i * 8) + ";\n"
@@ -578,7 +592,7 @@ def emit_ptx_agg(
     s += "    .reg .s32 %s0;\n"
     s += "    .reg .u64 %base, %stride, %idx, %nrows, %addr, %off, %out, %ovfp, %cp, %sb, %sm, %boff, %ut0, %ut1, %ut2, %shbase, %wsh, %tsh;\n"
     s += "    .reg .s64 %t0, %t1, %t2, %t3, %x, %y, %g;\n"
-    s += "    .reg .pred %p0, %p1;\n"
+    s += "    .reg .pred %p0, %p1, %p2;\n"
     for i in range(n_cols):
         s += "    .reg .u64 %cb" + String(i) + ";\n"
     for r in range(max(n_regs, 1)):
@@ -766,6 +780,11 @@ def _get_or_compile_ptx(st: _StateP, ptx: String) -> Int:
                 _ = ptx_slice
                 _ = ptx_mut.byte_length()
                 return fn_h
+    if clen >= _CACHE_CAP:
+        _unlock(st)
+        _ = ptx_slice
+        _ = ptx_mut.byte_length()
+        return 0
     _unlock(st)
 
     # Compile PTX outside the lock via CUDA driver JIT
@@ -780,6 +799,8 @@ def _get_or_compile_ptx(st: _StateP, ptx: String) -> Int:
     var cu_mod = mod_box[0]
     _ = len(mod_box)
     if rc_m != 0 or cu_mod == 0:
+        if getenv("OMXCORE_CUDA_JIT_DEBUG", "").byte_length() > 0:
+            print("[omx_cuda_jit] cuModuleLoadData failed rc=" + String(rc_m), file=stderr)
         _ = ptx_slice
         _ = ptx_mut.byte_length()
         return 0
