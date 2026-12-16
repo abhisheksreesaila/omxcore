@@ -2881,6 +2881,26 @@ def run_pipeline_hashed_gpu(
     return 0
 
 
+def run_init_hashed_vals_gpu(
+    ctx: DeviceContext, ht_vals_a: Int, ident_a: Int, ht_cap: Int, n_slots: Int,
+) raises:
+    if n_slots <= 0 or ht_cap <= 0:
+        return
+    ctx.enqueue_function[init_hashed_vals_kernel](
+        Int64(ht_vals_a), Int64(ident_a), Int64(ht_cap), Int64(n_slots),
+        grid_dim=ceildiv(ht_cap * n_slots, BLOCK), block_dim=BLOCK)
+
+
+def run_collect_hashed_slots_gpu(
+    ctx: DeviceContext, ht_state_a: Int, ht_cap: Int, occ_a: Int, ngroups_a: Int,
+) raises:
+    if ht_cap <= 0:
+        return
+    ctx.enqueue_function[collect_hashed_slots_kernel](
+        Int64(ht_state_a), Int64(ht_cap), Int64(occ_a), Int64(ngroups_a),
+        grid_dim=ceildiv(ht_cap, BLOCK), block_dim=BLOCK)
+
+
 def run_gather_hashed_gpu(
     ctx: DeviceContext,
     occ_a: Int, n_groups: Int, nkw: Int, n_slots: Int,

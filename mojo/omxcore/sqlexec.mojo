@@ -15,13 +15,15 @@ min / max combine; hashed groups merge by key) folds into one.
 """
 from std.time import perf_counter_ns
 from std.math import exp, log
-from .table import Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8
+from .table import Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8, col_elem_bytes
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
 from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
                     OVERFLOW_MESSAGE, overflow_message, CPU, GPU, AUTO, MAGIC, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT,
                     OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, _run_metal_jit_table, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
-from .metal_jit import metal_jit_available, metal_jit_supported
+from .metal_jit import (metal_jit_available, metal_jit_supported, metal_jit_join_supported,
+                        run_metal_jit_join_agg, metal_jit_hashed_supported, run_metal_jit_hashed,
+                        metal_jit_free_buf)
 from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, _no_front, _no_keys, pipeline_keyed
 from .kernels.hashagg_cpu import hash_aggregate
@@ -43,9 +45,13 @@ from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, pred_splits, FusedJoi
 from std.memory import ArcPointer
 from max.gpu.host import DeviceContext, DeviceBuffer
 from .gpu import DeviceTable, HAS_GPU, gpu_available, gpu_free_bytes
+from .cuda_jit import (cuda_jit_available, cuda_jit_join_supported, run_cuda_jit_join_agg,
+                       cuda_jit_hashed_supported, run_cuda_jit_hashed,
+                       CUDA_JIT_BLOCK_DIM, CUDA_JIT_RPT)
 from .kernels.pipeline_gpu import (run_pipeline_join_gpu, join_scratch_words, int_word_program_ok, APPLE_GPU,
                                    MAX_JOIN_STAGES, JOIN_STAGE_WORDS, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS,
-                                   run_pipeline_hashed_gpu, run_gather_hashed_gpu, MAX_HASH_KEYS)
+                                   run_pipeline_hashed_gpu, run_init_hashed_vals_gpu, run_collect_hashed_slots_gpu,
+                                   run_gather_hashed_gpu, MAX_HASH_KEYS)
 from .query import _compact_registers_split, DT_I64
 from .rows import RowStage, prepare_rows, execute_rows, _Item
 from .sink import ResultSink                  # F-167
@@ -1037,7 +1043,7 @@ def _gpu_blocker(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     if not fj and src.kind != SRC_TABLE and not (src.kind == SRC_SCAN and scan_resident):
         return "a " + ("frame" if src.kind == SRC_FRAME else "Parquet or CSV scan") + " runs on the CPU (the GPU runs a table or an attached DeviceTable(scan))"
     if plan.group == G_HASHED:
-        if APPLE_GPU or plan.runs or plan.key_words() < 1 or plan.key_words() > MAX_HASH_KEYS:
+        if (APPLE_GPU and not metal_jit_available()) or plan.runs or plan.key_words() < 1 or plan.key_words() > MAX_HASH_KEYS:
             return "hashed groups run on the CPU (sorted runs, too many keys, or Apple GPU)"
     if sp.p.mat or two_pass or q.fold_keys >= 0:
         return "count(DISTINCT), median, quantiles and min / max of TEXT run on the CPU"
@@ -1111,10 +1117,20 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
             g.why = blocker^
             return g^
         var found = _find_device_table(f.probe, opts)
-        if not found or not found.value().has_device_buffers() or f.probe.rows() < 500_000:
+        var metal_fj_ok = False
+        comptime if HAS_GPU and APPLE_GPU:
+            if metal_jit_available() and (f.probe.rows() >= 500_000 or (opts.device == GPU and f.probe.rows() >= opts.gpu_min_rows)):
+                metal_fj_ok = True
+        if not metal_fj_ok and (not found or not found.value().has_device_buffers() or f.probe.rows() < 500_000):
             g.why = "a join runs on the CPU"
             return g^
         comptime if HAS_GPU:
+            if metal_fj_ok:
+                g.use = True
+                g.uploaded = False
+                if not found or found.value().metal_pin() == 0:
+                    g.metal_zero_copy = True
+                return g^
             if not gpu_available():
                 g.why = "no GPU found"
                 return g^
@@ -1133,12 +1149,19 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
     if blocker.byte_length() > 0:
         g.why = blocker^
         return g^
-    if plan.group == G_HASHED and (not attached or not attached_dt.value().has_device_buffers() or src.rows() < 500_000):
+    var can_metal_hash = False
+    comptime if HAS_GPU and APPLE_GPU:
+        if plan.group == G_HASHED and src.kind == SRC_TABLE and metal_jit_available():
+            if src.rows() >= 500_000 or (opts.device == GPU and src.rows() >= opts.gpu_min_rows):
+                can_metal_hash = True
+    if plan.group == G_HASHED and not can_metal_hash and (not attached or not attached_dt.value().has_device_buffers() or src.rows() < 500_000):
         g.why = "hashed groups on a non-resident or small table run on the CPU"
         return g^
     var can_metal_zc = False
     comptime if HAS_GPU and APPLE_GPU:
-        if src.kind == SRC_TABLE and not attached and plan.group != G_HASHED and metal_jit_available():
+        if can_metal_hash and (not attached or attached_dt.value().metal_pin() == 0):
+            can_metal_zc = True
+        elif src.kind == SRC_TABLE and not attached and plan.group != G_HASHED and metal_jit_available():
             can_metal_zc = metal_jit_supported(sp.p.pred, sp.p.body, sp.p.aggs, sp.p.dtypes, len(sp.p.cols), sp.p.groups, sp.p.n_slots, sp.p.keyed)
     if opts.device == AUTO and not attached and not can_metal_zc:
         g.why = "no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query)"
@@ -1423,11 +1446,445 @@ def _needs_wide_sums(src: SqlSource, q: BoundQuery, plan: PhysicalPlan) -> Bool:
     return False
 
 
+def _collect_metal_pins(opts: PlannerOptions, g: _Gpu) -> List[Int]:
+    var pins = List[Int]()
+    if g.dt and g.dt.value().metal_pin() != 0:
+        pins.append(g.dt.value().metal_pin())
+    if opts.device_table and opts.device_table.value().metal_pin() != 0:
+        pins.append(opts.device_table.value().metal_pin())
+    for i in range(len(opts.device_tables)):
+        var hp = opts.device_tables[i].metal_pin()
+        if hp != 0:
+            pins.append(hp)
+    return pins^
+
+
+def _fill_metal_join_stages(
+    probe: SharedTable, fj: FusedJoin, n_stages: Int,
+    mut stages_host: List[Int64], mut stage_buf_bytes: List[UInt64],
+):
+    var n_rows = probe.rows()
+    var is_star = len(fj.stages) > 0
+    for s in range(n_stages):
+        var m_arc = fj.stages[s].map if is_star else fj.map
+        ref m = m_arc[]
+        var own_pc_s = fj.stages[s].keys.own_pcol if is_star else fj.keys.own_pcol
+        var pk_addr_s = fj.stages[s].keys.pk_addr if is_star else fj.keys.pk_addr
+        var pk_dtype_s: Int32 = fj.stages[s].keys.pk_dtype if is_star else fj.keys.pk_dtype
+        var po_addr_s = fj.stages[s].keys.po_addr if is_star else fj.keys.po_addr
+        var p2_c0 = fj.stages[s].keys.pack2_col0 if is_star else fj.keys.pack2_col0
+        var p2_c1 = fj.stages[s].keys.pack2_col1 if is_star else fj.keys.pack2_col1
+        var p2_lo0: Int64 = fj.stages[s].keys.pack2_lo0 if is_star else fj.keys.pack2_lo0
+        var p2_sp0: UInt64 = fj.stages[s].keys.pack2_span0 if is_star else fj.keys.pack2_span0
+        var p2_lo1: Int64 = fj.stages[s].keys.pack2_lo1 if is_star else fj.keys.pack2_lo1
+        var p2_sp1: UInt64 = fj.stages[s].keys.pack2_span1 if is_star else fj.keys.pack2_span1
+        var fmode_s = 0 if is_star else fj.fmode
+        var pk_a = 0
+        var pk_b: UInt64 = 0
+        var pk2_a = 0
+        var pk2_b: UInt64 = 0
+        var pk_dt = 0
+        var pk2_dt = 0
+        var po_a = 0
+        var po_b: UInt64 = 0
+        var ok_is_bits = 0
+        if p2_c0 >= 0 and p2_c1 >= 0:
+            var cv0 = probe.col_view(p2_c0)
+            var cv1 = probe.col_view(p2_c1)
+            pk_a = cv0.addr
+            pk_b = UInt64(n_rows * col_elem_bytes(cv0.dtype))
+            pk_dt = _pk_dt_code(cv0.dtype)
+            pk2_a = cv1.addr
+            pk2_b = UInt64(n_rows * col_elem_bytes(cv1.dtype))
+            pk2_dt = _pk_dt_code(cv1.dtype)
+        else:
+            var matched_col = -1
+            if own_pc_s >= 0 and own_pc_s < probe.columns():
+                var cv = probe.col_view(own_pc_s)
+                pk_a = cv.addr
+                pk_b = UInt64(n_rows * col_elem_bytes(cv.dtype))
+                pk_dt = _pk_dt_code(cv.dtype)
+                matched_col = own_pc_s
+            else:
+                for c in range(probe.columns()):
+                    var cv = probe.col_view(c)
+                    if pk_addr_s == cv.addr:
+                        pk_a = cv.addr
+                        pk_b = UInt64(n_rows * col_elem_bytes(cv.dtype))
+                        pk_dt = _pk_dt_code(cv.dtype)
+                        matched_col = c
+                        break
+            if pk_a == 0 and pk_addr_s != 0 and n_rows > 0:
+                pk_a = pk_addr_s
+                pk_dt = _pk_dt_code(pk_dtype_s)
+                pk_b = UInt64(n_rows * col_elem_bytes(pk_dtype_s))
+            if po_addr_s != 0 and n_rows > 0:
+                if matched_col >= 0 and probe._table[].cols[matched_col].validity_address() != 0:
+                    po_a = probe._table[].cols[matched_col].validity_address()
+                    po_b = UInt64((n_rows + 7) // 8)
+                    ok_is_bits = 1
+                else:
+                    po_a = po_addr_s
+                    po_b = UInt64(n_rows)
+        var bm_a = m.bitmap if (m.bitmap != 0 and m.span > 0) else 0
+        var bm_b = UInt64((m.span + 7) // 8 + 8) if bm_a != 0 else UInt64(0)
+        var bl_a = m.bloom if m.bloom != 0 else 0
+        var bl_b = UInt64((Int(m.bmask) + 1) * 8) if bl_a != 0 else UInt64(0)
+        var dir_a = (m.u if m.unique else m.s) if (m.mode == 1 and m.span > 0) else 0
+        var dir_b = UInt64(m.span * 4) if dir_a != 0 else UInt64(0)
+        var eoff_a = m.eoff if (m.mode == 2 and m.eoff != 0 and m.ent != 0) else 0
+        var npart = 1 << m.pbits
+        var eoff_b = UInt64((npart + 1) * 8) if eoff_a != 0 else UInt64(0)
+        var ent_a = 0
+        var ent_b: UInt64 = 0
+        if eoff_a != 0:
+            var tot_ent = Int(LP(unsafe_from_address=m.eoff)[npart])
+            if tot_ent > 0:
+                ent_a = m.ent
+                ent_b = UInt64(16 * tot_ent)
+        var csr_a = m.r if (not m.unique and m.r != 0 and m.nvalid > 0) else 0
+        var csr_b = UInt64(m.nvalid * 4) if csr_a != 0 else UInt64(0)
+
+        var base_s = s * JOIN_STAGE_WORDS
+        stages_host[base_s + 0] = Int64(m.mode)
+        stages_host[base_s + 1] = Int64(fmode_s)
+        stages_host[base_s + 2] = Int64(1 if m.unique else 0)
+        stages_host[base_s + 3] = Int64(pk_a)
+        stages_host[base_s + 4] = Int64(po_a)
+        stages_host[base_s + 5] = Int64(ok_is_bits | (pk_dt << 8) | (pk2_dt << 16))
+        stages_host[base_s + 6] = m.lo
+        stages_host[base_s + 7] = Int64(UInt64(m.hi) - UInt64(m.lo))
+        stages_host[base_s + 8] = Int64(bm_a)
+        stages_host[base_s + 9] = Int64(bl_a)
+        stages_host[base_s + 10] = Int64(m.bmask)
+        stages_host[base_s + 11] = Int64(dir_a)
+        stages_host[base_s + 12] = Int64(eoff_a)
+        stages_host[base_s + 13] = Int64(ent_a)
+        stages_host[base_s + 14] = Int64(m.pbits)
+        stages_host[base_s + 15] = Int64(csr_a)
+        stages_host[base_s + 16] = Int64(pk2_a)
+        stages_host[base_s + 17] = p2_lo0
+        stages_host[base_s + 18] = Int64(p2_sp0)
+        stages_host[base_s + 19] = p2_lo1
+        stages_host[base_s + 20] = Int64(p2_sp1)
+        stages_host[base_s + 21] = Int64(p2_sp0)
+
+        var bb = s * 9
+        stage_buf_bytes[bb + 0] = pk_b
+        stage_buf_bytes[bb + 1] = po_b
+        stage_buf_bytes[bb + 2] = bm_b
+        stage_buf_bytes[bb + 3] = bl_b
+        stage_buf_bytes[bb + 4] = dir_b
+        stage_buf_bytes[bb + 5] = eoff_b
+        stage_buf_bytes[bb + 6] = ent_b
+        stage_buf_bytes[bb + 7] = csr_b
+        stage_buf_bytes[bb + 8] = pk2_b
+
+
+def _run_metal_dense_fused(
+    probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
+    opts: PlannerOptions, mut g: _Gpu, col_map: List[Int] = List[Int](),
+) raises -> Optional[QueryResult]:
+    """Wave 7C.3: Zero-copy Apple Silicon Metal JIT for fused joins (global & dense group-by)."""
+    ref p = sp.p
+    if p.has_float or p.repro or Bool(fj.stream):
+        return None
+    var n_stages = len(fj.stages) if len(fj.stages) > 0 else 1
+    if n_stages < 1 or n_stages > MAX_JOIN_STAGES:
+        return None
+    var split_mode = 0
+    if fj.pred_first and p.pred_reg >= 0 and pred_reads_probe_only(p, fj.n_probe_cols):
+        split_mode = 1
+    elif pred_splits(p, fj.n_probe_cols):
+        split_mode = 2
+    var ins = p.pred.copy()
+    ins.extend(p.body.copy())
+    ins.extend(p.aggs.copy())
+    var comp = _compact_registers_split(p.pred_reg, p.pre_reg, p.post_reg, ins)
+    var n_regs = comp[0]
+    var new_pred = comp[1]
+    var new_pre = comp[2]
+    var new_post = comp[3]
+    var np_i = len(p.pred) // 5
+    var nb_i = len(p.body) // 5
+    var na_i = len(p.aggs) // 5
+    var c_pred = List[Int32](capacity=np_i * 5)
+    for i in range(np_i * 5):
+        c_pred.append(ins[i])
+    var c_body = List[Int32](capacity=nb_i * 5)
+    for i in range(nb_i * 5):
+        c_body.append(ins[np_i * 5 + i])
+    var c_aggs = List[Int32](capacity=na_i * 5)
+    for i in range(na_i * 5):
+        c_aggs.append(ins[(np_i + nb_i) * 5 + i])
+
+    var n_rows = probe.rows()
+    var n_cols = len(p.cols)
+    var col_addrs = List[UInt64](length=n_cols, fill=0)
+    var col_bytes = List[UInt64](length=n_cols, fill=0)
+    var cstage = List[Int32](length=n_cols, fill=Int32(-1))
+    var dtypes = p.dtypes.copy()
+    for i in range(n_cols):
+        var c = p.cols[i]
+        var dt_i = Int(dtypes[i]) & 255
+        if dt_i == 7:
+            cstage[i] = Int32(fj.partner_stage[c - fj.n_probe_cols]) if c >= fj.n_probe_cols else Int32(-1)
+        elif c >= fj.n_probe_cols:
+            var p_idx = c - fj.n_probe_cols
+            cstage[i] = Int32(fj.partner_stage[p_idx])
+            var ptbl = fj.partner_table[p_idx]
+            var pv = ptbl.col_view(fj.partner[p_idx])
+            col_addrs[i] = UInt64(pv.addr)
+            col_bytes[i] = UInt64(ptbl.rows() * col_elem_bytes(pv.dtype))
+            if dt_i == DT_I64 or dt_i == 8:
+                dtypes[i] = (dtypes[i] & ~Int32(255)) | pv.dtype
+        elif c >= 0:
+            var sc = col_map[c] if len(col_map) > 0 else c
+            var cv = probe.col_view(sc)
+            col_addrs[i] = UInt64(cv.addr)
+            col_bytes[i] = UInt64(n_rows * col_elem_bytes(cv.dtype))
+            if dt_i == DT_I64 or dt_i == 8:
+                dtypes[i] = (dtypes[i] & ~Int32(255)) | cv.dtype
+        elif c == -1_000_000 or c == -5_000_000:
+            pass
+        else:
+            var tc = -1 - c
+            if tc >= fj.n_probe_cols:
+                var p_idx = tc - fj.n_probe_cols
+                cstage[i] = Int32(fj.partner_stage[p_idx])
+                var ptbl = fj.partner_table[p_idx]
+                var va = ptbl.col_view(fj.partner[p_idx]).validity
+                if va != 0:
+                    col_addrs[i] = UInt64(va)
+                    col_bytes[i] = UInt64((ptbl.rows() + 7) // 8)
+            else:
+                var sc = col_map[tc] if len(col_map) > 0 else tc
+                var va = probe.col_view(sc).validity
+                if va != 0:
+                    col_addrs[i] = UInt64(va)
+                    col_bytes[i] = UInt64((n_rows + 7) // 8)
+
+    var stages_host = List[Int64](length=n_stages * JOIN_STAGE_WORDS, fill=0)
+    var stage_buf_bytes = List[UInt64](length=n_stages * 9, fill=0)
+    _fill_metal_join_stages(probe, fj, n_stages, stages_host, stage_buf_bytes)
+
+    var A = p.n_slots
+    var G = p.groups
+    var out_vals_i64 = List[Int64](length=max(A * G, 1), fill=0)
+    var out_cnt = List[Int64](length=G, fill=0)
+    var out_ovf: Int64 = 0
+    var pins = _collect_metal_pins(opts, g)
+    var rc = run_metal_jit_join_agg(
+        c_pred, c_body, c_aggs, new_pred, split_mode, p.pre_n, new_pre, new_post,
+        n_regs, dtypes, col_addrs, col_bytes, cstage, n_stages, stages_host, stage_buf_bytes,
+        p.consts, sp.set_bytes, sp.set_meta, n_rows, G, A, p.keyed, pins,
+        out_vals_i64, out_cnt, out_ovf,
+    )
+    _ = probe.rows()
+    if rc != 0:
+        g.declined = "Metal JIT join declined (code " + String(rc) + ")"
+        return None
+    if out_ovf != 0:
+        raise Error(OVERFLOW_MESSAGE)
+    var out_vals = List[Float64](length=A * G, fill=0.0)
+    for i in range(A * G):
+        out_vals[i] = Float64(from_bits=UInt64(out_vals_i64[i]))
+    g.ran = True
+    return _make_result(p, out_vals, out_cnt)
+
+
+def _run_metal_hashed(
+    chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: Int,
+    fj: Optional[ArcPointer[FusedJoin]], opts: PlannerOptions, mut g: _Gpu,
+    col_map: List[Int] = List[Int](),
+) raises -> Optional[Partial]:
+    """Wave 7C.3: Zero-copy Apple Silicon Metal 3.2 JIT for lock-free hashed group-by (plain or fused join)."""
+    ref p = sp.p
+    if p.has_float or p.repro or nkw < 1 or nkw > MAX_HASH_KEYS:
+        return None
+    var has_fj = Bool(fj)
+    if has_fj and Bool(fj.value()[].stream):
+        return None
+    var n_stages = 0
+    if has_fj:
+        n_stages = len(fj.value()[].stages) if len(fj.value()[].stages) > 0 else 1
+        if n_stages < 1 or n_stages > MAX_JOIN_STAGES:
+            return None
+    var split_mode = 0
+    if has_fj:
+        if fj.value()[].pred_first and p.pred_reg >= 0 and pred_reads_probe_only(p, fj.value()[].n_probe_cols):
+            split_mode = 1
+        elif pred_splits(p, fj.value()[].n_probe_cols):
+            split_mode = 2
+    var ins = p.pred.copy()
+    ins.extend(p.body.copy())
+    ins.extend(p.aggs.copy())
+    var comp = _compact_registers_split(p.pred_reg, p.pre_reg, p.post_reg, ins, nkw)
+    var n_regs = comp[0]
+    var new_pred = comp[1]
+    var new_pre = comp[2]
+    var new_post = comp[3]
+    var np_i = len(p.pred) // 5
+    var nb_i = len(p.body) // 5
+    var na_i = len(p.aggs) // 5
+    var c_pred = List[Int32](capacity=np_i * 5)
+    for i in range(np_i * 5):
+        c_pred.append(ins[i])
+    var c_body = List[Int32](capacity=nb_i * 5)
+    for i in range(nb_i * 5):
+        c_body.append(ins[np_i * 5 + i])
+    var c_aggs = List[Int32](capacity=na_i * 5)
+    for i in range(na_i * 5):
+        c_aggs.append(ins[(np_i + nb_i) * 5 + i])
+
+    var n_rows = chunk.rows()
+    var n_cols = len(p.cols)
+    var col_addrs = List[UInt64](length=n_cols, fill=0)
+    var col_bytes = List[UInt64](length=n_cols, fill=0)
+    var cstage = List[Int32](length=n_cols, fill=Int32(-1))
+    var dtypes = p.dtypes.copy()
+    var stages_host = List[Int64](length=max(n_stages, 1) * JOIN_STAGE_WORDS, fill=0)
+    var stage_buf_bytes = List[UInt64](length=max(n_stages, 1) * 9, fill=0)
+    if has_fj:
+        ref fjv = fj.value()[]
+        for i in range(n_cols):
+            var c = p.cols[i]
+            var dt_i = Int(dtypes[i]) & 255
+            if dt_i == 7:
+                if c >= fjv.n_probe_cols:
+                    var p_idx = c - fjv.n_probe_cols
+                    cstage[i] = Int32(fjv.partner_stage[p_idx])
+                    var ptbl = fjv.partner_table[p_idx]
+                    var va = ptbl.col_view(fjv.partner[p_idx]).validity
+                    if va != 0:
+                        col_addrs[i] = UInt64(va)
+                        col_bytes[i] = UInt64((ptbl.rows() + 7) // 8)
+                else:
+                    var sc = col_map[c] if len(col_map) > 0 else c
+                    var va = chunk.col_view(sc).validity
+                    if va != 0:
+                        col_addrs[i] = UInt64(va)
+                        col_bytes[i] = UInt64((n_rows + 7) // 8)
+            elif c >= fjv.n_probe_cols:
+                var p_idx = c - fjv.n_probe_cols
+                cstage[i] = Int32(fjv.partner_stage[p_idx])
+                var ptbl = fjv.partner_table[p_idx]
+                var pv = ptbl.col_view(fjv.partner[p_idx])
+                col_addrs[i] = UInt64(pv.addr)
+                col_bytes[i] = UInt64(ptbl.rows() * col_elem_bytes(pv.dtype))
+                if dt_i == DT_I64 or dt_i == 8:
+                    dtypes[i] = (dtypes[i] & ~Int32(255)) | pv.dtype
+            elif c >= 0:
+                var sc = col_map[c] if len(col_map) > 0 else c
+                var cv = chunk.col_view(sc)
+                col_addrs[i] = UInt64(cv.addr)
+                col_bytes[i] = UInt64(n_rows * col_elem_bytes(cv.dtype))
+                if dt_i == DT_I64 or dt_i == 8:
+                    dtypes[i] = (dtypes[i] & ~Int32(255)) | cv.dtype
+            elif c == -1_000_000 or c == -5_000_000:
+                pass
+            else:
+                var tc = -1 - c
+                if tc >= fjv.n_probe_cols:
+                    var p_idx = tc - fjv.n_probe_cols
+                    cstage[i] = Int32(fjv.partner_stage[p_idx])
+                    var ptbl = fjv.partner_table[p_idx]
+                    var va = ptbl.col_view(fjv.partner[p_idx]).validity
+                    if va != 0:
+                        col_addrs[i] = UInt64(va)
+                        col_bytes[i] = UInt64((ptbl.rows() + 7) // 8)
+                else:
+                    var sc = col_map[tc] if len(col_map) > 0 else tc
+                    var va = chunk.col_view(sc).validity
+                    if va != 0:
+                        col_addrs[i] = UInt64(va)
+                        col_bytes[i] = UInt64((n_rows + 7) // 8)
+        _fill_metal_join_stages(chunk, fjv, n_stages, stages_host, stage_buf_bytes)
+    else:
+        for i in range(n_cols):
+            var c = p.cols[i]
+            var dt_i = Int(dtypes[i]) & 255
+            if c >= 0:
+                var sc = col_map[c] if len(col_map) > 0 else c
+                var cv = chunk.col_view(sc)
+                col_addrs[i] = UInt64(cv.addr)
+                col_bytes[i] = UInt64(n_rows * col_elem_bytes(cv.dtype))
+                if dt_i == DT_I64 or dt_i == 8:
+                    dtypes[i] = (dtypes[i] & ~Int32(255)) | cv.dtype
+            elif c == -1_000_000 or c == -5_000_000:
+                pass
+            else:
+                var tc = -1 - c
+                var sc = col_map[tc] if len(col_map) > 0 else tc
+                var va = chunk.col_view(sc).validity
+                if va != 0:
+                    col_addrs[i] = UInt64(va)
+                    col_bytes[i] = UInt64((n_rows + 7) // 8)
+
+    var A = p.n_slots
+    var max_ht_cap = 4_194_304
+    if not has_fj and est_groups > (max_ht_cap * 3) // 4:
+        g.declined = "estimated " + String(est_groups) + " groups exceeds Metal hash cap"
+        return None
+    var ht_cap = _next_pow2(max(min(max(est_groups, 16_384) * 2, max_ht_cap), 65_536))
+    var pins = _collect_metal_pins(opts, g)
+
+    while True:
+        var ng64: Int64 = 0
+        var full64: Int64 = 0
+        var ovf64: Int64 = 0
+        var kw_p = 0
+        var vals_p = 0
+        var cnt_p = 0
+        var rc = run_metal_jit_hashed(
+            c_pred, c_body, c_aggs, new_pred, split_mode, p.pre_n, new_pre, new_post,
+            n_regs, dtypes, col_addrs, col_bytes, cstage, n_stages, stages_host, stage_buf_bytes,
+            p.consts, sp.set_bytes, sp.set_meta, n_rows, nkw, A, ht_cap, pins,
+            ng64, full64, ovf64, kw_p, vals_p, cnt_p,
+        )
+        _ = chunk.rows()
+        if rc != 0:
+            metal_jit_free_buf(kw_p); metal_jit_free_buf(vals_p); metal_jit_free_buf(cnt_p)
+            g.declined = "Metal JIT hashed declined (code " + String(rc) + ")"
+            return None
+        if ovf64 != 0:
+            metal_jit_free_buf(kw_p); metal_jit_free_buf(vals_p); metal_jit_free_buf(cnt_p)
+            raise Error(OVERFLOW_MESSAGE)
+        if full64 != 0:
+            metal_jit_free_buf(kw_p); metal_jit_free_buf(vals_p); metal_jit_free_buf(cnt_p)
+            if ht_cap < max_ht_cap:
+                ht_cap = min(ht_cap * 4, max_ht_cap)
+                continue
+            g.declined = "the Metal hash table filled past " + String(ht_cap) + " slots"
+            return None
+        var ng = Int(ng64)
+        var out = Partial()
+        for _ in range(A):
+            out.slots.append(List[Int](unsafe_uninit_length=ng))
+        out.counts = List[Int](unsafe_uninit_length=ng)
+        for _ in range(nkw):
+            out.kw.append(List[Int64](unsafe_uninit_length=ng))
+        if ng > 0:
+            for k in range(nkw):
+                _ = external_call["memcpy", Int](Int(out.kw[k].unsafe_ptr()), kw_p + k * ng * 8, ng * 8)
+            for a in range(A):
+                _ = external_call["memcpy", Int](Int(out.slots[a].unsafe_ptr()), vals_p + a * ng * 8, ng * 8)
+            _ = external_call["memcpy", Int](Int(out.counts.unsafe_ptr()), cnt_p, ng * 8)
+        metal_jit_free_buf(kw_p); metal_jit_free_buf(vals_p); metal_jit_free_buf(cnt_p)
+        g.ran = True
+        return out^
+
+
 def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                          opts: PlannerOptions, mut g: _Gpu, col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
     """Wave 2B / W6.2: Runs a dense/global fused join (single inner/left/semi/anti or multi-dimension star) on the GPU
     against a resident probe DeviceTable (table-backed or scan-backed), uploading only compact JoinMaps and needed build-side columns."""
     comptime if HAS_GPU:
+        comptime if APPLE_GPU:
+            if metal_jit_available() and (g.metal_zero_copy or (g.dt and g.dt.value().metal_pin() != 0)):
+                return _run_metal_dense_fused(probe, sp, fj, opts, g, col_map)
+            g.declined = "the Apple GPU join kernel requires unified-memory Metal JIT"
+            return None
         ref p = sp.p
         var is_stream = Bool(fj.stream)
         var n_stages = len(fj.stream.value()[].stages) if is_stream else (len(fj.stages) if len(fj.stages) > 0 else 1)
@@ -1740,6 +2197,114 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 stages_host[base_s + 20] = Int64(p2_sp1)
                 stages_host[base_s + 21] = Int64(p2_sp0)
 
+            # Wave 7C.1: Direct PTX 7.0 (sm_80) JIT for fused joins (zero interpreter loop,
+            # specialized per-stage probes, static SSA accumulators or shared-mem dense G<=2048).
+            if not p.has_float and not p.repro and cuda_jit_available():
+                var col_addrs_j = List[UInt64](capacity=len(cols))
+                for i in range(len(cols)):
+                    col_addrs_j.append(UInt64(cols[i]))
+                var np_i = len(p.pred) // 5
+                var nb_i = len(p.body) // 5
+                var na_i = len(p.aggs) // 5
+                var c_pred = List[Int32](capacity=np_i * 5)
+                for i in range(np_i * 5):
+                    c_pred.append(code[GPU_HDR + i])
+                var c_body = List[Int32](capacity=nb_i * 5)
+                for i in range(nb_i * 5):
+                    c_body.append(code[GPU_HDR + np_i * 5 + i])
+                var c_aggs = List[Int32](capacity=na_i * 5)
+                for i in range(na_i * 5):
+                    c_aggs.append(code[GPU_HDR + (np_i + nb_i) * 5 + i])
+                if cuda_jit_join_supported(c_pred, c_body, c_aggs, dtypes, col_addrs_j, n_stages, stages_host, G, A, p.keyed, len(sp.set_meta)):
+                    var n_rows_j = g.dt.value().rows()
+                    var NS_j = (A + 1) * G
+                    var tile_j = CUDA_JIT_BLOCK_DIM * CUDA_JIT_RPT
+                    var need_b = max((n_rows_j + tile_j - 1) // tile_j, 1)
+                    var cap_b = max(ctx.default_device_info.sm_count * 8, 64)
+                    if G > 8:
+                        var dense_cap = max((8 * 1024 * 1024) // max(NS_j * 8, 1), 64)
+                        if cap_b > dense_cap:
+                            cap_b = dense_cap
+                    var blocks_j = min(need_b, cap_b)
+                    var d_consts_j = ctx.enqueue_create_buffer[DType.float64](GPU_MAX_CONSTS)
+                    var d_stages_j = ctx.enqueue_create_buffer[DType.int64](len(stages_host))
+                    var sb_pad = List[UInt8](length=max(len(sp.set_bytes), 8), fill=0)
+                    for si in range(len(sp.set_bytes)):
+                        sb_pad[si] = sp.set_bytes[si]
+                    var sm_pad = List[Int64](length=max(len(sp.set_meta), 4), fill=0)
+                    for si in range(len(sp.set_meta)):
+                        sm_pad[si] = sp.set_meta[si]
+                    var d_sb_j = ctx.enqueue_create_buffer[DType.uint8](len(sb_pad))
+                    var d_sm_j = ctx.enqueue_create_buffer[DType.int64](len(sm_pad))
+                    var d_out_j = ctx.enqueue_create_buffer[DType.int64](blocks_j * NS_j)
+                    var d_ovf_j = ctx.enqueue_create_buffer[DType.int64](blocks_j)
+                    ctx.enqueue_copy(dst_buf=d_consts_j, src_ptr=consts.unsafe_ptr())
+                    ctx.enqueue_copy(dst_buf=d_stages_j, src_ptr=stages_host.unsafe_ptr())
+                    ctx.enqueue_copy(dst_buf=d_sb_j, src_ptr=sb_pad.unsafe_ptr())
+                    ctx.enqueue_copy(dst_buf=d_sm_j, src_ptr=sm_pad.unsafe_ptr())
+                    ctx.enqueue_memset(d_ovf_j, 0)
+                    ctx.synchronize()
+                    _ = len(sb_pad), len(sm_pad)
+                    var rc_j = run_cuda_jit_join_agg(
+                        c_pred, c_body, c_aggs, new_pred, split_mode, p.pre_n, new_pre, new_post,
+                        n_regs, dtypes, col_addrs_j, cstage, n_stages, stages_host, UInt64(Int(d_stages_j.unsafe_ptr())),
+                        UInt64(Int(d_consts_j.unsafe_ptr())), UInt64(Int(d_sb_j.unsafe_ptr())), UInt64(Int(d_sm_j.unsafe_ptr())),
+                        n_rows_j, G, A, p.keyed, blocks_j,
+                        UInt64(Int(d_out_j.unsafe_ptr())), UInt64(Int(d_ovf_j.unsafe_ptr())),
+                    )
+                    if rc_j == 0:
+                        var h_out_j = List[Int64](length=blocks_j * NS_j, fill=0)
+                        var h_ovf_j = List[Int64](length=blocks_j, fill=0)
+                        ctx.enqueue_copy(dst_ptr=h_out_j.unsafe_ptr(), src_buf=d_out_j)
+                        ctx.enqueue_copy(dst_ptr=h_ovf_j.unsafe_ptr(), src_buf=d_ovf_j)
+                        ctx.synchronize()
+                        _ = u8_bufs^, i32_bufs^, i64_bufs^, u64_bufs^
+                        _ = d_consts_j^, d_stages_j^, d_sb_j^, d_sm_j^, d_out_j^, d_ovf_j^
+                        _ = code^, consts^, cols^, dtypes^, cstage^, stages_host^, ident^
+                        for b in range(blocks_j):
+                            if h_ovf_j[b] != 0:
+                                raise Error(OVERFLOW_MESSAGE)
+                        var slot_k = List[Int](length=max(A, 1), fill=OP_AGG_ISUM)
+                        for ai in range(na_i):
+                            var op_a = Int(c_aggs[ai * 5])
+                            var sl_a = Int(c_aggs[ai * 5 + 1])
+                            if sl_a >= 0 and sl_a < A:
+                                slot_k[sl_a] = op_a
+                        var out_vals_j = List[Float64](length=A * G, fill=0.0)
+                        var out_cnt_j = List[Int64](length=G, fill=0)
+                        for g_i in range(G):
+                            var c_acc: Int64 = 0
+                            for b in range(blocks_j):
+                                c_acc += h_out_j[b * NS_j + A * G + g_i]
+                            out_cnt_j[g_i] = c_acc
+                        for a_i in range(A):
+                            var k_a = slot_k[a_i]
+                            for g_i in range(G):
+                                var acc_v = Int64(0)
+                                if k_a == OP_AGG_IMIN:
+                                    acc_v = Int64.MAX
+                                elif k_a == OP_AGG_IMAX:
+                                    acc_v = Int64.MIN
+                                for b in range(blocks_j):
+                                    var v = h_out_j[b * NS_j + a_i * G + g_i]
+                                    if k_a == OP_AGG_ISUM:
+                                        var sm = acc_v + v
+                                        if ((acc_v ^ sm) & (v ^ sm)) < 0:
+                                            raise Error(OVERFLOW_MESSAGE)
+                                        acc_v = sm
+                                    elif k_a == OP_AGG_IMIN:
+                                        if v < acc_v:
+                                            acc_v = v
+                                    else:
+                                        if v > acc_v:
+                                            acc_v = v
+                                out_vals_j[a_i * G + g_i] = Float64(from_bits=UInt64(acc_v))
+                        g.ran = True
+                        return _make_result(p, out_vals_j, out_cnt_j)
+                    _ = d_consts_j^, d_stages_j^, d_sb_j^, d_sm_j^, d_out_j^, d_ovf_j^
+                    if rc_j == -4 or rc_j == -5:
+                        raise Error("the CUDA JIT join kernel failed with code " + String(rc_j))
+
             var n_blocks = max(ctx.default_device_info.sm_count, 1)
             var sw = join_scratch_words(G, A, n_regs, len(code), n_blocks)
             var d_code = ctx.enqueue_create_buffer[DType.int32](len(code))
@@ -1824,7 +2389,11 @@ def _next_pow2(x: Int) -> Int:
 def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: Int,
                     fj: Optional[ArcPointer[FusedJoin]], opts: PlannerOptions, mut g: _Gpu,
                     col_map: List[Int] = List[Int]()) raises -> Optional[Partial]:
-    """Wave 2C / W6.2: Lock-free GPU hashed group-by for plain scan or fused single/star join on a resident DeviceTable."""
+    """Wave 2C / W6.2 / W7C: Lock-free GPU hashed group-by for plain scan or fused single/star join on NVIDIA or Apple Silicon."""
+    comptime if HAS_GPU and APPLE_GPU:
+        if metal_jit_available() and (g.metal_zero_copy or (g.dt and g.dt.value().metal_pin() != 0)):
+            return _run_metal_hashed(chunk, sp, nkw, est_groups, fj, opts, g, col_map)
+        return None
     comptime if HAS_GPU and not APPLE_GPU:
         if not g.dt or not g.dt.value().has_device_buffers():
             return None
@@ -2222,6 +2791,23 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
 
             var out = Partial()
             var succeeded = False
+            var np_h = len(p.pred) // 5
+            var nb_h = len(p.body) // 5
+            var na_h = len(p.aggs) // 5
+            var c_pred_h = List[Int32](capacity=np_h * 5)
+            for i in range(np_h * 5):
+                c_pred_h.append(code[GPU_HDR + i])
+            var c_body_h = List[Int32](capacity=nb_h * 5)
+            for i in range(nb_h * 5):
+                c_body_h.append(code[GPU_HDR + np_h * 5 + i])
+            var c_aggs_h = List[Int32](capacity=na_h * 5)
+            for i in range(na_h * 5):
+                c_aggs_h.append(code[GPU_HDR + (np_h + nb_h) * 5 + i])
+            var col_addrs_h = List[UInt64](capacity=len(cols))
+            for i in range(len(cols)):
+                col_addrs_h.append(UInt64(cols[i]))
+            var use_jit_h = (not p.has_float and not p.repro and cuda_jit_available() and
+                             cuda_jit_hashed_supported(c_pred_h, c_body_h, c_aggs_h, dtypes, col_addrs_h, n_stages, stages_host, nkw, A, len(sp.set_meta)))
             while True:
                 var d_ht_state = ctx.enqueue_create_buffer[DType.int32](ht_cap)
                 var d_ht_keys = ctx.enqueue_create_buffer[DType.int64](ht_cap * nkw)
@@ -2236,19 +2822,42 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                 ctx.enqueue_memset(d_ngroups, 0)
                 ctx.enqueue_memset(d_ovf, 0)
 
-                var rc = run_pipeline_hashed_gpu(
-                    ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_sb.unsafe_ptr()), Int(d_sm.unsafe_ptr()),
-                    Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), Int(d_cstage.unsafe_ptr()),
-                    n_stages, Int(d_stages.unsafe_ptr()),
-                    split_mode, p.pre_n, new_pre, new_post,
-                    nkw, A, 0, g.dt.value().rows(),
-                    Int(d_ht_state.unsafe_ptr()), Int(d_ht_keys.unsafe_ptr()), Int(d_ht_vals.unsafe_ptr()), Int(d_ht_cnt.unsafe_ptr()),
-                    Int(d_ident.unsafe_ptr()), need_init_vals, ht_cap, Int(d_ht_full.unsafe_ptr()),
-                    Int(d_occ.unsafe_ptr()), Int(d_ngroups.unsafe_ptr()),
-                    n_regs, len(code), n_blocks, Int(d_ovf.unsafe_ptr()))
-                if rc != 0:
-                    g.declined = "the GPU hashed kernel declined the program (code " + String(rc) + ")"
-                    return None
+                var jit_ran = False
+                if use_jit_h:
+                    if need_init_vals != 0 and A > 0:
+                        run_init_hashed_vals_gpu(ctx, Int(d_ht_vals.unsafe_ptr()), Int(d_ident.unsafe_ptr()), ht_cap, A)
+                    ctx.synchronize()
+                    var n_rows_h = g.dt.value().rows()
+                    var tile_h = CUDA_JIT_BLOCK_DIM * CUDA_JIT_RPT
+                    var blocks_h = min(max((n_rows_h + tile_h - 1) // tile_h, 1), max(ctx.default_device_info.sm_count * 8, 64))
+                    var rc_h = run_cuda_jit_hashed(
+                        c_pred_h, c_body_h, c_aggs_h, new_pred, split_mode, p.pre_n, new_pre, new_post,
+                        n_regs, dtypes, col_addrs_h, cstage, n_stages, stages_host, UInt64(Int(d_stages.unsafe_ptr())),
+                        UInt64(Int(d_consts.unsafe_ptr())), UInt64(Int(d_sb.unsafe_ptr())), UInt64(Int(d_sm.unsafe_ptr())),
+                        n_rows_h, nkw, A, blocks_h,
+                        UInt64(Int(d_ht_state.unsafe_ptr())), UInt64(Int(d_ht_keys.unsafe_ptr())),
+                        UInt64(Int(d_ht_vals.unsafe_ptr())), UInt64(Int(d_ht_cnt.unsafe_ptr())),
+                        ht_cap, UInt64(Int(d_ht_full.unsafe_ptr())), UInt64(Int(d_ovf.unsafe_ptr())),
+                    )
+                    if rc_h == 0:
+                        run_collect_hashed_slots_gpu(ctx, Int(d_ht_state.unsafe_ptr()), ht_cap, Int(d_occ.unsafe_ptr()), Int(d_ngroups.unsafe_ptr()))
+                        jit_ran = True
+                    elif rc_h == -4 or rc_h == -5:
+                        raise Error("the CUDA JIT hashed kernel failed with code " + String(rc_h))
+                if not jit_ran:
+                    var rc = run_pipeline_hashed_gpu(
+                        ctx, Int(d_code.unsafe_ptr()), Int(d_consts.unsafe_ptr()), Int(d_sb.unsafe_ptr()), Int(d_sm.unsafe_ptr()),
+                        Int(d_cols.unsafe_ptr()), Int(d_dt.unsafe_ptr()), Int(d_cstage.unsafe_ptr()),
+                        n_stages, Int(d_stages.unsafe_ptr()),
+                        split_mode, p.pre_n, new_pre, new_post,
+                        nkw, A, 0, g.dt.value().rows(),
+                        Int(d_ht_state.unsafe_ptr()), Int(d_ht_keys.unsafe_ptr()), Int(d_ht_vals.unsafe_ptr()), Int(d_ht_cnt.unsafe_ptr()),
+                        Int(d_ident.unsafe_ptr()), need_init_vals, ht_cap, Int(d_ht_full.unsafe_ptr()),
+                        Int(d_occ.unsafe_ptr()), Int(d_ngroups.unsafe_ptr()),
+                        n_regs, len(code), n_blocks, Int(d_ovf.unsafe_ptr()))
+                    if rc != 0:
+                        g.declined = "the GPU hashed kernel declined the program (code " + String(rc) + ")"
+                        return None
                 var h_full = List[Int64](length=1, fill=0)
                 var h_ng = List[Int64](length=1, fill=0)
                 var h_ovf = List[Int64](length=1, fill=0)
@@ -2346,7 +2955,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs), ops, threads)
             job.advance(n)
             return
-        if gpu.dt and mask_addr == 0 and not sp.p.mat and not runs:
+        if (gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat and not runs:
             var est_g = min(max(n // 16, 65_536), 524_288)
             if fj:
                 ref fjv = fj.value()[]
@@ -2369,7 +2978,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
         return
     var r: QueryResult
     if fj:
-        var gpu_got = _run_dense_fused_gpu(chunk, sp, fj.value()[], opts, gpu) if (gpu.dt and mask_addr == 0 and not sp.p.mat and not exact) else Optional[QueryResult](None)
+        var gpu_got = _run_dense_fused_gpu(chunk, sp, fj.value()[], opts, gpu) if ((gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat and not exact) else Optional[QueryResult](None)
         if gpu_got:
             r = gpu_got.take()
             job.advance(n)

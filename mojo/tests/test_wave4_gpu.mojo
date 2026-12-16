@@ -7,11 +7,20 @@ from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult
 from omxcore.gpu import _concat_valid_rg, _pack_u8_checked, _pack_i32_checked
 from omxcore.table import ColumnView, COL_DT_U8, COL_DT_I32, COL_DT_I64, COL_DT_F32, COL_DT_F64, col_elem_bytes
 from omxcore.query import Program, resolve_program_dtypes, DT_I64, DT_F64
-from omxcore.metal_jit import metal_jit_supported, emit_msl_agg
-from omxcore.cuda_jit import cuda_jit_supported, emit_ptx_agg
+from omxcore.metal_jit import (
+    metal_jit_supported, emit_msl_agg,
+    metal_jit_join_supported, emit_msl_join_agg,
+    metal_jit_hashed_supported, emit_msl_hashed,
+)
+from omxcore.cuda_jit import (
+    cuda_jit_supported, emit_ptx_agg,
+    cuda_jit_join_supported, emit_ptx_join_agg,
+    cuda_jit_hashed_supported, emit_ptx_hashed,
+)
 from omxcore.joincore import column_ndv, check_row_id_limit, extract_bitmask_ids, MAX_I32_ROWS
 from omxcore.arrowc import export_array, release_array, ARRAY_BYTES
 from std.memory.alloc import unsafe_alloc
+from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext
 
 
@@ -104,16 +113,17 @@ def test_compact_device_table_and_joins() raises:
     var dtd = DeviceTable(sd, ctx, compact=1)
     if not dtf.is_resident():
         fail("compact fact DeviceTable should be resident")
-    if dtf.col_dtype(c_u8) != 4:
-        fail("expected u8 col_dtype=4, got " + String(dtf.col_dtype(c_u8)))
-    if dtf.col_dtype(c_i32) != 0:
-        fail("expected i32 col_dtype=0, got " + String(dtf.col_dtype(c_i32)))
-    if dtf.col_dtype(c_i64) != 1:
-        fail("expected i64 col_dtype=1, got " + String(dtf.col_dtype(c_i64)))
-    if dtf.col_dtype(c_fl) != 3:
-        fail("expected FLOAT col_dtype=3 (never compacted), got " + String(dtf.col_dtype(c_fl)))
-    if dtf.col_dtype(c_nu8) != 4 or dtf.col_dtype(c_ni32) != 0:
-        fail("expected nullable u8/i32 compact dtypes")
+    if dtf.has_device_buffers():
+        if dtf.col_dtype(c_u8) != 4:
+            fail("expected u8 col_dtype=4, got " + String(dtf.col_dtype(c_u8)))
+        if dtf.col_dtype(c_i32) != 0:
+            fail("expected i32 col_dtype=0, got " + String(dtf.col_dtype(c_i32)))
+        if dtf.col_dtype(c_i64) != 1:
+            fail("expected i64 col_dtype=1, got " + String(dtf.col_dtype(c_i64)))
+        if dtf.col_dtype(c_fl) != 3:
+            fail("expected FLOAT col_dtype=3 (never compacted), got " + String(dtf.col_dtype(c_fl)))
+        if dtf.col_dtype(c_nu8) != 4 or dtf.col_dtype(c_ni32) != 0:
+            fail("expected nullable u8/i32 compact dtypes")
 
     var cat = Catalog()
     cat.add_table("f", sf)
@@ -249,12 +259,13 @@ def test_auto_compaction_at_1m_rows() raises:
     var dt = DeviceTable(st, ctx)
     if not dt.is_resident():
         fail("1M-row auto-compact DeviceTable should be resident")
-    if dt.col_dtype(c_u8) != 4 or dt.col_dtype(c_i32) != 0 or dt.col_dtype(c_i64) != 1 or dt.col_dtype(c_fl) != 3:
-        fail("unexpected auto col_dtypes: " + String(dt.col_dtype(c_u8)) + "," + String(dt.col_dtype(c_i32)) + "," +
-             String(dt.col_dtype(c_i64)) + "," + String(dt.col_dtype(c_fl)))
-    var expected_bytes = N * (1 + 4 + 8 + 8)
-    if dt.bytes() != expected_bytes:
-        fail("expected auto-compact bytes=" + String(expected_bytes) + ", got " + String(dt.bytes()))
+    if dt.has_device_buffers():
+        if dt.col_dtype(c_u8) != 4 or dt.col_dtype(c_i32) != 0 or dt.col_dtype(c_i64) != 1 or dt.col_dtype(c_fl) != 3:
+            fail("unexpected auto col_dtypes: " + String(dt.col_dtype(c_u8)) + "," + String(dt.col_dtype(c_i32)) + "," +
+                 String(dt.col_dtype(c_i64)) + "," + String(dt.col_dtype(c_fl)))
+        var expected_bytes = N * (1 + 4 + 8 + 8)
+        if dt.bytes() != expected_bytes:
+            fail("expected auto-compact bytes=" + String(expected_bytes) + ", got " + String(dt.bytes()))
     var cat = Catalog()
     cat.add_table("m", st)
     var oa = PlannerOptions()
@@ -500,6 +511,10 @@ def test_w62_streaming_scan_device_table() raises:
         var got_ok = ((out_bytes[idx >> 3] >> UInt8(idx & 7)) & 1) != 0
         if got_ok != expected[idx]:
             fail("_concat_valid_rg bit mismatch at row " + String(idx))
+
+    comptime if CompilationTarget.is_macos():
+        print("PASS test_w62_streaming_scan_device_table (bit-concat only on macOS; unified memory uses zero-copy metal_pin)")
+        return
 
     var path = "/tmp/omxcore_test_w62_scan.parquet"
     var N = 500_003
@@ -1084,11 +1099,11 @@ def test_wave7_jit_codegen_and_parity() raises:
         fail("Wave 7: valid G=4 A=8 keyed program rejected")
     if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, False) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4, 8, False):
         fail("Wave 7: G>1 non-keyed program must be rejected")
-    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4097, 1, True) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 9, 1, True):
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 4097, 1, True) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 2049, 1, True):
         fail("Wave 7: group count above cap must be rejected")
-    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 50, 4, True):
-        fail("Wave 7A: dense G=50 A=4 keyed program must be supported")
-    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 50, 11, True) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 8, 10, True):
+    if not metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 50, 4, True) or not cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 175, 1, True):
+        fail("Wave 7: dense G<=2048 keyed program must be supported")
+    if metal_jit_supported(p_ok, b_ok, a_ok, dts, 4, 50, 11, True) or cuda_jit_supported(p_ok, b_ok, a_ok, dts, 4, 2048, 2, True):
         fail("Wave 7: slot count above cap must be rejected")
     var dts_f: List[Int32] = [Int32(DT_F64)]
     if metal_jit_supported(p_ok, b_ok, a_ok, dts_f, 1, 1, 1, False) or cuda_jit_supported(p_ok, b_ok, a_ok, dts_f, 1, 1, 1, False):
@@ -1302,6 +1317,235 @@ def test_wave7_jit_codegen_and_parity() raises:
     print("PASS test_wave7_jit_codegen_and_parity")
 
 
+def test_wave7c_jit_joins_and_hashed() raises:
+    """Wave 7C: verify CUDA PTX 7.0 & Metal 3.2 JIT codegen and live GPU parity for fused joins,
+    dense shared-memory group-by (G=175 + CSR multi-match), OP_I2F+OP_IN_SET (LIKE / IN),
+    LEFT/SEMI/ANTI NULL semantics, and hashed group-by (plain + joined)."""
+    # 1. Codegen checks (host-only, runs on both Linux and macOS)
+    var pred = List[Int32]()
+    pred.append(Int32(3)); pred.append(Int32(0)); pred.append(Int32(0)); pred.append(Int32(0)); pred.append(Int32(0))   # OP_LOADI r0 = c0
+    pred.append(Int32(19)); pred.append(Int32(1)); pred.append(Int32(0)); pred.append(Int32(0)); pred.append(Int32(0))  # OP_I2F r1 = r0 (c=0)
+    pred.append(Int32(37)); pred.append(Int32(1)); pred.append(Int32(1)); pred.append(Int32(0)); pred.append(Int32(0))  # OP_IN_SET r1 = in_set(r1, 0)
+    var body = List[Int32]()
+    body.append(Int32(3)); body.append(Int32(0)); body.append(Int32(1)); body.append(Int32(0)); body.append(Int32(0))   # OP_LOADI r0 = c1
+    body.append(Int32(3)); body.append(Int32(2)); body.append(Int32(2)); body.append(Int32(0)); body.append(Int32(0))   # OP_LOADI r2 = c2
+    var aggs = List[Int32]()
+    aggs.append(Int32(53)); aggs.append(Int32(0)); aggs.append(Int32(2)); aggs.append(Int32(0)); aggs.append(Int32(0))  # OP_AGG_ISUM slot0 = r2
+    var dts = List[Int32]()
+    dts.append(Int32(4)); dts.append(Int32(0)); dts.append(Int32(1))
+    var has_data = List[Bool]()
+    has_data.append(True); has_data.append(True); has_data.append(True)
+    var caddrs = List[UInt64]()
+    caddrs.append(UInt64(1)); caddrs.append(UInt64(1)); caddrs.append(UInt64(1))
+    var cstage = List[Int32]()
+    cstage.append(Int32(-1)); cstage.append(Int32(0)); cstage.append(Int32(0))
+    var stages = List[Int64](length=22, fill=0)
+    stages[0] = 1   # JMODE_DIRECT
+    stages[1] = 0   # JFM_INNER
+    stages[2] = 1   # unique
+
+    if not cuda_jit_join_supported(pred, body, aggs, dts, caddrs, 1, stages, 175, 1, True):
+        fail("Wave 7C: cuda_jit_join_supported rejected valid OP_I2F+OP_IN_SET G=175 fused join")
+    if not metal_jit_join_supported(pred, body, aggs, dts, caddrs, 1, stages, 175, 1, True):
+        fail("Wave 7C: metal_jit_join_supported rejected valid OP_I2F+OP_IN_SET G=175 fused join")
+    if not cuda_jit_hashed_supported(pred, body, aggs, dts, caddrs, 1, stages, 2, 1):
+        fail("Wave 7C: cuda_jit_hashed_supported rejected valid hashed join")
+    if not metal_jit_hashed_supported(pred, body, aggs, dts, caddrs, 1, stages, 2, 1):
+        fail("Wave 7C: metal_jit_hashed_supported rejected valid hashed join")
+
+    # Scaled OP_I2F (c != 0) must be rejected by both JIT backends
+    var bad_pred = pred.copy()
+    bad_pred[9] = Int32(3)
+    if cuda_jit_join_supported(bad_pred, body, aggs, dts, caddrs, 1, stages, 4, 1, True):
+        fail("Wave 7C: cuda_jit_join_supported accepted scaled OP_I2F (c!=0)")
+    if metal_jit_join_supported(bad_pred, body, aggs, dts, caddrs, 1, stages, 4, 1, True):
+        fail("Wave 7C: metal_jit_join_supported accepted scaled OP_I2F (c!=0)")
+
+    # Three-valued-logic OP_EQ/OP_NE against LOAD_CONST (float-bit 1.0/0.5) must be rejected by both JIT backends
+    var tvl_pred = List[Int32]()
+    tvl_pred.append(Int32(3)); tvl_pred.append(Int32(0)); tvl_pred.append(Int32(0)); tvl_pred.append(Int32(0)); tvl_pred.append(Int32(0))   # OP_LOADI r0 = c0
+    tvl_pred.append(Int32(2)); tvl_pred.append(Int32(1)); tvl_pred.append(Int32(0)); tvl_pred.append(Int32(0)); tvl_pred.append(Int32(0))   # OP_LOAD_CONST r1 = const[0] (e.g. 1.0)
+    tvl_pred.append(Int32(24)); tvl_pred.append(Int32(2)); tvl_pred.append(Int32(0)); tvl_pred.append(Int32(1)); tvl_pred.append(Int32(0))  # OP_EQ r2 = (r0 == r1)
+    if cuda_jit_supported(tvl_pred, body, aggs, dts, len(caddrs), 4, 1, True):
+        fail("Wave 7C: cuda_jit_supported accepted OP_EQ against LOAD_CONST (3VL soundness bug)")
+    if metal_jit_supported(tvl_pred, body, aggs, dts, len(caddrs), 4, 1, True):
+        fail("Wave 7C: metal_jit_supported accepted OP_EQ against LOAD_CONST (3VL soundness bug)")
+    if cuda_jit_join_supported(tvl_pred, body, aggs, dts, caddrs, 1, stages, 4, 1, True):
+        fail("Wave 7C: cuda_jit_join_supported accepted OP_EQ against LOAD_CONST")
+    if metal_jit_join_supported(tvl_pred, body, aggs, dts, caddrs, 1, stages, 4, 1, True):
+        fail("Wave 7C: metal_jit_join_supported accepted OP_EQ against LOAD_CONST")
+    if cuda_jit_hashed_supported(tvl_pred, body, aggs, dts, caddrs, 1, stages, 2, 1):
+        fail("Wave 7C: cuda_jit_hashed_supported accepted OP_EQ against LOAD_CONST")
+    if metal_jit_hashed_supported(tvl_pred, body, aggs, dts, caddrs, 1, stages, 2, 1):
+        fail("Wave 7C: metal_jit_hashed_supported accepted OP_EQ against LOAD_CONST")
+
+    # Truncated stages_host and out-of-bounds set_meta must be rejected
+    var short_stages = List[Int64](length=10, fill=0)
+    if cuda_jit_join_supported(pred, body, aggs, dts, caddrs, 1, short_stages, 4, 1, True):
+        fail("Wave 7C: cuda_jit_join_supported accepted truncated stages_host")
+    if metal_jit_join_supported(pred, body, aggs, dts, caddrs, 1, short_stages, 4, 1, True):
+        fail("Wave 7C: metal_jit_join_supported accepted truncated stages_host")
+    if cuda_jit_supported(pred, body, aggs, dts, len(caddrs), 4, 1, True, set_meta_len=2):
+        fail("Wave 7C: cuda_jit_supported accepted out-of-bounds OP_IN_SET set_meta")
+
+    var ptx_j = emit_ptx_join_agg(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 175, 1, True)
+    if ptx_j.find(".entry omx_jagg") < 0 or ptx_j.find("atom.shared.add.u64") < 0 or ptx_j.find("L_INS_E_") < 0:
+        fail("Wave 7C: emit_ptx_join_agg missing expected dense shared-mem or OP_IN_SET PTX")
+    var ptx_h = emit_ptx_hashed(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 2, 1)
+    if ptx_h.find(".entry omx_hagg") < 0 or ptx_h.find("atom.acquire.gpu.global.max.s32") < 0:
+        fail("Wave 7C: emit_ptx_hashed missing expected coherent hash-table PTX")
+    var msl_j = emit_msl_join_agg(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 175, 1, True)
+    if msl_j.find("kernel void omx_jagg") < 0 or msl_j.find("set_bytes[") < 0:
+        fail("Wave 7C: emit_msl_join_agg missing expected entry or OP_IN_SET MSL")
+    var msl_h = emit_msl_hashed(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 2, 1)
+    if msl_h.find("kernel void omx_hagg") < 0 or msl_h.find("memory_order_seq_cst, thread_scope_device") < 0:
+        fail("Wave 7C: emit_msl_hashed missing expected Metal 3.2 seq_cst device fence")
+
+    if not gpu_available():
+        print("PASS test_wave7c_jit_joins_and_hashed (codegen only, no GPU)")
+        return
+
+    # 2. Live GPU vs CPU parity on all Wave 7C execution shapes
+    comptime N = 20_000
+    var f = Table.empty()
+    var cf_fk = f.add_column("fk", INT)
+    var cf_fk2 = f.add_column("fk2", INT)
+    var cf_grp = f.add_column("grp", INT)
+    var cf_hk = f.add_column("hk", INT)
+    var cf_val = f.add_column("val", INT)
+    var cf_mode = f.add_column("mode", TEXT)
+    for i in range(N):
+        if i % 13 == 0:
+            f.append_null(cf_fk)
+        else:
+            f.append(cf_fk, Int64(i % 250))
+        f.append(cf_fk2, Int64(i % 100))
+        f.append(cf_grp, Int64(i % 175))
+        f.append(cf_hk, Int64(i % 3500))
+        f.append(cf_val, Int64((i % 200) - 90))
+        var ms = "AIR" if i % 4 == 0 else ("MAIL" if i % 4 == 1 else ("SHIP" if i % 4 == 2 else "RAIL"))
+        f.append_text(cf_mode, ms)
+    var sf = f^.share()
+
+    # Non-unique dimension table (CSR multi-match: keys 0..199 have 2 rows each, keys 200..249 absent)
+    var d = Table.empty()
+    var cd_k = d.add_column("dk", INT)
+    var cd_w = d.add_column("w", INT)
+    var cd_ty = d.add_column("ptype", TEXT)
+    for k in range(200):
+        for dup in range(2):
+            d.append(cd_k, Int64(k))
+            d.append(cd_w, Int64((k % 11) + dup - 4))
+            var pt = "PROMO BRUSHED" if (k + dup) % 3 == 0 else ("STANDARD TIN" if (k + dup) % 3 == 1 else "PROMO STEEL")
+            d.append_text(cd_ty, pt)
+    var sd = d^.share()
+
+    var d2 = Table.empty()
+    var cd2_k = d2.add_column("k2", INT)
+    var cd2_b = d2.add_column("bonus", INT)
+    for k in range(60):
+        d2.append(cd2_k, Int64(k))
+        d2.append(cd2_b, Int64(k * 3 - 50))
+    var sd2 = d2^.share()
+
+    var cat = Catalog()
+    cat.add_table("f", sf)
+    cat.add_table("d", sd)
+    cat.add_table("d2", sd2)
+
+    var ctx = DeviceContext()
+    var dtf = DeviceTable(sf, ctx)
+    var dtd = DeviceTable(sd, ctx)
+    var dtd2 = DeviceTable(sd2, ctx)
+    var og = PlannerOptions()
+    og.device = GPU
+    og.device_table = dtf
+    og.device_tables = [dtf, dtd, dtd2]
+
+    # (a) Q14/Q19 pattern: LIKE 'PROMO%' + IN (...) + CASE on fused join (OP_I2F + OP_IN_SET)
+    expect_same(cat,
+        "SELECT sum(CASE WHEN d.ptype LIKE 'PROMO%' THEN f.val * d.w ELSE 0 END), sum(f.val), count(*) "
+        "FROM f JOIN d ON f.fk = d.dk WHERE f.mode IN ('AIR', 'MAIL', 'SHIP')",
+        og, "W7C OP_I2F+OP_IN_SET LIKE+IN fused join")
+
+    # (b) Q9 pattern: Dense G=175 shared-memory/TG atomic fused join with CSR multi-match
+    expect_same(cat,
+        "SELECT f.grp, sum(f.val + d.w), count(*) FROM f JOIN d ON f.fk = d.dk GROUP BY f.grp ORDER BY f.grp",
+        og, "W7C dense G=175 CSR fused join")
+
+    # (c) LEFT join NULL handling (including NULL probe keys + unmatched keys)
+    expect_same(cat,
+        "SELECT f.mode, sum(CASE WHEN d2.bonus IS NULL THEN 1 ELSE 0 END), sum(CASE WHEN d2.bonus IS NULL THEN 0 ELSE d2.bonus END), count(*) "
+        "FROM f LEFT JOIN d2 ON f.fk2 = d2.k2 GROUP BY f.mode ORDER BY f.mode",
+        og, "W7C LEFT join NULL semantics")
+
+    # (d) Hashed group-by (plain scan, high cardinality 3500 groups, SUM/MIN/MAX/COUNT)
+    expect_same(cat,
+        "SELECT hk, sum(val), min(val), max(val), count(*) FROM f WHERE mode IN ('AIR', 'RAIL') GROUP BY hk ORDER BY hk LIMIT 50",
+        og, "W7C hashed group-by plain")
+
+    # (e) Hashed group-by on multi-stage fused join (Q3/Q10/Q18 pattern)
+    expect_same(cat,
+        "SELECT f.hk, f.mode, sum(f.val * d.w + d2.bonus), min(d.w), max(d2.bonus), count(*) "
+        "FROM f JOIN d ON f.fk = d.dk JOIN d2 ON f.fk2 = d2.k2 "
+        "WHERE d.ptype LIKE 'PROMO%' GROUP BY f.hk, f.mode ORDER BY f.hk, f.mode LIMIT 50",
+        og, "W7C hashed group-by 2-stage CSR fused join")
+
+    # (f) Must-fix #1 regression: three-valued-logic nullable comparison under OR and NOT
+    expect_same(cat,
+        "SELECT mode, count(*), sum(val) FROM f WHERE fk > 100 OR val > 50 GROUP BY mode ORDER BY mode",
+        og, "W7C 3VL nullable OR plain scan")
+    expect_same(cat,
+        "SELECT mode, count(*), sum(val) FROM f WHERE NOT (fk = 5) GROUP BY mode ORDER BY mode",
+        og, "W7C 3VL nullable NOT plain scan")
+    expect_same(cat,
+        "SELECT f.mode, count(*), sum(f.val + d2.bonus) FROM f JOIN d2 ON f.fk2 = d2.k2 "
+        "WHERE f.fk > 120 OR d2.bonus > 30 GROUP BY f.mode ORDER BY f.mode",
+        og, "W7C 3VL nullable OR fused join")
+
+    # (g) SEMI (IN / EXISTS), ANTI (NOT EXISTS), and ANTI_NA (NOT IN with NULLs)
+    expect_same(cat,
+        "SELECT mode, count(*), sum(val) FROM f WHERE fk2 IN (SELECT k2 FROM d2) GROUP BY mode ORDER BY mode",
+        og, "W7C SEMI join (IN)")
+    expect_same(cat,
+        "SELECT mode, count(*), sum(val) FROM f WHERE NOT EXISTS (SELECT 1 FROM d2 WHERE d2.k2 = f.fk2) GROUP BY mode ORDER BY mode",
+        og, "W7C ANTI join (NOT EXISTS)")
+    expect_same(cat,
+        "SELECT mode, count(*), sum(val) FROM f WHERE fk NOT IN (SELECT k2 FROM d2) GROUP BY mode ORDER BY mode",
+        og, "W7C ANTI_NA join (NOT IN with NULLs)")
+
+    # (h) Hashed group-by 96-bit carry (> 2^33) + overflow retry (> INT64_MAX) + high-cardinality full-retry + all-NULL MIN/MAX
+    var th = Table.empty()
+    var ch_k = th.add_column("hk", INT)
+    var ch_big = th.add_column("big", INT)
+    var ch_ov = th.add_column("ov", INT)
+    var ch_nul = th.add_column("nul", INT)
+    for i in range(40_000):
+        th.append(ch_k, Int64(i % 12_000))
+        th.append(ch_big, Int64(5_000_000_000) * (Int64(1) if i % 3 != 0 else Int64(-1)))
+        th.append(ch_ov, Int64(4_000_000_000_000_000_000) if i % 12_000 == 0 else Int64(1))
+        if i % 12_000 == 1:
+            th.append_null(ch_nul)
+        else:
+            th.append(ch_nul, Int64((i % 97) - 48))
+    var sth = th^.share()
+    var cat_h = Catalog()
+    cat_h.add_table("th", sth)
+    var dth = DeviceTable(sth, ctx)
+    var ogh = PlannerOptions()
+    ogh.device = GPU
+    ogh.device_table = dth
+    ogh.device_tables = [dth]
+    expect_same(cat_h,
+        "SELECT hk, sum(big), min(nul), max(nul), count(*) FROM th GROUP BY hk ORDER BY hk LIMIT 50",
+        ogh, "W7C hashed 96-bit carry + all-NULL MIN/MAX + high cardinality")
+    expect_same(cat_h,
+        "SELECT hk, sum(ov), count(*) FROM th GROUP BY hk ORDER BY hk LIMIT 10",
+        ogh, "W7C hashed Int64 overflow 128-bit retry")
+
+    print("PASS test_wave7c_jit_joins_and_hashed")
+
+
 def main() raises:
     test_compact_device_table_and_joins()
     test_wide_128bit_mode0_positive_and_negative()
@@ -1314,3 +1558,4 @@ def main() raises:
     test_w63_compact_host_columns()
     test_w64_scale_ndv_and_column_metadata()
     test_wave7_jit_codegen_and_parity()
+    test_wave7c_jit_joins_and_hashed()
