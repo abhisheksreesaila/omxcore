@@ -166,24 +166,24 @@
 
   <div class="hero-stats">
     <div class="hero-stat">
-      <div class="k-lbl">Apple M4 · Q6 (60M rows)</div>
-      <div class="k-num acc">6.92 ms</div>
-      <div class="k-sub">18.2× DuckDB · 468× old M4 GPU</div>
+      <div class="k-lbl">Apple M4 · All 22 TPC-H SF10</div>
+      <div class="k-num acc">4.88× SUM</div>
+      <div class="k-sub">22/22 vs DuckDB · 5.01× geo mean</div>
     </div>
     <div class="hero-stat">
-      <div class="k-lbl">Apple M4 · Q1 (60M rows)</div>
-      <div class="k-num acc">17.52 ms</div>
-      <div class="k-sub">18.8× DuckDB · 298× old M4 GPU</div>
+      <div class="k-lbl">RTX 3090 · All 22 TPC-H SF10</div>
+      <div class="k-num ok">2.46× SUM</div>
+      <div class="k-sub">22/22 vs DuckDB · 3.55× geo mean</div>
     </div>
     <div class="hero-stat">
-      <div class="k-lbl">RTX 3090 · Q6 (60M rows)</div>
-      <div class="k-num ok">1.18 ms</div>
-      <div class="k-sub">11.7× old GPU · 21.8× 24c CPU</div>
+      <div class="k-lbl">Apple M4 · Q19 / Q14 Joins</div>
+      <div class="k-num acc">12.6 / 8.8 ms</div>
+      <div class="k-sub">44.7× &amp; 27.7× faster than DuckDB</div>
     </div>
     <div class="hero-stat">
-      <div class="k-lbl">RTX 3090 · Q1 (60M rows)</div>
-      <div class="k-num ok">2.68 ms</div>
-      <div class="k-sub">16.2× old GPU · 36.9× 24c CPU</div>
+      <div class="k-lbl">RTX 3090 · Q6 / Q1 (60M rows)</div>
+      <div class="k-num ok">1.2 / 3.0 ms</div>
+      <div class="k-sub">38.9× &amp; 51.2× faster than DuckDB</div>
     </div>
   </div>
 
@@ -332,27 +332,51 @@
           <div class="b-row"><span class="b-lbl">omxcore M4 CPU</span><div class="b-track"><div class="b-fill cpu" style="width:61%"></div></div><span class="b-val">171.7 ms</span></div>
           <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:33%"></div></div><span class="b-val hi">17.52 ms</span></div>
         </div>
+        <div class="b-group">
+          <div class="b-qtitle"><span>TPC-H Q19 (Fused Join + 4 Sets)</span><span style="color:var(--oq-ok)">44.7× DuckDB · 3.3× M4 CPU</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.6</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">564.2 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore M4 CPU</span><div class="b-track"><div class="b-fill cpu" style="width:58%"></div></div><span class="b-val">42.1 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:36%"></div></div><span class="b-val hi">12.6 ms</span></div>
+        </div>
+        <div class="b-group">
+          <div class="b-qtitle"><span>All 22 TPC-H SF10 (SUM)</span><span style="color:var(--oq-ok)">22/22 wins · 4.88× SUM</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.6</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">7,010 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore M4 CPU</span><div class="b-track"><div class="b-fill cpu" style="width:74%"></div></div><span class="b-val">2,013 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:65%"></div></div><span class="b-val hi">1,438 ms</span></div>
+        </div>
       </div>
-      <div class="src note">Zero-copy pin: 2.38 ms, 0 bytes copied (newBufferWithBytesNoCopy) · 2026-12-15</div>
+      <div class="src note">Zero-copy pin of all 8 SF10 tables: 45.8 ms, 0 bytes copied · 22/22 bit-exact · Wave 7C (2026-12-16)</div>
     </div>
 
     <div class="card">
       <div class="card-h">Linux RTX 3090 · 60M rows · Pure Mojo → PTX 7.0</div>
       <div class="card-b">
         <div class="b-group">
-          <div class="b-qtitle"><span>TPC-H Q6 (Filter + Sum)</span><span style="color:var(--oq-ok)">11.7× old GPU · 21.8× CPU</span></div>
-          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:100%"></div></div><span class="b-val">25.70 ms</span></div>
-          <div class="b-row"><span class="b-lbl">Old MAX AOT GPU</span><div class="b-track"><div class="b-fill old" style="width:81%"></div></div><span class="b-val">13.86 ms</span></div>
-          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:20%"></div></div><span class="b-val hi">1.18 ms</span></div>
+          <div class="b-qtitle"><span>TPC-H Q6 (Filter + Sum)</span><span style="color:var(--oq-ok)">38.9× DuckDB · 21× CPU</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">48.6 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:82%"></div></div><span class="b-val">25.2 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:18%"></div></div><span class="b-val hi">1.2 ms</span></div>
         </div>
         <div class="b-group">
-          <div class="b-qtitle"><span>TPC-H Q1 (4-Group 8-Agg)</span><span style="color:var(--oq-ok)">16.2× old GPU · 36.9× CPU</span></div>
-          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:100%"></div></div><span class="b-val">98.90 ms</span></div>
-          <div class="b-row"><span class="b-lbl">Old MAX AOT GPU</span><div class="b-track"><div class="b-fill old" style="width:82%"></div></div><span class="b-val">43.50 ms</span></div>
-          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:23%"></div></div><span class="b-val hi">2.68 ms</span></div>
+          <div class="b-qtitle"><span>TPC-H Q1 (4-Group 8-Agg)</span><span style="color:var(--oq-ok)">51.2× DuckDB · 32.9× CPU</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">154.6 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:90%"></div></div><span class="b-val">98.8 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:22%"></div></div><span class="b-val hi">3.0 ms</span></div>
+        </div>
+        <div class="b-group">
+          <div class="b-qtitle"><span>TPC-H Q19 (Fused Join + 4 Sets)</span><span style="color:var(--oq-ok)">16.4× DuckDB · 4.6× CPU</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">158.3 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:72%"></div></div><span class="b-val">44.6 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:38%"></div></div><span class="b-val hi">9.7 ms</span></div>
+        </div>
+        <div class="b-group">
+          <div class="b-qtitle"><span>All 22 TPC-H SF10 (SUM)</span><span style="color:var(--oq-ok)">22/22 wins · 2.46× SUM</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">3,182 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:86%"></div></div><span class="b-val">1,957 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:72%"></div></div><span class="b-val hi">1,294 ms</span></div>
         </div>
       </div>
-      <div class="src note">Zero libnvrtc / zero CUDA SDK required — pure Mojo emits PTX straight to libcuda.so · 2026-12-15</div>
+      <div class="src note">Zero libnvrtc / zero CUDA SDK — pure Mojo emits PTX straight to libcuda.so · 22/22 bit-exact · Wave 7C (2026-12-16)</div>
     </div>
   </div>
 
@@ -482,8 +506,8 @@
 
   <h2>5. Honest scope &amp; what comes next</h2>
   <ul>
-    <li><strong>What uses the JIT today (Wave 7A + 7B):</strong> Single-table scans, complex <code>WHERE</code> filters, arithmetic expressions, global aggregations (like TPC-H Q6), and dense grouped aggregations up to 4,096 groups (like TPC-H Q1) on both Apple Silicon and NVIDIA GPUs.</li>
-    <li><strong>What's next (Wave 7C):</strong> Extending the exact same PTX / Metal JIT path to multi-table fused joins so star-schema queries on M4 and RTX 3090 get the same register-resident speedup.</li>
+    <li><strong>What uses the JIT today (Wave 7A + 7B + 7C):</strong> Single-table scans, complex <code>WHERE</code> filters (including dictionary <code>LIKE</code> / <code>IN</code>), 1..4-stage fused joins (<code>INNER</code>, <code>LEFT</code>, <code>SEMI</code>, <code>ANTI</code>, <code>ANTI_NA</code>, 2-key packing, CSR multi-match expansion), dense grouped aggregations (up to 2,048–4,096 groups), and lock-free coherent hashed group-by on both Apple Silicon (Metal 3.2 unified memory) and NVIDIA GPUs (PTX 7.0 <code>sm_80</code>).</li>
+    <li><strong>What's next:</strong> Datacenter Wave 7C sweeps (Colab A100, H100, Blackwell G4) are queued, followed by shipping <strong><code>omxcore 1.0</code></strong> directly behind a zero-copy Python Arrow wheel (retiring the legacy <code>mxframe</code> wrapper).</li>
     <li><strong>Upstream Modular watch list:</strong> We track three Mojo/MAX gaps in <code>docs/lessons.md</code> — native Apple unified-memory zero-copy in <code>DeviceContext</code>, macOS 26 <code>MTLCompilerService</code> stability on large AOT Metal shaders, and a native runtime GPU JIT API — so we can retire <code>c/omx_metal_jit.m</code> as soon as Modular ships them.</li>
   </ul>
 

@@ -2,7 +2,7 @@
 
 Only the latest verified measurements are listed here. Older reports are in [archive/](archive/) and the per-milestone files in this folder, and they're history: don't quote them.
 
-**Measured 2026-12-13–15 (Wave 6.4 `2a13ce8` across Colab G4 SF10/SF100, Colab H100 SF10/SF100, and Colab A100 SF10; Wave 5 `56e6d0b` on RTX 3090 and G4 CLI; Wave 6.2 `c42cce2` 1-billion-row RTX 3090 Resident AUTO).** Earlier baseline (2026-11-12 at `2fadfb0`): [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
+**Measured 2026-12-13–16 (Wave 7C `5800812` on Apple M4 10c + Metal 3.2 JIT and Home Linux 24c + RTX 3090 PTX 7.0 JIT; Wave 6.4 `2a13ce8` across Colab G4 SF10/SF100, Colab H100 SF10/SF100, and Colab A100 SF10 — Wave 7C queued in `colab-lab/queue/0000-w7c-sf100`; Wave 6.2 `c42cce2` 1-billion-row RTX 3090 Resident AUTO).** Earlier baseline (2026-11-12 at `2fadfb0`): [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
 
 **Method:**
 - **Fresh-process CLI (`scripts/gate_scoreboard.py`):** `mx sql --stream never` against DuckDB 1.5.1, the 22 TPC-H SQL texts and 100 seeded random queries (`scripts/bench_random/`), on typed TPC-H Parquet. Fresh process per `(engine, query, run)`, tables loaded outside the clock, no warm-up, median of 3. Every result checked equal to DuckDB's (0 differences).
@@ -20,9 +20,10 @@ Only the latest verified measurements are listed here. Older reports are in [arc
 | | CPU | — | — | **18 / 22** (1.41× gm · 1.39× SUM) *(W6.4)* | **15 / 22** (1.37× gm · 1.33× SUM) *(W6.4)* |
 | **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.13× gm · 2.60× SUM**) *(W6.4)* | *83 GB RAM: DuckDB spills* |
 | | CPU | — | — | **21 / 22** (1.49× gm · 1.44× SUM) *(W6.4)* | — |
-| **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
-| | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
-| **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
+| **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**3.35× gm · 2.42× SUM**, 1,314 ms; GPU **3.55× gm · 2.46× SUM**, 1,294 ms) *(W7C)* | *exceeds 24 GB VRAM* |
+| | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | **22 / 22** (1.59× gm · 1.63× SUM, 1,957 ms) *(W7C)* | — |
+| **Apple M4 Mac** *(10c + M4 GPU Metal 3.2)* | **GPU / AUTO** | — | — | **22 / 22** (**5.01× gm · 4.88× SUM**, 1,438 ms; AUTO **4.56× gm · 4.46× SUM**, 1,572 ms) *(W7C)* | — |
+| | CPU | **90 / 100** (2.01×, Nov 12) | 4 / 22 (0.68×, Nov 12) | **22 / 22** (3.21× gm · 3.48× SUM, 2,013 ms) *(W7C)* | — |
 
 ## Linux: 24-core CPU, RTX 3090 (24 GB), DuckDB 1.5.1
 
@@ -35,13 +36,13 @@ Only the latest verified measurements are listed here. Older reports are in [arc
 | TPC-H, SF1 | **18 / 22, 1.33x** *(Wave 4 `cpu` & `auto` parity check: both 17/22, 1.33x)* | — | 22 / 22 |
 | TPC-H, SF10 | **13 / 22, 1.16x** (16 within 10%) | 2,785 ms vs **2,165 ms (1.29x)** | 22 / 22 |
 
-### In-memory, Resident GPU & Resident AUTO ([SF10 Wave 3](2026-12-13-wave3/sf10-inmem.md))
+### In-memory, Resident GPU & Resident AUTO ([SF10 Wave 7C RTX 3090](2026-12-16-wave7c/rtx3090-sf10-inmem.md), [SF10 Wave 3](2026-12-13-wave3/sf10-inmem.md))
 
-| set | cpu (in-memory) | resident GPU (RTX 3090) | resident AUTO (Wave 5 `56e6d0b`, compact 3.0 GB VRAM) | equal DuckDB |
+| set | cpu (in-memory, W7C) | resident GPU (RTX 3090, W7C PTX 7.0 JIT) | resident AUTO (RTX 3090, W7C PTX 7.0 JIT) | equal DuckDB |
 |---|---|---|---|---|
-| TPC-H, SF10 (all 22 queries) | **15 / 22, 1.21x gm, 1.35x SUM** (2,141 ms vs 2,882 ms) | **22 / 22, 2.09x gm, 1.94x SUM** (1,484 ms Wave 3; 1,532 ms Wave 4) | **22 / 22, 1,424 ms (2.02x SUM)** *(Q2 `15.7 ms`, Q11 `10.8 ms`, Q20 `56.3 ms`)* | 22 / 22 |
+| TPC-H, SF10 (all 22 queries, W7C `5800812`) | **22 / 22, 1.59x gm, 1.63x SUM** (1,957 ms vs 3,182 ms) | **22 / 22, 3.55x gm, 2.46x SUM** (**1,294 ms** vs 3,182 ms) | **22 / 22, 3.35x gm, 2.42x SUM** (**1,314 ms** vs 3,182 ms) | 22 / 22 |
 
-Compact `DeviceTable` (`UInt8`/`Int32`/`Int64`) cuts SF10 VRAM **2.9×** (`8,900 MB` → `3,079 MB`: `lineitem` `2,459 MB`, `orders` `386 MB`, `partsupp` `152 MB`, `part` `40 MB`, `customer` `37 MB`, `supplier` `5 MB`; uploaded in `1.40 s`).
+Highlights on RTX 3090 SF10 Resident GPU (Wave 7C `5800812`, **22/22 sweep** vs DuckDB 1.5.1): Q1 **51.16x** (3.0 ms vs 154.6 ms), Q6 **38.90x** (1.2 ms vs 48.6 ms), Q19 **16.35x** (9.7 ms vs 158.3 ms), Q14 **8.48x** (8.5 ms vs 71.6 ms), Q18 **7.40x** (54.8 ms vs 405.7 ms), Q10 **4.34x** (55.2 ms vs 239.4 ms), Q4 **4.09x**, Q12 **3.93x**, Q11 **3.65x**. Compact `DeviceTable` (`UInt8`/`Int32`/`Int64`) fits all 8 SF10 tables in `3.0 GB` VRAM (uploaded in `593 ms`).
 
 ### 1-Billion-Row Parquet → Compact GPU AUTO (Wave 6.2, RTX 3090 24 GB)
 
@@ -106,7 +107,17 @@ Measured at `2a13ce8` (Wave 6.4, 22/22 parity `TOTAL FAILS: 0`):
 
 Pre-Wave 4 SF100 diagnostic run at `24290f2` ([H100 SF100 pre-Wave 4 report](2026-12-13-wave3/sf100-inmem-h100-pre-wave4.md)): CPU **11 / 16, 1.29x gm, 1.18x SUM** (`15,998 ms` vs `18,934 ms`). Uncompacted `lineitem` (`71.5 GiB` as 16×`Int64`) missed H100's 90% VRAM budget (`70.6 GiB`) by `< 1 GiB` — directly driving Wave 4's compact `UInt8`/`Int32` residency (`30.8 GiB` for all 8 SF100 tables).
 
-## M4 Mac: 10-core CPU, Apple GPU, DuckDB 1.5.6
+## M4 Mac: 10-core CPU, Apple M4 GPU (Metal 3.2), DuckDB 1.5.6
+
+### Wave 7C Full 22-Query TPC-H SF10 Sweep (`5800812`, measured 2026-12-16 on Apple M4 16 GB, [full report](2026-12-16-wave7c/m4-sf10-inmem.md))
+
+Extends the Wave 7A/7B runtime GPU JIT across **1..4-stage fused joins**, **dense group-by up to 4,096 groups**, **coherent Metal 3.2 hashed group-by** (`memory_order_seq_cst` device fences + wait-free 96-bit signed `ISUM` + sign-flipped 64-bit `MIN`/`MAX` + direct unified-memory host compaction), and dictionary `LIKE`/`IN` (`OP_I2F` + `OP_IN_SET`). All 8 SF10 tables pin zero-copy in **`45.8 ms`** (0 extra RAM copied); **22/22 bit-exact parity (`TOTAL FAILS: 0`)**:
+
+| set (60M rows, SF10) | omxcore CPU (M4 10c) | **omxcore Resident GPU (M4 Metal 3.2 JIT)** | **omxcore Resident AUTO (M4)** | equal DuckDB |
+|---|---|---|---|---|
+| TPC-H, SF10 (all 22 queries, W7C `5800812`) | **22 / 22, 3.21x gm, 3.48x SUM** (2,013 ms vs 7,010 ms) | **22 / 22, 5.01x gm, 4.88x SUM** (**1,438 ms** vs 7,010 ms) | **22 / 22, 4.56x gm, 4.46x SUM** (**1,572 ms** vs 7,010 ms) | 22 / 22 |
+
+Highlights on Apple M4 Metal 3.2 JIT (22/22 sweep vs DuckDB 1.5.6): Q1 **45.76x** (19.1 ms vs 872.7 ms), Q19 **44.74x** (12.6 ms vs 564.2 ms), Q14 **27.65x** (8.8 ms vs 242.6 ms), Q6 **16.92x** (7.0 ms vs 118.2 ms), Q20 **6.95x**, Q15 **5.62x**, Q4 **5.26x**, Q9 **5.23x** (234.8 ms vs 1,229.0 ms), Q12 **5.12x**, Q8 **5.00x**, Q7 **4.67x**, Q5 **4.44x**, Q18 **4.35x**.
 
 ### Wave 7A Native Metal JIT + Zero-Copy Unified Memory (`5d88458`, measured 2026-12-15 on Apple M4 16 GB)
 
@@ -145,6 +156,6 @@ Pure-Mojo 1-pass `Program → PTX 7.0` JIT over `libcuda.so.1` (`mojo/omxcore/cu
   1. `MODE_BITS` semi-join hash sizing (`sqlexec.mojo`) eliminated 2–3× GPU overflow passes on Q11 (`29.8 → 10.8 ms`) and Q20 (`90.2 → 56.3 ms`).
   2. Parallel direct TEXT compaction (`exec.mojo`) + sparse `run_topk_rows` `text_ranks` (`rows.mojo`) cut Q2 (`24.0 → 15.7 ms`) while keeping 100% compact output dictionaries (zero leaked filtered-out values).
   3. Atomic `SharedTable` `ndv_cache` + parallel join-edge `column_ndv` (`table.mojo`, `joincore.mojo`, `sqlexec.mojo`) cut cold-start SF1 CLI join-NDV planning **5–6×** (Q3 `2.42 → 0.39 ms`, Q5 `3.66 → 0.58 ms`, Q8 `5.03 → 0.93 ms`).
-- **Where DuckDB still leads:** fresh-process CPU on narrow uncompressed scans (Q6, Q12) where DuckDB's compressed column formats read fewer bytes than uncompressed `Int64`, and the Apple GPU (slower than M4's CPU on scans, F-213/F-215).
+- **Where DuckDB still leads:** fresh-process CLI cold scans on narrow uncompressed columns (Q6, Q12) where DuckDB's compressed column formats read fewer bytes from disk than uncompressed `Int64`. On preloaded in-memory TPC-H SF10, Wave 7C wins **22 / 22** on both Apple M4 (`4.88×` SUM) and RTX 3090 (`2.46×` SUM).
 
 Footprint: the `mx` binary 6.2 MB, kernels 3.5 MB and the Mojo runtime 3.3 MB, about 13 MB in all, against DuckDB's 60 MB library.
