@@ -72,7 +72,7 @@ def test_old_names_still_work():
 
 def test_errors_module_is_light():
     """robot/errors.py imports nothing (an exception handler must not pull in torch or the C library)."""
-    src = (ROOT / "robot" / "errors.py").read_text()
+    src = (ROOT / "python" / "omxcore" / "robot" / "errors.py").read_text()
     assert re.findall(r"^(?:import|from)\s+(\S+)", src, flags=re.M) == ["__future__"]
     r = _run("import sys; import omxcore.robot.errors; print('torch' in sys.modules)")
     assert r.returncode == 0 and r.stdout.strip() == "False", r.stdout + r.stderr

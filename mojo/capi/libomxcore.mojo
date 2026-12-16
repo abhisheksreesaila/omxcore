@@ -486,9 +486,6 @@ def omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int,
         try:
             check_device_vectors(vectors_device, device_id, n, dim, True, 2e-3, v[].model, "omx_vec_add_rows_device")
         except e:
-            var msg = String(e)
-            if "holds a NaN" in msg or "is not unit length" in msg:
-                return _set_error(OMX_E_ARG, msg)
             return _fail(e, OMX_E_FAILED)
     try:
         v[].idx.add_rows_device(vectors_device, device_id, n, gs, caller="omx_vec_add_rows_device")
@@ -1155,7 +1152,7 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
             var nm = _c_text(Int(tnames[i]))
             if nm.byte_length() == 0:
                 return _set_error(OMX_E_ARG, what + ": table " + String(i) + " name is empty")
-            if cat.find(nm) >= 0:
+            if cat.has(nm):
                 return _set_error(OMX_E_ARG, what + ": duplicate table name `" + nm + "`")
             cat.add_table(nm, _ResP(unsafe_from_address=Int(thandles[i]))[].t)
     var ps = List[List[Float32]]()
@@ -1321,6 +1318,8 @@ def omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int, 
         if c < 0:
             return _set_error(OMX_E_ARG, "omx_asof_windows: source has no `" + nm + "` column")
         r_cols.append(c)
+    if eng_dev == GPU and not gpu_available():
+        return _set_error(OMX_E_NO_GPU, "omx_asof_windows: no GPU on this machine or build")
     _runtime()
     try:
         var t = asof_windows(anc_t, src_t, ds_vec, l_time, r_time, l_by^, r_by^, r_cols^,
@@ -1328,9 +1327,6 @@ def omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int, 
         _new_result(t^.share(), out_handle)
         return OMX_OK
     except e:
-        var msg = String(e)
-        if "no GPU" in msg or ("GPU" in msg and "available" in msg):
-            return _set_error(OMX_E_NO_GPU, "omx_asof_windows: " + msg)
         return _fail(e, OMX_E_ARG, "omx_asof_windows")
 
 
@@ -3039,7 +3035,7 @@ def omx_batch_find_tensor(b: Int, name: Int) abi("C") -> Int:
     if name == 0:
         _ = _set_error(OMX_E_ARG, "omx_batch_find_tensor: name is NULL")
         return -1
-    return _BatchHandleP(unsafe_from_address=b)[].batch.find(_c_text(name))
+    return _BatchHandleP(unsafe_from_address=b)[].batch.index_of(_c_text(name))
 
 
 @export

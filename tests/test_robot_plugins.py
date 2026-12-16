@@ -16,7 +16,7 @@ def test_the_engine_package_holds_no_model():
     import importlib.util
     assert importlib.util.find_spec("omxcore.robot.gemma") is None
     assert importlib.util.find_spec("omxcore.robot.embedding") is None
-    for f in (ROOT / "robot").glob("*.py"):
+    for f in (ROOT / "python" / "omxcore" / "robot").glob("*.py"):
         text = f.read_text()
         assert "sentence_transformers" not in text and "embeddinggemma-2" not in text.replace(
             'model_id="google/embeddinggemma-2"', ""), f.name

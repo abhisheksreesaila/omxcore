@@ -352,7 +352,7 @@ def abi(text: str) -> str:
 def python_exceptions() -> dict[str, str]:
     """status name -> "ArgError (ValueError)": the class of robot/errors.py made directly from OmxError whose docstring opens
     with that code, and the builtins it also is."""
-    src = (ROOT / "robot" / "errors.py").read_text()
+    src = (ROOT / "python" / "omxcore" / "robot" / "errors.py").read_text()
     out = {}
     for m in re.finditer(r'^class (\w+)\(OmxError, ([\w, ]+)\):\s*\n\s*"""(OMX_E_[A-Z_]+):', src, re.M):
         out.setdefault(m.group(3), f"{m.group(1)} ({m.group(2)})")

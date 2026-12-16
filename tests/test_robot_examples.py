@@ -375,6 +375,8 @@ def test_help_lists_the_verbs():
 
 
 def test_py_typed_is_shipped():
-    assert (ROOT / "robot" / "py.typed").is_file()
-    text = (ROOT / "setup.py").read_text() + (ROOT / "pyproject.toml").read_text() + (ROOT / "MANIFEST.in").read_text()
+    assert (ROOT / "python" / "omxcore" / "robot" / "py.typed").is_file()
+    manifest = (ROOT / "MANIFEST.in").read_text()
+    assert "python/omxcore/robot/py.typed" in manifest
+    text = (ROOT / "setup.py").read_text() + (ROOT / "pyproject.toml").read_text() + manifest
     assert "py.typed" in text

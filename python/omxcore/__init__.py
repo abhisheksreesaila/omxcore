@@ -7,7 +7,20 @@ legacy modules.
 """
 from __future__ import annotations
 
-from ._core import Connection, DeviceTable, Result, Table, connect, device_info, gpu_available, sql
+from ._core import (
+    Connection,
+    DeviceTable,
+    Result,
+    Scan,
+    Table,
+    connect,
+    device_info,
+    gpu_available,
+    read_parquet,
+    scan_parquet,
+    sql,
+    write_parquet,
+)
 from ._errors import (
     ArgError,
     BudgetError,
@@ -29,11 +42,15 @@ __all__ = [
     "__version__",
     "connect",
     "sql",
+    "read_parquet",
+    "scan_parquet",
+    "write_parquet",
     "gpu_available",
     "device_info",
     "Connection",
     "Table",
     "Result",
+    "Scan",
     "DeviceTable",
     "OmxError",
     "ArgError",

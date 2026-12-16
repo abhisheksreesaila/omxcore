@@ -173,6 +173,9 @@ struct LoaderBatch(Movable):
                 return i
         return -1
 
+    def index_of(self, name: String) -> Int:
+        return self.find(name)
+
 
 # ---- isolated decoder pool (owned by worker or sync loader; zero shared mutable state with Dataset) -------------------
 

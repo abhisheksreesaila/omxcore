@@ -33,6 +33,7 @@ from max.gpu import thread_idx, block_idx, barrier
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.memory import AddressSpace
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
+from .robot.errors import fail, OMX_E_ARG, OMX_E_NO_GPU
 from .kernels._fpenv import core_count, par_n
 
 comptime VEC_ROWS = 0
@@ -1168,11 +1169,11 @@ def check_device_vectors(device_ptr: Int, device_id: Int, n: Int, dim: Int, chec
     if n <= 0:
         return
     if not gpu_available():
-        raise Error(NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build")
+        raise fail(OMX_E_NO_GPU, NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build")
     if device_id != 0:
-        raise Error(caller + ": device_id must be 0 (the engine's GPU context), got " + String(device_id))
+        raise fail(OMX_E_ARG, caller + ": device_id must be 0 (the engine's GPU context), got " + String(device_id))
     if device_ptr == 0:
-        raise Error(caller + ": device vectors pointer is NULL")
+        raise fail(OMX_E_ARG, caller + ": device vectors pointer is NULL")
     comptime if HAS_GPU:
         var ctx = DeviceContext()
         var fb = ctx.enqueue_create_buffer[DType.uint8](n)
@@ -1187,13 +1188,13 @@ def check_device_vectors(device_ptr: Int, device_id: Int, n: Int, dim: Int, chec
         _ = fb^
         for i in range(n):
             if flags[i] == 1:
-                raise Error(caller + ": vector " + String(i) + " holds a NaN or an infinity")
+                raise fail(OMX_E_ARG, caller + ": vector " + String(i) + " holds a NaN or an infinity")
             if flags[i] == 2:
-                raise Error(caller + ": vector " + String(i) + " is not unit length (|length^2 - 1| > " + String(norm_tol) + ")" +
-                            (("; the embedder `" + model + "` was recorded as normalised") if model.byte_length() > 0 else ""))
+                raise fail(OMX_E_ARG, caller + ": vector " + String(i) + " is not unit length (|length^2 - 1| > " + String(norm_tol) + ")" +
+                           (("; the embedder `" + model + "` was recorded as normalised") if model.byte_length() > 0 else ""))
         _ = flags^
     else:
-        raise Error(NO_GPU_MESSAGE)
+        raise fail(OMX_E_NO_GPU, NO_GPU_MESSAGE)
 
 
 def _stage_device_rows(mut idx: VectorIndex, device_ptr: Int, n: Int) raises:

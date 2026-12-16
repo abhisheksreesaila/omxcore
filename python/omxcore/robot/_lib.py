@@ -1,7 +1,8 @@
-"""The engine's robot primitives through their C interface (F-230): a thin ctypes layer over libomxcore_robot.so.
+"""The engine's robot primitives through their C interface (F-230): a thin ctypes layer over libomxcore.{so,dylib}.
 
-The C library (include/omxcore_robot.h, built by `pixi run bash scripts/build_robot_capi.sh`) is the engine's public
-API; this module is one client of it, with the same rules as any other (docs/c-api.md). No torch is imported here.
+The C library (include/omxcore.h + include/omxcore_robot.h, built by `pixi run bash scripts/build_capi.sh`) is the
+engine's public API; this module is one client of it, with the same rules as any other (docs/c-api.md). No torch is
+imported here.
 
     from omxcore.robot.native import VectorIndex, Video, UNIT_GROUP_MEAN
     idx = VectorIndex(768, model_id="google/embeddinggemma-2", normalized=True)
@@ -16,7 +17,8 @@ API; this module is one client of it, with the same rules as any other (docs/c-a
         with v.frames_device([0.0, 1.5]) as dev:     # on the GPU: torch.as_tensor(dev, device="cuda") is zero copy
             ...                                      # leaving the block waits for torch's work on it, then frees it
 
-The library is found at $OMXCORE_ROBOT_LIB, else build/libomxcore_robot.so of this checkout. Errors raise the
+The library is found at $OMXCORE_ROBOT_LIB, else $OMXCORE_LIB, else the bundled wheel library (`omxcore/_libs/libomxcore.{so,dylib}`)
+or `build/libomxcore.{so,dylib}` of this checkout. Errors raise the
 `omxcore.robot.errors` class of the C status (F-234: `ArgError` a ValueError, `FileError` a FileNotFoundError,
 `BudgetError` a MemoryError with `.needed` / `.available` / `.max_frames`, ...; all `OmxError` with `.status`, `.code`,
 `.message`, `.hint`). Every method of a closed object raises `ClosedError` (a ValueError), as a closed file does.
@@ -71,7 +73,31 @@ class _Handle:
 
 def library_path() -> Path:
     env = os.environ.get("OMXCORE_ROBOT_LIB")
-    return Path(env) if env else Path(__file__).resolve().parent.parent / "build" / "libomxcore_robot.so"
+    if env:
+        return Path(env).expanduser().resolve()
+    env_core = os.environ.get("OMXCORE_LIB")
+    if env_core:
+        return Path(env_core).expanduser().resolve()
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    here = Path(__file__).resolve()
+    pkg_parent = here.parent.parent  # python/omxcore/
+    candidates = [
+        pkg_parent / "_libs" / f"libomxcore.{ext}",
+        pkg_parent / f"libomxcore.{ext}",
+    ]
+    checkout_root: Path | None = None
+    for p in here.parents:
+        if (p / "include" / "omxcore.h").exists():
+            checkout_root = p
+            candidates.append(p / "build" / f"libomxcore.{ext}")
+            candidates.append(p / "build" / f"libomxcore_robot.{ext}")
+            break
+    for c in candidates:
+        if c.exists():
+            return c.resolve()
+    if checkout_root is not None:
+        return (checkout_root / "build" / f"libomxcore.{ext}").resolve()
+    return (pkg_parent / "_libs" / f"libomxcore.{ext}").resolve()
 
 
 _lib = None
@@ -227,8 +253,12 @@ def lib() -> C.CDLL:
         return _lib
     p = library_path()
     if not p.exists():
-        raise FileError(f"{p} is not built", hint="run `pixi run bash scripts/build_robot_capi.sh` (or point "
-                        "OMXCORE_ROBOT_LIB at the library)")
+        raise FileError(f"{p} is not built", hint="run `pixi run bash scripts/build_capi.sh` (or point "
+                        "OMXCORE_ROBOT_LIB / OMXCORE_LIB at the library)")
+    if sys.platform == "darwin" and not os.environ.get("OMXCORE_METAL_LIB"):
+        metal = p.resolve().parent / "libomxmetal.dylib"
+        if metal.exists():
+            os.environ["OMXCORE_METAL_LIB"] = str(metal)
     L = C.CDLL(str(p))
     i32, i64, ptr, f64 = C.c_int32, C.c_int64, C.c_void_p, C.c_double
     sig = {

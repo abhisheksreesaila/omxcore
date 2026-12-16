@@ -423,9 +423,16 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
     var rc: Int
     if fj:
         var fs = front_spec(run, fj.value()[], sp.p)
-        fs.keys_a += 8 * row0                                      # the probe keys are indexed by the block's first row
-        if fs.ok_a != 0:
-            fs.ok_a += row0
+        if row0 != 0:
+            fs.keys_a += col_elem_bytes(fs.keys_dt) * row0             # probe keys respect physical compact dtype (UInt8 / Int32 / Int64)
+            if fs.ok_a != 0:
+                fs.ok_a += row0
+            var st_p = LP(unsafe_from_address=fs.stages_a)
+            for k in range(fs.n_stages):
+                var sk_dt = Int32(st_p[16 * k + 15])
+                st_p[16 * k + 13] += Int64(col_elem_bytes(sk_dt) * row0)
+                if st_p[16 * k + 14] != 0:
+                    st_p[16 * k + 14] += Int64(row0)
 
         def front(k: Int, i0: Int, n: Int, sel: IP, ws: BP) {imm} -> Int:
             return jf_front(fs, i0, n, sel, ws)
@@ -2932,6 +2939,24 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
     exact = exact and n > 2 * step
     if plan.group == G_HASHED:
         var runs = plan.runs and not fj                              # F-222 (a join's front stage may expand a row into several: not with runs)
+        if (gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat and not runs and not trial:
+            job.check()
+            var est_g = min(max(n // 16, 65_536), 524_288)
+            if fj:
+                ref fjv = fj.value()[]
+                if len(fjv.stages) > 0:
+                    est_g = max(fjv.stages[0].map[].nvalid, 65_536)
+                elif fjv.map[].mode == MODE_BITS:
+                    var mk = _map_keys(fjv.map[])
+                    var base_est = min(opts.join_est_rows, min(n, 4_194_304)) if opts.join_est_rows > 0 else min(max(n // 16, 65_536), 524_288)
+                    est_g = min(max(mk, base_est), max(n, 16_384))
+                else:
+                    est_g = max(fjv.map[].nvalid, 16_384)
+            var hgot = _run_hashed_gpu(chunk, sp, plan.key_words(), est_g, fj, opts, gpu)
+            if hgot:
+                pacc.add(hgot.take(), ops, threads)
+                job.advance(n)
+                return
         if exact:                                                    # F-175: row ranges whose groups are merged, as a scan's row groups are
             _ensure_fj_probe_keys(fj, chunk, threads)
             var at = 0
@@ -2955,30 +2980,16 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs), ops, threads)
             job.advance(n)
             return
-        if (gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat and not runs:
-            var est_g = min(max(n // 16, 65_536), 524_288)
-            if fj:
-                ref fjv = fj.value()[]
-                if len(fjv.stages) > 0:
-                    est_g = max(fjv.stages[0].map[].nvalid, 65_536)
-                elif fjv.map[].mode == MODE_BITS:
-                    var mk = _map_keys(fjv.map[])
-                    var base_est = min(opts.join_est_rows, min(n, 4_194_304)) if opts.join_est_rows > 0 else min(max(n // 16, 65_536), 524_288)
-                    est_g = min(max(mk, base_est), max(n, 16_384))
-                else:
-                    est_g = max(fjv.map[].nvalid, 16_384)
-            var hgot = _run_hashed_gpu(chunk, sp, plan.key_words(), est_g, fj, opts, gpu)
-            if hgot:
-                pacc.add(hgot.take(), ops, threads)
-                job.advance(n)
-                return
         _ensure_fj_probe_keys(fj, chunk, threads)
         pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs, having_a if runs else 0, n_having if runs else 0), ops, threads)
         job.advance(n)
         return
     var r: QueryResult
     if fj:
-        var gpu_got = _run_dense_fused_gpu(chunk, sp, fj.value()[], opts, gpu) if ((gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat and not exact) else Optional[QueryResult](None)
+        var gpu_got = Optional[QueryResult](None)
+        if (gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat:
+            job.check()
+            gpu_got = _run_dense_fused_gpu(chunk, sp, fj.value()[], opts, gpu)
         if gpu_got:
             r = gpu_got.take()
             job.advance(n)

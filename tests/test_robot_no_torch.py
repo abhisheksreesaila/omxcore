@@ -20,8 +20,8 @@ from capi_common import ROOT, build_lib, so100_root
 
 BLOCKED = ("torch", "torchcodec", "duckdb")
 ALLOWED = {
-    ("robot/pixels.py", "torch", "torch"),
-    ("robot/loader.py", "torch", "torch"),
+    ("python/omxcore/robot/pixels.py", "torch", "torch"),
+    ("python/omxcore/robot/loader.py", "torch", "torch"),
 }  # (file, enclosing function, module): Frames.torch() / BatchTensor.torch() import torch on request
 
 BLOCK = f"""
@@ -47,7 +47,7 @@ def _run(code: str, *args, timeout=600):
 
 
 def _modules() -> list[str]:
-    return sorted("omxcore.robot" + ("" if p.stem == "__init__" else "." + p.stem) for p in (ROOT / "robot").glob("*.py"))
+    return sorted("omxcore.robot" + ("" if p.stem == "__init__" else "." + p.stem) for p in (ROOT / "python" / "omxcore" / "robot").glob("*.py"))
 
 
 def test_the_blocker_blocks():
@@ -228,7 +228,7 @@ def _blocked_imports(path: Path) -> list[tuple[str, str, int]]:
 
 
 def test_no_module_of_the_package_imports_them():
-    files = sorted((ROOT / "robot").rglob("*.py"))
+    files = sorted((ROOT / "python" / "omxcore" / "robot").rglob("*.py"))
     assert len(files) >= 10
     bad, allowed = [], []
     for f in files:
@@ -247,6 +247,6 @@ def test_the_scan_finds_what_it_must(tmp_path):
 
 
 def test_the_reference_is_not_packaged():
-    assert not (ROOT / "robot" / "_ref").exists()
+    assert not (ROOT / "python" / "omxcore" / "robot" / "_ref").exists()
     text = (ROOT / "pyproject.toml").read_text()
     assert "omxcore.robot._ref" not in text and "tests.reference" not in text

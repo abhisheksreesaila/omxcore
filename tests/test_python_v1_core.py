@@ -493,6 +493,22 @@ def test_sigint_and_thread_cancel_interrupt_inflight_sql(omx):
         assert interrupted, f"SIGINT did not interrupt SQL query (elapsed={elapsed:.3f}s)"
         # Connection remains usable after KeyboardInterrupt!
         assert conn.sql("SELECT 21 + 21", device="cpu").fetchall() == [(42,)]
+
+        # Double-SIGINT (user mashing Ctrl-C): worker still drains cleanly before re-raising
+        t1 = threading.Timer(0.08, os.kill, args=(os.getpid(), signal.SIGINT))
+        t2 = threading.Timer(0.11, os.kill, args=(os.getpid(), signal.SIGINT))
+        t1.start()
+        t2.start()
+        interrupted2 = False
+        try:
+            conn.sql("SELECT k, SUM(v) AS s FROM heavy GROUP BY k ORDER BY s DESC", device="cpu")
+        except KeyboardInterrupt:
+            interrupted2 = True
+        finally:
+            t1.cancel()
+            t2.cancel()
+        assert interrupted2, "double SIGINT did not raise KeyboardInterrupt"
+        assert conn.sql("SELECT 30 + 12", device="cpu").fetchall() == [(42,)]
     print(f"SIGINT_OK {elapsed:.3f}s")
     """
     env = os.environ.copy()

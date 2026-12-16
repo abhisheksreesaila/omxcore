@@ -242,6 +242,9 @@ struct Catalog(Movable):
                 return i
         return -1
 
+    def has(self, name: String) -> Bool:
+        return self.find(name) >= 0
+
     def names(self) -> List[String]:
         var out = List[String]()
         for s in self.sources:

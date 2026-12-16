@@ -6,6 +6,12 @@ module, for one release (see compat/mxframe/).
 
 __version__ = "0.6.0"
 
+# V1-004b coexistence until V1-005b retires repo-root legacy modules: let `omxcore.robot` resolve from `python/omxcore/robot/`.
+import os as _os
+_v1_pkg_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "python", "omxcore")
+if _os.path.isdir(_v1_pkg_dir) and _v1_pkg_dir not in __path__:
+    __path__.append(_v1_pkg_dir)
+
 # Lazy expression layer
 from .lazy_expr import Expr, col, lit, when, row_number
 

@@ -81,7 +81,15 @@ from .errors import OmxError, PluginError, PluginNotFoundError, PluginContractEr
 
 GROUP = "omxcore.plugins"
 OLD_GROUP = "omxcore.embedders"
-CHECKOUT_PLUGINS = Path(__file__).resolve().parent.parent / "plugins"
+def _find_checkout_plugins() -> Path:
+    here = Path(__file__).resolve()
+    for p in here.parents:
+        if (p / "plugins").is_dir() and (p / "include" / "omxcore.h").exists():
+            return p / "plugins"
+    return (here.parents[3] if len(here.parents) > 3 else here.parent.parent) / "plugins"
+
+
+CHECKOUT_PLUGINS = _find_checkout_plugins()
 DEFAULT = "embeddinggemma"
 ABI_VERSION = 1                                     # OMX_PLUGIN_ABI_VERSION
 KINDS = {"embedder": 1, "reader": 2, "decoder": 3}

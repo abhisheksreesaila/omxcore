@@ -117,6 +117,48 @@ class _Handle:
             pass
 
 
+class Scan(_Handle):
+    """A lazy Parquet scan handle (`omx_scan`) that streams row groups on demand or pins directly to GPU."""
+
+    _free_fn_name = "omx_scan_free"
+
+    @classmethod
+    def _from_handle(cls, handle: C.c_void_p) -> Scan:
+        obj = cls.__new__(cls)
+        _Handle.__init__(obj, handle)
+        return obj
+
+    @property
+    def rows(self) -> int:
+        with self._use() as h:
+            return int(self._lib.omx_scan_rows(h))
+
+    @property
+    def num_columns(self) -> int:
+        with self._use() as h:
+            return int(self._lib.omx_scan_columns(h))
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        with self._use() as h:
+            return (int(self._lib.omx_scan_rows(h)), int(self._lib.omx_scan_columns(h)))
+
+    def pin(self) -> DeviceTable:
+        """Stream this Parquet scan directly into a GPU-resident `DeviceTable`."""
+        return DeviceTable(self)
+
+    def __len__(self) -> int:
+        return self.rows
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __repr__(self) -> str:
+        if self.closed:
+            return "<Scan closed>"
+        return f"<Scan rows={self.rows} columns={self.num_columns}>"
+
+
 class DeviceTable(_Handle):
     """A table or Parquet scan resident on the GPU (VRAM on CUDA, zero-copy unified memory on Apple Metal)."""
 
@@ -128,13 +170,17 @@ class DeviceTable(_Handle):
         _Handle.__init__(obj, handle)
         return obj
 
-    def __init__(self, source: Table):
-        if not isinstance(source, Table):
-            raise ArgError(f"DeviceTable expects an omxcore.Table, got {type(source).__name__}")
+    def __init__(self, source: Table | Scan):
         lib = load_lib()
         out = C.c_void_p()
-        with source._use() as sh:
-            check(lib, lib.omx_device_table_from_result(sh, C.byref(out)))
+        if isinstance(source, Table):
+            with source._use() as sh:
+                check(lib, lib.omx_device_table_from_result(sh, C.byref(out)))
+        elif isinstance(source, Scan):
+            with source._use() as sh:
+                check(lib, lib.omx_device_table_from_scan(sh, C.byref(out)))
+        else:
+            raise ArgError(f"DeviceTable expects an omxcore.Table or omxcore.Scan, got {type(source).__name__}")
         super().__init__(out)
 
     @property
@@ -154,6 +200,9 @@ class DeviceTable(_Handle):
 
     def __len__(self) -> int:
         return self.rows
+
+    def __bool__(self) -> bool:
+        return True
 
     def __repr__(self) -> str:
         if self.closed:
@@ -223,6 +272,10 @@ class Table(_Handle):
     def pin(self) -> DeviceTable:
         """Pin this table onto the GPU and return its `DeviceTable` handle."""
         return DeviceTable(self)
+
+    def write_parquet(self, path: str | os.PathLike) -> None:
+        """Write this table to a Parquet file at `path`."""
+        write_parquet(self, path)
 
     # ---- Arrow PyCapsule Interface (zero external dependencies) ------------------------------------------------
 
@@ -408,6 +461,9 @@ class Table(_Handle):
     def __len__(self) -> int:
         return self.rows
 
+    def __bool__(self) -> bool:
+        return True
+
     def __repr__(self) -> str:
         if self.closed:
             return "<Table closed>"
@@ -415,6 +471,31 @@ class Table(_Handle):
 
 
 Result = Table
+
+
+def _encode_path(path: Any, what: str) -> bytes:
+    if not isinstance(path, (str, os.PathLike)):
+        raise ArgError(f"{what}: expected path string or PathLike, got {type(path).__name__}")
+    raw = os.fsencode(os.fspath(path))
+    if not raw or b"\x00" in raw:
+        raise ArgError(f"{what}: path must be non-empty and cannot contain NUL bytes")
+    return raw
+
+
+def _encode_name(name: Any, what: str) -> bytes:
+    if not isinstance(name, str) or not name:
+        raise ArgError(f"{what}: table name must be a non-empty string")
+    if "\x00" in name:
+        raise ArgError(f"{what}: table name cannot contain NUL bytes")
+    return name.encode("utf-8")
+
+
+def _encode_query(query: Any, what: str) -> bytes:
+    if not isinstance(query, str):
+        raise ArgError(f"{what}: query must be a string")
+    if "\x00" in query:
+        raise ArgError(f"{what}: query cannot contain NUL bytes")
+    return query.encode("utf-8")
 
 
 def _encode_params(params: Sequence[Sequence[float]] | None):
@@ -473,15 +554,26 @@ class _SqlWorker:
         box: list[BaseException | None] = [None]
         done = threading.Event()
         self._q.put((h, q_b, c_vals, c_lens, n_params, dev, out, box, done))
-        try:
-            while not done.wait(0.05):
-                pass
-        except KeyboardInterrupt:
-            self._lib.omx_conn_cancel(h)
-            done.wait()
+        interrupted = False
+        cancelled = False
+        while not done.is_set():
+            try:
+                if interrupted and not cancelled:
+                    cancelled = True
+                    self._lib.omx_conn_cancel(h)
+                done.wait(0.05)
+            except KeyboardInterrupt:
+                interrupted = True
+                if not cancelled:
+                    cancelled = True
+                    try:
+                        self._lib.omx_conn_cancel(h)
+                    except KeyboardInterrupt:
+                        pass
+        if interrupted:
             if out.value:
                 self._lib.omx_result_free(out)
-            raise
+            raise KeyboardInterrupt
         if box[0] is not None:
             if out.value:
                 self._lib.omx_result_free(out)
@@ -520,15 +612,18 @@ class Connection(_Handle):
         super()._free_handle(h)
 
     def register(self, name: str, obj: Any, *, pin: bool = False) -> Connection:
-        if not isinstance(name, str) or not name:
-            raise ArgError("register(): table name must be a non-empty string")
         lib = self._lib
-        name_b = name.encode("utf-8")
+        name_b = _encode_name(name, "register()")
         pin_flag = 1 if pin else 0
 
         if isinstance(obj, Table):
             with self._use() as h, obj._use() as th:
                 check(lib, lib.omx_conn_register_result(h, name_b, th, pin_flag))
+            return self
+
+        if isinstance(obj, Scan):
+            with self._use() as h, obj._use() as sh:
+                check(lib, lib.omx_conn_register_scan(h, name_b, sh, pin_flag))
             return self
 
         if isinstance(obj, DeviceTable):
@@ -537,8 +632,9 @@ class Connection(_Handle):
             return self
 
         if isinstance(obj, (str, os.PathLike)):
+            path_b = _encode_path(obj, "register()")
             with self._use() as h:
-                check(lib, lib.omx_conn_register_parquet(h, name_b, os.fsencode(os.fspath(obj)), pin_flag))
+                check(lib, lib.omx_conn_register_parquet(h, name_b, path_b, pin_flag))
             return self
 
         if hasattr(obj, "__arrow_c_stream__"):
@@ -566,38 +662,34 @@ class Connection(_Handle):
             return self.register(name, pa.Table.from_pandas(obj, preserve_index=False), pin=pin)
 
         raise ArgError(
-            f"cannot register object of type {type(obj).__name__}: expected omxcore.Table, "
+            f"cannot register object of type {type(obj).__name__}: expected omxcore.Table, omxcore.Scan, "
             f"DeviceTable, Parquet path, or Arrow PyCapsule object (__arrow_c_stream__ / __arrow_c_array__)"
         )
 
     def pin(self, name: str) -> Connection:
-        if not isinstance(name, str) or not name:
-            raise ArgError("pin(): table name must be a non-empty string")
+        name_b = _encode_name(name, "pin()")
         with self._use() as h:
-            check(self._lib, self._lib.omx_conn_pin(h, name.encode("utf-8")))
+            check(self._lib, self._lib.omx_conn_pin(h, name_b))
         return self
 
     def unpin(self, name: str) -> Connection:
-        if not isinstance(name, str) or not name:
-            raise ArgError("unpin(): table name must be a non-empty string")
+        name_b = _encode_name(name, "unpin()")
         with self._use() as h:
-            check(self._lib, self._lib.omx_conn_unpin(h, name.encode("utf-8")))
+            check(self._lib, self._lib.omx_conn_unpin(h, name_b))
         return self
 
     def is_pinned(self, name: str) -> bool:
-        if not isinstance(name, str) or not name:
-            raise ArgError("is_pinned(): table name must be a non-empty string")
+        name_b = _encode_name(name, "is_pinned()")
         with self._use() as h:
-            rc = int(self._lib.omx_conn_is_pinned(h, name.encode("utf-8")))
+            rc = int(self._lib.omx_conn_is_pinned(h, name_b))
         if rc < 0:
             check(self._lib, rc)
         return rc == 1
 
     def unregister(self, name: str) -> Connection:
-        if not isinstance(name, str) or not name:
-            raise ArgError("unregister(): table name must be a non-empty string")
+        name_b = _encode_name(name, "unregister()")
         with self._use() as h:
-            check(self._lib, self._lib.omx_conn_unregister(h, name.encode("utf-8")))
+            check(self._lib, self._lib.omx_conn_unregister(h, name_b))
         return self
 
     def cancel(self) -> None:
@@ -615,11 +707,9 @@ class Connection(_Handle):
         device: str = "auto",
         params: Sequence[Sequence[float]] | None = None,
     ) -> Result:
-        if not isinstance(query, str):
-            raise ArgError("sql(): query must be a string")
         lib = self._lib
         dev = parse_device(device)
-        q_b = query.encode("utf-8")
+        q_b = _encode_query(query, "sql()")
         c_vals, c_lens, n_params = _encode_params(params)
 
         with self._use() as h:
@@ -651,8 +741,7 @@ def sql(
     params: Sequence[Sequence[float]] | None = None,
 ) -> Result:
     """Run a one-shot SQL query, optionally registering `tables` for this query."""
-    if not isinstance(query, str):
-        raise ArgError("sql(): query must be a string")
+    q_b = _encode_query(query, "sql()")
     if tables:
         with connect() as conn:
             for name, obj in tables.items():
@@ -663,7 +752,7 @@ def sql(
     c_vals, c_lens, n_params = _encode_params(params)
     out = C.c_void_p()
     rc = lib.omx_sql_device(
-        query.encode("utf-8"),
+        q_b,
         None,
         None,
         0,
@@ -675,6 +764,59 @@ def sql(
     )
     check(lib, rc)
     return Table._from_handle(out)
+
+
+def read_parquet(path: str | os.PathLike) -> Table:
+    """Read a Parquet file into an in-memory `omxcore.Table`."""
+    path_b = _encode_path(path, "read_parquet()")
+    lib = load_lib()
+    out = C.c_void_p()
+    check(lib, lib.omx_read_parquet(path_b, C.byref(out)))
+    return Table._from_handle(out)
+
+
+def scan_parquet(path: str | os.PathLike) -> Scan:
+    """Open a lazy `omxcore.Scan` over a Parquet file without reading row groups into RAM."""
+    path_b = _encode_path(path, "scan_parquet()")
+    lib = load_lib()
+    out = C.c_void_p()
+    check(lib, lib.omx_scan_parquet(path_b, C.byref(out)))
+    return Scan._from_handle(out)
+
+
+def write_parquet(table: Any, path: str | os.PathLike) -> None:
+    """Write an `omxcore.Table` (or any Arrow PyCapsule table/DataFrame) to a Parquet file at `path`.
+
+    The parent directory of `path` must already exist.
+    """
+    path_b = _encode_path(path, "write_parquet()")
+    lib = load_lib()
+    if isinstance(table, Table):
+        with table._use() as th:
+            check(lib, lib.omx_write_parquet(th, path_b))
+        return
+    if hasattr(table, "__arrow_c_stream__"):
+        cap = table.__arrow_c_stream__()
+        ptr = capsule_pointer(cap, _STREAM_NAME)
+        out = C.c_void_p()
+        check(lib, lib.omx_result_from_arrow_stream(ptr, C.byref(out)))
+        with Table._from_handle(out) as tmp:
+            with tmp._use() as th:
+                check(lib, lib.omx_write_parquet(th, path_b))
+        return
+    if hasattr(table, "__arrow_c_array__"):
+        s_cap, a_cap = table.__arrow_c_array__()
+        cap = wrap_array_as_stream(s_cap, a_cap)
+        ptr = capsule_pointer(cap, _STREAM_NAME)
+        out = C.c_void_p()
+        check(lib, lib.omx_result_from_arrow_stream(ptr, C.byref(out)))
+        with Table._from_handle(out) as tmp:
+            with tmp._use() as th:
+                check(lib, lib.omx_write_parquet(th, path_b))
+        return
+    raise ArgError(
+        f"write_parquet(): expected omxcore.Table or Arrow PyCapsule object, got {type(table).__name__}"
+    )
 
 
 def gpu_available() -> bool:

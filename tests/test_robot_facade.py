@@ -156,7 +156,7 @@ def test_quick_start_runs_in_both_pixi_envs(robot, tmp_path, env):
                        cwd=tmp_path, env=e, capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, r.stderr[-3000:]
     first, rest = r.stdout.split("\n", 1)
-    assert Path(first).resolve() == (ROOT / "robot" / "__init__.py").resolve()        # this checkout, not another one
+    assert Path(first).resolve() == (ROOT / "python" / "omxcore" / "robot" / "__init__.py").resolve()        # this checkout, not another one
     r.stdout = rest
     _quickstart_output_is_right(r, tmp_path)
 
