@@ -1,0 +1,126 @@
+name: Native Mojo & C-ABI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-native:
+    name: Native Linux (x86-64-v3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pixi
+        uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Install dependencies
+        run: pixi install
+
+      - name: Static Mojo lifetime & column-view checks
+        run: |
+          python3 scripts/check_list_lifetimes.py
+          python3 scripts/check_column_views.py --strict
+
+      - name: Build omxcore.mojoc package
+        run: pixi run bash scripts/build_mojo_pkg.sh
+
+      - name: Build mx CLI (no Python)
+        run: |
+          OMX_GPU_TARGET=sm_80 pixi run bash scripts/build_mx.sh
+          ./build/mx sql "SELECT 40 + 2 AS answer" --device cpu
+
+      - name: Build C-ABI shared library & verify symbols
+        run: |
+          if [ -f scripts/build_capi.sh ]; then
+            pixi run bash scripts/build_capi.sh
+            python3 scripts/check_capi_symbols.py build/libomxcore.so include/omxcore.h include/omxcore_robot.h
+          else
+            pixi run bash scripts/build_robot_capi.sh
+            python3 scripts/check_capi_symbols.py build/libomxcore_robot.so include/omxcore_robot.h
+          fi
+
+      - name: Run native Mojo CPU tests
+        env:
+          MOJO_TEST_FLAGS: "-D MXFRAME_NO_GPU --target-cpu x86-64-v3"
+        run: |
+          pixi run bash scripts/mojo_test.sh \
+            mojo/tests/test_table.mojo \
+            mojo/tests/test_query.mojo \
+            mojo/tests/test_sql_parse.mojo \
+            mojo/tests/test_sql.mojo \
+            mojo/tests/test_sqlquery.mojo \
+            mojo/tests/test_hashjoin.mojo \
+            mojo/tests/test_join_fused.mojo \
+            mojo/tests/test_multiway.mojo \
+            mojo/tests/test_arrowc.mojo \
+            mojo/tests/test_wide.mojo \
+            mojo/tests/test_window.mojo \
+            mojo/tests/test_denormals.mojo
+
+  macos-arm64-native:
+    name: Native macOS (arm64, minos 15.0)
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pixi
+        uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Install dependencies
+        run: pixi install
+
+      - name: Static Mojo lifetime & column-view checks
+        run: |
+          python3 scripts/check_list_lifetimes.py
+          python3 scripts/check_column_views.py --strict
+
+      - name: Build omxcore.mojoc package
+        run: pixi run bash scripts/build_mojo_pkg.sh
+
+      - name: Build mx CLI (macOS arm64, no Python)
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=15.0 pixi run bash scripts/build_mx.sh
+          ./build/mx sql "SELECT 40 + 2 AS answer" --device cpu
+
+      - name: Build C-ABI shared library & verify Mach-O + symbols
+        run: |
+          if [ -f scripts/build_capi.sh ]; then
+            MACOSX_DEPLOYMENT_TARGET=15.0 pixi run bash scripts/build_capi.sh
+            python3 scripts/check_capi_symbols.py --check-macho build/libomxcore.dylib include/omxcore.h include/omxcore_robot.h
+          else
+            MACOSX_DEPLOYMENT_TARGET=15.0 pixi run bash scripts/build_robot_capi.sh build/libomxcore_robot.dylib
+            python3 scripts/check_capi_symbols.py --check-macho build/libomxcore_robot.dylib include/omxcore_robot.h
+          fi
+
+      - name: Run native Mojo CPU tests
+        env:
+          MOJO_TEST_FLAGS: "-D MXFRAME_NO_GPU -D MXFRAME_NO_CODECS"
+        run: |
+          pixi run bash scripts/mojo_test.sh \
+            mojo/tests/test_table.mojo \
+            mojo/tests/test_query.mojo \
+            mojo/tests/test_sql_parse.mojo \
+            mojo/tests/test_sql.mojo \
+            mojo/tests/test_arrowc.mojo \
+            mojo/tests/test_wide.mojo \
+            mojo/tests/test_denormals.mojo

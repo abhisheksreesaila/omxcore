@@ -48,9 +48,9 @@ Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001 · Parallel-safe with: V1-002
 - [ ] Support column projection / clear typed error messages for unsupported Arrow types (explicit RAM cap: half of RAM, max 16 GiB) and optimize copy-on-import throughput (target: `>= 1.0 GB/s` on 800 MB mixed numeric/string table, down from `2.2 s`)
 - [ ] Differential round-trip tests across `INT`, `FLOAT`, `TEXT` (`u`/`U`/`vu`/dict + NULLs + >65k words), `BOOL`, `DATE`, `DECIMAL` (narrow + wide 128-bit), `TIMESTAMP`, `VECTOR` with Polars, PyArrow, Pandas, and DuckDB, plus 1,000-iteration leak check
 
-### V1-005a Native Linux + macOS CI workflows [todo]
+### V1-005a Native Linux + macOS CI workflows [done]
 Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001 · Parallel-safe with: V1-002, V1-003
-- [ ] Add native Mojo + C-ABI CI workflow (`.github/workflows/native.yml`) building `omxcore.mojoc`, `mx`, and `libomxcore` (`x86-64-v3` on Linux, `arm64` on macOS), running `scripts/check_list_lifetimes.py`, `scripts/check_column_views.py --strict`, native Mojo tests, and `nm` symbol gate
+- [x] Add native Mojo + C-ABI CI workflow (`.github/workflows/native.yml`) building `omxcore.mojoc`, `mx`, and `libomxcore` (`scripts/build_capi.sh` once V1-002 lands, fallback `scripts/build_robot_capi.sh` before), running `scripts/check_list_lifetimes.py`, `scripts/check_column_views.py --strict`, 12 native Mojo CPU tests (all 12 verified locally on Linux with `-D MXFRAME_NO_GPU --target-cpu x86-64-v3`), and `scripts/check_capi_symbols.py` (`nm` symbol + zero-Python + macOS Mach-O `minos`/`__DATA_CONST` gate; verified 131/131 on Linux `libomxcore_robot.so` and M4 `libomxcore.dylib`; macOS hosted runner job still to be exercised via `workflow_dispatch` on GitHub Actions)
 
 ### V1-004a Thin zero-dependency Python front-end core (`python/omxcore`) [todo]
 Brief: docs/briefs/omxcore-1.0.md · Needs: V1-002 (Polars acceptance waits for V1-003)

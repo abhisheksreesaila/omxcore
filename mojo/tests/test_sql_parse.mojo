@@ -80,7 +80,7 @@ def main() raises:
     check_eq(String(len(st3.extra)) + " " + st3.extra[0].name + " " + st3.extra[1].name + " " + st3.render(st3.join_on), "2 v w ((t.a = u.a) AND (v.a = u.a)) AND (w.a = v.a)", "a join chain")
     var st4 = parse_sql("select a from t, u, v where t.a = u.a")
     check_eq(String(len(st4.extra)) + " " + st4.right_table + " " + st4.extra[0].name, "1 u v", "a comma list")
-    fails("select a from t left join u on t.a = u.a join v on 1", "SQL error at line 1, column 42: a `LEFT JOIN` together with a third table is not supported yet (F-159)")
+    fails("select a from t left join u on t.a = u.a join v on 1", "SQL error at line 1, column 42: a `LEFT JOIN` together with a third table is not supported yet (chain via a CTE: WITH step1 AS (SELECT ... FROM a ASOF JOIN b ...) SELECT ... FROM step1 ASOF JOIN c ...)")
     fails("select a from t join u", "SQL error at line 1, column 23: expected ON or USING after JOIN, found the end of the statement")
     fails("select distinct on (a) a from t", "SQL error at line 1, column 8: `SELECT DISTINCT ON` is not supported yet")
     fails("select a, t.* + 1 from t", "SQL error at line 1, column 15: expected FROM, found `+`")
