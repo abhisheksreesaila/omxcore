@@ -27,25 +27,24 @@ out = mx.sql("SELECT dept, SUM(x) AS s FROM t GROUP BY dept ORDER BY dept", t=mx
 print(out.compute())
 ```
 
-## Latest numbers (2026-12-14)
+## Latest numbers (2026-12-16 · Wave 7C)
 
-`omxcore` vs **DuckDB 1.5.1**, every answer verified equal to DuckDB (0 mismatches). Use **`AUTO`** — it picks GPU when tables are resident in VRAM (stored compactly as `UInt8` / `Int32` / `Int64`: `3.0 GB` for all 8 SF10 tables, `30.8 GB` for all 8 SF100 tables) and CPU automatically otherwise, with zero manual device flags.
+`omxcore` vs **DuckDB** (`1.5.1` Linux, `1.5.6` M4), every answer verified bit-exact (`0` mismatches). One ~13 MB Mojo engine with a runtime GPU JIT (pure Mojo → PTX 7.0 on NVIDIA, Metal 3.2 zero-copy unified memory on Apple Silicon).
 
-| Machine | Mode | Random SF1 (CLI) | TPC-H SF1 (CLI) | TPC-H SF10 (In-Mem) | TPC-H SF100 (In-Mem, 600M rows) |
-|---|---|---:|---:|---:|---:|
-| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB)* | **AUTO** | **95 / 100** (2.89×) | **22 / 22** (1.87×) | **22 / 22** (**2.11× gm · 1.93× SUM**) | **21 / 22** (**4.53× gm · 7.41× SUM**) |
-| | CPU | — | — | **18 / 22** (1.48× gm · 1.50× SUM) | **20 / 22** (3.08× gm · 5.12× SUM) |
-| **Colab A100** *(12c + A100 40 GB)* | **AUTO** | — | — | **22 / 22** (**3.12× gm · 2.57× SUM**) | *queued* |
-| | CPU | — | — | **20 / 22** (1.40× gm · 1.43× SUM) | *queued* |
-| **Home Linux** *(24c + RTX 3090 24 GB)* | **AUTO** | **94 / 100** (2.00×) | 17 / 22 (1.33×) | **22 / 22** (**2.02× SUM**, 1,424 ms) | *exceeds 24 GB VRAM* |
-| | CPU | **94 / 100** (2.00×) | 18 / 22 (1.33×) | 15 / 22 (1.21× gm) | — |
-| **M4 Mac** *(10c, Nov 12)* | CPU | **90 / 100** (2.01×) | 4 / 22 (0.68×) | 10 / 22 (0.83× gm) | — |
+| Machine | Mode | TPC-H SF10 *(60M rows, In-Mem)* | TPC-H SF100 *(600M rows, In-Mem)* |
+|---|---|---:|---:|
+| **Apple M4 Laptop** *(10c + Metal 3.2, 46 ms zero-copy pin)* | **GPU (Metal JIT)** | **22 / 22 · 4.88× SUM · 5.01× gm** *(1.44 s vs 7.01 s)* | — |
+| | CPU | **22 / 22** · 3.48× SUM · 3.21× gm *(2.01 s)* | — |
+| **Home Linux** *(24c + RTX 3090 24 GB, PTX 7.0 JIT)* | **GPU / AUTO** | **22 / 22 · 2.46× SUM · 3.55× gm** *(1.29 s vs 3.18 s)* | *exceeds 24 GB VRAM* |
+| | CPU | **22 / 22** · 1.63× SUM · 1.59× gm *(1.96 s)* | — |
+| **Colab G4 Blackwell** *(48c + RTX PRO 6000 96 GB, W6.4)* | **AUTO** | **22 / 22 · 2.04× SUM · 2.18× gm** *(550 ms vs 1.12 s)* | **22 / 22 · 9.29× SUM · 4.58× gm** *(5.81 s vs 53.94 s)* |
+| **Colab H100** *(26c + H100 80 GB HBM3, W6.4)* | **AUTO** | **21 / 22 · 2.00× SUM · 2.26× gm** *(GPU 22/22 2.33×)* | **20 / 22 · 2.15× SUM · 2.37× gm** *(11.7 s vs 25.2 s)* |
+| **Colab A100** *(12c + A100 40 GB, W6.4)* | **AUTO** | **22 / 22 · 2.60× SUM · 3.13× gm** *(2.22 s vs 5.77 s)* | *83 GB RAM: DuckDB spills* |
 
-- **Highlights:**
-  - **22 / 22 PERFECT AUTO SWEEP on TPC-H SF10 across all three GPUs (Wave 5):** **A100** (`3.12×` gm · `2.57×` SUM, `2,320 ms` vs `5,967 ms`), **Blackwell G4** (`2.11×` gm · `1.93×` SUM, `581 ms` vs `1,123 ms` — plus **22 / 22** on SF1 CLI at `1.87×` and **95 / 100** on Random SF1 at `2.89×`), and **RTX 3090** (`2.02×` SUM, `1,424 ms`).
-  - **Blackwell G4 SF100 AUTO (Wave 5, all 22 queries, 600M rows, `6.37 s` vs DuckDB `47.23 s`):** **21 / 22 wins, 7.41× SUM · 4.53× geo mean** (beating forced GPU `7.97 s` by 25%; Q18 **41.0×** in `268 ms`, Q1 **26.4×** in `258 ms`, Q9 **11.9×**, Q13 **10.2×**, Q19 **8.0×**, Q14 **6.6×**, Q2 **6.2×**; CPU alone wins **20 / 22** at **5.12× SUM**).
-  - **1-Billion-Row Parquet → Compact GPU AUTO (Wave 6.2, Home RTX 3090):** streams `1,000,000,000` rows (`2.05 GB` ZSTD) directly into `13.0 GiB` compact VRAM without materializing a `40 GB` host table — **5 / 5 wins over DuckDB 1.5.1, 6.55× SUM** (`1.21 s` vs `7.94 s`, bit-exact parity): global agg **8.4×** (`97 ms`), 1M-group agg **17.0×** (`231 ms` vs `3,923 ms`), 1B×1M fused GPU join **3.8×** (`408 ms` vs `1,532 ms`).
-- **Methodology:** CLI columns are fresh process per query (`--stream never`, tables loaded outside the clock, median of 3). In-Mem columns preload tables in RAM (DuckDB & omxcore CPU) or compact VRAM (omxcore Resident AUTO/GPU). Binary size: ~13 MB vs DuckDB's 60 MB. Full per-query tables and reproduction commands: [docs/bench/STATUS.md](docs/bench/STATUS.md).
+- **Apple M4 Laptop (Metal 3.2 zero-copy, 22/22 wins):** Q1 **45.8×** (`19.1 ms` vs `873 ms`), Q19 **44.7×** (`12.6 ms` vs `564 ms`), Q14 **27.7×** (`8.8 ms`), Q6 **16.9×** (`7.0 ms`), Q9 **5.2×** (`235 ms` vs `1.23 s`) — all 8 SF10 tables pinned in `45.8 ms` with zero bytes copied.
+- **Home RTX 3090 (PTX 7.0 JIT, 22/22 wins):** Q1 **51.2×** (`3.0 ms` vs `155 ms`), Q6 **38.9×** (`1.2 ms` vs `49 ms`), Q19 **16.4×** (`9.7 ms`), Q14 **8.5×** (`8.5 ms`), Q18 **7.4×** (`54.8 ms` vs `406 ms`).
+- **1-Billion-Row Parquet → Compact GPU AUTO (RTX 3090):** streams 1B rows (`2.05 GB` ZSTD) straight into `13.0 GiB` VRAM — **5 / 5 wins, 6.53× SUM** (`1.22 s` vs `7.94 s`; 1M-group agg **17.0×**).
+- **Methodology:** In-memory preloaded (RAM for DuckDB & omxcore CPU; compact VRAM / zero-copy unified memory for Resident GPU/AUTO), median of 3 (SF10) or 2 (SF100). Binary footprint: ~13 MB vs DuckDB's 60 MB. Full per-query tables & CLI scoreboards: [docs/bench/STATUS.md](docs/bench/STATUS.md).
 
 ## Read on
 

@@ -19,6 +19,52 @@ Shared rules for every ticket:
 - TPC-H data (gitignored) lives at `/home/abhisheksreesaila/Projects/mxframe/data/tpch_sf{1,10}`; worktrees read it from there.
 - Use glossary terms from the spec: `Morsel`, `DeviceCross`, `Router`, `ResidencyTracker`, `Calibration`.
 
+## omxcore 1.0: One Mojo Core Engine + Thin `pip install omxcore` Python Front-End
+Brief: docs/briefs/omxcore-1.0.md (approved 2026-12-16) · Ship: direct (commit to `main` after cross-family review PASS)
+
+### V1-001 Spike: shared `libomxcore` (`x86-64-v3` + macOS `arm64`) with Wave 7C JIT in clean envs [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: none
+- [ ] Verify building `libomxcore.{so,dylib}` with `-D MXFRAME_NO_CODECS` and `--target-cpu x86-64-v3` (Linux) / `arm64` (macOS) + bundled `libomxmetal.dylib`
+- [ ] Run Wave 7C PTX 7.0 JIT (RTX 3090) and Metal 3.2 JIT (M4 Mac, via `OMXCORE_METAL_LIB`) from plain system Python `ctypes` with zero `.pixi`, zero `MODULAR_*` env vars, zero `modular` installed
+- [ ] Test CPU fallback inside a clean Ubuntu 22.04 container (`glibc 2.35` + `libstdc++` check) and re-measure `x86-64-v3` vs native CPU benchmark delta
+- [ ] Check whether a stable Modular MAX 26.7+ release (Oct 21 MAX License) is available in `pixi` (documenting PyPI upload license gate status)
+
+### V1-002 Extract unified C-ABI core (`libomxcore`) shared by `omxcore` and `omxcore.robot` [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001
+- [ ] Extract core SQL/Table/Catalog/DeviceTable/Parquet/Arrow C-ABI exports (`mojo/capi/omxcore.mojo` + `include/omxcore.h`) from `mojo/capi/omxcore_robot.mojo` so Python loads **one** shared library (no duplicate 12 MB engine copy)
+- [ ] Expose opaque handles for `Catalog`/`Connection`, `Table`, `DeviceTable` (`pin`/`unpin`), `ParquetScan`, `SqlResult` (device, notes, rows, cols, Arrow export/import), `gpu_available`, `device_info`, and clean thread-safe error codes/messages
+- [ ] Add `scripts/build_capi.sh` (builds `build/libomxcore.{so,dylib}` + `libomxmetal.dylib` on macOS, relocatable `$ORIGIN` / `@loader_path` rpath, zero `libpython` check)
+- [ ] C / ctypes smoke test verifies `omx_sql`, `omx_pin_table`, `omx_read_parquet`, `omx_write_parquet`, and `omxcore.robot` still passes with zero regression
+
+### V1-003 Arrow C import polish: `utf8_view` (`vu`), dictionary/categorical, and throughput [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-002
+- [ ] Add Arrow `utf8_view` (`vu`) and dictionary/categorical (`int8`/`int16`/`int32`/`int64` indices over `u`/`U`/`vu`) support to `import_stream` in `mojo/omxcore/arrowc.mojo` so ordinary Polars `DataFrame`s import cleanly
+- [ ] Support column projection / clear typed error messages for unsupported Arrow types (explicit RAM cap: half of RAM, max 16 GiB) and optimize copy-on-import throughput
+- [ ] Differential round-trip tests across `INT`, `FLOAT`, `TEXT` (`u`/`U`/`vu`/dict + NULLs + >65k words), `BOOL`, `DATE`, `DECIMAL` (narrow + wide 128-bit), `TIMESTAMP`, `VECTOR` with Polars, PyArrow, Pandas, and DuckDB, plus 1,000-iteration leak check
+
+### V1-004 Thin zero-dependency Python front-end (`python/omxcore`) [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-002, V1-003
+- [ ] Create `python/omxcore/` with `dependencies = []` — pure `ctypes` + Arrow PyCapsule (`__arrow_c_array__` / `__arrow_c_stream__`), zero mandatory `numpy`/`pyarrow` imports
+- [ ] Implement `connect()` (`Connection`: `.register(name, obj, *, pin=False)`, `.pin(name)`, `.unpin(name)`, `.unregister(name)`, `.sql(query, *, device="auto")`), top-level `sql()`, `read_parquet()`, `scan_parquet()`, `write_parquet()`, `DeviceTable`, `gpu_available()`, `device_info()`, and `Result`/`Table` (`.to_arrow()`, `.to_polars()`, `.to_pandas()`, `.fetchall()`, `.rows`, `.columns`, `.device`, `.notes`, `.pin()`)
+- [ ] Set `OMXCORE_METAL_LIB` automatically to the wheel's bundled `libomxmetal.dylib` on macOS arm64; cleanly expose `omxcore.robot` under `python/omxcore/robot/` with fixed non-checkout-relative library discovery
+- [ ] Test suite runs from Python: 22/22 TPC-H SF10 parity vs DuckDB reporting CPU, unpinned AUTO, and pinned GPU/AUTO (< 1 ms Python overhead), plus real Polars/Pandas float+string DataFrames
+
+### V1-005 Safe retirement of legacy `mxframe` Python engine & native CI [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-004
+- [ ] Move live native kernel sources `kernels_aot/*.mojo` into `mojo/omxcore/kernels/` and update `scripts/build_mojo_pkg.sh` and `ci/mac/run.sh` (verify `build_mojo_pkg.sh`, `build_mx.sh`, `build_capi.sh` on Linux & M4)
+- [ ] Port the ~25 hybrid tests touching native code to native Mojo/Python `omxcore` tests
+- [ ] Stand up native Linux + macOS GitHub Actions CI workflows replacing legacy Python-engine test steps
+- [ ] Delete the ~40 legacy Oct-2026 Python engine files (`custom_ops.py`, `native_exec.py`, `compiler.py`, `lazy_frame.py`, `compat/mxframe/`, root `kernels/`, legacy `kernels_aot/*.so`, `kernels.mojoc`, and legacy-only tests)
+
+### V1-006 Self-contained wheels (`manylinux_2_35_x86_64` + `macosx_15_0_arm64`), licensing & clean-room verification [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-004, V1-005
+- [ ] Update `pyproject.toml` to `name = "omxcore"`, `version = "1.0.0"`, `dependencies = []`, optional extras (`arrow`, `robot`, `dev`), accurate license metadata (Apache-2.0 for omxcore + Modular MAX License + `Third-Party-Notices` bundled in wheel)
+- [ ] Add wheel builder script (`scripts/build_wheel.sh`) producing `omxcore-1.0.0-py3-none-manylinux_2_35_x86_64.whl` and `omxcore-1.0.0-py3-none-macosx_15_0_arm64.whl` (< 25 MB, verified with `ldd` / `otool -L` / `auditwheel` / `delocate` — zero leaked `.pixi` paths, zero `libpython`)
+- [ ] Verify clean-room install in fresh Python 3.12+ venvs (Ubuntu 22.04/24.04 + M4 Mac, zero `pixi`, zero `modular`, zero `pyarrow`) and verify `mx` CLI + `omxcore.mojoc` release artifacts
+- [ ] Confirm Modular Oct 21 MAX License (or written Modular confirmation) before `twine upload` to PyPI
+
+---
+
 ## Core gate (agreed 2026-10-15): nothing new until cpu, gpu and auto all hold up
 
 Abhishek, 2026-10-15: "the day we say GPU, CPU and auto work really well and 90% if not all of them are beating DuckDB, the core is ready; then the rings (vector, vision, Mojo API) stand on top of it."
