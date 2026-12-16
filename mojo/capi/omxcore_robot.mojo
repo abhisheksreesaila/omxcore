@@ -801,12 +801,16 @@ comptime _DsP = UnsafePointer[_Dataset, MutAnyOrigin]
 struct _Result(Movable):
     var t: SharedTable
     var words: List[List[Int]]      # per column: C copies of its dictionary's words, made on first use (freed with the handle)
+    var device: Int32               # OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1)
+    var notes: String               # newline-joined planner/execution notes
 
-    def __init__(out self, t: SharedTable):
+    def __init__(out self, t: SharedTable, device: Int32 = 0, var notes: String = String()):
         self.t = t
         self.words = List[List[Int]]()
         for _ in range(t.columns()):
             self.words.append(List[Int]())
+        self.device = device
+        self.notes = notes^
 
     def word(mut self, c: Int, code: Int) -> Int:
         if len(self.words[c]) == 0:
@@ -825,8 +829,17 @@ struct _Result(Movable):
 comptime _ResP = UnsafePointer[_Result, MutAnyOrigin]
 
 
-def _new_result(t: SharedTable, out_handle: Int):
-    _put_box(_Result(t), out_handle)
+def _new_result(t: SharedTable, out_handle: Int, device: Int32 = 0, var notes: String = String()):
+    _put_box(_Result(t, device, notes^), out_handle)
+
+
+def _join_notes(notes: List[String]) -> String:
+    var s = String()
+    for i in range(len(notes)):
+        if i > 0:
+            s += "\n"
+        s += notes[i]
+    return s^
 
 
 @export
@@ -993,7 +1006,9 @@ def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params
     opts.device = eng_dev
     try:
         var r = sql_params(cat, text, ps, opts) if n_params > 0 else sql(cat, text, opts)
-        _new_result(r.take_table().share(), out_handle)
+        var dev_c: Int32 = 1 if r.device == GPU else 0
+        var notes_s = _join_notes(r.notes)
+        _new_result(r.take_table().share(), out_handle, dev_c, notes_s^)
         return OMX_OK
     except e:
         return _fail(sql_failure(e), OMX_E_FAILED)
@@ -1101,7 +1116,9 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
     opts.device = eng_dev
     try:
         var r = sql_params(cat, text, ps, opts) if n_params > 0 else sql(cat, text, opts)
-        _new_result(r.take_table().share(), out_handle)
+        var dev_c: Int32 = 1 if r.device == GPU else 0
+        var notes_s = _join_notes(r.notes)
+        _new_result(r.take_table().share(), out_handle, dev_c, notes_s^)
         return OMX_OK
     except e:
         return _fail(sql_failure(e), OMX_E_FAILED)
@@ -1417,6 +1434,31 @@ def omx_result_columns(r: Int) abi("C") -> Int:
     if r == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_result_columns: NULL handle"))
     return _ResP(unsafe_from_address=r)[].t.columns()
+
+
+@export
+def omx_result_device(r: Int) abi("C") -> Int32:
+    """Returns OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), or a negative status on invalid handle."""
+    if r == 0:
+        return _set_error(OMX_E_HANDLE, "omx_result_device: NULL handle")
+    return _ResP(unsafe_from_address=r)[].device
+
+
+@export
+def omx_result_notes(r: Int, dst: Int, dst_bytes: Int) abi("C") -> Int:
+    """Copies the result's newline-joined execution notes (UTF-8, NUL-terminated) into dst; returns bytes needed with NUL."""
+    if r == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_result_notes: NULL handle"))
+    var notes = _ResP(unsafe_from_address=r)[].notes
+    var need = notes.byte_length() + 1
+    if dst != 0 and dst_bytes >= need:
+        var o = _U8(unsafe_from_address=dst)
+        var s = notes.unsafe_ptr()
+        for i in range(need - 1):
+            o[i] = s[i]
+        o[need - 1] = 0
+    _ = notes^
+    return need
 
 
 def _col(r: Int, c: Int, what: String) -> Int32:

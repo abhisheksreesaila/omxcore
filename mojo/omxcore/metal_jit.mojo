@@ -296,18 +296,21 @@ def metal_jit_available() -> Bool:
         return False
 
 
-def _cmp_op_str(cmp: Int) -> String:
+def _append_cmp_op(mut out: String, cmp: Int):
+    # Append directly instead of returning a String literal table: Mojo 1.1.0 macOS arm64
+    # --emit shared-lib mislinks duplicate LLVM switch.table length arrays into __DATA_CONST.__const.
     if cmp == _OP_LT:
-        return "<"
-    if cmp == _OP_LE:
-        return "<="
-    if cmp == _OP_GT:
-        return ">"
-    if cmp == _OP_GE:
-        return ">="
-    if cmp == _OP_EQ:
-        return "=="
-    return "!="
+        out += "<"
+    elif cmp == _OP_LE:
+        out += "<="
+    elif cmp == _OP_GT:
+        out += ">"
+    elif cmp == _OP_GE:
+        out += ">="
+    elif cmp == _OP_EQ:
+        out += "=="
+    else:
+        out += "!="
 
 
 def _op_supported(op: Int, c: Int = 0) -> Bool:
@@ -447,10 +450,11 @@ def _emit_inst(
     elif op == _OP_LOAD_CONST:
         out += indent + rd + " = consts[" + String(a) + "];\n"
     elif op == _OP_ICMPCOL:
-        var cmp_s = _cmp_op_str(c)
         var thr = "consts[" + String(b) + "]"
         var vx = _msl_col_expr(a, dtypes, col_has_data, cstage, stage_fmode, use_ptr_array)
-        out += indent + rd + " = (" + vx + " " + cmp_s + " " + thr + ") ? 1LL : 0LL;\n"
+        out += indent + rd + " = (" + vx + " "
+        _append_cmp_op(out, c)
+        out += " " + thr + ") ? 1LL : 0LL;\n"
     elif op == _OP_IADD:
         out += indent + "{ int64_t _x = r" + String(a) + ", _y = r" + String(b) + "; int64_t _r = (int64_t)((uint64_t)_x + (uint64_t)_y); if (((_x ^ _r) & (_y ^ _r)) < 0) ovf_local = 1; " + rd + " = _r; }\n"
     elif op == _OP_ISUB:
@@ -509,7 +513,9 @@ def _emit_inst(
     elif op == _OP_IMAX:
         out += indent + rd + " = max(r" + String(a) + ", r" + String(b) + ");\n"
     elif op == _OP_ICMP:
-        out += indent + rd + " = (r" + String(a) + " " + _cmp_op_str(c) + " r" + String(b) + ") ? 1LL : 0LL;\n"
+        out += indent + rd + " = (r" + String(a) + " "
+        _append_cmp_op(out, c)
+        out += " r" + String(b) + ") ? 1LL : 0LL;\n"
     elif op == _OP_EQ:
         out += indent + rd + " = (r" + String(a) + " == r" + String(b) + ") ? 1LL : 0LL;\n"
     elif op == _OP_NE:

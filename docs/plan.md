@@ -20,48 +20,62 @@ Shared rules for every ticket:
 - Use glossary terms from the spec: `Morsel`, `DeviceCross`, `Router`, `ResidencyTracker`, `Calibration`.
 
 ## omxcore 1.0: One Mojo Core Engine + Thin `pip install omxcore` Python Front-End
-Brief: docs/briefs/omxcore-1.0.md (approved 2026-12-16) · Ship: direct (commit to `main` after cross-family review PASS)
+Brief: docs/briefs/omxcore-1.0.md (approved 2026-12-16) · Plan reviewed by Opus (2026-12-16) · Ship: direct (commit to `main` after cross-family review PASS)
 
-### V1-001 Spike: shared `libomxcore` (`x86-64-v3` + macOS `arm64`) with Wave 7C JIT in clean envs [todo]
+### V1-001 Spike: shared `libomxcore` (`x86-64-v3` + macOS `arm64`) with Wave 7C JIT + gate `publish.yml` [done]
 Brief: docs/briefs/omxcore-1.0.md · Needs: none
-- [ ] Verify building `libomxcore.{so,dylib}` with `-D MXFRAME_NO_CODECS` and `--target-cpu x86-64-v3` (Linux) / `arm64` (macOS) + bundled `libomxmetal.dylib`
-- [ ] Run Wave 7C PTX 7.0 JIT (RTX 3090) and Metal 3.2 JIT (M4 Mac, via `OMXCORE_METAL_LIB`) from plain system Python `ctypes` with zero `.pixi`, zero `MODULAR_*` env vars, zero `modular` installed
-- [ ] Test CPU fallback inside a clean Ubuntu 22.04 container (`glibc 2.35` + `libstdc++` check) and re-measure `x86-64-v3` vs native CPU benchmark delta
-- [ ] Check whether a stable Modular MAX 26.7+ release (Oct 21 MAX License) is available in `pixi` (documenting PyPI upload license gate status)
+- [x] Gate/disable legacy auto-PyPI trigger in `.github/workflows/publish.yml` so GitHub Releases cannot accidentally publish legacy `mxframe` or bypass the Modular license gate
+- [x] Add minimal result device & notes getters (`omx_result_device`, `omx_result_notes`) to `mojo/capi/omxcore_robot.mojo` + `include/omxcore_robot.h` (131/131 header/library symbols matching; `tests/test_robot_capi.py` 16 passed)
+- [x] Verify building shared library with `-D MXFRAME_NO_CODECS` and `--target-cpu x86-64-v3` (Linux: 15 MB bundle = 12 MB `libomxcore.so` + 3.3 MB 4 Mojo runtime libs; zero `.pixi`/`libpython`/`libNVPTX` deps) / `arm64` + `MACOSX_DEPLOYMENT_TARGET=15.0` + bundled `libomxmetal.dylib` (macOS: 11.6 MB bundle = 8.9 MB `libomxcore.dylib` + 72 KB `libomxmetal.dylib` + 2.6 MB 4 runtime libs; `otool -l` `LC_BUILD_VERSION minos 15.0`)
+- [x] Root-caused and fixed a Mojo 1.1.0 macOS arm64 `--emit shared-lib` bug in `mojo/omxcore/metal_jit.mojo` (`_cmp_op_str` inlined twice caused duplicate LLVM `switch.table` length lookups to link into `__DATA_CONST.__const` ASLR pointers, corrupting MSL source; replaced with `_append_cmp_op`, verified 0 bad `ldrb`/`ldrh` into `__DATA_CONST.__const`)
+- [x] Run Wave 7C PTX 7.0 JIT (RTX 3090, clean `env -i` system `/usr/bin/python3`, zero `.pixi`/`MODULAR_*`: `rc=0 dev=1 count=1139264`, kernel `43.48 ms`) and Metal 3.2 JIT (M4 Mac, clean `env -i` `/usr/bin/python3` + `OMXCORE_METAL_LIB`: `nation` `rc=0 dev=1 ans=15`, SF10 Q6 `rc=0 dev=1 ans=1139264`, unified memory zero-copy)
+- [x] Verify CPU fallback inside a clean Ubuntu 22.04 container (`GLIBC_2.35` + `GLIBCXX_3.4.30` confirmed: `ans=42 dev=0`) and verified `--target-cpu x86-64-v3` builds and runs 22/22 SF10 CPU (`SUM 3044 ms` med / `2425 ms` min, no regression vs normal ~2.4 s native SF10 baseline)
+- [x] License gate status recorded: local `pixi` pins `modular 26.6.0` / `mojo 1.1.0` (`LicenseRef-Modular-Proprietary`); stable `mojo 1.2.0` (`mojo-1.2.0-release.conda`) is live on `conda.modular.com/max` under Modular's MAX License (permits royalty-free object-code redistribution inside an app adding material functionality with license + notices); upgrading/confirming MAX License text remains a hard PyPI upload gate in `V1-006`
 
-### V1-002 Extract unified C-ABI core (`libomxcore`) shared by `omxcore` and `omxcore.robot` [todo]
-Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001
-- [ ] Extract core SQL/Table/Catalog/DeviceTable/Parquet/Arrow C-ABI exports (`mojo/capi/omxcore.mojo` + `include/omxcore.h`) from `mojo/capi/omxcore_robot.mojo` so Python loads **one** shared library (no duplicate 12 MB engine copy)
-- [ ] Expose opaque handles for `Catalog`/`Connection`, `Table`, `DeviceTable` (`pin`/`unpin`), `ParquetScan`, `SqlResult` (device, notes, rows, cols, Arrow export/import), `gpu_available`, `device_info`, and clean thread-safe error codes/messages
-- [ ] Add `scripts/build_capi.sh` (builds `build/libomxcore.{so,dylib}` + `libomxmetal.dylib` on macOS, relocatable `$ORIGIN` / `@loader_path` rpath, zero `libpython` check)
-- [ ] C / ctypes smoke test verifies `omx_sql`, `omx_pin_table`, `omx_read_parquet`, `omx_write_parquet`, and `omxcore.robot` still passes with zero regression
+### V1-002 Unified C-ABI core (`libomxcore`) with single export root, pinning, locking & wide-int safety [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001 · Parallel-safe with: V1-003, V1-005a
+- [ ] Keep **one** root export file (`mojo/capi/omxcore.mojo`) defining every `@export` (Mojo 1.1 drops uncalled imported `@export`s), delegating implementations to non-export helper modules (`_core_impl.mojo`, `_robot_impl.mojo`, `_handles.mojo`) with no circular imports
+- [ ] Keep `include/omxcore_robot.h` as a compatibility wrapper over `include/omxcore.h` and decide/preserve `-lomxcore_robot` / `OMXCORE_ROBOT_LIB` compatibility so existing plugins/tests don't break
+- [ ] Add automated symbol check (`nm -D` on Linux, `nm -gU` on macOS) verifying 100% of header-declared `omx_*` symbols are exported
+- [ ] Implement real `Catalog`/connection pinning (`PlannerOptions.device_tables` wired into `_sql_impl`), safe unpin / re-register / free-while-pinned, per-connection mutex for `ctypes` GIL-released multi-thread safety (plus 2-thread test), and Ctrl-C interrupt hook where feasible
+- [ ] Fix `omx_result_int64` to refuse 128-bit wide columns with an explicit error and add a wide-int getter (`lo`/`hi` or decimal text) for `fetchall()`
+- [ ] Add `scripts/build_capi.sh` (builds `build/libomxcore.{so,dylib}` + `libomxmetal.dylib` on macOS with `MACOSX_DEPLOYMENT_TARGET=15.0` and Mach-O `__DATA_CONST.__const` `ldrb`/`ldrh` guard, `--target-cpu x86-64-v3` on Linux, relocatable `$ORIGIN` / `@loader_path` rpath, zero `libpython` check)
 
-### V1-003 Arrow C import polish: `utf8_view` (`vu`), dictionary/categorical, and throughput [todo]
-Brief: docs/briefs/omxcore-1.0.md · Needs: V1-002
-- [ ] Add Arrow `utf8_view` (`vu`) and dictionary/categorical (`int8`/`int16`/`int32`/`int64` indices over `u`/`U`/`vu`) support to `import_stream` in `mojo/omxcore/arrowc.mojo` so ordinary Polars `DataFrame`s import cleanly
-- [ ] Support column projection / clear typed error messages for unsupported Arrow types (explicit RAM cap: half of RAM, max 16 GiB) and optimize copy-on-import throughput
+### V1-003 Arrow C import polish: `utf8_view` (`vu`), signed+unsigned dictionary/categorical & throughput [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001 · Parallel-safe with: V1-002, V1-005a
+- [ ] Add Arrow `utf8_view` (`vu`) support to `import_stream` in `mojo/omxcore/arrowc.mojo` — covering inline `<=12B` strings, multi-data-buffer views, trailing buffer-lengths buffer, slices/offsets, nulls, bounds validation on buffer index/offset, and counting data buffers in memory budget
+- [ ] Support dictionary/categorical over `u`/`U`/`vu` with **both signed and unsigned** integer indices (`int8..64`, `uint8..64` — Polars exports `uint32` over `vu`)
+- [ ] Support column projection / clear typed error messages for unsupported Arrow types (explicit RAM cap: half of RAM, max 16 GiB) and optimize copy-on-import throughput (target: `>= 1.0 GB/s` on 800 MB mixed numeric/string table, down from `2.2 s`)
 - [ ] Differential round-trip tests across `INT`, `FLOAT`, `TEXT` (`u`/`U`/`vu`/dict + NULLs + >65k words), `BOOL`, `DATE`, `DECIMAL` (narrow + wide 128-bit), `TIMESTAMP`, `VECTOR` with Polars, PyArrow, Pandas, and DuckDB, plus 1,000-iteration leak check
 
-### V1-004 Thin zero-dependency Python front-end (`python/omxcore`) [todo]
-Brief: docs/briefs/omxcore-1.0.md · Needs: V1-002, V1-003
-- [ ] Create `python/omxcore/` with `dependencies = []` — pure `ctypes` + Arrow PyCapsule (`__arrow_c_array__` / `__arrow_c_stream__`), zero mandatory `numpy`/`pyarrow` imports
-- [ ] Implement `connect()` (`Connection`: `.register(name, obj, *, pin=False)`, `.pin(name)`, `.unpin(name)`, `.unregister(name)`, `.sql(query, *, device="auto")`), top-level `sql()`, `read_parquet()`, `scan_parquet()`, `write_parquet()`, `DeviceTable`, `gpu_available()`, `device_info()`, and `Result`/`Table` (`.to_arrow()`, `.to_polars()`, `.to_pandas()`, `.fetchall()`, `.rows`, `.columns`, `.device`, `.notes`, `.pin()`)
-- [ ] Set `OMXCORE_METAL_LIB` automatically to the wheel's bundled `libomxmetal.dylib` on macOS arm64; cleanly expose `omxcore.robot` under `python/omxcore/robot/` with fixed non-checkout-relative library discovery
-- [ ] Test suite runs from Python: 22/22 TPC-H SF10 parity vs DuckDB reporting CPU, unpinned AUTO, and pinned GPU/AUTO (< 1 ms Python overhead), plus real Polars/Pandas float+string DataFrames
+### V1-005a Native Linux + macOS CI workflows [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-001 · Parallel-safe with: V1-002, V1-003
+- [ ] Add native Mojo + C-ABI CI workflow (`.github/workflows/native.yml`) building `omxcore.mojoc`, `mx`, and `libomxcore` (`x86-64-v3` on Linux, `arm64` on macOS), running `scripts/check_list_lifetimes.py`, `scripts/check_column_views.py --strict`, native Mojo tests, and `nm` symbol gate
 
-### V1-005 Safe retirement of legacy `mxframe` Python engine & native CI [todo]
-Brief: docs/briefs/omxcore-1.0.md · Needs: V1-004
-- [ ] Move live native kernel sources `kernels_aot/*.mojo` into `mojo/omxcore/kernels/` and update `scripts/build_mojo_pkg.sh` and `ci/mac/run.sh` (verify `build_mojo_pkg.sh`, `build_mx.sh`, `build_capi.sh` on Linux & M4)
+### V1-004a Thin zero-dependency Python front-end core (`python/omxcore`) [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-002 (Polars acceptance waits for V1-003)
+- [ ] Create `python/omxcore/` with `dependencies = []` — pure `ctypes` + private `PyDLL` for Arrow PyCapsule (`__arrow_c_array__` / `__arrow_c_stream__`, safe alongside `torch`), zero mandatory `numpy`/`pyarrow` imports; define clean coexistence strategy with repo-root `omxcore` until V1-005b
+- [ ] Implement `connect()` (`Connection`: `.register(name, obj, *, pin=False)`, `.pin(name)`, `.unpin(name)`, `.unregister(name)`, `.sql(query, *, device="auto")`), top-level `sql()`, `gpu_available()`, `device_info()`, and `Result`/`Table` (`.to_arrow()`, `.to_polars()`, `.to_pandas()`, `.fetchall()`, `.rows`, `.columns`, `.device`, `.notes`, `.pin()`)
+- [ ] Set `OMXCORE_METAL_LIB` automatically to bundled `libomxmetal.dylib` on macOS arm64; test PyCapsules with zero `numpy`/`pyarrow` installed (unconsumed, consumed once, consumed after connection close, and with `torch` imported)
+
+### V1-004b Parquet/DeviceTable Python API, `omxcore.robot` move & 22/22 TPC-H SF10 parity [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-003, V1-004a
+- [ ] Wire `read_parquet()`, `scan_parquet()`, `write_parquet()`, and `DeviceTable` in `python/omxcore/`
+- [ ] Move `robot/` into `python/omxcore/robot/` fixing checkout-relative paths (`_lib.py`, `plugins.py`), verifying `import omxcore` never imports `omxcore.robot` (nor `numpy`/`pyarrow`), and verifying core + robot in one process map only **one** engine library
+- [ ] Run full Python verification: 22/22 TPC-H SF10 parity vs DuckDB reporting **CPU, unpinned AUTO, and pinned GPU/AUTO** separately (`< 1 ms` Python overhead), plus real Polars/Pandas float+string DataFrame tests
+
+### V1-005b Safe retirement of legacy `mxframe` Python engine [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-004b, V1-005a
+- [ ] Move live native kernel sources `kernels_aot/*.mojo` into `mojo/omxcore/kernels/` and update `scripts/build_mojo_pkg.sh` and `ci/mac/run.sh`
 - [ ] Port the ~25 hybrid tests touching native code to native Mojo/Python `omxcore` tests
-- [ ] Stand up native Linux + macOS GitHub Actions CI workflows replacing legacy Python-engine test steps
-- [ ] Delete the ~40 legacy Oct-2026 Python engine files (`custom_ops.py`, `native_exec.py`, `compiler.py`, `lazy_frame.py`, `compat/mxframe/`, root `kernels/`, legacy `kernels_aot/*.so`, `kernels.mojoc`, and legacy-only tests)
+- [ ] Delete the ~40 legacy Oct-2026 Python engine files (`custom_ops.py`, `native_exec.py`, `compiler.py`, `lazy_frame.py`, `compat/mxframe/`, root `kernels/`, legacy `kernels_aot/*.so`, `kernels.mojoc`, legacy-only tests & legacy CI steps) and verify native CI + `mx` + `omxcore.robot` green
 
-### V1-006 Self-contained wheels (`manylinux_2_35_x86_64` + `macosx_15_0_arm64`), licensing & clean-room verification [todo]
-Brief: docs/briefs/omxcore-1.0.md · Needs: V1-004, V1-005
+### V1-006 Self-contained wheels (`manylinux_2_35_x86_64` + `macosx_15_0_arm64`), licensing & clean-room GPU verification [todo]
+Brief: docs/briefs/omxcore-1.0.md · Needs: V1-005b
 - [ ] Update `pyproject.toml` to `name = "omxcore"`, `version = "1.0.0"`, `dependencies = []`, optional extras (`arrow`, `robot`, `dev`), accurate license metadata (Apache-2.0 for omxcore + Modular MAX License + `Third-Party-Notices` bundled in wheel)
-- [ ] Add wheel builder script (`scripts/build_wheel.sh`) producing `omxcore-1.0.0-py3-none-manylinux_2_35_x86_64.whl` and `omxcore-1.0.0-py3-none-macosx_15_0_arm64.whl` (< 25 MB, verified with `ldd` / `otool -L` / `auditwheel` / `delocate` — zero leaked `.pixi` paths, zero `libpython`)
-- [ ] Verify clean-room install in fresh Python 3.12+ venvs (Ubuntu 22.04/24.04 + M4 Mac, zero `pixi`, zero `modular`, zero `pyarrow`) and verify `mx` CLI + `omxcore.mojoc` release artifacts
-- [ ] Confirm Modular Oct 21 MAX License (or written Modular confirmation) before `twine upload` to PyPI
+- [ ] Add `scripts/build_wheel.sh` producing `omxcore-1.0.0-py3-none-manylinux_2_35_x86_64.whl` and `omxcore-1.0.0-py3-none-macosx_15_0_arm64.whl` (`< 25 MB`, verified via `auditwheel show`, `otool -l` `minos <= 15.0`, zero leaked `.pixi` paths, zero `libpython`)
+- [ ] Clean-room install & live GPU query test from the installed wheel on Linux x86_64 (RTX 3090 + Ubuntu 22.04 CPU-only container) and Apple M4 macOS arm64; test importing `omxcore` before and after `modular`/`max` in one process (runtime clash check); verify `mx` CLI + `omxcore.mojoc` release artifacts
+- [ ] PyPI upload gate: confirm Modular Oct 21 MAX License (MAX 26.7+ stable) or written Modular confirmation before running `twine upload`
 
 ---
 

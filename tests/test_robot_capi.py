@@ -35,8 +35,56 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 101, names          # 30 (F-230) + 27 datasets and results (F-227) + 2 export (F-229) + 3 errors (F-234) + 5 Arrow (F-235) + 14 index (F-237) + 7 plugins (F-238) + 3 decoders (F-240) + 1 embed (F-239) + 4 readers (F-241) + 2 plugin guard (F-239b) + 3 SQL & device vectors (F-245)
+    assert len(names) == 131, names          # 101 (F-230..F-245) + 28 (F-249/F-250/loader) + 2 result device & notes (V1-001)
     assert exported(lib) == names
+
+
+def test_result_device_and_notes(lib, tmp_path):
+    import ctypes
+    c = ctypes.CDLL(str(lib))
+    c.omx_sql_device.argtypes = [
+        ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    c.omx_sql_device.restype = ctypes.c_int32
+    c.omx_result_device.argtypes = [ctypes.c_void_p]
+    c.omx_result_device.restype = ctypes.c_int32
+    c.omx_result_notes.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int64]
+    c.omx_result_notes.restype = ctypes.c_int64
+    c.omx_result_free.argtypes = [ctypes.c_void_p]
+
+    # NULL handles return OMX_E_HANDLE (-2)
+    assert c.omx_result_device(None) == -2
+    assert c.omx_result_notes(None, None, 0) == -2
+
+    res = ctypes.c_void_p()
+    rc = c.omx_sql_device(
+        b"SELECT SUM(x) FROM (SELECT 40 AS x UNION ALL SELECT 2 AS x) t",
+        None, None, 0, None, None, 0, 0, ctypes.byref(res),
+    )
+    assert rc == 0 and res.value
+    try:
+        assert c.omx_result_device(res) == 0
+        need = c.omx_result_notes(res, None, 0)
+        assert need > 1
+
+        # Too-small and negative dst_bytes must return `need` without touching `dst`
+        sentinel = (ctypes.c_char * (need + 4))(*([b"Z"] * (need + 4)))
+        assert c.omx_result_notes(res, sentinel, need - 1) == need
+        assert bytes(sentinel) == b"Z" * (need + 4)
+        assert c.omx_result_notes(res, sentinel, -5) == need
+        assert bytes(sentinel) == b"Z" * (need + 4)
+
+        # Exact fit copies UTF-8 + NUL and leaves trailing sentinel untouched
+        got = c.omx_result_notes(res, sentinel, need)
+        assert got == need
+        assert sentinel[need - 1] == b"\x00"
+        assert bytes(sentinel[need:]) == b"ZZZZ"
+        notes = bytes(sentinel[: need - 1]).decode("utf-8")
+        assert "device:" in notes
+    finally:
+        c.omx_result_free(res)
 
 
 def test_no_python_in_the_library(lib):

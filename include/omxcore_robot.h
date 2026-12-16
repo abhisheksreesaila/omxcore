@@ -379,6 +379,11 @@ omx_status omx_dataset_frame_size(omx_dataset *d, const char *camera, int64_t ep
 void       omx_result_free(omx_result *r);
 int64_t    omx_result_rows(const omx_result *r);
 int64_t    omx_result_columns(const omx_result *r);
+/* Device the SQL query ran on: OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), or a negative status (NULL handle). Non-SQL results report CPU (0). */
+int32_t    omx_result_device(const omx_result *r);
+/* Copies newline-joined SQL execution notes (UTF-8, NUL-terminated; empty for non-SQL results) into dst when dst_bytes is enough;
+ * returns the bytes needed with its NUL (pass dst NULL or dst_bytes 0 to ask), or a negative status (NULL handle). */
+int64_t    omx_result_notes(const omx_result *r, char *dst, int64_t dst_bytes);
 /* Copies column c's name (UTF-8, NUL-terminated) into dst when dst_bytes is enough; returns the bytes it needs with its NUL
  * (dst NULL / 0 to ask), or a negative status. */
 int64_t    omx_result_column_name(const omx_result *r, int64_t c, char *dst, int64_t dst_bytes);
