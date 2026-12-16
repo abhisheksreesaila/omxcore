@@ -1,17 +1,8 @@
 #!/usr/bin/env bash
-# Refuses a commit that changes a kernel source (kernels_aot/*.mojo) while a committed library is stale
-# (tests/test_kernel_hashes.py). Rebuild with `bash scripts/build_pipeline.sh` and stage the .so + .sources.json.
+# Runs Mojo static safety checks (List lifetime + ColumnView invariants) when mojo/ files are staged.
 # Installed by `git config core.hooksPath scripts/git-hooks`.
 set -euo pipefail
-if git diff --cached --name-only | grep -qE '^kernels_aot/.*\.mojo$'; then
-  log="$HOME/.cache/mxframe-kernel-hashes.log"   # run_tests.sh shims the package, so this works in agent worktrees too
-  # The hook lives in the main checkout (core.hooksPath); a fresh agent worktree may have no pixi environment of its
-  # own, so run this checkout's tests with the main checkout's environment.
-  env_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  if ! pixi run -q --manifest-path "$env_root/pixi.toml" bash "$PWD/scripts/run_tests.sh" -q -p no:cacheprovider tests/test_kernel_hashes.py > "$log" 2>&1; then
-    echo "pre-commit: a kernel source changed but its library was not rebuilt:" >&2
-    grep -E "stale|FAILED" "$log" | head -10 >&2
-    echo "rebuild with: pixi run bash scripts/build_pipeline.sh  (then stage the .so and .sources.json files)" >&2
-    exit 1
-  fi
+if git diff --cached --name-only | grep -qE '^mojo/.*\.mojo$'; then
+  python3 scripts/check_list_lifetimes.py
+  python3 scripts/check_column_views.py --strict
 fi

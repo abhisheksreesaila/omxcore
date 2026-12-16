@@ -27,7 +27,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 HEADER = ROOT / "include" / "omxcore_robot.h"
+CORE_HEADER = ROOT / "include" / "omxcore.h"
 PAGES = sorted(SITE.glob("robotics*.html"))
+
+
+def read_combined_header() -> str:
+    """Read include/omxcore_robot.h with `#include "omxcore.h"` expanded inline."""
+    text = HEADER.read_text()
+    if CORE_HEADER.exists():
+        text = text.replace('#include "omxcore.h"', CORE_HEADER.read_text())
+    return text
 
 # What a caller does about each code. One entry a status code the header defines (the test checks both ways).
 WHAT_TO_DO = {
@@ -391,7 +400,7 @@ def fill_regions(page: str, text: str) -> str:
 
 
 def build(page: str) -> str:
-    return fill_regions(fill_code(page), HEADER.read_text())
+    return fill_regions(fill_code(page), read_combined_header())
 
 
 def main(argv: list[str]) -> int:

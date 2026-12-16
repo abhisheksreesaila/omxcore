@@ -2,11 +2,8 @@
 
 omxcore's Python-free API (`docs/omxcore-mojo-api.md`, brief `docs/briefs/mojo-api.md`).
 
-- **Source:** the API in `mojo/omxcore/`; the robot data code (LeRobot reader, MP4, NVDEC, JSON) in the subpackage
-  `mojo/omxcore/robot/` (F-233, `docs/design/robot-api.md` 3.1: `from omxcore.robot import ...`; `from omxcore import ...`
-  still re-exports its names for one release). The build copies every `.mojo` under `mojo/omxcore/`. The native kernels stay in `kernels_aot/` (the Python path builds its
-  `.so` files from them); `scripts/build_mojo_pkg.sh` copies them into the package as `omxcore/kernels/` with their
-  imports made package-relative. Edit kernels in `kernels_aot/`, never in `build/`.
+- **Source:** the core engine in `mojo/omxcore/`, native compute kernels in `mojo/omxcore/kernels/`, and robot data
+  code (LeRobot reader, MP4, NVDEC, JSON) in `mojo/omxcore/robot/` (`from omxcore.robot import ...`).
 - **Build:** `pixi run bash scripts/build_mojo_pkg.sh` -> `build/omxcore.mojoc`. A program uses it with
   `mojo build app.mojo -I build`; on Linux also `-Xlinker -lzstd -Xlinker -lsnappy` (the Parquet codecs, C libraries) and
   their `-L` / `-rpath` (the pixi env's `lib/` here). Every other target, and Linux with `-D MXFRAME_NO_CODECS`, needs
@@ -17,10 +14,6 @@ omxcore's Python-free API (`docs/omxcore-mojo-api.md`, brief `docs/briefs/mojo-a
   that raises on failure). A test binary that links libpython fails.
 - **Lifetimes:** Mojo frees a value at its last use. A raw address taken from a `List` is dangling once the list
   is no longer used: keep the owner alive past the call (`_ = owner^`), or better, pass owned types, not addresses.
-
-Why the kernels are copied, not imported from `-I kernels_aot`: a `.mojoc` does not carry modules that were only on
-the `-I` path (a consumer then fails with "unable to locate module"), and a shared library that only re-imports
-`@export` functions exports nothing, so the `.so` builds must keep compiling the original files.
 
 ## SQL (F-150, F-152)
 

@@ -12,8 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WANT = b"sm_80"
-LIBS = ["kernels_aot/libmxpipeline_gpu.so", "kernels_aot/libmxkernels_aot_gpu.so"]
-SCRIPTS = ["scripts/build_pipeline.sh", "scripts/build_mx.sh", "scripts/build_capi.sh", "scripts/mojo_build.sh",
+SCRIPTS = ["scripts/build_mx.sh", "scripts/build_capi.sh", "scripts/mojo_build.sh",
            "scripts/robotics/build_vector_probe.sh"]
 SM = re.compile(rb"\bsm_\d{2,3}[af]?\b")
 PTX_TARGET = re.compile(rb"\.target\s+(sm_\d{2,3}[af]?)\b")
@@ -27,10 +26,12 @@ def _check_gpu_binary(path: Path):
     assert not other, f"{path.name} also names {sorted(other)}: built for another GPU"
 
 
-@pytest.mark.skipif(os.uname().sysname == "Darwin", reason="the committed CUDA libraries are Linux files")
-@pytest.mark.parametrize("lib", LIBS)
-def test_committed_gpu_libraries_carry_sm80_ptx_only(lib):
-    _check_gpu_binary(ROOT / lib)
+@pytest.mark.skipif(os.uname().sysname == "Darwin", reason="libomxcore on a Mac targets Metal")
+def test_the_built_libomxcore_carries_sm80_ptx_only():
+    lib = ROOT / "build" / "libomxcore.so"
+    if not lib.exists():
+        pytest.skip("build/libomxcore.so is not built")
+    _check_gpu_binary(lib)
 
 
 @pytest.mark.skipif(os.uname().sysname == "Darwin", reason="mx on a Mac targets Metal")

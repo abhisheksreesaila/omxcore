@@ -157,7 +157,8 @@ def test_pages_are_up_to_date_with_their_sources():
 def _header():
     sys.path.insert(0, str(ROOT / "scripts"))
     import check_robot_surface as surface                      # the surface check's own reading of the header
-    text = (ROOT / "include" / "omxcore_robot.h").read_text()
+    import build_robotics_docs as gen
+    text = gen.read_combined_header()
     funcs, types = surface.header_names(text)
     funcs -= types                                              # omx_status: a typedef the surface check also lists
     codes = dict(re.findall(r"^#define\s+(OMX_OK|OMX_E_[A-Z_]+)\s+(-?\d+)", text, re.M))

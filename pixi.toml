@@ -6,31 +6,14 @@ platforms = ["linux-64", "osx-arm64"]
 version = "0.1.0"
 
 [tasks]
-# Creates the omxcore (the engine) and mxframe (its forwarding module, compat/mxframe) symlinks in site-packages.
-# Run this once after `pixi install`, or if the symlinks disappear.
-setup-omxcore = "ln -sfn $(pwd) .pixi/envs/default/lib/python3.12/site-packages/omxcore && ln -sfn $(pwd)/compat/mxframe .pixi/envs/default/lib/python3.12/site-packages/mxframe"
+# Points site-packages/omxcore at python/omxcore (used by non-activated shells; `scripts/activate_shim.sh` sets PYTHONPATH=python).
+setup-omxcore = "ln -sfn $(pwd)/python/omxcore .pixi/envs/default/lib/python3.12/site-packages/omxcore && rm -f .pixi/envs/default/lib/python3.12/site-packages/mxframe"
 
-# Run any script: pixi run python scripts/my_script.py
-# Run benchmarks: pixi run bench
-bench      = { cmd = "python scripts/benchmark_gpu_first.py",   depends-on = ["setup-omxcore"] }
-bench-tpch = { cmd = "python scripts/benchmark_tpch.py",        depends-on = ["setup-omxcore"] }
-bench-utf8 = { cmd = "python scripts/benchmark_utf8_predicates.py", depends-on = ["setup-omxcore"] }
-bench-weak = { cmd = "python scripts/benchmark_weak_queries.py", depends-on = ["setup-omxcore"] }
-bench-all = { cmd = "python scripts/benchmark_all_22.py", depends-on = ["setup-omxcore"] }
-demo       = { cmd = "python scripts/demo.py",                   depends-on = ["setup-omxcore"] }
-test0    = { cmd = "python scripts/_test_phase0_compiler.py", depends-on = ["setup-omxcore"] }
-test1    = { cmd = "python scripts/_test_phase1.py",          depends-on = ["setup-omxcore"] }
-test4    = { cmd = "python scripts/_test_phase4.py",          depends-on = ["setup-omxcore"] }
-test5    = { cmd = "python scripts/_test_phase5.py",          depends-on = ["setup-omxcore"] }
-test6    = { cmd = "python scripts/_test_phase6_tpch_tier2.py", depends-on = ["setup-omxcore"] }
-test6-gpu = { cmd = "MXFRAME_TEST_DEVICE=gpu python scripts/_test_phase6_tpch_tier2.py", depends-on = ["setup-omxcore"] }
-test-sql  = { cmd = "python scripts/_test_phase_sql.py",         depends-on = ["setup-omxcore"] }
-test-q5q10 = { cmd = "python scripts/_test_phase_q5_q10.py",    depends-on = ["setup-omxcore"] }
-test-import = { cmd = "python scripts/_test_base_import.py", depends-on = ["setup-omxcore"] }
-test-all = { depends-on = ["test-import", "test0", "test1", "test4", "test5", "test6", "test-sql", "test-q5q10"] }
-test = "bash scripts/run_tests.sh"
-mojo-test = "bash scripts/mojo_test.sh"
-check-gpu = { cmd = "python scripts/_check_gpu.py",           depends-on = ["setup-omxcore"] }
+bench-sf10 = "python scripts/bench/tpch_python_v1_sf10.py"
+build-capi = "bash scripts/build_capi.sh"
+build-mx   = "bash scripts/build_mx.sh"
+test       = "bash scripts/run_tests.sh"
+mojo-test  = "bash scripts/mojo_test.sh"
 
 # F-242: the robot quick starts (examples/robot/, docs/design/robot-api.md section 0) from a fresh checkout, on
 # lerobot/svla_so100_pickplace in the Hugging Face cache; each writes its export into build/quickstart/<py|c|sh> (cleared first)

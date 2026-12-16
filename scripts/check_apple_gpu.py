@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path.home() / ".cache" / "omxcore-apple-gpu"
 ENV = dict(os.environ, TMPDIR=str(Path.home() / ".cache" / "mxframe-test-tmp"))
-WORKFLOW_PATHS = ["kernels_aot", "mojo/omxcore", "ci/mac", ".github/workflows/apple-gpu.yml"]   # apple-gpu.yml's filter
+WORKFLOW_PATHS = ["mojo/omxcore", "ci/mac", ".github/workflows/apple-gpu.yml"]   # apple-gpu.yml's filter
 APPLE_SHAPE = "-D OMXCORE_APPLE_GPU_SHAPE"
 GPU_SUITES = ["test_gpu", "test_gpu_scan", "test_gpu_plan", "test_query", "test_holistic_query", "test_scan", "test_jobs"]
 

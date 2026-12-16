@@ -8,7 +8,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 mkdir -p "$root/build/quickstart"
 bash "$root/scripts/build_robot_capi.sh"
 mx="$root/build/mx"
-if [ ! -x "$mx" ] || [ -n "$(find "$root/mojo/omxcore" "$root/kernels_aot" "$root/mojo/cli/mx.mojo" "$root/scripts/build_mx.sh" \
+if [ ! -x "$mx" ] || [ -n "$(find "$root/mojo/omxcore" "$root/mojo/cli/mx.mojo" "$root/scripts/build_mx.sh" \
                               -name '*.mojo' -newer "$mx" -o -name 'build_mx.sh' -newer "$mx" | head -1)" ]; then
   bash "$root/scripts/build_mx.sh"
 else

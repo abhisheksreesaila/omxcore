@@ -2,16 +2,10 @@ include pyproject.toml
 include setup.py
 include README.md
 include CHANGELOG.md
-include docs/vision-and-architecture.md
-# every module of the package (the repo root is the `omxcore` package); a hand-kept list went stale
-include *.py
-include kernels.mojoc
+include LICENSE
 include python/omxcore/py.typed
 include python/omxcore/robot/py.typed
-recursive-include compat *.py
-recursive-include kernels_aot *.py *.so
+recursive-include python/omxcore *.py
 prune llm-ctx
 prune scripts
-prune kernels
 global-exclude __pycache__ *.py[cod]
-include LICENSE

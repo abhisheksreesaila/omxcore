@@ -14,16 +14,8 @@ echo "== probe"
 pixi run mojo run --disable-warnings "${accel[@]}" probe_metal.mojo > "$out/probe.txt" 2>&1 || echo "PROBE EXIT: $?" >> "$out/probe.txt"
 cat "$out/probe.txt"
 
-echo "== package"   # scripts/build_mojo_pkg.sh's staging, without flock / GNU sed
-stage="$root/build/stage/omxcore"; rm -rf "$root/build/stage"; mkdir -p "$stage/kernels"
-(cd "$root/mojo/omxcore" && find . -name '*.mojo') | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$root/mojo/omxcore/$f" "$stage/$f"; done   # subpackages too (F-233)
-cp "$root"/kernels_aot/*.mojo "$stage/kernels/"
-echo '"""The native kernels (copied from kernels_aot/)."""' > "$stage/kernels/__init__.mojo"
-for f in "$root"/kernels_aot/*.mojo; do
-  m="$(basename "$f" .mojo)"
-  perl -pi -e "s/^from $m import/from .$m import/" "$stage"/kernels/*.mojo
-done
-pixi run mojo precompile --disable-warnings "$stage" -o "$root/build/omxcore.mojoc" > "$out/package.txt" 2>&1 \
+echo "== package"   # precompile mojo/omxcore (including kernels/ and robot/ subpackages)
+pixi run mojo precompile --disable-warnings "$root/mojo/omxcore" -o "$root/build/omxcore.mojoc" > "$out/package.txt" 2>&1 \
   && echo "PACKAGE: ok" >> "$out/package.txt" || echo "PACKAGE: failed" >> "$out/package.txt"
 tail -3 "$out/package.txt"
 

@@ -5,7 +5,7 @@ name: apple-gpu
 on:
   push:
     branches: [main]
-    paths: ["kernels_aot/**", "mojo/omxcore/**", "ci/mac/**", ".github/workflows/apple-gpu.yml"]
+    paths: ["mojo/omxcore/**", "ci/mac/**", ".github/workflows/apple-gpu.yml"]
   workflow_dispatch:
 jobs:
   metal:

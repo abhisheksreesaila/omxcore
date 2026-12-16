@@ -7,8 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  test-cpu:
-    name: CPU Tests (Ubuntu)
+  python-v1-cpu:
+    name: Python Front-End & C-ABI Tests (Ubuntu)
     runs-on: ubuntu-latest
 
     steps:
@@ -24,82 +24,24 @@ jobs:
       - name: Install dependencies
         run: pixi install
 
-      - name: Setup omxcore symlink
-        run: pixi run setup-omxcore
+      - name: Build unified libomxcore.so (CPU, x86-64-v3)
+        run: pixi run bash scripts/build_capi.sh
 
-      - name: Kernel libraries match their sources (F-066)
-        run: pixi run python3 scripts/record_build_hash.py --check
+      - name: Verify C-ABI symbols and zero Python linkage
+        run: python3 scripts/check_capi_symbols.py build/libomxcore.so include/omxcore.h include/omxcore_robot.h
 
-      - name: Download pre-built AOT kernels
-        run: |
-          # In CI, download the pre-built .so files from a release artifact
-          # or build them if the Mojo toolchain is available
-          if pixi run which mojo > /dev/null 2>&1; then
-            echo "Mojo available — building AOT kernels"
-            pixi run mojo build --emit shared-lib kernels_aot/kernels_aot.mojo \
-              -o kernels_aot/libmxkernels_aot.so
-            bash scripts/set_runpath.sh kernels_aot/libmxkernels_aot.so
-          else
-            echo "Using pre-built libmxkernels_aot.so from repository"
-          fi
-
-      - name: Smoke tests — AOT kernels
-        run: pixi run python3 scripts/_test_aot_smoke.py
-
-      - name: Phase 0 — Compiler tests
-        run: pixi run python3 scripts/_test_phase0_compiler.py
-
-      - name: Phase 1 — GroupBy tests
-        run: pixi run python3 scripts/_test_phase1.py
-
-      - name: Phase 4 — Join tests
-        run: pixi run python3 scripts/_test_phase4.py
-
-      - name: Phase 5 — Sort/Limit/Distinct tests
-        run: pixi run python3 scripts/_test_phase5.py
-
-      - name: Phase 6 — TPC-H tier 2 queries
-        run: pixi run python3 scripts/_test_phase6_tpch_tier2.py
-
-      - name: SQL frontend tests
-        run: pixi run python3 scripts/_test_phase_sql.py
-
-      - name: Q5/Q10 tests
-        run: pixi run python3 scripts/_test_phase_q5_q10.py
-
-  benchmark-cpu:
-    name: CPU Benchmark (sanity check)
-    runs-on: ubuntu-latest
-    needs: test-cpu
-    if: github.ref == 'refs/heads/main'
-    # Benchmark is advisory only — pre-built AOT .so may use CPU instructions
-    # (AVX-512 etc.) not available on GitHub ubuntu-latest runners, causing
-    # SIGILL (exit 132). Do not fail the workflow on this.
-    continue-on-error: true
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: prefix-dev/setup-pixi@v0.8.1
-        with:
-          pixi-version: latest
-          cache: true
-
-      - run: pixi install && pixi run setup-omxcore
-
-      - name: Show CPU features (for SIGILL diagnostics)
-        run: |
-          echo "=== /proc/cpuinfo flags ==="
-          grep -m1 '^flags' /proc/cpuinfo || true
-          echo "=== lscpu ==="
-          lscpu || true
-
-      - name: Quick benchmark (100K rows)
-        continue-on-error: true
-        run: |
-          pixi run python3 scripts/bench_simple.py \
-            --rows 100000 --runs 2 \
-            --queries 1,3,5,6,7,9,12,22 || {
-              echo "::warning::bench_simple.py exited with $? (likely SIGILL from pre-built AOT .so on runner CPU)"
-              exit 0
-            }
+      - name: Run Python front-end, C-ABI, Arrow, and robot tests
+        run: >
+          pixi run test
+          tests/test_python_v1_core.py
+          tests/test_python_v1_e2e.py
+          tests/test_capi_v1.py
+          tests/test_arrow_v1_roundtrip.py
+          tests/test_robot_capi.py
+          tests/test_robot_errors.py
+          tests/test_robot_surface.py
+          tests/test_robot_no_torch.py
+          tests/test_robot_plugins.py
+          tests/test_f256_no_hugepage_hint.py
+          tests/test_f257_gpu_target.py
+          tests/test_no_conflict_markers.py

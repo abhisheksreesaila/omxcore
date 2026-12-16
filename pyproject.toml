@@ -52,16 +52,10 @@ Homepage   = "https://github.com/abhisheksreesaila/omxcore"
 Repository = "https://github.com/abhisheksreesaila/omxcore"
 
 [tool.setuptools]
-# Declare the root package explicitly so setuptools does not treat docs/, scripts/
-# and llm-ctx/ as implicit namespace packages. The repo root is `omxcore`; `mxframe` is the forwarding module.
-package-dir = { "omxcore" = ".", "omxcore.robot" = "python/omxcore/robot", "mxframe" = "compat/mxframe" }
-packages = ["omxcore", "omxcore.kernels_aot", "omxcore.robot", "mxframe"]
+package-dir = { "" = "python" }
+packages = ["omxcore", "omxcore.robot"]
 
 [tool.setuptools.package-data]
-# Ship the pre-compiled AOT .so files and the Mojo package.
-"omxcore" = [
-    "kernels.mojoc",
-]
-"omxcore.kernels_aot" = ["*.so"]
+"omxcore" = ["py.typed"]
 "omxcore.robot" = ["py.typed"]        # PEP 561: the facade's type hints are part of its API (F-242)
 
