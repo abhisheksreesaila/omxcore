@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<link rel="canonical" href="https://omxlabs.tech/omxcore/gpu-jit.html">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omxcore · Why SQL Needs a Runtime GPU Compiler</title>
+<meta name="description" content="How omxcore compiles one portable Mojo query program into straight-line PTX and Metal at runtime for 11x-468x GPU speedups, and why vectorized engines have to retrofit GPUs.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="site.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+<style>
+  /* Hero metrics */
+  .hero-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 22px 0 28px; }
+  .hero-stat { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 14px 16px; box-shadow: var(--oq-shadow-1); }
+  .hero-stat .k-lbl { font: 600 10.5px var(--oq-font-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--oq-ink-2); }
+  .hero-stat .k-num { font: 700 26px/1.15 var(--oq-font-mono); font-variant-numeric: tabular-nums; margin: 6px 0 3px; color: var(--oq-ink); }
+  .hero-stat .k-num.ok { color: var(--oq-ok); }
+  .hero-stat .k-num.acc { color: var(--oq-accent); }
+  .hero-stat .k-sub { font-size: 12.5px; color: var(--oq-ink-2); }
+  @media (max-width: 780px) { .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+  /* Benchmark bars */
+  .bench-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 18px 0 24px; }
+  @media (max-width: 760px) { .bench-grid { grid-template-columns: 1fr; } }
+  .b-group { margin: 0 0 18px; }
+  .b-group:last-child { margin-bottom: 0; }
+  .b-qtitle { font: 600 13px var(--oq-font-mono); color: var(--oq-ink); margin: 0 0 8px; display: flex; justify-content: space-between; gap: 8px; }
+  .b-row { display: grid; grid-template-columns: 132px 1fr 92px; align-items: center; gap: 10px; margin: 6px 0; font-size: 12.5px; }
+  .b-lbl { color: var(--oq-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .b-lbl.hi { color: var(--oq-ink); font-weight: 650; }
+  .b-track { height: 10px; background: var(--oq-surface-2); border-radius: 999px; overflow: hidden; }
+  .b-fill { height: 100%; border-radius: 999px; }
+  .b-fill.old { background: var(--oq-bad); opacity: .75; }
+  .b-fill.dk { background: var(--dk); }
+  .b-fill.cpu { background: var(--d-cpu); }
+  .b-fill.jit { background: var(--oq-ok); }
+  .b-val { font: 600 12px var(--oq-font-mono); text-align: right; color: var(--oq-ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .b-val.hi { color: var(--oq-ok); }
+
+  /* Interactive Animated Simulator (Before vs Now) */
+  .sim-wrap { display: flex; flex-direction: column; gap: 12px; margin: 18px 0 28px; }
+  .sim-bar { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--oq-shadow-1); }
+  .sim-qrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .sim-sql { font: 500 12px/1.4 var(--oq-font-mono); background: var(--oq-surface-2); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-in); padding: 6px 10px; color: var(--oq-ink); overflow-x: auto; white-space: nowrap; flex: 1; min-width: 0; }
+  .sim-sql .kw { color: var(--oq-accent); font-weight: 650; }
+  .sim-sql .lit { color: var(--oq-warn); }
+  .sim-tick { font: 600 11.5px var(--oq-font-mono); color: var(--oq-ink-2); padding: 5px 9px; background: var(--oq-surface-2); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-in); white-space: nowrap; }
+
+  .sim-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .sim-seg { display: inline-flex; background: var(--oq-surface-2); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-in); padding: 3px; gap: 3px; flex-wrap: wrap; }
+  .sim-seg button, .sim-btn { border: 0; background: transparent; color: var(--oq-ink-2); font: 600 12px var(--oq-font); padding: 6px 11px; border-radius: calc(var(--oq-radius-in) - 3px); cursor: pointer; transition: background .15s, color .15s; white-space: nowrap; }
+  .sim-seg button.active { background: var(--oq-accent); color: var(--oq-on-accent); }
+  .sim-seg button:hover:not(.active), .sim-btn:hover { background: rgb(var(--oq-state) / .08); color: var(--oq-ink); }
+  .sim-btns { display: inline-flex; gap: 6px; align-items: center; }
+  .sim-btn { border: 1px solid var(--oq-line); background: var(--oq-surface-2); color: var(--oq-ink); }
+  .sim-btn.primary { background: var(--oq-accent); border-color: var(--oq-accent); color: var(--oq-on-accent); }
+
+  .sim-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 760px) { .sim-grid { grid-template-columns: 1fr; } }
+  .sim-panel { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--oq-shadow-1); }
+  .sim-panel.before { border-top: 3px solid var(--oq-bad); }
+  .sim-panel.now { border-top: 3px solid var(--oq-ok); }
+  .sim-phead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+  .sim-ptitle { font: 700 15px var(--oq-font); color: var(--oq-ink); }
+  .sim-psub { font-size: 12.5px; color: var(--oq-ink-2); margin-top: 2px; }
+  .sim-pill { font: 700 11px var(--oq-font-mono); padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+  .sim-pill.bad { background: color-mix(in srgb, var(--oq-bad) 15%, transparent); color: var(--oq-bad); border: 1px solid color-mix(in srgb, var(--oq-bad) 35%, transparent); }
+  .sim-pill.good { background: color-mix(in srgb, var(--oq-ok) 15%, transparent); color: var(--oq-ok); border: 1px solid color-mix(in srgb, var(--oq-ok) 35%, transparent); }
+
+  .sim-code { background: var(--oq-surface-0); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-in); padding: 8px 0; font: 11.5px/1.6 var(--oq-font-mono); overflow-x: auto; }
+  .sim-cl { display: flex; align-items: baseline; padding: 1.5px 10px; border-left: 3px solid transparent; transition: background .18s, border-color .18s, opacity .18s; }
+  .sim-cl .ln { width: 20px; color: var(--oq-ink-2); opacity: .5; flex-shrink: 0; user-select: none; }
+  .sim-cl .codetxt { white-space: pre; color: var(--oq-ink); }
+  .sim-cl.active-bad { background: color-mix(in srgb, var(--oq-bad) 18%, transparent); border-left-color: var(--oq-bad); font-weight: 600; }
+  .sim-cl.active-good { background: color-mix(in srgb, var(--oq-ok) 18%, transparent); border-left-color: var(--oq-ok); font-weight: 600; }
+  .sim-cl.skipped { opacity: .32; text-decoration: line-through; }
+  .c-kw { color: var(--oq-accent); }
+  .c-cm { color: var(--oq-ink-2); font-style: italic; }
+  .c-reg { color: var(--oq-ok); font-weight: 600; }
+  .c-mem { color: var(--oq-warn); font-weight: 600; }
+
+  .hw-lbl { font: 700 10.5px var(--oq-font-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--oq-ink-2); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+  .stage { border: 1px solid var(--oq-line); background: var(--oq-surface-2); border-radius: var(--oq-radius-in); padding: 8px; min-height: 64px; display: flex; flex-direction: column; gap: 3px; transition: transform .18s, border-color .18s, background .18s; }
+  .stage-name { font-size: 11px; font-weight: 700; color: var(--oq-ink); }
+  .stage-val { font: 10.5px/1.35 var(--oq-font-mono); color: var(--oq-ink-2); word-break: break-word; }
+  .stage.hit-bad { border-color: var(--oq-bad); background: color-mix(in srgb, var(--oq-bad) 14%, var(--oq-surface-2)); transform: translateY(-2px); }
+  .stage.hit-warn { border-color: var(--oq-warn); background: color-mix(in srgb, var(--oq-warn) 15%, var(--oq-surface-2)); transform: translateY(-2px); }
+  .stage.hit-good { border-color: var(--oq-ok); background: color-mix(in srgb, var(--oq-ok) 15%, var(--oq-surface-2)); transform: translateY(-2px); }
+  .stage.idle-good { border-style: dashed; opacity: .65; }
+
+  .sim-narr { font-size: 12.5px; color: var(--oq-ink); padding: 8px 10px; border-radius: var(--oq-radius-in); background: var(--oq-surface-2); border: 1px solid var(--oq-line); min-height: 42px; display: flex; align-items: center; gap: 8px; }
+  .sim-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .sim-dot.bad { background: var(--oq-bad); }
+  .sim-dot.good { background: var(--oq-ok); }
+  .sim-dot.done { background: var(--oq-accent); }
+
+  .sim-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sim-m { background: var(--oq-surface-2); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-in); padding: 8px 10px; }
+  .sim-mk { font: 600 10px var(--oq-font-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--oq-ink-2); }
+  .sim-mv { font: 700 16px var(--oq-font-mono); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .sim-mv.bad { color: var(--oq-bad); }
+  .sim-mv.good { color: var(--oq-ok); }
+
+  .race-card { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 9px; box-shadow: var(--oq-shadow-1); }
+  .race-row { display: grid; grid-template-columns: 118px 1fr 100px; align-items: center; gap: 10px; font-size: 12.5px; }
+  .race-track { height: 12px; background: var(--oq-surface-2); border: 1px solid var(--oq-line); border-radius: 999px; overflow: hidden; }
+  .race-fill { height: 100%; border-radius: 999px; transition: width .25s cubic-bezier(.22, 1, .36, 1); }
+  .race-fill.bad { background: var(--oq-bad); }
+  .race-fill.good { background: var(--oq-ok); }
+  .race-stat { font: 700 11.5px var(--oq-font-mono); text-align: right; white-space: nowrap; color: var(--oq-ink); }
+
+  /* Architecture Pipeline Diagram */
+  .arch-flow { display: flex; flex-direction: column; gap: 12px; margin: 18px 0 24px; }
+  .arch-top { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 10px; }
+  @media (max-width: 760px) { .arch-top { grid-template-columns: 1fr; } .arch-arr { transform: rotate(90deg); } }
+  .arch-node { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 14px 16px; box-shadow: var(--oq-shadow-1); }
+  .arch-node.core { border-color: var(--oq-accent); background: color-mix(in srgb, var(--oq-accent) 8%, var(--oq-surface-1)); }
+  .arch-node .an-k { font: 600 10.5px var(--oq-font-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--oq-accent); }
+  .arch-node .an-t { font: 700 15px var(--oq-font); color: var(--oq-ink); margin: 3px 0 4px; }
+  .arch-node .an-d { font-size: 13px; color: var(--oq-ink-2); margin: 0; }
+  .arch-arr { text-align: center; font: 700 18px var(--oq-font-mono); color: var(--oq-ink-2); }
+  .arch-branches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 760px) { .arch-branches { grid-template-columns: 1fr; } }
+  .arch-b { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 14px 16px; box-shadow: var(--oq-shadow-1); }
+  .arch-b.metal { border-top: 3px solid var(--oq-accent); }
+  .arch-b.cuda { border-top: 3px solid var(--oq-ok); }
+  .arch-b.cpu { border-top: 3px solid var(--oq-warn); }
+  .arch-b h3 { margin: 0 0 6px; font-size: 15px; color: var(--oq-ink); }
+  .arch-b p { margin: 0 0 8px; font-size: 13.5px; }
+  .arch-b .meta { font: 11.5px var(--oq-font-mono); color: var(--oq-ink-2); }
+
+  /* Comparison cards for DuckDB/Polars/Velox/cuDF */
+  .why-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 16px 0 24px; }
+  @media (max-width: 760px) { .why-grid { grid-template-columns: 1fr; } }
+  .why-card { background: var(--oq-surface-1); border: 1px solid var(--oq-line); border-radius: var(--oq-radius-card); padding: 16px; box-shadow: var(--oq-shadow-1); }
+  .why-card .wn { font: 700 11px var(--oq-font-mono); color: var(--oq-accent); letter-spacing: .1em; text-transform: uppercase; }
+  .why-card h3 { margin: 4px 0 8px; font-size: 16px; color: var(--oq-ink); }
+  .why-card p { margin: 0; font-size: 14px; }
+
+  .cmp-tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .cmp-tbl th, .cmp-tbl td { padding: 10px 12px; border-bottom: 1px solid var(--oq-line); text-align: left; vertical-align: top; }
+  .cmp-tbl th { font: 600 11px var(--oq-font-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--oq-ink-2); }
+  .cmp-tbl tr.hl td { background: color-mix(in srgb, var(--oq-accent) 7%, transparent); }
+  .cmp-tbl td:first-child { font-weight: 650; color: var(--oq-ink); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="screen">
+<main class="main" id="main">
+
+  <span class="kick">Wave 7 · Architecture · GPU JIT</span>
+  <h1>Why SQL needs a <span class="tone2">runtime GPU compiler</span></h1>
+  <p class="lede">AI models run one fixed computation graph (matrix multiply, attention) a billion times, so static ahead-of-time kernels win. SQL changes its computation graph on every query. Compiling one Mojo query program directly into straight-line PTX and Metal at runtime made omxcore 11×–16× faster on NVIDIA and 298×–468× faster on Apple Silicon.</p>
+
+  <div class="read">
+    <b>The short version</b>
+    Mojo still parses SQL, checks types, optimizes plans, and produces one portable bytecode <code>Program</code>. Instead of handing that bytecode to a single generic GPU interpreter loop 60 million times, Mojo compiles it <em>once</em> per query (~2 ms, cached) into native GPU instructions that live in hardware registers, short-circuit filtered rows, and touch zero-copy unified memory on Apple Silicon. Every answer is verified bit-exact against DuckDB 1.5.1.
+  </div>
+
+  <div class="hero-stats">
+    <div class="hero-stat">
+      <div class="k-lbl">Apple M4 · Q6 (60M rows)</div>
+      <div class="k-num acc">6.92 ms</div>
+      <div class="k-sub">18.2× DuckDB · 468× old M4 GPU</div>
+    </div>
+    <div class="hero-stat">
+      <div class="k-lbl">Apple M4 · Q1 (60M rows)</div>
+      <div class="k-num acc">17.52 ms</div>
+      <div class="k-sub">18.8× DuckDB · 298× old M4 GPU</div>
+    </div>
+    <div class="hero-stat">
+      <div class="k-lbl">RTX 3090 · Q6 (60M rows)</div>
+      <div class="k-num ok">1.18 ms</div>
+      <div class="k-sub">11.7× old GPU · 21.8× 24c CPU</div>
+    </div>
+    <div class="hero-stat">
+      <div class="k-lbl">RTX 3090 · Q1 (60M rows)</div>
+      <div class="k-num ok">2.68 ms</div>
+      <div class="k-sub">16.2× old GPU · 36.9× 24c CPU</div>
+    </div>
+  </div>
+
+  <h2>1. Before vs. Now — Watch one row run</h2>
+  <p>In AI workloads, you know the exact layers ahead of time, so one static kernel does the whole job. In SQL, the <code>WHERE</code> clause, arithmetic, and aggregations change on every query. An ahead-of-time GPU kernel has to run a giant <code>for pc in range(n_ins): if/elif</code> bytecode interpreter on every single row — bouncing values through shared-memory scratchpads and spilling accumulators to DRAM. Toggle between a <strong>filtered-out row</strong> (98% of TPC-H Q6) and a <strong>passing row</strong> to watch what changes when Mojo emits native instructions instead.</p>
+
+  <div class="sim-wrap" aria-label="Interactive before and now GPU execution simulator">
+    <div class="sim-bar">
+      <div class="sim-qrow">
+        <div class="sim-sql">
+          <span class="kw">SELECT SUM</span>(price * disc) <span class="kw">WHERE</span> disc <span class="kw">BETWEEN</span> <span class="lit">0.05</span> <span class="kw">AND</span> <span class="lit">0.07</span> <span class="kw">AND</span> date &gt;= <span class="lit">'1994'</span>
+        </div>
+        <span class="sim-tick" id="tickBadge">Tick 5 / 12</span>
+      </div>
+      <div class="sim-ctrl">
+        <div class="sim-seg" role="tablist" aria-label="Row scenario">
+          <button id="btnReject" class="active" type="button">Filtered-out row (98% of data)</button>
+          <button id="btnPass" type="button">Passing row (2% of data)</button>
+        </div>
+        <div class="sim-btns">
+          <button class="sim-btn primary" id="btnPlay" type="button">⏸ Pause</button>
+          <button class="sim-btn" id="btnStep" type="button">Step →</button>
+          <button class="sim-btn" id="btnReset" type="button">↺ Reset</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sim-grid">
+      <!-- BEFORE -->
+      <div class="sim-panel before">
+        <div class="sim-phead">
+          <div>
+            <div class="sim-ptitle">BEFORE: AOT Bytecode Interpreter</div>
+            <div class="sim-psub">One fixed GPU kernel loops over ops on every row</div>
+          </div>
+          <span class="sim-pill bad">13.86 ms · 3,240 ms M4</span>
+        </div>
+
+        <div class="sim-code" id="codeBefore">
+          <div class="sim-cl" data-line="0"><span class="ln">1</span><span class="codetxt"><span class="c-kw">for</span> pc <span class="c-kw">in</span> range(n_ins): <span class="c-cm"># 60M×</span></span></div>
+          <div class="sim-cl" data-line="1"><span class="ln">2</span><span class="codetxt">  op = prog[pc]         <span class="c-cm"># fetch</span></span></div>
+          <div class="sim-cl" data-line="2"><span class="ln">3</span><span class="codetxt">  <span class="c-kw">if</span> op == LOADI:       <span class="c-cm"># switch</span></span></div>
+          <div class="sim-cl" data-line="3"><span class="ln">4</span><span class="codetxt">    <span class="c-mem">regs[d]</span> = col[r]    <span class="c-cm"># smem</span></span></div>
+          <div class="sim-cl" data-line="4"><span class="ln">5</span><span class="codetxt">  <span class="c-kw">elif</span> op == ICMP:</span></div>
+          <div class="sim-cl" data-line="5"><span class="ln">6</span><span class="codetxt">    <span class="c-mem">regs[d]</span> = <span class="c-mem">regs[a]</span> &gt;= k</span></div>
+          <div class="sim-cl" data-line="6"><span class="ln">7</span><span class="codetxt">  <span class="c-kw">elif</span> op == AND:</span></div>
+          <div class="sim-cl" data-line="7"><span class="ln">8</span><span class="codetxt">    <span class="c-mem">regs[d]</span> = <span class="c-mem">regs[a]</span> &amp; <span class="c-mem">regs[b]</span></span></div>
+          <div class="sim-cl" data-line="8"><span class="ln">9</span><span class="codetxt">  <span class="c-kw">elif</span> op == ACC_ADD:</span></div>
+          <div class="sim-cl" data-line="9"><span class="ln">10</span><span class="codetxt">    <span class="c-mem">acc[0]</span> += <span class="c-mem">regs[a]</span>  <span class="c-cm"># DRAM!</span></span></div>
+        </div>
+
+        <div>
+          <div class="hw-lbl"><span>Hardware touched</span><span id="beforeStateTag" style="color:var(--oq-bad)">Looping…</span></div>
+          <div class="stages">
+            <div class="stage" id="bStageLoop"><div class="stage-name">1. Dispatch Loop</div><div class="stage-val" id="bValLoop">Idle</div></div>
+            <div class="stage" id="bStageSmem"><div class="stage-name">2. Scratchpad</div><div class="stage-val" id="bValSmem">regs[] empty</div></div>
+            <div class="stage" id="bStageDram"><div class="stage-name">3. DRAM Spill</div><div class="stage-val" id="bValDram">acc[] idle</div></div>
+          </div>
+        </div>
+
+        <div class="sim-narr"><span class="sim-dot bad" id="bDot"></span><span id="bNarr">Ready…</span></div>
+
+        <div class="sim-metrics">
+          <div class="sim-m"><div class="sim-mk">Ops / Branches Run</div><div class="sim-mv bad" id="bOps">0</div></div>
+          <div class="sim-m"><div class="sim-mk">Scratchpad + DRAM Trips</div><div class="sim-mv bad" id="bMem">0</div></div>
+        </div>
+      </div>
+
+      <!-- NOW -->
+      <div class="sim-panel now">
+        <div class="sim-phead">
+          <div>
+            <div class="sim-ptitle">NOW: Mojo JIT → PTX / Metal</div>
+            <div class="sim-psub">Mojo emits straight-line GPU code ONCE per query</div>
+          </div>
+          <span class="sim-pill good">1.18 ms · 6.92 ms M4</span>
+        </div>
+
+        <div class="sim-code" id="codeNow">
+          <div class="sim-cl" data-line="0"><span class="ln">1</span><span class="codetxt"><span class="c-cm">// Compiled once (~2 ms) &amp; cached:</span></span></div>
+          <div class="sim-cl" data-line="1"><span class="ln">2</span><span class="codetxt">ld.i64  <span class="c-reg">%r0</span>, [discount + r*8]</span></div>
+          <div class="sim-cl" data-line="2"><span class="ln">3</span><span class="codetxt">setp.lt <span class="c-reg">%p0</span>, <span class="c-reg">%r0</span>, 5   <span class="c-cm"># 0.05..0.07</span></span></div>
+          <div class="sim-cl" data-line="3"><span class="ln">4</span><span class="codetxt">@<span class="c-reg">%p0</span> bra DONE         <span class="c-cm"># ⚡ bail!</span></span></div>
+          <div class="sim-cl" data-line="4"><span class="ln">5</span><span class="codetxt">ld.i64  <span class="c-reg">%r1</span>, [shipdate + r*8]</span></div>
+          <div class="sim-cl" data-line="5"><span class="ln">6</span><span class="codetxt">setp.lt <span class="c-reg">%p1</span>, <span class="c-reg">%r1</span>, 8766</span></div>
+          <div class="sim-cl" data-line="6"><span class="ln">7</span><span class="codetxt">@<span class="c-reg">%p1</span> bra DONE         <span class="c-cm"># ⚡ bail!</span></span></div>
+          <div class="sim-cl" data-line="7"><span class="ln">8</span><span class="codetxt">ld.i64  <span class="c-reg">%r2</span>, [price + r*8]</span></div>
+          <div class="sim-cl" data-line="8"><span class="ln">9</span><span class="codetxt">mad.lo  <span class="c-reg">%acc</span>, <span class="c-reg">%r2</span>, <span class="c-reg">%r0</span>, <span class="c-reg">%acc</span></span></div>
+          <div class="sim-cl" data-line="9"><span class="ln">10</span><span class="codetxt">DONE:                 <span class="c-cm"># registers!</span></span></div>
+        </div>
+
+        <div>
+          <div class="hw-lbl"><span>Hardware touched</span><span id="nowStateTag" style="color:var(--oq-ok)">Flying…</span></div>
+          <div class="stages">
+            <div class="stage" id="nStageReg"><div class="stage-name">1. GPU Registers</div><div class="stage-val" id="nValReg">%r0, %acc</div></div>
+            <div class="stage idle-good"><div class="stage-name">2. Scratchpad</div><div class="stage-val">Not used (0 B)</div></div>
+            <div class="stage idle-good"><div class="stage-name">3. DRAM Spill</div><div class="stage-val">Never spilled</div></div>
+          </div>
+        </div>
+
+        <div class="sim-narr"><span class="sim-dot good" id="nDot"></span><span id="nNarr">Ready…</span></div>
+
+        <div class="sim-metrics">
+          <div class="sim-m"><div class="sim-mk">GPU Instructions Run</div><div class="sim-mv good" id="nOps">0</div></div>
+          <div class="sim-m"><div class="sim-mk">Scratchpad + DRAM Trips</div><div class="sim-mv good" id="nMem">0</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="race-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong style="font-size:13px;color:var(--oq-ink)">Single-row race (repeated 60,000,000 times)</strong>
+        <span style="font-size:12px;color:var(--oq-ink-2)" id="raceHeadline">Row #17…</span>
+      </div>
+      <div class="race-row">
+        <span style="color:var(--oq-bad);font-weight:650">Before (AOT)</span>
+        <div class="race-track"><div class="race-fill bad" id="barBefore" style="width:0%"></div></div>
+        <span class="race-stat" id="statBefore">0 / 12 ticks</span>
+      </div>
+      <div class="race-row">
+        <span style="color:var(--oq-ok);font-weight:650">Now (Mojo JIT)</span>
+        <div class="race-track"><div class="race-fill good" id="barNow" style="width:0%"></div></div>
+        <span class="race-stat" id="statNow">0 / 3 ticks</span>
+      </div>
+    </div>
+  </div>
+
+  <h2>2. Live 60M-row numbers (TPC-H SF10)</h2>
+  <p>Measured live on an <strong>Apple M4 MacBook Pro</strong> (zero-copy unified memory) and a <strong>Linux RTX 3090</strong> (24-core CPU + 24 GB VRAM), exact numeric parity with DuckDB 1.5.1 (0 mismatches, log-scaled bars below so both 1 ms and 3,240 ms stay visible).</p>
+
+  <div class="bench-grid">
+    <div class="card">
+      <div class="card-h">Apple M4 MacBook Pro · 60M rows · Unified Memory</div>
+      <div class="card-b">
+        <div class="b-group">
+          <div class="b-qtitle"><span>TPC-H Q6 (Filter + Sum)</span><span style="color:var(--oq-ok)">18.2× DuckDB · 468× old GPU</span></div>
+          <div class="b-row"><span class="b-lbl">Old MAX AOT GPU</span><div class="b-track"><div class="b-fill old" style="width:100%"></div></div><span class="b-val">3,240 ms</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:62%"></div></div><span class="b-val">126.0 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore M4 CPU</span><div class="b-track"><div class="b-fill cpu" style="width:58%"></div></div><span class="b-val">95.5 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:24%"></div></div><span class="b-val hi">6.92 ms</span></div>
+        </div>
+        <div class="b-group">
+          <div class="b-qtitle"><span>TPC-H Q1 (4-Group 8-Agg)</span><span style="color:var(--oq-ok)">18.8× DuckDB · 298× old GPU</span></div>
+          <div class="b-row"><span class="b-lbl">Old MAX AOT GPU</span><div class="b-track"><div class="b-fill old" style="width:100%"></div></div><span class="b-val">5,220 ms</span></div>
+          <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:68%"></div></div><span class="b-val">329.0 ms</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore M4 CPU</span><div class="b-track"><div class="b-fill cpu" style="width:61%"></div></div><span class="b-val">171.7 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:33%"></div></div><span class="b-val hi">17.52 ms</span></div>
+        </div>
+      </div>
+      <div class="src note">Zero-copy pin: 2.38 ms, 0 bytes copied (newBufferWithBytesNoCopy) · 2026-12-15</div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">Linux RTX 3090 · 60M rows · Pure Mojo → PTX 7.0</div>
+      <div class="card-b">
+        <div class="b-group">
+          <div class="b-qtitle"><span>TPC-H Q6 (Filter + Sum)</span><span style="color:var(--oq-ok)">11.7× old GPU · 21.8× CPU</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:100%"></div></div><span class="b-val">25.70 ms</span></div>
+          <div class="b-row"><span class="b-lbl">Old MAX AOT GPU</span><div class="b-track"><div class="b-fill old" style="width:81%"></div></div><span class="b-val">13.86 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:20%"></div></div><span class="b-val hi">1.18 ms</span></div>
+        </div>
+        <div class="b-group">
+          <div class="b-qtitle"><span>TPC-H Q1 (4-Group 8-Agg)</span><span style="color:var(--oq-ok)">16.2× old GPU · 36.9× CPU</span></div>
+          <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:100%"></div></div><span class="b-val">98.90 ms</span></div>
+          <div class="b-row"><span class="b-lbl">Old MAX AOT GPU</span><div class="b-track"><div class="b-fill old" style="width:82%"></div></div><span class="b-val">43.50 ms</span></div>
+          <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:23%"></div></div><span class="b-val hi">2.68 ms</span></div>
+        </div>
+      </div>
+      <div class="src note">Zero libnvrtc / zero CUDA SDK required — pure Mojo emits PTX straight to libcuda.so · 2026-12-15</div>
+    </div>
+  </div>
+
+  <h2>3. One Mojo brain, native code on every chip</h2>
+  <p>We did <strong>not</strong> write separate SQL engines for Apple and NVIDIA. Mojo stays the single source of truth for SQL semantics, decimal scaling, null propagation, and planning. Only the last ~500 lines at the bottom translate our tiny <code>Program</code> bytecode into each GPU's native assembly.</p>
+
+  <div class="arch-flow">
+    <div class="arch-top">
+      <div class="arch-node">
+        <div class="an-k">1. Front end</div>
+        <div class="an-t">SQL or DataFrame</div>
+        <p class="an-d">Parsed, bound, type-checked, and optimized once in Mojo.</p>
+      </div>
+      <div class="arch-arr">→</div>
+      <div class="arch-node core">
+        <div class="an-k">2. Shared IR</div>
+        <div class="an-t">Mojo <code>Program</code></div>
+        <p class="an-d">~25 flat opcodes (loads, compares, arithmetic, group keys, aggs) over compact <code>UInt8/Int32/Int64</code> columns.</p>
+      </div>
+      <div class="arch-arr">→</div>
+      <div class="arch-node">
+        <div class="an-k">3. Runtime Emitter</div>
+        <div class="an-t">Compile Once &amp; Cache</div>
+        <p class="an-d">Translates the <code>Program</code> into a specialized straight-line kernel (~2 ms first run, 0 ms cached).</p>
+      </div>
+    </div>
+
+    <div class="arch-branches">
+      <div class="arch-b metal">
+        <h3>Apple Silicon (Metal JIT)</h3>
+        <p>Emits Metal Shading Language from <code>metal_jit.mojo</code> + wraps host columns in-place via <code>newBufferWithBytesNoCopy</code> (zero copy, zero extra RAM).</p>
+        <div class="meta">mojo/omxcore/metal_jit.mojo · c/omx_metal_jit.m</div>
+      </div>
+      <div class="arch-b cuda">
+        <h3>NVIDIA CUDA (PTX JIT)</h3>
+        <p>Pure Mojo in <code>cuda_jit.mojo</code> emits PTX 7.0 (<code>sm_80</code>) text directly into <code>cuModuleLoadData</code> — hardware registers, short-circuiting, warp shuffles.</p>
+        <div class="meta">mojo/omxcore/cuda_jit.mojo · zero C/C++</div>
+      </div>
+      <div class="arch-b cpu">
+        <h3>Automatic Safe Fallback</h3>
+        <p>Any query using an unsupported opcode, string regex, or overflow path falls back silently to AOT GPU or Mojo SIMD CPU with bit-exact parity.</p>
+        <div class="meta">Zero SQL regressions · 100% DuckDB parity</div>
+      </div>
+    </div>
+  </div>
+
+  <h2>4. Why don't DuckDB, Polars, Velox, or cuDF do this?</h2>
+  <p>It's a fair question: can't those engines just write C interfaces and emit CUDA, Metal, and Vulkan too? Technically, yes — nothing in physics stops them. The reason they end up <strong>retrofitting</strong> GPUs instead of building one native CPU+GPU engine comes down to four structural walls they inherited before GPUs mattered for laptops and local analytics.</p>
+
+  <div class="why-grid">
+    <div class="why-card">
+      <div class="wn">Wall 01 · Execution model</div>
+      <h3>Vectorized CPU chunks fight GPU occupancy</h3>
+      <p>DuckDB, Polars, and Velox were architected around <strong>CPU L1-cache vectors</strong> (2,048 rows at a time) flowing through pre-compiled C++ or Rust operators. That design is phenomenal on CPUs — tiny binaries, zero compile latency — but 2,048 rows can't saturate a GPU with 10,000+ threads. Retrofitting a GPU means buffering millions of rows and materializing intermediate columns between separate kernels (cuDF), throwing away the fusion win.</p>
+    </div>
+    <div class="why-card">
+      <div class="wn">Wall 02 · Two-world language split</div>
+      <h3>C++ / Rust host vs. CUDA / Metal / Vulkan kernels</h3>
+      <p>Every SQL engine has subtle rules: exact 128-bit decimals, null bitmaps, dictionary strings, date epochs, signed overflow checks. In a C++ or Rust engine, putting a GPU underneath means maintaining a second (or third) universe of types and kernels in CUDA, Metal, and Vulkan. Polars solved this by outsourcing GPU execution to NVIDIA's <strong>cuDF</strong> — a separate multi-hundred-engineer library that ships gigabytes of binaries and runs only on NVIDIA.</p>
+    </div>
+    <div class="why-card">
+      <div class="wn">Wall 03 · The runtime compiler tax</div>
+      <h3>LLVM / NVRTC / SPIR-V bloat vs. tiny PTX/MSL</h3>
+      <p>When C++ engines try runtime GPU compilation, they usually embed LLVM/Clang or NVIDIA's <code>libnvrtc</code> — adding hundreds of megabytes, 50–300 ms compile stalls, and brittle CUDA toolkit version mismatches. Vulkan/SPIR-V adds another layer of driver quirks and still cannot give you Apple's zero-copy Metal unified memory. Because omxcore's <code>Program</code> IR is tiny (~25 opcodes over compact ints), emitting PTX 7.0 or Metal directly takes ~500 lines of Mojo with <strong>zero external compiler SDKs</strong>.</p>
+    </div>
+    <div class="why-card">
+      <div class="wn">Wall 04 · Business gravity</div>
+      <h3>Incentives shape the architecture</h3>
+      <p><strong>NVIDIA</strong> funds cuDF, Polars GPU, and Velox GPU integrations — their job is making datacenter CUDA fly, with zero incentive to unlock an Apple M4 laptop's unified memory. <strong>DuckDB Labs</strong> wins on zero-dependency, single-binary CPU portability (even running inside WebAssembly in a browser), where GPU codegen would dilute their core mission. Neither has a reason to unify CPU, NVIDIA, and Apple Silicon inside one 13 MB engine.</p>
+    </div>
+  </div>
+
+  <div class="card" style="margin: 22px 0">
+    <div class="card-h">How the engines compare at the GPU seam</div>
+    <div class="card-b" style="padding: 4px 0; overflow-x: auto;">
+      <table class="cmp-tbl">
+        <thead>
+          <tr>
+            <th>Engine</th>
+            <th>Core architecture</th>
+            <th>How GPU works today</th>
+            <th>Apple Silicon GPU?</th>
+            <th>Runtime footprint</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>DuckDB</td>
+            <td>Vectorized C++ (2,048-row chunks)</td>
+            <td>CPU-only core; external GPU projects (e.g. Sirius) bolt on libcudf</td>
+            <td>No (CPU only)</td>
+            <td>~60 MB (CPU)</td>
+          </tr>
+          <tr>
+            <td>Polars</td>
+            <td>Vectorized Rust + Apache Arrow</td>
+            <td>Delegates eligible plans to NVIDIA <code>cudf-polars</code></td>
+            <td>No (NVIDIA CUDA only)</td>
+            <td>~100 MB + multi-GB cuDF</td>
+          </tr>
+          <tr>
+            <td>Velox</td>
+            <td>Vectorized C++ execution library</td>
+            <td>Experimental CUDA/cuDF operator swaps (Meta / NVIDIA)</td>
+            <td>No (NVIDIA CUDA only)</td>
+            <td>Heavy C++ / CUDA stack</td>
+          </tr>
+          <tr>
+            <td>RAPIDS cuDF</td>
+            <td>Pre-compiled CUDA operator library</td>
+            <td>One kernel launch per op (or libcudf AST interpreter)</td>
+            <td>No (NVIDIA CUDA only)</td>
+            <td>Multi-GB CUDA wheels</td>
+          </tr>
+          <tr class="hl">
+            <td>omxcore</td>
+            <td>Mojo CPU SIMD + flat <code>Program</code> IR</td>
+            <td>Mojo compiles query <code>Program</code> once into straight-line PTX / Metal</td>
+            <td><strong>Yes — zero-copy unified memory</strong></td>
+            <td><strong>~13 MB single binary</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="src note">Why omxcore feels native rather than retrofitted: compact columnar storage + one tiny IR designed from day one to compile to both CPU SIMD and GPU registers.</div>
+  </div>
+
+  <h2>5. Honest scope &amp; what comes next</h2>
+  <ul>
+    <li><strong>What uses the JIT today (Wave 7A + 7B):</strong> Single-table scans, complex <code>WHERE</code> filters, arithmetic expressions, global aggregations (like TPC-H Q6), and dense grouped aggregations up to 4,096 groups (like TPC-H Q1) on both Apple Silicon and NVIDIA GPUs.</li>
+    <li><strong>What's next (Wave 7C):</strong> Extending the exact same PTX / Metal JIT path to multi-table fused joins so star-schema queries on M4 and RTX 3090 get the same register-resident speedup.</li>
+    <li><strong>Upstream Modular watch list:</strong> We track three Mojo/MAX gaps in <code>docs/lessons.md</code> — native Apple unified-memory zero-copy in <code>DeviceContext</code>, macOS 26 <code>MTLCompilerService</code> stability on large AOT Metal shaders, and a native runtime GPU JIT API — so we can retire <code>c/omx_metal_jit.m</code> as soon as Modular ships them.</li>
+  </ul>
+
+  <div class="foot-links">
+    <a href="index.html">← Home</a> ·
+    <a href="engine.html">The engine</a> ·
+    <a href="how-it-got-fast.html">How it got fast (CPU)</a> ·
+    <a href="auto-mode.html">CPU or GPU (AUTO)</a> ·
+    <a href="internals.html">Internals</a>
+  </div>
+</main>
+</div>
+
+<script>
+(function() {
+  const SCENARIOS = {
+    reject: {
+      headline: "Row #17: discount = 0.02 (fails filter — 98% of rows look like this)",
+      maxTicks: 12,
+      nowDoneTick: 3,
+      before: [
+        { line: 0, stage: "loop", loop: "pc=0 fetch", smem: "regs[] empty", dram: "acc[] idle", ops: 1, mem: 0, text: "Loop pc=0: fetch LOADI (discount) bytecode from prog[]" },
+        { line: 3, stage: "smem", loop: "LOADI switch", smem: "write regs[0]=0.02", dram: "acc[] idle", ops: 3, mem: 2, text: "Loads discount from DRAM, writes it into shared-mem regs[0]" },
+        { line: 5, stage: "smem", loop: "ICMP switch", smem: "read+write regs[1]=0", dram: "acc[] idle", ops: 5, mem: 4, text: "Reads regs[0], checks >= 0.05 (FALSE), writes regs[1]=0" },
+        { line: 0, stage: "loop", loop: "pc=3 fetch", smem: "regs[1]=0 (unused)", dram: "acc[] idle", ops: 6, mem: 4, text: "No short-circuit! Keeps looping to load shipdate anyway…" },
+        { line: 3, stage: "smem", loop: "LOADI switch", smem: "write regs[2]=1994", dram: "acc[] idle", ops: 8, mem: 6, text: "Wasted DRAM load of shipdate → writes to regs[2]" },
+        { line: 5, stage: "smem", loop: "ICMP switch", smem: "read+write regs[3]=1", dram: "acc[] idle", ops: 10, mem: 8, text: "Compares shipdate >= 1994 even though row already failed" },
+        { line: 7, stage: "smem", loop: "AND switch", smem: "regs[4] = 0 & 1 = 0", dram: "acc[] idle", ops: 12, mem: 11, text: "Combines boolean flags in scratchpad: regs[4] = FALSE" },
+        { line: 3, stage: "smem", loop: "LOADI switch", smem: "write regs[5]=price", dram: "acc[] idle", ops: 14, mem: 13, text: "Still loads price column into scratchpad regs[5]!" },
+        { line: 1, stage: "loop", loop: "pc=8 fetch", smem: "regs[5]=42500", dram: "acc[] idle", ops: 16, mem: 14, text: "Fetches MUL & predicate-mask instructions in loop" },
+        { line: 5, stage: "smem", loop: "MUL switch", smem: "regs[6]=price*disc", dram: "acc[] idle", ops: 18, mem: 17, text: "Multiplies price * discount in scratchpad (about to discard!)" },
+        { line: 8, stage: "loop", loop: "ACC_ADD check", smem: "read regs[4]==0", dram: "acc[] checked", ops: 20, mem: 18, text: "Checks predicate regs[4]==0 — finally skips accumulating" },
+        { line: 9, stage: "dram", loop: "row done", smem: "18 scratch trips", dram: "acc[] untouched", ops: 22, mem: 18, text: "Finished rejected row after 22 op/branch steps & 18 memory trips." }
+      ],
+      now: [
+        { line: 1, reg: "%r0 = 0.02", ops: 1, mem: 0, done: false, skipped: [], text: "Loads discount directly into hardware register %r0" },
+        { line: 2, reg: "%p0 = TRUE (<5)", ops: 2, mem: 0, done: false, skipped: [], text: "1-cycle register compare: 0.02 < 0.05 → predicate %p0 set" },
+        { line: 3, reg: "⚡ branch DONE", ops: 3, mem: 0, done: true, skipped: [4,5,6,7,8], text: "⚡ SHORT-CIRCUITED! Skipped loading shipdate & price completely!" },
+        { line: 9, reg: "✓ DONE (idle)", ops: 3, mem: 0, done: true, skipped: [4,5,6,7,8], text: "✓ Finished in 3 cycles — waiting while Before is still looping…" }
+      ]
+    },
+    pass: {
+      headline: "Row #42: discount = 0.06, shipdate = 1994-06-12 (passes filter — 2% of rows)",
+      maxTicks: 12,
+      nowDoneTick: 6,
+      before: [
+        { line: 0, stage: "loop", loop: "pc=0 fetch", smem: "regs[] empty", dram: "acc[] idle", ops: 1, mem: 0, text: "Loop pc=0: fetch LOADI (discount) bytecode" },
+        { line: 3, stage: "smem", loop: "LOADI switch", smem: "write regs[0]=0.06", dram: "acc[] idle", ops: 3, mem: 2, text: "Loads discount → writes into shared-mem regs[0]" },
+        { line: 5, stage: "smem", loop: "ICMP switch", smem: "regs[1]=1 (PASS)", dram: "acc[] idle", ops: 5, mem: 4, text: "Reads regs[0], checks 0.05..0.07 → writes regs[1]=1" },
+        { line: 3, stage: "smem", loop: "LOADI switch", smem: "write regs[2]=1994", dram: "acc[] idle", ops: 8, mem: 6, text: "Loops again: loads shipdate → writes regs[2]" },
+        { line: 5, stage: "smem", loop: "ICMP switch", smem: "regs[3]=1 (PASS)", dram: "acc[] idle", ops: 10, mem: 8, text: "Reads regs[2], checks >= 1994 → writes regs[3]=1" },
+        { line: 7, stage: "smem", loop: "AND switch", smem: "regs[4]=1 & 1 = 1", dram: "acc[] idle", ops: 12, mem: 11, text: "Reads regs[1] & regs[3], writes predicate regs[4]=1" },
+        { line: 3, stage: "smem", loop: "LOADI switch", smem: "write regs[5]=price", dram: "acc[] idle", ops: 14, mem: 13, text: "Loops again: loads price → writes regs[5]" },
+        { line: 1, stage: "loop", loop: "pc=7 fetch", smem: "regs[5]=42500", dram: "acc[] idle", ops: 16, mem: 14, text: "Fetches MUL opcode and dispatches switch branch" },
+        { line: 5, stage: "smem", loop: "MUL switch", smem: "regs[6]=2550", dram: "acc[] idle", ops: 18, mem: 17, text: "Reads regs[5] & regs[0], writes product to regs[6]" },
+        { line: 8, stage: "loop", loop: "ACC_ADD switch", smem: "read regs[6]=2550", dram: "load acc[0]", ops: 20, mem: 19, text: "Reads product from scratchpad, fetches acc[0] from DRAM" },
+        { line: 9, stage: "dram", loop: "DRAM write", smem: "regs[] done", dram: "acc[0] += 2550", ops: 21, mem: 21, text: "Spills updated accumulator acc[0] back out to slow DRAM!" },
+        { line: 9, stage: "dram", loop: "row done", smem: "19 scratch trips", dram: "2 DRAM spills", ops: 22, mem: 21, text: "Finished passing row after 22 op/branch steps & 21 memory trips." }
+      ],
+      now: [
+        { line: 1, reg: "%r0 = 0.06", ops: 1, mem: 0, done: false, skipped: [], text: "Loads discount into register %r0" },
+        { line: 2, reg: "%p0 = FALSE (ok)", ops: 2, mem: 0, done: false, skipped: [], text: "Register check passes (0.06 in 0.05..0.07) — keeps flying" },
+        { line: 4, reg: "%r1 = 1994-06-12", ops: 3, mem: 0, done: false, skipped: [], text: "Loads shipdate directly into register %r1" },
+        { line: 5, reg: "%p1 = FALSE (ok)", ops: 4, mem: 0, done: false, skipped: [], text: "Register check passes (>= 1994-01-01)" },
+        { line: 7, reg: "%r2 = 42500", ops: 5, mem: 0, done: false, skipped: [], text: "Loads price into register %r2 (zero scratchpad)" },
+        { line: 8, reg: "%acc += 2550", ops: 6, mem: 0, done: true, skipped: [], text: "Fused multiply-add right inside GPU register %acc (0 DRAM spills!)" },
+        { line: 9, reg: "✓ DONE (idle)", ops: 6, mem: 0, done: true, skipped: [], text: "✓ Finished in 6 register ops — waiting while Before spills to DRAM…" }
+      ]
+    }
+  };
+
+  let mode = "reject", tick = 5, playing = true, timer = null;
+  const $ = (id) => document.getElementById(id);
+
+  function render() {
+    const sc = SCENARIOS[mode];
+    const b = sc.before[Math.min(tick - 1, sc.before.length - 1)];
+    const n = sc.now[Math.min(tick - 1, sc.now.length - 1)];
+
+    $("tickBadge").textContent = `Tick ${tick} / ${sc.maxTicks}`;
+    $("raceHeadline").textContent = sc.headline;
+
+    document.querySelectorAll("#codeBefore .sim-cl").forEach((el) => {
+      el.classList.toggle("active-bad", Number(el.dataset.line) === b.line);
+    });
+    document.querySelectorAll("#codeNow .sim-cl").forEach((el) => {
+      const ln = Number(el.dataset.line);
+      el.classList.toggle("active-good", ln === n.line);
+      el.classList.toggle("skipped", n.skipped.includes(ln));
+    });
+
+    $("bStageLoop").className = "stage" + (b.stage === "loop" ? " hit-warn" : "");
+    $("bStageSmem").className = "stage" + (b.stage === "smem" ? " hit-bad" : "");
+    $("bStageDram").className = "stage" + (b.stage === "dram" ? " hit-bad" : "");
+    $("bValLoop").textContent = b.loop;
+    $("bValSmem").textContent = b.smem;
+    $("bValDram").textContent = b.dram;
+    $("bNarr").textContent = b.text;
+    $("bOps").textContent = b.ops;
+    $("bMem").textContent = b.mem;
+
+    const bDone = tick >= sc.maxTicks;
+    $("beforeStateTag").textContent = bDone ? "Finished (slow)" : "Looping…";
+    $("bDot").className = "sim-dot " + (bDone ? "done" : "bad");
+
+    $("nStageReg").className = "stage" + (n.done && tick > sc.nowDoneTick ? "" : " hit-good");
+    $("nValReg").textContent = n.reg;
+    $("nNarr").textContent = n.text;
+    $("nOps").textContent = n.ops;
+    $("nMem").textContent = n.mem;
+    $("nowStateTag").textContent = n.done ? (mode === "reject" ? "⚡ Short-circuited!" : "✓ Done in registers!") : "Flying…";
+    $("nDot").className = "sim-dot " + (n.done ? "done" : "good");
+
+    const nSteps = Math.min(tick, sc.nowDoneTick);
+    $("barBefore").style.width = Math.round((tick / sc.maxTicks) * 100) + "%";
+    $("barNow").style.width = Math.round((nSteps / sc.maxTicks) * 100) + "%";
+    $("statBefore").textContent = `${tick} / ${sc.maxTicks} ticks`;
+    $("statNow").textContent = n.done ? `✓ ${sc.nowDoneTick} ticks!` : `${nSteps} / ${sc.nowDoneTick} ticks`;
+  }
+
+  function stopTimer() {
+    if (timer) { clearInterval(timer); clearTimeout(timer); timer = null; }
+  }
+  function startTimer() {
+    stopTimer();
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      playing = false;
+      $("btnPlay").textContent = "▶ Play";
+      return;
+    }
+    timer = setInterval(() => {
+      const sc = SCENARIOS[mode];
+      if (tick >= sc.maxTicks) {
+        stopTimer();
+        timer = setTimeout(() => { tick = 1; render(); if (playing) startTimer(); }, 1800);
+      } else {
+        tick += 1;
+        render();
+      }
+    }, 950);
+  }
+
+  $("btnReject").addEventListener("click", () => {
+    mode = "reject"; tick = 1;
+    $("btnReject").classList.add("active"); $("btnPass").classList.remove("active");
+    render(); if (playing) startTimer();
+  });
+  $("btnPass").addEventListener("click", () => {
+    mode = "pass"; tick = 1;
+    $("btnPass").classList.add("active"); $("btnReject").classList.remove("active");
+    render(); if (playing) startTimer();
+  });
+  $("btnPlay").addEventListener("click", () => {
+    playing = !playing;
+    $("btnPlay").textContent = playing ? "⏸ Pause" : "▶ Play";
+    if (playing) startTimer(); else stopTimer();
+  });
+  $("btnStep").addEventListener("click", () => {
+    playing = false; stopTimer(); $("btnPlay").textContent = "▶ Play";
+    const sc = SCENARIOS[mode]; tick = tick >= sc.maxTicks ? 1 : tick + 1; render();
+  });
+  $("btnReset").addEventListener("click", () => {
+    tick = 1; render(); if (playing) startTimer();
+  });
+
+  render();
+  startTimer();
+})();
+</script>
+</body>
+</html>

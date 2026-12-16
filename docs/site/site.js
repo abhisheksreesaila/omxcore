@@ -6,6 +6,7 @@ if (location.hostname === "abhisheksreesaila.github.io") { location.replace("htt
 const PAGES = [
   ["story.html", "The story", "book", "Story"],
   ["engine.html", "Engine", "cpu"],
+  ["gpu-jit.html", "GPU JIT", "zap"],
   ["robotics.html", "Robotics", "bot"],   // the robotics section: robotics-*.html light this item too
   ["benchmarks.html", "Benchmarks", "chart"],
   ["auto-mode.html", "CPU or GPU", "zap"],
