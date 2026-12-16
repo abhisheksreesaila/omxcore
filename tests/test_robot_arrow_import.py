@@ -29,8 +29,8 @@ plugins' path into the engine.
 - F-247c: it is held by keeping the batch that brought it unreleased (not by moving the dictionary out: a producer may free
   a dictionary's buffers with its parent), shared by dictionary columns by reference count and released once on every path;
   hand-built arena producers (tests/arrow_arenas.py) read each batch's own words, a producer rewriting a kept batch's
-  offsets is refused (never read past what was checked), an already-released dictionary is refused, string_view
-  dictionaries (Polars' native export) are refused cleanly.
+  offsets is refused (never read past what was checked), an already-released dictionary is refused, and string_view (`vu`)
+  columns and dictionaries (Polars' native export) import cleanly (V1-003).
 Runs in both environments.
 """
 import ctypes as C
@@ -1116,16 +1116,17 @@ def test_an_already_released_dictionary_is_refused(lib, at):
     assert ts.batch_released == [1] * at and ts.released == 1, (ts.batch_released, ts.released)
 
 
-def test_string_view_dictionaries_are_refused_cleanly(lib):
-    """string_view (`vu`) is not imported, as a column or a dictionary's values (Polars' native stream exports categoricals so):
-    refused as unsupported naming the column, the stream released, and the same data as utf8 imports (D-W247c-4)."""
-    from omxcore.robot.errors import UnsupportedError
-    words = pa.array(["a", "b", "a"])
-    for t in (pa.table({"s": words.cast(pa.string_view()).dictionary_encode()}), pa.table({"s": words.cast(pa.string_view())})):
-        with pytest.raises(UnsupportedError, match="column `s`.*`vu` is not imported"):
-            roundtrip(lib, t)
+def test_string_view_and_dictionaries_import_cleanly(lib):
+    """V1-003: string_view (`vu`) imports cleanly both as a column and as a dictionary's values (including Polars native Categorical)."""
+    words = pa.array(["a", "b", "a", "longer_than_twelve_bytes_string", None, ""])
+    for t in (
+        pa.table({"s": words.cast(pa.string_view()).dictionary_encode()}),
+        pa.table({"s": words.cast(pa.string_view())}),
+    ):
+        assert roundtrip(lib, t).column("s").cast(pa.string()).to_pylist() == words.to_pylist()
     pl = pytest.importorskip("polars")
-    df = pl.DataFrame({"s": pl.Series(["a", "b", "a"], dtype=pl.Categorical)})
-    with pytest.raises(UnsupportedError, match="column `s`: a dictionary of `vu` is not imported"):
-        roundtrip(lib, df)
-    assert roundtrip(lib, df.to_arrow(compat_level=pl.CompatLevel.oldest())).column("s").cast(pa.string()).to_pylist() == ["a", "b", "a"]
+    df = pl.DataFrame({"s": pl.Series(["a", "b", "a", "more_than_12_bytes_word", None], dtype=pl.Categorical)})
+    assert roundtrip(lib, df).column("s").cast(pa.string()).to_pylist() == ["a", "b", "a", "more_than_12_bytes_word", None]
+    assert roundtrip(lib, df.to_arrow(compat_level=pl.CompatLevel.oldest())).column("s").cast(pa.string()).to_pylist() == [
+        "a", "b", "a", "more_than_12_bytes_word", None
+    ]

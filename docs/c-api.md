@@ -865,8 +865,7 @@ only because its batch is alive. What this asks of a producer: a kept batch's bu
 unreleased (the interface's immutability), and a dictionary's buffers live at least as long as its batch (they may be
 freed with it; a dictionary is never moved out of its batch). A producer that rewrites a kept batch's buffers is refused
 or read wrong, never read past what was checked: a word first looked up after its batch was checked is checked again.
-Dictionaries of `string_view` (`vu`: Polars' native export of a categorical) are refused as unsupported, like
-`string_view` columns: export Polars with `compat_level=pl.CompatLevel.oldest()` (utf8). A regrow's piece in flight must fit what is left; a column of 32 MB or more regrows 8x (its unwritten part is
+`string_view` (`vu`) columns and dictionaries of `string_view` (Polars' native export of strings and categoricals) are imported directly, with all variadic data buffers counted in the budget and slice amplification bounded. A regrow's piece in flight must fit what is left; a column of 32 MB or more regrows 8x (its unwritten part is
 address space only, never past the budget). An in-memory int64 table counts about 9.5 bytes a row (the engine's 9 and its largest batch).
 
 What the total cannot see is memory the producer keeps that no buffer of the batch in hand states, and the import's real

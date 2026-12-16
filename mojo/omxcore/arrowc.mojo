@@ -577,7 +577,7 @@ def column_data(t: SharedTable, c: Int) -> Int:
 #     boolean "b"                                                                                   BOOL
 #     date32 "tdD", date64 "tdm" (milliseconds, floored to days)                                    DATE
 #     decimal128 "d:P,S" (S 0 .. 18; a value past int64 makes the column wide, F-192)               DECIMAL
-#     utf8 "u", large_utf8 "U"; a dictionary of either over any integer index                       TEXT
+#     utf8 "u", large_utf8 "U", utf8_view "vu"; a dictionary of any of them over any integer index   TEXT
 #     fixed_size_list<float32 | float64, d> "+w:d"                                                  VECTOR (d)
 #     list / large_list<float32 | float64> "+l" / "+L" whose non-NULL rows all hold d values         VECTOR (d)
 #
@@ -677,6 +677,8 @@ comptime _F_DICT = 10
 comptime _F_FSL = 11
 comptime _F_LIST = 12
 comptime _F_TS = 13
+comptime _F_TEXT_VIEW = 14
+comptime _MAX_VIEW_BUFS = 1 << 20         # cap variadic data buffers on utf8_view so malformed n_buffers cannot spin
 
 
 def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
@@ -783,6 +785,14 @@ def _utf8_ok(p: Int, n: Int) -> Bool:
     """Whether the n bytes at p are well-formed UTF-8 (no overlong forms, no surrogates, nothing past U+10FFFF)."""
     var i = 0
     while i < n:
+        # Fast-path 8 ASCII bytes at a time
+        while i + 8 <= n:
+            var w = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+            if (w & 0x8080808080808080) != 0:
+                break
+            i += 8
+        if i >= n:
+            break
         var b = _u8(p + i)
         if b < 0x80:
             i += 1
@@ -819,10 +829,62 @@ def _utf8_ok(p: Int, n: Int) -> Bool:
 
 
 def _bytes_text(p: Int, n: Int) -> String:
-    var out = List[UInt8](capacity=n)
-    for i in range(n):
-        out.append(UInt8(_u8(p + i)))
-    return String(unsafe_from_utf8=Span(out))
+    if n <= 0:
+        return String()
+    var out = List[UInt8](unsafe_uninit_length=n)
+    unsafe_memcpy(dest=out.unsafe_ptr(), src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p), count=n)
+    var res = String(unsafe_from_utf8=Span(out))
+    _ = len(out)
+    return res^
+
+
+def _all_ascii(p: Int, n: Int) -> Bool:
+    """Fast 8-byte word check: True iff every byte in [p, p+n) has high bit 0 (guaranteed valid UTF-8 for any slice)."""
+    var i = 0
+    var acc: UInt64 = 0
+    while i + 8 <= n:
+        acc |= Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+        i += 8
+    if (acc & 0x8080808080808080) != 0:
+        return False
+    while i < n:
+        if (_u8(p + i) & 0x80) != 0:
+            return False
+        i += 1
+    return True
+
+
+def _raw_eq(a: Int, b: Int, n: Int) -> Bool:
+    """Fast inline byte equality without C PLT call overhead for short strings."""
+    var i = 0
+    while i + 8 <= n:
+        if Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=a + i)[] != Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b + i)[]:
+            return False
+        i += 8
+    while i < n:
+        if _u8(a + i) != _u8(b + i):
+            return False
+        i += 1
+    return True
+
+
+def _fnv1a_raw(p: Int, n: Int) -> UInt64:
+    """Fast 64-bit hash over raw bytes (8 bytes per step, then tail) with full SplitMix64 avalanche."""
+    var h: UInt64 = 0xCBF29CE484222325 ^ UInt64(n)
+    var i = 0
+    while i + 8 <= n:
+        var w = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+        h ^= w
+        h ^= h >> 33
+        h *= 0xFF51AFD7ED558CCD
+        i += 8
+    while i < n:
+        h = (h ^ UInt64(_u8(p + i))) * 0x100000001B3
+        i += 1
+    h ^= h >> 33
+    h *= 0xC4CEB9FE1A85EC53
+    h ^= h >> 33
+    return h
 
 
 def _shown(p: Int, n: Int) -> String:
@@ -857,6 +919,7 @@ struct _Spec(Copyable, Movable):
     var width: Int          # bytes a value (integers, an offsets buffer, a dictionary's index)
     var signed: Bool
     var text_wide: Bool     # large_utf8 (64-bit offsets): the text itself, or a dictionary's words
+    var text_view: Bool     # utf8_view ("vu"): the text itself, or a dictionary's words
     var f64: Bool           # a vector's child is float64
     var dim: Int            # a vector's width (0 while a list column has shown no row)
     var scale: Int
@@ -878,9 +941,15 @@ struct _Spec(Copyable, Movable):
     var h_data: Int
     var h_first: Int        # its words' bytes, checked: [h_first, h_last) of h_data
     var h_last: Int
+    var h_nbufs: Int        # for utf8_view dictionary: total n_buffers (>= 3)
+    var h_vptrs: List[Int]  # for utf8_view dictionary: snapshotted variadic data buffer pointers
+    var h_vlens: List[Int]  # for utf8_view dictionary: snapshotted variadic data buffer lengths
     var trusted: Bool       # checked whole in the batch in hand (a remap miss in a later batch re-checks its word, _dict_word)
     var remap: List[Int]
     var remap_cost: Float64
+    # Fast zero-alloc raw-byte interning cache for plain TEXT / TEXT_VIEW columns (rebuilt only on miss)
+    var intern_slots: List[Int32]
+    var intern_hashes: List[UInt64]
 
     def __init__(out self, name: String, fmt: String):
         self.name = name
@@ -889,6 +958,7 @@ struct _Spec(Copyable, Movable):
         self.width = 0
         self.signed = True
         self.text_wide = False
+        self.text_view = False
         self.f64 = False
         self.dim = 0
         self.scale = 0
@@ -905,9 +975,14 @@ struct _Spec(Copyable, Movable):
         self.h_data = 0
         self.h_first = 0
         self.h_last = 0
+        self.h_nbufs = 0
+        self.h_vptrs = List[Int]()
+        self.h_vlens = List[Int]()
         self.trusted = False
         self.remap = List[Int]()
         self.remap_cost = 0.0
+        self.intern_slots = List[Int32]()
+        self.intern_hashes = List[UInt64]()
 
 
 def _int_format(f: String, mut sp: _Spec) -> Bool:
@@ -971,11 +1046,12 @@ def _spec_of(schema: Int, i: Int, mut why: Int) raises -> _Spec:
             why = IMPORT_MALFORMED
             raise Error(what + ": a dictionary's index is an integer, not `" + f + "`")
         var df = _c_text_checked(_get(dict, _S_FORMAT), _MAX_FORMAT, what + ": its dictionary's format", why)
-        if df != "u" and df != "U":
+        if df != "u" and df != "U" and df != "vu":
             why = IMPORT_UNSUPPORTED
-            raise Error(what + ": a dictionary of `" + df + "` is not imported (TEXT takes a dictionary of utf8 or large_utf8)")
+            raise Error(what + ": a dictionary of `" + df + "` is not imported (TEXT takes a dictionary of utf8, large_utf8 or utf8_view)")
         sp.src = _F_DICT
         sp.text_wide = df == "U"
+        sp.text_view = df == "vu"
         sp.what_kid = what + "'s dictionary"
         return sp^
     if _int_format(f, sp):
@@ -1013,6 +1089,9 @@ def _spec_of(schema: Int, i: Int, mut why: Int) raises -> _Spec:
     elif f == "u" or f == "U":
         sp.src = _F_TEXT
         sp.text_wide = f == "U"
+    elif f == "vu":
+        sp.src = _F_TEXT_VIEW
+        sp.text_view = True
     elif f.startswith("d:"):
         var parts = String(f[byte=2:]).split(",")
         var ok = len(parts) == 2 or len(parts) == 3
@@ -1057,7 +1136,7 @@ def _add_column(mut t: Table, mut sp: _Spec, mut why: Int) raises:
         elif sp.src == _F_LIST:
             sp.col = t.add_vector_column(sp.name, 1)          # the width is set by the first row that has one
             t.cols[sp.col].dim = 0
-        elif sp.src == _F_TEXT or sp.src == _F_DICT:
+        elif sp.src == _F_TEXT or sp.src == _F_TEXT_VIEW or sp.src == _F_DICT:
             sp.col = t.add_column(sp.name, TEXT)
         elif sp.src == _F_F64:
             sp.col = t.add_column(sp.name, FLOAT)
@@ -1109,13 +1188,18 @@ struct _Node:
         if self.nulls < -1 or self.nulls > self.length:
             why = IMPORT_MALFORMED
             raise Error(what + ": null_count " + String(self.nulls) + " with length " + String(self.length))
-        if self.n_buffers != n_buffers:
+        if n_buffers < 0:
+            var need_min = -n_buffers
+            if self.n_buffers < need_min or self.n_buffers > _MAX_VIEW_BUFS:
+                why = IMPORT_MALFORMED
+                raise Error(what + ": n_buffers is " + String(self.n_buffers) + ", this type needs at least " + String(need_min))
+        elif self.n_buffers != n_buffers:
             why = IMPORT_MALFORMED
             raise Error(what + ": n_buffers is " + String(self.n_buffers) + ", this type has " + String(n_buffers))
         if self.n_children != n_children:
             why = IMPORT_MALFORMED
             raise Error(what + ": n_children is " + String(self.n_children) + ", this type has " + String(n_children))
-        if n_buffers > 0 and self.buffers == 0:
+        if self.n_buffers > 0 and self.buffers == 0:
             why = IMPORT_MALFORMED
             raise Error(what + ": its buffers array is NULL")
         if n_children > 0 and self.children == 0:
@@ -1194,6 +1278,92 @@ def _word_of(offs: Int, data: Int, wide: Bool, k: Int) -> String:
     return _bytes_text(data + a, Int(_int_at(offs, k + 1, w, True)) - a)
 
 
+def _view_data_meta(
+    nd: _Node, what: String, mut out_ptrs: List[Int], mut out_lens: List[Int], mut why: Int
+) raises -> Int:
+    """Reads and validates a utf8_view node's variadic data buffers and trailing int64 buffer lengths; returns total data bytes."""
+    var n_data = nd.n_buffers - 3
+    out_ptrs = List[Int](capacity=max(n_data, 0))
+    out_lens = List[Int](capacity=max(n_data, 0))
+    if n_data == 0:
+        return 0
+    var lens_buf = nd.buffer(nd.n_buffers - 1)
+    if lens_buf == 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": utf8_view has " + String(n_data) + " data buffers but its buffer-lengths buffer is NULL")
+    var total = 0
+    for bi in range(n_data):
+        var blen = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=lens_buf + 8 * bi)[])
+        if blen < 0 or blen > _MAX_LEN:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": utf8_view data buffer " + String(bi) + " length " + String(blen) + " out of range")
+        var bptr = nd.buffer(2 + bi)
+        if blen > 0 and bptr == 0:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": utf8_view data buffer " + String(bi) + " is NULL with length " + String(blen))
+        if blen > _MAX_LEN - total:
+            why = IMPORT_MALFORMED
+            raise Error(what + ": utf8_view total data buffer bytes exceed limit")
+        out_ptrs.append(bptr)
+        out_lens.append(blen)
+        total += blen
+    return total
+
+
+def _view_ok(views: Int, idx: Int, ptrs: List[Int], lens: List[Int], what: String, mut why: Int) raises:
+    """Validates one 16-byte Arrow string_view entry (inline <= 12B or variadic data buffer bounds + UTF-8)."""
+    var vp = views + 16 * idx
+    var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+    if vlen < 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": utf8_view length " + String(vlen) + " is negative")
+    if vlen > IMPORT_MAX_WORD:
+        why = IMPORT_UNSUPPORTED
+        raise Error(what + ": a text value of " + String(vlen) + " bytes (at most " + String(IMPORT_MAX_WORD) + ")")
+    if vlen <= 12:
+        if not _utf8_ok(vp + 4, vlen):
+            why = IMPORT_MALFORMED
+            raise Error(what + ": a text value is not UTF-8")
+        return
+    var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
+    var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+    if bi < 0 or bi >= len(ptrs):
+        why = IMPORT_MALFORMED
+        raise Error(what + ": utf8_view buffer index " + String(bi) + " out of range (have " + String(len(ptrs)) + ")")
+    if bo < 0 or vlen > lens[bi] or bo > lens[bi] - vlen:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": utf8_view slice [" + String(bo) + ", +" + String(vlen) + ") exceeds data buffer " + String(bi) + " length " + String(lens[bi]))
+    var dp = ptrs[bi]
+    if dp == 0:
+        why = IMPORT_MALFORMED
+        raise Error(what + ": utf8_view data buffer " + String(bi) + " is NULL")
+    if not _utf8_ok(dp + bo, vlen):
+        why = IMPORT_MALFORMED
+        raise Error(what + ": a text value is not UTF-8")
+
+
+def _view_slice_bufs(views: Int, idx: Int, bufs: Int) -> Tuple[Int, Int]:
+    """Returns (byte_ptr, byte_len) for validated utf8_view entry `idx` using the ArrowArray's buffers pointer."""
+    var vp = views + 16 * idx
+    var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+    if vlen <= 12:
+        return (vp + 4, vlen)
+    var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
+    var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+    return (_get(bufs, 2 + bi) + bo, vlen)
+
+
+def _view_slice_ptrs(views: Int, idx: Int, ptrs: List[Int]) -> Tuple[Int, Int]:
+    """Returns (byte_ptr, byte_len) for validated utf8_view entry `idx` using snapshotted data buffer pointers."""
+    var vp = views + 16 * idx
+    var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+    if vlen <= 12:
+        return (vp + 4, vlen)
+    var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
+    var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+    return (ptrs[bi] + bo, vlen)
+
+
 def _push_wide(mut t: Table, c: Int, lo: Int64, hi: Int64, valid: Bool):
     """A DECIMAL value of 128 bits: the column becomes wide (F-192: `high` one a row) on the first that int64 cannot hold (its
     `high` then reserved at `values`' capacity, grown with it after: counted with the rows, _row_bytes)."""
@@ -1260,6 +1430,42 @@ def _same_bytes(sp: _Spec, d: _Node, dvalid: Int, dw: Int) -> Bool:
     return True
 
 
+def _same_place_view(sp: _Spec, d: _Node, dvalid: Int, vptrs: List[Int], vlens: List[Int]) -> Bool:
+    if (sp.held == 0 or sp.h_len != d.length or sp.h_off != d.offset or sp.h_valid != dvalid or
+            sp.h_offs != d.buffer(1) or sp.h_nbufs != d.n_buffers or len(sp.h_vptrs) != len(vptrs)):
+        return False
+    for i in range(len(vptrs)):
+        if sp.h_vptrs[i] != vptrs[i] or sp.h_vlens[i] != vlens[i]:
+            return False
+    return True
+
+
+def _hold_dict_view(
+    mut sp: _Spec, d: _Node, dvalid: Int, var vptrs: List[Int], var vlens: List[Int], mut bud: _Budget, mut why: Int
+) raises:
+    _drop_held(sp, bud)
+    var n = d.length
+    var rb = Float64(n) * 8.0
+    if bud.over(rb):
+        bud.refuse(sp.what + "'s dictionary of " + String(n) + " words (its remap, kept with it)", rb, why)
+    sp.held = d.addr
+    sp.keep = _KEEP_IN_HAND
+    sp.h_len = n
+    sp.h_off = d.offset
+    sp.h_valid = dvalid
+    sp.h_offs = d.buffer(1)
+    sp.h_data = 0
+    sp.h_first = 0
+    sp.h_last = 0
+    sp.h_nbufs = d.n_buffers
+    sp.h_vptrs = vptrs^
+    sp.h_vlens = vlens^
+    sp.trusted = True
+    sp.remap = List[Int](length=n, fill=-1)
+    sp.remap_cost = rb
+    bud.used += rb
+
+
 def _hold_dict(mut sp: _Spec, d: _Node, dvalid: Int, first: Int, last: Int, mut bud: _Budget, mut why: Int) raises:
     """Dictionary `d` (just checked whole, its words' bytes [first, last)) held as the column's (F-247c): the batch in hand
     that brought it is kept unreleased once it is copied (the C Data Interface lets a consumer move a batch's top struct, not
@@ -1305,6 +1511,9 @@ def _drop_held(mut sp: _Spec, mut bud: _Budget):
         _let_go(sp.keep, bud)
     sp.held = 0
     sp.keep = 0
+    sp.h_nbufs = 0
+    sp.h_vptrs = List[Int]()
+    sp.h_vlens = List[Int]()
     sp.trusted = False
     sp.remap = List[Int]()
     bud.used -= sp.remap_cost
@@ -1338,11 +1547,16 @@ def _keep_or_release(mut specs: List[_Spec], a: Int, mut bud: _Budget) raises:
 
 
 def _dict_word(sp: _Spec, k: Int, mut why: Int) raises -> String:
-    """Word k of the held dictionary. Checked whole when it arrived; looked up in a later batch (a remap miss) its offsets are
+    """Word k of the held dictionary. Checked whole when it arrived; looked up in a later batch (a remap miss) its offsets/views are
     checked again inside the checked bytes and its text again as UTF-8 (F-247c: a producer that rewrites a kept batch's
     buffers breaks the interface's immutability, and is then refused or read wrong, never read outside what was checked)."""
-    var w = 8 if sp.text_wide else 4
     var at = sp.h_off + k
+    if sp.text_view:
+        if not sp.trusted:
+            _view_ok(sp.h_offs, at, sp.h_vptrs, sp.h_vlens, sp.what_kid, why)
+        var sl = _view_slice_ptrs(sp.h_offs, at, sp.h_vptrs)
+        return _bytes_text(sl[0], sl[1])
+    var w = 8 if sp.text_wide else 4
     if not sp.trusted:
         var lo = Int(_int_at(sp.h_offs, at, w, True))
         var hi = Int(_int_at(sp.h_offs, at + 1, w, True))
@@ -1390,6 +1604,8 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
         nb = 0
     elif src == _F_TEXT:
         nb = 3
+    elif src == _F_TEXT_VIEW:
+        nb = -3
     elif src == _F_FSL:
         nb = 1
         nk = 1
@@ -1406,56 +1622,168 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
         var w = 8 if sp.text_wide else 4
         var offs = nd.buffer(1)
         var last = _offsets(offs, w, base, n, _MAX_LEN, what, why)
-        var tbytes = last - Int(_int_at(offs, base, w, True))
+        var first = Int(_int_at(offs, base, w, True))
+        var tbytes = last - first
         _batch_bytes(bud, sp, tbytes, vbytes + (base + n + 1) * w + last, "", " text bytes (with offsets and validity)", batch, why)
         var data = nd.data(2, tbytes, what, why)
+        if valid == 0 and tbytes <= IMPORT_MAX_WORD and (tbytes == 0 or _all_ascii(data + first, tbytes)):
+            return
         for i in range(n):
             if valid == 0 or _bit_at(valid, base + i):
                 _word_ok(offs, data, sp.text_wide, base + i, what, why)
         return
+    if src == _F_TEXT_VIEW:
+        var views = nd.data(1, n, what, why)
+        var vptrs = List[Int]()
+        var vlens = List[Int]()
+        var dtotal = _view_data_meta(nd, what, vptrs, vlens, why)
+        _batch_bytes(bud, sp, dtotal, vbytes + (base + n) * 16 + len(vlens) * 8 + dtotal, "", " utf8_view bytes (with views, lengths and validity)", batch, why)
+        # Lazy per-buffer whole-buffer UTF-8 cache (-1: unchecked, 0: contains non-UTF-8 gap bytes, 2: entire buffer is valid UTF-8).
+        # If the entire buffer is valid UTF-8, any subslice [bo, bo+vlen) is valid UTF-8 iff neither start nor end splits a codepoint (O(1)!).
+        var data_utf8 = List[Int8](length=len(vptrs), fill=-1)
+        var data_hits = List[Int](length=len(vptrs), fill=0)
+        # Cap actual bytes scanned by per-slice _utf8_ok when a buffer has non-UTF-8 gap bytes (data_utf8 == 0).
+        var max_scan = max(dtotal * 8, 64 << 20)
+        var scanned = 0
+        for i in range(n):
+            if valid != 0 and not _bit_at(valid, base + i):
+                continue
+            var vp = views + 16 * (base + i)
+            var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+            if vlen >= 0 and vlen <= 12:
+                if vlen == 0 or _all_ascii(vp + 4, vlen):
+                    continue
+                _view_ok(views, base + i, vptrs, vlens, what, why)
+                continue
+            if vlen > 12 and vlen <= IMPORT_MAX_WORD:
+                var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
+                var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+                if bi >= 0 and bi < len(vptrs) and bo >= 0 and vlen <= vlens[bi] and bo <= vlens[bi] - vlen and vptrs[bi] != 0:
+                    data_hits[bi] += 1
+                    if data_utf8[bi] == -1 and (data_hits[bi] >= 64 or vlen * 8 >= vlens[bi]):
+                        data_utf8[bi] = Int8(2) if (vlens[bi] == 0 or _utf8_ok(vptrs[bi], vlens[bi])) else Int8(0)
+                    if data_utf8[bi] == 2:
+                        var end_off = bo + vlen
+                        if (_u8(vptrs[bi] + bo) & 0xC0) != 0x80 and (end_off == vlens[bi] or (_u8(vptrs[bi] + end_off) & 0xC0) != 0x80):
+                            continue
+                        why = IMPORT_MALFORMED
+                        raise Error(what + ": a text value is not UTF-8")
+                    if vlen > max_scan - scanned:
+                        why = IMPORT_MALFORMED
+                        raise Error(what + ": utf8_view UTF-8 scan exceeds amplification cap (" + String(max_scan) + " bytes across " + String(dtotal) + " bytes of data buffers)")
+                    scanned += vlen
+                    if _utf8_ok(vptrs[bi] + bo, vlen):
+                        continue
+            _view_ok(views, base + i, vptrs, vlens, what, why)
+        return
     if src == _F_DICT:
         var idx = nd.data(1, n, what, why)
-        var d = _Node(nd.dictionary, sp.what_kid, 3, 0, why)
-        var dw = 8 if sp.text_wide else 4
+        var d = _Node(nd.dictionary, sp.what_kid, -3 if sp.text_view else 3, 0, why)
         if d.length > IMPORT_MAX_ROWS:
             why = IMPORT_MALFORMED
             raise Error(what + "'s dictionary holds " + String(d.length) + " words (at most " + String(IMPORT_MAX_ROWS) + ")")
         if _get(nd.dictionary, _A_RELEASE) == 0:
             why = IMPORT_MALFORMED
             raise Error(sp.what_kid + " is released (its release callback is NULL)")
-        var doffs = d.buffer(1)
         var dvalid = d.validity(sp.what_kid, why)
         sp.trusted = False                                 # set again when this batch's dictionary is checked whole
-        # F-247c: the held dictionary (its batch kept unreleased) handed again, told by its addresses: O(1), no check, no
-        # count (its kept batch is counted). Any other is counted with the batch and checked whole unless it holds the held
-        # one's words at other addresses (compared byte for byte); checked, it becomes the held one and its batch is kept.
-        if not _same_place(sp, d, dvalid):
-            var dheld = (d.offset + d.length + 1) * dw + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
-            if bud.over(Float64(dheld) + Float64(d.length) * 8.0):        # and room for its remap
-                bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
-                           Float64(dheld) + Float64(d.length) * 8.0, why)
-            bud.used += Float64(dheld)
-            bud.batch += Float64(dheld)
-            if doffs == 0:
-                why = IMPORT_MALFORMED
-                raise Error(sp.what_kid + ": its offsets buffer is NULL")
-            var same = False                               # the held one's words at other addresses
-            if sp.held != 0 and d.length == sp.h_len and (d.buffer(2) != 0 or d.length == 0):
-                same = _same_bytes(sp, d, dvalid, dw)
-            var dlast: Int
-            if same:                                       # its offsets and words are the ones checked: valid
-                dlast = sp.h_last
-            else:
-                dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
-            var dfirst = Int(_int_at(doffs, d.offset, dw, True))
-            _batch_bytes(bud, sp, dlast - dfirst, dlast, "dictionary's ", " text bytes", batch, why)
-            var ddata = d.data(2, d.length, sp.what_kid, why)
-            if not same:
+        if sp.text_view:
+            var vptrs = List[Int]()
+            var vlens = List[Int]()
+            var dtotal = _view_data_meta(d, sp.what_kid, vptrs, vlens, why)
+            if not _same_place_view(sp, d, dvalid, vptrs, vlens):
+                var dheld = (d.offset + d.length) * 16 + len(vlens) * 8 + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
+                if bud.over(Float64(dheld) + Float64(d.length) * 8.0):
+                    bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
+                               Float64(dheld) + Float64(d.length) * 8.0, why)
+                bud.used += Float64(dheld)
+                bud.batch += Float64(dheld)
+                _batch_bytes(bud, sp, dtotal, dtotal, "dictionary's ", " utf8_view data bytes", batch, why)
+                var dviews = d.data(1, d.length, sp.what_kid, why)
+                var d_utf8 = List[Int8](length=len(vptrs), fill=-1)
+                var d_hits = List[Int](length=len(vptrs), fill=0)
+                var dmax_scan = max(dtotal * 8, 64 << 20)
+                var dscanned = 0
                 for k in range(d.length):
-                    if dvalid == 0 or _bit_at(dvalid, d.offset + k):
-                        _word_ok(doffs, ddata, sp.text_wide, d.offset + k, sp.what_kid, why)
-                _hold_dict(sp, d, dvalid, dfirst, dlast, bud, why)
+                    if dvalid != 0 and not _bit_at(dvalid, d.offset + k):
+                        continue
+                    var dvp = dviews + 16 * (d.offset + k)
+                    var dvlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=dvp)[])
+                    if dvlen >= 0 and dvlen <= 12:
+                        if dvlen == 0 or _all_ascii(dvp + 4, dvlen):
+                            continue
+                    elif dvlen > 12 and dvlen <= IMPORT_MAX_WORD:
+                        var dbi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=dvp + 8)[])
+                        var dbo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=dvp + 12)[])
+                        if dbi >= 0 and dbi < len(vptrs) and dbo >= 0 and dvlen <= vlens[dbi] and dbo <= vlens[dbi] - dvlen and vptrs[dbi] != 0:
+                            d_hits[dbi] += 1
+                            if d_utf8[dbi] == -1 and (d_hits[dbi] >= 64 or dvlen * 8 >= vlens[dbi]):
+                                d_utf8[dbi] = Int8(2) if (vlens[dbi] == 0 or _utf8_ok(vptrs[dbi], vlens[dbi])) else Int8(0)
+                            if d_utf8[dbi] == 2:
+                                var dend_off = dbo + dvlen
+                                if (_u8(vptrs[dbi] + dbo) & 0xC0) != 0x80 and (dend_off == vlens[dbi] or (_u8(vptrs[dbi] + dend_off) & 0xC0) != 0x80):
+                                    continue
+                                why = IMPORT_MALFORMED
+                                raise Error(sp.what_kid + ": a text value is not UTF-8")
+                            if dvlen > dmax_scan - dscanned:
+                                why = IMPORT_MALFORMED
+                                raise Error(sp.what_kid + ": utf8_view dictionary UTF-8 scan exceeds amplification cap (" + String(dmax_scan) + " bytes)")
+                            dscanned += dvlen
+                            if _utf8_ok(vptrs[dbi] + dbo, dvlen):
+                                continue
+                    _view_ok(dviews, d.offset + k, vptrs, vlens, sp.what_kid, why)
+                _hold_dict_view(sp, d, dvalid, vptrs^, vlens^, bud, why)
+        else:
+            var dw = 8 if sp.text_wide else 4
+            var doffs = d.buffer(1)
+            # F-247c: the held dictionary (its batch kept unreleased) handed again, told by its addresses: O(1), no check, no
+            # count (its kept batch is counted). Any other is counted with the batch and checked whole unless it holds the held
+            # one's words at other addresses (compared byte for byte); checked, it becomes the held one and its batch is kept.
+            if not _same_place(sp, d, dvalid):
+                var dheld = (d.offset + d.length + 1) * dw + ((d.offset + d.length + 7) // 8 if dvalid != 0 else 0)
+                if bud.over(Float64(dheld) + Float64(d.length) * 8.0):        # and room for its remap
+                    bud.refuse(what + "'s dictionary of " + String(d.length) + " words in batch " + String(batch),
+                               Float64(dheld) + Float64(d.length) * 8.0, why)
+                bud.used += Float64(dheld)
+                bud.batch += Float64(dheld)
+                if doffs == 0:
+                    why = IMPORT_MALFORMED
+                    raise Error(sp.what_kid + ": its offsets buffer is NULL")
+                var same = False                               # the held one's words at other addresses
+                if sp.held != 0 and d.length == sp.h_len and (d.buffer(2) != 0 or d.length == 0):
+                    same = _same_bytes(sp, d, dvalid, dw)
+                var dlast: Int
+                if same:                                       # its offsets and words are the ones checked: valid
+                    dlast = sp.h_last
+                else:
+                    dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
+                var dfirst = Int(_int_at(doffs, d.offset, dw, True))
+                _batch_bytes(bud, sp, dlast - dfirst, dlast, "dictionary's ", " text bytes", batch, why)
+                var ddata = d.data(2, d.length, sp.what_kid, why)
+                if not same:
+                    for k in range(d.length):
+                        if dvalid == 0 or _bit_at(dvalid, d.offset + k):
+                            _word_ok(doffs, ddata, sp.text_wide, d.offset + k, sp.what_kid, why)
+                    _hold_dict(sp, d, dvalid, dfirst, dlast, bud, why)
         _batch_bytes(bud, sp, n, vbytes + (base + n) * sp.width, "", " dictionary indices (with validity)", batch, why)
+        if valid == 0 and sp.width == 4 and not sp.signed:
+            var p32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+            var lim = d.length
+            for i in range(n):
+                var k = Int(p32[i])
+                if k >= lim:
+                    why = IMPORT_MALFORMED
+                    raise Error(what + ": index " + String(k) + " is outside its dictionary's " + String(d.length) + " words")
+            return
+        if valid == 0 and sp.width == 4 and sp.signed:
+            var p32 = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+            var lim = d.length
+            for i in range(n):
+                var k = Int(p32[i])
+                if k < 0 or k >= lim:
+                    why = IMPORT_MALFORMED
+                    raise Error(what + ": index " + String(k) + " is outside its dictionary's " + String(d.length) + " words")
+            return
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
                 continue
@@ -1558,6 +1886,53 @@ def _keep_word(mut t: Table, c: Int, word: String, sp: _Spec, mut bud: _Budget, 
     return t.add_word(c, word)
 
 
+def _keep_word_raw(
+    mut t: Table, c: Int, p: Int, byte_len: Int, mut sp: _Spec, mut bud: _Budget, mut why: Int
+) raises -> Int:
+    """Zero-allocation raw-byte dictionary interning for TEXT / TEXT_VIEW columns."""
+    if len(sp.intern_slots) == 0:
+        sp.intern_slots = List[Int32](length=256, fill=0)
+    var h = _fnv1a_raw(p, byte_len)
+    var cap = len(sp.intern_slots)
+    var mask = cap - 1
+    var pos = Int(h) & mask
+    while True:
+        var slot = Int(sp.intern_slots[pos])
+        if slot == 0:
+            break
+        var code = slot - 1
+        if sp.intern_hashes[code] == h:
+            ref w = t.cols[c].dict[].words[code]
+            if w.byte_length() == byte_len:
+                if byte_len == 0 or _raw_eq(Int(w.unsafe_ptr()), p, byte_len):
+                    _ = w.byte_length()
+                    return code
+                _ = w.byte_length()
+        pos = (pos + 1) & mask
+    var b = Float64(2 * byte_len + WORD_COST)
+    if bud.over(b):
+        bud.refuse(sp.what + "'s new word of " + String(byte_len) + " bytes", b, why)
+    bud.used += b
+    var word = _bytes_text(p, byte_len)
+    var code = t.add_word(c, word)
+    while len(sp.intern_hashes) <= code:
+        sp.intern_hashes.append(0)
+    sp.intern_hashes[code] = h
+    if (code + 1) * 10 >= cap * 6:
+        var ncap = cap * 2
+        var nmask = ncap - 1
+        var nslots = List[Int32](length=ncap, fill=0)
+        for ci in range(len(sp.intern_hashes)):
+            var np = Int(sp.intern_hashes[ci]) & nmask
+            while nslots[np] != 0:
+                np = (np + 1) & nmask
+            nslots[np] = Int32(ci + 1)
+        sp.intern_slots = nslots^
+    else:
+        sp.intern_slots[pos] = Int32(code + 1)
+    return code
+
+
 def _valid_of(a: Int) -> Int:
     """An array's validity bitmap to read (0: every row valid), checked by _Node.validity when its batch arrived."""
     if _get(a, _A_N_BUFFERS) == 0 or _get(a, _A_NULL_COUNT) == 0:
@@ -1568,6 +1943,8 @@ def _valid_of(a: Int) -> Int:
 def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud: _Budget, mut why: Int) raises:
     """Rows [poff, poff + n) of column array `a` appended to the table (its lists grown already, _make_room): checked whole by
     _check_column when its batch arrived, so only the budget (new words, a dictionary's remap) can refuse here."""
+    if n == 0:
+        return
     var src = sp.src
     var c = sp.col
     if src == _F_NULL:
@@ -1580,17 +1957,167 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
     if src == _F_TEXT:
         var offs = _get(bufs, 1)
         var data = _get(bufs, 2)
+        var w = 8 if sp.text_wide else 4
+        if valid == 0:
+            var start = t.cols[c].row_count()
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+            for i in range(n):
+                var lo = Int(_int_at(offs, base + i, w, True))
+                var hi = Int(_int_at(offs, base + i + 1, w, True))
+                var code = _keep_word_raw(t, c, data + lo, hi - lo, sp, bud, why)
+                dst[i] = Int64(code)
+            t.cols[c].finish_dense_i64(start, n)
+            return
         for i in range(n):
-            if valid != 0 and not _bit_at(valid, base + i):
+            if not _bit_at(valid, base + i):
                 t.cols[c].push(0, False)
                 continue
-            var code = _keep_word(t, c, _word_of(offs, data, sp.text_wide, base + i), sp, bud, why)
+            var lo = Int(_int_at(offs, base + i, w, True))
+            var hi = Int(_int_at(offs, base + i + 1, w, True))
+            var code = _keep_word_raw(t, c, data + lo, hi - lo, sp, bud, why)
+            t.cols[c].push(Int64(code), True)
+        return
+    if src == _F_TEXT_VIEW:
+        var views = _get(bufs, 1)
+        # Open-addressed (ptr, len) -> code memo for out-of-line views (grows up to 262,144 slots so large Polars random gathers stay O(1)).
+        var mcap = 256
+        var mmask = mcap - 1
+        var mcount = 0
+        var mc_ptr = List[Int](length=mcap, fill=0)
+        var mc_len = List[Int32](length=mcap, fill=-1)
+        var mc_code = List[Int32](length=mcap, fill=-1)
+        if valid == 0:
+            var start = t.cols[c].row_count()
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+            for i in range(n):
+                var sl = _view_slice_bufs(views, base + i, bufs)
+                var code = 0
+                if sl[1] > 12:
+                    var mpos = Int(((UInt64(sl[0]) * 0x9E3779B97F4A7C15) ^ (UInt64(sl[1]) * 0xBF58476D1CE4E5B9)) >> 32) & mmask
+                    var hit = False
+                    while mc_len[mpos] >= 0:
+                        if mc_ptr[mpos] == sl[0] and Int(mc_len[mpos]) == sl[1]:
+                            code = Int(mc_code[mpos])
+                            hit = True
+                            break
+                        mpos = (mpos + 1) & mmask
+                    if not hit:
+                        code = _keep_word_raw(t, c, sl[0], sl[1], sp, bud, why)
+                        if mcount < 150_000:
+                            if (mcount + 1) * 10 >= mcap * 6 and mcap < 262_144:
+                                var ncap = mcap * 2
+                                var nmask = ncap - 1
+                                var np = List[Int](length=ncap, fill=0)
+                                var nl = List[Int32](length=ncap, fill=-1)
+                                var nc = List[Int32](length=ncap, fill=-1)
+                                for mi in range(mcap):
+                                    if mc_len[mi] >= 0:
+                                        var p2 = Int(((UInt64(mc_ptr[mi]) * 0x9E3779B97F4A7C15) ^ (UInt64(mc_len[mi]) * 0xBF58476D1CE4E5B9)) >> 32) & nmask
+                                        while nl[p2] >= 0:
+                                            p2 = (p2 + 1) & nmask
+                                        np[p2] = mc_ptr[mi]
+                                        nl[p2] = mc_len[mi]
+                                        nc[p2] = mc_code[mi]
+                                mc_ptr = np^
+                                mc_len = nl^
+                                mc_code = nc^
+                                mcap = ncap
+                                mmask = nmask
+                                mpos = Int(((UInt64(sl[0]) * 0x9E3779B97F4A7C15) ^ (UInt64(sl[1]) * 0xBF58476D1CE4E5B9)) >> 32) & mmask
+                                while mc_len[mpos] >= 0:
+                                    mpos = (mpos + 1) & mmask
+                            mc_ptr[mpos] = sl[0]
+                            mc_len[mpos] = Int32(sl[1])
+                            mc_code[mpos] = Int32(code)
+                            mcount += 1
+                else:
+                    code = _keep_word_raw(t, c, sl[0], sl[1], sp, bud, why)
+                dst[i] = Int64(code)
+            t.cols[c].finish_dense_i64(start, n)
+            return
+        for i in range(n):
+            if not _bit_at(valid, base + i):
+                t.cols[c].push(0, False)
+                continue
+            var sl = _view_slice_bufs(views, base + i, bufs)
+            var code = 0
+            if sl[1] > 12:
+                var mpos = Int(((UInt64(sl[0]) * 0x9E3779B97F4A7C15) ^ (UInt64(sl[1]) * 0xBF58476D1CE4E5B9)) >> 32) & mmask
+                var hit = False
+                while mc_len[mpos] >= 0:
+                    if mc_ptr[mpos] == sl[0] and Int(mc_len[mpos]) == sl[1]:
+                        code = Int(mc_code[mpos])
+                        hit = True
+                        break
+                    mpos = (mpos + 1) & mmask
+                if not hit:
+                    code = _keep_word_raw(t, c, sl[0], sl[1], sp, bud, why)
+                    if mcount < 150_000:
+                        if (mcount + 1) * 10 >= mcap * 6 and mcap < 262_144:
+                            var ncap = mcap * 2
+                            var nmask = ncap - 1
+                            var np = List[Int](length=ncap, fill=0)
+                            var nl = List[Int32](length=ncap, fill=-1)
+                            var nc = List[Int32](length=ncap, fill=-1)
+                            for mi in range(mcap):
+                                if mc_len[mi] >= 0:
+                                    var p2 = Int(((UInt64(mc_ptr[mi]) * 0x9E3779B97F4A7C15) ^ (UInt64(mc_len[mi]) * 0xBF58476D1CE4E5B9)) >> 32) & nmask
+                                    while nl[p2] >= 0:
+                                        p2 = (p2 + 1) & nmask
+                                    np[p2] = mc_ptr[mi]
+                                    nl[p2] = mc_len[mi]
+                                    nc[p2] = mc_code[mi]
+                            mc_ptr = np^
+                            mc_len = nl^
+                            mc_code = nc^
+                            mcap = ncap
+                            mmask = nmask
+                            mpos = Int(((UInt64(sl[0]) * 0x9E3779B97F4A7C15) ^ (UInt64(sl[1]) * 0xBF58476D1CE4E5B9)) >> 32) & mmask
+                            while mc_len[mpos] >= 0:
+                                mpos = (mpos + 1) & mmask
+                        mc_ptr[mpos] = sl[0]
+                        mc_len[mpos] = Int32(sl[1])
+                        mc_code[mpos] = Int32(code)
+                        mcount += 1
+            else:
+                code = _keep_word_raw(t, c, sl[0], sl[1], sp, bud, why)
             t.cols[c].push(Int64(code), True)
         return
     if src == _F_DICT:
         var idx = _get(bufs, 1)
         var doff = sp.h_off                                # the held dictionary: this batch's, or one with its words (_check_column)
         var dvalid = sp.h_valid
+        if valid == 0 and dvalid == 0:
+            var start = t.cols[c].row_count()
+            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+            if sp.width == 4 and not sp.signed:
+                var p32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+                for i in range(n):
+                    var k = Int(p32[i])
+                    var code = sp.remap[k]
+                    if code < 0:
+                        code = _keep_word(t, c, _dict_word(sp, k, why), sp, bud, why)
+                        sp.remap[k] = code
+                    dst[i] = Int64(code)
+            elif sp.width == 4 and sp.signed:
+                var p32 = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+                for i in range(n):
+                    var k = Int(p32[i])
+                    var code = sp.remap[k]
+                    if code < 0:
+                        code = _keep_word(t, c, _dict_word(sp, k, why), sp, bud, why)
+                        sp.remap[k] = code
+                    dst[i] = Int64(code)
+            else:
+                for i in range(n):
+                    var k = Int(_int_at(idx, base + i, sp.width, sp.signed))
+                    var code = sp.remap[k]
+                    if code < 0:
+                        code = _keep_word(t, c, _dict_word(sp, k, why), sp, bud, why)
+                        sp.remap[k] = code
+                    dst[i] = Int64(code)
+            t.cols[c].finish_dense_i64(start, n)
+            return
         for i in range(n):
             if valid != 0 and not _bit_at(valid, base + i):
                 t.cols[c].push(0, False)
@@ -1638,6 +2165,39 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
             col.push(0, True)
         return
     var data = _get(bufs, 1)
+    if valid == 0 and src != _F_DEC:
+        var start = t.cols[c].row_count()
+        var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+        if (src == _F_INT and sp.width == 8) or (src == _F_UINT and sp.width == 8) or src == _F_F64 or (src == _F_TS and sp.ts_mul == 1):
+            unsafe_memcpy(dest=dst, src=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=data + 8 * base), count=n)
+        elif src == _F_INT and sp.width == 4 or src == _F_DATE32:
+            var src32 = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=data + 4 * base)
+            for i in range(n):
+                dst[i] = Int64(src32[i])
+        elif src == _F_UINT and sp.width == 4:
+            var srcu32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=data + 4 * base)
+            for i in range(n):
+                dst[i] = Int64(srcu32[i])
+        elif src == _F_F32:
+            var srcf32 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=data + 4 * base)
+            for i in range(n):
+                dst[i] = Int64(Float64(srcf32[i]).to_bits())
+        elif src == _F_INT or src == _F_UINT:
+            for i in range(n):
+                dst[i] = _int_at(data, base + i, sp.width, src == _F_INT)
+        elif src == _F_BOOL:
+            for i in range(n):
+                dst[i] = Int64(1) if _bit_at(data, base + i) else Int64(0)
+        elif src == _F_DATE64:
+            var src64 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 8 * base)
+            for i in range(n):
+                dst[i] = src64[i] // 86400000
+        elif src == _F_TS:
+            var src64 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 8 * base)
+            for i in range(n):
+                dst[i] = src64[i] * sp.ts_mul
+        t.cols[c].finish_dense_i64(start, n)
+        return
     for i in range(n):
         var k = base + i
         if valid != 0 and not _bit_at(valid, k):

@@ -330,6 +330,38 @@ struct Column(Movable):
                 self.validity[i // 8] &= ~(UInt8(1) << UInt8(i % 8))
                 self.nulls += 1
 
+    def begin_dense_i64(mut self, n: Int) -> Int:
+        """Resizes 8-byte storage for `n` valid rows (no nulls) and returns the address of the first new Int64 slot.
+        Leaves rows [start, start + n) uninitialized until the caller fills them (safe on error only if the owning Table is dropped).
+        Caller must keep this Column alive (`_ = col.row_count()`) while writing and call `finish_dense_i64(start, n)` after."""
+        if self.storage_dt == COL_DT_U8 or self.storage_dt == COL_DT_I32:
+            self.widen_to_i64()
+        self.ndv_cache = -1
+        var start = len(self.values)
+        if len(self.validity) > 0:
+            var need_v = (start + n + 7) // 8
+            if len(self.validity) < need_v:
+                self.validity.resize(need_v, 0xFF)
+        self.values.resize(unsafe_uninit_length=start + n)
+        var addr = Int(self.values.unsafe_ptr() + start)
+        _ = len(self.values)
+        return addr
+
+    def finish_dense_i64(mut self, start: Int, n: Int):
+        """Updates `ordered_rows` monotonicity tracking after `begin_dense_i64(n)` has filled rows [start, start + n)."""
+        if self.ordered_rows != start or n <= 0:
+            if self.ordered_rows > start:
+                self.ordered_rows = -1
+            return
+        if start > 0 and self.values[start] < self.values[start - 1]:
+            self.ordered_rows = -1
+            return
+        for i in range(1, n):
+            if self.values[start + i] < self.values[start + i - 1]:
+                self.ordered_rows = -1
+                return
+        self.ordered_rows = start + n
+
     def ordered_state(self) -> Int:
         """1 when verified non-decreasing and null-free for every row in `values`, -1 when known unsorted or holding nulls, 0 when unchecked."""
         if self.nulls > 0 or self.ordered_rows == -1:
