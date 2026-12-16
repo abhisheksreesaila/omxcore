@@ -10,8 +10,9 @@ types behind handles and turns every raised error into a status code plus a mess
     omx_dataset a `Dataset` (robot/dataset.mojo, filled by robot/readers/lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
 
 Where it lives and how it is built: the kernels_aot/ libraries compile flat sources with `-I kernels_aot`; this one
-needs the package (`build/omxcore.mojoc`, vector / video / mp4), so it sits in mojo/capi/ and is built by
-`scripts/build_robot_capi.sh` into build/libomxcore_robot.so with the relocatable RUNPATH (`scripts/set_runpath.sh`).
+needs the package (`build/omxcore.mojoc`), so it sits in mojo/capi/libomxcore.mojo and is built by
+`scripts/build_capi.sh` into build/libomxcore.{so,dylib} (with `scripts/build_robot_capi.sh` symlinking
+build/libomxcore_robot.{so,dylib} for compatibility).
 Every `@export` function is defined in this file: a shared library that only re-imports @export functions exports
 nothing (docs/lessons.md).
 
@@ -41,19 +42,56 @@ from omxcore.planner import PlannerOptions
 from omxcore.query import CPU, GPU, AUTO
 from omxcore.asof import asof_windows
 from omxcore.sqlquery import sql, sql_params
-from omxcore.sql import parse_query, query_files, lower_ascii
-from omxcore.parquet import read_parquet, scan_parquet, ParquetScan, physical_memory
-from omxcore.csv import read_csv, CsvOptions
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
 from omxcore.robot.dataset import frames_that_fit
 from omxcore.robot.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
-                                  OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN, failure,
+                                  OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN,
                                   sql_failure, budget_hint)
-from _handles import (_I64, _U8, _owned, _c_string, _set_error, _runtime, _c_text,
-                      _put_box, _free_box, _set_failure, _record, _status_name, _HDR)
+from _handles import (_I64, _U8, _owned, _c_string, _set_error, _fail, _runtime, _c_text,
+                      _put_box, _free_box, _set_failure, _record, _status_name, _HDR, _copy_c_buf, _readable)
+from _core_impl import (
+    _Result,
+    _ResP,
+    _new_result,
+    _join_notes,
+    _map_c_device,
+    _col,
+    _rows_fit,
+    _load_query_files,
+    _device_info_impl,
+    _result_column_is_wide_impl,
+    _result_int64_impl,
+    _result_wide_int128_impl,
+    _read_parquet_impl,
+    _write_parquet_impl,
+    _scan_parquet_impl,
+    _scan_free_impl,
+    _scan_rows_impl,
+    _scan_columns_impl,
+    _device_table_from_result_impl,
+    _device_table_from_scan_impl,
+    _device_table_free_impl,
+    _device_table_rows_impl,
+    _device_table_bytes_impl,
+    _device_table_is_resident_impl,
+    _connect_impl,
+    _close_impl,
+    _conn_register_result_impl,
+    _conn_register_scan_impl,
+    _conn_register_device_table_impl,
+    _conn_register_parquet_impl,
+    _conn_register_arrow_stream_impl,
+    _conn_unregister_impl,
+    _conn_pin_impl,
+    _conn_unpin_impl,
+    _conn_is_pinned_impl,
+    _conn_sql_impl,
+    _conn_cancel_impl,
+)
 from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json)   # F-238
 
+comptime CORE_ABI_VERSION: Int32 = 1    # V1-002: unified core C-ABI version (`omx_abi_version`)
 comptime ABI_VERSION: Int32 = 2         # 2 (F-234): OMX_E_BUDGET / _MISMATCH / _PLUGIN, omx_status_name, omx_last_error_hint / _budget
 # the status codes (OMX_OK, OMX_E_*) are robot/errors.mojo's, imported above: one list for the engine and the header
 
@@ -64,6 +102,11 @@ comptime _MAX_ID = 1 << 31              # row and group ids are int32 inside the
 comptime _F32 = Pointer[Float32, MutUntrackedOrigin]
 comptime _F64 = Pointer[Float64, MutUntrackedOrigin]
 comptime _I32 = Pointer[Int32, MutUntrackedOrigin]
+
+
+@export
+def omx_abi_version() abi("C") -> Int32:
+    return CORE_ABI_VERSION
 
 
 @export
@@ -103,22 +146,153 @@ def omx_status_name(status: Int32) abi("C") -> Int:
     return _status_name(status)
 
 
-def _fail(e: Error, default: Int32, what: String = "") -> Int32:
-    """Records a raised error as the thread's last error and returns its status: the code of its prefix (`fail`), or `default`
-    for an error with none. The message is stored without the code (omx_status_name gives it), after `what: ` when given."""
-    var f = failure(e, default)
-    var m = f.message if what.byte_length() == 0 else what + ": " + f.message
-    return _set_failure(f.code, m, f.hint, f.needed, f.available, f.max_frames)
-
-
 @export
 def omx_gpu_available() abi("C") -> Int32:
     return 1 if gpu_available() else 0
 
 
 @export
+def omx_device_info(dst: Int, dst_bytes: Int) abi("C") -> Int:
+    """Copies GPU description ("<name> · <api>", or "" when no GPU) into dst; returns bytes needed including NUL."""
+    return _device_info_impl(dst, dst_bytes)
+
+
+@export
 def omx_nvdec_available() abi("C") -> Int32:
     return 1 if nvdec_available() else 0
+
+
+# ---- unified core: connections, catalog, pinning, Parquet & DeviceTable (V1-002) -----------------------------------
+
+
+@export
+def omx_read_parquet(path: Int, out_handle: Int) abi("C") -> Int32:
+    return _read_parquet_impl(path, out_handle)
+
+
+@export
+def omx_write_parquet(r: Int, path: Int) abi("C") -> Int32:
+    return _write_parquet_impl(r, path)
+
+
+@export
+def omx_scan_parquet(path: Int, out_handle: Int) abi("C") -> Int32:
+    return _scan_parquet_impl(path, out_handle)
+
+
+@export
+def omx_scan_free(s: Int) abi("C"):
+    _scan_free_impl(s)
+
+
+@export
+def omx_scan_rows(s: Int) abi("C") -> Int:
+    return _scan_rows_impl(s)
+
+
+@export
+def omx_scan_columns(s: Int) abi("C") -> Int:
+    return _scan_columns_impl(s)
+
+
+@export
+def omx_device_table_from_result(r: Int, out_handle: Int) abi("C") -> Int32:
+    return _device_table_from_result_impl(r, out_handle)
+
+
+@export
+def omx_device_table_from_scan(s: Int, out_handle: Int) abi("C") -> Int32:
+    return _device_table_from_scan_impl(s, out_handle)
+
+
+@export
+def omx_device_table_free(dt: Int) abi("C"):
+    _device_table_free_impl(dt)
+
+
+@export
+def omx_device_table_rows(dt: Int) abi("C") -> Int:
+    return _device_table_rows_impl(dt)
+
+
+@export
+def omx_device_table_bytes(dt: Int) abi("C") -> Int:
+    return _device_table_bytes_impl(dt)
+
+
+@export
+def omx_device_table_is_resident(dt: Int) abi("C") -> Int32:
+    return _device_table_is_resident_impl(dt)
+
+
+@export
+def omx_connect(out_handle: Int) abi("C") -> Int32:
+    return _connect_impl(out_handle)
+
+
+@export
+def omx_close(c: Int) abi("C"):
+    _close_impl(c)
+
+
+@export
+def omx_conn_register_result(c: Int, name: Int, r: Int, pin: Int32) abi("C") -> Int32:
+    return _conn_register_result_impl(c, name, r, pin)
+
+
+@export
+def omx_conn_register_scan(c: Int, name: Int, s: Int, pin: Int32) abi("C") -> Int32:
+    return _conn_register_scan_impl(c, name, s, pin)
+
+
+@export
+def omx_conn_register_device_table(c: Int, name: Int, dt: Int) abi("C") -> Int32:
+    return _conn_register_device_table_impl(c, name, dt)
+
+
+@export
+def omx_conn_register_parquet(c: Int, name: Int, path: Int, pin: Int32) abi("C") -> Int32:
+    return _conn_register_parquet_impl(c, name, path, pin)
+
+
+@export
+def omx_conn_register_arrow_stream(c: Int, name: Int, stream: Int, pin: Int32) abi("C") -> Int32:
+    return _conn_register_arrow_stream_impl(c, name, stream, pin)
+
+
+@export
+def omx_conn_unregister(c: Int, name: Int) abi("C") -> Int32:
+    return _conn_unregister_impl(c, name)
+
+
+@export
+def omx_conn_pin(c: Int, name: Int) abi("C") -> Int32:
+    return _conn_pin_impl(c, name)
+
+
+@export
+def omx_conn_unpin(c: Int, name: Int) abi("C") -> Int32:
+    return _conn_unpin_impl(c, name)
+
+
+@export
+def omx_conn_is_pinned(c: Int, name: Int) abi("C") -> Int32:
+    return _conn_is_pinned_impl(c, name)
+
+
+@export
+def omx_conn_sql(c: Int, query: Int, device: Int, out_handle: Int) abi("C") -> Int32:
+    return _conn_sql_impl(c, query, 0, 0, 0, device, out_handle, "omx_conn_sql")
+
+
+@export
+def omx_conn_sql_params(c: Int, query: Int, params: Int, param_lens: Int, n_params: Int, device: Int, out_handle: Int) abi("C") -> Int32:
+    return _conn_sql_impl(c, query, params, param_lens, n_params, device, out_handle, "omx_conn_sql_params")
+
+
+@export
+def omx_conn_cancel(c: Int) abi("C"):
+    _conn_cancel_impl(c)
 
 
 # ---- vector index ------------------------------------------------------------------------------------------------
@@ -436,18 +610,6 @@ def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, kee
 # ---- video -------------------------------------------------------------------------------------------------------
 
 comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
-
-
-def _readable(path: String) -> Bool:
-    """A regular file this process can open for reading (a directory opens on Linux, then fails as a "seek")."""
-    if not isfile(path):
-        return False
-    try:
-        var f = open(path, "r")
-        f.close()
-        return True
-    except:
-        return False
 
 
 @export
@@ -798,50 +960,6 @@ comptime _CtxP = UnsafePointer[DeviceContext, MutAnyOrigin]
 comptime _DsP = UnsafePointer[_Dataset, MutAnyOrigin]
 
 
-struct _Result(Movable):
-    var t: SharedTable
-    var words: List[List[Int]]      # per column: C copies of its dictionary's words, made on first use (freed with the handle)
-    var device: Int32               # OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1)
-    var notes: String               # newline-joined planner/execution notes
-
-    def __init__(out self, t: SharedTable, device: Int32 = 0, var notes: String = String()):
-        self.t = t
-        self.words = List[List[Int]]()
-        for _ in range(t.columns()):
-            self.words.append(List[Int]())
-        self.device = device
-        self.notes = notes^
-
-    def word(mut self, c: Int, code: Int) -> Int:
-        if len(self.words[c]) == 0:
-            var d = self.t.dictionary(c)
-            for k in range(len(d)):
-                self.words[c].append(_c_string(d[k]))
-        return self.words[c][code]
-
-    def __del__(deinit self):
-        for c in range(len(self.words)):
-            for p in self.words[c]:
-                if _owned(p):
-                    external_call["free", NoneType](p)
-
-
-comptime _ResP = UnsafePointer[_Result, MutAnyOrigin]
-
-
-def _new_result(t: SharedTable, out_handle: Int, device: Int32 = 0, var notes: String = String()):
-    _put_box(_Result(t, device, notes^), out_handle)
-
-
-def _join_notes(notes: List[String]) -> String:
-    var s = String()
-    for i in range(len(notes)):
-        if i > 0:
-            s += "\n"
-        s += notes[i]
-    return s^
-
-
 @export
 def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
     if out_handle == 0:
@@ -951,22 +1069,6 @@ def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
         return _fail(e, OMX_E_FORMAT)
 
 
-def _map_c_device(c_dev: Int, what: String, mut out_dev: Int) -> Int32:
-    """Maps C `OMX_DEVICE_AUTO` (-1), `OMX_DEVICE_CPU` (0), `OMX_DEVICE_GPU` (1) to engine `AUTO`/`CPU`/`GPU`."""
-    if c_dev == -1:
-        out_dev = AUTO
-        return OMX_OK
-    if c_dev == 0:
-        out_dev = CPU
-        return OMX_OK
-    if c_dev == 1:
-        if not gpu_available():
-            return _set_error(OMX_E_NO_GPU, what + ": OMX_DEVICE_GPU requested, and no GPU is available")
-        out_dev = GPU
-        return OMX_OK
-    return _set_error(OMX_E_ARG, what + ": device must be OMX_DEVICE_AUTO (-1), OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), not " + String(c_dev))
-
-
 def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, c_dev: Int, out_handle: Int, what: String) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, what + ": out is NULL")
@@ -1071,47 +1173,9 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
         ps.append(v^)
     var text = _c_text(query)
     _runtime()
-    var files = List[String]()
-    try:
-        files = query_files(parse_query(text))
-    except:
-        pass
-    for f in files:
-        if cat.find(f) >= 0:
-            continue
-        if not _readable(f):
-            return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading (missing, not a regular file, or no permission)")
-        var dot = f.rfind(".")
-        var ext = lower_ascii(String(f[byte=dot + 1:])) if dot >= 0 else String()
-        if ext == "parquet" or ext == "pq":
-            try:
-                var scan_or: Optional[ParquetScan] = None
-                try:
-                    scan_or = scan_parquet(f)
-                except e:
-                    if "does not stream VECTOR" not in String(e):
-                        raise e^
-                if scan_or:
-                    var scan = scan_or.take()
-                    var mem = physical_memory()
-                    if mem > 0 and scan.file_bytes() * 4 > mem:
-                        cat.add_scan(f, scan)
-                    else:
-                        var rp = read_parquet(f)
-                        cat.add_table(f, rp.take_table().share())
-                else:
-                    var rv = read_parquet(f)
-                    cat.add_table(f, rv.take_table().share())
-            except e:
-                return _fail(e, OMX_E_FORMAT, what)
-        elif ext == "csv" or ext == "tsv" or ext == "tab" or ext == "txt":
-            try:
-                var rc = read_csv(f, CsvOptions())
-                cat.add_table(f, rc.take_table().share())
-            except e:
-                return _fail(e, OMX_E_FORMAT, what)
-        else:
-            return _set_error(OMX_E_FORMAT, what + ": cannot tell the format of `" + f + "`: use a .parquet, .csv or .tsv file")
+    var frc = _load_query_files(cat, text, what)
+    if frc != OMX_OK:
+        return frc
     var opts = PlannerOptions()
     opts.device = eng_dev
     try:
@@ -1449,25 +1513,7 @@ def omx_result_notes(r: Int, dst: Int, dst_bytes: Int) abi("C") -> Int:
     """Copies the result's newline-joined execution notes (UTF-8, NUL-terminated) into dst; returns bytes needed with NUL."""
     if r == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_result_notes: NULL handle"))
-    var notes = _ResP(unsafe_from_address=r)[].notes
-    var need = notes.byte_length() + 1
-    if dst != 0 and dst_bytes >= need:
-        var o = _U8(unsafe_from_address=dst)
-        var s = notes.unsafe_ptr()
-        for i in range(need - 1):
-            o[i] = s[i]
-        o[need - 1] = 0
-    _ = notes^
-    return need
-
-
-def _col(r: Int, c: Int, what: String) -> Int32:
-    if r == 0:
-        return _set_error(OMX_E_HANDLE, what + ": NULL handle")
-    var n = _ResP(unsafe_from_address=r)[].t.columns()
-    if c < 0 or c >= n:
-        return _set_error(OMX_E_ARG, what + ": column " + String(c) + " of " + String(n))
-    return OMX_OK
+    return _copy_c_buf(_ResP(unsafe_from_address=r)[].notes, dst, dst_bytes)
 
 
 @export
@@ -1476,16 +1522,7 @@ def omx_result_column_name(r: Int, c: Int, dst: Int, dst_bytes: Int) abi("C") ->
     var rc = _col(r, c, "omx_result_column_name")
     if rc != OMX_OK:
         return Int(rc)
-    var name = _ResP(unsafe_from_address=r)[].t.name(c)
-    var need = name.byte_length() + 1
-    if dst != 0 and dst_bytes >= need:
-        var o = _U8(unsafe_from_address=dst)
-        var s = name.unsafe_ptr()
-        for i in range(need - 1):
-            o[i] = s[i]
-        o[need - 1] = 0
-    _ = name^                                       # (read through its pointer above)
-    return need
+    return _copy_c_buf(_ResP(unsafe_from_address=r)[].t.name(c), dst, dst_bytes)
 
 
 @export
@@ -1512,14 +1549,10 @@ def omx_result_column_dim(r: Int, c: Int) abi("C") -> Int:
     return _ResP(unsafe_from_address=r)[].t.dim(c)
 
 
-def _rows_fit(r: Int, c: Int, n: Int, per_row: Int, what: String) -> Int32:
-    var rc = _col(r, c, what)
-    if rc != OMX_OK:
-        return rc
-    var rows = _ResP(unsafe_from_address=r)[].t.rows()
-    if n < rows * per_row:
-        return _set_error(OMX_E_ARG, what + ": the buffer holds " + String(n) + " values, " + String(rows * per_row) + " needed")
-    return OMX_OK
+@export
+def omx_result_column_is_wide(r: Int, c: Int) abi("C") -> Int32:
+    """1 when column c holds 128-bit values that exceed int64 (wide SUM/DECIMAL), 0 otherwise, or negative status on error."""
+    return _result_column_is_wide_impl(r, c)
 
 
 @export
@@ -1539,21 +1572,16 @@ def omx_result_valid(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
 
 @export
 def omx_result_int64(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
-    """The stored integers of an INT, DECIMAL (the scaled integer), DATE (days since 1970), BOOL (0 / 1) or TEXT (dictionary codes)
-    column; 0 in a NULL row (n >= rows values)."""
-    var rc = _rows_fit(r, c, n, 1, "omx_result_int64")
-    if rc != OMX_OK:
-        return rc
-    ref t = _ResP(unsafe_from_address=r)[].t
-    var k = t.kind(c)
-    if k == FLOAT or k == VECTOR:
-        return _set_error(OMX_E_ARG, "omx_result_int64: column `" + t.name(c) + "` is " + String(k) + " (omx_result_float64 / omx_result_vectors)")
-    if dst == 0 and t.rows() > 0:
-        return _set_error(OMX_E_ARG, "omx_result_int64: dst is NULL")
-    var o = _I64(unsafe_from_address=dst)
-    for i in range(t.rows()):
-        o[i] = 0 if t.is_null(c, i) else t.get(c, i)
-    return OMX_OK
+    """The stored integers of an INT, DECIMAL (the scaled integer), DATE (days since 1970), BOOL (0 / 1), TEXT (dictionary codes)
+    or TIMESTAMP column; refuses 128-bit wide columns with OMX_E_UNSUPPORTED (use omx_result_wide_int128 or Arrow)."""
+    return _result_int64_impl(r, c, dst, n)
+
+
+@export
+def omx_result_wide_int128(r: Int, c: Int, dst_lo: Int, dst_hi: Int, n: Int) abi("C") -> Int32:
+    """The signed 128-bit two's complement values of an INT or DECIMAL column: dst_lo[i] (low 64 bits) and dst_hi[i] (high 64 bits);
+    (0, 0) in a NULL row. Works for both wide and narrow INT/DECIMAL columns."""
+    return _result_wide_int128_impl(r, c, dst_lo, dst_hi, n)
 
 
 @export

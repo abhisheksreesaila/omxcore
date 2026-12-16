@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 WANT = b"sm_80"
 LIBS = ["kernels_aot/libmxpipeline_gpu.so", "kernels_aot/libmxkernels_aot_gpu.so"]
-SCRIPTS = ["scripts/build_pipeline.sh", "scripts/build_mx.sh", "scripts/build_robot_capi.sh", "scripts/mojo_build.sh",
+SCRIPTS = ["scripts/build_pipeline.sh", "scripts/build_mx.sh", "scripts/build_capi.sh", "scripts/mojo_build.sh",
            "scripts/robotics/build_vector_probe.sh"]
 SM = re.compile(rb"\bsm_\d{2,3}[af]?\b")
 PTX_TARGET = re.compile(rb"\.target\s+(sm_\d{2,3}[af]?)\b")
@@ -79,6 +79,6 @@ def test_every_gpu_build_passes_the_flag(script):
 
 
 def test_the_robot_library_stamp_changes_with_the_target():
-    text = (ROOT / "scripts/build_robot_capi.sh").read_text()
+    text = (ROOT / "scripts/build_capi.sh").read_text()
     stamp = next(l for l in text.splitlines() if l.startswith("stamp="))
     assert "OMX_GPU_FLAG" in stamp, "an OMX_GPU_TARGET change would leave a library built for another GPU 'up to date'"

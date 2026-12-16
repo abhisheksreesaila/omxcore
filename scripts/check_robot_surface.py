@@ -260,7 +260,9 @@ def run(mx: Path | None = None) -> tuple[list[str], dict]:
     """Every failure (empty: the line-up holds) and a few counts for the report."""
     import omxcore.robot as robot
     rows = table_rows(DESIGN.read_text())
-    funcs, types = header_names(HEADER.read_text())
+    core_header = ROOT / "include/omxcore.h"
+    header_text = (core_header.read_text() + "\n" if core_header.exists() else "") + HEADER.read_text()
+    funcs, types = header_names(header_text)
     help_text, source = mx_help(mx)
     errs = check_c(rows, funcs, types)
     errs += check_c_docs(funcs, CAPI_DOC.read_text())

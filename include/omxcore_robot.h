@@ -41,7 +41,7 @@
 #ifndef OMXCORE_ROBOT_H
 #define OMXCORE_ROBOT_H
 
-#include <stdint.h>
+#include "omxcore.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -83,40 +83,11 @@ extern "C" {
  *     engine's own refusals keep OMX_E_UNSUPPORTED and OMX_E_NO_GPU) */
 #define OMX_ROBOT_ABI_VERSION 2
 
-typedef int32_t omx_status;
-#define OMX_OK              0
-#define OMX_E_ARG          -1   /* a bad argument: a range (k, unit, device, ids), a size (buffer), NULL data, a NaN, SQL refused */
-#define OMX_E_HANDLE       -2   /* a NULL handle */
-#define OMX_E_STATE        -3   /* the handle is not ready: an index searched before omx_vec_build, or not on the GPU */
-#define OMX_E_NO_GPU       -4   /* a GPU or NVDEC was asked for and this machine (or build) has none */
-#define OMX_E_IO           -5   /* a file or folder could not be opened for reading (missing, no permission) */
-#define OMX_E_FORMAT       -6   /* a file is malformed or truncated (MP4, JSON, Parquet), or a dataset is inconsistent */
-#define OMX_E_UNSUPPORTED  -7   /* valid input the engine does not handle yet (a codec other than AV1, LeRobot before v3) */
-#define OMX_E_FAILED       -8   /* the engine raised past the argument checks; omx_last_error() says why */
-#define OMX_E_BUDGET       -9   /* the call does not fit the GPU memory that can be used now (omx_last_error_budget); ABI 2 */
-#define OMX_E_MISMATCH    -10   /* another model or another vector width than the index records; ABI 2 */
-#define OMX_E_PLUGIN      -11   /* a plugin not found, of another ABI, or breaking its contract; ABI 2 (the omx_plugin_* calls, F-238) */
+/* Status codes (omx_status, OMX_OK, OMX_E_*), error getters (omx_status_name, omx_last_error, omx_last_error_hint,
+ * omx_last_error_budget), OMX_DEVICE_*, OMX_KIND_*, Arrow C Data/Stream Interface structs, omx_result_*, and omx_sql*
+ * are declared in the unified core header `include/omxcore.h`, included above. */
 
 int32_t omx_robot_abi_version(void);
-
-/* The code's name ("OMX_E_BUDGET"; "OMX_OK" for 0), a static string; "OMX_E_UNKNOWN" for a value that is no status. */
-const char *omx_status_name(omx_status status);
-
-/* The calling thread's last error message (UTF-8, NUL-terminated); "" when no call on this thread has failed. Never
- * NULL (if the message could not be copied it reads "out of memory ..."). The string is owned by the library and
- * valid until the next failing call on the same thread, or until the thread ends. */
-const char *omx_last_error(void);
-
-/* The fix for the calling thread's last error when it is obvious ("ask for at most 812 frames a call ..."), else "".
- * Never NULL; valid as long as omx_last_error()'s string. */
-const char *omx_last_error_hint(void);
-
-/* When the calling thread's last error is an OMX_E_BUDGET refusal, returns 1 and writes out3 = { bytes the call needs,
- * bytes it could use now, frames of that size one call can surely ask for (0 when not even one fits) }; otherwise
- * returns 0 and writes -1, -1, -1 (out3 NULL: only the answer). Sets no error. */
-int32_t omx_last_error_budget(int64_t out3[3]);
-
-int32_t omx_gpu_available(void);         /* 1 when the engine can use a GPU here, else 0 */
 int32_t omx_nvdec_available(void);       /* 1 when NVDEC video decode works here (NVIDIA driver + GPU), else 0 */
 
 /* ---- vector index -------------------------------------------------------------------------------------------- */
@@ -127,10 +98,6 @@ typedef struct omx_vec omx_vec;
 #define OMX_VEC_GROUP_MAX   1   /* rank every group by its best kept row: max dot(row, q); ids are group ids */
 #define OMX_VEC_GROUP_MEAN  2   /* rank every group by dot(normalised mean of its rows, q); ids are group ids */
 #define OMX_VEC_MAX_K       512
-
-#define OMX_DEVICE_AUTO    -1   /* the GPU when the index was built on one, else the CPU */
-#define OMX_DEVICE_CPU      0
-#define OMX_DEVICE_GPU      1
 
 /* A new, empty index of `dim`-wide float32 rows (1 <= dim <= 65536). *out = the handle (NULL on failure). */
 omx_status omx_vec_create(int64_t dim, omx_vec **out);
@@ -278,16 +245,6 @@ void       omx_frames_free(omx_frames *f);
  * format to parse. A column has a kind (OMX_KIND_*); every reader takes a buffer of at least rows (or rows * dim) values
  * and is OMX_E_ARG for a smaller one or a column of another kind. A result is independent of its dataset (free either first). */
 typedef struct omx_dataset omx_dataset;
-typedef struct omx_result omx_result;
-
-#define OMX_KIND_INT      0   /* omx_result_int64: the value */
-#define OMX_KIND_DECIMAL  1   /* omx_result_int64: the scaled integer (value * 10^scale, omx_result_column_scale) */
-#define OMX_KIND_TEXT     2   /* omx_result_int64: dictionary codes; omx_result_word(code) is the text */
-#define OMX_KIND_DATE     3   /* omx_result_int64: days since 1970-01-01 */
-#define OMX_KIND_BOOL     4   /* omx_result_int64: 0 / 1 */
-#define OMX_KIND_FLOAT     5   /* omx_result_float64 */
-#define OMX_KIND_VECTOR    6   /* omx_result_vectors: rows * dim float32, row-major (omx_result_column_dim) */
-#define OMX_KIND_TIMESTAMP 7   /* omx_result_int64: nanoseconds since 1970-01-01 (scale 1 = UTC, 0 = naive) */
 
 /* Open the dataset in folder `path`. Errors: OMX_E_IO (not a folder this process can read, no meta/info.json or
  * meta/tasks.parquet, a file that cannot be read), OMX_E_UNSUPPORTED (a LeRobot version other than v3), OMX_E_FORMAT
@@ -318,20 +275,11 @@ omx_status omx_dataset_sql(omx_dataset *d, const char *query, const float *param
                            omx_result **out);
 /* One of the tables itself as a result ("episodes", "frames" or "tasks"), shared with the dataset (no copy). */
 omx_status omx_dataset_table(omx_dataset *d, const char *name, omx_result **out);
-/* One SQL query over `n_tables` named result tables (0 .. 4096; `table_names[i]` -> `tables[i]`, shared without copying;
- * pass an Arrow table in with omx_result_from_arrow_stream) and/or Parquet / CSV / TSV files named directly in FROM / JOIN
- * (`FROM 'path.parquet'`). `params` / `param_lens` / `n_params` bind `?` vectors as omx_dataset_sql does. Errors: OMX_E_ARG
- * (a bad argument, a duplicate or empty table name, SQL refused), OMX_E_HANDLE (a NULL `tables[i]`), OMX_E_IO (a file in FROM
- * cannot be read), OMX_E_FORMAT (a malformed Parquet / CSV file), OMX_E_UNSUPPORTED, OMX_E_FAILED. *out = the result. */
-omx_status omx_sql(const char *query, const char *const *table_names, const omx_result *const *tables, int64_t n_tables,
-                   const float *params, const int64_t *param_lens, int64_t n_params, omx_result **out);
-/* As omx_dataset_sql and omx_sql, with `device` one of OMX_DEVICE_AUTO (-1), OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1):
+/* As omx_dataset_sql, with `device` one of OMX_DEVICE_AUTO (-1), OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1):
  * OMX_DEVICE_GPU runs GPU-capable SQL operators (such as parallel binary-search ASOF JOIN) on the GPU, returning OMX_E_NO_GPU
- * when no GPU is available. */
+ * when no GPU is available. (`omx_sql` and `omx_sql_device` live in `include/omxcore.h`.) */
 omx_status omx_dataset_sql_device(omx_dataset *d, const char *query, const float *params, const int64_t *param_lens,
                                   int64_t n_params, int64_t device, omx_result **out);
-omx_status omx_sql_device(const char *query, const char *const *table_names, const omx_result *const *tables, int64_t n_tables,
-                          const float *params, const int64_t *param_lens, int64_t n_params, int64_t device, omx_result **out);
 
 /* ---- delta_timestamps horizon windows (F-249) ------------------------------------------------------------------------
  * Expands N anchor rows across n_deltas (1 .. 4096) finite time offsets in seconds (`deltas_sec`, e.g. {-0.2, -0.1, 0.0}),
@@ -376,26 +324,7 @@ omx_status omx_dataset_frames_device(omx_dataset *d, const char *camera, const i
 /* out2[2] = height, width of `camera`'s frames of `episode` (opens, and keeps, that file's decoder). */
 omx_status omx_dataset_frame_size(omx_dataset *d, const char *camera, int64_t episode, int64_t out2[2]);
 
-void       omx_result_free(omx_result *r);
-int64_t    omx_result_rows(const omx_result *r);
-int64_t    omx_result_columns(const omx_result *r);
-/* Device the SQL query ran on: OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), or a negative status (NULL handle). Non-SQL results report CPU (0). */
-int32_t    omx_result_device(const omx_result *r);
-/* Copies newline-joined SQL execution notes (UTF-8, NUL-terminated; empty for non-SQL results) into dst when dst_bytes is enough;
- * returns the bytes needed with its NUL (pass dst NULL or dst_bytes 0 to ask), or a negative status (NULL handle). */
-int64_t    omx_result_notes(const omx_result *r, char *dst, int64_t dst_bytes);
-/* Copies column c's name (UTF-8, NUL-terminated) into dst when dst_bytes is enough; returns the bytes it needs with its NUL
- * (dst NULL / 0 to ask), or a negative status. */
-int64_t    omx_result_column_name(const omx_result *r, int64_t c, char *dst, int64_t dst_bytes);
-int64_t    omx_result_column_kind(const omx_result *r, int64_t c);    /* OMX_KIND_* */
-int64_t    omx_result_column_scale(const omx_result *r, int64_t c);   /* a DECIMAL's places; 32 for a FLOAT the file stored as float32 */
-int64_t    omx_result_column_dim(const omx_result *r, int64_t c);     /* a VECTOR's values a row, 0 for other kinds */
-omx_status omx_result_valid(const omx_result *r, int64_t c, uint8_t *dst, int64_t n);    /* 1 a value, 0 NULL */
-omx_status omx_result_int64(const omx_result *r, int64_t c, int64_t *dst, int64_t n);    /* INT, DECIMAL, TEXT codes, DATE, BOOL; 0 when NULL */
-omx_status omx_result_float64(const omx_result *r, int64_t c, double *dst, int64_t n);   /* FLOAT; 0.0 when NULL */
-omx_status omx_result_vectors(const omx_result *r, int64_t c, float *dst, int64_t n);    /* VECTOR: n >= rows * dim; zeros when NULL */
-int64_t    omx_result_word_count(const omx_result *r, int64_t c);     /* a TEXT column's dictionary size */
-const char *omx_result_word(omx_result *r, int64_t c, int64_t code);  /* dictionary word `code`, valid until omx_result_free; NULL on an error */
+/* Result table readers (`omx_result_*`) are declared in `include/omxcore.h`. */
 
 /* ---- export a LeRobot v3 dataset (F-229) -----------------------------------------------------------------------------
  * The chosen episodes, or time ranges of them, written as a LeRobot v3 dataset that `lerobot` loads unchanged, in folder
@@ -414,107 +343,12 @@ omx_status omx_dataset_export(omx_dataset *d, const int64_t *episodes, int64_t n
 omx_status omx_dataset_export_moments(omx_dataset *d, const int64_t *episodes, const double *t0, const double *t1, int64_t n,
                                       const char *out_dir);
 
-/* ---- tables through the Arrow C Data Interface (F-235) -----------------------------------------------------------------
- * A result, or a dataset's table, handed to any Arrow consumer (pyarrow, Polars, DuckDB, arrow-rs, nanoarrow ...) without
- * copying its big columns. The structs are the Arrow project's (https://arrow.apache.org/docs/format/CDataInterface.html and
- * CStreamInterface.html), declared here under their standard guards, so no Arrow header or library is needed; a program that
- * includes Arrow's own declarations first gets the same structs.
- *
- * A table is a struct array ("+s"), one child a column, its name the column's, every child nullable. The kinds:
- *   OMX_KIND_INT      int64 ("l")                         zero copy
- *   OMX_KIND_FLOAT    float64 ("g")                       zero copy
- *   OMX_KIND_TEXT     dictionary: int64 indices ("l"),    the indices zero copy (the engine's codes); the words copied once a
- *                     utf8 words ("u")                    call (large_utf8 "U" when they hold more than 2^31 - 1 bytes)
- *   OMX_KIND_VECTOR     fixed_size_list<float32, d>       zero copy (the row-major rows; the child "item" covers every row of
- *                       ("+w:d", child "f")               the table, a chunk is the parent's offset)
- *   OMX_KIND_TIMESTAMP  timestamp[ns] ("tsn:" / "tsn:UTC") zero copy (int64 nanoseconds since 1970-01-01)
- *   OMX_KIND_BOOL       boolean ("b")                     converted: bits from the engine's 0 / 1 values
- *   OMX_KIND_DATE     date32 ("tdD")                      converted: int32 days since 1970-01-01
- *   OMX_KIND_DECIMAL  decimal128(19, scale) ("d:19,s")    converted: 16-byte little-endian integers
- *   a total past int64 (a wide SUM): decimal128(38, scale) ("d:38,s"; scale 0 for an INT), converted
- * Validity bitmaps are the engine's own for zero-copy columns (Arrow's layout already); a column with no NULL in the rows
- * exported has none (buffer NULL, null_count 0). A zero-copy column of a batch that does not start at row 0 has `offset` set
- * to its first row; converted columns start at offset 0.
- *
- * Ownership, the spec's rules: what these calls write is yours to release, once, with its own `release` callback (a struct
- * whose `release` is NULL is released already; calling it twice is not allowed by the spec, but this library's callbacks do
- * nothing the second time). Every exported array keeps the engine's columns alive itself, so free the omx_result and the
- * omx_dataset whenever you like: the arrays stay valid until released. Children may be moved out of an array (the spec's
- * "moving child arrays") and released after their parent. Release may be called from any thread. The data is read-only.
- * On a failure the output structs are left released (their `release` NULL): nothing to free.
- * Errors: OMX_E_HANDLE (a NULL result or dataset), OMX_E_ARG (NULL outputs, a negative chunk_rows, no such table name),
- * OMX_E_FAILED (out of memory for the dictionaries or converted buffers). A stream's get_schema / get_next return 0 or ENOMEM
- * (12) and its get_last_error says why. Nothing is printed. */
-#ifndef ARROW_C_DATA_INTERFACE
-#define ARROW_C_DATA_INTERFACE
-
-#define ARROW_FLAG_DICTIONARY_ORDERED 1
-#define ARROW_FLAG_NULLABLE 2
-#define ARROW_FLAG_MAP_KEYS_SORTED 4
-
-struct ArrowSchema {
-    /* Array type description */
-    const char *format;
-    const char *name;
-    const char *metadata;
-    int64_t flags;
-    int64_t n_children;
-    struct ArrowSchema **children;
-    struct ArrowSchema *dictionary;
-    /* Release callback */
-    void (*release)(struct ArrowSchema *);
-    /* Opaque producer-specific data */
-    void *private_data;
-};
-
-struct ArrowArray {
-    /* Array data description */
-    int64_t length;
-    int64_t null_count;
-    int64_t offset;
-    int64_t n_buffers;
-    int64_t n_children;
-    const void **buffers;
-    struct ArrowArray **children;
-    struct ArrowArray *dictionary;
-    /* Release callback */
-    void (*release)(struct ArrowArray *);
-    /* Opaque producer-specific data */
-    void *private_data;
-};
-
-#endif /* ARROW_C_DATA_INTERFACE */
-
-#ifndef ARROW_C_STREAM_INTERFACE
-#define ARROW_C_STREAM_INTERFACE
-
-struct ArrowArrayStream {
-    /* Callbacks providing stream functionality */
-    int (*get_schema)(struct ArrowArrayStream *, struct ArrowSchema *out);
-    int (*get_next)(struct ArrowArrayStream *, struct ArrowArray *out);
-    const char *(*get_last_error)(struct ArrowArrayStream *);
-    /* Release callback */
-    void (*release)(struct ArrowArrayStream *);
-    /* Opaque producer-specific data */
-    void *private_data;
-};
-
-#endif /* ARROW_C_STREAM_INTERFACE */
-
-/* The result as one struct array: its schema into *schema and its rows into *array. Either may be NULL (schema only, or rows
- * only), not both. */
-omx_status omx_result_arrow(const omx_result *r, struct ArrowSchema *schema, struct ArrowArray *array);
-/* The result as a stream of batches of chunk_rows rows each (the last one shorter; 0: every row in one batch; a result with
- * no rows has a schema and no batch). Batches are made when get_next asks for them; the stream holds the table until its
- * release, the batches until theirs. */
-omx_status omx_result_arrow_stream(const omx_result *r, int64_t chunk_rows, struct ArrowArrayStream *out);
-/* The same for one of the dataset's tables ("episodes", "frames", "tasks"), without making a result. */
+/* ---- dataset tables through the Arrow C Data Interface (F-235) --------------------------------------------------------
+ * Arrow C Data / Stream Interface structs and `omx_result_arrow*` / `omx_result_from_arrow_stream` / `omx_result_column_data`
+ * are declared in `include/omxcore.h`. The helpers below export one of a dataset's tables ("episodes", "frames", "tasks")
+ * directly without allocating an intermediate `omx_result`. */
 omx_status omx_dataset_table_arrow(omx_dataset *d, const char *name, struct ArrowSchema *schema, struct ArrowArray *array);
 omx_status omx_dataset_table_arrow_stream(omx_dataset *d, const char *name, int64_t chunk_rows, struct ArrowArrayStream *out);
-/* The engine's own storage of column c, the buffer zero-copy exports point at: rows int64 values (every kind but VECTOR: the
- * kind's stored integer, a FLOAT's bits, a TEXT's codes) or rows * dim float32 values (VECTOR). Valid while the result or an
- * export of it is alive; read only. NULL on an error or for a column with no rows. */
-const void *omx_result_column_data(const omx_result *r, int64_t c);
 
 
 /* ---- the moments index and search (F-237) -----------------------------------------------------------------------------
@@ -799,35 +633,7 @@ omx_status  omx_mcap_topic_table(const char *path, const char *topic, int32_t ha
  * at open); valid until omx_dataset_free; NULL for NULL. */
 const char *omx_dataset_reader(omx_dataset *d);
 const char *omx_dataset_info_json(omx_dataset *d);
-/* An Arrow C stream read into a new result (the values copied into the engine's columns; the stream is released, also when
- * refused). Taken, by Arrow format: int8 .. int64, uint8 .. uint64 (a value past int64 refused) and null as INT; float64,
- * float32 as FLOAT; boolean BOOL; date32, date64 DATE; decimal128 (scale 0 .. 18) DECIMAL (wide past int64); utf8,
- * large_utf8 and dictionaries of them over any integer index as TEXT; fixed_size_list<float32 | float64, d>, and list /
- * large_list of them whose non-NULL rows all hold d values, as VECTOR (d). Errors: OMX_E_UNSUPPORTED (another type, no
- * columns), OMX_E_FORMAT (a struct that breaks the C data interface: a wrong n_buffers or n_children, a negative or short
- * length, offsets going down or past their values, a dictionary index outside its dictionary, text that is not UTF-8, a
- * null_count without a bitmap, a schema without a release callback, a released stream; a list column of two widths, a NULL
- * inside a vector), OMX_E_PLUGIN (a callback NULL or failing: get_last_error's text in the message). Only buffer addresses are
- * trusted (the interface carries no buffer sizes). At most 2^24 batches, 2^31 rows, 65,536 columns. Each batch is pulled,
- * checked whole, copied and released before the next is pulled (a malformed batch stops the pull there; every batch is
- * released once). One running total a stream of what the import keeps alive must stay within half this machine's memory, at
- * most 16 GiB, checked before each allocation: the engine's columns (each row's values and validity, each vector row's
- * floats, NULL rows included, each distinct word at 2 x its bytes + 192) and the batch in hand (1.6 KB an array of it for
- * the producer's state, and each buffer it states from the buffer's start to the end of its rows, offset + length, so a
- * slice counts its reach), given back when the batch is released. A batch that brings a dictionary is kept unreleased
- * and counted (with 8 bytes a word of its remap) until a batch brings another for that column (dictionary columns share
- * one kept batch, released once when the last lets go, at the end or on a refusal): batches sharing a dictionary cost
- * their rows only, one batch more a dictionary column is alive. The producer must not change a kept batch's buffers while
- * it is unreleased, and a dictionary's buffers must live as long as its batch (a later dictionary at the held one's
- * length, offset and buffer addresses is taken for it unchecked); a producer that rewrites them is refused or read wrong,
- * never read past what was checked. string_view (`vu`) is refused, as a column or a dictionary's values (Polars' native
- * categoricals: export with an older compat level). A batch's values are not read before its rows fit
- * (OMX_E_FORMAT: lengths past their buffers cannot be told from a table too large to import whole; OMXCORE_IMPORT_BUDGET, in
- * bytes, lowers the budget, for tests). The total does not see memory the producer keeps that the batch in hand does not
- * state: a batch that is a view into a much larger buffer (offset 0) keeps that buffer alive, so the peak then exceeds the
- * total by up to that buffer; a reader's own chunks, pages and read-ahead are the producer's (docs/c-api.md has the
- * measured peaks). */
-omx_status  omx_result_from_arrow_stream(struct ArrowArrayStream *stream, omx_result **out);
+/* `omx_result_from_arrow_stream` is declared in `include/omxcore.h`. */
 
 /* ---- decoders (F-240) -------------------------------------------------------------------------------------------------
  * Which decoder turns a file's packets into pictures. "auto": the built-in "nvdec" when this process has an NVIDIA GPU with

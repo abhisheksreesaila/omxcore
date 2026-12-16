@@ -17,7 +17,7 @@ import pytest
 
 from capi_common import ROOT, build_lib, so100_root
 
-CAPI = ROOT / "mojo" / "capi" / "omxcore_robot.mojo"
+CAPI = ROOT / "mojo" / "capi" / "libomxcore.mojo"
 
 
 def _shim_path() -> str:

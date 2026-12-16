@@ -1173,6 +1173,14 @@ struct DeviceTable(ImplicitlyCopyable):
         """W6.2: True when this DeviceTable was streamed directly from a `ParquetScan` (no host table)."""
         return self._s[].scan_id != 0
 
+    def shared_table(self) -> SharedTable:
+        """The underlying `SharedTable` (or scan schema for a scan-backed `DeviceTable`)."""
+        return self._s[].table
+
+    def parquet_scan(self) -> Optional[ParquetScan]:
+        """The underlying `ParquetScan` for a scan-backed `DeviceTable`, or `None` for a table-backed one."""
+        return self._s[].scan.copy()
+
     def mirrors(self, table: SharedTable) -> Bool:
         """Was this made from `table` (the same shared columns, not merely an equal-looking table)? The device table
         holds the table's handle, so the columns it mirrors cannot be freed and their address reused by another."""

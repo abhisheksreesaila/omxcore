@@ -23,7 +23,9 @@ def lib():
 
 
 def declared():
-    text = re.sub(r"/\*.*?\*/", "", HEADER.read_text(), flags=re.S)
+    core_header = ROOT / "include" / "omxcore.h"
+    raw = "\n".join(p.read_text() for p in (core_header, HEADER) if p.exists())
+    text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
     # a function pointer in a struct (`omx_status (*open)(...)`, F-238's plugin tables) is a type followed by `(*`, not a declaration
     return sorted(set(re.findall(r"\b(omx_\w+)\s*\((?!\*)", text)))
 
@@ -35,7 +37,7 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 131, names          # 101 (F-230..F-245) + 28 (F-249/F-250/loader) + 2 result device & notes (V1-001)
+    assert len(names) == 161, names          # 131 (F-230..V1-001) + 30 unified core C-ABI functions (V1-002)
     assert exported(lib) == names
 
 

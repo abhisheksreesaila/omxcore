@@ -6,9 +6,10 @@ anything that can call C) connects through the same documented interface. Models
 
 | What | Where |
 | --- | --- |
-| The header (the contract: every function, ownership, threads) | `include/omxcore_robot.h` |
-| The library | `build/libomxcore_robot.so`, built by `pixi run bash scripts/build_robot_capi.sh` (with `-D MXFRAME_NO_CODECS`: Parquet is decompressed by the engine's Mojo codecs, so no libzstd / libsnappy is needed) |
-| Its source (Mojo, `@export` functions over the engine's own types) | `mojo/capi/omxcore_robot.mojo` |
+| The core header (unified SQL, Parquet, Arrow, GPU pinning, connections) | `include/omxcore.h` |
+| The robotics header (includes `include/omxcore.h` + vector/video/dataset/plugins/loader) | `include/omxcore_robot.h` |
+| The unified library | `build/libomxcore.so` (macOS: `build/libomxcore.dylib` + `build/libomxmetal.dylib`), built by `pixi run bash scripts/build_capi.sh` (`scripts/build_robot_capi.sh` wraps it and symlinks `build/libomxcore_robot.so` for `-lomxcore_robot` compatibility) |
+| Its source (Mojo, single `@export` root + helpers) | `mojo/capi/libomxcore.mojo` (`_core_impl.mojo`, `_handles.mojo`) |
 | Python over it (ctypes, no torch) | `omxcore.robot` (`robot.open`, the facade) over the ctypes layer `omxcore.robot._lib` (`robot/_lib.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
 | The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/robot/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
@@ -964,6 +965,36 @@ omx_loader_free(ldr);
 | `omx_batch_tensor_ptr(b, i)`, `omx_batch_tensor_dtype(b, i)`, `omx_batch_tensor_bytes(b, i)` | raw device/host address, `OMX_LOADER_DTYPE_*` code, and byte size |
 | `omx_batch_tensor_ndim(b, i)`, `omx_batch_tensor_shape(b, i, dims, max_dims)` | tensor rank and dimensions (`OMX_E_ARG` if `max_dims < ndim`) |
 | `omx_batch_tensor_copy_to_host(b, i, dst, dst_bytes)` | copy tensor `i` (device or host) into `dst` (`dst_bytes >= omx_batch_tensor_bytes(b, i)`) |
+
+## Unified Core C-ABI (`include/omxcore.h`, V1-002)
+
+`include/omxcore.h` exposes the standalone SQL, Parquet, Arrow, and GPU-pinning core from `libomxcore.{so,dylib}`
+(`include/omxcore_robot.h` includes `include/omxcore.h` so robotics callers share the same single in-process library):
+
+| Function | Description |
+| --- | --- |
+| `omx_abi_version()` | core C-ABI version (`OMX_ABI_VERSION`, currently 1) |
+| `omx_device_info(dst, dst_bytes)` | GPU description `"<name> · <api>"` (or `""` when no GPU), returns bytes needed including NUL |
+| `omx_result_device(r)`, `omx_result_notes(r, dst, dst_bytes)` | device a SQL result ran on (`OMX_DEVICE_CPU` / `OMX_DEVICE_GPU`) and newline-joined execution notes |
+| `omx_result_column_is_wide(r, c)`, `omx_result_wide_int128(r, c, dst_lo, dst_hi, n)` | detect and read 128-bit wide `INT`/`DECIMAL` columns without truncation (`omx_result_int64` refuses wide columns with `OMX_E_UNSUPPORTED`) |
+| `omx_read_parquet(path, &out)`, `omx_write_parquet(r, path)` | read a Parquet file into an `omx_result` or write an `omx_result` to Parquet |
+| `omx_scan_parquet(path, &out)`, `omx_scan_free(s)`, `omx_scan_rows(s)`, `omx_scan_columns(s)` | open/inspect/free a lazy `ParquetScan` handle |
+| `omx_device_table_from_result(r, &out)`, `omx_device_table_from_scan(s, &out)`, `omx_device_table_free(dt)` | create/free a standalone GPU-resident `DeviceTable` handle (VRAM on CUDA, zero-copy pinned unified memory on Apple Metal) |
+| `omx_device_table_rows(dt)`, `omx_device_table_bytes(dt)`, `omx_device_table_is_resident(dt)` | inspect a `DeviceTable`'s row count, device bytes, and residency state |
+| `omx_connect(&c)`, `omx_close(c)` | open/close a thread-safe persistent `Catalog` connection (internal per-connection mutex) |
+| `omx_conn_register_result(c, name, r, pin)`, `omx_conn_register_scan(c, name, s, pin)`, `omx_conn_register_device_table(c, name, dt)` | register an in-memory table, lazy scan, or `DeviceTable` under `name` (case-insensitive; replaces existing entry and evicts stale pin) |
+| `omx_conn_register_parquet(c, name, path, pin)`, `omx_conn_register_arrow_stream(c, name, stream, pin)` | load/import Parquet or an Arrow C stream directly into `c` (always releases `stream` on both success and failure) |
+| `omx_conn_unregister(c, name)` | remove `name` from `c`'s catalog and drop any GPU pin for it |
+| `omx_conn_pin(c, name)`, `omx_conn_unpin(c, name)`, `omx_conn_is_pinned(c, name)` | pin/unpin/query GPU residency for a registered table (`PlannerOptions.device_tables` wired automatically into `omx_conn_sql*`) |
+| `omx_conn_sql(c, query, device, &out)`, `omx_conn_sql_params(c, query, params, param_lens, n_params, device, &out)` | run SQL over registered tables (and ad-hoc file paths) with pinned `DeviceTable`s attached |
+| `omx_conn_cancel(c)` | lock-free atomic cancellation signal for an in-flight `omx_conn_sql*` call on `c` (Ctrl-C interrupt hook); must not race with `omx_close(c)` |
+
+**`-lomxcore_robot` compatibility note:** `scripts/build_robot_capi.sh` (with no arguments) builds
+`build/libomxcore.{so,dylib}` via `scripts/build_capi.sh` and symlinks `build/libomxcore_robot.{so,dylib} ->
+libomxcore.{so,dylib}` so core and robotics callers share **one** engine library in-process. On macOS,
+`libomxcore.dylib` carries the install name `@rpath/libomxcore.dylib`, so downstream bundles linking `-lomxcore_robot`
+must ship `libomxcore.dylib` alongside the symlink (not only the `_robot` file). Passing an explicit output path to
+`scripts/build_robot_capi.sh <path>` writes a standalone library at `<path>` rather than a symlink.
 
 `scripts/check_robot_surface.py` (run by `tests/test_robot_surface.py`) fails when a function the header declares is not
 named in this document.

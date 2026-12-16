@@ -198,8 +198,23 @@ struct Catalog(Movable):
         for i in range(len(self.sources)):
             if lower_ascii(self.sources[i].name) == key:
                 self.sources[i] = s^
+                self.clear_cache()
                 return
         self.sources.append(s^)
+        self.clear_cache()
+
+    def remove(mut self, name: String) -> Bool:
+        """Removes the registered source `name` (case-insensitive). Returns True when a source was removed."""
+        var idx = self.find(name)
+        if idx < 0:
+            return False
+        var kept = List[SqlSource](capacity=len(self.sources) - 1)
+        for i in range(len(self.sources)):
+            if i != idx:
+                kept.append(self.sources[i].copy())
+        self.sources = kept^
+        self.clear_cache()
+        return True
 
     def add_table(mut self, name: String, table: SharedTable):
         self._put(SqlSource(name, table))

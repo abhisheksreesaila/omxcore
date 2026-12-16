@@ -1,13 +1,14 @@
 """F-233b: the C binding's helpers (docs/design/robot-api.md 3.1): the calling thread's last error (F-234: an error record with the
 message, the hint and a budget refusal's numbers), C strings, the Mojo runtime pin and
-handle boxes. `mojo/capi/omxcore_robot.mojo` imports them; every `@export` stays defined there (a library that only re-imports
+handle boxes. `mojo/capi/libomxcore.mojo` imports them; every `@export` stays defined there (a library that only re-imports
 @export functions exports nothing, docs/lessons.md).
 """
 from std.ffi import external_call, _get_global
 from std.memory import Pointer, UnsafePointer
 from std.memory.alloc import unsafe_alloc
+from std.os.path import isfile
 from std.sys import CompilationTarget
-from omxcore.robot.errors import code_name
+from omxcore.robot.errors import code_name, failure
 
 comptime _I64 = Pointer[Int64, MutUntrackedOrigin]
 comptime _U8 = Pointer[UInt8, MutUntrackedOrigin]
@@ -211,3 +212,67 @@ def _free_box[T: Movable & Deinitable](h: Int):
     var p = UnsafePointer[T, MutAnyOrigin](unsafe_from_address=h)
     _ = p.take_pointee()
     p.free()
+
+
+def _fail(e: Error, default: Int32, what: String = "") -> Int32:
+    """Records a raised error as the thread's last error and returns its status: the code of its prefix (`fail`), or `default`
+    for an error with none. The message is stored without the code (omx_status_name gives it), after `what: ` when given."""
+    var f = failure(e, default)
+    var m = f.message if what.byte_length() == 0 else what + ": " + f.message
+    return _set_failure(f.code, m, f.hint, f.needed, f.available, f.max_frames)
+
+
+def _copy_c_buf(text: String, dst: Int, dst_bytes: Int) -> Int:
+    """Copies UTF-8 `text` + NUL into `dst` when `dst != 0` and `dst_bytes >= need`; returns bytes needed including NUL."""
+    var need = text.byte_length() + 1
+    if dst != 0 and dst_bytes >= need:
+        var o = _U8(unsafe_from_address=dst)
+        var s = text.unsafe_ptr()
+        for i in range(need - 1):
+            o[i] = s[i]
+        o[need - 1] = 0
+    _ = text                                        # keep `text` alive while reading `s` above
+    return need
+
+
+def _readable(path: String) -> Bool:
+    """A regular file this process can open for reading (a directory opens on Linux, then fails on seek)."""
+    if not isfile(path):
+        return False
+    try:
+        var f = open(path, "r")
+        f.close()
+        return True
+    except:
+        return False
+
+
+# ---- per-handle pthread_mutex_t (40 bytes Linux x86_64, 64 bytes macOS arm64 -> 64 zeroed bytes) -------------------
+
+comptime _MUTEX_BYTES = 64
+
+
+def _mutex_new() raises -> Int:
+    var p = external_call["calloc", Int](1, _MUTEX_BYTES)
+    if p == 0:
+        raise Error("out of memory allocating pthread_mutex_t")
+    var rc = external_call["pthread_mutex_init", Int32](p, 0)
+    if rc != 0:
+        external_call["free", NoneType](p)
+        raise Error("pthread_mutex_init failed with errno " + String(rc))
+    return p
+
+
+def _mutex_free(mu: Int):
+    if mu == 0:
+        return
+    _ = external_call["pthread_mutex_destroy", Int32](mu)
+    external_call["free", NoneType](mu)
+
+
+def _mutex_lock(mu: Int):
+    _ = external_call["pthread_mutex_lock", Int32](mu)
+
+
+def _mutex_unlock(mu: Int):
+    _ = external_call["pthread_mutex_unlock", Int32](mu)
