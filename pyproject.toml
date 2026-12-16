@@ -3,52 +3,54 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mxframe"
-version = "0.6.0"
-# F-165: the distribution is still called `mxframe` (the PyPI name is the owner's call). It installs two import names:
-# `omxcore` (the engine) and `mxframe` (a forwarding module, compat/mxframe/, kept for one release).
-description = "omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files. Python package with Mojo AOT kernels."
+name = "omxcore"
+version = "1.0.0"
+description = "omxcore: native Mojo SQL, Arrow, and GPU compute engine (CUDA & Apple Metal) with a zero-dependency Python front-end."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [
     { name = "Abhishek Sreesaila", email = "abhisheksreesaila@users.noreply.github.com" },
 ]
-keywords = ["dataframe", "gpu", "mojo", "arrow", "analytics", "tpch"]
+keywords = ["sql", "arrow", "gpu", "mojo", "parquet", "analytics", "cuda", "metal"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 
-dependencies = [
-    "pyarrow>=14.0",
-    "numpy>=1.24",
-    "pandas>=2.0",
-]
+# Zero mandatory runtime dependencies: pure stdlib ctypes + Arrow PyCapsule protocol over bundled libomxcore.
+dependencies = []
 
 [project.optional-dependencies]
-# `modular` provides the MAX engine & driver used by mxframe's compiler.
-# It lives on PyPI *and* in Modular's conda channel. Pixi users get it from conda
-# and should NOT install this extra (it will conflict). Pure-pip users should:
-#   pip install "mxframe[runtime]"
-runtime = ["modular>=26.6"]
-polars  = ["polars>=0.20"]
-sql     = ["sqlglot>=25.0"]
-dev     = [
+arrow = ["pyarrow>=14.0"]
+polars = ["polars>=1.0"]
+pandas = ["pandas>=2.0", "pyarrow>=14.0"]
+robot = [
+    "numpy>=1.24",
+    "pyarrow>=14.0",
+    "huggingface-hub>=0.20",
+]
+dev = [
     "build>=1.2",
-    "pytest>=7.0",
-    "polars>=0.20",
-    "sqlglot>=25.0",
-    "duckdb>=0.9",
+    "wheel>=0.43",
     "twine>=6.0",
+    "pytest>=8.0",
+    "pyarrow>=14.0",
+    "polars>=1.0",
+    "pandas>=2.0",
+    "duckdb>=1.0",
 ]
 
 [project.urls]
-Homepage   = "https://github.com/abhisheksreesaila/omxcore"
+Homepage = "https://github.com/abhisheksreesaila/omxcore"
 Repository = "https://github.com/abhisheksreesaila/omxcore"
 
 [tool.setuptools]
@@ -56,6 +58,5 @@ package-dir = { "" = "python" }
 packages = ["omxcore", "omxcore.robot"]
 
 [tool.setuptools.package-data]
-"omxcore" = ["py.typed"]
-"omxcore.robot" = ["py.typed"]        # PEP 561: the facade's type hints are part of its API (F-242)
-
+"omxcore" = ["py.typed", "_libs/*.so", "_libs/*.dylib"]
+"omxcore.robot" = ["py.typed"]

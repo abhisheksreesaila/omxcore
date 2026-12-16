@@ -51,7 +51,7 @@ build_one() {
   local stage="$work/$name"
   mkdir -p "$stage"
   pkg_sources | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$root/mojo/omxcore/$f" "$stage/$f"; done
-  mojo precompile --disable-warnings "$stage" -o "$work/$name.mojoc"
+  (cd "$work" && mojo precompile --disable-warnings "$name" -o "$work/$name.mojoc")
   mv -f "$work/$name.mojoc" "$out"
   echo "$stamp" > "$out.stamp"
   echo "built build/$name.mojoc"

@@ -44,6 +44,7 @@ if [ "$uname_s" = "Darwin" ]; then
       metal_tmp="$(mktemp "$out_dir/.libomxmetal.XXXXXX")"
       clang -O3 -fobjc-arc -shared \
         -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" \
+        -Wl,-headerpad_max_install_names \
         -install_name @rpath/libomxmetal.dylib \
         -framework Metal -framework Foundation \
         "$root/c/omx_metal_jit.m" -o "$metal_tmp"
@@ -61,8 +62,13 @@ if [ -f "$out" ] && [ "$(cat "$out.stamp" 2>/dev/null)" = "$stamp" ]; then
   echo "$out is up to date"
 else
   tmp="$(mktemp "$out_dir/.libomxcore.XXXXXX")"
+  EXTRA_LINK_FLAGS=()
+  if [ "$uname_s" = "Darwin" ]; then
+    EXTRA_LINK_FLAGS=(-Xlinker -headerpad_max_install_names)
+  fi
   # -D MXFRAME_NO_CODECS: Parquet decompression runs in Mojo (codec.mojo), so zero external libzstd/libsnappy deps
-  mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} ${TARGET_CPU_FLAGS[@]+"${TARGET_CPU_FLAGS[@]}"} -D MXFRAME_NO_CODECS "$root/mojo/capi/libomxcore.mojo" -I "$root/build" --emit shared-lib -o "$tmp"
+  # Compile from $root with relative paths so build-host directories (/home/..., /Users/...) do not leak into the binary.
+  (cd "$root" && mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} ${TARGET_CPU_FLAGS[@]+"${TARGET_CPU_FLAGS[@]}"} ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} -D MXFRAME_NO_CODECS mojo/capi/libomxcore.mojo -I build --emit shared-lib -o "$tmp")
   if [ "$uname_s" = "Linux" ]; then
     patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
   elif [ "$uname_s" = "Darwin" ]; then

@@ -48,7 +48,7 @@ snappy = ">=1.2.2,<2"
 [pypi-dependencies]
 polars = ">=1.29, <1.35"
 sqlglot = ">=28.6.0, <29"
-mxframe = { path = ".", editable = true }
+omxcore = { path = ".", editable = true }
 
 # patchelf edits ELF files, so it only exists for Linux (no osx-arm64 build; scripts/set_runpath.sh is Linux-only)
 [target.linux-64.dependencies]

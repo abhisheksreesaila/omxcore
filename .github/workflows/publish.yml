@@ -1,23 +1,29 @@
-name: 📦 Publish to PyPI
+name: 📦 Build & Publish omxcore Wheels
 
 on:
-  # Gated during omxcore 1.0 transition (V1-001): manual dispatch only until
-  # V1-006 replaces legacy mxframe wheel publishing and clears the Modular license gate.
+  # Manual dispatch only until Modular MAX License (26.7+ / Mojo 1.2+ stable)
+  # gate is confirmed and the owner explicitly triggers a PyPI upload.
   workflow_dispatch:
     inputs:
       target:
-        description: "Publish target"
+        description: "Build / publish target"
         required: true
-        default: testpypi
+        default: build-only
         type: choice
         options:
+          - build-only
           - testpypi
           - pypi
+      confirm_modular_max_license:
+        description: "Confirm Modular MAX License (26.7+/Mojo 1.2+ stable or written Modular approval) before publishing"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
-  build-wheel:
-    name: Build wheel
-    runs-on: ubuntu-latest
+  build-linux-wheel:
+    name: Build Linux wheel (manylinux_2_35_x86_64)
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout
@@ -32,100 +38,126 @@ jobs:
       - name: Install dependencies
         run: pixi install
 
-      - name: Build AOT CPU kernels
-        run: |
-          pixi run mojo build --emit shared-lib kernels_aot/kernels_aot.mojo \
-            -o kernels_aot/libmxkernels_aot.so
-          bash scripts/set_runpath.sh kernels_aot/libmxkernels_aot.so
-          echo "Built libmxkernels_aot.so:"
-          ls -lh kernels_aot/libmxkernels_aot.so
+      - name: Build and verify manylinux_2_35_x86_64 wheel
+        run: pixi run bash scripts/build_wheel.sh --out-dir dist
 
-      - name: Verify pre-built GPU kernel
-        # GPU .so is committed to the repo because ubuntu-latest runners
-        # have no GPU and mojo build requires a detectable GPU architecture.
-        # Rebuild locally (on a machine with a GPU) and commit before releasing.
-        run: |
-          test -f kernels_aot/libmxkernels_aot_gpu.so \
-            || (echo "::error::kernels_aot/libmxkernels_aot_gpu.so missing. Rebuild locally and commit before releasing." && exit 1)
-          echo "Pre-built libmxkernels_aot_gpu.so:"
-          ls -lh kernels_aot/libmxkernels_aot_gpu.so
+      - name: Twine check
+        run: pixi run twine check dist/*.whl
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install build tools
-        run: pip install build twine wheel
-
-      - name: Build wheel and sdist
-        run: python -m build
-
-      - name: Retag wheel as manylinux
-        # PyPI rejects raw "linux_x86_64" tag; it requires manylinux*/musllinux*.
-        # Mojo runtime requires modern glibc anyway, so manylinux_2_34 (≈Ubuntu 22.04+) is safe.
-        run: |
-          cd dist
-          orig=$(ls mxframe-*-linux_x86_64.whl)
-          echo "Retagging $orig"
-          python -m wheel tags --platform-tag manylinux_2_34_x86_64 --remove "$orig"
-          ls -lh
-
-      - name: Check distribution
-        run: twine check dist/*
-
-      - name: Upload build artifacts
+      - name: Upload Linux wheel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dist
-          path: dist/
+          name: dist-linux
+          path: dist/*.whl
+
+  build-macos-wheel:
+    name: Build macOS wheel (macosx_15_0_arm64)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pixi
+        uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Install dependencies
+        run: pixi install
+
+      - name: Build and verify macosx_15_0_arm64 wheel
+        run: pixi run bash scripts/build_wheel.sh --out-dir dist
+
+      - name: Twine check
+        run: pixi run twine check dist/*.whl
+
+      - name: Upload macOS wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*.whl
 
   publish-testpypi:
     name: Publish → TestPyPI
-    needs: build-wheel
+    needs: [build-linux-wheel, build-macos-wheel]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'workflow_dispatch' &&
       github.event.inputs.target == 'testpypi'
     environment:
       name: testpypi
-      url: https://test.pypi.org/p/mxframe
+      url: https://test.pypi.org/p/omxcore
 
     permissions:
-      id-token: write   # OIDC trusted publishing
+      id-token: write
 
     steps:
-      - name: Download artifacts
+      - name: Checkout (for license gate check)
+        uses: actions/checkout@v4
+
+      - name: Enforce Modular MAX License gate
+        run: |
+          if [ "${{ inputs.confirm_modular_max_license }}" != "true" ]; then
+            echo "::error::Publish blocked: confirm_modular_max_license must be true (see THIRD_PARTY_NOTICES.md)."
+            exit 1
+          fi
+          if grep -q "LicenseRef-Modular-Proprietary" pixi.lock 2>/dev/null; then
+            echo "::error::Publish blocked: pixi.lock still pins LicenseRef-Modular-Proprietary runtime."
+            exit 1
+          fi
+
+      - name: Download wheels
         uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: dist-*
+          merge-multiple: true
           path: dist/
 
       - name: Publish to TestPyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/
 
   publish-pypi:
     name: Publish → PyPI
-    needs: build-wheel
+    needs: [build-linux-wheel, build-macos-wheel]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'workflow_dispatch' &&
       github.event.inputs.target == 'pypi'
     environment:
       name: pypi
-      url: https://pypi.org/p/mxframe
+      url: https://pypi.org/p/omxcore
 
     permissions:
-      id-token: write   # OIDC trusted publishing
+      id-token: write
 
     steps:
-      - name: Download artifacts
+      - name: Checkout (for license gate check)
+        uses: actions/checkout@v4
+
+      - name: Enforce Modular MAX License gate
+        run: |
+          if [ "${{ inputs.confirm_modular_max_license }}" != "true" ]; then
+            echo "::error::Publish blocked: confirm_modular_max_license must be true (see THIRD_PARTY_NOTICES.md)."
+            exit 1
+          fi
+          if grep -q "LicenseRef-Modular-Proprietary" pixi.lock 2>/dev/null; then
+            echo "::error::Publish blocked: pixi.lock still pins LicenseRef-Modular-Proprietary runtime."
+            exit 1
+          fi
+
+      - name: Download wheels
         uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: dist-*
+          merge-multiple: true
           path: dist/
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

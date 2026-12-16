@@ -3,6 +3,7 @@ include setup.py
 include README.md
 include CHANGELOG.md
 include LICENSE
+include THIRD_PARTY_NOTICES.md
 include python/omxcore/py.typed
 include python/omxcore/robot/py.typed
 recursive-include python/omxcore *.py

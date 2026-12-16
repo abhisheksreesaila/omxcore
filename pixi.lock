@@ -17160,21 +17160,24 @@ packages:
   size: 62368467
   timestamp: 1789083852431
 - pypi: ./
-  name: mxframe
+  name: omxcore
   requires_dist:
-  - pyarrow>=14.0
-  - numpy>=1.24
-  - pandas>=2.0
-  - modular>=26.6 ; extra == 'runtime'
-  - polars>=0.20 ; extra == 'polars'
-  - sqlglot>=25.0 ; extra == 'sql'
+  - pyarrow>=14.0 ; extra == 'arrow'
+  - polars>=1.0 ; extra == 'polars'
+  - pandas>=2.0 ; extra == 'pandas'
+  - pyarrow>=14.0 ; extra == 'pandas'
+  - numpy>=1.24 ; extra == 'robot'
+  - pyarrow>=14.0 ; extra == 'robot'
+  - huggingface-hub>=0.20 ; extra == 'robot'
   - build>=1.2 ; extra == 'dev'
-  - pytest>=7.0 ; extra == 'dev'
-  - polars>=0.20 ; extra == 'dev'
-  - sqlglot>=25.0 ; extra == 'dev'
-  - duckdb>=0.9 ; extra == 'dev'
+  - wheel>=0.43 ; extra == 'dev'
   - twine>=6.0 ; extra == 'dev'
-  requires_python: '>=3.12'
+  - pytest>=8.0 ; extra == 'dev'
+  - pyarrow>=14.0 ; extra == 'dev'
+  - polars>=1.0 ; extra == 'dev'
+  - pandas>=2.0 ; extra == 'dev'
+  - duckdb>=1.0 ; extra == 'dev'
+  requires_python: '>=3.10'
 - pypi: https://files.pythonhosted.org/packages/02/c3/253a89ee03fc9b9682f1541728eb66db7db22148cd94f89ab22528cd1e1b/deprecation-2.1.0-py2.py3-none-any.whl
   name: deprecation
   version: 2.1.0

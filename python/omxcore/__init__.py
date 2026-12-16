@@ -1,10 +1,4 @@
-"""omxcore: thin, zero-dependency Python front-end over the native Mojo SQL + GPU engine (`libomxcore`).
-
-Coexistence note (V1-004a -> V1-005b): this package lives under `python/omxcore/` while legacy
-repo-root `omxcore` files are being retired. Put `python/` first on `PYTHONPATH` (or install
-the wheel built in V1-006) to import this v1.0 front-end without importing numpy, pyarrow, or
-legacy modules.
-"""
+"""omxcore: thin, zero-dependency Python front-end over the native Mojo SQL + Arrow + GPU engine (`libomxcore`)."""
 from __future__ import annotations
 
 from ._core import (
