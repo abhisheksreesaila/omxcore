@@ -75,6 +75,9 @@ jobs:
     name: Native macOS (arm64, minos 15.0)
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      # GitHub's macos-15 virtual GPU is not auto-detected by Mojo; metal:1 targets M1..M4.
+      OMX_GPU_TARGET: metal:1
 
     steps:
       - name: Checkout

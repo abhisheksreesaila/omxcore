@@ -120,6 +120,9 @@ case("state", state)
 case("io", lambda: native.Video(os.path.join(tmp, "missing.mp4")))
 open(os.path.join(tmp, "garbage.mp4"), "wb").write(b"\0" * 64)
 case("format", lambda: native.Video(os.path.join(tmp, "garbage.mp4")))
+os.makedirs(os.path.join(tmp, "bad_json", "meta"))
+open(os.path.join(tmp, "bad_json", "meta", "info.json"), "w").write("{not valid json")
+case("format_json", lambda: native.Dataset(os.path.join(tmp, "bad_json")))
 os.makedirs(os.path.join(tmp, "v21", "meta"))
 open(os.path.join(tmp, "v21", "meta", "info.json"), "w").write(json.dumps({"codebase_version": "v2.1", "fps": 30}))
 case("unsupported", lambda: native.Dataset(os.path.join(tmp, "v21")))
@@ -181,7 +184,11 @@ def test_every_status_from_a_real_call(tmp_path):
     is_("handle_closed", "ClosedError", -2, "ValueError", "this VectorIndex is closed")
     is_("state", "StateError", -3, "RuntimeError", "build")
     is_("io", "FileError", -5, "FileNotFoundError", "cannot be opened")
-    is_("format", "FormatError", -6, "ValueError", "not an MP4 file")
+    is_("format_json", "FormatError", -6, "ValueError", "info.json")
+    if got["format"]["status"] == -6:                         # NVDEC present: parses the MP4 container and refuses it
+        is_("format", "FormatError", -6, "ValueError", "not an MP4 file")
+    else:                                                     # GPU-less host (e.g. CI): omx_video_open refuses before parsing
+        is_("format", "NoGPUError", -4, "RuntimeError", "NVDEC")
     is_("unsupported", "UnsupportedError", -7, "NotImplementedError", "is not v3", hint="convert_dataset_v21_to_v30")
     is_("mismatch", "EmbedderMismatch", -10, "ValueError", "8-wide vectors, the index holds 4", hint="omx_vec_create(8")
     is_("no_info", "FileError", -5, "FileNotFoundError", "has no meta/info.json")   # a missing file is IO, as Python says
