@@ -129,10 +129,19 @@ def check_macho(lib: Path, all_bundled: set[str]) -> None:
             fail(f"{lib.name}: unallowed non-system otool -L dependency {dep!r}")
 
     rl = subprocess.run(["otool", "-l", str(lib)], capture_output=True, text=True, check=True)
-    rpaths = re.findall(r"cmd LC_RPATH[\s\S]*?path (.+?) \(offset", rl.stdout)
+    rpaths: list[str] = []
+    minos_hits: list[str] = []
+    for block in re.split(r"^Load command \d+\s*$", rl.stdout, flags=re.M):
+        if "cmd LC_RPATH" in block:
+            m = re.search(r"^\s*path\s+(.*?)\s*\(offset\s+\d+\)\s*$", block, re.M)
+            if m and m.group(1):
+                rpaths.append(m.group(1))
+        if "cmd LC_BUILD_VERSION" in block:
+            m = re.search(r"^\s*minos\s+(\d+\.\d+(?:\.\d+)?)", block, re.M)
+            if m:
+                minos_hits.append(m.group(1))
     if rpaths != ["@loader_path"]:
         fail(f"{lib.name}: unexpected LC_RPATH {rpaths!r} (expected ['@loader_path'])")
-    minos_hits = re.findall(r"^\s*minos\s+(\d+\.\d+(?:\.\d+)?)", rl.stdout, re.M)
     if not minos_hits:
         fail(f"{lib.name}: missing LC_BUILD_VERSION minos")
     for mv in minos_hits:

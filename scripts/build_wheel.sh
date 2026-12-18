@@ -111,29 +111,58 @@ else
   # Keep @rpath/<name> install names (same length or shorter than prebuilt Modular dylibs, avoiding
   # headerpad overflow), rewrite any absolute bundled dylib refs to @rpath/<name>, strip build-host
   # LC_RPATH entries, add @loader_path once, and ad-hoc re-sign every dylib.
-  for f in "$libs_dir"/*.dylib; do
-    chmod u+w "$f"
-    bn="$(basename "$f")"
-    cur_id="$(otool -D "$f" | tail -n +2 | head -n 1)"
-    if [ "$cur_id" != "@rpath/$bn" ] && [ "$cur_id" != "@loader_path/$bn" ]; then
-      install_name_tool -id "@rpath/$bn" "$f"
-    fi
-    deps="$(otool -L "$f" | tail -n +2 | awk '{print $1}')"
-    while IFS= read -r dep; do
-      [ -n "$dep" ] || continue
-      dep_bn="$(basename "$dep")"
-      if [ -f "$libs_dir/$dep_bn" ] && [ "$dep" != "@rpath/$dep_bn" ] && [ "$dep" != "@loader_path/$dep_bn" ]; then
-        install_name_tool -change "$dep" "@rpath/$dep_bn" "$f"
-      fi
-    done <<< "$deps"
-    rpaths="$(otool -l "$f" | awk '/cmd LC_RPATH/{f=1; next} f && /path /{sub(/^.*path /, ""); sub(/ \(offset .*\)$/, ""); print; f=0}')"
-    while IFS= read -r rp; do
-      [ -n "$rp" ] || continue
-      install_name_tool -delete_rpath "$rp" "$f"
-    done <<< "$rpaths"
-    install_name_tool -add_rpath "@loader_path" "$f"
-    codesign --force --sign - "$f"
-  done
+  python3 - "$libs_dir" <<'PY'
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+libs_dir = Path(sys.argv[1])
+bundled = {p.name for p in libs_dir.glob("*.dylib")}
+
+for f in sorted(libs_dir.glob("*.dylib")):
+    f.chmod(f.stat().st_mode | 0o700)
+    bn = f.name
+
+    cur_id_lines = subprocess.run(["otool", "-D", str(f)], capture_output=True, text=True, check=True).stdout.splitlines()
+    cur_id = cur_id_lines[1].strip() if len(cur_id_lines) > 1 else ""
+    if cur_id not in (f"@rpath/{bn}", f"@loader_path/{bn}"):
+        subprocess.run(["install_name_tool", "-id", f"@rpath/{bn}", str(f)], check=True)
+
+    deps_out = subprocess.run(["otool", "-L", str(f)], capture_output=True, text=True, check=True).stdout.splitlines()[1:]
+    for ln in deps_out:
+        dep = ln.strip().split(" ", 1)[0]
+        dep_bn = Path(dep).name
+        if dep_bn in bundled and dep not in (f"@rpath/{dep_bn}", f"@loader_path/{dep_bn}"):
+            subprocess.run(["install_name_tool", "-change", dep, f"@rpath/{dep_bn}", str(f)], check=True)
+
+    # Parse LC_RPATH load-command blocks cleanly (handling empty/duplicate rpaths safely).
+    ot_l = subprocess.run(["otool", "-l", str(f)], capture_output=True, text=True, check=True).stdout
+    rpaths: list[str] = []
+    for block in re.split(r"^Load command \d+\s*$", ot_l, flags=re.M):
+        if "cmd LC_RPATH" not in block:
+            continue
+        m = re.search(r"^\s*path\s+(.*?)\s*\(offset\s+\d+\)\s*$", block, re.M)
+        if m:
+            rpaths.append(m.group(1))
+
+    seen: set[str] = set()
+    for rp in rpaths:
+        if rp in seen:
+            continue
+        seen.add(rp)
+        # Delete all occurrences of this rpath value (ignore failure only for empty rpath if unsupported)
+        while True:
+            res = subprocess.run(["install_name_tool", "-delete_rpath", rp, str(f)], capture_output=True, text=True)
+            if res.returncode != 0:
+                if rp != "" and "no LC_RPATH load command" not in res.stderr:
+                    sys.stderr.write(res.stderr)
+                    sys.exit(res.returncode)
+                break
+
+    subprocess.run(["install_name_tool", "-add_rpath", "@loader_path", str(f)], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(f)], check=True)
+PY
 fi
 
 # Build the wheel with Python stdlib + setuptools (no network isolation downloads) and retag to the exact target platform.
