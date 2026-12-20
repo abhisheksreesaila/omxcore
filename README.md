@@ -1,31 +1,16 @@
 # omxcore
 
-**The data engine for the agent era.**
+**Faster than DuckDB on all 22 TPC-H queries — on both Apple Silicon (M4) and Linux (RTX 3090), CPU and GPU.**
 
-omxcore runs SQL on your CPU *and* your GPU, over the CSV and Parquet files you already have. It's one native library,
-written in Mojo, with no Python inside. Apps link it like SQLite. Agents talk to it in JSON.
+`omxcore` is one ~13 MB native Mojo SQL, Arrow, and GPU JIT engine with no Python inside. Native Mojo apps (`omxplorer`, `mx`) link `omxcore.mojoc` directly; Python users get a zero-dependency SQL + two-way Arrow PyCapsule front-end over one shared C-ABI library (`libomxcore`).
 
-### ✨ [Read the story →](https://abhisheksreesaila.github.io/omxcore/story.html) · ▶ [Watch it as slides](https://abhisheksreesaila.github.io/omxcore/deck.html)
-The journey, why Mojo, why it's built for agents, the numbers, and where it's going.
+### ✨ [Live cover page & interactive results →](https://omxlabs.tech/omxcore/) · 🤗 [Reproduce on Hugging Face →](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) · 🚀 [GPU JIT deep dive →](https://abhisheksreesaila.github.io/omxcore/gpu-jit.html)
 
-[![Story](https://img.shields.io/badge/the%20story-read-0e7c86)](https://abhisheksreesaila.github.io/omxcore/story.html) [![Mojo](https://img.shields.io/badge/written%20in-Mojo%201.1-0e7c86)](https://github.com/abhisheksreesaila/omxcore/tree/main/mojo) [![PyPI](https://img.shields.io/pypi/v/mxframe?label=PyPI%20(mxframe)&color=5d6571)](https://pypi.org/project/mxframe/) [![License](https://img.shields.io/badge/license-Apache--2.0-5d6571)](LICENSE)
+[![Benchmarks on HF](https://img.shields.io/badge/Hugging%20Face-omxlabs%2Fomxcore--benchmarks-0e7c86)](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) [![Site](https://img.shields.io/badge/omxlabs.tech-omxcore-0e7c86)](https://omxlabs.tech/omxcore/) [![Mojo](https://img.shields.io/badge/written%20in-Mojo-0e7c86)](https://github.com/abhisheksreesaila/omxcore/tree/main/mojo) [![License](https://img.shields.io/badge/license-Apache--2.0-5d6571)](LICENSE)
 
-- **Your files stay yours.** No import, no new format. Point it at a CSV or a Parquet file and ask.
-- **Your hardware, all of it.** CPU or GPU, chosen per query, with the reason.
-- **Answers an agent can trust.** Exact decimals, errors with a line, a column and a hint, a note for every decision.
-
-## Try it
-
-```sh
-mx sql "SELECT region, sum(revenue) AS revenue FROM 'orders.csv' GROUP BY region"    # JSON out, no Python
-```
-
-```python
-import omxcore as mx   # 0.6.0 from PyPI: pip install "mxframe[runtime,sql]", then import mxframe as mx
-
-out = mx.sql("SELECT dept, SUM(x) AS s FROM t GROUP BY dept ORDER BY dept", t=mx.scan_parquet("t.parquet").compute())
-print(out.compute())
-```
+- **22 / 22 faster than DuckDB on Mac & Linux.** Beats DuckDB on CPU alone (`3.48×` M4, `1.63×` Linux) and pulls further ahead with runtime GPU JIT (`4.88×` Metal 3.2 zero-copy on M4, `2.46×` PTX 7.0 on RTX 3090, `9.29×` on SF100 Blackwell).
+- **Open & reproducible.** Exact typed Parquet datasets (SF1 & SF10 + `SHA256SUMS`) and a 1-file verification script live at [`omxlabs/omxcore-benchmarks`](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks). Run it on your hardware — if any answer disagrees with DuckDB, open an issue.
+- **Zero-dependency Python + Arrow PyCapsule.** Pure stdlib `ctypes`, zero mandatory `numpy`/`pyarrow`/`modular` deps, two-way zero-copy Arrow interop with Polars, PyArrow, DuckDB, and Pandas.
 
 ## Latest numbers (2026-12-16 · Wave 7C)
 
@@ -44,21 +29,52 @@ print(out.compute())
 - **Apple M4 Laptop (Metal 3.2 zero-copy, 22/22 wins):** Q1 **45.8×** (`19.1 ms` vs `873 ms`), Q19 **44.7×** (`12.6 ms` vs `564 ms`), Q14 **27.7×** (`8.8 ms`), Q6 **16.9×** (`7.0 ms`), Q9 **5.2×** (`235 ms` vs `1.23 s`) — all 8 SF10 tables pinned in `45.8 ms` with zero bytes copied.
 - **Home RTX 3090 (PTX 7.0 JIT, 22/22 wins):** Q1 **51.2×** (`3.0 ms` vs `155 ms`), Q6 **38.9×** (`1.2 ms` vs `49 ms`), Q19 **16.4×** (`9.7 ms`), Q14 **8.5×** (`8.5 ms`), Q18 **7.4×** (`54.8 ms` vs `406 ms`).
 - **1-Billion-Row Parquet → Compact GPU AUTO (RTX 3090):** streams 1B rows (`2.05 GB` ZSTD) straight into `13.0 GiB` VRAM — **5 / 5 wins, 6.53× SUM** (`1.22 s` vs `7.94 s`; 1M-group agg **17.0×**).
-- **Methodology:** In-memory preloaded (RAM for DuckDB & omxcore CPU; compact VRAM / zero-copy unified memory for Resident GPU/AUTO), median of 3 (SF10) or 2 (SF100). Binary footprint: ~13 MB vs DuckDB's 60 MB. Full per-query tables & CLI scoreboards: [docs/bench/STATUS.md](docs/bench/STATUS.md).
+- **Methodology:** In-memory preloaded (RAM for DuckDB & omxcore CPU; compact VRAM / zero-copy unified memory for Resident GPU/AUTO), median of 3 (SF10) or 2 (SF100). Queries are TPC-H–derived (unofficial). Binary footprint: ~13 MB vs DuckDB's 60 MB. Full per-query tables & CLI scoreboards: [docs/bench/STATUS.md](docs/bench/STATUS.md).
+
+## Reproduce on your hardware (Hugging Face)
+
+Download the exact typed SF1 (`311 MiB`) or SF10 (`3.3 GiB`) Parquet files and run the standalone parity + latency verifier against DuckDB:
+
+```bash
+curl -fsSLO https://huggingface.co/datasets/omxlabs/omxcore-benchmarks/resolve/main/reproduce.py
+python reproduce.py --repo omxlabs/omxcore-benchmarks --scale sf1 --verify-sha256 --out results.json
+```
+
+If any answer disagrees with DuckDB or your numbers look unexpected, [open an issue](https://github.com/abhisheksreesaila/omxcore/issues) with `results.json`.
+
+## Try it
+
+**CLI (zero Python):**
+```sh
+mx sql "SELECT region, sum(revenue) AS revenue FROM 'orders.csv' GROUP BY region"
+```
+
+**Python (`omxcore 1.0`, zero mandatory dependencies):**
+```python
+import omxcore as omx
+
+with omx.connect() as conn:
+    conn.register("lineitem", "lineitem.parquet", pin=True)  # VRAM on CUDA, zero-copy unified memory on Apple Metal
+    res = conn.sql(
+        "SELECT l_returnflag, SUM(l_extendedprice * (1 - l_discount)) AS rev "
+        "FROM lineitem WHERE l_shipdate <= DATE '1998-09-02' "
+        "GROUP BY l_returnflag ORDER BY l_returnflag",
+        device="auto",
+    )
+    print(res.device, res.fetchall())   # or zero-copy: res.to_arrow(), res.to_polars(), res.to_pandas()
+```
 
 ## Read on
 
 | | |
 |---|---|
+| 🤗 [Reproducible Benchmarks](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) | SF1 & SF10 typed Parquet + `SHA256SUMS` + `reproduce.py` on Hugging Face |
+| 🚀 [GPU JIT](https://abhisheksreesaila.github.io/omxcore/gpu-jit.html) | why SQL needs a runtime GPU compiler (PTX & Metal), live animated simulator, and why vectorized engines retrofit GPUs |
 | ✨ [The story](https://abhisheksreesaila.github.io/omxcore/story.html) | why omxcore, why Mojo, why it's built for agents |
 | ⚡ [The engine](https://abhisheksreesaila.github.io/omxcore/engine.html) | what it does and how it got fast, every number ([long form](docs/mojo-engine.md)) |
-| 🚀 [GPU JIT](https://abhisheksreesaila.github.io/omxcore/gpu-jit.html) | why SQL needs a runtime GPU compiler (PTX & Metal), live animated simulator, and why vectorized engines retrofit GPUs |
 | 📊 [Benchmarks](https://abhisheksreesaila.github.io/omxcore/benchmarks.html) | every TPC-H query against DuckDB and Polars |
-| 🧭 [CPU or GPU](https://abhisheksreesaila.github.io/omxcore/auto-mode.html) | how AUTO decides where a query runs |
-| 📘 [Reference](docs/reference.md) | install, the Python API tables, the latest release, the Mojo example |
+| 📘 [Reference](docs/reference.md) | install, API tables, and examples |
 | 🔥 [Mojo API](docs/omxcore-mojo-api.md) | tables, frames, SQL, jobs and blocks, with no Python |
-| 🤖 [Robotics](examples/robot/) | LeRobot datasets: SQL, GPU video decode, search by example, export; `pixi run robot-quickstart-py` |
-| 🧱 [Internals](https://abhisheksreesaila.github.io/omxcore/internals.html) | how a query runs, layer by layer |
-| 🗺️ [Where it's going](docs/briefs/positioning.md) | the positioning and the path |
+| 🤖 [Robotics](examples/robot/) | `omxcore.robot` for LeRobot v3 datasets: SQL, GPU video decode, search by example, export |
 
-Build from source with [pixi](https://pixi.sh): `git clone https://github.com/abhisheksreesaila/omxcore && cd omxcore && pixi install && pixi run test`. [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · License: [Apache-2.0](LICENSE).
+Build from source with [pixi](https://pixi.sh): `git clone https://github.com/abhisheksreesaila/omxcore && cd omxcore && pixi install && pixi run build-capi && pixi run test`. [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · License: [Apache-2.0](LICENSE) ([Third-Party Notices](THIRD_PARTY_NOTICES.md)).

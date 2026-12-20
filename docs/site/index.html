@@ -5,8 +5,8 @@
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
 <link rel="canonical" href="https://omxlabs.tech/omxcore/">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>omxcore · Where should your SQL run?</title>
-<meta name="description" content="omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files, compiled with Mojo. DataFrame and SQL front ends; every answer equal to DuckDB's, faster than DuckDB on most random SQL queries.">
+<title>omxcore · Faster than DuckDB on all 22 TPC-H queries (Mac &amp; Linux)</title>
+<meta name="description" content="omxcore 1.0: one ~13 MB native Mojo SQL, Arrow, and GPU JIT engine (Metal 3.2 &amp; PTX 7.0). Faster than DuckDB on all 22 TPC-H SF10 queries on both Apple M4 and Linux, CPU and GPU, with bit-exact answers and reproducible datasets on Hugging Face.">
 <link rel="stylesheet" href="omxqua/src/fonts.css">
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
@@ -15,29 +15,39 @@
 <script src="omxqua/src/omxqua.js" defer></script>
 <script src="site.js"></script>
 <style>
-.performance{margin:22px 0}.performance .card-b{padding:clamp(15px,3vw,32px)}
-.choose{display:flex;flex-wrap:wrap;gap:12px 20px}.choose label{font-size:14px;color:var(--oq-ink-2)}.choose select{display:block;padding:9px;border:1px solid var(--oq-line);background:var(--oq-surface-1);color:var(--oq-ink);border-radius:8px;font:500 15px var(--oq-font);cursor:pointer}
-#comparison{display:grid;grid-template-columns:1fr 1fr;gap:18px 6%;margin:22px 0;font-variant-numeric:tabular-nums}
-#comparison h3{margin:0 0 12px;font-size:19px}.rowline{display:flex;justify-content:space-between;gap:6px;font-size:15px}
-.track{height:10px;margin:5px 0 12px;background:var(--oq-surface-2);border-radius:3px}.track i{display:block;height:100%;border-radius:3px;background:var(--d-cpu)}.track .gpu{background:var(--d-gpu)}.track .duckdb{background:var(--dk)}
-.performance .method,#raw,#comparison small{font:400 15px/1.55 var(--oq-font);margin:8px 0;color:var(--oq-ink-2)}
-#raw{display:flex;flex-wrap:wrap;gap:8px 22px}#perquery{overflow:auto}#perquery table{width:100%;text-align:right;font-variant-numeric:tabular-nums}#perquery th,#perquery td{padding:8px;border-bottom:1px solid var(--oq-line)}
-#perquery th:first-child{text-align:left}summary{cursor:pointer}#perquery pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--oq-font-mono);max-width:60ch}
-@media(max-width:700px){#comparison{grid-template-columns:1fr}.choose{gap:10px}.choose select{font-size:14px;padding:8px}.performance .card-b{padding:14px}}
+.performance{margin:28px 0 22px}.performance .card-b{padding:clamp(16px,3vw,32px)}
+.choose{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px}
+.choose label{font-size:14px;color:var(--oq-ink-2)}
+.choose select{display:block;margin-top:4px;padding:9px 12px;border:1px solid var(--oq-line);background:var(--oq-surface-1);color:var(--oq-ink);border-radius:8px;font:500 15px var(--oq-font);cursor:pointer}
+.kpi-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0 24px;font-variant-numeric:tabular-nums}
+.kpi{padding:14px 16px;border:1px solid var(--oq-line);border-radius:12px;background:var(--oq-surface-1)}
+.kpi .k-label{display:block;font-size:12.5px;color:var(--oq-ink-2);margin-bottom:4px}
+.kpi .k-val{display:block;font-size:clamp(22px,2.4vw,28px);font-weight:700;letter-spacing:-0.02em;color:var(--oq-ink)}
+.kpi .k-sub{display:block;font-size:12.5px;color:var(--oq-ink-2);margin-top:4px}
+.kpi.accent .k-val{color:var(--oq-accent)}
+#comparison{display:grid;grid-template-columns:1fr 1fr;gap:20px 6%;margin:22px 0;font-variant-numeric:tabular-nums}
+#comparison h3{margin:0 0 14px;font-size:18px}.rowline{display:flex;justify-content:space-between;gap:8px;font-size:15px}
+.track{height:10px;margin:6px 0 14px;background:var(--oq-surface-2);border-radius:3px}
+.track i{display:block;height:100%;border-radius:3px;background:var(--d-cpu)}
+.track .gpu{background:var(--d-gpu)}.track .auto{background:var(--oq-accent)}.track .duckdb{background:var(--dk)}
+.performance .method{font:400 14.5px/1.55 var(--oq-font);margin:8px 0;color:var(--oq-ink-2)}
+.performance summary{cursor:pointer;color:var(--oq-ink);padding-block:8px;font-weight:500}
+#perquery{overflow:auto;margin-top:10px}
+#perquery table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;font-size:13.5px}
+#perquery th,#perquery td{padding:7px 10px;border-bottom:1px solid var(--oq-line)}
+#perquery th:first-child,#perquery td:first-child{text-align:left;font-weight:600}
+#perquery .win{color:var(--oq-accent);font-weight:600}
+.scale-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:18px 0 28px;font-variant-numeric:tabular-nums}
+.scale-card .num{font-size:clamp(24px,2.5vw,30px);font-weight:700;color:var(--oq-accent);display:block;margin:6px 0 4px}
+.scale-card .meta{font-size:13.5px;color:var(--oq-ink-2);margin:0}
+.main > .lede{max-width:66ch;line-height:1.55;font-size:clamp(17px,1.55vw,20px)}
+.repro-split{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start;margin:18px 0 28px}
+@media(max-width:860px){.kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}.repro-split,.scale-grid{grid-template-columns:1fr}}
+@media(max-width:700px){#comparison{grid-template-columns:1fr}.oq-root .main{padding-top:92px}.choose select{font-size:14px;padding:8px 10px}.performance .card-b{padding:14px}}
 </style>
 <link rel="stylesheet" href="projects.css">
 <script defer src="projects.js"></script>
 <style>body[data-project]{padding-top:0}body[data-project] .project-switch{position:fixed;z-index:40;left:16px;top:12px;background:var(--oq-surface-1);padding:0 12px;border-radius:24px}body[data-project] :is(.topnav,.isl-r){top:12px !important}</style>
-<style>
-.main > .lede { max-width: 64ch; line-height: 1.55; font-size: clamp(17px,1.55vw,20px); }
-.performance { margin: 34px 0 24px; }
-.performance summary { color: var(--oq-ink); padding-block: 8px; }
-#comparison { margin-block: 28px; }
-#comparison h3 { font-size: 21px; margin-bottom: 18px; }
-#comparison .track { margin-bottom: 16px; }
-#comparison .rowline { font-size: 16px; }
-@media(max-width: 700px) { .oq-root .main { padding-top: 92px; } .main .choose select { padding: 10px 6px; } }
-</style>
 <style>
 @media(min-width: 641px) and (max-width: 780px) {
   body[data-project] .topnav { left: calc(50% + 38px); }
@@ -53,106 +63,211 @@
 <div class="screen">
 <main class="main" id="main">
 
-  <span class="kick">omxlabs · Engine · omxcore v0.6.0</span>
-  <h1>Where should your SQL run?</h1>
-  <p class="lede">A GPU can lose before the query starts. Moving a table can take longer than running the SQL on a CPU. Compare the same queries on two machines.</p>
-  <div class="btns cta"><a data-press class="btn fill" href="benchmarks.html">Inspect the queries</a><a data-press class="btn tonal" href="auto-mode.html">How auto chooses</a><a data-press class="btn tonal" href="story.html">Read the story</a></div>
-<div class="card performance">
-  <div class="card-b">
-    <div class="choose">
-      <label>Hardware <select id="machine"><option value="linux">Linux · RTX 3090</option><option value="mac">Mac · M4</option></select></label>
-      <label>Data size <select id="scale"><option value="1">SF1</option><option value="10">SF10</option></select></label>
-    </div>
-    <div id="comparison" aria-live="polite">Loading the SQL results…</div>
-    <p class="method">Longer bars mean faster queries. DuckDB is 1×. Cold GPU time includes setup and transfer.</p>
-    <details class="method"><summary>12 Nov 2026 · Method, revisions and raw timings</summary>
-      <p>Each bar shows the geometric mean of DuckDB time divided by omxcore time. Each query uses the median of three runs in fresh processes, with tables already loaded into host memory.</p>
-      <p>Standard SQL via <code>mx sql</code> · engine 2fadfb0 · driver a29c633 · <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/2026-11-12-night/summary.md">Experiment log ↗</a></p>
-    <div id="raw"></div>
-    </details>
+  <span class="kick">omxlabs · Engine · omxcore 1.0 · Wave 7C</span>
+  <h1>Faster than DuckDB on all 22 TPC-H queries — Mac &amp; Linux.</h1>
+  <p class="lede">One ~13 MB native Mojo SQL &amp; Arrow engine with a runtime GPU JIT (Metal 3.2 zero-copy on Apple Silicon, PTX 7.0 on NVIDIA). It beats DuckDB 22/22 on both CPU and GPU with bit-exact answers — and the exact Parquet data and verification script are live on Hugging Face.</p>
+  <div class="btns cta">
+    <a data-press class="btn fill" href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks" target="_blank" rel="noopener">Reproduce on Hugging Face ↗</a>
+    <a data-press class="btn tonal" href="gpu-jit.html">How the GPU JIT works</a>
+    <a data-press class="btn tonal" href="benchmarks.html">Full benchmarks</a>
+    <a data-press class="btn tonal" href="story.html">Read the story</a>
   </div>
-</div>
-  <div class="read"><b>omxcore · SQL and DataFrames for CSV and Parquet</b>The engine behind <a href="https://omxlabs.tech/">omxplorer</a> matched DuckDB on all 1,488 checks per machine. Speed depended on the workload.</div>
-  <h2>How much time did the full set take?</h2>
-  <p>These totals sum query times for the Linux CPU at SF10. A few expensive joins can dominate even when many individual queries are fast.</p>
-  <div class="card" style="margin:22px 0">
-    <div class="card-h">SF10 · Linux, 24-core CPU · engine only · 2026-11-12</div>
+
+  <div class="card performance">
     <div class="card-b">
-      <div class="grid g2" id="totals"><div class="status">loading benchmark files…</div></div>
-      <p style="font-size:13.5px;margin:12px 0 0" id="totals-note"></p>
+      <div class="choose">
+        <label>Hardware (TPC-H SF10 · 60M rows · In-Memory)
+          <select id="machine">
+            <option value="mac">Apple M4 Laptop · 10c + Metal 3.2 zero-copy</option>
+            <option value="linux">Home Linux · 24c + RTX 3090 (PTX 7.0 JIT)</option>
+          </select>
+        </label>
+        <span class="badge ok"><i></i>22 / 22 wins · 0 answer mismatches</span>
+      </div>
+
+      <div class="kpi-row" id="kpis" aria-live="polite">
+        <div class="kpi"><span class="k-label">Loading Wave 7C results…</span><span class="k-val">—</span></div>
+      </div>
+
+      <div id="comparison" aria-live="polite">Loading per-query comparison…</div>
+
+      <p class="method" id="method-line">Longer bars mean faster queries. DuckDB is 1.00×. All 22 answers verified bit-exact against DuckDB.</p>
+
+      <details class="method">
+        <summary>Inspect all 22 TPC-H SF10 queries &amp; methodology (2026-12-16 · Wave 7C)</summary>
+        <p id="rev-line">Loading run metadata…</p>
+        <p>Preloaded in memory (RAM for DuckDB &amp; omxcore CPU; compact VRAM on RTX 3090 or zero-copy unified memory on Apple M4 for GPU/AUTO), median of 3 runs, every answer verified against DuckDB. Queries are TPC-H–derived (unofficial). Full tables &amp; CLI logs: <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/STATUS.md" target="_blank" rel="noopener">docs/bench/STATUS.md ↗</a> · <a href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks" target="_blank" rel="noopener">omxlabs/omxcore-benchmarks on Hugging Face ↗</a>.</p>
+        <div id="perquery"></div>
+      </details>
     </div>
-    <div class="src note">bench/2026-11-12-night/sf10-tpch.json · sf10-random-cpu.json · median of 3, summed</div>
   </div>
 
-  <h2>How we built the engine in Mojo</h2>
-  <div class="grid g3" style="margin:14px 0">
-    <div class="card"><div class="card-h">SIMD and threads, built in</div><div class="card-b"><p style="margin:0">Filters, arithmetic and sums run several values per instruction, and every scan, join and group-by splits across all cores, with no hand-written intrinsics and no thread library to wire up.</p></div></div>
-    <div class="card"><div class="card-h">One source for every chip</div><div class="card-b"><p style="margin:0">The same kernels compile for the CPU, NVIDIA GPUs and Apple's GPU. There is no separate C++, CUDA and Metal codebase to keep in step, and the whole engine ships in about 13 MB (DuckDB's library is 60 MB).</p></div></div>
-    <div class="card"><div class="card-h">Specialized when it compiles</div><div class="card-b"><p style="margin:0">Each kernel is built for its data type, key layout and device ahead of time, so the inner loops make no decisions at run time. A plain scan and aggregate already matches or beats DuckDB.</p></div></div>
-  </div>
-  <p style="font-size:14.5px;max-width:78ch">So the engineering time goes where DuckDB's lead actually is: the plan. On 12 November 2026, six fixes in one day took TPC-H Q21 from 1,052 ms to about 500 ms and Q17 from 337 ms to about 160 ms (SF10). Five of the six changed what the engine does: which columns it carries, how it sizes a group table, when it touches the GPU. The sixth changed how a build is split across threads. None of them needed a faster loop. Mojo is not free of low-level work (memory and lifetimes in the hot paths are still managed by hand), but the hardware plumbing is the language's job, not ours. <a href="how-it-got-fast.html">Which wins come from Mojo and which don't →</a></p>
+  <div class="read"><b>omxcore 1.0 · One native Mojo engine, zero Python inside</b>Apps and products (<a href="https://omxlabs.tech/">omxplorer</a>, <code>mx</code>) link <code>omxcore.mojoc</code> directly. Python users get a zero-dependency SQL + two-way Arrow PyCapsule front-end over one ~13 MB C-ABI library (<code>libomxcore</code>), with optional <code>omxcore.robot</code> for LeRobot datasets.</div>
 
-  <div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start">
+  <h2>Across laptop, desktop, datacenter &amp; 1 billion rows</h2>
+  <div class="scale-grid">
+    <div class="card scale-card">
+      <div class="card-h">Apple M4 Laptop · SF10 (60M rows)</div>
+      <div class="card-b">
+        <span class="num">4.88× GPU · 3.48× CPU</span>
+        <p class="meta"><b>22 / 22 wins</b> vs DuckDB 1.5.6 (<code>1.44 s</code> Metal 3.2 vs <code>7.01 s</code>; <code>2.01 s</code> CPU). All 8 SF10 tables pinned in <code>45.8 ms</code> with zero bytes copied. Q1 <b>45.8×</b>, Q19 <b>44.7×</b>, Q14 <b>27.7×</b>, Q6 <b>16.9×</b>.</p>
+      </div>
+      <div class="src note">bench/2026-12-16-wave7c/m4-sf10-inmem.json</div>
+    </div>
+    <div class="card scale-card">
+      <div class="card-h">Home Linux · 24c + RTX 3090 · SF10</div>
+      <div class="card-b">
+        <span class="num">2.46× GPU · 1.63× CPU</span>
+        <p class="meta"><b>22 / 22 wins</b> vs DuckDB 1.5.1 (<code>1.29 s</code> PTX 7.0 JIT vs <code>3.18 s</code>; <code>1.96 s</code> CPU). Q1 <b>51.2×</b> (<code>3.0 ms</code>), Q6 <b>38.9×</b> (<code>1.2 ms</code>), Q19 <b>16.4×</b>, Q18 <b>7.4×</b>.</p>
+      </div>
+      <div class="src note">bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json</div>
+    </div>
+    <div class="card scale-card">
+      <div class="card-h">Blackwell RTX PRO 6000 (96 GB) · SF100 (600M rows)</div>
+      <div class="card-b">
+        <span class="num">9.29× SUM · 22 / 22 wins</span>
+        <p class="meta"><b>5.81 s</b> vs DuckDB <b>53.94 s</b> (4.58× geomean, Wave 6.4 AUTO on 48c + G4 Blackwell). On H100 80 GB: <code>2.15×</code> SUM (<code>11.7 s</code> vs <code>25.2 s</code>).</p>
+      </div>
+      <div class="src note">docs/bench/STATUS.md · Wave 6.4</div>
+    </div>
+    <div class="card scale-card">
+      <div class="card-h">1 Billion Rows · Parquet → Compact GPU (RTX 3090)</div>
+      <div class="card-b">
+        <span class="num">6.53× SUM · 5 / 5 wins</span>
+        <p class="meta">Streams 1B rows (<code>2.05 GB</code> ZSTD Parquet) straight into <code>13.0 GiB</code> VRAM — <b>1.22 s</b> vs DuckDB <b>7.94 s</b> (1M-group aggregate <b>17.0×</b>).</p>
+      </div>
+      <div class="src note">docs/bench/STATUS.md · Wave 6.3</div>
+    </div>
+  </div>
+
+  <h2>Verify it yourself — or embed it in 5 lines</h2>
+  <div class="repro-split">
     <div class="card">
-      <div class="card-h">quickstart.py</div>
-<pre><span class="c"># pip install "mxframe[runtime]"  (PyPI package for omxcore)</span>
-<span class="k">import</span> omxcore <span class="k">as</span> mx
+      <div class="card-h">omxcore 1.0 · Zero-dependency Python + Arrow + GPU pin</div>
+<pre><span class="k">import</span> omxcore <span class="k">as</span> omx
 
-lf = mx.scan_parquet(<span class="s">"lineitem.parquet"</span>)
-out = (lf.filter(mx.col(<span class="s">"l_quantity"</span>) &lt; <span class="s">24</span>)
-         .groupby(<span class="s">"l_returnflag"</span>)
-         .agg(mx.col(<span class="s">"l_extendedprice"</span>).sum().alias(<span class="s">"revenue"</span>))
-         .sort(<span class="s">"l_returnflag"</span>)
-         .compute(device=<span class="s">"cpu"</span>))   <span class="c"># a pyarrow Table</span></pre>
-      <div class="src">pixi run python quickstart.py</div>
+<span class="k">with</span> omx.connect() <span class="k">as</span> conn:
+    conn.register(<span class="s">"lineitem"</span>, <span class="s">"lineitem.parquet"</span>, pin=<span class="k">True</span>)
+    res = conn.sql(<span class="s">"""
+        SELECT l_returnflag, SUM(l_extendedprice * (1 - l_discount)) AS rev
+        FROM lineitem WHERE l_shipdate &lt;= DATE '1998-09-02'
+        GROUP BY l_returnflag ORDER BY l_returnflag
+    """</span>, device=<span class="s">"auto"</span>)
+    print(res.device, res.fetchall())   <span class="c"># zero-copy: res.to_arrow() / res.to_polars()</span></pre>
+      <div class="src">Zero mandatory deps · 0.08 ms Python+C-ABI overhead · <code>mx sql</code> CLI needs no Python</div>
     </div>
     <div class="card">
-      <div class="card-h">out · TPC-H SF1 lineitem (6M rows)</div>
-      <table class="tbl">
-        <tr><th>l_returnflag</th><th class="r">revenue</th></tr>
-        <tr><td class="mono">A</td><td class="r num">12,224,287,050</td></tr>
-        <tr><td class="mono">N</td><td class="r num">25,204,209,794</td></tr>
-        <tr><td class="mono">R</td><td class="r num">12,231,597,084</td></tr>
-      </table>
-      <p style="font-size:13px;padding:0 16px">Nothing runs until <code>.compute()</code>; then the plan is optimized and executed in one native call.</p>
-      <div class="src note">quickstart.py on lineitem.parquet, TPC-H SF1</div>
+      <div class="card-h">Reproduce on your own machine (Hugging Face)</div>
+<pre><span class="c"># Exact typed SF1 (311 MiB) &amp; SF10 (3.3 GiB) Parquet + SHA256SUMS</span>
+curl -fsSLO https://huggingface.co/datasets/omxlabs/omxcore-benchmarks/resolve/main/reproduce.py
+python reproduce.py --repo omxlabs/omxcore-benchmarks --scale sf1 --verify-sha256 --out results.json</pre>
+      <div class="card-b" style="padding-top:8px">
+        <p style="margin:0 0 12px;font-size:13.5px;color:var(--oq-ink-2)">Checks <b>22/22 answer parity</b> against DuckDB first, then times CPU, unpinned AUTO, and pinned GPU separately. If any answer or timing disagrees on your hardware, attach <code>results.json</code> to an issue.</p>
+        <div class="btns">
+          <a data-press class="btn tonal" href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks" target="_blank" rel="noopener">Dataset on Hugging Face ↗</a>
+          <a data-press class="btn tonal" href="https://github.com/abhisheksreesaila/omxcore/issues" target="_blank" rel="noopener">Report a disagreement ↗</a>
+        </div>
+      </div>
     </div>
   </div>
 
-  <h2>The docs</h2>
+  <h2>How one ~13 MB Mojo engine does it</h2>
+  <div class="grid g3" style="margin:14px 0 28px">
+    <div class="card"><div class="card-h">Runtime GPU JIT (PTX &amp; Metal)</div><div class="card-b"><p style="margin:0">Pure Mojo emits specialized PTX 7.0 kernels on NVIDIA and Metal 3.2 shaders on Apple Silicon at query time — fusing filters, joins, expressions, and group-by into a single GPU pass.</p></div></div>
+    <div class="card"><div class="card-h">Zero-copy unified &amp; compact memory</div><div class="card-b"><p style="margin:0">On Apple Silicon, GPU pinning maps host buffers straight into Metal with zero bytes copied (<code>46 ms</code> for all 8 SF10 tables). On NVIDIA, compact 1/2/4-byte columns stream directly from Parquet into VRAM.</p></div></div>
+    <div class="card"><div class="card-h">SIMD CPU + one codebase</div><div class="card-b"><p style="margin:0">The same Mojo engine beats DuckDB 22/22 on CPU alone (<code>3.48×</code> on M4, <code>1.63×</code> on Linux) — no separate C++, CUDA, and Metal trees, shipping in ~13 MB vs DuckDB's 60 MB.</p></div></div>
+  </div>
+
+  <h2>Explore the docs</h2>
   <div class="grid g2" id="pages"></div>
 </main>
 </div>
 <script>
-// one card per page; thumbnails from scripts/site_thumbs.sh
 const CARDS = [
-  ["gpu-jit.html", "GPU JIT: One Mojo Brain, Native PTX & Metal", "Why SQL needs a runtime GPU compiler, an animated before/after row simulator, live M4 & RTX 3090 numbers, and why vectorized engines have to retrofit GPUs.", "img/gpu-jit.png"],
-  ["robotics.html", "Robot data", "Open LeRobot datasets where they sit: SQL, GPU decode, search by example and export, in Python, C and mx. Concepts, quick starts, plugins, the C reference.", "img/robotics.png"],
-  ["benchmarks.html", "Benchmarks", "Compare 22 TPC-H queries and 100 random SQL queries on two machines. Includes the October archive.", "img/benchmarks.png"],
-  ["auto-mode.html", "How device=\"auto\" decides", "Pick a query and a data size and watch auto choose CPU, GPU or both, with the rule that decided it.", "img/auto-mode.png"],
-  ["internals.html", "Behind the scenes", "The path a query takes, layer by layer: files, seams, fallbacks and how to add an operator. For porting.", "img/internals.png"],
-  ["how-it-got-fast.html", "How it got fast", "Every optimization from 22.7 s to 3.15 s at SF10, and which wins come from Mojo and which don't.", "img/how-it-got-fast.png"],
+  ["gpu-jit.html", "GPU JIT: One Mojo Brain, Native PTX & Metal", "Why SQL needs a runtime GPU compiler, an animated row simulator, live M4 & RTX 3090 Wave 7C numbers, and why vectorized engines retrofit GPUs.", "img/gpu-jit.png"],
+  ["robotics.html", "Robot data (omxcore.robot)", "Open LeRobot v3 datasets where they sit: SQL, GPU video decode, vector search by example, and export in Python, C, and mx.", "img/robotics.png"],
+  ["benchmarks.html", "Benchmarks & Archive", "22 TPC-H queries, 100 random SQL queries, and the historical benchmark archive across hardware.", "img/benchmarks.png"],
+  ["engine.html", "The Mojo Engine", "How omxcore executes SQL, CSV, and Parquet natively in Mojo with zero Python inside.", "img/how-it-got-fast.png"],
+  ["how-it-got-fast.html", "How it got fast", "From 22.7 s to 1.29 s at SF10 — which wins came from Mojo and which came from query planning.", "img/how-it-got-fast.png"],
+  ["story.html", "The story", "Why we built omxcore in Mojo, why it's built for agents, and where it's going.", "img/internals.png"],
 ];
 document.getElementById("pages").innerHTML = CARDS.map(([href, title, what, img]) =>
   `<a data-press class="card" href="${href}"><img class="thumb" src="${img}" alt="${title} page"><div class="card-b"><b>${title}</b><p style="margin:4px 0 0;font-size:13.5px">${what}</p></div><div class="src note">${href}</div></a>`).join("");
 
-const NIGHT = "bench/2026-11-12-night/";
-const median = (xs) => { const v = [...xs].sort((a, b) => a - b), h = v.length >> 1; return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2; };
-Promise.all([loadJSON(NIGHT + "sf10-tpch.json"), loadJSON(NIGHT + "sf10-random-cpu.json")]).then(([tpch, rnd]) => {
-  const sum = (res, e) => Object.values(res).reduce((s, q) => s + median(q[e].ms), 0);
-  const won = (res) => Object.values(res).filter((q) => median(q.cpu.ms) < median(q.duckdb.ms)).length;
-  const sets = [["22 TPC-H queries", tpch], ["100 random SQL queries", rnd]];
-  document.getElementById("totals").innerHTML = sets.map(([name, res]) => {
-    const mx = sum(res, "cpu"), dk = sum(res, "duckdb");
-    return `<div class="card stat"><span class="label">${name}</span><span class="num">${(mx / 1000).toFixed(2)} s</span>` +
-      `<span class="label"><i class="dot" style="background:var(--dk)"></i>DuckDB ${(dk / 1000).toFixed(2)} s · omxcore faster on ${won(res)} of ${Object.keys(res).length}</span>` +
-      (mx < dk ? '<span class="badge ok"><i></i>faster total</span>' : "") + `</div>`;
-  }).join("");
-  document.getElementById("totals-note").textContent =
-    "DuckDB is still ahead on the TPC-H total, mostly on subquery-shaped queries and multi-way joins; omxcore wins most random queries. " +
-    "Query time only: a fresh process per query, data already loaded, no warm-up, the median of 3, every answer equal to DuckDB's.";
-}).catch((err) => showError(document.getElementById("totals"), NIGHT + "sf10-tpch.json", err));
+(() => {
+  const FILES = {
+    mac: "bench/2026-12-16-wave7c/m4-sf10-inmem.json",
+    linux: "bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json",
+  };
+  const NOTES = {
+    mac: "Apple M4 (10-core CPU + 10-core Metal 3.2 GPU, 45.8 ms zero-copy unified-memory pin) vs DuckDB 1.5.6.",
+    linux: "Home Linux (24-core CPU + RTX 3090 24 GB, PTX 7.0 runtime JIT) vs DuckDB 1.5.1.",
+  };
+  const sel = document.getElementById("machine");
+  const kpis = document.getElementById("kpis");
+  const comp = document.getElementById("comparison");
+  const revLine = document.getElementById("rev-line");
+  const perq = document.getElementById("perquery");
+  let req = 0;
+
+  async function render() {
+    const id = ++req;
+    const key = sel.value;
+    const path = FILES[key];
+    try {
+      const d = await loadJSON(path);
+      if (id !== req) return;
+      kpis.innerHTML = [
+        ["GPU / DuckDB (SUM)", `${d.gpu_sum_ratio.toFixed(2)}×`, `${(d.sum_gpu_ms / 1000).toFixed(2)} s vs ${(d.sum_duck_ms / 1000).toFixed(2)} s`, true],
+        ["GPU Geomean", `${d.gpu_gmean.toFixed(2)}×`, `AUTO ${d.auto_gmean.toFixed(2)}× · CPU ${d.cpu_gmean.toFixed(2)}×`, true],
+        ["CPU / DuckDB (SUM)", `${d.cpu_sum_ratio.toFixed(2)}×`, `${(d.sum_cpu_ms / 1000).toFixed(2)} s vs ${(d.sum_duck_ms / 1000).toFixed(2)} s`, false],
+        ["Queries Won", `${d.gpu_wins} / ${d.n_queries}`, `CPU ${d.cpu_wins}/${d.n_queries} · AUTO ${d.auto_wins}/${d.n_queries}`, false],
+      ].map(([label, val, sub, accent]) =>
+        `<div class="kpi${accent ? " accent" : ""}"><span class="k-label">${label}</span><span class="k-val">${val}</span><span class="k-sub">${sub}</span></div>`
+      ).join("");
+
+      const maxSum = Math.max(d.gpu_sum_ratio, d.auto_sum_ratio, d.cpu_sum_ratio, 1.0);
+      const maxGeo = Math.max(d.gpu_gmean, d.auto_gmean, d.cpu_gmean, 1.0);
+      const barBlock = (title, rows, maxV) => `<div><h3>${title}</h3>` + rows.map(([name, val, cls, extra]) =>
+        `<div class="rowline"><span>${name}</span><b>${val.toFixed(2)}×${extra ? " <small>(" + extra + ")</small>" : ""}</b></div>` +
+        `<div class="track"><i class="${cls}" style="width:${Math.max(4, (val / maxV) * 100).toFixed(1)}%"></i></div>`
+      ).join("") + `</div>`;
+
+      comp.innerHTML =
+        barBlock("Total time speedup (22-query SUM)", [
+          ["omxcore GPU", d.gpu_sum_ratio, "gpu", `${(d.sum_gpu_ms / 1000).toFixed(2)} s`],
+          ["omxcore AUTO", d.auto_sum_ratio, "auto", `${(d.sum_auto_ms / 1000).toFixed(2)} s`],
+          ["omxcore CPU", d.cpu_sum_ratio, "cpu", `${(d.sum_cpu_ms / 1000).toFixed(2)} s`],
+          ["DuckDB " + d.duckdb_version, 1.0, "duckdb", `${(d.sum_duck_ms / 1000).toFixed(2)} s`],
+        ], maxSum) +
+        barBlock("Per-query speedup (Geometric mean)", [
+          ["omxcore GPU", d.gpu_gmean, "gpu", `${d.gpu_wins}/${d.n_queries} wins`],
+          ["omxcore AUTO", d.auto_gmean, "auto", `${d.auto_wins}/${d.n_queries} wins`],
+          ["omxcore CPU", d.cpu_gmean, "cpu", `${d.cpu_wins}/${d.n_queries} wins`],
+          ["DuckDB " + d.duckdb_version, 1.0, "duckdb", "baseline"],
+        ], maxGeo);
+
+      revLine.innerHTML = `${NOTES[key]} Source: <code>${path}</code> · commit <code>${d.commit.slice(0, 7)}</code> · ${d.cpus} CPUs · ${d.gpu}.`;
+
+      const qkeys = Object.keys(d.queries).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+      perq.innerHTML =
+        `<table><thead><tr><th>Query</th><th>DuckDB ms</th><th>omx CPU ms</th><th>omx GPU ms</th><th>CPU ×</th><th>GPU ×</th></tr></thead><tbody>` +
+        qkeys.map((qk) => {
+          const q = d.queries[qk];
+          return `<tr><td>${qk}</td><td>${q.duck.toFixed(1)}</td><td>${q.cpu.toFixed(1)}</td><td>${q.gpu.toFixed(1)}</td>` +
+            `<td class="${q.cpu_ratio >= 1 ? "win" : ""}">${q.cpu_ratio.toFixed(2)}×</td>` +
+            `<td class="${q.gpu_ratio >= 1 ? "win" : ""}">${q.gpu_ratio.toFixed(2)}×</td></tr>`;
+        }).join("") +
+        `<tr><td>SUM</td><td>${d.sum_duck_ms.toFixed(1)}</td><td>${d.sum_cpu_ms.toFixed(1)}</td><td>${d.sum_gpu_ms.toFixed(1)}</td>` +
+        `<td class="win">${d.cpu_sum_ratio.toFixed(2)}×</td><td class="win">${d.gpu_sum_ratio.toFixed(2)}×</td></tr></tbody></table>`;
+    } catch (err) {
+      showError(comp, path, err);
+    }
+  }
+
+  sel.addEventListener("change", render);
+  render();
+})();
 </script>
-<script src="js/residency.js"></script>
 </body>
 </html>
