@@ -10,22 +10,23 @@ Status: draft (written 2026-12-21 from the Modular Research mission debate; wait
 - **If we skip this:** the claims stay where a reviewer can knock them over. The panel's objections on 2026-12-10 were exactly these: no head to head against DALI, TorchCodec or cuDF, a CPU-only DuckDB headline, and no evidence that decode is a bottleneck anywhere.
 
 ## Where things stand (read from this repo, 2026-12-21)
-- **SQL engine vs DuckDB:** done. 22 of 22 on TPC-H SF10 with tables resident (RTX 3090, M4, Colab G4), 9.29x on SF100 (docs/bench/STATUS.md). No GPU engine has been raced.
+- **SQL engine vs DuckDB:** done. 22 of 22 on TPC-H SF10 with tables resident (RTX 3090, M4, Colab G4; the H100 is 21 of 22), and on SF100 on the G4 4.58x by geometric mean, 9.29x by summed time (docs/bench/STATUS.md:17). The resident GPU times use tables compacted into VRAM outside the clock; cold Parquet-to-answer times are not in that table. No GPU engine has been raced.
 - **Decode:** NVDEC called from Mojo (AV1, H.264, HEVC) behind the `omx_decoder` contract (F-240, F-248), a CPU plugin (`plugins/dav1d`), a training loader (F-251). One head-to-head run exists, `--quick`, on a busy machine (2026-11-14, docs/bench/robotics/decode-quick.md): the engine led torchcodec and DALI in all five cases, and the file says "times are not for publication".
-- **Apple:** SQL runs on Metal. Hardware video decode does not exist there (F-253 is todo).
+- **Apple:** SQL runs on Metal. Hardware video decode does not exist there (F-253 is todo). The `omx_decoder` contract does not yet read pictures a plugin leaves in device memory (`on_device = 1` is refused, include/omxcore_robot.h:574), so any plugin today hands host planes to the engine.
 - **Feeding a model:** the loader hands out DLPack batches. Nothing measures time before a MAX model, and there is no image (JPEG / PNG) decode in `mojo/`.
 
 ## The four items
 
 ### 1. Does decode matter in serving? Measure first, build only if it does
-- **Step A, measure only (no engine code):** take a vision-language model MAX already serves. At 1, 8 and 32 concurrent requests, with small and large images, record how much of time to first token is spent before the model (fetch, decode, resize). MAX has its own counters for this (`maxserve.media.image_decode_ms`, inside `maxserve.time_to_first_token`; seen in the MAX v26.7 docs on 2026-12-10). This repo pins `modular 26.6`, so check the names against the installed version before relying on them.
+- **Step A, measure only (no engine code):** take a vision-language model MAX already serves. At 1, 8 and 32 concurrent requests, with small and large images, record how much of time to first token is spent before the model, split into fetch, decode and resize, so the share a faster decoder could save (decode + resize) is reported apart from fetch. MAX has its own counters for this (`maxserve.media.image_decode_ms`, inside `maxserve.time_to_first_token`; seen in the MAX v26.7 docs on 2026-12-10). This repo pins `modular 26.6`, so check the names against the installed version before relying on them.
 - **Step B, only if Step A clears the bar:** compressed image in, decode and resize on the device, MAX model, in one process, with a decode / shape / copy / model breakdown. The same Mojo source on NVIDIA and on the M4. This needs an image decoder the engine does not have yet; the plan picks it per vendor from the docs, not from memory.
-- **Stop if:** time before the model is under 15% of time to first token at all three concurrency levels (then write it up and close this branch), or the Mojo path cuts p95 time to first token by under 20% against max serve's own path, or the Apple path needs a copy the NVIDIA path does not.
+- **Stop if:** decode + resize is under 15% of time to first token at all three concurrency levels (then write it up and close this branch), or the Mojo path saves under half of the measured decode + resize time at p95 (a bar tied to the share, since the saving can never exceed it), or the Apple path needs a copy the NVIDIA path does not.
 - **Why here and not in training:** Jain et al. (arXiv:2611.40047, 2026-11-29) found the data path is 1.0 to 3.5% of a robot-training step, and a loader 3.94x faster gave no wall-clock gain. They did not test serving. Whether preprocessing is a bottleneck in MAX serving is unverified: never state it as known until Step A is done.
 - **Done means:** a table of the share per model, image size and concurrency, with versions, published whichever way it falls.
 
 ### 2. The full decode race (finish F-232)
 - **What:** the existing harness (`scripts/bench/robotics/{decode,search,sql,fused,run_all}.py`) run in full on a quiet GPU: sparse sampling, dense runs, many files at once.
+- **Before the run, fix the harness:** there is no loader race script yet (add one for F-251); in `fused.py` the competitor stack reopens its torchcodec decoder inside the timed loop, unlike `decode.py`, so the fused comparison is not like for like; and the engine's fused path copies vectors to the host before the index (`fused.py:130`, already marked as a finding), so it is not yet "no host copy". Check the harness still finds the Python package after it moved to `python/omxcore/robot/`.
 - **Against:** NVIDIA DALI, torchcodec, PyAV / dav1d, and add PyNvVideoCodec. Report each tool's version and backend, and state our frames per second as a share of the hardware decoder's own ceiling on that card.
 - **Also in the same run:** the training loader (F-251) against DALI's and torchcodec's loaders; search against FAISS (GPU flat) and LanceDB at 30k, 1M and 10M vectors; the fused path (decode, embed, filter, rank, export with no host copy) against the best assembled stack.
 - **Rules (already in F-232):** same GPU, same data, answers checked equal (per-frame difference at most 3/255), every number published with its setup.
@@ -34,7 +35,7 @@ Status: draft (written 2026-12-21 from the Modular Research mission debate; wait
 
 ### 3. The GPU engine race
 - **What:** TPC-H SF10 (SF100 where the card's memory allows) against Sirius, cuDF and the Polars GPU engine, on the same card, tables resident for every engine, the same typed Parquet (`omxlabs/omxcore-benchmarks` on Hugging Face), answers equal to DuckDB, median of 3, a per-query table.
-- **Fair play:** each engine in its recommended setup, versions recorded, a query an engine cannot run reported as "not supported", not as a loss or a win.
+- **Fair play:** each engine in its recommended setup, versions recorded, a query an engine cannot run reported as "not supported", not as a loss or a win. The geometric mean is taken over the queries every engine ran, and the count is stated beside it. An engine that quietly falls back to the CPU is reported as such. Cold times (Parquet on disk to answer, first run in a fresh process, with any kernel compilation) are reported beside the resident ones, since Polars GPU and cuDF are normally run from files.
 - **Stop if:** omxcore trails Sirius by more than 25% (geometric mean). Then the kernels are the problem, not the copy, and we say so.
 - **Done means:** a new section in docs/bench/STATUS.md beside the DuckDB one. The README's headline keeps DuckDB and adds the GPU engines only for what was measured.
 
@@ -46,8 +47,8 @@ Status: draft (written 2026-12-21 from the Modular Research mission debate; wait
 
 ## Where to run
 - **Not on the home PC.** It hard-stops under sustained GPU load (last on 2026-12-16; the power supply has not been checked). Small correctness tests are fine there; timed races are not.
-- **Races (items 1, 2, 3):** Colab through the `colab-lab` skill (budget check first, tear the VM down after). Numbers from Colab cards go in their own rows; they are not comparable with the RTX 3090 rows.
-- **Apple (items 1B and 4):** the owner's M4 over SSH.
+- **Races (items 1, 2, 3):** Colab through the `colab-lab` skill. Fix the G4 failures (F-258, which include NVDEC and kernel failures on Blackwell) before any timed run on that card, or pick another card (budget check first, tear the VM down after). Numbers from Colab cards go in their own rows; they are not comparable with the RTX 3090 rows.
+- **Apple (items 1B and 4):** the owner's M4 over SSH. The pixi `robotics` env is linux-64 only today, so the Mac needs its own env for these.
 
 ## Order
 1. Item 1 Step A. It is the cheapest and it can close a whole branch.
@@ -67,7 +68,7 @@ Status: draft (written 2026-12-21 from the Modular Research mission debate; wait
 - The written abstraction (one device-resident typed buffer, one allocator) and the single memory pool (F-252): after these measurements, which decide what the abstraction has to cover.
 - A second domain beyond robotics, and equivalents of NVTabular, NeMo Curator, cuVS or Holoscan: none has a product asking for it.
 - The July forum claim (a 6-table join over 10M rows in 0.7 ms, 128x Polars), which still needs a warm and cold re-measure against Polars and DuckDB.
-- F-258 and F-254 (test failures on the G4, C ABI checks): separate tickets, already in docs/plan.md.
+- F-254 (C ABI checks): a separate ticket in docs/plan.md, still marked todo, though V1-002 may have fixed it; check before working on it. F-258 is no longer left out: it comes before the G4 races (see Where to run).
 
 ## Sources
 - The debate and its fact-checks: `~/Projects/mxapp/mojo-ui/build/modular-research/docs/mission-options.md` (Option E from line 114, the landscape of NVIDIA-only tools from line 159).
