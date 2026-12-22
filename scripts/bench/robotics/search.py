@@ -7,7 +7,7 @@ Pools (vectors generated deterministically, stored under ~/.cache/f232-bench/vec
   rand1m_768   1,000,000 random unit vectors, 768-d (3.1 GB float32), groups of 100 rows
   rand1m_64    1,000,000 x 64
   rand10m_64   10,000,000 x 64 (2.6 GB)
-  (10M x 768 is 30.7 GB of float32: past the 3090's 24 GB, so no exact GPU index can hold it; not run)
+  (10M x 768 is 30.7 GB of float32: past a 24 GB card, so no exact GPU index can hold it; not run)
   --quick: pool30k, rand100k_64, rand50k_768.
 Every row has a `tag` 0..9 (seeded, uniform): the filters are tag = 0 (~10% of rows) and tag < 5 (~50%).
 
@@ -468,7 +468,7 @@ TOOLS = {
 NOTES = ["time = per-query latency (batch 1), median (min-max) over repeats x queries; build = load + index + "
          "upload, outside the query times", f"equal = k distinct ids passing the filter whose exact float64 "
          f"scores equal the exact top-k within {SCORE_TOL}",
-         "10M x 768 (30.7 GB float32) is not run: no exact index of it fits the 3090's 24 GB",
+         "10M x 768 (30.7 GB float32) is not run: no exact index of it fits a 24 GB card",
          "engine_sql_* runs rows only: SQL has no group-mean unit (VEC_GROUP_MAX only); its time includes parse and plan"]
 
 

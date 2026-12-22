@@ -207,15 +207,15 @@ Needs: F-225, F-227
 
 ## F-232 side by side with today's stack (robotics M6) [doing]
 Brief: docs/briefs/data-plane-proofs.md item 2 (approved 2026-12-21) · Needs: F-225..F-229, F-260, F-263, F-258 (or a card other than the G4; not Colab's H100: AV1 hardware decode fails there) · Run on Colab, not the home PC
-- [ ] also (data-plane brief): PyNvVideoCodec (added to the harness by F-260); report each tool's version and backend; state frames/s as a share of the card's decoder ceiling, defined as raw NVDEC on the same file with no conversion or copy, all of the card's decoder engines busy; the F-251 loader against DALI's loader (torchcodec ships no loader: compare against a torch DataLoader over torchcodec); full, not quick, tables in docs/bench/robotics/
-- [ ] the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
-- [ ] owner 2026-11-13: "want to be the fastest and best" before claiming it. Head to head with the specialists, same GPU, same data, answers checked equal, every number published with its setup:
+- [x] also (data-plane brief): PyNvVideoCodec (added to the harness by F-260); report each tool's version and backend; state frames/s as a share of the card's decoder ceiling, defined as raw NVDEC on the same file with no conversion or copy, all of the card's decoder engines busy; the F-251 loader against DALI's loader (torchcodec ships no loader: compare against a torch DataLoader over torchcodec); full, not quick, tables in docs/bench/robotics/
+- [x] (2026-12-22, docs/bench/robotics/fused.md: 1.16x SO-100, 1.43x LIBERO) the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
+- [x] (2026-12-22, all but the 100-hour pool and the M4) owner 2026-11-13: "want to be the fastest and best" before claiming it. Head to head with the specialists, same GPU, same data, answers checked equal, every number published with its setup:
   - decode: NVIDIA DALI (GPU video reader), torchcodec, PyAV / dav1d (CPU); sparse sampling (1 frame every 0.5 s), dense runs, many files at once
   - search: FAISS (GPU flat index, exact) and LanceDB (exact and IVF), with and without metadata filters; 30k, 1M and 10M vectors
   - SQL over the episode / frame tables: DuckDB and Polars (the engine's existing scorecard rules)
   - the fused path (decode -> embed plugin on the GPU -> filter -> rank -> export, no host copy) against the best assembled stack
-  - pool past 100 hours of community LeRobot data (the committed pool is far smaller: state the hours used, no claim about 100 h until it is built); a Colab card, not the home 3090; the M4 when F-253 lands
-- [ ] where we lose, a ticket to win it; the claim waits until we lead or the gap is explained
+  - NOT DONE: pool past 100 hours of community LeRobot data (the committed pool is far smaller: state the hours used, no claim about 100 h until it is built); a Colab card, not the home 3090; the M4 when F-253 lands
+- [x] where we lose, a ticket to win it; the claim waits until we lead or the gap is explained (2026-12-22: F-269 sparse decode, F-270 GPU search, F-271 small SQL; no "fastest" claim)
 
 ## Robot API: easy interface, modular code, plugin model (W6-W8; design docs/design/robot-api.md, 2026-11-14)
 Goal: docs/goals/engine-world-class/GOAL.md W6-W8 · Decisions D-W03..D-W14. Order and parallel safety: design section 5 (waves 1-6). Shared files (`include/omxcore_robot.h`, `mojo/capi/omxcore_robot.mojo`, `robot/_lib.py`, `robot/__init__.py`, `docs/c-api.md`): each ticket writes its own marked section only; "alone" tickets run with no other robot ticket in flight.
@@ -2581,6 +2581,22 @@ Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/
 - [ ] files are decoded side by side on as many decoders as the card has engines (one card of one engine: no slower than today); one long file: independent GOPs go to different decoders; GPU memory stays within `gpu_budget`; frames equal as before
 - [ ] rerun F-232's decode area on an L4: sparse LIBERO at least PyNvVideoCodec's frames/s, no case slower than in the table of 2026-12-22
 - [ ] what part of the sparse gap is this and what part is pictures decoded that nobody asked for (seek granularity) is measured first
+
+## F-270 GPU vector search at least as fast as torch, and filters that save time [todo] (found 2026-12-22 by F-232's full search race on an L4)
+Needs: F-225 · Touches: mojo/omxcore/vector.mojo, vecsql.mojo
+Evidence (docs/bench/robotics/search.md, ms, k 10): 10M x 64 without a filter 13.4 against torch's 10.6; with one 18.7 against 10.8; 1M x 768 with a 10% filter 13.2, where FAISS over a prebuilt index of the matching rows takes 1.5 and our own CPU path 7.7. We lose 27 of 28 GPU cases to the faster of torch and FAISS. `_scores_kernel` scores every row and masks afterwards.
+- [ ] first measure where the time goes, per phase (bitmap to the card, scoring, top-k, back), without and with a filter; no fix before that
+- [ ] a filtered search costs no more than an unfiltered one; a selective filter scores only the rows that pass; one kept by the app stays on the card between queries
+- [ ] AUTO takes the CPU where it is faster (10% of 1M rows, by example over small group counts)
+- [ ] answers exactly as before (test_vector, test_robot_search_native, test_f245_vectors); rerun F-232's search area on an L4: no case slower than torch by more than 5%; against FAISS's prebuilt filter indexes the gap that remains is explained
+
+## F-271 small SQL queries against Polars [todo] (found 2026-12-22 by F-232's full SQL race on a Colab L4 VM)
+Needs: none · Touches: to be found by the first check
+Evidence (docs/bench/robotics/sql.md, ms): behind Polars in 7 of 20, all under 3 ms: SO-100 episodes_per_task 0.33 against 0.09, long_episodes 0.44 / 0.28, moment_lookup 0.39 / 0.30; LIBERO frames_in_window 2.67 / 2.24, per_task_aggregates 1.89 / 1.15, long_episodes 0.57 / 0.31, moment_lookup 1.09 / 0.55. Ahead of DuckDB in all 20.
+- [ ] the harness records the device the engine picked (it ran on AUTO) and what `open` loads
+- [ ] first measure how much is fixed cost per statement (parse, plan, result handover) and how much is the scan; Polars' side is expressions with no SQL to parse, say how much that explains
+- [ ] the fix is general, not for these queries (the random SQL suite no slower)
+- [ ] rerun: no case behind Polars by more than 10%, or the rest explained
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
