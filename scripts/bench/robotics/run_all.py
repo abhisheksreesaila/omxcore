@@ -5,7 +5,7 @@
 --quick      small sizes; every answer still checked; writes docs/bench/robotics/<area>-quick.{json,md}
 (no --quick) the full sizes (1M / 10M vectors, 200 LIBERO episodes, ...); for publication, run it with --require-quiet on
              an idle machine (it refuses to start an area while another process uses the GPU or the load average is up,
-             waits up to 15 minutes for the load of the area before to fade, and records the load before and after each area). Writes docs/bench/robotics/<area>.{json,md} and summary.md.
+             waits up to 15 minutes for the load of the area before to fade, and records the load before and after each area). Writes docs/bench/robotics/<area>.{json,md} and summary.md (the areas of this run only).
 Environment: F232_GPU (physical GPU index, default 0), F232_CACHE (default ~/.cache/f232-bench), OMXCORE_ROBOT_LIB.
 Needs build/libomxcore_robot.so (scripts/build_robot_capi.sh) and, for SQL nearest-k search, build/sql_probe;
 for the decoder's ceiling, build/nvdec_ceiling (both with scripts/mojo_build.sh).
@@ -34,7 +34,7 @@ def main():
     st = C.machine_state()
     quiet, why = C.is_quiet(st)
     print(f"F-232 suite ({'quick' if quick else 'full'}), GPU {C.gpu_index()}: machine {why}", flush=True)
-    if not quick and not quiet:
+    if not quick and not quiet and "--require-quiet" not in args:
         print("  warning: not quiet; numbers from this run are not for publication (use --require-quiet)", flush=True)
     status = {}
     for area in areas:

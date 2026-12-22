@@ -446,7 +446,7 @@ def main():
     notes += ["frames/s = frames / warm median; first_call = opening decoders (and DALI reading the files into memory) "
               "plus the first decode", f"check: per-frame mean absolute difference vs engine_device <= {MAD_LIMIT}/255 "
               f"(every frame in --quick, {CHECK_MAX_FRAMES} evenly spaced in a full run)",
-              "DALI's AV1 support on Ampere: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 "
+              "DALI's AV1 support, checked on the 3090 (Ampere) before this run: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 "
               "on the 3090; the legacy fn.readers.video refuses it ('Unhandled codec 222')"]
     C.write_report("decode", payload, rows, ["case", "work", "tool", "warm ms median (min-max)", "frames/s",
                                               "of the decoder's ceiling", "first call ms", "max MAD / why not counted"], notes, a.quick)

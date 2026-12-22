@@ -20,3 +20,10 @@ def test_it_waits_for_the_load_to_fade():
 def test_it_gives_up_and_says_why():
     ok, why = C.wait_quiet(limit_s=30, state=_states(3.0, 3.0, 3.0), sleep=lambda s: None)
     assert not ok and why == "load average 3.0 > 1.7 after 30 s"
+
+
+def test_a_report_is_replaced_whole(tmp_path):
+    p = tmp_path / "search.json"
+    p.write_text("old")
+    C._write_whole(p, "new")
+    assert p.read_text() == "new" and [x.name for x in tmp_path.iterdir()] == ["search.json"]

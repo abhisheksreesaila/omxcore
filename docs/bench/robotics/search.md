@@ -247,5 +247,5 @@ Versions: numpy 2.2.6, pyarrow 26.0.1, torch 2.15.0+cu132, torchcodec 0.17.0+cu1
 Notes:
 - time = per-query latency (batch 1), median (min-max) over repeats x queries; build = load + index + upload, outside the query times
 - equal = k distinct ids passing the filter whose exact float64 scores equal the exact top-k within 2e-05
-- 10M x 768 (30.7 GB float32) is not run: no exact index of it fits the 3090's 24 GB
+- 10M x 768 (30.7 GB float32) is not run: no exact index of it fits a 24 GB card
 - engine_sql_* runs rows only: SQL has no group-mean unit (VEC_GROUP_MAX only); its time includes parse and plan

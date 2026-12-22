@@ -56,4 +56,4 @@ Notes:
 - the ceiling is raw NVDEC on one of the case's files, no conversion or copy (ceiling.py); a sparse case must decode more pictures than it returns, so its share understates how busy the decoder is; pyav runs on the CPU, its share only compares
 - frames/s = frames / warm median; first_call = opening decoders (and DALI reading the files into memory) plus the first decode
 - check: per-frame mean absolute difference vs engine_device <= 3.0/255 (every frame in --quick, 400 evenly spaced in a full run)
-- DALI's AV1 support on Ampere: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 on the 3090; the legacy fn.readers.video refuses it ('Unhandled codec 222')
+- DALI's AV1 support, checked on the 3090 (Ampere) before this run: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 on the 3090; the legacy fn.readers.video refuses it ('Unhandled codec 222')

@@ -328,11 +328,18 @@ class PyNvSimple:
 
 # --- reports ------------------------------------------------------------------------------------------------------
 
+def _write_whole(path: Path, text: str) -> None:
+    """The old report or the new one, never half of it: a run can be stopped while it saves."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 def write_report(area: str, payload: dict, table_rows: list, header: list, notes: list, quick: bool):
     """docs/bench/robotics/<area>[-quick].json and .md: the setup first, then one row per (case, tool)."""
     OUT.mkdir(parents=True, exist_ok=True)
     stem = f"{area}-quick" if quick else area
-    (OUT / f"{stem}.json").write_text(json.dumps(payload, indent=1, default=_jsonable))
+    _write_whole(OUT / f"{stem}.json", json.dumps(payload, indent=1, default=_jsonable))
     md = [f"# F-232 {area}{' (quick: small sizes, correctness first; times are not for publication)' if quick else ''}",
           "", f"Run {payload['started']} on {payload['hardware']['gpu']}; engine {payload['engine']['commit']} "
           f"(lib {payload['engine']['lib_sha1']}).", "",
@@ -344,7 +351,7 @@ def write_report(area: str, payload: dict, table_rows: list, header: list, notes
     md += ["| " + " | ".join(str(c) for c in r) + " |" for r in table_rows]
     if notes:
         md += ["", "Notes:"] + [f"- {n}" for n in notes]
-    (OUT / f"{stem}.md").write_text("\n".join(md) + "\n")
+    _write_whole(OUT / f"{stem}.md", "\n".join(md) + "\n")
     print("\n".join(md))
     return OUT / f"{stem}.md"
 
