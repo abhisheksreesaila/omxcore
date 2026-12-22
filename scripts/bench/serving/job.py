@@ -19,9 +19,10 @@ VENV, MODEL, VER = W / "venv", os.environ.get("VLM", "Qwen/Qwen2.5-VL-3B-Instruc
 URL = "http://127.0.0.1:8000"
 N = {1: 30, 8: 80, 32: 128}
 MAX_PIXELS = 1280 * 28 * 28       # ~1 megapixel into the model: its vision attention needs memory by the square of the patches
-FLAGS = [["--max-length", "4096", "--max-batch-size", "32", "--max-batch-input-tokens", "2048"],      # the first that starts is used
-         ["--max-length", "4096", "--max-batch-size", "32", "--max-batch-input-tokens", "1536"],
-         ["--max-length", "4096", "--max-batch-size", "16", "--max-batch-input-tokens", "1536", "--device-memory-utilization", "0.85"]]
+# MAX sizes its KV cache before it knows what vision attention needs ("the KV cache is sized without the vision encoder's
+# transients"), so part of the card is held back. The first setting that survives the stress run is used, for both servers.
+FLAGS = [["--max-length", "4096", "--max-batch-size", "32", "--max-batch-input-tokens", str(t), "--device-memory-utilization", str(u)]
+         for t, u in ((2048, 0.5), (1400, 0.5), (1400, 0.42))]
 CELL_CAP = 240            # s; a cell stops taking new requests after this
 MAX_TOKENS = 16
 
@@ -138,11 +139,7 @@ class Server:
                 log("waiting for the server")
         self.__exit__()
         log("server did not start:\n" + (OUT / f"server-{self.name}.log").read_text()[-2500:])
-        FLAGS.pop(0)
-        if not FLAGS:
-            raise SystemExit("no server settings worked")
-        self.__init__(self.name == "timed")
-        return self.__enter__()
+        return None
 
     def __exit__(self, *a):
         import signal
@@ -163,7 +160,7 @@ def main():
     import report
     info = {"gpu": sp.getoutput("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader"), "cpus": os.cpu_count(),
             "cpu": sp.getoutput("lscpu | grep 'Model name'").split(":")[-1].strip(), "model": MODEL, "max_tokens": MAX_TOKENS,
-            "packages": sp.getoutput(f"uv pip freeze --python {VENV}/bin/python | grep -iE '^(max|modular|mojo|pillow|transformers|numpy)'").split()}
+            "packages": sp.getoutput(f"uv pip freeze --python {VENV}/bin/python 2>/dev/null | grep -iE '^(max|modular|mojo|pillow|transformers|numpy)'").split()}
     log(info)
     sh(f"{VENV}/bin/hf download {MODEL} --quiet > /content/work/model_path || {VENV}/bin/huggingface-cli download {MODEL} --quiet > /content/work/model_path")
     info["model_path"] = (W / "model_path").read_text().strip().splitlines()[-1]        # ends with the revision
@@ -188,13 +185,23 @@ def main():
         plan = [(True, s, c, N[c]) for s in sizes for c in N] + [(False, s, c, N[c]) for s in list(sizes)[:2] for c in (1, 8)]
         for timed, s, c, n in plan:
             pool[timed, s, c] = pics(s, n)
-        warm = {t: pics("small 640x480", 8) + pics("large 1920x1280", 4) for t in (True, False)}
+        warm = {t: [p for s in sizes for p in pics(s, 32)] for t in (True, False)}
     log("pictures ready", {f"{k[1]} c{k[2]}": round(sum(map(len, v)) / len(v) / 1e3) for k, v in pool.items() if k[0]}, "KB mean")
 
     cells = open(OUT / "cells.jsonl", "a", buffering=1)
     for timed in (True, False):
-        with Server(timed) as srv:
-            log("warm-up", [len(x) if i != 1 else x[:2] for i, x in enumerate(asyncio.run(load(warm[timed], 4)))])
+        while True:
+            srv = Server(timed)
+            if srv.__enter__():
+                ttft, texts, errs = asyncio.run(load(warm[timed], 32))
+                log("stress run:", len(ttft), "ok", len(errs), "failed", texts[:2], errs[:1])
+                if not errs:
+                    break
+                srv.__exit__()
+            log("settings failed:", " ".join(FLAGS.pop(0)))
+            if not FLAGS:
+                raise SystemExit("no server settings worked")
+        try:
             for t, s, c, n in plan:
                 if t != timed:
                     continue
@@ -212,8 +219,9 @@ def main():
                 cells.write(json.dumps(r) + "\n")
                 log(json.dumps({k: v for k, v in r.items() if k not in ("max_counters",)})[:900])
                 if srv.p.poll() is not None:
-                    log("SERVER DIED")
-                    break
+                    raise SystemExit("SERVER DIED")
+        finally:
+            srv.__exit__()
     all_ = [json.loads(x) for x in (OUT / "cells.jsonl").read_text().splitlines()]
     done = [c for c in all_ if "share_work" in c]
     log("\n" + report.table(done) + "\n\n" + report.verdict(done))
