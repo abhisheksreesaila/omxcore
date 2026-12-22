@@ -1236,7 +1236,7 @@ class Dataset(_Handle):
 
     @property
     def decoders_open(self) -> int:
-        """Video decoders held open now (at most 16: one more closes the least recently used)."""
+        """Video decoders held open now (at most 16: one more takes the least recently used one's place)."""
         with self.locked() as h:
             return lib().omx_dataset_decoders_open(h)
 

@@ -573,13 +573,13 @@ struct Dataset(Movable):
 
     def _decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
         """The kept decoder of `path`, or a new one (another file gives its decoder up first when `max_decoders` have one: `OpenDecoders`)."""
+        self._open.limit = self.max_decoders
         var kept = self._open.find(path)
         if kept:
             return kept.value()
         self.check_inside(path)
         var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
         var rp = self.trust.read_path(f, path)
-        self._open.limit = self.max_decoders
         try:
             var dec = FrameDecoder(rp, ctx, self.decoder)
             close_quietly(f)                             # (the decoder keeps its own mapping of the file)

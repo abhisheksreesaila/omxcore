@@ -1,10 +1,11 @@
 """F-263: files past the 16 kept open take over another file's hardware decoder instead of creating one (~30 ms each).
 
-Two cameras of different codec and size, 12 files each (24 > 16), every file with its own pictures, against PyAV: a picture of
+Two cameras of different codec and size, 17 files each (one more than the decoders), every file with its own pictures, against PyAV: a picture of
 another file, or a decoder used for a stream it was not made for, would show. Needs NVDEC."""
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ import test_f248_codecs as clips
 
 HI, LO = "observation.images.hi", "observation.images.lo"
 CAMS = {HI: ("libx264", "avc1", "h264", 160, 144), LO: ("libx265", "hvc1", "hevc", 240, 176)}
-FILES, N, FPS = 12, 10, 10
+FILES, N, FPS = 17, 10, 10
 
 
 @pytest.fixture(scope="module")
@@ -76,48 +77,52 @@ ROWS = [(e, t) for e in range(FILES) for t in (0.75, 0.15)]
 
 
 def test_two_kinds_of_file_share_16_decoders(many):
-    """Every file's own pictures, in every round, and never a decoder created past the 16th."""
+    """Every file's own pictures, in every round. 17 of the first kind need 16 decoders; the first file of the second kind finds
+    none it can take over, so one is destroyed and one made (17); from then on both kinds pass theirs around."""
     refs = {cam: want(many, cam, ROWS) for cam in CAMS}
-    with _lib.Dataset(many) as ds:
-        for _ in range(3):
-            for cam in CAMS:
-                got = ds.frames_at(ROWS, cam)
-                assert clips._mad(got, refs[cam]).max() <= 3.0
-        assert ds.decoders_open == 16 and ds.decoders_made == 16
-
-
-def test_no_decoder_of_the_same_kind_to_take_over(many):
-    """16 files of one kind open, then the other kind: one is created for it, and the rest of the second kind share that one."""
-    for limit_filler in (HI, LO):
-        other = LO if limit_filler == HI else HI
+    for order in ((HI, LO), (LO, HI)):
         with _lib.Dataset(many) as ds:
-            ds.frames_at(ROWS, limit_filler)
-            ds.frames_at(ROWS[:8], other)                # 12 + 4: full
-            assert ds.decoders_made == 16
-            got = ds.frames_at(ROWS[::-1], other)
-            assert clips._mad(got, want(many, other, ROWS[::-1])).max() <= 3.0
-            assert ds.decoders_made == 16
+            made = []
+            for _ in range(3):
+                for cam in order:
+                    got = ds.frames_at(ROWS, cam)
+                    assert clips._mad(got, refs[cam]).max() <= 3.0
+                    assert ds.decoders_open == 16
+                    made.append(ds.decoders_made)
+            assert made == [16, 17, 17, 17, 17, 17]
 
 
-def test_a_damaged_file_does_not_spoil_the_next(many, tmp_path):
-    """A batch that fails in one file leaves the others' pictures right (its decoder is not handed on)."""
-    import shutil
+def damage(mp4: Path):
+    """Turn every H.264 slice that is not a keyframe's into filler data (type 12): the first picture decodes, the others never come out."""
+    data = bytearray(mp4.read_bytes())
+    at = data.index(b"mdat") + 4
+    end = at - 8 + int.from_bytes(data[at - 8:at - 4], "big")
+    while at < end:
+        n = int.from_bytes(data[at:at + 4], "big")
+        if data[at + 4] & 31 == 1:
+            data[at + 4] = 12
+        at += 4 + n
+    assert at == end
+    mp4.write_bytes(data)
+
+
+def test_a_damaged_files_decoder_is_not_handed_on(many, tmp_path):
+    """A batch that fails after its decoder was made: that decoder is destroyed, not given to the next file, whose pictures are right."""
     root = tmp_path / "ds"
     shutil.copytree(many, root)
-    bad = root / "videos" / HI / "chunk-000" / "file-003.mp4"
-    data = bytearray(bad.read_bytes())
-    at = data.index(b"mdat") + 4
-    data[at:at + 4000] = b"\xff" * 4000
-    bad.write_bytes(data)
-    good = [r for r in ROWS if r[0] != 3]
+    damage(root / "videos" / HI / "chunk-000" / "file-000.mp4")
+    good = [r for r in ROWS if r[0] != 0]
     ref = want(many, HI, good)
     with _lib.Dataset(root) as ds:
-        for _ in range(3):
-            with pytest.raises(Exception):
-                ds.frames_at([(3, 0.15)], HI)
-            ds.frames_at(ROWS, LO)
-            assert clips._mad(ds.frames_at(good, HI), ref).max() <= 3.0
-            assert ds.decoders_open <= 16
+        ds.frames_at([(0, 0.0)], HI)
+        with pytest.raises(Exception, match="not produced by the decoder"):
+            ds.frames_at([(0, 0.75)], HI)
+        assert ds.decoders_made == 1
+        assert clips._mad(ds.frames_at(good, HI), ref).max() <= 3.0          # 16 more files: the damaged one loses its decoder
+        assert (ds.decoders_open, ds.decoders_made) == (16, 17)
+        with pytest.raises(Exception, match="not produced by the decoder"):   # open still, and it still says so
+            ds.frames_at([(0, 0.75)], HI)
+        assert clips._mad(ds.frames_at(good, HI), ref).max() <= 3.0
 
 
 def test_the_loader_over_more_than_16_files(many):

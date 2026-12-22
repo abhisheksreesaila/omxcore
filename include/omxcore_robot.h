@@ -252,7 +252,7 @@ typedef struct omx_dataset omx_dataset;
  * info.json, missing columns, a video_path / data_path / camera key that is absolute or has a `..` part, a backslash or a
  * NUL; the message names the file). Folders that are symbolic links are not entered when the data and episodes files are
  * found (files that are links are read: a Hugging Face snapshot). Nothing is decoded: video files are opened on the first
- * frames call, one decoder per file, at most 16 kept open at once (one more closes the least recently used), all closed by
+ * frames call, one decoder per file, at most 16 at once (one more takes the least recently used one's place), all closed by
  * omx_dataset_free. *out = the handle (NULL on failure). */
 omx_status  omx_dataset_open(const char *path, omx_dataset **out);
 void        omx_dataset_free(omx_dataset *d);

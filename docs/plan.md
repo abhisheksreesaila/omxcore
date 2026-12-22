@@ -2538,6 +2538,12 @@ Needs: none · Touches: mojo/omxcore/vector.mojo, mojo/omxcore/robot/errors.mojo
 `scripts/check_robot_layers.py` fails since a60da44 (2026-12-16): `vector.mojo:36` imports `robot/errors.mojo`, and the core sits below robot/. Four tests in tests/test_robot_layers.py fail with it.
 - [ ] the error helpers the core needs live in the core; tests/test_robot_layers.py passes unchanged
 
+## F-265 a damaged picture decodes to a flat colour with no error [todo] (found 2026-12-22)
+Needs: none · Touches: mojo/omxcore/robot/video/nvdec.mojo
+An H.264 file whose NAL data is overwritten with 0xFF (lengths kept) returns a flat picture (mean 73) from NVDEC and `frames` reports success: damaged training data goes through unseen.
+- [ ] check first what torchcodec and PyAV do with the same file, and what `cuvidGetDecodeStatus` says about it
+- [ ] `frames` raises, naming the file and the time, when NVDEC reports a wanted picture as decoded with errors; the cost on a healthy file is measured
+
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
 - [ ] SF10 on one card; SF100 only on a G4 or H100 (the A100 spills, docs/bench/STATUS.md), and those cards need the owner's yes; the typed Parquet from `omxlabs/omxcore-benchmarks`, answers equal to DuckDB, median of 3, a per-query table, each engine in its recommended setup with versions

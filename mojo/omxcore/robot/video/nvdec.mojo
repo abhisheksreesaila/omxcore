@@ -735,6 +735,7 @@ struct VideoDecoder(Movable):
         st[].out = 0
         st[].out_len = 0
         if missing > 0:
+            st[].broken = True
             raise fail(OMX_E_FAILED, "video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
         return out^
 
