@@ -10,7 +10,7 @@ Every robot module raises through `fail(code, message, hint)`, which writes the 
 so the C boundary (mojo/capi/omxcore_robot.mojo) maps an error to its status by that prefix (`failure(e, default)`),
 never by guessing from the words, and a Mojo caller can match the code too (`code_of(e)`). A budget refusal also carries
 its numbers (`budget_fail`: what the call needs, what can be used, how many frames would fit) so C and Python read them
-as values. An error raised by the shared engine below robot/ (Parquet, SQL, the vector index) has no prefix: the C
+as values. An error raised by the shared engine below robot/ (Parquet, SQL) has no prefix (the vector index's device calls have one): the C
 function names the code it stands for (`failure`'s `default`). The one exception is the SQL front end, whose messages
 are shared with `mx sql` and pinned by its own tests: `sql_failure` gives those a code here, in one place.
 

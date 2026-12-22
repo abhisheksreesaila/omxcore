@@ -191,8 +191,9 @@ def test_an_arrow_schema_that_lies_about_the_size_raises(dumper, tmp_path):
 
 
 # sha256 of the file the engine wrote for `fixed_table()` before F-224 (pq_copy built at d86e3cf): a table with no VECTOR column is written
-# byte for byte as before (no ARROW:schema, no other change)
-PRE_F224_SHA256 = "dbbad4e2bcab2f52a56d3c4e2b6d3622f19d8c6945eb6c761b2c7324c260bce0"
+# byte for byte as before (no ARROW:schema). One change since, meant: W6.2 (2026-12-14) writes min, max and null count for every INT, DECIMAL
+# and DATE column, not only sorted ones, for the GPU reader's column widths. Until then the file was dbbad4e2... (built at 48f5112, checked in F-266)
+PINNED_SHA256 = "e9709b690df601af3570f4e4b5b5f509018139ca2c27e7363e07588954511b0a"
 
 
 def fixed_table():
@@ -214,4 +215,4 @@ def test_a_file_without_vectors_is_written_as_before(copier, tmp_path):
     out = tmp_path / "out.parquet"
     pq.write_table(fixed_table(), src, store_schema=False, compression="none")
     subprocess.run([str(copier), str(src), str(out)], check=True, capture_output=True)
-    assert hashlib.sha256(out.read_bytes()).hexdigest() == PRE_F224_SHA256
+    assert hashlib.sha256(out.read_bytes()).hexdigest() == PINNED_SHA256

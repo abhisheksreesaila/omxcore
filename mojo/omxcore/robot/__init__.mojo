@@ -16,7 +16,7 @@
     embed.mojo            the embed pipeline: embed, embed_into, EmbedOptions, EmbedStats, sample_times (F-239)
     json.mojo             private: the small JSON reader (parse_json, JsonDoc)
     trust.mojo            private: which files a dataset may open (FileTrust, F-227 S1)
-    errors.mojo           the error model (F-234)
+    errors.mojo           the error model (F-234), re-exported from the core's errors.mojo
 
 Dependencies point down docs/design/robot-api.md's diagram (scripts/check_robot_layers.py). The names below are the robot
 public surface; `from omxcore import ...` re-exports them for one release.

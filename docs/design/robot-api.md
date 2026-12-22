@@ -187,7 +187,7 @@ plugin errors are `PluginNotFoundError(PluginError, ModuleNotFoundError)` and `P
 (the builtins `load_embedder` raised before); `BudgetError`'s numbers come from `omx_last_error_budget` (a third C
 function beside `omx_last_error_hint`, D-W234-2); `python -m omxcore.robot` exits 2 for an `OMX_E_MISMATCH` (the
 `--embedder` flag names another model, so the command line is what to fix) and 1 for every other error. The Mojo side raises through one
-helper, `robot/errors.mojo` `fail(code, message, hint="")`, which prefixes the message with the code name (`"OMX_E_FORMAT: ..."`), so
+helper, `errors.mojo` (in the core since F-264, re-exported by `robot/errors.mojo`) `fail(code, message, hint="")`, which prefixes the message with the code name (`"OMX_E_FORMAT: ..."`), so
 the C boundary maps by prefix instead of guessing, and Mojo callers can match the code too. The markers after the message
 ("\nhint: ", "\nbudget: ") come only from that coded form: a newline in a message, hint or added context is written as the
 two characters `\n`, so a camera key, a path or a quoted SQL name cannot fake a hint or budget numbers (F-234 review). A
