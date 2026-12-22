@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 BENCH = ROOT / "docs" / "bench"
 PAGE = SITE / "benchmarks.html"
-ARCHIVE = SITE / "benchmarks-2026-10-14.html"          # the October page, which js/bench.js draws; benchmarks.html has had its own script since 2026-12-12
+ARCHIVE = SITE / "benchmarks-2026-10-14.html"          # the October page, which js/bench.js draws; benchmarks.html has had its own script since 2026-12-11
 JS = SITE / "js" / "bench.js"
 
 
@@ -128,9 +128,9 @@ def test_totals_within_one_percent_are_a_tie():
 def test_load_gate_is_explained_on_the_page():
     html = ARCHIVE.read_text()
     assert "checked before each run started" in html and "worker threads" in html
-    assert ARCHIVE.name in PAGE.read_text(), "the current page links the archive"
     now = PAGE.read_text()                                                    # docs/bench/2026-11-12-night/summary.md, "Load"
     assert "worker threads" in now and "only the M4 run counts as quiet" in now
+    assert ARCHIVE.name in now, "the current page links the archive"
 
 
 def test_random_panels_keep_value_labels_out_of_the_shape_column():

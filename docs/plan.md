@@ -2555,11 +2555,11 @@ Needs: none · Touches: tests/test_mojo_vector_parquet.py, maybe mojo/omxcore/pa
 Found: between bb7eeb2 and caee689 (2026-12-14, W6.2). Meant: min / max / null count now written for every INT, DECIMAL and DATE column, +64 bytes here. pyarrow and DuckDB read the old file, the new one and the source as equal. The checksum is updated with the reason.
 Neon's review: the footer had no `column_orders`, so by the Parquet spec other readers must ignore our min / max, and pyarrow did (it read every row group). Written now; `test_other_readers_can_use_the_statistics` checks the values, the pruning in pyarrow and filters in DuckDB. (pyarrow prunes no INT64 DECIMAL, its own files included.)
 
-## F-267 the site and README tests follow the pages of 2026-12-19 [review] (found 2026-12-22 in a full suite run)
+## F-267 the site and README tests follow the pages of 2026-12-19 [done] (found 2026-12-22 in a full suite run)
 Needs: none · Touches: README.md, docs/site/, tests/test_site_benchmarks.py
 - [x] the deck link (front page, README) and the positioning link (README) are back: 139713a's message does not mention dropping them (the owner may still say it was meant)
-- [x] the two benchmark tests read the archived October page, which js/bench.js draws; the current page (its own script since 2026-12-12) says how busy the machines were (docs/bench/2026-11-12-night/summary.md)
-- [ ] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function: rebuilt, `test_wheel_packaging.py` passes
+- [x] the two benchmark tests read the archived October page, which js/bench.js draws; the current page (its own script since 2026-12-11) says how busy the machines were (docs/bench/2026-11-12-night/summary.md)
+- [x] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function: rebuilt, `test_wheel_packaging.py` passes
 
 ## F-268 seven tests that fail behind older engine changes [done] (found 2026-12-22 in a full suite run: 7,927 passed, 12 failed)
 Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are F-267's.
