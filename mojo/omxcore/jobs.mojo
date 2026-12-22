@@ -22,8 +22,7 @@ from .sqlquery import sql_with
 from .csv import read_csv, CsvOptions, CsvResult
 from .parquet import ParquetResult, ParquetScan, read_parquet, scan_csv, write_parquet, ZSTD, DEFAULT_ROW_GROUP
 from .table import SharedTable
-from .frame import Frame, _ChunkCache, _Checked
-from std.memory import ArcPointer
+from .frame import Frame, _Checked
 
 
 struct QueryJob(JobBody):
@@ -128,7 +127,6 @@ def frame_snapshot(f: Frame) -> Frame:
     out.scan = f.scan.copy()
     out.nbase = f.nbase
     out.starts = f.starts.copy()
-    out.cache = ArcPointer(_ChunkCache())
     out.cells = f.cells.copy()
     out.added = f.added.copy()
     out.removed = f.removed.copy()

@@ -2561,7 +2561,7 @@ Four tests fail since 139713a rewrote the cover page, the benchmarks page and th
 - [ ] for each: was it dropped on purpose (the owner's page)? Yes: the test follows; no: the page gets it back. The load note is an honesty note and comes back either way
 - [ ] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function, so test_verify_wheel_passes_on_built_dist_wheel fails until the next wheel is built
 
-## F-268 seven tests that fail behind older engine changes [doing] (found 2026-12-22 in a full suite run: 7,927 passed, 12 failed)
+## F-268 seven tests that fail behind older engine changes [done] (found 2026-12-22 in a full suite run: 7,927 passed, 12 failed)
 Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are F-267's.
 - [x] memory: since bb7eeb2 (2026-12-14) a Parquet scan mapped the whole file and never gave read pages back, so the peak grew with the file. A row group's file pages now leave the process once it is decoded (`_Mapped.give_back`, MADV_DONTNEED; the page cache keeps them). SF10 lineitem from the page cache, old and new alternating, six processes a query, quiet machine: Q6 249 -> 252 ms, Q1 304 -> 305, one narrow sum 72 -> 74, top-10 278 -> 273; peaks 774 -> 518 MB, 892 -> 643, 184 -> 155, 792 -> 459; answers equal. Saving an edited 333 MB file: 435 -> 112 MB
 - [x] the two save tests measure with transparent huge pages off (prctl in the probe's process, the bounds unchanged): with THP on `always` the same save added 34 or 85 MB from run to run at a 64 MB budget, before this change too; without, 30-51 MB. A user on a THP `always` machine can see the higher number (said at `_scratch`)
@@ -2572,7 +2572,7 @@ Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are 
 - [x] `test_gpu`: the GPU now runs the biggest program there is (46 aggregates, NVIDIA's per-query kernel) and equals the CPU; the refusal for shared memory and AUTO's fallback are tested through 3,000 groups, which go to the fixed kernel
 - [x] Neon's first review (NEEDS WORK), fixed: two frames over one table with as many edits shared a view's kept result (a wrong answer the whole-cache clear had hidden): the key names the frame (`Frame.ident`); pages are given back on Linux only, 4 KB pages, clamped to the mapping
 - [x] `scripts/check_mac_link.sh` passes again: f23be42 (2026-12-13) divided 128-bit numbers in the wide-sum estimate (___divti3, not in Apple's libSystem); now exact without a division
-- [ ] Neon's second review
+- [x] Neon's second review: PASS (its one note, a frame snapshot that freed the cache its identity names, is fixed)
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
