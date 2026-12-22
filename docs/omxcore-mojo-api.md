@@ -1155,7 +1155,7 @@ turns frames or text into float32 rows and calls `omx_vec_add_rows`; EmbeddingGe
 `omxcore.robot._lib`) and finds plugins with `robot.plugins.get("embedder", name)`.
 
 
-**Errors (F-234, `omxcore/robot/errors.mojo`).** Robot code raises through `fail(code, message, hint="")`, which writes the
+**Errors (F-234, `omxcore/errors.mojo`, re-exported by `omxcore/robot/errors.mojo`).** Robot code raises through `fail(code, message, hint="")`, which writes the
 status name in front (`"OMX_E_FORMAT: ..."`, then `"\nhint: ..."`); `budget_fail(message, needed, available, max_frames)`
 also carries a budget refusal's numbers. `code_of(e)` reads the code back (OMX_OK for an error without one), `within(e,
 context)` adds context and keeps the code in front, and `failure(e, default)` takes an error apart for the C boundary

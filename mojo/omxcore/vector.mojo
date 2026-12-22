@@ -33,7 +33,7 @@ from max.gpu import thread_idx, block_idx, barrier
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.memory import AddressSpace
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
-from .robot.errors import fail, OMX_E_ARG, OMX_E_NO_GPU
+from .errors import fail, OMX_E_ARG, OMX_E_NO_GPU
 from .kernels._fpenv import core_count, par_n
 
 comptime VEC_ROWS = 0

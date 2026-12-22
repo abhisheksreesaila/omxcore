@@ -2533,16 +2533,24 @@ Evidence: `MAX_DECODERS = 16` (dataset.mojo:44) with least-recently-used evictio
 - [x] `decode.py` manyfiles (37 files) and sparse LIBERO (35 files): at least torchcodec's frames/s on the same card; frames equal as before; no regression at 16 files or fewer
 Result 2026-12-22 on the 3090 (short runs, not for publication; F-232 publishes): 37 files 148 frames ~1,100 ms -> 28 ms, 5,348 frames/s against torchcodec's 4,266; sparse LIBERO (35 files) 6,152 against 4,829; dense LIBERO (10 files) 11,315 against 7,566. Frames equal, 16 decoders created. How: 16 files have a hardware decoder, up to 128 stay open without one; the next file takes over the decoder of the least recently used file with the same codec and size (`OpenDecoders`, robot/video/decoder.mojo). Tests: tests/test_f263_decoder_reuse.py.
 
-## F-264 the core imports the robot package (vector.mojo) [doing] (found 2026-12-22)
+## F-264 the core imports the robot package (vector.mojo) [review] (found 2026-12-22)
 Needs: none · Touches: mojo/omxcore/vector.mojo, mojo/omxcore/robot/errors.mojo
 `scripts/check_robot_layers.py` fails since a60da44 (2026-12-16): `vector.mojo:36` imports `robot/errors.mojo`, and the core sits below robot/. Four tests in tests/test_robot_layers.py fail with it.
-- [ ] the error helpers the core needs live in the core; tests/test_robot_layers.py passes unchanged
+- [x] the error helpers the core needs live in the core; tests/test_robot_layers.py passes unchanged
+Done: `errors.mojo` moved to the core unchanged; `robot/errors.mojo` re-exports it, so no importer changed but vector.mojo.
 
 ## F-265 a damaged picture decodes to a flat colour with no error [todo] (found 2026-12-22)
 Needs: none · Touches: mojo/omxcore/robot/video/nvdec.mojo
 An H.264 file whose NAL data is overwritten with 0xFF (lengths kept) returns a flat picture (mean 73) from NVDEC and `frames` reports success: damaged training data goes through unseen.
-- [ ] check first what torchcodec and PyAV do with the same file, and what `cuvidGetDecodeStatus` says about it
+- [x] check first what torchcodec and PyAV do with the same file
 - [ ] `frames` raises, naming the file and the time, when NVDEC reports a wanted picture as decoded with errors; the cost on a healthy file is measured
+Checked 2026-12-22 (H.264 and HEVC, whole pictures and part of one overwritten): torchcodec on the GPU returns the same wrong pictures as the engine, value for value. torchcodec on the CPU and PyAV raise when every picture is destroyed, and patch over a partly damaged one without an error too. So the engine behaves like its peers; a check would be an extra, not a repair. Low priority.
+
+## F-266 a Parquet file without vectors is no longer byte for byte as before F-224 [todo] (found 2026-12-22)
+Needs: none · Touches: tests/test_mojo_vector_parquet.py, maybe mojo/omxcore/parquet.mojo
+`test_a_file_without_vectors_is_written_as_before` fails (checksum e9709b69... instead of dbbad4e2...), on e5eaffc too, so it predates F-264.
+- [ ] find the commit that changed the bytes, and whether it was meant; the file reads back equal in pyarrow and DuckDB
+- [ ] meant: the pinned checksum is updated with the reason; not meant: the writer is fixed
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
