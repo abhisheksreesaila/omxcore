@@ -1175,8 +1175,7 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
         if len(gkeep) > 0:
             ctx.enqueue_copy(dst_buf=gk, src_ptr=gkeep.unsafe_ptr())
         var gkeep_a = Int64(Int(gk.unsafe_ptr())) if len(gkeep) > 0 else Int64(0)
-        var m = n if unit == VEC_ROWS else n_groups
-        var sb = ctx.enqueue_create_buffer[DType.float32](max(m, 1))
+        var sb = ctx.enqueue_create_buffer[DType.float32](max(ids, 1))
         var wpb = _BLOCK // _WARP
         var group_i = Int64(group_a)
         var q_a = Int64(Int(qb.unsafe_ptr()))
@@ -1189,14 +1188,14 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
             ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(rs.unsafe_ptr())),
                 keep_a, gkeep_a, group_i, Int64(n), Int64(dim), grid_dim=ceildiv(max(n, 1), wpb), block_dim=_BLOCK)
             ctx.enqueue_function[_segmax_kernel](Int64(Int(rs.unsafe_ptr())), Int64(order_a), Int64(offs_a),
-                Int64(Int(sb.unsafe_ptr())), Int64(m), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
+                Int64(Int(sb.unsafe_ptr())), Int64(ids), grid_dim=ceildiv(max(ids, 1), wpb), block_dim=_BLOCK)
             ctx.synchronize()
             _ = rs^
         else:
             # the group means are the rows; keep filters groups, gkeep takes out empty and excluded ones (group id = row id)
             ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())),
-                keep_a, gkeep_a, Int64(0), Int64(m), Int64(dim), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
-        var out = _top_hits(ctx, Int(sb.unsafe_ptr()), m, k)
+                keep_a, gkeep_a, Int64(0), Int64(ids), Int64(dim), grid_dim=ceildiv(max(ids, 1), wpb), block_dim=_BLOCK)
+        var out = _top_hits(ctx, Int(sb.unsafe_ptr()), ids, k)
         _ = sb^
         _ = qb^
         _ = kb^

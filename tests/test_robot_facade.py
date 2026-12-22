@@ -28,6 +28,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
+import real_hub_path  # noqa: F401  (before huggingface_hub)
 from capi_common import ROOT, build_lib, so100_root
 
 SO100 = "lerobot/svla_so100_pickplace"
