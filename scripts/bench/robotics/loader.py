@@ -11,12 +11,18 @@ this is the loader's own ceiling, not a training speed.
 
 Tools (each in its own process):
   engine           Dataset.loader(prefetch=3), its background thread and NVDEC
-  dali             fn.experimental.readers.video(device="gpu") over a file_list of single frames, normalised to float CHW in
-                   the pipeline, prefetch_queue_depth 2
+  dali             fn.experimental.readers.video(device="gpu") over a file_list, normalised to float CHW in the pipeline,
+                   prefetch_queue_depth 3. scan: a line a run of consecutive frames; shuffled: a line a frame, because
+                   the order is given from outside, which its reader is not made for (it seeks for every frame)
+  dali_own_shuffle shuffled only: the way DALI shuffles, random_shuffle=True over runs with a 1024-frame buffer. Its order is
+                   its own and only mixes frames within the buffer, so it is an easier job than a full shuffle
   torchcodec_gpu   torchcodec VideoDecoder(device="cuda", NVDEC), decoders kept, a batch at a time
   torchcodec_cpu   the usual LeRobot way: a torch DataLoader, worker processes decoding with torchcodec on the CPU, pinned
                    memory, copied to the GPU
   pynvvideocodec   PyNvVideoCodec 3 MultiVideoDecoder kept, a batch at a time
+  pynv_simple      the same with SimpleDecoder, one kept a file
+The engine and DALI work up to 3 batches ahead; the tools with no prefetch of their own (torchcodec_gpu, pynv*) are timed
+both without and with a background thread doing that, and the faster counts. Every epoch starts with nothing prepared.
 Checked before any time counts: every tool's frames against the engine's, in order, mean difference <= 3/255 a frame.
 """
 from __future__ import annotations
@@ -33,6 +39,7 @@ import numpy as np  # noqa: E402
 
 BATCH = 32
 SEED = 7
+AHEAD = 3
 CHECK = 256                    # frames kept for the check, evenly spaced over the epoch
 
 
@@ -44,7 +51,7 @@ def _open(cfg):
 
 def _engine_loader(ds, cfg):
     return ds.loader(batch_size=BATCH, cameras=[cfg["camera"]], state=False, action=False, episodes=cfg["episodes"],
-                     shuffle=cfg["order"] == "shuffled", seed=SEED, prefetch=3, output="torch")
+                     shuffle=cfg["order"] == "shuffled", seed=SEED, prefetch=AHEAD, output="torch")
 
 
 def _order(cfg) -> list:
@@ -61,31 +68,68 @@ def _order(cfg) -> list:
     return out
 
 
+def _ahead(make):
+    """`make()`'s batches from a background thread, up to AHEAD of them waiting: what the engine's own prefetch does."""
+    import queue
+    import threading
+
+    def epoch():
+        q, end = queue.Queue(AHEAD), object()
+
+        def work():
+            try:
+                for b in make():
+                    q.put(b)
+                q.put(end)
+            except BaseException as e:            # the consumer raises it
+                q.put(e)
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        while (b := q.get()) is not end:
+            if isinstance(b, BaseException):
+                raise b
+            yield b
+        th.join()
+    return epoch
+
+
 def _run(cfg, epoch, setup, order_n):
-    """`epoch()` yields float batches on the GPU. The first epoch is the answer (and the warm-up), then the timed ones."""
+    """`epoch()` yields float batches on the GPU, or (batch, each frame's place in the epoch) from a tool with
+    its own order. The first epoch is the answer (and the warm-up), then the timed ones."""
     keep = np.unique(np.linspace(0, order_n - 1, min(CHECK, order_n)).astype(int))
-    got, pos = [], 0
+    got, pos, wanted = {}, 0, set(keep.tolist())
+    places = set()
     t0, first = cfg["t0"], None                              # from the tool's start: opening files and building pipelines count
     for b in epoch():
+        b, at = b if isinstance(b, tuple) else (b, range(pos, pos + len(b)))
         C.sync_cuda()
         first = first or (time.perf_counter() - t0) * 1e3
         assert b.is_cuda and b.dtype.is_floating_point and b.ndim == 4, (b.device, b.dtype, b.shape)
-        for k in keep[(keep >= pos) & (keep < pos + len(b))]:
-            got.append((b[k - pos] * 255).round().clamp(0, 255).byte().cpu().numpy())
+        for j, k in enumerate(at):
+            places.add(k)
+            if k in wanted:
+                got[k] = (b[j] * 255).round().clamp(0, 255).byte().cpu().numpy()
         pos += len(b)
-    if pos != order_n:
-        raise RuntimeError(f"{pos} frames in the epoch, {order_n} wanted")
+    if pos != order_n or len(places) != order_n:
+        raise RuntimeError(f"{pos} frames in the epoch ({len(places)} different), {order_n} wanted")
 
     def once():
         n = 0
         for b in epoch():
-            n += len(b)
+            n += len(b[0] if isinstance(b, tuple) else b)
         assert n == order_n
     t = C.timeit(once, warmup=0, repeats=cfg["repeats"])
     d = C.CACHE / "answers" / "loader" / cfg["case"]
     d.mkdir(parents=True, exist_ok=True)
-    np.save(d / f"{cfg['tool']}.npy", np.stack(got))
+    np.save(d / f"{cfg['tool']}.npy", np.stack([got[k] for k in keep.tolist()]))
     return {"time": t, "first_batch_ms": round(first, 2), "answer": str(d / f"{cfg['tool']}.npy"), "setup": setup}
+
+
+def _faster(cfg, epoch, setup, order_n):
+    """A tool with no prefetch of its own, timed as it is and with a background thread; the faster one is its result."""
+    r = {k: _run(cfg, e, f"{setup}, {k}", order_n) for k, e in (("no thread", epoch), (f"a background thread {AHEAD} batches ahead", _ahead(epoch)))}
+    best = min(r.values(), key=lambda x: x["time"]["median_ms"])
+    return dict(best, first_batch_ms=r["no thread"]["first_batch_ms"], both_ms={k: x["time"]["median_ms"] for k, x in r.items()})
 
 
 def tool_engine(cfg):
@@ -95,31 +139,47 @@ def tool_engine(cfg):
         ldr.set_epoch(0)                                  # the same order again; the loader and its decoders are kept, as every tool's
         for b in ldr:
             yield b[cfg["camera"]][:, 0]
-    return _run(cfg, epoch, "Dataset.loader(prefetch=3), kept between epochs", len(cfg["want"]))
+    return _run(cfg, epoch, f"Dataset.loader(prefetch={AHEAD}), kept between epochs", len(cfg["want"]))
 
 
-def tool_dali(cfg):
+def tool_dali(cfg, own_shuffle: bool = False):
     import torch
     from nvidia.dali import fn, pipeline_def, types
     from nvidia.dali.plugin.pytorch import DALIGenericIterator, LastBatchPolicy
     lst = C.CACHE / "tmp" / f"dali-loader-{cfg['case']}.txt"
     lst.parent.mkdir(parents=True, exist_ok=True)
-    lst.write_text("".join(f"{f} 0 {i} {i + 1}\n" for f, i in cfg["want"]))
+    want = sorted(map(tuple, cfg["want"])) if own_shuffle else cfg["want"]
+    runs = []                                  # maximal runs of consecutive frames, in the wanted order
+    for f, i in want:
+        if runs and runs[-1][0] == f and runs[-1][2] == i:
+            runs[-1][2] = i + 1
+        else:
+            runs.append([f, i, i + 1])
+    lst.write_text("".join(f"{f} {k} {a} {b}\n" for k, (f, a, b) in enumerate(runs)))
+    place = {tuple(w): k for k, w in enumerate(cfg["want"])}
 
-    @pipeline_def(batch_size=BATCH, num_threads=8, device_id=0, prefetch_queue_depth=2)
+    @pipeline_def(batch_size=BATCH, num_threads=8, device_id=0, prefetch_queue_depth=AHEAD)
     def pipe():
-        v, _ = fn.experimental.readers.video(file_list=str(lst), file_list_format="frames", file_list_include_end=False, sequence_length=1,
-                                             random_shuffle=False, device="gpu", name="r", pad_last_batch=True)
-        return fn.crop_mirror_normalize(v, dtype=types.FLOAT, output_layout="FCHW", mean=[0.0] * 3, std=[255.0] * 3)
+        v, lab, num = fn.experimental.readers.video(file_list=str(lst), file_list_format="frames", file_list_include_end=False, sequence_length=1,
+                                             random_shuffle=own_shuffle, initial_fill=1024, enable_frame_num=True, device="gpu",
+                                             name="r", pad_last_batch=True)
+        return fn.crop_mirror_normalize(v, dtype=types.FLOAT, output_layout="FCHW", mean=[0.0] * 3, std=[255.0] * 3), lab, num
     p = pipe()
     p.build()
-    it = DALIGenericIterator([p], ["v"], reader_name="r", last_batch_policy=LastBatchPolicy.PARTIAL, auto_reset=True)
+    it, used = DALIGenericIterator([p], ["v", "lab", "num"], reader_name="r", last_batch_policy=LastBatchPolicy.PARTIAL, auto_reset=False), [False]
 
     def epoch():
+        if used[0]:
+            it.reset()                         # inside the timed run, so no batch is ready before it starts
+        used[0] = True
         for o in it:
-            yield o[0]["v"][:, 0]
+            v = o[0]["v"][:, 0]
+            if own_shuffle:
+                yield v, [place[runs[k][0], n] for k, n in zip(o[0]["lab"].flatten().tolist(), o[0]["num"].flatten().tolist())]
+            else:
+                yield v
     torch.cuda.synchronize()
-    return _run(cfg, epoch, "fn.experimental.readers.video(gpu), a line a frame, crop_mirror_normalize, prefetch 2, DALIGenericIterator", len(cfg["want"]))
+    return _run(cfg, epoch, f"fn.experimental.readers.video(gpu), {len(runs)} runs of frames, random_shuffle={own_shuffle}, crop_mirror_normalize, prefetch {AHEAD}", len(cfg["want"]))
 
 
 def _batches(want):
@@ -143,7 +203,7 @@ def tool_torchcodec_gpu(cfg):
                     out = torch.empty((len(w),) + tuple(got.shape[1:]), dtype=torch.uint8, device="cuda")
                 out[torch.tensor([p for _, p in items], device="cuda")] = got
             yield out.float().div_(255)
-    return _run(cfg, epoch, "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch", len(cfg["want"]))
+    return _faster(cfg, epoch, "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch", len(cfg["want"]))
 
 
 class _Frames:
@@ -182,17 +242,18 @@ def tool_torchcodec_cpu(cfg):
     return _run(cfg, epoch, f"torch DataLoader, {workers} worker processes, torchcodec on the CPU, pinned memory", len(cfg["want"]))
 
 
-def tool_pynvvideocodec(cfg):
-    dec = C.PyNvFrames()
+def tool_pynvvideocodec(cfg, simple: bool = False):
+    dec = C.PyNvSimple() if simple else C.PyNvFrames()
 
     def epoch():
         for w in _batches(cfg["want"]):
             yield dec.get([tuple(x) for x in w]).float().div_(255)
-    return _run(cfg, epoch, "MultiVideoDecoder kept, a decode thread a file (8 at once), a batch at a time", len(cfg["want"]))
+    return _faster(cfg, epoch, ("SimpleDecoder a file, kept" if simple else "MultiVideoDecoder kept, a decode thread a file (8 at once)")
+                , len(cfg["want"]))
 
 
-TOOLS = {"engine": tool_engine, "dali": tool_dali, "torchcodec_gpu": tool_torchcodec_gpu, "torchcodec_cpu": tool_torchcodec_cpu,
-         "pynvvideocodec": tool_pynvvideocodec, "_order": lambda cfg: {"want": _order(cfg)}}
+TOOLS = {"engine": tool_engine, "dali": tool_dali, "dali_own_shuffle": lambda cfg: tool_dali(cfg, True), "torchcodec_gpu": tool_torchcodec_gpu, "torchcodec_cpu": tool_torchcodec_cpu,
+         "pynvvideocodec": tool_pynvvideocodec, "pynv_simple": lambda cfg: tool_pynvvideocodec(cfg, True), "_order": lambda cfg: {"want": _order(cfg)}}
 DEFAULT = [t for t in TOOLS if not t.startswith("_")]
 
 
@@ -215,7 +276,7 @@ def main():
             if "error" in o:
                 raise SystemExit(f"loader {cfg['case']}: no order from the engine: {o['error']}")
             cfg["want"] = o["want"]
-            res = {t: C.run_worker(Path(__file__), t, dict(cfg, tool=t)) for t in tools}
+            res = {t: C.run_worker(Path(__file__), t, dict(cfg, tool=t)) for t in tools if t != "dali_own_shuffle" or order == "shuffled"}
             total = len(cfg["want"])
             for t, r in res.items():
                 if "error" in r:
@@ -236,7 +297,7 @@ def main():
     C.write_report("loader", payload, rows, ["case", "work", "tool", "epoch ms median (min-max)", "frames/s", "first batch ms",
                                              "max MAD / why not counted"],
                    ["float32 [0,1] (B,3,H,W) on the GPU, batches of 32, one frame a sample, no resize; the consumer does no work",
-                    "shuffled: the engine's own order, replayed by every tool"], a.quick)
+                    "shuffled: the engine's own order, replayed by every tool except dali_own_shuffle, whose shuffle only mixes frames within a 1024-frame buffer"], a.quick)
 
 
 if __name__ == "__main__":

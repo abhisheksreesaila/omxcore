@@ -1,7 +1,10 @@
 """Turn serve_timed.py's raw stamps into the share of time to first token spent before the model (F-259).
 
-`share_work` counts the work a faster decoder could remove: JPEG decode + resize + patches. `share_with_queue` adds the
-wait for MAX's single preprocessing thread, which exists because of that work. The verdict quotes both.
+`share_line` is the brief's stop line: JPEG decode + resize. `share_work` adds the rest of MAX's preprocessing (patches, the
+image hash, the cache insert); `share_with_queue` adds the wait for its single preprocessing thread. `model` holds the wait
+for the GPU, vision and prefill together: the API process cannot tell them apart.
+
+    python scripts/bench/serving/report.py cells.jsonl times.jsonl
 """
 import json
 import statistics as st
@@ -26,6 +29,10 @@ def split(r: dict) -> dict:
     p["ttft"] = ms("arrive", "first")
     p["other"] = p["ttft"] - sum(p[k] for k in PARTS if k != "other")
     p["resize"] = r.get("resize_ns", 0) / 1e6
+    p["patches"] = p["preprocess"] - p["resize"]
+    p["rest"] = p["parse"] + p["fetch"] + p["tokenize"] + p["other"]
+    p["share_decode"] = p["decode"] / p["ttft"]
+    p["share_line"] = (p["decode"] + p["resize"]) / p["ttft"]
     work = p["decode"] + p["preprocess"]
     p["share_work"] = work / p["ttft"]
     p["share_with_queue"] = (work + p["preprocess_queue"]) / p["ttft"]
@@ -40,36 +47,47 @@ def pct(v: list, q: float) -> float:
 def cell(rows: list) -> dict:
     s = [split(r) for r in rows]
     out = {"n": len(s)}
-    for k in PARTS + ["ttft", "resize", "share_work", "share_with_queue"]:
+    for k in PARTS + ["ttft", "resize", "patches", "rest", "share_decode", "share_line", "share_work", "share_with_queue"]:
         v = [x[k] for x in s]
         out[k] = {"p50": st.median(v), "p95": pct(v, 0.95)}
     return out
 
 
 def verdict(cells: list) -> str:
-    """The brief's stop line: under 15% at every concurrency level closes the branch."""
-    m = max(c["share_work"]["p50"] for c in cells)
-    q = max(c["share_with_queue"]["p50"] for c in cells)
-    if m >= 0.15:
-        return f"at or over 15% (work alone, highest median {m:.1%}): write the image-path brief"
-    if q >= 0.15:
-        return f"work alone under 15% (highest {m:.1%}), over it with the preprocessing queue ({q:.1%}): owner decides"
-    return f"under 15% everywhere (highest median {m:.1%}, {q:.1%} with the queue): close the branch"
+    """The brief's stop line: decode + resize under 15% (median) at every concurrency level closes the branch."""
+    over = [f"{c['image']} at {c['c']} ({c['share_line']['p50']:.1%})" for c in cells if c["share_line"]["p50"] >= 0.15]
+    if over:
+        return f"decode + resize at or over 15% in {len(over)} of {len(cells)} cells: " + ", ".join(over) + ": write the image-path brief"
+    return f"under 15% everywhere (highest median {max(c['share_line']['p50'] for c in cells):.1%}): close the branch"
+
+
+COLS = [("TTFT", "ttft"), ("JPEG decode", "decode"), ("resize", "resize"), ("patches", "patches"), ("wait for the preprocessing thread", "preprocess_queue"),
+        ("model", "model"), ("rest", "rest")]
+SHARES = [("decode", "share_decode"), ("**decode + resize**", "share_line"), ("all image work", "share_work"), ("+ its wait", "share_with_queue")]
 
 
 def table(cells: list) -> str:
-    h = ["image", "c", "n", "TTFT p50", "p95", "decode", "preprocess", "its queue", "model (queue + vision + prefill)", "other",
-         "share: work", "share: with queue"]
-    L = ["| " + " | ".join(h) + " |", "|" + "---|" * len(h)]
-    for c in cells:
-        f = lambda k, q="p50": f"{c[k][q]:.1f}"
-        L.append(f"| {c['image']} | {c['c']} | {c['n']} | {f('ttft')} | {f('ttft', 'p95')} | {f('decode')} | {f('preprocess')} | "
-                 f"{f('preprocess_queue')} | {f('model')} | {f('other')} | {c['share_work']['p50']:.1%} | {c['share_with_queue']['p50']:.1%} |")
-    return "\n".join(L)
+    """Two tables, each entry `median / p95`: the parts in ms, then the shares."""
+    ms = lambda v: f"{v:,.1f}" if v < 10 else f"{v:,.0f}"
+    out = []
+    for cols, fmt in ((COLS, ms), (SHARES, lambda v: f"{v:.1%}")):
+        L = ["| picture | clients | n | " + " | ".join(h for h, _ in cols) + " |", "|" + "---|" * (len(cols) + 3)]
+        L += [f"| {c['image']} | {c['c']} | {c['n']} | " + " | ".join(f"{fmt(c[k]['p50'])} / {fmt(c[k]['p95'])}" for _, k in cols) + " |" for c in cells]
+        out.append("\n".join(L))
+    return "\n\n".join(out)
+
+
+def recompute(cells: list, rows: list) -> list:
+    """Every timed cell again from the raw stamps: the rows are the stress run, then the cells in order."""
+    timed = [c for c in cells if c["server"] == "timed"]
+    at, out = len(rows) - sum(c["n"] for c in timed), []
+    for c in timed:
+        out.append({"image": c["image"], "c": c["c"], **cell(rows[at:at + c["n"]])})
+        at += c["n"]
+    return out
 
 
 if __name__ == "__main__":
-    d = Path(sys.argv[1])
-    cells = [json.loads(x) for x in (d / "cells.jsonl").read_text().splitlines()]
-    timed = [c for c in cells if "share_work" in c]
-    print(table(timed) + "\n\nVerdict: " + verdict(timed))
+    cells, rows = [[json.loads(x) for x in Path(p).read_text().splitlines()] for p in sys.argv[1:3]]
+    r = recompute(cells, rows)
+    print(table(r) + "\n\nVerdict: " + verdict(r))

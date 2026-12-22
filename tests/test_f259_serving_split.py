@@ -11,7 +11,7 @@ MS = 1_000_000
 
 def stamps(first=100):
     t = dict(arrive=0, fetch0=1, fetch1=3, dec0=4, dec1=9, enter=10, ctx0=15, pre0=16, pre1=26, ctx1=28, submitted=29, first=first)
-    return {k: v * MS for k, v in t.items()}
+    return {k: v * MS for k, v in t.items()} | {"resize_ns": 4 * MS}
 
 
 def test_parts_add_up_to_time_to_first_token():
@@ -27,7 +27,15 @@ def test_shares_count_the_queue_apart():
 
 
 def test_verdict_follows_the_line():
-    fast, slow = rep.cell([stamps()]), rep.cell([stamps(first=1000)])
-    assert "write the image-path brief" in rep.verdict([slow, fast])
-    assert "close the branch" in rep.verdict([slow])
-    assert "owner decides" in rep.verdict([rep.cell([stamps(first=120)])])
+    c = lambda first: dict(rep.cell([stamps(first)]), image="x", c=1)
+    assert rep.split(stamps())["share_line"] == 0.09                  # decode 5 + resize 4, not the patches
+    assert "1 of 2 cells: x at 1 (15.0%)" in rep.verdict([c(1000), c(60)])
+    assert "close the branch" in rep.verdict([c(100)])                # 15% of all image work, 9% on the line
+
+
+def test_the_published_tables_come_from_the_raw_stamps():
+    d = Path(__file__).resolve().parents[1] / "docs/bench/serving"
+    load = lambda n: [rep.json.loads(x) for x in (d / f"2026-12-22-L4-{n}.jsonl").read_text().splitlines()]
+    text = (d / "2026-12-22-vlm-ttft.md").read_text()
+    for t in rep.table(rep.recompute(load("cells"), load("times"))).split("\n\n"):
+        assert t in text

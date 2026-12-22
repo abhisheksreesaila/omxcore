@@ -88,7 +88,8 @@ def workloads(quick: bool) -> list:
         out.append({"case": f"sparse_{name}", "dataset": ds, "root": str(root), "camera": cam, "fps": fps,
                     "rows": [r for e in pick for r in sparse(e)]})
         n_dense, run = (2 if quick else 10), (90 if name == "so100" else 60)
-        pick = eps[::max(len(eps) // n_dense, 1)][:n_dense]
+        whole = [e for e in eps if e["length"] - 1 >= run]        # runs of one length: DALI then reads each as one sequence
+        pick = whole[::max(len(whole) // n_dense, 1)][:n_dense]
         out.append({"case": f"dense_{name}", "dataset": ds, "root": str(root), "camera": cam, "fps": fps,
                     "rows": [r for e in pick for r in dense(e, run)]})
         if name == "libero":
@@ -276,19 +277,20 @@ def tool_dali_reader(cfg):
                      "prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)"}
 
 
-def tool_pynvvideocodec(cfg):
+def tool_pynvvideocodec(cfg, simple: bool = False):
     import time
     import PyNvVideoCodec as nvc
     want = [(f, int(np.floor(ts * cfg["fps"] + 1e-6))) for f, ts in cfg["file_rows"]]
     t0 = time.perf_counter()
-    dec = C.PyNvFrames()
+    dec = C.PyNvSimple() if simple else C.PyNvFrames()
     ans = dec.get(want)
     C.sync_cuda()
     first = (time.perf_counter() - t0) * 1e3
     host = ans.cpu().numpy()
     t = C.timeit(lambda: dec.get(want), warmup=1, repeats=cfg["repeats"])
-    return {"first_call_ms": round(first, 2), "time": t, "answer": _save_answer(cfg, "pynvvideocodec", host), "shape": list(host.shape),
-            "setup": f"PyNvVideoCodec {getattr(nvc, '__version__', '?')} MultiVideoDecoder kept, a decode thread a file (8 at once), output RGBP, "
+    return {"first_call_ms": round(first, 2), "time": t, "answer": _save_answer(cfg, cfg["tool"], host), "shape": list(host.shape),
+            "setup": f"PyNvVideoCodec {getattr(nvc, '__version__', '?')} " + ("SimpleDecoder a file, kept, " if simple else
+                     "MultiVideoDecoder kept, a decode thread a file (8 at once), ") + "output RGBP, "
                      "gathered into row order on the GPU; frame index = floor(time * fps)"}
 
 
@@ -358,13 +360,14 @@ TOOLS = {
     "torchcodec": lambda c: tool_torchcodec(c, "exact"),
     "torchcodec_approx": lambda c: tool_torchcodec(c, "approximate"),
     "pynvvideocodec": tool_pynvvideocodec,
+    "pynv_simple": lambda c: tool_pynvvideocodec(c, True),
     "pyav": tool_pyav,
 }
 REFERENCE = "engine_device"
 # dali_decoders (in-memory fn.decoders.video) decodes each file from its start on every call here (2.7 s for 90 frames
 # deep in a 200 MB SO-100 file, measured 2026-11-14): it is kept as a tool (--tools dali_decoders) but left out of the
 # default set; DALI's fast path for positions in files is its reader (`dali`)
-DEFAULT_TOOLS = ["engine_device", "engine_host", "dali", "torchcodec", "torchcodec_approx", "pynvvideocodec", "pyav"]
+DEFAULT_TOOLS = ["engine_device", "engine_host", "dali", "torchcodec", "torchcodec_approx", "pynvvideocodec", "pynv_simple", "pyav"]
 
 
 def compare(ref_path: str, got_path: str) -> dict:

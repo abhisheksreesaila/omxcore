@@ -287,6 +287,34 @@ class PyNvFrames:
         return out
 
 
+class PyNvSimple:
+    """The same frames through PyNvVideoCodec's SimpleDecoder, one kept a file (at most 32), files one after another."""
+
+    def __init__(self):
+        import torch
+        torch.zeros(1, device="cuda")
+        self.decs = {}
+
+    def get(self, want: list):
+        import torch
+        import PyNvVideoCodec as nvc
+        by, out = {}, None
+        for pos, (f, i) in enumerate(want):
+            by.setdefault(f, []).append((i, pos))
+        for f, items in by.items():
+            if f not in self.decs:
+                if len(self.decs) >= 32:
+                    self.decs.pop(next(iter(self.decs)))
+                self.decs[f] = nvc.SimpleDecoder(f, gpu_id=0, use_device_memory=True, output_color_type=nvc.OutputColorType.RGBP)
+            uniq = sorted({i for i, _ in items})
+            at = {i: k for k, i in enumerate(uniq)}
+            t = torch.stack([torch.from_dlpack(x) for x in self.decs[f].get_batch_frames_by_index(uniq)])
+            if out is None:
+                out = torch.empty((len(want),) + tuple(t.shape[1:]), dtype=torch.uint8, device="cuda")
+            out[torch.tensor([p for _, p in items], device="cuda")] = t[torch.tensor([at[i] for i, _ in items], device="cuda")]
+        return out
+
+
 # --- reports ------------------------------------------------------------------------------------------------------
 
 def write_report(area: str, payload: dict, table_rows: list, header: list, notes: list, quick: bool):

@@ -180,13 +180,13 @@ def tool_polars(cfg):
     tt = pl.read_parquet(tasks)
     tname = "task" if "task" in tt.columns else "__index_level_0__"
     t_tasks = tt.select(pl.col("task_index"), pl.col(tname).alias("task"))
-    frames = pl.read_parquet(data)
-    ep = pl.read_parquet(eps)
+    frames = pl.read_parquet(data).rechunk()             # LIBERO is thousands of small row groups: one chunk each is far slower
+    ep = pl.read_parquet(eps).rechunk()
     ep = ep.select([c for c in ep.columns if not c.startswith("stats/")])
     first = frames.group_by("episode_index").agg(pl.col("task_index").min().alias("ti"))
     ep = (ep.join(first, on="episode_index").join(t_tasks.rename({"task_index": "ti"}), on="ti").drop("ti")
           .with_columns((pl.col("length") / float(info["fps"])).alias("seconds"),
-                        pl.lit(info.get("robot_type") or "unknown").alias("robot")).sort("episode_index"))
+                        pl.lit(info.get("robot_type") or "unknown").alias("robot")).sort("episode_index").rechunk())
     tables = {"frames": frames.lazy(), "episodes": ep.lazy(), "tasks": t_tasks.lazy()}
     opened = (time.perf_counter() - t0) * 1e3
     out = {}
@@ -197,7 +197,7 @@ def tool_polars(cfg):
         ans = [tuple(r) for r in lf.collect().iter_rows()]
         out[name] = {"answer": ans, "time": C.timeit(lambda lf=lf: lf.collect(), warmup=1, repeats=cfg["repeats"], sync=None)}
     return {"open_ms": round(opened, 1), "queries": out, "threads": pl.thread_pool_size(),
-            "setup": f"polars {pl.__version__}, eager read_parquet into DataFrames, queries as LazyFrame expressions, collect()"}
+            "setup": f"polars {pl.__version__}, eager read_parquet into DataFrames, rechunked (in `open`), queries as LazyFrame expressions, collect()"}
 
 
 TOOLS = {"engine": tool_engine, "duckdb": tool_duckdb, "polars": tool_polars}
@@ -219,7 +219,16 @@ def compare(ref, got, kind) -> tuple[bool, str]:
         bad = [i for i, (x, y) in enumerate(zip(rs, gs)) if abs(x - y) > 1e-5 * max(1.0, abs(x))]
         if bad:
             return False, f"score {bad[0]}: {gs[bad[0]]} vs {rs[bad[0]]}"
-        same = sum(1 for g in got if g[0] in {r[0] for r in ref})
+        ids = {r[0]: r[1] for r in ref}
+        if len({g[0] for g in got}) != len(got):
+            return False, "an id twice"
+        cut = rs[-1] + 1e-5 * max(1.0, abs(rs[-1]))              # an id DuckDB does not have must tie with the last score
+        for i, x in got:
+            if i in ids and abs(x - ids[i]) > 1e-5 * max(1.0, abs(x)):
+                return False, f"id {i}: score {x} vs {ids[i]}"
+            if i not in ids and x > cut:
+                return False, f"id {i} (score {x}) is not in the reference and does not tie with its last"
+        same = sum(1 for g in got if g[0] in ids)
         return True, f"scores equal; {same}/{len(ref)} same ids (rest tie within 1e-5)" if same < len(ref) else "equal"
     for i, (r, g) in enumerate(zip(ref, got)):
         if len(r) != len(g) or not all(_close(x, y) for x, y in zip(r, g)):
