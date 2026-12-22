@@ -65,7 +65,7 @@
     <div id="comparison" aria-live="polite">Loading the SQL results…</div>
     <p class="method">Longer bars mean faster queries. DuckDB is 1×. Cold GPU time includes setup and transfer.</p>
     <details class="method"><summary>12 Nov 2026 · Method, revisions and raw timings</summary>
-      <p>Each bar shows the geometric mean of DuckDB time divided by omxcore time. Each query uses the median of three runs in fresh processes, with tables already loaded into host memory.</p>
+      <p>Each bar shows the geometric mean of DuckDB time divided by omxcore time. Each query uses the median of three runs in fresh processes, with tables already loaded into host memory. Nothing else ran on the Mac, and only a light editing session on Linux; the recorded load includes the benchmark's own worker threads, and by our "load under 4" rule only the M4 run counts as quiet.</p>
       <p>Standard SQL via <code>mx sql</code> · engine 2fadfb0 · driver a29c633 · <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/2026-11-12-night/summary.md">Experiment log ↗</a></p>
     <div id="raw"></div>
     </details>

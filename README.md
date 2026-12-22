@@ -70,7 +70,8 @@ with omx.connect() as conn:
 |---|---|
 | 🤗 [Reproducible Benchmarks](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) | SF1 & SF10 typed Parquet + `SHA256SUMS` + `reproduce.py` on Hugging Face |
 | 🚀 [GPU JIT](https://abhisheksreesaila.github.io/omxcore/gpu-jit.html) | why SQL needs a runtime GPU compiler (PTX & Metal), live animated simulator, and why vectorized engines retrofit GPUs |
-| ✨ [The story](https://abhisheksreesaila.github.io/omxcore/story.html) | why omxcore, why Mojo, why it's built for agents |
+| ✨ [The story](https://abhisheksreesaila.github.io/omxcore/story.html) | why omxcore, why Mojo, why it's built for agents ([as slides](https://abhisheksreesaila.github.io/omxcore/deck.html)) |
+| 🗺️ [Where it's going](docs/briefs/positioning.md) | the positioning and the path |
 | ⚡ [The engine](https://abhisheksreesaila.github.io/omxcore/engine.html) | what it does and how it got fast, every number ([long form](docs/mojo-engine.md)) |
 | 📊 [Benchmarks](https://abhisheksreesaila.github.io/omxcore/benchmarks.html) | every TPC-H query against DuckDB and Polars |
 | 📘 [Reference](docs/reference.md) | install, API tables, and examples |

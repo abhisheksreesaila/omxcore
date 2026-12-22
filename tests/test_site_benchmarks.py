@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 BENCH = ROOT / "docs" / "bench"
 PAGE = SITE / "benchmarks.html"
+ARCHIVE = SITE / "benchmarks-2026-10-14.html"          # the October page, which js/bench.js draws; benchmarks.html has had its own script since 2026-12-12
 JS = SITE / "js" / "bench.js"
 
 
@@ -29,7 +30,7 @@ def _total(rows, engine, sf, skip=None):
 
 
 def test_page_and_js_name_only_existing_bench_files():
-    text = PAGE.read_text() + JS.read_text()
+    text = PAGE.read_text() + ARCHIVE.read_text() + JS.read_text()
     names = set(re.findall(r"bench/([\w.-]+\.(?:csv|json))", text))
     assert {"m2s-engine.csv", "m2s-engine-shuffled.csv", "random-sf1-m2s.json",
             "random-sf1-shuffled-m2s.json", "random-sf10-m2s.json"} <= names
@@ -38,7 +39,7 @@ def test_page_and_js_name_only_existing_bench_files():
 
 
 def test_page_shell_and_sections():
-    html = PAGE.read_text()
+    html = ARCHIVE.read_text()
     assert 'class="read"' in html and 'src="js/bench.js"' in html
     assert html.count("<details>") >= 3, "a data table under each chart"
     assert "snapper" in html
@@ -125,8 +126,11 @@ def test_totals_within_one_percent_are_a_tie():
 
 
 def test_load_gate_is_explained_on_the_page():
-    html = PAGE.read_text()
+    html = ARCHIVE.read_text()
     assert "checked before each run started" in html and "worker threads" in html
+    assert ARCHIVE.name in PAGE.read_text(), "the current page links the archive"
+    now = PAGE.read_text()                                                    # docs/bench/2026-11-12-night/summary.md, "Load"
+    assert "worker threads" in now and "only the M4 run counts as quiet" in now
 
 
 def test_random_panels_keep_value_labels_out_of_the_shape_column():
