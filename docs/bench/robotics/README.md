@@ -50,7 +50,7 @@ opening a dataset without reading its data files (F-244).
 
 ## Results
 
-`decode.md`, `loader.md`, `search.md`, `sql.md` and `fused.md` from the full runs (`*-quick.md` from the correctness runs).
+`decode.md`, `loader.md`, `search.md`, `search-gpu.md`, `sql.md` and `fused.md` from the full runs (`*-quick.md` from the correctness runs).
 
 **Decode, full run, 2026-12-22, one Colab L4** (NVIDIA L4 24 GB, 12 vCPUs; engine 82216fb; frames/s, frames left on the GPU, higher is better):
 
@@ -81,7 +81,7 @@ This is the most a loader can deliver: no resize, no state or action columns, an
 LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (133 frames/s) and PyNvVideoCodec (1,775). Both are called the way their
 interface allows, frame by frame or batch by batch; a tuned setup might do better.
 
-**SQL, search and the whole flow, full run, 2026-12-22, one Colab L4** (a third VM of the same kind; engine 9938415, the same engine code).
+**SQL and the whole flow, full run, 2026-12-22, one Colab L4** (a third VM of the same kind; engine 9938415, the same engine code).
 Every exact answer was checked equal. All times in ms, lower is better; ratios are the other tool's time over ours, above 1 we are faster,
 **bold is a loss of more than 5%**.
 
@@ -117,38 +117,41 @@ elements; and its queries are plans built before the clock, where DuckDB and omx
 The `open` rows in `sql.md` do not compare like with like: DuckDB and Polars load all three tables there, omxcore reads the frames when the first query
 needs them (F-244), before its timed runs.
 
-**Search** (exact top 10, one query at a time; k = 100 behaves the same, see `search.md`). **On the GPU we lose** (F-270): over all 28 cases
-(k 10 and 100) the faster of torch and FAISS beats us in 27, by 2% to 8.6 times; we lead only by example at 10M rows. On the CPU we are
-ahead of FAISS in all 28, 1.1 to 6.8 times.
+**Search, raced again the same day after F-270** (engine 22f8b6e, a fourth VM of the same kind; exact top 10, one query at a time; k = 100 is in the reports).
+The first race lost 27 of 28 GPU cases to the faster of torch and FAISS. Now: **ahead of torch in 20 of 28, within 5% in 6 more, and 17% and 16% slower in 2**
+(1M x 64, k = 100, without a filter and with the 50% one); ahead of FAISS in 13 of 28; ahead of both in 8. `search-gpu.md` is this race, `search.md` the
+first one, which also has LanceDB and FAISS on the CPU (not raced again).
 
-| pool, case | omxcore GPU | torch GPU | ratio | FAISS GPU | ratio | omxcore CPU | FAISS CPU | ratio |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 29k x 768 (real), no filter | 0.521 | 0.509 | 0.98x | 0.483 | **0.93x** | 6.583 | 9.941 | 1.51x |
-| 29k x 768 (real), filter keeps 50% | 0.537 | 0.513 | 0.96x | 0.117 | **0.22x** | 3.584 | 5.761 | 1.61x |
-| 29k x 768 (real), filter keeps 10% | 0.536 | 0.515 | 0.96x | 0.074 | **0.14x** | 0.580 | 1.024 | 1.76x |
-| 29k x 768 (real), by example | 0.124 | 0.173 | 1.40x | 0.087 | **0.71x** | 0.278 | 0.496 | 1.79x |
-| 1M x 64, no filter | 1.479 | 1.211 | **0.82x** | 2.898 | 1.96x | 4.359 | 23.8 | 5.45x |
-| 1M x 64, filter keeps 50% | 2.053 | 1.246 | **0.61x** | 1.478 | **0.72x** | 4.578 | 24.5 | 5.36x |
-| 1M x 64, filter keeps 10% | 2.066 | 1.246 | **0.60x** | 0.247 | **0.12x** | 1.954 | 12.6 | 6.44x |
-| 1M x 64, by example | 0.166 | 0.185 | 1.11x | 0.091 | **0.55x** | 0.150 | 0.171 | 1.14x |
-| 1M x 768, no filter | 12.8 | 12.1 | **0.95x** | 14.8 | 1.16x | 48.7 | 326.8 | 6.71x |
-| 1M x 768, filter keeps 50% | 13.1 | 12.1 | **0.92x** | 7.458 | **0.57x** | 29.1 | 198.1 | 6.80x |
-| 1M x 768, filter keeps 10% | 13.2 | 12.1 | **0.92x** | 1.536 | **0.12x** | 7.713 | 47.4 | 6.15x |
-| 1M x 768, by example | 0.198 | 0.187 | **0.94x** | 0.109 | **0.55x** | 1.911 | 3.101 | 1.62x |
-| 10M x 64, no filter | 13.4 | 10.6 | **0.79x** | 28.9 | 2.16x | 44.4 | 233.1 | 5.26x |
-| 10M x 64, filter keeps 50% | 18.8 | 10.8 | **0.58x** | 14.6 | **0.78x** | 43.6 | 235.7 | 5.41x |
-| 10M x 64, filter keeps 10% | 18.7 | 10.8 | **0.57x** | 2.881 | **0.15x** | 21.9 | 133.7 | 6.10x |
-| 10M x 64, by example | 0.201 | 0.261 | 1.30x | 0.248 | 1.23x | 0.476 | 1.604 | 3.37x |
+| pool, case | omxcore GPU, before | omxcore GPU | torch GPU | ratio | FAISS GPU | ratio | omxcore CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 29k x 768 (real), no filter | 0.521 | 0.522 | 0.507 | 0.97x | 0.482 | **0.92x** | 6.858 |
+| 29k x 768 (real), filter keeps 50% | 0.537 | 0.220 | 0.513 | 2.33x | 0.115 | **0.52x** | 3.775 |
+| 29k x 768 (real), filter keeps 10% | 0.536 | 0.186 | 0.514 | 2.76x | 0.075 | **0.40x** | 0.621 |
+| 29k x 768 (real), by example | 0.124 | 0.124 | 0.163 | 1.31x | 0.093 | **0.75x** | 0.283 |
+| 1M x 64, no filter | 1.479 | 1.212 | 1.204 | 0.99x | 2.905 | 2.40x | 4.396 |
+| 1M x 64, filter keeps 50% | 2.053 | 1.196 | 1.239 | 1.04x | 1.483 | 1.24x | 4.672 |
+| 1M x 64, filter keeps 10% | 2.066 | 0.838 | 1.238 | 1.48x | 0.247 | **0.29x** | 2.163 |
+| 1M x 64, by example | 0.166 | 0.166 | 0.179 | 1.07x | 0.090 | **0.54x** | 0.139 |
+| 1M x 768, no filter | 12.8 | 12.4 | 12.1 | 0.97x | 14.9 | 1.19x | 49.3 |
+| 1M x 768, filter keeps 50% | 13.1 | 6.777 | 12.2 | 1.79x | 7.454 | 1.10x | 29.3 |
+| 1M x 768, filter keeps 10% | 13.2 | 1.908 | 12.1 | 6.36x | 1.536 | **0.81x** | 7.753 |
+| 1M x 768, by example | 0.198 | 0.190 | 0.187 | 0.99x | 0.107 | **0.56x** | 1.568 |
+| 10M x 64, no filter | 13.4 | 10.1 | 10.6 | 1.05x | 29.0 | 2.88x | 41.4 |
+| 10M x 64, filter keeps 50% | 18.8 | 9.789 | 10.8 | 1.11x | 14.6 | 1.49x | 43.0 |
+| 10M x 64, filter keeps 10% | 18.7 | 7.163 | 10.8 | 1.51x | 2.887 | **0.40x** | 21.4 |
+| 10M x 64, by example | 0.201 | 0.210 | 0.266 | 1.27x | 0.248 | 1.18x | 0.470 |
 
-- With a filter, FAISS searches an index of only the matching rows, built before the clock starts: its GPU index has no per-query filter. It suits a
-  filter known in advance. torch scores every row and applies a mask already on the GPU. We take a new bitmap from the host with each query,
-  and then also score every row, so a filter costs us time instead of saving it. torch is the closer comparison, and it still wins.
-- Our own CPU path beats our GPU path in five cases (10% filter at 1M rows, and by example at 1M x 64).
-- Asked through SQL, a filtered GPU search costs 1.1 to 2.2 times the native call (10M x 64, 50% filter: 29.1 against 18.8 ms): the WHERE runs on
-  the CPU for every query.
-- Building our GPU index takes up to 7.2 times as long as torch's setup (1M x 768: 6.8 against 0.9 s). It is outside the query times.
+- With a filter, FAISS searches an index of only the matching rows, built before the clock starts: its GPU index has no per-query filter. That suits a
+  filter known in advance, and it is why FAISS leads when few rows pass. torch scores every row and applies a mask already on the GPU. We take a new
+  bitmap from the host with each query and skip the rows it rules out.
+- By example (ranking episodes by their mean vector) FAISS leads on the three smaller pools, by 0.03 to 0.08 ms.
+- The two losses to torch come from a size rule (from how many scores on a shortcut replaces a full sort) measured on an RTX 3090. The L4 would switch
+  earlier: with the shortcut on, the same two cases were 6% and 2% slower than torch in a race an hour before (engine 6f32912).
+- On the CPU we were ahead of FAISS in all 28 cases of the first race, 1.1 to 6.8 times. Our CPU path beats our GPU path in one case (by example, 1M x 64).
+- Asked through SQL, a filtered GPU search costs 1.4 to 4.2 times the native call (F-273): the WHERE runs on the CPU for every query.
+- Building our GPU index takes 0.7 to 2.0 times torch's setup (up to 7.2 times before). It is outside the query times.
 - LanceDB runs on the CPU, from local files already in memory. Its exact search is slower than ours everywhere. Its approximate index is faster in one pool (10M x 64 without a filter, 8.4 against
-  13.4 ms) but returned 21% of the true top 10 there, looking at 32 of about 3,162 partitions: random vectors have no clusters, the worst case for such an index.
+  10.1 ms) but returned 21% of the true top 10 there, looking at 32 of about 3,162 partitions: random vectors have no clusters, the worst case for such an index.
 - The 1M and 10M pools are random vectors; only the 29k pool is real data: 1,851 episodes, 8.3 hours of robot video from four datasets. 10M x 768 was not run (30.7 GB, more than the card has).
 
 **The whole flow** (open, select, decode, search, export; the embedding model is a plugin, both sides pay the same for it and it is left out):
@@ -171,5 +174,6 @@ Decode is 85% to 99% of the time on both sides, so this result is mostly the dec
 ### What these numbers support
 
 - Ahead: the loader (4 of 4), the whole flow against a torchcodec stack (2 of 2), decode except the large sparse read (sparse LIBERO, 4 of 5), SQL against DuckDB (20 of 20), exact search on the CPU (28 of 28).
-- Behind: exact search on the GPU, the large sparse decode, small SQL queries against Polars.
-- So "fastest for robot data" is not a claim we can make today. One card (L4), one run a case set, three VMs: ratios within about 5% are level.
+- Level with torch or ahead in 26 of 28 GPU searches; behind FAISS where it has an index prepared for the filter, and in most searches by example.
+- Behind: the large sparse decode, small SQL queries against Polars.
+- So "fastest for robot data" is not a claim we can make today. One card (L4), one run a case set, four VMs: ratios within about 5% are level.
