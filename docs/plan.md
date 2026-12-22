@@ -2525,7 +2525,7 @@ Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: script
 - [x] `sql.py` times result materialisation the same way for every engine
 - [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
 
-## F-263 decoding from more than 16 video files is as fast per frame as from 16 [review] (found 2026-12-22 in the full G4 race of 2026-12-10)
+## F-263 decoding from more than 16 video files is as fast per frame as from 16 [done] (found 2026-12-22 in the full G4 race of 2026-12-10)
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Before: F-232's full run · Touches: mojo/omxcore/robot/dataset.mojo, mojo/omxcore/robot/video/nvdec.mojo
 Evidence: `MAX_DECODERS = 16` (dataset.mojo:44) with least-recently-used eviction. On the 3090, 4 frames from each of N LIBERO files, warm: 16 files 12 ms, 24 files ~700 ms, 37 files ~1,100 ms (about 30 ms a decoder opened). Full G4 race: 113 frames/s against torchcodec's 4,588 on 37 files. A shuffled training epoch over a real dataset hits this in every batch.
 - [x] a test first: opening more files than the limit does not create a hardware decoder a file (count the creations)
@@ -2533,7 +2533,7 @@ Evidence: `MAX_DECODERS = 16` (dataset.mojo:44) with least-recently-used evictio
 - [x] `decode.py` manyfiles (37 files) and sparse LIBERO (35 files): at least torchcodec's frames/s on the same card; frames equal as before; no regression at 16 files or fewer
 Result 2026-12-22 on the 3090 (short runs, not for publication; F-232 publishes): 37 files 148 frames ~1,100 ms -> 28 ms, 5,348 frames/s against torchcodec's 4,266; sparse LIBERO (35 files) 6,152 against 4,829; dense LIBERO (10 files) 11,315 against 7,566. Frames equal, 16 decoders created. How: 16 files have a hardware decoder, up to 128 stay open without one; the next file takes over the decoder of the least recently used file with the same codec and size (`OpenDecoders`, robot/video/decoder.mojo). Tests: tests/test_f263_decoder_reuse.py.
 
-## F-264 the core imports the robot package (vector.mojo) [todo] (found 2026-12-22)
+## F-264 the core imports the robot package (vector.mojo) [doing] (found 2026-12-22)
 Needs: none · Touches: mojo/omxcore/vector.mojo, mojo/omxcore/robot/errors.mojo
 `scripts/check_robot_layers.py` fails since a60da44 (2026-12-16): `vector.mojo:36` imports `robot/errors.mojo`, and the core sits below robot/. Four tests in tests/test_robot_layers.py fail with it.
 - [ ] the error helpers the core needs live in the core; tests/test_robot_layers.py passes unchanged
