@@ -2553,6 +2553,12 @@ Needs: none · Touches: tests/test_mojo_vector_parquet.py, maybe mojo/omxcore/pa
 - [x] meant: the pinned checksum is updated with the reason; not meant: the writer is fixed
 Found: between bb7eeb2 and caee689 (2026-12-14, W6.2). Meant: min / max / null count now written for every INT, DECIMAL and DATE column, +64 bytes here. pyarrow and DuckDB read the old file, the new one and the source as equal. The checksum is updated with the reason.
 
+## F-267 the site and README tests follow the pages of 2026-12-19 [todo] (found 2026-12-22 in a full suite run)
+Needs: none · Touches: README.md or docs/site/, tests/test_site_{engine,benchmarks,story}.py
+Four tests fail since 139713a rewrote the cover page, the benchmarks page and the README: the README no longer links docs/briefs/positioning.md, the benchmarks page no longer loads js/bench.js or says the load was checked before each run, the front page no longer links deck.html.
+- [ ] for each: was it dropped on purpose (the owner's page)? Yes: the test follows; no: the page gets it back. The load note is an honesty note and comes back either way
+- [ ] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function, so test_verify_wheel_passes_on_built_dist_wheel fails until the next wheel is built
+
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
 - [ ] SF10 on one card; SF100 only on a G4 or H100 (the A100 spills, docs/bench/STATUS.md), and those cards need the owner's yes; the typed Parquet from `omxlabs/omxcore-benchmarks`, answers equal to DuckDB, median of 3, a per-query table, each engine in its recommended setup with versions
