@@ -118,7 +118,7 @@ The `open` rows in `sql.md` do not compare like with like: DuckDB and Polars loa
 needs them (F-244), before its timed runs.
 
 **Search, raced again the same day after F-270** (engine 22f8b6e, a fourth VM of the same kind; exact top 10, one query at a time; k = 100 is in the reports).
-The first race lost 27 of 28 GPU cases to the faster of torch and FAISS. Now: **ahead of torch in 20 of 28, within 5% in 6 more, and 17% and 16% slower in 2**
+The first race lost 27 of 28 GPU cases to the faster of torch and FAISS. Now: **ahead of torch in 20 of 28, within 5% in 6 more, and 20% and 16% slower in 2**
 (1M x 64, k = 100, without a filter and with the 50% one); ahead of FAISS in 13 of 28; ahead of both in 8. `search-gpu.md` is this race, `search.md` the
 first one, which also has LanceDB and FAISS on the CPU (not raced again).
 
