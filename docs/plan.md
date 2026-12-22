@@ -2518,9 +2518,9 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 ## F-260 the robotics race harness made fair before the full run [doing]
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: scripts/bench/robotics/
 - [x] `fused.py`: the competitor stack opens torchcodec in its faster "approximate" mode (both sides reopen the dataset and decoders in every run, so reopening is like for like; Carbon's two reviews called it unfair, the code says otherwise)
-- [ ] `loader.py` (new, in `run_all.py`): the F-251 loader against DALI's loader and a torch DataLoader over torchcodec, the same fixed frame indices in the same order (no shuffle), frames within 3/255
+- [x] `loader.py` (new, in `run_all.py`): the F-251 loader against DALI's loader and a torch DataLoader over torchcodec, the same fixed frame indices in the same order (no shuffle), frames within 3/255
 - [x] the engine's fused path passes the GPU vectors straight to `VectorIndex.add_rows` (it takes CUDA tensors since F-245) instead of `vec.cpu().numpy()` at `fused.py:130`
-- [ ] PyNvVideoCodec is in the robotics env and a tool in `decode.py`
+- [x] PyNvVideoCodec is in the robotics env and a tool in `decode.py`
 - [x] `sql.py` times result materialisation the same way for every engine
 - [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
 

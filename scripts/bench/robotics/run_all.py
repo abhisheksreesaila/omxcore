@@ -1,6 +1,6 @@
 """F-232: run the whole head-to-head suite, one command.
 
-    pixi run -e robotics python scripts/bench/robotics/run_all.py [--quick] [--require-quiet] [--areas decode,search,sql,fused]
+    pixi run -e robotics python scripts/bench/robotics/run_all.py [--quick] [--require-quiet] [--areas=decode,loader,search,sql,fused]
 
 --quick      small sizes; every answer still checked; writes docs/bench/robotics/<area>-quick.{json,md}
 (no --quick) the full sizes (1M / 10M vectors, 200 LIBERO episodes, ...); for publication, run it with --require-quiet on
@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
 
-AREAS = ["decode", "search", "sql", "fused"]
+AREAS = ["decode", "loader", "search", "sql", "fused"]
 
 
 def main():

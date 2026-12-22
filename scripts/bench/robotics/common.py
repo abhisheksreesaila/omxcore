@@ -136,7 +136,7 @@ def hardware() -> dict:
             "kernel": platform.release(), "python": platform.python_version()}
 
 
-def versions(mods=("numpy", "pyarrow", "torch", "torchcodec", "av", "nvidia.dali", "faiss", "lancedb", "duckdb", "polars",
+def versions(mods=("numpy", "pyarrow", "torch", "torchcodec", "av", "PyNvVideoCodec", "nvidia.dali", "faiss", "lancedb", "duckdb", "polars",
                    "lerobot")) -> dict:
     out = {}
     for m in mods:
@@ -241,6 +241,50 @@ def _jsonable(x):
     if isinstance(x, Path):
         return str(x)
     raise TypeError(type(x))
+
+
+class PyNvFrames:
+    """PyNvVideoCodec 3's MultiVideoDecoder (NVIDIA's own path for sampling many files): frames of many files as one uint8
+    (N,3,H,W) tensor on the GPU. One decode thread a file, at most `at_once` files open together; the object is kept."""
+
+    def __init__(self, at_once: int = 8, chunk: int = 32):
+        import torch
+        import PyNvVideoCodec as nvc
+        torch.zeros(1, device="cuda")                      # torch's CUDA context is current, as the library asks
+        self.at_once, self.chunk = at_once, chunk
+        self.dec = nvc.MultiVideoDecoder(max_files=at_once, buffer_size=4 * chunk, gpu_id=0,
+                                         output_color_type=nvc.OutputColorType.RGBP, batch_chunk=chunk)
+
+    def get(self, want: list):
+        """`want`: [(file, frame index in the file)] in output order; a file's frames are asked for once, in file order."""
+        import torch
+        by = {}
+        for pos, (f, i) in enumerate(want):
+            by.setdefault(f, {}).setdefault(i, []).append(pos)
+        out, files = None, list(by)
+        for k in range(0, len(files), self.at_once):
+            part = files[k:k + self.at_once]
+            idx = [sorted(by[f]) for f in part]
+            self.dec.configure(part, idx)
+            seen = [0] * len(part)
+            while any(s < len(i) for s, i in zip(seen, idx)):
+                got = self.dec.get_batch_frames(self.chunk)
+                if not any(got):
+                    raise RuntimeError(f"PyNvVideoCodec returned {seen} of {[len(i) for i in idx]} frames")
+                for c, frames in enumerate(got):
+                    if not frames:
+                        continue
+                    t = torch.stack([torch.from_dlpack(f) for f in frames])
+                    if out is None:
+                        out = torch.empty((len(want),) + tuple(t.shape[1:]), dtype=torch.uint8, device="cuda")
+                    src, dst = [], []
+                    for j, i in enumerate(idx[c][seen[c]:seen[c] + len(frames)]):
+                        for pos in by[part[c]][i]:
+                            src.append(j)
+                            dst.append(pos)
+                    out[torch.tensor(dst, device="cuda")] = t[torch.tensor(src, device="cuda")]
+                    seen[c] += len(frames)
+        return out
 
 
 # --- reports ------------------------------------------------------------------------------------------------------

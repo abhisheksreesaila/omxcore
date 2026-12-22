@@ -25,6 +25,7 @@ Tools (each in its own process):
   torchcodec      torchcodec VideoDecoder(device="cuda", seek_mode="exact"), NVDEC backend, one decoder per file kept,
                   get_frames_played_at per file, reassembled in row order (tests/reference/robot_ref/decode.py's path)
   torchcodec_approx  the same with seek_mode="approximate" (no full scan on open; same frames for these constant-rate files)
+  pynvvideocodec  PyNvVideoCodec 3 MultiVideoDecoder, one decode thread a file (8 files at once), kept between calls
   pyav            PyAV 15 (FFmpeg + libdav1d, CPU), one container per file kept, seek to the keyframe before a row
                   only when it is behind or far ahead, files decoded in parallel threads, rgb24
 Frames are compared with engine_device's: mean absolute difference per frame <= 3 (of 255); a tool with any frame past
@@ -275,6 +276,22 @@ def tool_dali_reader(cfg):
                      "prefetch_queue_depth=1; output NHWC; frame index = floor(time * fps)"}
 
 
+def tool_pynvvideocodec(cfg):
+    import time
+    import PyNvVideoCodec as nvc
+    want = [(f, int(np.floor(ts * cfg["fps"] + 1e-6))) for f, ts in cfg["file_rows"]]
+    t0 = time.perf_counter()
+    dec = C.PyNvFrames()
+    ans = dec.get(want)
+    C.sync_cuda()
+    first = (time.perf_counter() - t0) * 1e3
+    host = ans.cpu().numpy()
+    t = C.timeit(lambda: dec.get(want), warmup=1, repeats=cfg["repeats"])
+    return {"first_call_ms": round(first, 2), "time": t, "answer": _save_answer(cfg, "pynvvideocodec", host), "shape": list(host.shape),
+            "setup": f"PyNvVideoCodec {getattr(nvc, '__version__', '?')} MultiVideoDecoder kept, a decode thread a file (8 at once), output RGBP, "
+                     "gathered into row order on the GPU; frame index = floor(time * fps)"}
+
+
 def tool_pyav(cfg):
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -340,13 +357,14 @@ TOOLS = {
     "dali_decoders": tool_dali,
     "torchcodec": lambda c: tool_torchcodec(c, "exact"),
     "torchcodec_approx": lambda c: tool_torchcodec(c, "approximate"),
+    "pynvvideocodec": tool_pynvvideocodec,
     "pyav": tool_pyav,
 }
 REFERENCE = "engine_device"
 # dali_decoders (in-memory fn.decoders.video) decodes each file from its start on every call here (2.7 s for 90 frames
 # deep in a 200 MB SO-100 file, measured 2026-11-14): it is kept as a tool (--tools dali_decoders) but left out of the
 # default set; DALI's fast path for positions in files is its reader (`dali`)
-DEFAULT_TOOLS = ["engine_device", "engine_host", "dali", "torchcodec", "torchcodec_approx", "pyav"]
+DEFAULT_TOOLS = ["engine_device", "engine_host", "dali", "torchcodec", "torchcodec_approx", "pynvvideocodec", "pyav"]
 
 
 def compare(ref_path: str, got_path: str) -> dict:
