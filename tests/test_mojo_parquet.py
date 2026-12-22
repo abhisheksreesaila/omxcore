@@ -1288,7 +1288,9 @@ def no_huge_pages():
     memory up to 2 MB pages whenever it has them free, and the same save measured 34 MB or 85 MB from run to run. Off, the peak is what the engine asked for."""
     if sys.platform == "linux":
         import ctypes
-        if ctypes.CDLL(None).prctl(41, 1, 0, 0, 0) != 0:                  # PR_SET_THP_DISABLE
+        prctl = ctypes.CDLL(None).prctl
+        prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+        if prctl(41, 1, 0, 0, 0) != 0:                                    # PR_SET_THP_DISABLE
             raise OSError("prctl(PR_SET_THP_DISABLE) failed")
 
 

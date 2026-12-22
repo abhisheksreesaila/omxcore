@@ -123,6 +123,40 @@ def view_from_a_query() raises:
         fail("a Query with a group_by cannot be a view")
 
 
+def two_frames_with_as_many_edits_are_two_sources() raises:
+    """F-268 review: frames over one table (or one file) with the same number of edits, but different ones, never share a kept result."""
+    var base = orders()
+    for over_a_file in [False, True]:
+        var f1 = Frame(base)
+        var f2 = Frame(base)
+        if over_a_file:
+            write_parquet("two_frames.parquet", base)
+            var scan = scan_parquet("two_frames.parquet")
+            f1 = Frame(scan)
+            f2 = Frame(scan)
+        f1.set(1, 1, 100)
+        f2.set(1, 1, 999)
+        var cat = Catalog()
+        cat.add_frame("orders", f1)
+        cat.view("v", "SELECT max(qty) AS m FROM orders")
+        check(rows_of(sql(cat, "SELECT m FROM v").table), "100\n", "the first frame")
+        cat.add_frame("orders", f2)
+        check(rows_of(sql(cat, "SELECT m FROM v").table), "999\n", "the second frame, as many edits")
+        cat.add_frame("orders", f2)
+        var runs = cat.view_runs()
+        check(rows_of(sql(cat, "SELECT m FROM v").table), "999\n", "the same frame added again")
+        check_int(cat.view_runs(), runs, "is read from the cache")
+    var q1 = Frame(base)
+    var q2 = Frame(base)
+    q1.set(1, 1, 100)
+    q2.set(1, 1, 999)
+    var cat = Catalog()
+    cat.view("q", Query(q1))
+    check(rows_of(sql(cat, "SELECT max(qty) AS m FROM q").table), "100\n", "a view made from a Query over the first frame")
+    cat.view("q", Query(q2))
+    check(rows_of(sql(cat, "SELECT max(qty) AS m FROM q").table), "999\n", "and over the second")
+
+
 def the_cache_lets_go_of_a_replaced_table_only() raises:
     """F-268: a table replaced in the catalog, or removed, takes the results that read it out of the cache (they would hold it in memory); the others stay."""
     var cat = Catalog()
@@ -423,6 +457,7 @@ def two_jobs_share_the_cache_round_after_round() raises:
 def main() raises:
     views_read_views()
     view_from_a_query()
+    two_frames_with_as_many_edits_are_two_sources()
     the_cache_lets_go_of_a_replaced_table_only()
     preview_pushes_the_limit()
     an_edit_runs_only_the_steps_below_it()

@@ -46,6 +46,7 @@ struct SqlSource(Copyable, Movable):
     var overlay: Overlay             # a frame's edits as of registration (empty otherwise)
     var framed: Bool
     var version: Int                 # a frame's edit counter when it was registered: stats are cached per version
+    var ident: String                # F-268: which frame `version` counts the edits of (`Frame.ident`; empty for a table or a scan)
     var range_cols: List[Int]        # the planner's cache of integer-like column ranges: column, lowest, highest, has values
     var range_lo: List[Int64]
     var range_hi: List[Int64]
@@ -67,6 +68,7 @@ struct SqlSource(Copyable, Movable):
         self.overlay = Overlay(table)
         self.framed = False
         self.version = 0
+        self.ident = String()
         self.range_cols = List[Int]()
         self.range_lo = List[Int64]()
         self.range_hi = List[Int64]()
@@ -235,6 +237,7 @@ struct Catalog(Movable):
         s.overlay = frame.overlay()
         s.framed = True
         s.version = frame.edits
+        s.ident = frame.ident
         self._put(s^)
 
     def find(self, name: String) -> Int:

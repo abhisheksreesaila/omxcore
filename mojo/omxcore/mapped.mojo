@@ -1,6 +1,8 @@
 """A read-only mapping of part of a file (Parquet column chunks, CSV row groups): in the process only while it is held."""
 from std.ffi import external_call
+from std.sys import CompilationTarget
 
+comptime _PAGE = 4096 if CompilationTarget.is_x86() else 65536      # the page size on x86 Linux; elsewhere the biggest a Linux kernel uses
 comptime _MAP_ALIGN = 16384          # mmap offsets must be page multiples: 4 KB (Linux x86), 16 KB (Apple arm64)
 
 
@@ -33,11 +35,13 @@ struct _Mapped(Movable):
 
     def give_back(self, offset: Int, length: Int):
         """The whole pages inside [offset, offset + length) of the mapping leave the process (F-268): they are clean file pages, so
-        the page cache keeps them and reading them again maps them again. The mapping itself stays."""
-        var a = (self.data + offset + _MAP_ALIGN - 1) // _MAP_ALIGN * _MAP_ALIGN
-        var b = (self.data + offset + length) // _MAP_ALIGN * _MAP_ALIGN
-        if self.span > 0 and b > a:
-            _ = external_call["madvise", Int32](a, b - a, Int32(4))           # MADV_DONTNEED
+        the page cache keeps them and reading them again maps them again. The mapping itself stays. Linux only: macOS does not
+        count clean file pages in a process's footprint, and the Mac app's libSystem stub has no madvise (scripts/check_mac_link.sh)."""
+        comptime if CompilationTarget.is_linux():
+            var a = (max(self.data + offset, self.addr) + _PAGE - 1) // _PAGE * _PAGE
+            var b = min(self.data + offset + length, self.addr + self.span) // _PAGE * _PAGE
+            if self.span > 0 and b > a:
+                _ = external_call["madvise", Int32](a, b - a, Int32(4))       # MADV_DONTNEED
 
     def __del__(deinit self):
         if self.span > 0:

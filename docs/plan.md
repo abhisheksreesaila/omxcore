@@ -2569,8 +2569,10 @@ Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are 
 - [x] messages: the LEFT JOIN hint names the joins that were written; the list of functions in the test is the engine's
 - [x] `test_shell_quick_start`: an export links or copies the videos by where the output folder is; the test adds the two up
 - [x] found on the way with `mojo-test` (which the pytest suite does not run): 35dbb4a (2026-12-16) emptied the catalog's view cache on every table registered, and keeping a view's result registers one, so no view was ever read from the cache. Now a replaced or removed table takes only the results that read it; `test_views` is in CI
-- [x] `test_gpu`: the GPU now runs the biggest program there is (46 aggregates) and equals the CPU; the test expected a refusal at 44
-- [ ] Neon's review
+- [x] `test_gpu`: the GPU now runs the biggest program there is (46 aggregates, NVIDIA's per-query kernel) and equals the CPU; the refusal for shared memory and AUTO's fallback are tested through 3,000 groups, which go to the fixed kernel
+- [x] Neon's first review (NEEDS WORK), fixed: two frames over one table with as many edits shared a view's kept result (a wrong answer the whole-cache clear had hidden): the key names the frame (`Frame.ident`); pages are given back on Linux only, 4 KB pages, clamped to the mapping
+- [x] `scripts/check_mac_link.sh` passes again: f23be42 (2026-12-13) divided 128-bit numbers in the wide-sum estimate (___divti3, not in Apple's libSystem); now exact without a division
+- [ ] Neon's second review
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env

@@ -3,6 +3,7 @@
 # that is itself past int64, and the places that cannot hold such a total yet saying so. Expected values were computed in Python; the DOUBLE casts
 # are DuckDB 1.5.1's (tests/test_f192_wide_sums.py compares whole queries with DuckDB; this file needs no Python at run time).
 from omxcore import Table, Catalog, Frame, sql, INT, DECIMAL
+from omxcore.sqlexec import _capped_product
 from omxcore.wide import wide_text, wide_make, wide_lo, wide_hi, parse_wide, wide_mul, wide_to_float, fits_int64, within_decimal
 
 
@@ -194,6 +195,24 @@ def sums() raises:
     print("ok")
 
 
+def capped_products() raises:
+    """F-268: min(a * b, 2^100) without a 128-bit division equals the form that divides, for numbers of every size up to the cap."""
+    var cap = Int128(1) << Int128(100)
+    var xs: List[Int128] = [1, 2, 3, 10, 1000000000000000000, cap, cap - 1, cap // 3, cap // 10, cap // 10 + 1, Int128(1) << Int128(50), (Int128(1) << Int128(50)) + 1]
+    var s = UInt64(88172645463325252)
+    for i in range(300):
+        s ^= s << 13
+        s ^= s >> 7
+        s ^= s << 17
+        xs.append(max((Int128(s) << Int128(36)) >> Int128(i % 100), Int128(1)))
+    for a in xs:
+        for b in xs:
+            var want = cap if a > cap // b else a * b
+            if _capped_product(a, b, cap) != want:
+                fail("capped product of " + String(a) + " and " + String(b))
+
+
 def main() raises:
+    capped_products()
     helpers()
     sums()

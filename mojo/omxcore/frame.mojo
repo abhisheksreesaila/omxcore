@@ -22,6 +22,7 @@ would hold the file) and `save(path)` streams the edited file out, a row group a
 """
 from std.collections import Dict, Set
 from std.memory import ArcPointer
+from std.time import perf_counter_ns
 from .job import JobCtl, STAGE_WRITE, STAGE_SORT      # F-175
 from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC
 from .sqlfn import parse_timestamp_text
@@ -193,6 +194,7 @@ struct Frame(Movable):
     var aliases: Dict[Int, Int64]         # (col << 32) | code -> the code it was merged into (one step deep)
     var log: List[Edit]
     var edits: Int                        # moves on every edit and undo: hosts re-aggregate when it moves
+    var ident: String                     # F-268: which frame this is, for a view's cache key: two frames over one table can have made as many edits, different ones
     var formulas: List[Formula]
     var redo_log: List[Edit]              # undone steps, the next one to redo last; any new edit empties it
     var redo_rows: List[List[Int64]]      # the appended rows that undo took back, the next to redo last
@@ -222,6 +224,7 @@ struct Frame(Movable):
         self.aliases = Dict[Int, Int64]()
         self.log = List[Edit]()
         self.edits = 0
+        self.ident = String(Int(UnsafePointer(to=self.cache[]))) + "@" + String(perf_counter_ns())      # (no two live frames share a cache's address, no two of one address a time)
         self.formulas = List[Formula]()
         self.redo_log = List[Edit]()
         self.redo_rows = List[List[Int64]]()

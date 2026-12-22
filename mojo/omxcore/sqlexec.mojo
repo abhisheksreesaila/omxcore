@@ -15,6 +15,7 @@ min / max combine; hashed groups merge by key) folds into one.
 """
 from std.time import perf_counter_ns
 from std.math import exp, log
+from std.bit import count_leading_zeros
 from .table import Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8, col_elem_bytes
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
@@ -1378,6 +1379,13 @@ def _sample_col_max_abs(t: SharedTable, c: Int) -> Int128:
     return best
 
 
+def _capped_product(a: Int128, b: Int128, cap: Int128) -> Int128:
+    """min(a * b, cap) for a, b > 0 and a cap up to 2^100, without a 128-bit division (it links ___divti3, which Apple's libSystem lacks:
+    scripts/check_mac_link.sh). The product of an m-bit and an n-bit number is at least 2^(m + n - 2): past 126 bits it is over the cap, else it fits."""
+    var bits = 256 - Int(count_leading_zeros(a)) - Int(count_leading_zeros(b))
+    return cap if bits > 126 else min(a * b, cap)
+
+
 def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0) -> Int128:
     if idx < 0 or depth > 16:
         return Int128(0)
@@ -1407,7 +1415,7 @@ def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0)
         var p10 = Int128(1)
         for _ in range(Int(x.value)):
             p10 *= 10
-        return CAP if a > CAP // p10 else a * p10
+        return _capped_product(a, p10, CAP)
     if x.op == B_ADD or x.op == B_SUB:
         var a = _expr_max_abs(rexprs, x.a, src, depth + 1)
         var b = _expr_max_abs(rexprs, x.b, src, depth + 1)
@@ -1419,7 +1427,7 @@ def _expr_max_abs(rexprs: List[BExpr], idx: Int, src: SqlSource, depth: Int = 0)
         var b = _expr_max_abs(rexprs, x.b, src, depth + 1)
         if a == 0 or b == 0:
             return Int128(0)
-        return CAP if a > CAP // b else a * b
+        return _capped_product(a, b, CAP)
     if x.op == B_CASE or x.op == B_COALESCE:
         var best = Int128(0)
         var step = 2 if x.op == B_CASE else 1
@@ -1444,11 +1452,11 @@ def _needs_wide_sums(src: SqlSource, q: BoundQuery, plan: PhysicalPlan) -> Bool:
     if (src.kind != SRC_TABLE and src.kind != SRC_SCAN) or src.rows() < 100_000_000 or not _sums_integers(q):
         return False
     var divs = max(plan.domain if plan.group == G_DENSE else 1, 1)
-    var per_g = Int128(src.rows() // divs)
+    var most = Int128(Int64.MAX // Int64(max(src.rows() // divs, 1)))      # (an int64 division: a 128-bit one links ___divti3, which Apple's libSystem lacks)
     for a in q.aggs:
         if (a.func == F_SUM or a.func == F_AVG) and (a.kind == INT.value or a.kind == DECIMAL.value) and a.arg >= 0:
             var m = _expr_max_abs(q.rexprs, a.arg, src)
-            if m > 0 and m > Int128(Int64.MAX) // max(per_g, Int128(1)):
+            if m > most:
                 return True
     return False
 

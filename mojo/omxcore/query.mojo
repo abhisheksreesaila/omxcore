@@ -340,6 +340,7 @@ struct Query(Movable, ViewSource):
                                          # fit WINDOW_BYTES); tests set it small to cut a table into several windows
     var _threads: Int                    # worker threads the CPU kernel starts (0: one a core); a float64 sum is the same for any number
     var edits: Int                       # F-160: the frame's edit counter when `Query(frame)` copied it (0 for a table or scan): a view's cache key
+    var frame_ident: String              # F-268: and which frame it was (`Frame.ident`)
     var windows: List[WindowFn]          # F-168: window functions over the rows the plan keeps (`window`; `compute_windows` in winquery.mojo runs them)
     var jn: Optional[LazyJoin]           # F-204: the query starts with a join (`join`): `table` is then the joined schema with no rows
 
@@ -347,6 +348,7 @@ struct Query(Movable, ViewSource):
         self.jn = None
         self.windows = List[WindowFn]()
         self.edits = 0
+        self.frame_ident = String()
         self.base = table
         self.device = None
         self.scan = None
@@ -366,6 +368,7 @@ struct Query(Movable, ViewSource):
         self.jn = None
         self.windows = List[WindowFn]()
         self.edits = 0
+        self.frame_ident = String()
         self.base = scan.schema
         self.device = None
         self._window_rows = 0
@@ -382,6 +385,7 @@ struct Query(Movable, ViewSource):
         self.jn = None
         self.windows = List[WindowFn]()
         self.edits = 0
+        self.frame_ident = String()
         self.base = frame.base
         self.device = None
         self._window_rows = 0
@@ -394,6 +398,7 @@ struct Query(Movable, ViewSource):
         self.framed = True
         self.overlay = frame.overlay()
         self.edits = frame.edits
+        self.frame_ident = frame.ident
 
     def _top(self) -> Int:
         return len(self.nodes) - 1
@@ -450,6 +455,7 @@ struct Query(Movable, ViewSource):
         src.overlay = self.overlay.copy()
         src.framed = self.framed
         src.version = self.edits
+        src.ident = self.frame_ident
         return src^
 
     def _aggregate(self) -> Int:

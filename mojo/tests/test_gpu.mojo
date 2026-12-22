@@ -7,6 +7,7 @@ from omxcore.query import AUTO_GPU_MIN_ROWS
 from omxcore.kernels.pipeline_gpu import APPLE_GPU
 from max.gpu.host import DeviceContext, DeviceBuffer
 from std.os import getenv
+from std.sys import is_defined
 
 
 struct Rng(Movable):
@@ -353,8 +354,8 @@ def test_the_apps_device_context_is_shared() raises:
     dt.release()
 
 
-def many_aggs(t: SharedTable, dt: DeviceTable, n: Int, device: Int) raises -> QueryResult:
-    var q = Query(t).on_device(dt).group_by(col("k"), groups=7)
+def many_aggs(t: SharedTable, dt: DeviceTable, n: Int, device: Int, groups: Int = 7) raises -> QueryResult:
+    var q = Query(t).on_device(dt).group_by(col("k"), groups=groups)
     for i in range(n):
         q = q^.agg(sum(col("v") + i) if i % 3 == 0 else min_of(col("v") * (i + 1)) if i % 3 == 1 else max_of(col("v") - i))
     return q^.compute(device)
@@ -385,11 +386,10 @@ def test_a_big_program_runs_in_narrow_blocks() raises:
 
 
 def test_the_biggest_program_runs_on_the_gpu_and_a_bigger_one_is_refused() raises:
-    """46 aggregates fill the 48 registers a program may have: the GPU answers what the CPU does, asked for or picked by AUTO (it used to refuse
-    44: too much shared memory). One more is refused the same way on every device."""
+    """46 aggregates fill the 48 registers a program may have: the GPU answers what the CPU does, asked for or picked by AUTO (NVIDIA: the kernel
+    compiled for the query, which keeps registers out of shared memory). One more is refused the same way on every device."""
     var t = agg_table()
     var dt = DeviceTable(t)
-    same(many_aggs(t, dt, 46, GPU), many_aggs(t, dt, 46, CPU), "46 aggregates")
     for device in [CPU, GPU, AUTO]:
         var msg = String("")
         try:
@@ -397,12 +397,37 @@ def test_the_biggest_program_runs_on_the_gpu_and_a_bigger_one_is_refused() raise
         except e:
             msg = String(e)
         expect("too big for one program" in msg, "47 aggregates are refused: `" + msg + "`")
+    comptime if not is_defined["OMXCORE_NO_CUDA_JIT"]():          # (without it the fixed kernel declines 46: the next test's case)
+        same(many_aggs(t, dt, 46, GPU), many_aggs(t, dt, 46, CPU), "46 aggregates")
+        var big = agg_table(AUTO_GPU_MIN_ROWS)
+        var dbig = DeviceTable(big)
+        var auto = many_aggs(big, dbig, 46, AUTO)
+        expect(auto.device == GPU, "AUTO runs it on the GPU: `" + auto.fallback_reason + "`")
+        same(auto, many_aggs(big, dbig, 46, CPU), "46 aggregates on AUTO")
+        dbig.release()
+    dt.release()
+
+
+def test_a_program_the_kernel_cannot_take() raises:
+    """44 aggregates over 3,000 groups go to the fixed kernel (the per-query one takes up to 2,048) and need more registers than even its
+    128-thread blocks hold in shared memory: GPU raises readably, AUTO answers on the CPU and says why."""
+    comptime if APPLE_GPU:                                           # (Apple's plan has 64-thread narrow blocks: its limits are test_gpu_plan's)
+        return
+    var t = agg_table()
+    var dt = DeviceTable(t)
+    var msg = String("")
+    try:
+        _ = many_aggs(t, dt, 44, GPU, 3000)
+    except e:
+        msg = String(e)
+    expect("shared memory" in msg, "GPU refuses a program it cannot take: `" + msg + "`")
     dt.release()
     var big = agg_table(AUTO_GPU_MIN_ROWS)
     var dbig = DeviceTable(big)
-    var auto = many_aggs(big, dbig, 46, AUTO)
-    expect(auto.device == GPU, "AUTO runs it on the GPU: `" + auto.fallback_reason + "`")
-    same(auto, many_aggs(big, dbig, 46, CPU), "46 aggregates on AUTO")
+    var auto = many_aggs(big, dbig, 44, AUTO, 3000)
+    expect(auto.device == CPU, "AUTO ran the declined program on the CPU")
+    expect("declined the program" in auto.fallback_reason and "shared memory" in auto.fallback_reason,
+           "and says why: `" + auto.fallback_reason + "`")
     var cpu = Query(big).group_by(col("k"), groups=7).agg(sum(col("v")), count()).compute(CPU)
     expect(cpu.fallback_reason == "", "a query that never tried the GPU has no fallback reason")
     dbig.release()
@@ -541,5 +566,6 @@ def main() raises:
     test_an_empty_table()
     test_a_big_program_runs_in_narrow_blocks()
     test_the_biggest_program_runs_on_the_gpu_and_a_bigger_one_is_refused()
+    test_a_program_the_kernel_cannot_take()
     test_many_groups_run_on_auto_without_scratch()
     test_a_device_failure_falls_back_on_auto()

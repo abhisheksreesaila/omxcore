@@ -3,7 +3,7 @@
     "SELECT region , sum ( qty ) FROM orders GROUP BY region | source orders=table#1403…v2 ; view totals=[…]"
 
 - the plan text is the view's SQL as tokens (white space and comments gone), so the same query written another way over the lines keeps its result;
-- a source it names is its identity (the shared table it reads) and, for a Frame, the number of edits when it was added to the catalog, so an edit changes
+- a source it names is its identity (the shared table it reads) and, for a Frame, which frame it is and the number of edits when it was added to the catalog, so an edit changes
   the key and a catalog that gets the same table again keeps it; a Parquet scan or a file named in FROM adds its size and modification time;
 - a view it names adds that view's own key, so an edit changes the keys of the views below it and of no other.
 
@@ -51,6 +51,8 @@ def file_stamp(path: String) -> String:
 def source_stamp(src: SqlSource, mut inputs: List[SharedTable]) -> String:
     inputs.append(src.table)
     var out = "table#" + String(Int(UnsafePointer(to=src.table._table[]))) + " rows=" + String(src.table.rows()) + " v" + String(src.version)
+    if src.framed and src.version > 0:                   # (a frame nobody edited is its table)
+        out += " of frame " + src.ident
     if src.scan:
         out += " " + file_stamp(src.scan.value()._info[].path)
     return out^
