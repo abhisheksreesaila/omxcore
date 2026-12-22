@@ -4,7 +4,7 @@ Status: draft (written by Claude 2026-12-22 because F-259 crossed the 15% line i
 
 ## What F-259 found (docs/bench/serving/2026-12-22-vlm-ttft.md)
 - Decode + resize is 17.4% of time to first token for 12-megapixel pictures with one request at a time; 0.6% to 6.3% in the other eight cells (medians). The p95 at 8 clients is 27.8% for those pictures.
-- JPEG decode alone never passed 6.6%. Resizing, making float patches, and MAX's single preprocessing thread are the bulk.
+- JPEG decode alone never passed 6.6% by median (18.4% at p95, phone-size pictures at 8 clients). Resizing, making float patches, and MAX's single preprocessing thread are the bulk.
 - All on an L4, a slow card. On a faster card the share should grow; nobody has measured it.
 
 ## Recommendation: do not build yet, measure one fast card first

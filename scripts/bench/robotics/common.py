@@ -288,7 +288,8 @@ class PyNvFrames:
 
 
 class PyNvSimple:
-    """The same frames through PyNvVideoCodec's SimpleDecoder, one kept a file (at most 32), files one after another."""
+    """The same frames through PyNvVideoCodec's SimpleDecoder, one kept a file for every file of the case (as torchcodec's are),
+    files one after another."""
 
     def __init__(self):
         import torch
@@ -303,8 +304,6 @@ class PyNvSimple:
             by.setdefault(f, []).append((i, pos))
         for f, items in by.items():
             if f not in self.decs:
-                if len(self.decs) >= 32:
-                    self.decs.pop(next(iter(self.decs)))
                 self.decs[f] = nvc.SimpleDecoder(f, gpu_id=0, use_device_memory=True, output_color_type=nvc.OutputColorType.RGBP)
             uniq = sorted({i for i, _ in items})
             at = {i: k for k, i in enumerate(uniq)}

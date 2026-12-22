@@ -22,7 +22,8 @@ Tools (each in its own process):
   pynvvideocodec   PyNvVideoCodec 3 MultiVideoDecoder kept, a batch at a time
   pynv_simple      the same with SimpleDecoder, one kept a file
 The engine and DALI work up to 3 batches ahead; the tools with no prefetch of their own (torchcodec_gpu, pynv*) are timed
-both without and with a background thread doing that, and the faster counts. Every epoch starts with nothing prepared.
+both without and with a background thread doing that, and the faster counts. DALI's pipeline runs on across epochs: up to 3 batches of the next epoch are
+ready when its timer starts (3 of 15 in --quick, a few in a thousand in a full run), which favours DALI.
 Checked before any time counts: every tool's frames against the engine's, in order, mean difference <= 3/255 a frame.
 """
 from __future__ import annotations
@@ -93,7 +94,7 @@ def _ahead(make):
     return epoch
 
 
-def _run(cfg, epoch, setup, order_n):
+def _run(cfg, epoch, setup, order_n, tag=""):
     """`epoch()` yields float batches on the GPU, or (batch, each frame's place in the epoch) from a tool with
     its own order. The first epoch is the answer (and the warm-up), then the timed ones."""
     keep = np.unique(np.linspace(0, order_n - 1, min(CHECK, order_n)).astype(int))
@@ -118,16 +119,19 @@ def _run(cfg, epoch, setup, order_n):
         for b in epoch():
             n += len(b[0] if isinstance(b, tuple) else b)
         assert n == order_n
+    cfg["timing"] = True
     t = C.timeit(once, warmup=0, repeats=cfg["repeats"])
     d = C.CACHE / "answers" / "loader" / cfg["case"]
     d.mkdir(parents=True, exist_ok=True)
-    np.save(d / f"{cfg['tool']}.npy", np.stack([got[k] for k in keep.tolist()]))
-    return {"time": t, "first_batch_ms": round(first, 2), "answer": str(d / f"{cfg['tool']}.npy"), "setup": setup}
+    cfg["timing"] = False
+    path = d / f"{cfg['tool']}{'-' + tag if tag else ''}.npy"
+    np.save(path, np.stack([got[k] for k in keep.tolist()]))
+    return {"time": t, "first_batch_ms": round(first, 2), "answer": str(path), "setup": setup}
 
 
 def _faster(cfg, epoch, setup, order_n):
     """A tool with no prefetch of its own, timed as it is and with a background thread; the faster one is its result."""
-    r = {k: _run(cfg, e, f"{setup}, {k}", order_n) for k, e in (("no thread", epoch), (f"a background thread {AHEAD} batches ahead", _ahead(epoch)))}
+    r = {k: _run(cfg, e, f"{setup}, {k}", order_n, k.split()[-1]) for k, e in (("no thread", epoch), (f"a background thread {AHEAD} batches ahead", _ahead(epoch)))}
     best = min(r.values(), key=lambda x: x["time"]["median_ms"])
     return dict(best, first_batch_ms=r["no thread"]["first_batch_ms"], both_ms={k: x["time"]["median_ms"] for k, x in r.items()})
 
@@ -170,11 +174,11 @@ def tool_dali(cfg, own_shuffle: bool = False):
 
     def epoch():
         if used[0]:
-            it.reset()                         # inside the timed run, so no batch is ready before it starts
+            it.reset()
         used[0] = True
         for o in it:
             v = o[0]["v"][:, 0]
-            if own_shuffle:
+            if own_shuffle and not cfg.get("timing"):          # the places are for the check, not part of the job
                 yield v, [place[runs[k][0], n] for k, n in zip(o[0]["lab"].flatten().tolist(), o[0]["num"].flatten().tolist())]
             else:
                 yield v

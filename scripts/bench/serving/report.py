@@ -29,6 +29,7 @@ def split(r: dict) -> dict:
     p["ttft"] = ms("arrive", "first")
     p["other"] = p["ttft"] - sum(p[k] for k in PARTS if k != "other")
     p["resize"] = r.get("resize_ns", 0) / 1e6
+    p["decode_resize"] = p["decode"] + p["resize"]
     p["patches"] = p["preprocess"] - p["resize"]
     p["rest"] = p["parse"] + p["fetch"] + p["tokenize"] + p["other"]
     p["share_decode"] = p["decode"] / p["ttft"]
@@ -47,7 +48,7 @@ def pct(v: list, q: float) -> float:
 def cell(rows: list) -> dict:
     s = [split(r) for r in rows]
     out = {"n": len(s)}
-    for k in PARTS + ["ttft", "resize", "patches", "rest", "share_decode", "share_line", "share_work", "share_with_queue"]:
+    for k in PARTS + ["ttft", "resize", "decode_resize", "patches", "rest", "share_decode", "share_line", "share_work", "share_with_queue"]:
         v = [x[k] for x in s]
         out[k] = {"p50": st.median(v), "p95": pct(v, 0.95)}
     return out
@@ -61,7 +62,7 @@ def verdict(cells: list) -> str:
     return f"under 15% everywhere (highest median {max(c['share_line']['p50'] for c in cells):.1%}): close the branch"
 
 
-COLS = [("TTFT", "ttft"), ("JPEG decode", "decode"), ("resize", "resize"), ("patches", "patches"), ("wait for the preprocessing thread", "preprocess_queue"),
+COLS = [("TTFT", "ttft"), ("JPEG decode", "decode"), ("resize", "resize"), ("**decode + resize**", "decode_resize"), ("patches", "patches"), ("wait for the preprocessing thread", "preprocess_queue"),
         ("model", "model"), ("rest", "rest")]
 SHARES = [("decode", "share_decode"), ("**decode + resize**", "share_line"), ("all image work", "share_work"), ("+ its wait", "share_with_queue")]
 
