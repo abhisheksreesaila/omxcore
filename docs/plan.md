@@ -206,7 +206,7 @@ Needs: F-225, F-227
 - [ ] left: `--phrase` with a native embedder (`embed` works since F-239), the recorded embedder read natively (F-237), `--decoder dav1d` (F-240), `--reader` / `--plugin-path` (F-238 / F-241), `decode --rows rows.parquet`, the Python CLI's `search --json` printing the object too (D-W13, robot/ Python: F-236)
 
 ## F-232 side by side with today's stack (robotics M6) [todo]
-Brief: docs/briefs/data-plane-proofs.md item 2 (approved 2026-12-21) · Needs: F-225..F-229, F-260, F-258 (or a card other than the G4) · Run on Colab, not the home PC
+Brief: docs/briefs/data-plane-proofs.md item 2 (approved 2026-12-21) · Needs: F-225..F-229, F-260, F-263, F-258 (or a card other than the G4; not Colab's H100: AV1 hardware decode fails there) · Run on Colab, not the home PC
 - [ ] also (data-plane brief): PyNvVideoCodec (added to the harness by F-260); report each tool's version and backend; state frames/s as a share of the card's decoder ceiling, defined as raw NVDEC on the same file with no conversion or copy, all of the card's decoder engines busy; the F-251 loader against DALI's loader (torchcodec ships no loader: compare against a torch DataLoader over torchcodec); full, not quick, tables in docs/bench/robotics/
 - [ ] the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
 - [ ] owner 2026-11-13: "want to be the fastest and best" before claiming it. Head to head with the specialists, same GPU, same data, answers checked equal, every number published with its setup:
@@ -2524,6 +2524,13 @@ Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: script
 - [x] PyNvVideoCodec is in the robotics env and a tool in `decode.py`
 - [x] `sql.py` times result materialisation the same way for every engine
 - [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
+
+## F-263 decoding from more than 16 video files is as fast per frame as from 16 [todo] (found 2026-12-22 in the full G4 race of 2026-12-10)
+Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Before: F-232's full run · Touches: mojo/omxcore/robot/dataset.mojo, mojo/omxcore/robot/video/nvdec.mojo
+Evidence: `MAX_DECODERS = 16` (dataset.mojo:44) with least-recently-used eviction. On the 3090, 4 frames from each of N LIBERO files, warm: 16 files 12 ms, 24 files ~700 ms, 37 files ~1,100 ms (about 30 ms a decoder opened). Full G4 race: 113 frames/s against torchcodec's 4,588 on 37 files. A shuffled training epoch over a real dataset hits this in every batch.
+- [ ] a test first: opening more files than the limit does not create a hardware decoder a file (count the creations)
+- [ ] a decoder closed for one file is reused for the next of the same codec and size (NVDEC's reconfigure, or a pool of idle decoders) instead of destroyed and created; GPU memory stays bounded and `gpu_budget` still holds
+- [ ] `decode.py` manyfiles (37 files) and sparse LIBERO (35 files): at least torchcodec's frames/s on the same card; frames equal as before; no regression at 16 files or fewer
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
