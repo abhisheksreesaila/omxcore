@@ -2546,7 +2546,7 @@ An H.264 file whose NAL data is overwritten with 0xFF (lengths kept) returns a f
 - [ ] `frames` raises, naming the file and the time, when NVDEC reports a wanted picture as decoded with errors; the cost on a healthy file is measured
 Checked 2026-12-22 (H.264 and HEVC, whole pictures and part of one overwritten): torchcodec on the GPU returns the same wrong pictures as the engine, value for value. torchcodec on the CPU and PyAV raise when every picture is destroyed, and patch over a partly damaged one without an error too. So the engine behaves like its peers; a check would be an extra, not a repair. Low priority.
 
-## F-266 a Parquet file without vectors is no longer byte for byte as before F-224 [review] (found 2026-12-22)
+## F-266 a Parquet file without vectors is no longer byte for byte as before F-224 [done] (found 2026-12-22)
 Needs: none · Touches: tests/test_mojo_vector_parquet.py, maybe mojo/omxcore/parquet.mojo
 `test_a_file_without_vectors_is_written_as_before` fails (checksum e9709b69... instead of dbbad4e2...), on e5eaffc too, so it predates F-264.
 - [x] find the commit that changed the bytes, and whether it was meant; the file reads back equal in pyarrow and DuckDB
