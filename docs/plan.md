@@ -2516,14 +2516,15 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 - [x] the verdict: if decode + resize is under 15% at all three levels, the branch is closed in the write-up; at 15% or more, a draft brief for the on-device image path (its bar: saves at least half of decode + resize at p95, no Apple-only copy)
 Result 2026-12-22 (docs/bench/serving/2026-12-22-vlm-ttft.md): decode + resize 0.6% to 4.9% of time to first token for ordinary pictures; 17.4% / 6.3% / 3.1% for 12-megapixel ones at 1 / 8 / 32 clients. Draft brief: docs/briefs/device-image-path.md.
 
-## F-260 the robotics race harness made fair before the full run [doing]
+## F-260 the robotics race harness made fair before the full run [done]
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: scripts/bench/robotics/
 - [x] `fused.py`: the competitor stack opens torchcodec in its faster "approximate" mode (both sides reopen the dataset and decoders in every run, so reopening is like for like; Carbon's two reviews called it unfair, the code says otherwise)
 - [x] `loader.py` (new, in `run_all.py`): the F-251 loader against DALI's loader and a torch DataLoader over torchcodec, the same fixed frame indices in the same order (no shuffle), frames within 3/255
 - [x] the engine's fused path passes the GPU vectors straight to `VectorIndex.add_rows` (it takes CUDA tensors since F-245) instead of `vec.cpu().numpy()` at `fused.py:130`
 - [x] PyNvVideoCodec is in the robotics env and a tool in `decode.py`
 - [x] `sql.py` times result materialisation the same way for every engine
-- [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
+- [x] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
+Result 2026-12-22: `run_all.py --quick` on a fresh Colab L4 at e5eaffc: build 1.5 min, data 12.2, suite 10.8, five areas exit 0 (colab-lab `runs/2026-12-22-f260-robotics-smoke-L4`). Quick sizes, not for publication; where a rival led there: PyNvVideoCodec on sparse LIBERO (6,887 frames/s against 5,322), FAISS on the GPU with a filter (0.08 ms a query against 0.54), Polars on several small SQL queries.
 
 ## F-263 decoding from more than 16 video files is as fast per frame as from 16 [done] (found 2026-12-22 in the full G4 race of 2026-12-10)
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Before: F-232's full run · Touches: mojo/omxcore/robot/dataset.mojo, mojo/omxcore/robot/video/nvdec.mojo
