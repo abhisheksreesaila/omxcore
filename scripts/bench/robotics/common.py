@@ -119,6 +119,18 @@ def is_quiet(state: dict, max_load: float = 2.0, max_util: int = 5) -> tuple[boo
     return (not why), "; ".join(why) or "quiet"
 
 
+def wait_quiet(limit_s: int = 900, step_s: int = 15, state=machine_state, sleep=time.sleep) -> tuple[bool, str]:
+    """Waits until the machine is quiet with a little to spare (load 1.7; an area checks for 2.0 when it starts), at most `limit_s`: the
+    load average still holds the area before for a minute or two after it ends."""
+    waited = 0
+    while True:
+        ok, why = is_quiet(state(), max_load=1.7)
+        if ok or waited >= limit_s:
+            return ok, f"{why} after {waited} s"
+        sleep(step_s)
+        waited += step_s
+
+
 def _short(proc_line: str) -> str:
     """`pid, /path/to/exe --many --flags, N MiB` -> `pid, exe, N MiB`."""
     parts = [x.strip() for x in proc_line.split(",")]
