@@ -2574,6 +2574,14 @@ Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are 
 - [x] `scripts/check_mac_link.sh` passes again: f23be42 (2026-12-13) divided 128-bit numbers in the wide-sum estimate (___divti3, not in Apple's libSystem); now exact without a division
 - [x] Neon's second review: PASS (its one note, a frame snapshot that freed the cache its identity names, is fixed)
 
+## F-269 decode on all of the card's NVDEC engines at once [todo] (found 2026-12-22 by F-232's full decode race on an L4)
+Needs: F-263 · Touches: mojo/omxcore/robot/video/nvdec.mojo, decoder.mojo, dataset.mojo, loader.mojo
+Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/s with 4 sessions at once, 12,373 with one; the engine's best case (dense LIBERO, 11,327 frames/s) stops at what one session gives. It loses sparse LIBERO (35 files) to PyNvVideoCodec, 4,605 against 8,147 frames/s, and wins the other four cases. The 3090 has one engine and shows no such gap.
+- [ ] a test first: with several files wanted, more than one decoder has pictures in flight at the same time (counted, not timed)
+- [ ] files are decoded side by side on as many decoders as the card has engines (one card of one engine: no slower than today); one long file: independent GOPs go to different decoders; GPU memory stays within `gpu_budget`; frames equal as before
+- [ ] rerun F-232's decode area on an L4: sparse LIBERO at least PyNvVideoCodec's frames/s, no case slower than in the table of 2026-12-22
+- [ ] what part of the sparse gap is this and what part is pictures decoded that nobody asked for (seek granularity) is measured first
+
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
 - [ ] SF10 on one card; SF100 only on a G4 or H100 (the A100 spills, docs/bench/STATUS.md), and those cards need the owner's yes; the typed Parquet from `omxlabs/omxcore-benchmarks`, answers equal to DuckDB, median of 3, a per-query table, each engine in its recommended setup with versions

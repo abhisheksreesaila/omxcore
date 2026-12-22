@@ -1,7 +1,7 @@
 # Robot data, head to head (F-232)
 
 The engine (omxcore's native robot-data primitives through its C library) against the strongest specialists, on the
-same GPU (RTX 3090) and the same data, with answers checked equal before any time counts. "Fastest" is claimed only
+same GPU and the same data, with answers checked equal before any time counts. "Fastest" is claimed only
 where these numbers say so.
 
 ## Run it
@@ -56,3 +56,16 @@ float32 mean cast to float64; export is the same Python code in both fused stack
 ## Results
 
 `decode.md`, `search.md`, `sql.md`, `fused.md` and `summary.md` from the full run (`*-quick.md` from the correctness runs).
+
+**Decode, full run, 2026-12-22, one Colab L4** (NVIDIA L4 24 GB, 12 vCPUs; engine 82216fb; frames/s, frames left on the GPU, higher is better):
+
+| case | omxcore | best competitor | omxcore against it |
+| --- | --- | --- | --- |
+| sparse LIBERO, 35 files | 4,605 | PyNvVideoCodec 8,147 | **0.57x (a loss, F-269)** |
+| dense LIBERO, 10 files | 11,327 | PyNvVideoCodec 7,746 | 1.46x |
+| many files, LIBERO, 37 files | 4,867 | PyNvVideoCodec 3,521 | 1.38x |
+| sparse SO-100, 1 file | 1,992 | torchcodec (approximate seek) 1,678 | 1.19x |
+| dense SO-100, 1 file | 4,219 | DALI 3,010 | 1.40x |
+
+With frames copied to the host (`engine_host`) the engine is slower than the best tool that leaves them on the GPU in every case but one
+(many files). The L4 can decode 32,228 LIBERO pictures/s with four sessions; the engine uses one at a time (F-269), so its best case is 35% of that.
