@@ -146,7 +146,7 @@ ahead of FAISS in all 28, 1.1 to 6.8 times.
 - Our own CPU path beats our GPU path in five cases (10% filter at 1M rows, and by example at 1M x 64).
 - Asked through SQL, a filtered GPU search costs 1.1 to 2.2 times the native call (10M x 64, 50% filter: 29.1 against 18.8 ms): the WHERE runs on
   the CPU for every query.
-- Building our GPU index takes up to 7 times as long as torch's setup (1M x 768: 6.8 against 0.9 s). It is outside the query times.
+- Building our GPU index takes up to 7.2 times as long as torch's setup (1M x 768: 6.8 against 0.9 s). It is outside the query times.
 - LanceDB runs on the CPU, from local files already in memory. Its exact search is slower than ours everywhere. Its approximate index is faster in one pool (10M x 64 without a filter, 8.4 against
   13.4 ms) but returned 21% of the true top 10 there, looking at 32 of about 3,162 partitions: random vectors have no clusters, the worst case for such an index.
 - The 1M and 10M pools are random vectors; only the 29k pool is real data: 1,851 episodes, 8.3 hours of robot video from four datasets. 10M x 768 was not run (30.7 GB, more than the card has).
@@ -161,8 +161,8 @@ ahead of FAISS in all 28, 1.1 to 6.8 times.
 Decode is 85% to 99% of the time on both sides, so this result is mostly the decode result ("the rest" is the total less decode). Read it with care:
 
 - **The other stack decodes with torchcodec, not with the fastest decoder.** PyNvVideoCodec beats both sides on warm sparse LIBERO reads (8,147 frames/s, ours
-  4,605, torchcodec 3,518). Here every run opens its decoders afresh, where the first call was 2.5 s for us and 2.9 s for PyNvVideoCodec, so which
-  way a stack built on it would go is not known until it is run (F-269).
+  4,605, torchcodec 3,518). Every run here opens its decoders afresh and then
+  decodes far more frames than that case (20,573 on LIBERO); a stack built on PyNvVideoCodec has not been timed, so which way it would go is not known (F-269).
 - The stack's export opens the dataset's metadata again inside the timed stage and is our own reference exporter in Python, not a tuned tool. That
   is part of the 19 against 309 ms on LIBERO.
 - The vectors stay on the GPU, but the example's group mean goes to the host and back as the query.

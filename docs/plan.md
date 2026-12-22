@@ -205,7 +205,7 @@ Needs: F-225, F-227
 - [x] `mx robot embed` / `--phrase` fail OMX_E_PLUGIN with the Python command as the hint (no native embedder until F-238 / F-239); `mx robot plugins` lists none
 - [ ] left: `--phrase` with a native embedder (`embed` works since F-239), the recorded embedder read natively (F-237), `--decoder dav1d` (F-240), `--reader` / `--plugin-path` (F-238 / F-241), `decode --rows rows.parquet`, the Python CLI's `search --json` printing the object too (D-W13, robot/ Python: F-236)
 
-## F-232 side by side with today's stack (robotics M6) [doing]
+## F-232 side by side with today's stack (robotics M6) [done 2026-12-22: Neon's two reviews taken]
 Brief: docs/briefs/data-plane-proofs.md item 2 (approved 2026-12-21) · Needs: F-225..F-229, F-260, F-263, F-258 (or a card other than the G4; not Colab's H100: AV1 hardware decode fails there) · Run on Colab, not the home PC
 - [x] also (data-plane brief): PyNvVideoCodec (added to the harness by F-260); report each tool's version and backend; state frames/s as a share of the card's decoder ceiling, defined as raw NVDEC on the same file with no conversion or copy, all of the card's decoder engines busy; the F-251 loader against DALI's loader (torchcodec ships no loader: compare against a torch DataLoader over torchcodec); full, not quick, tables in docs/bench/robotics/
 - [x] (2026-12-22, docs/bench/robotics/fused.md: 1.16x SO-100, 1.43x LIBERO) the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
