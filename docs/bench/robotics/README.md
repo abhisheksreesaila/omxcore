@@ -69,3 +69,13 @@ float32 mean cast to float64; export is the same Python code in both fused stack
 
 With frames copied to the host (`engine_host`) the engine is slower than the best tool that leaves them on the GPU in every case but one
 (many files). The L4 can decode 32,228 LIBERO pictures/s with four sessions; the engine uses one at a time (F-269), so its best case is 35% of that.
+
+**Loader, full run, 2026-12-22, one Colab L4** (another VM of the same kind; engine 489f491, the same engine code; a whole epoch in batches of 32,
+frames/s, higher is better):
+
+| case | omxcore | best competitor | omxcore against it |
+| --- | --- | --- | --- |
+| LIBERO in order, 36 files | 11,165 | DALI 5,386 | 2.07x |
+| LIBERO shuffled, 36 files | 4,459 | torchcodec on the CPU 3,045 | 1.46x |
+| SO-100 in order, 1 file | 3,916 | DALI 2,899 | 1.35x |
+| SO-100 shuffled, 1 file | 2,014 | DALI 1,801 | 1.12x |

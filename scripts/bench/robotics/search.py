@@ -465,15 +465,21 @@ TOOLS = {
 }
 
 
+NOTES = ["time = per-query latency (batch 1), median (min-max) over repeats x queries; build = load + index + "
+         "upload, outside the query times", f"equal = k distinct ids passing the filter whose exact float64 "
+         f"scores equal the exact top-k within {SCORE_TOL}",
+         "10M x 768 (30.7 GB float32) is not run: no exact index of it fits the 3090's 24 GB",
+         "engine_sql_* runs rows only: SQL has no group-mean unit (VEC_GROUP_MAX only); its time includes parse and plan"]
+
+
 def main():
-    import argparse
     a = C.parse_args([x for x in sys.argv[1:] if not x.startswith("--sizes")])
     sizes_arg = next((x.split("=", 1)[1] for x in sys.argv[1:] if x.startswith("--sizes=")), "")
     sizes = sizes_arg.split(",") if sizes_arg else (["pool30k", "rand100k_64", "rand50k_768"] if a.quick else
                                                      ["pool30k", "rand1m_64", "rand1m_768", "rand10m_64"])
     tools = a.tools.split(",") if a.tools else list(TOOLS)
     payload = C.start_payload("search", a.quick, a.require_quiet)
-    payload["pools"], rows, notes = [], [], []
+    payload["pools"], rows = [], []
     for name in sizes:
         d = ensure_pool(name)
         vec, groups, tags = load_pool(d, mmap=True)
@@ -509,14 +515,9 @@ def main():
                              "equal" if ok else next(x[1] for x in checks if not x[0])])
         payload["pools"].append({"pool": name, "rows": len(vec), "dim": vec.shape[1], "groups": int(groups.max()) + 1,
                                  "results": res})
-    payload["state_after"] = C.machine_state()
-    notes += ["time = per-query latency (batch 1), median (min-max) over repeats x queries; build = load + index + "
-              "upload, outside the query times", f"equal = k distinct ids passing the filter whose exact float64 "
-              f"scores equal the exact top-k within {SCORE_TOL}",
-              "10M x 768 (30.7 GB float32) is not run: no exact index of it fits the 3090's 24 GB",
-              "engine_sql_* runs rows only: SQL has no group-mean unit (VEC_GROUP_MAX only); its time includes parse and plan"]
-    C.write_report("search", payload, rows, ["pool", "case", "tool", "ms/query median (min-max)", "build ms", "check"],
-                   notes, a.quick)
+        payload["state_after"] = C.machine_state()
+        C.write_report("search", payload, rows, ["pool", "case", "tool", "ms/query median (min-max)", "build ms", "check"],
+                       NOTES, a.quick)                                       # (after every size: a run cut short keeps the sizes it finished)
 
 
 if __name__ == "__main__":
