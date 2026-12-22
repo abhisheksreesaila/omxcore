@@ -1,0 +1,23 @@
+# Image path for model serving: is it worth building?
+
+Status: draft (written by Claude 2026-12-22 because F-259 crossed the 15% line in one cell; waits for the owner)
+
+## What F-259 found (docs/bench/serving/2026-12-22-vlm-ttft.md)
+- Decode + resize is 17.4% of time to first token for 12-megapixel pictures with one request at a time; 0.6% to 6.3% in the other eight cells.
+- JPEG decode alone never passed 6.6%. Resizing, making float patches, and MAX's single preprocessing thread are the bulk.
+- All on an L4, a slow card. On a faster card the share should grow; nobody has measured it.
+
+## Recommendation: do not build yet, measure one fast card first
+- **Step 1:** the same harness on an A100 or H100 (needs the owner's yes; under an hour). It decides everything below.
+- **Step 2, if decode + resize + patches is 15% or more there under load (8 or 32 clients):** try the cheap fix first, more preprocessing threads in MAX's own tokenizer. If that recovers most of it, the finding is worth reporting to Modular and there is nothing for omxcore to build.
+- **Step 3, only if a real gap is left:** resize and patches as Mojo kernels on the device, JPEG decode still on the CPU. A hardware JPEG decoder comes last, if at all.
+
+## Bar (from the data-plane brief)
+Saves at least half of the measured decode + resize time at p95 against MAX's own path; no copy on Apple that NVIDIA does not need.
+
+## Con
+Steps 1 and 2 may end with "nothing to build". That is the likely outcome for ordinary pictures.
+
+## Open for the owner
+1. A100 or H100 for step 1: yes or no?
+2. Does any product here serve phone-size photos to a model? If not, this can stop at step 1.
