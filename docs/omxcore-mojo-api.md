@@ -1230,7 +1230,9 @@ the dataset is closed.
 
 **Frames.** Each row's file and time come from the episodes table: seconds from the episode's start, clamped to `[0, to - from - 1 ms]`
 (robot/decode.py's rule). A `VideoDecoder` per MP4 file is opened on first use and kept, at most `max_decoders` (`MAX_DECODERS`, 16) at
-once: one more closes the least recently used first (`decoders_open()`).
+once (`decoders_open()`): one more takes over the hardware decoder of the least recently used file with the same codec and size; with none
+like that the least recently used loses its decoder and one is made (~30 ms; `decoders_made()` counts them). A file without a decoder stays
+mapped, up to 128 files, and costs no GPU memory (F-263, `OpenDecoders`).
 `frames_at` decodes each file's rows in one batch (GOP-aware, F-226) and copies them into one output buffer in the order given (one file:
 the decoder's buffer is returned as is). The frame size (`frames_size`) is info.json's `video.height` / `video.width` of the camera (or
 its `shape`), the first file's decoder's only when info.json states neither, so before any file is opened the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`

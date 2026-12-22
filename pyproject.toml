@@ -60,3 +60,7 @@ packages = ["omxcore", "omxcore.robot"]
 [tool.setuptools.package-data]
 "omxcore" = ["py.typed", "_libs/*.so", "_libs/*.dylib"]
 "omxcore.robot" = ["py.typed"]
+
+[tool.pytest.ini_options]
+# test folders hold copies of 300 MB videos: a passing test leaves none behind (they filled the disk on 2026-12-22)
+tmp_path_retention_policy = "failed"

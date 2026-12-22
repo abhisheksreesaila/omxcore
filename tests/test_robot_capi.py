@@ -37,7 +37,7 @@ def exported(lib):
 
 def test_header_and_library_agree(lib):
     names = declared()
-    assert len(names) == 161, names          # 131 (F-230..V1-001) + 30 unified core C-ABI functions (V1-002)
+    assert len(names) == 162, names          # 131 (F-230..V1-001) + 30 unified core C-ABI functions (V1-002) + decoders_made (F-263)
     assert exported(lib) == names
 
 

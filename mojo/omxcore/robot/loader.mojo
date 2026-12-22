@@ -31,7 +31,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, engine_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, engine_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -192,10 +192,7 @@ struct _DecoderPool(Movable):
     var vto_err: List[String]
     var max_decoders: Int
     var decoder: String
-    var _paths: List[String]
-    var _decoders: List[Int]
-    var _used: List[Int]
-    var _tick: Int
+    var _open: OpenDecoders
 
     def __init__(out self, ds: Dataset, decoder_choice: String):
         self.repo = ds.repo
@@ -210,16 +207,7 @@ struct _DecoderPool(Movable):
         self.vto_err = ds._vto_err.copy()
         self.max_decoders = ds.max_decoders if ds.max_decoders > 0 else MAX_DECODERS
         self.decoder = decoder_choice if decoder_choice.byte_length() > 0 else ds.decoder
-        self._paths = List[String]()
-        self._decoders = List[Int]()
-        self._used = List[Int]()
-        self._tick = 0
-
-    def __del__(deinit self):
-        for i in range(len(self._decoders)):
-            var p = _DecP(unsafe_from_address=self._decoders[i])
-            _ = p.take_pointee()
-            p.free()
+        self._open = OpenDecoders(self.max_decoders)
 
     def camera_index(self, camera: String) raises -> Int:
         for i in range(len(self.cameras)):
@@ -271,56 +259,29 @@ struct _DecoderPool(Movable):
         return (files^, which^)
 
     def open_decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
-        self._tick += 1
-        for i in range(len(self._paths)):
-            if self._paths[i] == path:
-                self._used[i] = self._tick
-                return _DecP(unsafe_from_address=self._decoders[i])
+        var kept = self._open.find(path)
+        if kept:
+            return kept.value()
         self.trust.check(path)
-        while len(self._decoders) > 0 and len(self._decoders) >= max(self.max_decoders, 1):
-            self._close_lru()
         var f = self.trust.open(path)
         var rp = self.trust.read_path(f, path)
-        var mem = unsafe_alloc[FrameDecoder](1)
         try:
-            mem.unsafe_write(FrameDecoder(rp, ctx, self.decoder))
+            var dec = self._new_decoder(rp, ctx)
+            close_quietly(f)
+            return self._open.keep(path, dec^)
         except e:
-            if not on_gpu(ctx) and code_of(e) == OMX_E_NO_GPU and nvdec_available():
-                try:
-                    var gctx = engine_context()
-                    if on_gpu(gctx):
-                        mem.unsafe_write(FrameDecoder(rp, gctx, self.decoder))
-                        close_quietly(f)
-                        mem[].set_path(path)
-                        self._paths.append(path)
-                        self._decoders.append(Int(mem))
-                        self._used.append(self._tick)
-                        return _DecP(unsafe_from_address=Int(mem))
-                except e2:
-                    mem.free()
-                    close_quietly(f)
-                    raise reword(e2, rp, path)
-            mem.free()
             close_quietly(f)
             raise reword(e, rp, path)
-        close_quietly(f)
-        mem[].set_path(path)
-        self._paths.append(path)
-        self._decoders.append(Int(mem))
-        self._used.append(self._tick)
-        return _DecP(unsafe_from_address=Int(mem))
 
-    def _close_lru(mut self):
-        var k = 0
-        for i in range(1, len(self._used)):
-            if self._used[i] < self._used[k]:
-                k = i
-        var p = _DecP(unsafe_from_address=self._decoders[k])
-        _ = p.take_pointee()
-        p.free()
-        _ = self._paths.pop(k)
-        _ = self._decoders.pop(k)
-        _ = self._used.pop(k)
+    def _new_decoder(self, rp: String, ctx: DeviceContext) raises -> FrameDecoder:
+        try:
+            return FrameDecoder(rp, ctx, self.decoder)
+        except e:
+            if not on_gpu(ctx) and code_of(e) == OMX_E_NO_GPU and nvdec_available():
+                var gctx = engine_context()
+                if on_gpu(gctx):
+                    return FrameDecoder(rp, gctx, self.decoder)
+            raise e^
 
 
 # ---- RNG, horizon search, and batch assembly --------------------------------------------------------------------------
@@ -1730,8 +1691,7 @@ struct Loader(Movable):
 
         comptime if THREADS:
             if eff_prefetch > 0:
-                while len(dec._decoders) > 0:
-                    dec._close_lru()
+                dec._open.clear()
                 self._sync_mode = False
                 self._plan = _LoaderPlan()
                 self._dec = _DecoderPool(ds, want_dec)

@@ -35,13 +35,13 @@ from ..gpu import gpu_budget, human_bytes
 from ..query import AUTO
 from ..asof import asof_windows, ASOF_NEAREST
 from .trust import FileTrust, reword, close_quietly
-from .video.decoder import FrameDecoder, check_decoder_name, memory_budget
+from .video.decoder import FrameDecoder, OpenDecoders, check_decoder_name, memory_budget
 from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
 from .plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
 comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
-comptime MAX_DECODERS = 16           # video decoders a dataset keeps open at once (~3 MB of GPU memory each at 256x256, more at 1080p)
+comptime MAX_DECODERS = 16           # video decoders a dataset keeps at once (~3 MB of GPU memory each at 256x256, more at 1080p)
 comptime MAX_OWN_FRAME_SIDE = 65536  # the largest height or width an OWN_FRAMES reader's frame_size may give
 
 # the reader table's calls the Dataset makes (omx_reader: decode 88, frame_size 96, close 104; self at 40)
@@ -254,10 +254,7 @@ struct Dataset(Movable):
     var _vto: List[List[Float64]]    # and its end (to_timestamp)
     var _vto_err: List[String]       # "" or what asking for the end raises (the reader's episodes have no such column)
     var max_decoders: Int            # decoders kept open at once (MAX_DECODERS): one more closes the least recently used
-    var _paths: List[String]         # MP4 files with a decoder open ...
-    var _decoders: List[Int]         # ... the decoders (heap addresses, freed when closed or in __del__) ...
-    var _used: List[Int]             # ... and when each was last asked for (a tick of `_tick`)
-    var _tick: Int
+    var _open: OpenDecoders          # the MP4 files with a decoder open
     var decoder: String              # the decoder choice for every file ("auto", "nvdec" or a plugin's name; set_decoder)
     var reader: String               # the reader that filled it: "lerobot", or a reader plugin's name (F-241)
     var info_json: String            # the reader's info JSON (LeRobot: meta/info.json's text)
@@ -292,10 +289,7 @@ struct Dataset(Movable):
         self._vto = List[List[Float64]]()
         self._vto_err = List[String]()
         self.max_decoders = MAX_DECODERS
-        self._paths = List[String]()
-        self._decoders = List[Int]()
-        self._used = List[Int]()
-        self._tick = 0
+        self._open = OpenDecoders(MAX_DECODERS)
         self.decoder = String("auto")
         self.reader = String("lerobot")
         self.info_json = String()
@@ -310,12 +304,6 @@ struct Dataset(Movable):
         self.own_reader = reader_addr
         self.own_source = source
         self._own = ArcPointer(OwnSource(reader_addr, source, self.reader, self.cameras.copy(), self._ep_index.copy()))
-
-    def __del__(deinit self):
-        for i in range(len(self._decoders)):
-            var p = _DecP(unsafe_from_address=self._decoders[i])
-            _ = p.take_pointee()
-            p.free()
 
     def own_frames(self) -> Bool:
         """Whether a reader plugin decodes this dataset's pixels itself (OMX_CAP_OWN_FRAMES): no video files, no decoders."""
@@ -479,7 +467,12 @@ struct Dataset(Movable):
         return cat^
 
     def decoders_open(self) -> Int:
-        return len(self._decoders)
+        return len(self._open)
+
+    def decoders_made(self) -> Int:
+        """NVDEC decoders created since the dataset was opened. A file past `max_decoders` takes over another's when codec and size are
+        the same, so this stays near `decoders_open()` (F-263)."""
+        return self._open.made()
 
     def set_decoder(mut self, choice: String) raises:
         """The decoder every file is decoded with from now on: "auto" (NVDEC on a GPU, else the best registered plugin for the codec),
@@ -489,8 +482,7 @@ struct Dataset(Movable):
         check_decoder_name(want)
         if want == self.decoder:
             return
-        while len(self._decoders) > 0:
-            self._close_lru()
+        self._open.clear()
         self.decoder = want
 
     def camera_index(self, camera: String) raises -> Int:
@@ -580,42 +572,21 @@ struct Dataset(Movable):
         self.trust.check(path)
 
     def _decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
-        """The kept decoder of `path`, or a new one (closing the least recently used first when `max_decoders` are open)."""
-        self._tick += 1
-        for i in range(len(self._paths)):
-            if self._paths[i] == path:
-                self._used[i] = self._tick
-                return _DecP(unsafe_from_address=self._decoders[i])
+        """The kept decoder of `path`, or a new one (another file gives its decoder up first when `max_decoders` have one: `OpenDecoders`)."""
+        var kept = self._open.find(path)
+        if kept:
+            return kept.value()
         self.check_inside(path)
-        while len(self._decoders) > 0 and len(self._decoders) >= max(self.max_decoders, 1):
-            self._close_lru()
         var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
         var rp = self.trust.read_path(f, path)
-        var mem = unsafe_alloc[FrameDecoder](1)
+        self._open.limit = self.max_decoders
         try:
-            mem.unsafe_write(FrameDecoder(rp, ctx, self.decoder))
+            var dec = FrameDecoder(rp, ctx, self.decoder)
+            close_quietly(f)                             # (the decoder keeps its own mapping of the file)
+            return self._open.keep(path, dec^)
         except e:
-            mem.free()
             close_quietly(f)
             raise reword(e, rp, path)
-        close_quietly(f)                                 # (the decoder keeps its own mapping of the file)
-        mem[].set_path(path)
-        self._paths.append(path)
-        self._decoders.append(Int(mem))
-        self._used.append(self._tick)
-        return _DecP(unsafe_from_address=Int(mem))
-
-    def _close_lru(mut self):
-        var k = 0
-        for i in range(1, len(self._used)):
-            if self._used[i] < self._used[k]:
-                k = i
-        var p = _DecP(unsafe_from_address=self._decoders[k])
-        _ = p.take_pointee()
-        p.free()
-        _ = self._paths.pop(k)
-        _ = self._decoders.pop(k)
-        _ = self._used.pop(k)
 
 
 def frames_that_fit(files: Tuple[List[String], List[Int]], hw: Tuple[Int, Int], room: Int) -> Int:

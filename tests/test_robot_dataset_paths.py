@@ -314,6 +314,7 @@ def test_at_most_16_decoders_and_more_files_than_that(native, snap, tmp_path):
     assert np.array_equal(got, one.frames_at(rows, TOP))
     got2 = many.frames_at(rows[::-1], TOP)
     assert many.decoders_open == 16 and np.array_equal(got2, got[::-1])
+    assert many.decoders_made == 16, "a file past the 16th takes over another's hardware decoder (F-263)"
     many.close()
     one.close()
 

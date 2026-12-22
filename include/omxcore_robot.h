@@ -263,6 +263,7 @@ const char *omx_dataset_robot(omx_dataset *d);                /* robot_type ("un
 int64_t     omx_dataset_camera_count(const omx_dataset *d);   /* the video features, in info.json's order */
 const char *omx_dataset_camera(omx_dataset *d, int64_t i);    /* camera i's name (valid until omx_dataset_free); NULL past the end */
 int64_t     omx_dataset_decoders_open(const omx_dataset *d);  /* video decoders the dataset holds open now: 0 .. 16 */
+int64_t     omx_dataset_decoders_made(const omx_dataset *d);  /* NVDEC decoders created since it was opened: a file past the 16th takes over another's when codec and size match */
 
 /* One SQL query over the tables "episodes", "frames" and "tasks" (the engine's SQL: docs/omxcore-mojo-api.md section 8;
  * quote names with dots: "observation.state"). `params` holds the query's `?` vectors (float32) one after another,

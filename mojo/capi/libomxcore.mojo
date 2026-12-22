@@ -1040,6 +1040,14 @@ def omx_dataset_decoders_open(h: Int) abi("C") -> Int:
 
 
 @export
+def omx_dataset_decoders_made(h: Int) abi("C") -> Int:
+    """The hardware video decoders created since the dataset was opened (F-263)."""
+    if h == 0:
+        return Int(_set_error(OMX_E_HANDLE, "omx_dataset_decoders_made: NULL handle"))
+    return _DsP(unsafe_from_address=h)[].ds.decoders_made()
+
+
+@export
 def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
     """One of the dataset's tables ("episodes", "frames", "tasks") as a result, shared (no copy; it outlives the dataset)."""
     if out_handle == 0:

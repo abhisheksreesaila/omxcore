@@ -245,7 +245,8 @@ For Arrow consumers the same tables also go out zero copy through the Arrow C Da
 (episode, seconds) rows, seconds from each episode's start clamped into it (`[0, to - from - 1 ms]`, as
 `omxcore.robot.frames`), in your order, from any number of files; `omx_dataset_frame_size(d, camera, episode, hw)`
 gives H and W. A decoder per MP4 file (NVDEC, or the one `omx_dataset_set_decoder` chose, F-240) is opened on first use and kept, at most 16 at once (one more closes the
-least recently used; `omx_dataset_decoders_open(d)` says how many are open), all closed by `omx_dataset_free`. A dav1d
+least recently used; `omx_dataset_decoders_open(d)` says how many are open). A file past the 16th takes over the hardware decoder of another
+with the same codec and picture size (`omx_dataset_decoders_made(d)` counts the ones created; F-263). All are closed by `omx_dataset_free`. A dav1d
 decoder runs min(cores, 8) threads a session (`OMX_DAV1D_THREADS=N` sets it; 0 = every core), so 16 open decoders stay
 within a few times the machine's cores. Every
 check comes before any file is opened or anything allocated: camera, episodes and NaN times (`OMX_E_ARG`), each file

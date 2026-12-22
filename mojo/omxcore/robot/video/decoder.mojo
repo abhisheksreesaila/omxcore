@@ -620,6 +620,10 @@ struct FrameDecoder(Movable):
             _ = p.take_pointee()
             p.free()
 
+    def decoders_made(self) -> Int:
+        """Hardware decoders created behind this file (`VideoDecoder.decoders_made`); 0 for a plugin's decoder."""
+        return self._n()[].decoders_made() if self._nv != 0 else 0
+
     def c_name(mut self) -> Int:
         """The decoder's name as a NUL-terminated C string, valid while this decoder lives."""
         if len(self._cname) == 0:
@@ -693,6 +697,144 @@ struct FrameDecoder(Movable):
                               " need " + human_bytes(need) + " of " + (String("device") if on_gpu(self.ctx) else String("host")) +
                               " memory, " + human_bytes(budget) + " can be used; ask for fewer frames a call", need, budget,
                               budget // frame if frame > 0 else 0)
+
+
+comptime MAX_OPEN_FILES = 128            # files an OpenDecoders keeps mapped, with their sample tables read ...
+comptime MAX_OPEN_SAMPLES = 4_000_000    # ... and the samples in those tables (~40 bytes of host memory each)
+
+
+struct OpenDecoders(Movable, Sized):
+    """The video files a dataset or a loader decodes from. At most `limit` have a decoder at once (`len`). One more file takes over
+    the NVDEC decoder of the least recently used file with the same codec and size: creating one takes ~30 ms, so a call over more
+    files than `limit` would otherwise pay that for every file (F-263). A file that gave its decoder away stays open (mapped, its
+    sample table read; no GPU memory), up to MAX_OPEN_FILES. A plugin's decoder cannot move: its file is closed with it.
+    A pointer it returns is good until the next `find` or `keep`."""
+    var limit: Int
+    var _paths: List[String]
+    var _dec: List[Int]          # heap FrameDecoders
+    var _used: List[Int]         # when each was last asked for
+    var _live: List[Bool]        # has a decoder, or gets one when it first decodes
+    var _tick: Int
+    var _made: Int               # NVDEC decoders created for files closed since
+
+    def __init__(out self, limit: Int):
+        self.limit = limit
+        self._paths = List[String]()
+        self._dec = List[Int]()
+        self._used = List[Int]()
+        self._live = List[Bool]()
+        self._tick = 0
+        self._made = 0
+
+    def __del__(deinit self):
+        for i in range(len(self._dec)):
+            _free_decoder(self._dec[i])
+
+    def __len__(self) -> Int:
+        """The files with a decoder."""
+        var n = 0
+        for i in range(len(self._live)):
+            n += Int(self._live[i])
+        return n
+
+    def made(self) -> Int:
+        """NVDEC decoders created so far."""
+        var n = self._made
+        for i in range(len(self._dec)):
+            n += _decoder_at(self._dec[i])[].decoders_made()
+        return n
+
+    def find(mut self, path: String) -> Optional[UnsafePointer[FrameDecoder, MutAnyOrigin]]:
+        """The open file `path`, ready to decode."""
+        self._tick += 1
+        for i in range(len(self._paths)):
+            if self._paths[i] == path:
+                var p = _decoder_at(self._dec[i])
+                self._used[i] = self._tick
+                if not self._live[i]:
+                    self._make_room(p[])
+                    for j in range(len(self._dec)):      # its place may have changed: a plugin's file is closed there
+                        if self._dec[j] == Int(p):
+                            self._live[j] = True
+                return p
+        return None
+
+    def keep(mut self, path: String, var dec: FrameDecoder) -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+        """Keep `dec`, just opened for `path` (which messages then name)."""
+        self._make_room(dec)
+        var samples = dec.samples()
+        for i in range(len(self._dec)):
+            samples += _decoder_at(self._dec[i])[].samples()
+        while len(self._dec) >= MAX_OPEN_FILES or samples > MAX_OPEN_SAMPLES:
+            var k = self._oldest(False)
+            if k < 0:
+                break                                    # every file open has a decoder: `limit` bounds those
+            samples -= _decoder_at(self._dec[k])[].samples()
+            self._close(k)
+        dec.set_path(path)
+        var mem = unsafe_alloc[FrameDecoder](1)
+        mem.unsafe_write(dec^)
+        self._paths.append(path)
+        self._dec.append(Int(mem))
+        self._used.append(self._tick)
+        self._live.append(True)
+        return _decoder_at(Int(mem))
+
+    def clear(mut self):
+        while len(self._dec) > 0:
+            self._close(len(self._dec) - 1)
+
+    def _make_room(mut self, mut dec: FrameDecoder):
+        """Fewer than `limit` files with a decoder, so that `dec` may have one: the last to lose its own hands it to `dec` if it can."""
+        while len(self) >= max(self.limit, 1):
+            var k = self._oldest(True, dec)
+            ref o = _decoder_at(self._dec[k])[]
+            if o._nv == 0:
+                self._close(k)
+                continue
+            if _same_stream(dec, o):
+                dec._n()[].take_decoder(o._n()[])
+            else:
+                o._n()[].drop_decoder()
+            self._live[k] = False
+
+    def _oldest(self, live: Bool) -> Int:
+        """The least recently used file with (`live`) or without a decoder; -1 for none."""
+        var k = -1
+        for i in range(len(self._dec)):
+            if self._live[i] == live and (k < 0 or self._used[i] < self._used[k]):
+                k = i
+        return k
+
+    def _oldest(self, live: Bool, dec: FrameDecoder) -> Int:
+        """The same among the files whose decoder `dec` can take over, if there is one."""
+        var k = -1
+        for i in range(len(self._dec)):
+            if self._live[i] == live and _same_stream(dec, _decoder_at(self._dec[i])[]) and (k < 0 or self._used[i] < self._used[k]):
+                k = i
+        return k if k >= 0 else self._oldest(live)
+
+    def _close(mut self, k: Int):
+        self._made += _decoder_at(self._dec[k])[].decoders_made()
+        _free_decoder(self._dec[k])
+        _ = self._paths.pop(k)
+        _ = self._dec.pop(k)
+        _ = self._used.pop(k)
+        _ = self._live.pop(k)
+
+
+def _same_stream(a: FrameDecoder, b: FrameDecoder) -> Bool:
+    return a._nv != 0 and b._nv != 0 and a._n()[].same_stream(b._n()[])
+
+
+def _decoder_at(addr: Int) -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+    return UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=addr)
+
+
+def _free_decoder(addr: Int):
+    var p = _decoder_at(addr)
+    _ = p.take_pointee()
+    p.free()
 
 
 def _new_nvdec(path: String, ctx: DeviceContext) raises -> Int:

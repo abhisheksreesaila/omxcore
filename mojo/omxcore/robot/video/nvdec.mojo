@@ -142,8 +142,15 @@ struct _DecState(Movable):
     var cuvid: OwnedDLHandle
     var ctx: DeviceContext
     var cuvid_codec: Int32       # cudaVideoCodec_AV1 / _H264 / _HEVC
-    var lock: Int                # CUvideoctxlock
+    var lock: Int                # CUvideoctxlock, made with the decoder
     var decoder: Int             # CUvideodecoder, made by the sequence callback
+    var spare: Int               # a decoder taken from another file (`VideoDecoder.take_decoder`), used by the next sequence if it fits
+    var spare_lock: Int          # the lock that decoder was made with
+    var spare_shape: List[Int]   # and what it was made for (`shape`)
+    var shape: List[Int]         # what `decoder` was made for: codec, coded size, display area, decode surfaces
+    var cuctx: Int               # the CUDA context the lock and the decoder belong to
+    var made: Int                # hardware decoders created for this file
+    var broken: Bool             # a batch failed: the decoder is not handed on
     var coded_w: Int
     var coded_h: Int
     var width: Int               # the display area
@@ -193,6 +200,13 @@ struct _DecState(Movable):
         self.cuvid_codec = cuvid_codec
         self.lock = 0
         self.decoder = 0
+        self.spare = 0
+        self.spare_lock = 0
+        self.spare_shape = List[Int]()
+        self.shape = List[Int]()
+        self.cuctx = 0
+        self.made = 0
+        self.broken = False
         self.coded_w = 0
         self.coded_h = 0
         self.width = 0
@@ -250,9 +264,9 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     if fmt[_FMT_BITDEPTH] != 0 or fmt[_FMT_BITDEPTH + 1] != 0 or fmt.bitcast[Int32]()[_FMT_CHROMA // 4] != _CHROMA_420:
         st[].err = coded(OMX_E_UNSUPPORTED, "video: only 8-bit 4:2:0 video is supported (bit depth " + String(8 + Int(fmt[_FMT_BITDEPTH])) + ")")
         return 0
-    if st[].decoder != 0:
-        if cw == st[].coded_w and ch == st[].coded_h:
-            return Int32(st[].surfaces)
+    if st[].decoder != 0 and cw == st[].coded_w and ch == st[].coded_h:
+        return Int32(st[].surfaces)
+    if st[].coded_w != 0 and (cw != st[].coded_w or ch != st[].coded_h):
         st[].err = coded(OMX_E_UNSUPPORTED, "video: the picture size changes inside the file (" + String(st[].coded_w) + "x" + String(st[].coded_h) + " to " + String(cw) + "x" + String(ch) + ")")
         return 0
     st[].coded_w = cw
@@ -263,7 +277,29 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
         st[].full = Int((fmt[_FMT_SIGNAL] >> 3) & 1)
         st[].bt709 = 1 if fmt[_FMT_SIGNAL + 3] == 1 else 0
     var nsurf = max(Int(fmt[_FMT_MIN_SURFACES]), 8)
+    if dw <= 0 or dh <= 0 or cw <= 0 or ch <= 0:
+        st[].err = coded(OMX_E_FORMAT, "video: the stream gives an empty picture (" + String(dw) + "x" + String(dh) + ")")
+        return 0
+    var shape: List[Int] = [Int(codec), cw, ch, Int(area[0]), Int(area[1]), Int(area[2]), Int(area[3]), nsurf]
+    if st[].spare != 0:
+        if _fits(st[].spare_shape, shape):               # another file's decoder, with the lock it was made with
+            if st[].lock != 0:
+                _ = st[].lock_destroy(st[].lock)
+            st[].lock = st[].spare_lock
+            st[].decoder = st[].spare
+            st[].shape = st[].spare_shape.copy()
+            st[].surfaces = st[].shape[7]
+            st[].spare = 0
+            st[].spare_lock = 0
+            return Int32(st[].surfaces)
+        _drop_spare(st)                                  # before the new one is made: never two for one file
     st[].surfaces = nsurf
+    if st[].lock == 0:
+        var lock = Int(0)
+        var lrc = st[].lock_create(_IntOut(unsafe_from_address=Int(UnsafePointer(to=lock))), st[].cuctx)
+        if lrc != 0:
+            return _fail(st, "cuvidCtxLockCreate", lrc)
+        st[].lock = lock
     var ci = _zeroed(_CREATE_SIZE)
     var q = ci.bitcast[UInt64]()
     q[0] = UInt64(cw)                     # ulWidth
@@ -286,17 +322,34 @@ def _on_sequence(user: Int, fmt_addr: Int) -> Int32:
     q[13] = UInt64((dh + 1) & ~1)         # ulTargetHeight (aligned to 2 per cuviddec.h)
     q[14] = UInt64(_OUTPUT_SURFACES)      # ulNumOutputSurfaces
     q[15] = UInt64(st[].lock)             # vidLock
-    if dw <= 0 or dh <= 0 or cw <= 0 or ch <= 0:
-        ci.free()
-        st[].err = coded(OMX_E_FORMAT, "video: the stream gives an empty picture (" + String(dw) + "x" + String(dh) + ")")
-        return 0
     var dec = Int(0)
     var rc = st[].create_decoder(_IntOut(unsafe_from_address=Int(UnsafePointer(to=dec))), Int(ci))
     ci.free()
     if rc != 0:
         return _fail(st, "cuvidCreateDecoder (" + String(cw) + "x" + String(ch) + ")", rc)
     st[].decoder = dec
+    st[].shape = shape^
+    st[].made += 1
     return Int32(nsurf)
+
+
+def _fits(have: List[Int], want: List[Int]) -> Bool:
+    """Can a decoder made for `have` decode a stream of `want`: the same codec, sizes and display area, and enough surfaces."""
+    if len(have) != len(want) or have[7] < want[7]:
+        return False
+    for i in range(7):
+        if have[i] != want[i]:
+            return False
+    return True
+
+
+def _drop_spare(st: _State):
+    """Destroy a decoder that was handed over and not used, and its lock (the CUDA context is current)."""
+    if st[].spare != 0:
+        _ = st[].destroy_decoder(st[].spare)
+        _ = st[].lock_destroy(st[].spare_lock)
+        st[].spare = 0
+        st[].spare_lock = 0
 
 
 def _on_decode(user: Int, pic: Int) -> Int32:
@@ -467,16 +520,73 @@ struct VideoDecoder(Movable):
                 var rc = ctx_current(_IntOut(unsafe_from_address=Int(UnsafePointer(to=cur))))
                 if rc != 0 or cur == 0:
                     raise fail(OMX_E_FAILED, "video: no current CUDA context on the engine's DeviceContext (CUresult " + String(rc) + ")")
-                var lock = Int(0)
-                rc = st[].lock_create(_IntOut(unsafe_from_address=Int(UnsafePointer(to=lock))), cur)
-                if rc != 0:
-                    raise fail(OMX_E_FAILED, "video: cuvidCtxLockCreate failed (CUresult " + String(rc) + ")")
-                st[].lock = lock
+                st[].cuctx = cur
                 self._parser = _create_parser(self._st)
         except e:
             _release(self.ctx, self._st, 0)
             self._st = 0
             raise e^
+
+    def same_stream(self, other: VideoDecoder) -> Bool:
+        """By their sample descriptions: the same codec and picture size (their hardware decoders are likely interchangeable)."""
+        return (self._state()[].cuvid_codec == other._state()[].cuvid_codec and self.video.width == other.video.width and
+                self.video.height == other.video.height)
+
+    def decoders_made(self) -> Int:
+        """Hardware decoders created for this file (creating one takes ~30 ms: F-263)."""
+        return self._state()[].made
+
+    def take_decoder(mut self, mut other: VideoDecoder):
+        """Take over the hardware decoder of `other` (F-263). This file's next sequence header decides whether it fits; if not it is
+        destroyed there and one is made. `other` stays open and gets a decoder again when it next decodes. Nothing is taken from a
+        file whose batch failed, from another CUDA context, or when this file has a decoder already: `other`'s is then destroyed."""
+        var st = self._state()
+        var o = other._state()
+        if o[].broken or o[].cuctx != st[].cuctx or st[].decoder != 0 or st[].spare != 0:
+            other.drop_decoder()
+            return
+        other._drop_parser()
+        if o[].decoder != 0:
+            st[].spare = o[].decoder
+            st[].spare_lock = o[].lock
+            st[].spare_shape = o[].shape.copy()
+            o[].decoder = 0
+            o[].lock = 0
+        elif o[].spare != 0:                             # it never decoded: the one it was given itself goes on
+            st[].spare = o[].spare
+            st[].spare_lock = o[].spare_lock
+            st[].spare_shape = o[].spare_shape.copy()
+            o[].spare = 0
+            o[].spare_lock = 0
+
+    def drop_decoder(mut self):
+        """Destroy the hardware decoder and keep the file open: the next `frames` makes another, or uses one it was given."""
+        self._drop_parser()
+        var st = self._state()
+        try:
+            with self.ctx.push_context():
+                _drop_spare(st)
+                if st[].decoder != 0:
+                    _ = st[].destroy_decoder(st[].decoder)
+                    st[].decoder = 0
+                if st[].lock != 0:
+                    _ = st[].lock_destroy(st[].lock)
+                    st[].lock = 0
+        except:
+            pass
+        st[].broken = False
+
+    def _drop_parser(mut self):
+        """Before the decoder goes: the parser's callbacks would reach for it. `frames` makes the next one."""
+        if self._parser == 0:
+            return
+        try:
+            with self.ctx.push_context():
+                _ = self._state()[].destroy_parser(self._parser)
+        except:
+            pass
+        self._parser = 0
+        self._next = -1
 
     def _state(self) -> _State:
         return _State(unsafe_from_address=self._st)
@@ -604,6 +714,7 @@ struct VideoDecoder(Movable):
                     raise Error(st[].err)
             except e:
                 # leave nothing behind: no picture mapped, no wanted list, a fresh parser for the next batch
+                st[].broken = st[].broken or not st[].resized
                 st[].want_pts = List[Int]()
                 st[].want_slot = List[Int]()
                 _ = _unmap_all(st)
@@ -688,6 +799,7 @@ def _release(ctx: DeviceContext, st_addr: Int, parser: Int):
                 _ = st[].destroy_parser(parser)
             if st[].decoder != 0:
                 _ = st[].destroy_decoder(st[].decoder)
+            _drop_spare(st)
             if st[].lock != 0:
                 _ = st[].lock_destroy(st[].lock)
     except:

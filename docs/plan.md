@@ -2508,7 +2508,7 @@ At 65a8ac9 the repo does not run on a Mac without local edits: mojo-test 39 ok /
 ## Data plane, proven (brief docs/briefs/data-plane-proofs.md, approved 2026-12-21)
 Order (plan reviewed by Carbon 2026-12-21, fixes taken): F-259 first (cheapest, can close a branch); F-260, F-258 and F-253 touch different files and can run beside it; then F-261 and F-232 sharing Colab sessions; F-262 after F-253. Timed races never on the home PC (it hard-stops under sustained GPU load); Colab rows are reported apart from RTX 3090 rows. A loss is published with a ticket to win it, never tuned away.
 
-## F-259 the share of time to first token spent before the model, in MAX serving [review]
+## F-259 the share of time to first token spent before the model, in MAX serving [done]
 Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new scripts/bench/serving/, docs/bench/serving/ · Measure only, no engine code
 - [x] timers: the installed 26.6 has no image-decode counter, so a launcher wraps MAX's own functions in the API process, per request: fetch (URL or base64 to bytes), decode (PIL load), preprocess (resize and patches), tokenizer rest, then submit to first token (queue wait + vision + prefill). The wrapped parts add up to the server's time to first token within 5%, and the run without the wrappers shows the same time to first token within noise
 - [x] one vision-language model MAX serves with resizing to the image's own size (Qwen2.5-VL), on one Colab card, at 1, 8 and 32 concurrent requests, small and large JPEGs. Every request's image is unique (no vision or prefix cache hits). Images go in as base64, so network fetch is out of the share by design; a second model with a fixed input size only if the verdict is close to 15%
@@ -2525,12 +2525,18 @@ Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: script
 - [x] `sql.py` times result materialisation the same way for every engine
 - [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
 
-## F-263 decoding from more than 16 video files is as fast per frame as from 16 [todo] (found 2026-12-22 in the full G4 race of 2026-12-10)
+## F-263 decoding from more than 16 video files is as fast per frame as from 16 [review] (found 2026-12-22 in the full G4 race of 2026-12-10)
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Before: F-232's full run · Touches: mojo/omxcore/robot/dataset.mojo, mojo/omxcore/robot/video/nvdec.mojo
 Evidence: `MAX_DECODERS = 16` (dataset.mojo:44) with least-recently-used eviction. On the 3090, 4 frames from each of N LIBERO files, warm: 16 files 12 ms, 24 files ~700 ms, 37 files ~1,100 ms (about 30 ms a decoder opened). Full G4 race: 113 frames/s against torchcodec's 4,588 on 37 files. A shuffled training epoch over a real dataset hits this in every batch.
-- [ ] a test first: opening more files than the limit does not create a hardware decoder a file (count the creations)
-- [ ] a decoder closed for one file is reused for the next of the same codec and size (NVDEC's reconfigure, or a pool of idle decoders) instead of destroyed and created; GPU memory stays bounded and `gpu_budget` still holds
-- [ ] `decode.py` manyfiles (37 files) and sparse LIBERO (35 files): at least torchcodec's frames/s on the same card; frames equal as before; no regression at 16 files or fewer
+- [x] a test first: opening more files than the limit does not create a hardware decoder a file (count the creations)
+- [x] a decoder closed for one file is reused for the next of the same codec and size (NVDEC's reconfigure, or a pool of idle decoders) instead of destroyed and created; GPU memory stays bounded and `gpu_budget` still holds
+- [x] `decode.py` manyfiles (37 files) and sparse LIBERO (35 files): at least torchcodec's frames/s on the same card; frames equal as before; no regression at 16 files or fewer
+Result 2026-12-22 on the 3090 (short runs, not for publication; F-232 publishes): 37 files 148 frames ~1,100 ms -> 28 ms, 5,348 frames/s against torchcodec's 4,266; sparse LIBERO (35 files) 6,152 against 4,829; dense LIBERO (10 files) 11,315 against 7,566. Frames equal, 16 decoders created. How: 16 files have a hardware decoder, up to 128 stay open without one; the next file takes over the decoder of the least recently used file with the same codec and size (`OpenDecoders`, robot/video/decoder.mojo). Tests: tests/test_f263_decoder_reuse.py.
+
+## F-264 the core imports the robot package (vector.mojo) [todo] (found 2026-12-22)
+Needs: none · Touches: mojo/omxcore/vector.mojo, mojo/omxcore/robot/errors.mojo
+`scripts/check_robot_layers.py` fails since a60da44 (2026-12-16): `vector.mojo:36` imports `robot/errors.mojo`, and the core sits below robot/. Four tests in tests/test_robot_layers.py fail with it.
+- [ ] the error helpers the core needs live in the core; tests/test_robot_layers.py passes unchanged
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env

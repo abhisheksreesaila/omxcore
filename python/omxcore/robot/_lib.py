@@ -283,6 +283,7 @@ def lib() -> C.CDLL:
         "omx_dataset_robot": (C.c_char_p, [ptr]), "omx_dataset_camera_count": (i64, [ptr]),
         "omx_dataset_camera": (C.c_char_p, [ptr, i64]),
         "omx_dataset_decoders_open": (i64, [ptr]),
+        "omx_dataset_decoders_made": (i64, [ptr]),
         "omx_dataset_sql": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]), "omx_dataset_table": (i32, [ptr, C.c_char_p, ptr]),
         "omx_dataset_frames": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr, i64]),
         "omx_dataset_frames_device": (i32, [ptr, C.c_char_p, ptr, ptr, i64, ptr]),
@@ -1238,6 +1239,12 @@ class Dataset(_Handle):
         """Video decoders held open now (at most 16: one more closes the least recently used)."""
         with self.locked() as h:
             return lib().omx_dataset_decoders_open(h)
+
+    @property
+    def decoders_made(self) -> int:
+        """NVDEC decoders created since the dataset was opened (a file past the 16th takes over another's: F-263)."""
+        with self.locked() as h:
+            return lib().omx_dataset_decoders_made(h)
 
     def set_decoder(self, name: str):
         """The decoder the frames calls use: "auto" (NVDEC on the GPU, else the best registered plugin), "nvdec", or a decoder
