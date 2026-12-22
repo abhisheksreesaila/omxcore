@@ -46,7 +46,7 @@ comptime _TILE = 2048          # entries a block sorts in shared memory: 2,048 *
 comptime _BLOCK = 256          # threads a block (8 warps)
 comptime _WARP = 32
 comptime _FLOOR_STEP = 64       # the floor of a big top-k comes from one score in 64
-comptime _FLOOR_MIN = 65536     # fewer scores than this are simply sorted
+comptime _FLOOR_MIN = 1 << 19   # fewer scores than this are simply sorted; past k = 32 it grows with k (`_top_hits`)
 comptime _NONE_ID = Int32.MAX  # padding sorts after every real id
 comptime _KAS = AddressSpace.GLOBAL if is_apple_gpu() else AddressSpace.GENERIC
 comptime _F32P = Pointer[Float32, MutUntrackedOrigin, address_space=_KAS]
@@ -1115,17 +1115,19 @@ def _sorted_hits(ctx: DeviceContext, scores: Int, ids: Int, m: Int, k: Int) rais
     return out^
 
 
-def _top_hits(ctx: DeviceContext, scores: Int, m: Int, k: Int) raises -> List[Hit]:
+def _top_hits(ctx: DeviceContext, scores: Int, m: Int, k: Int, floor_min: Int = _FLOOR_MIN) raises -> List[Hit]:
     """The k best of the m scores at device address `scores` (the id is the position), best first, ties to the lower id. Waits for the
     device: everything queued before it has run when it returns.
 
     Many scores (F-270): the k-th best of every 64th one is a floor the k-th best of all cannot be under, so only the scores at or
-    above it are sorted, about 64 k of them. When more than half of all survive (ties, mostly), everything is sorted as before."""
+    above it are sorted, about 64 k of them. When more than half of all survive (ties, mostly), everything is sorted as before.
+    The floor costs a sort of the sample and a wait for the count: on a 3090 it wins from 524,288 scores for k = 10 and from about
+    1.6 million for k = 100 (`floor_min`, times k / 32 for a larger k; the tests set it to 1: always when the sample is large enough)."""
     if m <= 0 or k < 1:
         ctx.synchronize()
         return List[Hit]()
     comptime if not is_apple_gpu():                # atomics in a kernel are not proven on Metal
-        if m >= _FLOOR_MIN and k <= _TILE and k * _FLOOR_STEP * 2 <= m:
+        if m >= max(floor_min, floor_min * k // 32) and k <= _TILE and k * _FLOOR_STEP * 2 <= m:
             var fl = _tiles(ctx, scores, 0, _FLOOR_STEP, ceildiv(m, _FLOOR_STEP), k)
             var cap = m // 2
             var ks = ctx.enqueue_create_buffer[DType.float32](cap)

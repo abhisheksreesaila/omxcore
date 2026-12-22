@@ -2,6 +2,9 @@
 # so every dot product is exact in float32 whatever the order of the sum, and ties (equal scores) go to the lower id
 # everywhere. Skips the GPU half when there is no GPU.
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, gpu_available
+from omxcore.vector import _top_hits
+from omxcore.gpu import HAS_GPU
+from max.gpu.host import DeviceContext
 from std.math import sqrt
 
 
@@ -229,6 +232,36 @@ def means() raises:
     print("ok means")
 
 
+def floor_same(idx: VectorIndex, q: List[Float32], what: String, keep: List[UInt8] = List[UInt8]()) raises:
+    """The sampled floor, forced on whatever the size (a search takes it from 524,288 scores): the rows' scores on the card, filtered ones
+    -inf, against the CPU search."""
+    comptime if HAS_GPU:
+        var n = idx.rows()
+        var s = List[Float32](length=n, fill=Float32(from_bits=UInt32(0xFF800000)))
+        for r in range(n):
+            if len(keep) == 0 or (keep[r >> 3] >> UInt8(r & 7)) & 1 == 1:
+                var v = Float32(0)
+                for d in range(idx.dim):
+                    v += idx.data[r * idx.dim + d] * q[d]
+                if v == v:
+                    s[r] = v
+        var ctx = DeviceContext()
+        var b = ctx.enqueue_create_buffer[DType.float32](n)
+        ctx.enqueue_copy(dst_buf=b, src_ptr=s.unsafe_ptr())
+        ctx.synchronize()
+        var plain = VectorIndex(idx.dim)         # no groups: a group without a usable mean would take its rows out
+        plain.add_rows(idx.data, List[Int]())
+        plain.build(use_gpu=False)
+        for k in [1, 10, 100, 512]:
+            var a = _top_hits(ctx, Int(b.unsafe_ptr()), n, k, floor_min=1)
+            var c = plain.search(q, k, VEC_ROWS, keep=keep, device=0)
+            same(ids(a), ids(c), "floor, " + what + " k=" + String(k))
+            for i in range(len(a)):
+                expect(a[i].score == c[i].score, "floor score, " + what)
+        _ = b^
+        _ = s^
+
+
 def agree(idx: VectorIndex, q: List[Float32], what: String, keep: List[UInt8] = List[UInt8](), exclude: List[Int] = List[Int]()) raises:
     """GPU and CPU give the same ids and scores in every unit."""
     for k in [1, 10, 100, 512]:
@@ -242,7 +275,7 @@ def agree(idx: VectorIndex, q: List[Float32], what: String, keep: List[UInt8] = 
 
 
 def many_edges() raises:
-    """F-270 review: past 65,536 scores, rows and groups alike (a group a row): nothing passes, groups excluded, NaN and infinite
+    """F-270 review: 130,000 scores, rows and groups alike (a group a row): nothing passes, groups excluded, NaN and infinite
     values, ties at the floor below a few better rows, and survivors exactly at, and one past, the room for them (half of all)."""
     var n = 130_000
     var q: List[Float32] = [1, 0]
@@ -267,11 +300,13 @@ def many_edges() raises:
             return
         var what = "edges " + String(kind)
         agree(idx, q, what)
+        floor_same(idx, q, what)
         agree(idx, q, what + " excluded", exclude=[0, 3, 64, 5003, n - 1])
         var none = List[UInt8](length=(n + 7) // 8, fill=0)
         for unit in [VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN]:
             expect(len(idx.search(q, 10, unit, keep=none, device=1)) == 0, "nothing passes: no answer")
-    print("ok edges past 65,536")
+        floor_same(idx, q, what + " nothing passes", none)
+    print("ok edges")
 
 
 def small_builds() raises:
@@ -302,7 +337,7 @@ def small_builds() raises:
 
 
 def many(kind: String, n: Int) raises:
-    """F-270: over 65,536 scores the GPU sorts only those at or above the k-th best of every 64th: the shapes that could go wrong
+    """F-270: over many scores the GPU sorts only those at or above the k-th best of every 64th: the shapes that could go wrong
     are all scores equal, scores that rise or fall with the row, the best rows all off or all on the sample, and few rows passing.
     The CPU path (checked by brute force above) and the plain expected ids are the reference."""
     var rng = Rng(11)
@@ -337,6 +372,7 @@ def many(kind: String, n: Int) raises:
         for r in range(n):
             ok[r] = r % every == 0 if every == 1 or every == n else (r * 2654435761 >> 7) % every == 0
         var bm = bitmap(ok) if every > 1 else List[UInt8]()
+        floor_same(idx, q, kind + " 1 in " + String(every), bm)
         for k in [1, 10, 100, 512]:
             for unit in [VEC_ROWS, VEC_GROUP_MAX]:
                 var a = idx.search(q, k, unit, keep=bm, device=1)
@@ -360,8 +396,8 @@ def main() raises:
     many_edges()
     for kind in ["random", "few values", "equal", "rising", "falling", "best off the sample", "best on the sample"]:
         many(kind, 200_003)
-    many("random", 65_536)
-    many("random", 65_535)
+    many("random", 600_003)           # past the size where a search takes the floor by itself
+    many("few values", 600_003)
     var empty = VectorIndex(8)
     try:
         _ = empty.search(List[Float32](length=8, fill=0), 3)
