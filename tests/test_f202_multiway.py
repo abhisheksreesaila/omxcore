@@ -314,7 +314,7 @@ CUT_SQL = {
     "second_outer_table": ("SELECT o1.id, o2.k FROM o1, o2 WHERE o1.id = o2.id AND o2.k < 300 AND (SELECT min(f.x) FROM f, db WHERE f.a = o2.k AND f.b = db.b AND db.bk < 12) > 10 ORDER BY o1.id",
                            ["o1", "o2", "f", "db"], True),
     "too_many_keys": ("SELECT obig.id FROM obig WHERE obig.id < 25000 AND (SELECT min(f.x) FROM f, db WHERE f.a = obig.k AND f.b = db.b AND db.bk < 12) > 50 ORDER BY obig.id", ["obig", "f", "db"], False),
-    "negative_keys": ("SELECT oneg.id FROM oneg WHERE (SELECT min(f.x) FROM f, db WHERE f.a = oneg.k AND f.b = db.b AND db.bk < 12) > 5 ORDER BY oneg.id", ["oneg", "f", "db"], False),
+    "negative_keys": ("SELECT oneg.id FROM oneg WHERE (SELECT min(f.x) FROM f, db WHERE f.a = oneg.k AND f.b = db.b AND db.bk < 12) > 5 ORDER BY oneg.id", ["oneg", "f", "db"], True),
     "text_keys": ("SELECT otxt.id FROM otxt WHERE (SELECT count(*) FROM f, db WHERE f.s = otxt.s AND f.b = db.b AND db.bk = 3 AND f.id < 2000) > 3 ORDER BY otxt.id", ["otxt", "f", "db"], False),
     "no_inner_rows": ("SELECT onone.id FROM onone WHERE (SELECT min(f.x) FROM f, db WHERE f.a = onone.k AND f.b = db.b) IS NULL ORDER BY onone.id", ["onone", "f", "db"], True),
     "no_inner_rows_compared": ("SELECT onone.id FROM onone WHERE (SELECT min(f.x) FROM f, db WHERE f.a = onone.k AND f.b = db.b) > 1 ORDER BY onone.id", ["onone", "f", "db"], True),

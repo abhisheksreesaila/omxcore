@@ -123,6 +123,29 @@ def view_from_a_query() raises:
         fail("a Query with a group_by cannot be a view")
 
 
+def the_cache_lets_go_of_a_replaced_table_only() raises:
+    """F-268: a table replaced in the catalog, or removed, takes the results that read it out of the cache (they would hold it in memory); the others stay."""
+    var cat = Catalog()
+    cat.add_table("orders", orders())
+    cat.add_table("other", orders())
+    cat.view("a", "SELECT region, qty FROM orders WHERE qty > 0")
+    cat.view("b", "SELECT region, qty FROM other WHERE qty > 0")
+    cat.view("c", "SELECT region, qty FROM a WHERE qty > 1")
+    _ = sql(cat, "SELECT count(*) FROM b")
+    _ = sql(cat, "SELECT count(*) FROM c")
+    check_int(cat.view_runs(), 3, "a, b and c ran")
+    check_int(len(cat.cache[]._state()[].entries), 3, "and are kept")
+    cat.add_table("orders", orders())
+    check_int(len(cat.cache[]._state()[].entries), 1, "a replaced table takes the view that reads it and the view above that one")
+    _ = sql(cat, "SELECT count(*) FROM b")
+    check_int(cat.view_runs(), 3, "b does not read it: still kept")
+    cat.add_table("new", orders())
+    _ = sql(cat, "SELECT count(*) FROM b")
+    check_int(cat.view_runs(), 3, "a table under a new name takes nothing")
+    _ = cat.remove("other")
+    check_int(len(cat.cache[]._state()[].entries), 0, "a removed table takes the views that read it")
+
+
 def preview_pushes_the_limit() raises:
     var cat = Catalog()
     cat.add_table("orders", orders())
@@ -400,6 +423,7 @@ def two_jobs_share_the_cache_round_after_round() raises:
 def main() raises:
     views_read_views()
     view_from_a_query()
+    the_cache_lets_go_of_a_replaced_table_only()
     preview_pushes_the_limit()
     an_edit_runs_only_the_steps_below_it()
     the_cache_is_bounded_by_bytes()

@@ -160,6 +160,25 @@ struct ResultCache(Movable):
             st[].bytes -= st[].entries[oldest].bytes
             _ = st[].entries.pop(oldest)
 
+    def drop_reading(self, table: SharedTable):
+        """Lets go of the results that read `table` (it was replaced in the catalog or removed): their keys name a table no read will name again, and
+        an entry holds its inputs, so the old table would stay in memory. Every other result is kept (F-268)."""
+        self.acquire()
+        var st = self._state()
+        var i = 0
+        while i < len(st[].entries):
+            var reads = False
+            for j in range(len(st[].entries[i].inputs)):
+                if st[].entries[i].inputs[j]._table is table._table:
+                    reads = True
+                    break
+            if reads:
+                st[].bytes -= st[].entries[i].bytes
+                _ = st[].entries.pop(i)
+            else:
+                i += 1
+        self.release()
+
     def set_budget(self, budget: Int):
         self.acquire()
         self._state()[].budget = budget

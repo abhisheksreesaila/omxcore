@@ -1283,8 +1283,17 @@ def edit_script(rows):
     return sets, fresh, removed
 
 
+def no_huge_pages():
+    """Run in the child before a memory probe (F-268): with Linux's transparent huge pages on `always`, the kernel rounds a thread's
+    memory up to 2 MB pages whenever it has them free, and the same save measured 34 MB or 85 MB from run to run. Off, the peak is what the engine asked for."""
+    if sys.platform == "linux":
+        import ctypes
+        if ctypes.CDLL(None).prctl(41, 1, 0, 0, 0) != 0:                  # PR_SET_THP_DISABLE
+            raise OSError("prctl(PR_SET_THP_DISABLE) failed")
+
+
 def run_edit_probe(editor, path, out, cache_mib, *extra):
-    p = subprocess.run([str(editor), str(path), str(out), str(cache_mib), *extra], capture_output=True, text=True)
+    p = subprocess.run([str(editor), str(path), str(out), str(cache_mib), *extra], capture_output=True, text=True, preexec_fn=no_huge_pages)
     assert p.returncode == 0, p.stdout + p.stderr
     return json.loads(p.stdout.strip().split("\n")[-1])
 
@@ -1554,7 +1563,7 @@ def scratch():
 
 def run_budget_probe(probe, tmp_path, rows, threads, budget, data):
     path = tmp_path / f"b{threads}_{budget}_{data}.parquet"
-    p = subprocess.run([str(probe), str(rows), str(path), str(threads), str(budget), data], capture_output=True, text=True)
+    p = subprocess.run([str(probe), str(rows), str(path), str(threads), str(budget), data], capture_output=True, text=True, preexec_fn=no_huge_pages)
     assert p.returncode == 0, p.stdout + p.stderr
     res = json.loads(p.stdout.strip().split("\n")[-1])
     # The process holds the table (125 MB) when it measures, so a working probe reads at least that; -1 would be a failed read.

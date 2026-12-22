@@ -68,6 +68,7 @@ def _run(cmd, **kw):
 # ---- recorded outputs (W9: the docs site shows them) ------------------------------------------------------------------
 
 OUTPUT = QUICK / "output"
+_LINKED = re.compile(r'"videos_linked":\s*(\d+),\s*"videos_copied":\s*(\d+)')
 _TIMING = re.compile(r'("(?:ms|decode_s|embed_s|wall_s|seconds_taken)":\s*)-?\d+(?:\.\d+)?(?:e-?\d+)?|\b\d+(?:\.\d+)?( ms\b)')
 
 
@@ -79,6 +80,8 @@ def _shown(stdout: str, outs: dict) -> str:
 
 
 def _untimed(text: str) -> str:
+    """Timings aside, and linked and copied videos added up: an export links them when the output folder is on the dataset's disk, else copies."""
+    text = _LINKED.sub(lambda m: f'"videos":{int(m.group(1)) + int(m.group(2))}', text)
     return _TIMING.sub(lambda m: (m.group(1) or "") + "T" + (m.group(2) or ""), text)
 
 

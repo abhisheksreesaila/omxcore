@@ -197,11 +197,12 @@ struct Catalog(Movable):
         var key = lower_ascii(s.name)
         for i in range(len(self.sources)):
             if lower_ascii(self.sources[i].name) == key:
+                var old = self.sources[i].table
                 self.sources[i] = s^
-                self.clear_cache()
+                if self.sources[i].table._table is not old._table:                # (a frame added again keeps its base table: its new edits are in the key)
+                    self.cache[].drop_reading(old)
                 return
-        self.sources.append(s^)
-        self.clear_cache()
+        self.sources.append(s^)                                                  # (a new name changes no result kept: a view's key names what it reads)
 
     def remove(mut self, name: String) -> Bool:
         """Removes the registered source `name` (case-insensitive). Returns True when a source was removed."""
@@ -212,8 +213,9 @@ struct Catalog(Movable):
         for i in range(len(self.sources)):
             if i != idx:
                 kept.append(self.sources[i].copy())
+        var old = self.sources[idx].table
         self.sources = kept^
-        self.clear_cache()
+        self.cache[].drop_reading(old)
         return True
 
     def add_table(mut self, name: String, table: SharedTable):

@@ -2561,14 +2561,16 @@ Four tests fail since 139713a rewrote the cover page, the benchmarks page and th
 - [ ] for each: was it dropped on purpose (the owner's page)? Yes: the test follows; no: the page gets it back. The load note is an honesty note and comes back either way
 - [ ] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function, so test_verify_wheel_passes_on_built_dist_wheel fails until the next wheel is built
 
-## F-268 seven tests that fail behind older engine changes [todo] (found 2026-12-22 in a full suite run: 7,927 passed, 12 failed)
-Needs: none · All seven fail on 139713a (2026-12-19) too. The other five are F-267's.
-- [ ] memory over its bound, look at these first: `test_mojo_parquet.py::test_an_edited_streamed_file_...` (query peak 182 MB for a 333 MB file, bound a third), `test_sort_spill_memory.py::test_the_peak_is_the_budget_not_the_file` (143 MB, bound 132)
-  Measured 2026-12-22 on the sort (64 MiB budget): the engine's own memory is flat, 86,000 kB at the peak for a 48 MB file and 86,872 for a 96 MB one; the file's mapped pages are the rest, 62 MB and 111 MB, so the peak grows with the file. Cause: bb7eeb2 (2026-12-14) maps the whole file once and never gives read pages back (before: a mapping a chunk, unmapped after decoding). The pages are clean and the system can take them any time, but a footprint compared with DuckDB's counts them. The edited-file test is probably the same (not measured).
-  Next: try `madvise(MADV_DONTNEED)` on a row group's range once it is decoded, and time cold and repeated scans on a quiet machine (SF10) before keeping it; if it costs speed, the bound counts our own memory only and the docs say so
-- [ ] plan notes: `test_f161_join_speed.py::test_a_filter_across_both_tables_...` ("probe filter first" where the test expects none), `test_f202_multiway.py::...[negative_keys]` (the cut now runs on negative keys); check the answers against DuckDB, then the test or the planner is fixed
-- [ ] messages: `test_mojo_join.py::test_unsupported_joins_say_so` (a plain LEFT JOIN is told to chain ASOF JOINs: a wrong hint), `test_mojo_sql.py::...[skewness]` (the list of functions grew)
-- [ ] `test_robot_examples.py::test_shell_quick_start`: the output differs from the recorded one the docs site shows
+## F-268 seven tests that fail behind older engine changes [doing] (found 2026-12-22 in a full suite run: 7,927 passed, 12 failed)
+Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are F-267's.
+- [x] memory: since bb7eeb2 (2026-12-14) a Parquet scan mapped the whole file and never gave read pages back, so the peak grew with the file. A row group's file pages now leave the process once it is decoded (`_Mapped.give_back`, MADV_DONTNEED; the page cache keeps them). SF10 lineitem from the page cache, old and new alternating, six processes a query, quiet machine: Q6 249 -> 252 ms, Q1 304 -> 305, one narrow sum 72 -> 74, top-10 278 -> 273; peaks 774 -> 518 MB, 892 -> 643, 184 -> 155, 792 -> 459; answers equal. Saving an edited 333 MB file: 435 -> 112 MB
+- [x] the two save tests measure with transparent huge pages off (prctl in the probe's process, the bounds unchanged): with THP on `always` the same save added 34 or 85 MB from run to run at a 64 MB budget, before this change too; without, 30-51 MB. A user on a THP `always` machine can see the higher number (said at `_scratch`)
+- [x] plan notes: both notes describe later improvements (F-223's own filter first; the key cut covers negative keys) and the answers equal DuckDB: the tests follow
+- [x] messages: the LEFT JOIN hint names the joins that were written; the list of functions in the test is the engine's
+- [x] `test_shell_quick_start`: an export links or copies the videos by where the output folder is; the test adds the two up
+- [x] found on the way with `mojo-test` (which the pytest suite does not run): 35dbb4a (2026-12-16) emptied the catalog's view cache on every table registered, and keeping a view's result registers one, so no view was ever read from the cache. Now a replaced or removed table takes only the results that read it; `test_views` is in CI
+- [x] `test_gpu`: the GPU now runs the biggest program there is (46 aggregates) and equals the CPU; the test expected a refusal at 44
+- [ ] Neon's review
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env

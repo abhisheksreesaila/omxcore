@@ -193,6 +193,10 @@ def test_a_filter_that_most_rows_pass_keeps_the_filter_after_the_probe(mx, data)
 
 def test_a_filter_across_both_tables_is_not_moved_before_the_probe(mx, data):
     res = q(mx, data, "SELECT d.name, count(*) FROM bigf f JOIN dimk d ON f.k = d.k WHERE f.x < 50 AND f.x > d.seg GROUP BY d.name", ["bigf", "dimk"])
+    notes = " ".join(res["notes"])                               # F-223: `f.x < 50` alone runs first; the condition over both tables stays behind the probe
+    assert "the conditions over the joined columns run on the rows the probe keeps" in notes, res["notes"]
+    assert "the filter reads only the probe table's columns" not in notes, res["notes"]
+    res = q(mx, data, "SELECT d.name, count(*) FROM bigf f JOIN dimk d ON f.k = d.k WHERE f.x > d.seg GROUP BY d.name", ["bigf", "dimk"])
     assert FIRST not in " ".join(res["notes"]), res["notes"]
 
 

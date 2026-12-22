@@ -31,6 +31,14 @@ struct _Mapped(Movable):
             _ = external_call["munmap", Int32](self.addr, self.span)
             self.span = 0
 
+    def give_back(self, offset: Int, length: Int):
+        """The whole pages inside [offset, offset + length) of the mapping leave the process (F-268): they are clean file pages, so
+        the page cache keeps them and reading them again maps them again. The mapping itself stays."""
+        var a = (self.data + offset + _MAP_ALIGN - 1) // _MAP_ALIGN * _MAP_ALIGN
+        var b = (self.data + offset + length) // _MAP_ALIGN * _MAP_ALIGN
+        if self.span > 0 and b > a:
+            _ = external_call["madvise", Int32](a, b - a, Int32(4))           # MADV_DONTNEED
+
     def __del__(deinit self):
         if self.span > 0:
             _ = external_call["munmap", Int32](self.addr, self.span)

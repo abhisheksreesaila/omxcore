@@ -346,7 +346,8 @@ def _scratch(codec: Int, raw: Int) -> Int:
     """What compressing a page of `raw` bytes holds besides its body and its output (F-188): zstd's match table (the Mojo coder's is 2 MB, libzstd's context
     about 1.5 MB), the Mojo coder's growing output (up to twice its size), block lists, and what the allocator keeps after a free. Calibrated on a 125 MB
     table, 24 threads, random and compressible values, both builds (tests/test_mojo_parquet.py): the memory a save adds stays under its budget with
-    12 MB a 1 MB page (6-47 MB added at a 64 MB budget); 4 MB and 8 MB did not (+95 MB). Snappy's table is 64 KB."""
+    12 MB a 1 MB page (6-47 MB added at a 64 MB budget); 4 MB and 8 MB did not (+95 MB). With Linux's transparent huge pages on `always` the kernel
+    may round this up (85 MB seen at a 64 MB budget, F-268). Snappy's table is 64 KB."""
     if codec == ZSTD:
         return ZSTD_SCRATCH if raw >= (64 << 10) else ZSTD_SCRATCH // 4
     if codec == SNAPPY:
@@ -4642,6 +4643,10 @@ struct ParquetScan(Copyable, Movable):
             widxs.append(Int(info.widx.unsafe_ptr() + c) if self.schema.kind(c) == TEXT else 0)
         _decode_group(bases, ns, metas, cols, outs, widxs, False, info.leaves, 0, t, ext=ext)
         _ = maps^
+        if info.file_map.data != 0:                      # the group is decoded: its file pages leave the process (F-268)
+            for k in range(len(cols)):
+                if ns[k] > 0:
+                    info.file_map.give_back(ns[k] - metas[k].size, metas[k].size)
         if ext == 0 and t.rows() > 0:
             var nr = t.rows()
             for k in range(len(cols)):

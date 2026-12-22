@@ -2,7 +2,8 @@
 region's first touch compacts memory synchronously when free 2 MiB blocks are scarce: Q5's 134 MB star hash table took 30 to 612 ms to
 build (100 to 200 compaction stalls a run) instead of 18 to 21 ms, and Q5 was 3.8x slower. Unmarked, the kernel still backs them with
 huge pages when it has some (THP `enabled=always`). Linux has no madvise flag for "huge pages without compaction", so the engine makes
-no madvise call at all except where it gives pages back (arrowc.mojo `_give_back`: MADV_DONTNEED / MADV_FREE_REUSABLE)."""
+no madvise call at all except where it gives pages back (arrowc.mojo `_give_back`: MADV_DONTNEED / MADV_FREE_REUSABLE; mapped.mojo
+`give_back`, F-268: MADV_DONTNEED on a decoded row group's file pages)."""
 import os
 import re
 import shutil
@@ -12,7 +13,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOWED = {"mojo/omxcore/arrowc.mojo": "_give_back"}           # the one site, and the function it must stay in
+ALLOWED = {"mojo/omxcore/arrowc.mojo": "_give_back",           # the sites, and the function each must stay in
+           "mojo/omxcore/mapped.mojo": "give_back"}
+FLAGS = {"mojo/omxcore/arrowc.mojo": {"4", "7"}, "mojo/omxcore/mapped.mojo": {"4"}}   # MADV_DONTNEED (4), Darwin's MADV_FREE_REUSABLE (7)
 CALL = re.compile(r"""["'](posix_)?madvise["']""")             # the symbol named in an external_call, however its arguments are written
 
 
@@ -54,18 +57,19 @@ def test_the_engine_makes_no_madvise_call_but_giving_pages_back():
             if CALL.search(line):
                 if ALLOWED.get(rel) != _enclosing_def(lines, k + 1):
                     bad.append(f"{rel}:{i}")
-    assert not bad, f"madvise outside arrowc.mojo's _give_back (F-256: MADV_HUGEPAGE stalls on memory compaction): {bad}"
+    assert not bad, f"madvise outside the functions that give pages back (F-256: MADV_HUGEPAGE stalls on memory compaction): {bad}"
 
 
-def test_the_allowed_site_only_gives_pages_back():
-    text = (ROOT / "mojo/omxcore/arrowc.mojo").read_text()
+@pytest.mark.parametrize("rel", list(ALLOWED))
+def test_the_allowed_sites_only_give_pages_back(rel):
+    text = (ROOT / rel).read_text()
     flags = re.findall(r'external_call\["madvise"[^\n]*Int32\((\d+)\)', text)
-    assert flags and set(flags) <= {"4", "7"}, f"arrowc.mojo's madvise flags {flags}: only MADV_DONTNEED (4) and Darwin's MADV_FREE_REUSABLE (7)"
+    assert len(flags) == len(CALL.findall(text)) and flags and set(flags) <= FLAGS[rel], f"{rel}'s madvise flags {flags}: only {FLAGS[rel]}"
 
 
 @pytest.mark.skipif(os.uname().sysname != "Linux" or not shutil.which("nm"), reason="ELF dynamic symbols: Linux with nm")
 def test_no_built_native_library_imports_madvise_outside_arrowc():
-    """Verify the unified libomxcore.so builds cleanly (only arrowc._give_back may reference madvise, checked above)."""
+    """Verify the unified libomxcore.so builds cleanly (only the two give-back functions may reference madvise, checked above)."""
     lib = ROOT / "build" / "libomxcore.so"
     if not lib.exists():
         pytest.skip("build/libomxcore.so is not built")

@@ -62,6 +62,7 @@ jobs:
             mojo/tests/test_query.mojo \
             mojo/tests/test_sql_parse.mojo \
             mojo/tests/test_sql.mojo \
+            mojo/tests/test_views.mojo \
             mojo/tests/test_sqlquery.mojo \
             mojo/tests/test_hashjoin.mojo \
             mojo/tests/test_join_fused.mojo \
@@ -124,6 +125,7 @@ jobs:
             mojo/tests/test_query.mojo \
             mojo/tests/test_sql_parse.mojo \
             mojo/tests/test_sql.mojo \
+            mojo/tests/test_views.mojo \
             mojo/tests/test_arrowc.mojo \
             mojo/tests/test_wide.mojo \
             mojo/tests/test_denormals.mojo

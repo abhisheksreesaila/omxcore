@@ -1402,7 +1402,10 @@ struct _Parser(Movable):
                 return
             if self.st.has_right and (is_asof or self.st.is_asof or outer_kw or self.st.join_kind != JK_INNER):
                 var cur_name = "ASOF" if (is_asof or self.st.is_asof) else "LEFT" if self.st.join_kind == JK_LEFT else "SEMI" if self.st.join_kind == JK_SEMI else "ANTI" if self.st.join_kind == JK_ANTI else t.up
-                raise self.unsupported(t, "a `" + cur_name + " JOIN` together with a third table", "chain via a CTE: WITH step1 AS (SELECT ... FROM a ASOF JOIN b ...) SELECT ... FROM step1 ASOF JOIN c ...")
+                var first_name = "ASOF JOIN" if self.st.is_asof else "LEFT JOIN" if self.st.join_kind == JK_LEFT else "SEMI JOIN" if self.st.join_kind == JK_SEMI else "ANTI JOIN" if self.st.join_kind == JK_ANTI else "JOIN"
+                var next_name = "JOIN" if inner_kw or is_comma else "ASOF JOIN" if is_asof else t.up + " JOIN"      # the hint repeats the joins that were written
+                raise self.unsupported(t, "a `" + cur_name + " JOIN` together with a third table",
+                                       "chain via a CTE: WITH step1 AS (SELECT ... FROM a " + first_name + " b ...) SELECT ... FROM step1 " + next_name + " c ...")
             if is_comma:
                 _ = self.advance()
                 var r = self.table_ref()

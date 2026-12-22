@@ -384,30 +384,25 @@ def test_a_big_program_runs_in_narrow_blocks() raises:
     dt.release()
 
 
-def test_a_program_the_kernel_cannot_take() raises:
-    """44 aggregates need more registers than even 128-thread blocks hold: GPU raises readably, AUTO answers on the CPU
-    (here with the table under the AUTO threshold, so the GPU is forced through `compute(GPU)` only)."""
+def test_the_biggest_program_runs_on_the_gpu_and_a_bigger_one_is_refused() raises:
+    """46 aggregates fill the 48 registers a program may have: the GPU answers what the CPU does, asked for or picked by AUTO (it used to refuse
+    44: too much shared memory). One more is refused the same way on every device."""
     var t = agg_table()
     var dt = DeviceTable(t)
-    comptime if APPLE_GPU:
-        # Apple's plan has 64-thread narrow blocks (NARROW_B): the program fits there and equals the CPU's answer
-        same(many_aggs(t, dt, 44, GPU), many_aggs(t, dt, 44, CPU), "44 aggregates in 64-thread blocks")
-        dt.release()
-        return
-    var msg = String("")
-    try:
-        _ = many_aggs(t, dt, 44, GPU)
-    except e:
-        msg = String(e)
-    expect("shared memory" in msg, "GPU refuses a program it cannot take: `" + msg + "`")
+    same(many_aggs(t, dt, 46, GPU), many_aggs(t, dt, 46, CPU), "46 aggregates")
+    for device in [CPU, GPU, AUTO]:
+        var msg = String("")
+        try:
+            _ = many_aggs(t, dt, 47, device)
+        except e:
+            msg = String(e)
+        expect("too big for one program" in msg, "47 aggregates are refused: `" + msg + "`")
     dt.release()
-    # On AUTO, over the row threshold, the kernel declines it and the CPU answers, saying why.
     var big = agg_table(AUTO_GPU_MIN_ROWS)
     var dbig = DeviceTable(big)
-    var auto = many_aggs(big, dbig, 44, AUTO)
-    expect(auto.device == CPU, "AUTO ran the declined program on the CPU")
-    expect("declined the program" in auto.fallback_reason and "shared memory" in auto.fallback_reason,
-           "and says why: `" + auto.fallback_reason + "`")
+    var auto = many_aggs(big, dbig, 46, AUTO)
+    expect(auto.device == GPU, "AUTO runs it on the GPU: `" + auto.fallback_reason + "`")
+    same(auto, many_aggs(big, dbig, 46, CPU), "46 aggregates on AUTO")
     var cpu = Query(big).group_by(col("k"), groups=7).agg(sum(col("v")), count()).compute(CPU)
     expect(cpu.fallback_reason == "", "a query that never tried the GPU has no fallback reason")
     dbig.release()
@@ -545,6 +540,6 @@ def main() raises:
     test_the_apps_device_context_is_shared()
     test_an_empty_table()
     test_a_big_program_runs_in_narrow_blocks()
-    test_a_program_the_kernel_cannot_take()
+    test_the_biggest_program_runs_on_the_gpu_and_a_bigger_one_is_refused()
     test_many_groups_run_on_auto_without_scratch()
     test_a_device_failure_falls_back_on_auto()

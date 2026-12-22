@@ -277,7 +277,7 @@ def test_unsupported_joins_say_so(mx, data):
     e = err(mx, data, "SELECT count(*) FROM facts f RIGHT JOIN dims d ON f.k = d.k", ["facts", "dims"])
     assert e["message"] == "`RIGHT JOIN` is not supported yet", e
     e = err(mx, data, "SELECT count(*) FROM facts f LEFT JOIN dims d ON f.k = d.k JOIN hot h ON h.k = d.k", ["facts", "dims", "hot"])
-    assert e["message"] == "a `LEFT JOIN` together with a third table is not supported yet (F-159)", e
+    assert e["message"] == "a `LEFT JOIN` together with a third table is not supported yet (chain via a CTE: WITH step1 AS (SELECT ... FROM a LEFT JOIN b ...) SELECT ... FROM step1 JOIN c ...)", e
 
 
 @pytest.mark.parametrize("sql,message", [
