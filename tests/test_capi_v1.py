@@ -167,7 +167,7 @@ def test_build_capi_symbol_parity_and_single_library(core_lib):
         text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "161/161" in r.stdout
+    assert "162/162" in r.stdout
 
     assert ROBOT_LIB.exists()
     assert CORE_LIB.stat().st_ino == ROBOT_LIB.stat().st_ino
