@@ -207,14 +207,14 @@ Needs: F-225, F-227
 
 ## F-232 side by side with today's stack (robotics M6) [todo]
 Brief: docs/briefs/data-plane-proofs.md item 2 (approved 2026-12-21) · Needs: F-225..F-229, F-260, F-258 (or a card other than the G4) · Run on Colab, not the home PC
-- [ ] also (data-plane brief): add PyNvVideoCodec; report each tool's version and backend; state frames/s as a share of the card's hardware decoder ceiling; the F-251 loader against DALI's loader (torchcodec ships no loader: compare against a torch DataLoader over torchcodec); full, not quick, tables in docs/bench/robotics/
+- [ ] also (data-plane brief): PyNvVideoCodec (added to the harness by F-260); report each tool's version and backend; state frames/s as a share of the card's decoder ceiling, defined as raw NVDEC on the same file with no conversion or copy, all of the card's decoder engines busy; the F-251 loader against DALI's loader (torchcodec ships no loader: compare against a torch DataLoader over torchcodec); full, not quick, tables in docs/bench/robotics/
 - [ ] the whole flow (open, decode, search, export; embedding timed separately as the plugin's) against LeRobot + Polars + torchcodec scripts, same machine and data, answers equal, the ratio reported whatever it is (build/robotics/m6/bench.json)
 - [ ] owner 2026-11-13: "want to be the fastest and best" before claiming it. Head to head with the specialists, same GPU, same data, answers checked equal, every number published with its setup:
   - decode: NVIDIA DALI (GPU video reader), torchcodec, PyAV / dav1d (CPU); sparse sampling (1 frame every 0.5 s), dense runs, many files at once
   - search: FAISS (GPU flat index, exact) and LanceDB (exact and IVF), with and without metadata filters; 30k, 1M and 10M vectors
   - SQL over the episode / frame tables: DuckDB and Polars (the engine's existing scorecard rules)
   - the fused path (decode -> embed plugin on the GPU -> filter -> rank -> export, no host copy) against the best assembled stack
-  - pool past 100 hours of community LeRobot data; Linux 3090 first, the M4 when VideoToolbox lands
+  - pool past 100 hours of community LeRobot data (the committed pool is far smaller: state the hours used, no claim about 100 h until it is built); a Colab card, not the home 3090; the M4 when F-253 lands
 - [ ] where we lose, a ticket to win it; the claim waits until we lead or the gap is explained
 
 ## Robot API: easy interface, modular code, plugin model (W6-W8; design docs/design/robot-api.md, 2026-11-14)
@@ -437,7 +437,7 @@ Engine, likely real:
 - [ ] mojo `test_jobs`: "the cancels reached running jobs (2)": a cancel race that 48 cores expose
 Tests that assume the home machine:
 - [ ] test_mx_robot `test_ctrl_c_mid_decode_leaves_nothing`: the decode finishes before the signal on a fast GPU; `test_malformed_npy_vectors_are_refused_never_crash` (4): the refusal message differs (read the run's xml)
-- [ ] test_f056_step3c `test_peak_memory_of_an_external_sort_is_bounded_by_the_budget`: the 64G budget takes the pyarrow shortcut on a 176 GB machine
+- [ ] first, rerun the suites at current main: this list is from 4ef251f, before omxcore 1.0 (`tests/test_f056_step3c.py`, once listed here, no longer exists)
 - [ ] test_robot_arrow_import `test_null_vector_rows_count_their_zeros_against_the_budget` (2): `LLVM ERROR: pthread_create failed` with 8 pytest workers x 48 cores: the runtime's thread count per process, or skip under a thread cap
 - [ ] test_robot_embed (12) and robot.Dataset.embed's docstring: they need the lerobot/svla_so100_pickplace snapshot and the `meancolor` test plugin installed; they fail on setup instead of skipping when either is missing
 
@@ -488,7 +488,9 @@ Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-191, F-231 · Touches: mojo/cl
 Brief: docs/briefs/robotics-gpu-v2.md; docs/briefs/data-plane-proofs.md item 4a (approved 2026-12-21) · Needs: F-240 · Touches: new plugins/videotoolbox/ · Runs on the M4 over SSH (the pixi `robotics` env is linux-64 only: the Mac needs its own)
 - [ ] the codecs the M4's hardware decodes are checked on the machine (VTIsHardwareDecodeSupported), not assumed; pictures go back as host planes under today's contract
 - [ ] `ds.decode` and the loader use it on the M4; F-232's decode cases rerun on the M4, the host hand-off stated beside the numbers
-- [ ] C / Objective-C `omx_decoder` plugin over `VTDecompressionSession` (AV1, H.264, HEVC) for macOS arm64, matching NVDEC and `dav1d` within 3/255 on the M4 when back at the Mac
+- [ ] first slice, before the plugin (touches mojo/omxcore/robot/video/convert.mojo, decoder.mojo): the YUV to RGB kernels write on Metal. They build pointers from integers with no address space, which Metal treats as thread-private and drops silently (docs/lessons.md 2026-10-25); a test on the M4 with known planes proves the bytes arrive, NVIDIA results unchanged
+- [ ] same slice: H.264 / HEVC colour (matrix, range) reaches a plugin's conversion. `stream_colour` (av1.mojo) reads AV1 only, so a full-range or BT.709 H.264 file would convert with the defaults
+- [ ] C / Objective-C `omx_decoder` plugin over `VTDecompressionSession` (AV1, H.264, HEVC) for macOS arm64: within 3/255 of NVDEC on all three codecs, and of `dav1d` on AV1 (it decodes nothing else)
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
@@ -2504,27 +2506,29 @@ At 65a8ac9 the repo does not run on a Mac without local edits: mojo-test 39 ok /
 - [ ] measured on the M4: warm and fresh-process, SF1 and SF10, Q1 / Q6 / Q14 / Q19 + random suite, cpu vs gpu vs auto; every answer equals DuckDB; CPU speed the same
 
 ## Data plane, proven (brief docs/briefs/data-plane-proofs.md, approved 2026-12-21)
-Order: F-259 first (cheapest, can close a branch); F-260 and F-258, then F-261 and F-232 sharing Colab sessions; F-253 on the M4 in parallel, F-262 after it. Timed races never on the home PC (it hard-stops under sustained GPU load); Colab rows are reported apart from RTX 3090 rows. A loss is published with a ticket to win it, never tuned away.
+Order (plan reviewed by Carbon 2026-12-21, fixes taken): F-259 first (cheapest, can close a branch); F-260, F-258 and F-253 touch different files and can run beside it; then F-261 and F-232 sharing Colab sessions; F-262 after F-253. Timed races never on the home PC (it hard-stops under sustained GPU load); Colab rows are reported apart from RTX 3090 rows. A loss is published with a ticket to win it, never tuned away.
 
 ## F-259 the share of time to first token spent before the model, in MAX serving [todo]
 Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new scripts/bench/serving/, docs/bench/serving/ · Measure only, no engine code
-- [ ] one vision-language model MAX already serves, at 1, 8 and 32 concurrent requests, small and large images: time to first token split into fetch, decode, resize, model (MAX's own counters if the installed version has them; `maxserve.media.image_decode_ms` was seen in the v26.7 docs, the repo pins 26.6: check the names first)
-- [ ] a table per model, image size and concurrency, with versions and the machine, in docs/bench/serving/, published whichever way it falls
+- [ ] timers: the installed 26.6 has no image-decode counter, so a launcher wraps MAX's own functions in the API process, per request: fetch (URL or base64 to bytes), decode (PIL load), preprocess (resize and patches), tokenizer rest, then submit to first token (queue wait + vision + prefill). The wrapped parts add up to the server's time to first token within 5%, and the run without the wrappers shows the same time to first token within noise
+- [ ] one vision-language model MAX serves with resizing to the image's own size (Qwen2.5-VL), on one Colab card, at 1, 8 and 32 concurrent requests, small and large JPEGs. Every request's image is unique (no vision or prefix cache hits). Images go in as base64, so network fetch is out of the share by design; a second model with a fixed input size only if the verdict is close to 15%
+- [ ] a table per model, image size and concurrency (median and p95, share of decode + resize; queue wait shown apart, since it hides the share at 8 and 32), with versions, the machine and its CPU count, in docs/bench/serving/, published whichever way it falls
 - [ ] the verdict: if decode + resize is under 15% at all three levels, the branch is closed in the write-up; at 15% or more, a draft brief for the on-device image path (its bar: saves at least half of decode + resize at p95, no Apple-only copy)
 
 ## F-260 the robotics race harness made fair before the full run [todo]
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: scripts/bench/robotics/
 - [ ] `fused.py`: the competitor stack opens its torchcodec decoder outside the timed loop, as `decode.py` does
-- [ ] `loader.py` (new, in `run_all.py`): the F-251 loader against DALI's loader and a torch DataLoader over torchcodec, same batches, answers checked equal
-- [ ] the engine's fused path either takes the vectors on the device or the host copy at `fused.py:130` is reported as such in the table (no "no host copy" claim while it is there)
+- [ ] `loader.py` (new, in `run_all.py`): the F-251 loader against DALI's loader and a torch DataLoader over torchcodec, the same fixed frame indices in the same order (no shuffle), frames within 3/255
+- [ ] the engine's fused path passes the GPU vectors straight to `VectorIndex.add_rows` (it takes CUDA tensors since F-245) instead of `vec.cpu().numpy()` at `fused.py:130`
+- [ ] PyNvVideoCodec is in the robotics env and a tool in `decode.py`
 - [ ] `sql.py` times result materialisation the same way for every engine
-- [ ] `run_all.py --quick` runs end to end from this checkout (the Python package now lives in `python/omxcore/robot/`)
+- [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
-- [ ] SF10 (SF100 where the card's memory allows) on one card, the typed Parquet from `omxlabs/omxcore-benchmarks`, answers equal to DuckDB, median of 3, a per-query table, each engine in its recommended setup with versions
-- [ ] resident times and cold times (Parquet on disk to answer, fresh process, kernel compilation included) side by side
-- [ ] a query an engine cannot run is "not supported"; the geometric mean covers only queries every engine ran, with the count beside it; a CPU fallback is labelled
+- [ ] SF10 on one card; SF100 only on a G4 or H100 (the A100 spills, docs/bench/STATUS.md), and those cards need the owner's yes; the typed Parquet from `omxlabs/omxcore-benchmarks`, answers equal to DuckDB, median of 3, a per-query table, each engine in its recommended setup with versions
+- [ ] resident times and cold times (Parquet on disk to answer, fresh process, kernel compilation included, compiled-kernel caches emptied, the file in the page cache for every engine) side by side
+- [ ] a query an engine cannot run is "not supported"; geometric means are pairwise (omxcore against each engine, over the queries both ran) plus one over the queries all ran, each with its count; a CPU fallback counts as "not supported" (Polars run with `raise_on_fail=True`, Sirius's log checked)
 - [ ] stop line: if omxcore trails Sirius by more than 25% (geometric mean), the write-up says the kernels are the problem
 - [ ] a section in docs/bench/STATUS.md beside the DuckDB one; the README headline adds GPU engines only for what was measured
 
@@ -2532,4 +2536,5 @@ Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other 
 Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: include/omxcore_robot.h (decoder section), mojo/omxcore/robot/video/decoder.mojo, plugins/videotoolbox/, docs/c-api.md
 - [ ] the `omx_decoder` contract reads pictures a plugin leaves in device memory (`on_device = 1`, refused today); NVDEC and dav1d unchanged (their tests pass as before)
 - [ ] the VideoToolbox plugin hands IOSurface-backed frames to the Metal kernels; whether a host copy remains (the SQL Metal path and MAX's DeviceContext are separate today) is measured and written down as a finding
+- [ ] 4b timed against 4a (F-253's host hand-off) on the same files
 - [ ] stop line: if Apple needs a copy NVIDIA does not, that is published, not hidden
