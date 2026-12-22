@@ -381,6 +381,23 @@ def compare(ref_path: str, got_path: str) -> dict:
             "why": "" if bad == 0 else f"{bad} of {len(a)} frames past {MAD_LIMIT}/255 (max {mad.max():.2f})"}
 
 
+def ceilings(cases: list, quick: bool) -> dict:
+    """The raw decoder rate for each dataset's video (ceiling.py), or why there is none."""
+    import ceiling
+    out = {}
+    for w in cases:
+        if w["dataset"] in out:
+            continue
+        try:
+            if not ceiling.TOOL.exists():
+                raise RuntimeError("build/nvdec_ceiling is not built (scripts/mojo_build.sh mojo/tools/nvdec_ceiling.mojo build/nvdec_ceiling)")
+            out[w["dataset"]] = ceiling.ceiling(w["file_rows"][0][0], 2.0 if quick else 4.0)
+        except Exception as e:
+            out[w["dataset"]] = {"error": str(e)[:300]}
+        print(f"[decode] ceiling {w['dataset']}: {out[w['dataset']]}", flush=True)
+    return out
+
+
 def main():
     a = C.parse_args()
     tools = [t for t in (a.tools.split(",") if a.tools else DEFAULT_TOOLS)]
@@ -389,6 +406,7 @@ def main():
     payload = C.start_payload("decode", a.quick, a.require_quiet)
     cases = workloads(a.quick)
     payload["cases"], rows, notes = [], [], []
+    payload["ceiling"] = ceilings(cases, a.quick)
     for w in cases:
         cfg = dict(w, quick=a.quick, repeats=a.repeats)
         res = {}
@@ -408,23 +426,29 @@ def main():
             else:
                 r["check"] = compare(ref["answer"], r["answer"])
         n = len(w["rows"])
+        top = payload["ceiling"][w["dataset"]].get("frames_s")
         for t in tools:
             r = res[t]
             ok = r["check"]["equal"]
             ms = r["time"]["median_ms"] if ok else None
             rows.append([w["case"], f"{n} frames / {w['files']} files", t, C.fmt_time(r["time"]) if ok else "-",
-                         f"{n / ms * 1e3:,.0f}" if ms else "-", r.get("first_call_ms", "-"),
+                         f"{n / ms * 1e3:,.0f}" if ms else "-", f"{n / ms * 1e5 / top:.0f}%" if ms and top else "-", r.get("first_call_ms", "-"),
                          r["check"].get("max_mad", "-") if ok else r["check"]["why"][:120]])
         payload["cases"].append({"case": w["case"], "dataset": w["dataset"], "camera": w["camera"], "frames": n,
                                  "files": w["files"], "results": {t: {k: v for k, v in r.items()} for t, r in res.items()}})
     payload["state_after"] = C.machine_state()
+    for ds, c in payload["ceiling"].items():
+        notes.append(f"the decoder's ceiling for {ds}: " + (c["error"] if "error" in c else
+                     f"{c['frames_s']:,} pictures/s with {c['sessions']} sessions at once ({c['one_session']:,} with one)") )
+    notes.append("the ceiling is raw NVDEC on one of the case's files, no conversion or copy (ceiling.py); a sparse case must decode more "
+                 "pictures than it returns, so its share understates how busy the decoder is; pyav runs on the CPU, its share only compares")
     notes += ["frames/s = frames / warm median; first_call = opening decoders (and DALI reading the files into memory) "
               "plus the first decode", f"check: per-frame mean absolute difference vs engine_device <= {MAD_LIMIT}/255 "
               f"(every frame in --quick, {CHECK_MAX_FRAMES} evenly spaced in a full run)",
               "DALI's AV1 support on Ampere: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 "
               "on the 3090; the legacy fn.readers.video refuses it ('Unhandled codec 222')"]
     C.write_report("decode", payload, rows, ["case", "work", "tool", "warm ms median (min-max)", "frames/s",
-                                              "first call ms", "max MAD / why not counted"], notes, a.quick)
+                                              "of the decoder's ceiling", "first call ms", "max MAD / why not counted"], notes, a.quick)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@
              an idle machine (it refuses to start an area while another process uses the GPU or the load average is up,
              and records the load before and after each area). Writes docs/bench/robotics/<area>.{json,md} and summary.md.
 Environment: F232_GPU (physical GPU index, default 0), F232_CACHE (default ~/.cache/f232-bench), OMXCORE_ROBOT_LIB.
-Needs build/libomxcore_robot.so (scripts/build_robot_capi.sh) and, for SQL nearest-k search, build/sql_probe.
+Needs build/libomxcore_robot.so (scripts/build_robot_capi.sh) and, for SQL nearest-k search, build/sql_probe;
+for the decoder's ceiling, build/nvdec_ceiling (both with scripts/mojo_build.sh).
 """
 from __future__ import annotations
 
