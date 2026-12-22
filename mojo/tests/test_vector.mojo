@@ -188,11 +188,64 @@ def edge_cases() raises:
     print("ok edge cases")
 
 
+def many(kind: String, n: Int) raises:
+    """F-270: over 65,536 scores the GPU sorts only those at or above the k-th best of every 64th: the shapes that could go wrong
+    are all scores equal, scores that rise or fall with the row, the best rows all off or all on the sample, and few rows passing.
+    The CPU path (checked by brute force above) and the plain expected ids are the reference."""
+    var rng = Rng(11)
+    var dim = 2
+    var data = List[Float32](capacity=n * dim)
+    var groups = List[Int](capacity=n)
+    for r in range(n):
+        var v = 0
+        if kind == "random":
+            v = rng.int(-4000000, 4000000)
+        elif kind == "few values":
+            v = rng.int(0, 3)
+        elif kind == "rising":
+            v = r
+        elif kind == "falling":
+            v = n - r
+        elif kind == "best off the sample":
+            v = 1000 + r % 64 if r % 64 != 0 else -r
+        elif kind == "best on the sample":
+            v = 1000 + r if r % 64 == 0 else -r
+        data.append(Float32(v))                      # "equal": all 0
+        data.append(1)
+        groups.append(r // 3)
+    var idx = VectorIndex(dim)
+    idx.add_rows(data, groups)
+    idx.build(use_gpu=True)
+    if not idx.on_gpu():
+        return
+    var q: List[Float32] = [1, 0]
+    for every in [1, 2, 10, 1000, n]:                # which rows pass: all, half, a tenth, a thousandth, only row 0
+        var ok = List[Bool](length=n, fill=False)
+        for r in range(n):
+            ok[r] = r % every == 0 if every == 1 or every == n else (r * 2654435761 >> 7) % every == 0
+        var bm = bitmap(ok) if every > 1 else List[UInt8]()
+        for k in [1, 10, 100, 512]:
+            for unit in [VEC_ROWS, VEC_GROUP_MAX]:
+                var a = idx.search(q, k, unit, keep=bm, device=1)
+                var b = idx.search(q, k, unit, keep=bm, device=0)
+                var what = kind + " n=" + String(n) + " 1 in " + String(every) + " k=" + String(k) + " unit " + String(unit)
+                same(ids(a), ids(b), what)
+                for i in range(len(a)):
+                    expect(a[i].score == b[i].score, "the score, " + what)
+    if kind == "equal":
+        same(ids(idx.search(q, 3, VEC_ROWS, device=1)), [0, 1, 2], "all equal: the lowest ids")
+    print("ok many", kind, n)
+
+
 def main() raises:
     edge_cases()
     run(12, 9, 48, 1)              # small: one tile
     run(400, 13, 768, 2)           # 5,200 rows of 768: three tiles, two passes
     run(3000, 10, 64, 3)           # 30,000 rows: 15 tiles, k 512 -> two merge passes
+    for kind in ["random", "few values", "equal", "rising", "falling", "best off the sample", "best on the sample"]:
+        many(kind, 200_003)
+    many("random", 65_536)
+    many("random", 65_535)
     var empty = VectorIndex(8)
     try:
         _ = empty.search(List[Float32](length=8, fill=0), 3)

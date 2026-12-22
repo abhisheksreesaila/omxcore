@@ -22,8 +22,9 @@ arithmetic is exact (tests use small-integer vectors for that).
 
 The GPU path: one warp a row (or a group) computes the dot products with coalesced loads and a shuffle reduction,
 then an exact top-k by bitonic sorts of 2,048-entry tiles in shared memory, tile winners merged until one tile is
-left. k is at most 512. Without a GPU (or `-D MXFRAME_NO_GPU`) the CPU path computes the same answer.
+left. Over many scores only those at or above a sampled floor are sorted (F-270, `_top_hits`). k is at most 512. Without a GPU (or `-D MXFRAME_NO_GPU`) the CPU path computes the same answer.
 """
+from std.atomic import Atomic
 from std.math import ceildiv, sqrt
 from std.memory import stack_allocation
 from std.memory.alloc import unsafe_alloc
@@ -44,6 +45,8 @@ comptime VEC_MAX_K = 512
 comptime _TILE = 2048          # entries a block sorts in shared memory: 2,048 * 8 bytes = 16 KB
 comptime _BLOCK = 256          # threads a block (8 warps)
 comptime _WARP = 32
+comptime _FLOOR_STEP = 64       # the floor of a big top-k comes from one score in 64
+comptime _FLOOR_MIN = 65536     # fewer scores than this are simply sorted
 comptime _NONE_ID = Int32.MAX  # padding sorts after every real id
 comptime _KAS = AddressSpace.GLOBAL if is_apple_gpu() else AddressSpace.GENERIC
 comptime _F32P = Pointer[Float32, MutUntrackedOrigin, address_space=_KAS]
@@ -92,16 +95,25 @@ def _warp_sum(v: Float32) -> Float32:
     return x[0]
 
 
-def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, out_id_i: Int64, keep_i: Int64, gkeep_i: Int64, group_i: Int64,
+def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, keep_i: Int64, gkeep_i: Int64, group_i: Int64,
                    n_i: Int64, dim_i: Int64):
     """One warp a row: out_s[r] = dot(vecs[r], q); -inf when `keep` clears row r, when `gkeep` clears its group
-    (group[r], or r itself when `group_i` is 0: the rows are groups), or when the dot product is NaN. out_id[r] = r."""
+    (group[r], or r itself when `group_i` is 0: the rows are groups), or when the dot product is NaN. The filters come
+    first: the vector of a row they clear is never read (F-270)."""
     var n = Int(n_i)
     var dim = Int(dim_i)
     var t = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
     var r = t // _WARP
     var lane = t % _WARP
     if r >= n:
+        return
+    var out_s = _F32P(unsafe_from_address=Int(out_s_i))
+    var ok = _bit(Int(keep_i), r)
+    if ok and Int(gkeep_i) != 0:
+        ok = _bit(Int(gkeep_i), Int(_I32P(unsafe_from_address=Int(group_i))[r]) if Int(group_i) != 0 else r)
+    if not ok:                                   # the same for every lane of the warp
+        if lane == 0:
+            out_s[r] = _neg_inf()
         return
     var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
     var q = _F32P(unsafe_from_address=Int(q_i))
@@ -112,10 +124,7 @@ def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, out_id_i: Int64, k
         d += _WARP
     var s = _warp_sum(acc)
     if lane == 0:
-        var g = Int(_I32P(unsafe_from_address=Int(group_i))[r]) if Int(group_i) != 0 else r
-        var ok = _bit(Int(keep_i), r) and _bit(Int(gkeep_i), g) and s == s
-        _F32P(unsafe_from_address=Int(out_s_i))[r] = s if ok else _neg_inf()
-        _I32P(unsafe_from_address=Int(out_id_i))[r] = Int32(r)
+        out_s[r] = s if s == s else _neg_inf()
 
 
 @always_inline
@@ -128,7 +137,7 @@ def _warp_max(v: Float32) -> Float32:
     return x[0]
 
 
-def _segmax_kernel(row_s_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64, out_id_i: Int64, g_i: Int64):
+def _segmax_kernel(row_s_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64, g_i: Int64):
     """One warp a group: the max of its rows' scores (already -inf where filtered); -inf for a group with no rows."""
     var G = Int(g_i)
     var t = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
@@ -147,14 +156,15 @@ def _segmax_kernel(row_s_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64
     var m = _warp_max(best)
     if lane == 0:
         _F32P(unsafe_from_address=Int(out_s_i))[g] = m
-        _I32P(unsafe_from_address=Int(out_id_i))[g] = Int32(g)
 
 
-def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, m_i: Int64, k_i: Int64, out_s_i: Int64, out_id_i: Int64):
+def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, stride_i: Int64, m_i: Int64, k_i: Int64, out_s_i: Int64, out_id_i: Int64):
     """Block b sorts entries [b * TILE, (b + 1) * TILE) of the input in shared memory (bitonic, best first) and writes its
-    first k to out[b * k ...]. Missing entries are padding (-inf, the largest id)."""
+    first k to out[b * k ...]. Missing entries are padding (-inf, the largest id). Entry e is in_s[e * stride]; its id is
+    in_id's, or its own position when `in_id_i` is 0."""
     var m = Int(m_i)
     var k = Int(k_i)
+    var step = Int(stride_i)
     var tid = Int(thread_idx.x)
     var base = Int(block_idx.x) * _TILE
     var ss = stack_allocation[_TILE, Float32, address_space=AddressSpace.SHARED]()
@@ -164,8 +174,9 @@ def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, m_i: Int64, k_i: Int64, out
     var i = tid
     while i < _TILE:
         if base + i < m:
-            ss[i] = in_s[base + i]
-            si[i] = in_id[base + i]
+            var at = (base + i) * step
+            ss[i] = in_s[at]
+            si[i] = in_id[at] if Int(in_id_i) != 0 else Int32(at)
         else:
             ss[i] = _neg_inf()
             si[i] = _NONE_ID
@@ -199,6 +210,21 @@ def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, m_i: Int64, k_i: Int64, out
         out_s[Int(block_idx.x) * k + j] = ss[j]
         out_id[Int(block_idx.x) * k + j] = si[j]
         j += _BLOCK
+
+
+def _survivors_kernel(in_s_i: Int64, m_i: Int64, floor_i: Int64, out_s_i: Int64, out_id_i: Int64, cap_i: Int64, count_i: Int64):
+    """Appends every (score, position) at or above *floor to out, in any order; *count is how many there are, also past `cap`
+    (what does not fit is not written). -inf (filtered out) never survives."""
+    var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    if i >= Int(m_i):
+        return
+    var s = _F32P(unsafe_from_address=Int(in_s_i))[i]
+    if s < _F32P(unsafe_from_address=Int(floor_i))[0] or s == _neg_inf():
+        return
+    var at = Int(Atomic[Int32].fetch_add(_I32P(unsafe_from_address=Int(count_i)), Int32(1)))
+    if at < Int(cap_i):
+        _F32P(unsafe_from_address=Int(out_s_i))[at] = s
+        _I32P(unsafe_from_address=Int(out_id_i))[at] = Int32(i)
 
 
 comptime _ACC_DT = DType.float32 if is_apple_gpu() else DType.float64
@@ -332,7 +358,7 @@ def _gmean_kernel(vecs_i: Int64, order_i: Int64, offs_i: Int64, keep_i: Int64, o
             d2 += _WARP
 
 
-def _scores_ok_kernel(vecs_i: Int64, q_i: Int64, ok_i: Int64, out_s_i: Int64, out_id_i: Int64, n_i: Int64, dim_i: Int64):
+def _scores_ok_kernel(vecs_i: Int64, q_i: Int64, ok_i: Int64, out_s_i: Int64, n_i: Int64, dim_i: Int64):
     """One warp a group row: out_s[g] = dot(vecs[g], q) when ok[g] != 0 and score is finite, else -inf."""
     var n = Int(n_i)
     var dim = Int(dim_i)
@@ -352,7 +378,6 @@ def _scores_ok_kernel(vecs_i: Int64, q_i: Int64, ok_i: Int64, out_s_i: Int64, ou
     if lane == 0:
         var ok = _U8P(unsafe_from_address=Int(ok_i))[r] != 0 and s == s
         _F32P(unsafe_from_address=Int(out_s_i))[r] = s if ok else _neg_inf()
-        _I32P(unsafe_from_address=Int(out_id_i))[r] = Int32(r)
 
 
 # ---- the device side -----------------------------------------------------------------------------------------------
@@ -997,6 +1022,81 @@ def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
         raise Error(NO_GPU_MESSAGE)
 
 
+def _tiles(ctx: DeviceContext, in_s: Int, in_id: Int, stride: Int, m: Int, k: Int) raises -> Tuple[DeviceBuffer[DType.float32], DeviceBuffer[DType.int32]]:
+    """The k best of m entries, best first, on the device (k values, padded): tiles of 2,048 sorted in shared memory, the winners
+    merged until one tile is left. The caller keeps the input alive until the device has run (or been waited for)."""
+    var kk = min(k, _TILE)
+    var tiles = ceildiv(m, _TILE)
+    var cs = ctx.enqueue_create_buffer[DType.float32](tiles * kk)
+    var ci = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
+    ctx.enqueue_function[_tile_topk_kernel](Int64(in_s), Int64(in_id), Int64(stride), Int64(m), Int64(kk),
+        Int64(Int(cs.unsafe_ptr())), Int64(Int(ci.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK)
+    while tiles > 1:
+        var cm = tiles * kk
+        tiles = ceildiv(cm, _TILE)
+        var ns = ctx.enqueue_create_buffer[DType.float32](tiles * kk)
+        var ni = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
+        ctx.enqueue_function[_tile_topk_kernel](Int64(Int(cs.unsafe_ptr())), Int64(Int(ci.unsafe_ptr())), Int64(1), Int64(cm), Int64(kk),
+            Int64(Int(ns.unsafe_ptr())), Int64(Int(ni.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK)
+        cs = ns^
+        ci = ni^
+    return (cs^, ci^)
+
+
+def _sorted_hits(ctx: DeviceContext, scores: Int, ids: Int, m: Int, k: Int) raises -> List[Hit]:
+    """The k best of m entries by `_tiles`, on the host (`ids` 0: the id is the position); -inf and NaN never answer. Waits for the device."""
+    var top = _tiles(ctx, scores, ids, 1, m, k)
+    var kk = min(k, _TILE)
+    var hs = List[Float32](length=kk, fill=0)
+    var hi = List[Int32](length=kk, fill=0)
+    ctx.enqueue_copy(dst_ptr=hs.unsafe_ptr(), src_buf=top[0])
+    ctx.enqueue_copy(dst_ptr=hi.unsafe_ptr(), src_buf=top[1])
+    ctx.synchronize()
+    _ = top^
+    var out = List[Hit]()
+    var ninf = _neg_inf()
+    for j in range(kk):
+        if hs[j] == ninf or hs[j] != hs[j] or hi[j] == _NONE_ID:
+            break
+        out.append(Hit(Int(hi[j]), hs[j]))
+    return out^
+
+
+def _top_hits(ctx: DeviceContext, scores: Int, m: Int, k: Int) raises -> List[Hit]:
+    """The k best of the m scores at device address `scores` (the id is the position), best first, ties to the lower id. Waits for the
+    device: everything queued before it has run when it returns.
+
+    Many scores (F-270): the k-th best of every 64th one is a floor the k-th best of all cannot be under, so only the scores at or
+    above it are sorted, about 64 k of them. When more than half of all survive (ties, mostly), everything is sorted as before."""
+    if m <= 0:
+        return List[Hit]()
+    comptime if not is_apple_gpu():                # atomics in a kernel are not proven on Metal
+        if m >= _FLOOR_MIN and k <= _TILE and k * _FLOOR_STEP * 2 <= m:
+            var fl = _tiles(ctx, scores, 0, _FLOOR_STEP, ceildiv(m, _FLOOR_STEP), k)
+            var cap = m // 2
+            var ks = ctx.enqueue_create_buffer[DType.float32](cap)
+            var ki = ctx.enqueue_create_buffer[DType.int32](cap)
+            var cb = ctx.enqueue_create_buffer[DType.int32](1)
+            ctx.enqueue_memset(cb, 0)
+            ctx.enqueue_function[_survivors_kernel](Int64(scores), Int64(m), Int64(Int(fl[0].unsafe_ptr()) + 4 * (k - 1)),
+                Int64(Int(ks.unsafe_ptr())), Int64(Int(ki.unsafe_ptr())), Int64(cap), Int64(Int(cb.unsafe_ptr())),
+                grid_dim=ceildiv(m, _BLOCK), block_dim=_BLOCK)
+            var count = List[Int32](length=1, fill=0)
+            ctx.enqueue_copy(dst_ptr=count.unsafe_ptr(), src_buf=cb)
+            ctx.synchronize()
+            _ = fl^
+            _ = cb^
+            var c = Int(count[0])
+            if c == 0:
+                return List[Hit]()
+            if c <= cap:
+                var hits = _sorted_hits(ctx, Int(ks.unsafe_ptr()), Int(ki.unsafe_ptr()), c, k)
+                _ = ks^
+                _ = ki^
+                return hits^
+    return _sorted_hits(ctx, scores, 0, m, k)
+
+
 def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8],
                   group_a: Int, order_a: Int, offs_a: Int, n_groups: Int) raises -> List[Hit]:
     """The GPU search (F-225): `n` row-major float32 vectors at device address `vecs` on `ctx`'s device, each row's group id (int32) at
@@ -1016,58 +1116,30 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
         var gkeep_a = Int64(Int(gk.unsafe_ptr())) if len(gkeep) > 0 else Int64(0)
         var m = n if unit == VEC_ROWS else n_groups
         var sb = ctx.enqueue_create_buffer[DType.float32](max(m, 1))
-        var ib = ctx.enqueue_create_buffer[DType.int32](max(m, 1))
         var wpb = _BLOCK // _WARP
         var group_i = Int64(group_a)
         var q_a = Int64(Int(qb.unsafe_ptr()))
         if unit == VEC_ROWS:
-            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
+            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())),
                 keep_a, gkeep_a, group_i, Int64(n), Int64(dim), grid_dim=ceildiv(max(n, 1), wpb), block_dim=_BLOCK)
         elif unit == VEC_GROUP_MAX:
             # every row scored in parallel (filtered rows and rows of excluded groups -inf), then each group's max
             var rs = ctx.enqueue_create_buffer[DType.float32](max(n, 1))
-            var ri = ctx.enqueue_create_buffer[DType.int32](max(n, 1))
-            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(rs.unsafe_ptr())), Int64(Int(ri.unsafe_ptr())),
+            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(rs.unsafe_ptr())),
                 keep_a, gkeep_a, group_i, Int64(n), Int64(dim), grid_dim=ceildiv(max(n, 1), wpb), block_dim=_BLOCK)
             ctx.enqueue_function[_segmax_kernel](Int64(Int(rs.unsafe_ptr())), Int64(order_a), Int64(offs_a),
-                Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), Int64(m), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
+                Int64(Int(sb.unsafe_ptr())), Int64(m), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
             ctx.synchronize()
             _ = rs^
-            _ = ri^
         else:
             # the group means are the rows; keep filters groups, gkeep takes out empty and excluded ones (group id = row id)
-            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())),
+            ctx.enqueue_function[_scores_kernel](Int64(vecs), q_a, Int64(Int(sb.unsafe_ptr())),
                 keep_a, gkeep_a, Int64(0), Int64(m), Int64(dim), grid_dim=ceildiv(max(m, 1), wpb), block_dim=_BLOCK)
-        # exact top-k: tiles of 2,048 sorted in shared memory, the winners merged until one tile is left
-        var cur_s = sb^
-        var cur_i = ib^
-        var cur_m = m
-        while True:
-            var tiles = ceildiv(cur_m, _TILE)
-            var kk = min(k, _TILE)
-            var ns = ctx.enqueue_create_buffer[DType.float32](tiles * kk)
-            var ni = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
-            ctx.enqueue_function[_tile_topk_kernel](Int64(Int(cur_s.unsafe_ptr())), Int64(Int(cur_i.unsafe_ptr())), Int64(cur_m), Int64(kk),
-                Int64(Int(ns.unsafe_ptr())), Int64(Int(ni.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK)
-            cur_s = ns^
-            cur_i = ni^
-            cur_m = tiles * kk
-            if tiles == 1:
-                break
-        var hs = List[Float32](length=cur_m, fill=0)
-        var hi = List[Int32](length=cur_m, fill=0)
-        ctx.enqueue_copy(dst_ptr=hs.unsafe_ptr(), src_buf=cur_s)
-        ctx.enqueue_copy(dst_ptr=hi.unsafe_ptr(), src_buf=cur_i)
-        ctx.synchronize()
+        var out = _top_hits(ctx, Int(sb.unsafe_ptr()), m, k)
+        _ = sb^
         _ = qb^
         _ = kb^
         _ = gk^
-        var out = List[Hit]()
-        var ninf = _neg_inf()
-        for j in range(min(k, cur_m)):
-            if hs[j] == ninf or hs[j] != hs[j] or hi[j] == _NONE_ID:
-                break
-            out.append(Hit(Int(hi[j]), hs[j]))
         return out^
     else:
         raise Error(NO_GPU_MESSAGE)
@@ -1342,7 +1414,6 @@ def search_device_group_mean(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q:
         var gm_b = ctx.enqueue_create_buffer[DType.float32](n_groups * dim)
         var ok_b = ctx.enqueue_create_buffer[DType.uint8](n_groups)
         var sb = ctx.enqueue_create_buffer[DType.float32](n_groups)
-        var ib = ctx.enqueue_create_buffer[DType.int32](n_groups)
         var wpb = _BLOCK // _WARP
         ctx.enqueue_function[_gmean_kernel](
             Int64(vecs), Int64(order_a), Int64(offs_a), keep_a,
@@ -1351,43 +1422,15 @@ def search_device_group_mean(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q:
         )
         ctx.enqueue_function[_scores_ok_kernel](
             Int64(Int(gm_b.unsafe_ptr())), Int64(Int(qb.unsafe_ptr())), Int64(Int(ok_b.unsafe_ptr())),
-            Int64(Int(sb.unsafe_ptr())), Int64(Int(ib.unsafe_ptr())), Int64(n_groups), Int64(dim),
+            Int64(Int(sb.unsafe_ptr())), Int64(n_groups), Int64(dim),
             grid_dim=ceildiv(n_groups, wpb), block_dim=_BLOCK,
         )
-        var cur_s = sb^
-        var cur_i = ib^
-        var cur_m = n_groups
-        while True:
-            var tiles = ceildiv(cur_m, _TILE)
-            var kk = min(k, _TILE)
-            var ns = ctx.enqueue_create_buffer[DType.float32](tiles * kk)
-            var ni = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
-            ctx.enqueue_function[_tile_topk_kernel](
-                Int64(Int(cur_s.unsafe_ptr())), Int64(Int(cur_i.unsafe_ptr())), Int64(cur_m), Int64(kk),
-                Int64(Int(ns.unsafe_ptr())), Int64(Int(ni.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK,
-            )
-            cur_s = ns^
-            cur_i = ni^
-            cur_m = tiles * kk
-            if tiles == 1:
-                break
-        var hs = List[Float32](length=cur_m, fill=0)
-        var hi = List[Int32](length=cur_m, fill=0)
-        ctx.enqueue_copy(dst_ptr=hs.unsafe_ptr(), src_buf=cur_s)
-        ctx.enqueue_copy(dst_ptr=hi.unsafe_ptr(), src_buf=cur_i)
-        ctx.synchronize()
+        var out = _top_hits(ctx, Int(sb.unsafe_ptr()), n_groups, k)
+        _ = sb^
         _ = qb^
         _ = kb^
         _ = gm_b^
         _ = ok_b^
-        var out = List[Hit]()
-        var ninf = _neg_inf()
-        for j in range(min(k, cur_m)):
-            if hs[j] == ninf or hs[j] != hs[j] or hi[j] == _NONE_ID:
-                break
-            out.append(Hit(Int(hi[j]), hs[j]))
-        _ = hs^
-        _ = hi^
         return out^
     else:
         raise Error(NO_GPU_MESSAGE)
