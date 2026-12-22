@@ -229,6 +229,78 @@ def means() raises:
     print("ok means")
 
 
+def agree(idx: VectorIndex, q: List[Float32], what: String, keep: List[UInt8] = List[UInt8](), exclude: List[Int] = List[Int]()) raises:
+    """GPU and CPU give the same ids and scores in every unit."""
+    for k in [1, 10, 100, 512]:
+        for unit in [VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN]:
+            var a = idx.search(q, k, unit, keep=keep, exclude=exclude, device=1)
+            var b = idx.search(q, k, unit, keep=keep, exclude=exclude, device=0)
+            var w = what + " k=" + String(k) + " unit " + String(unit)
+            same(ids(a), ids(b), w)
+            for i in range(len(a)):
+                expect(a[i].score == b[i].score, "the score, " + w)
+
+
+def many_edges() raises:
+    """F-270 review: past 65,536 scores, rows and groups alike (a group a row): nothing passes, groups excluded, NaN and infinite
+    values, ties at the floor below a few better rows, and survivors exactly at, and one past, the room for them (half of all)."""
+    var n = 130_000
+    var q: List[Float32] = [1, 0]
+    var groups = List[Int](capacity=n)
+    for r in range(n):
+        groups.append(r)
+    for kind in range(4):
+        var data = List[Float32](length=n * 2, fill=1)
+        for r in range(n):
+            var v = Float32((r * 7919) % n)                   # kind 0: a permutation with NaN and infinite values in it
+            if kind == 0 and r % 1000 == 7:
+                v = Float32(from_bits=UInt32([0x7FC00000, 0x7F800000, 0xFF800000][(r // 1000) % 3]))
+            elif kind == 1:
+                v = Float32(9 if r % 5000 == 3 else (5 if r % 7 == 0 else 1))      # a few better rows, then ties on and off the sample
+            elif kind >= 2:
+                v = 1 if r < n // 2 + kind - 2 else 0         # n / 2 and n / 2 + 1 rows tie at the floor
+            data[2 * r] = v
+        var idx = VectorIndex(2)
+        idx.add_rows(data, groups)
+        idx.build(use_gpu=True)
+        if not idx.on_gpu():
+            return
+        var what = "edges " + String(kind)
+        agree(idx, q, what)
+        agree(idx, q, what + " excluded", exclude=[0, 3, 64, 5003, n - 1])
+        var none = List[UInt8](length=(n + 7) // 8, fill=0)
+        for unit in [VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN]:
+            expect(len(idx.search(q, 10, unit, keep=none, device=1)) == 0, "nothing passes: no answer")
+    print("ok edges past 65,536")
+
+
+def small_builds() raises:
+    """F-270 review: the index build's small shapes: no rows, no groups, one group, vectors under 8 wide, two appends."""
+    var e = VectorIndex(3)
+    e.build(use_gpu=True)
+    expect(len(e.search([1, 0, 0], 5)) == 0, "no rows: no answer")
+    var rng = Rng(9)
+    for dim in [1, 3, 8, 19]:
+        for grouped in [False, True]:
+            var a = List[Float32]()
+            for _ in range(500 * dim):
+                a.append(Float32(rng.int(-50, 50)))
+            var idx = VectorIndex(dim)
+            var p = UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(a.unsafe_ptr()))
+            idx.add_rows_from(p, 200, List[Int](length=200 if grouped else 0, fill=0))
+            idx.add_rows_from(p + 200 * dim, 300, List[Int](length=300 if grouped else 0, fill=0))
+            for i in range(500 * dim):
+                expect(idx.data[i] == a[i], "two appends keep every value")
+            _ = a^
+            idx.build(use_gpu=True)
+            var q = List[Float32](length=dim, fill=1)
+            if idx.on_gpu():
+                same(ids(idx.search(q, 20, device=1)), ids(idx.search(q, 20, device=0)), "small build dim " + String(dim))
+            if grouped:
+                expect(idx.n_groups == 1 and len(idx.search(q, 5, VEC_GROUP_MEAN, device=0)) == 1, "one group")
+    print("ok small builds")
+
+
 def many(kind: String, n: Int) raises:
     """F-270: over 65,536 scores the GPU sorts only those at or above the k-th best of every 64th: the shapes that could go wrong
     are all scores equal, scores that rise or fall with the row, the best rows all off or all on the sample, and few rows passing.
@@ -284,6 +356,8 @@ def main() raises:
     run(400, 13, 768, 2)           # 5,200 rows of 768: three tiles, two passes
     run(3000, 10, 64, 3)           # 30,000 rows: 15 tiles, k 512 -> two merge passes
     means()
+    small_builds()
+    many_edges()
     for kind in ["random", "few values", "equal", "rising", "falling", "best off the sample", "best on the sample"]:
         many(kind, 200_003)
     many("random", 65_536)

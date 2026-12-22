@@ -1121,7 +1121,8 @@ def _top_hits(ctx: DeviceContext, scores: Int, m: Int, k: Int) raises -> List[Hi
 
     Many scores (F-270): the k-th best of every 64th one is a floor the k-th best of all cannot be under, so only the scores at or
     above it are sorted, about 64 k of them. When more than half of all survive (ties, mostly), everything is sorted as before."""
-    if m <= 0:
+    if m <= 0 or k < 1:
+        ctx.synchronize()
         return List[Hit]()
     comptime if not is_apple_gpu():                # atomics in a kernel are not proven on Metal
         if m >= _FLOOR_MIN and k <= _TILE and k * _FLOOR_STEP * 2 <= m:
@@ -1157,6 +1158,11 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
     keeps alive. VEC_GROUP_MEAN takes the n vectors as the groups (group_a 0). Same units, filters and ties as `search_host`."""
     check_query(q)
     comptime if HAS_GPU:
+        var ids = n_groups if unit == VEC_GROUP_MAX else n
+        if k < 1 or n <= 0 or ids <= 0:
+            return List[Hit]()
+        if n >= Int(_NONE_ID) or ids >= Int(_NONE_ID):
+            raise Error("a GPU search takes fewer than 2^31 - 1 rows, not " + String(max(n, ids)))
         var qb = ctx.enqueue_create_buffer[DType.float32](dim)
         ctx.enqueue_copy(dst_buf=qb, src_ptr=q.unsafe_ptr())
         var kb = ctx.enqueue_create_buffer[DType.uint8](max(len(keep), 1))
