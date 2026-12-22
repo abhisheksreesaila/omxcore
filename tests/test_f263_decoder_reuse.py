@@ -89,7 +89,9 @@ def test_two_kinds_of_file_share_16_decoders(many):
                     assert clips._mad(got, refs[cam]).max() <= 3.0
                     assert ds.decoders_open == 16
                     made.append(ds.decoders_made)
-            assert made == [16, 17, 17, 17, 17, 17]
+            # a card with E > 1 engines decodes 2E files side by side (F-269): that many of the second kind are at work at once
+            assert made[0] == 16 and made[1:] == [made[1]] * 5
+            assert made[1] == 17 or made[1] in (20, 22, 24, 26, 28, 30, 32)
 
 
 def damage(mp4: Path):

@@ -31,7 +31,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, OpenDecoders, engine_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, engine_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -179,7 +179,7 @@ struct LoaderBatch(Movable):
 
 # ---- isolated decoder pool (owned by worker or sync loader; zero shared mutable state with Dataset) -------------------
 
-struct _DecoderPool(Movable):
+struct _DecoderPool(DecoderSource, Movable):
     var repo: String
     var trust: FileTrust
     var cameras: List[String]
@@ -258,8 +258,8 @@ struct _DecoderPool(Movable):
             which.append(idx)
         return (files^, which^)
 
-    def open_decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
-        var kept = self._open.find(path)
+    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> _DecP:
+        var kept = self._open.find(path, part)
         if kept:
             return kept.value()
         self.trust.check(path)
@@ -268,10 +268,20 @@ struct _DecoderPool(Movable):
         try:
             var dec = self._new_decoder(rp, ctx)
             close_quietly(f)
-            return self._open.keep(path, dec^)
+            return self._open.keep(path, dec^, part)
         except e:
             close_quietly(f)
             raise reword(e, rp, path)
+
+    def nvdec_engines(mut self, d: FrameDecoder) -> Int:
+        return self._open.engines(d)
+
+    def decoders_at_once(self) -> Int:
+        return self.max_decoders
+
+    def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
+        return fail(OMX_E_FORMAT, "loader: `" + path + "` holds " + String(have_w) + "x" + String(have_h) + " pictures, expected " +
+                    String(w) + "x" + String(h) + " for `" + camera + "`")
 
     def _new_decoder(self, rp: String, ctx: DeviceContext) raises -> FrameDecoder:
         try:
@@ -657,12 +667,14 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
     if len(files[0]) == 1:
         var d = dec.open_decoder(files[0][0], ctx)
         var d_gpu = on_gpu(d[].ctx)
+        if gpu and n * frame <= ws_budget and splits_a_file(d[], n):
+            var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
+            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx)
+            return whole^
         var room = min(ws_budget, memory_budget(d[].ctx)) if (d_gpu and not gpu) else ws_budget
         var buf = d[].frames_within(at, room)
         if d[].height() != src_h or d[].width() != src_w:
-            raise fail(OMX_E_FORMAT, "loader: `" + files[0][0] + "` holds " + String(d[].width()) + "x" +
-                       String(d[].height()) + " pictures, expected " + String(src_w) + "x" + String(src_h) +
-                       " for `" + cam_name + "`")
+            raise dec.size_error(files[0][0], cam_name, d[].width(), d[].height(), src_w, src_h)
         if d_gpu and not gpu:
             var host_out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
             d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host_out.unsafe_ptr())),
@@ -673,7 +685,8 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    for j in range(len(files[0])):
+    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx) if gpu else 0
+    for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
         var ts = List[Float64]()
         var slots = List[Int]()
         for i in range(n):
@@ -687,9 +700,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
             sub_room = min(sub_room, memory_budget(d[].ctx))
         var buf = d[].frames_within(ts, sub_room)
         if d[].height() != src_h or d[].width() != src_w:
-            raise fail(OMX_E_FORMAT, "loader: `" + files[0][j] + "` holds " + String(d[].width()) + "x" +
-                       String(d[].height()) + " pictures, expected " + String(src_w) + "x" + String(src_h) +
-                       " for `" + cam_name + "`")
+            raise dec.size_error(files[0][j], cam_name, d[].width(), d[].height(), src_w, src_h)
         if gpu:
             for q in range(len(slots)):
                 var dst_sub = out.create_sub_buffer[DType.uint8](slots[q] * frame, frame)

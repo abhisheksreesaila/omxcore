@@ -9,6 +9,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.robot.video.mp4 import open_mp4_video
 from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available
 from omxcore.robot.video.decode import decode_frames
+from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side
 from omxcore.robot.video.convert import nv12_to_rgb_kernel
 
 
@@ -174,6 +175,108 @@ def test_decode(path: String, ctx: DeviceContext) raises:
     print("ok decode (seeks", dec.seeks, "samples fed", dec.fed, ")")
 
 
+struct Counting(DecoderSource):
+    """Decoders kept as a dataset keeps them, counting how many are in the middle of a batch whenever one more is asked for."""
+    var open: OpenDecoders
+    var limit: Int
+    var most: Int                # with the one about to start
+
+    def __init__(out self, limit: Int):
+        self.open = OpenDecoders(limit)
+        self.limit = limit
+        self.most = 0
+
+    def busy(self) -> Int:
+        var n = 0
+        for a in self.open._dec:
+            n += Int(UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[].busy())
+        return n
+
+    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+        self.most = max(self.most, self.busy() + 1)
+        var d = self.open.find(path, part)
+        if d:
+            return d.value()
+        return self.open.keep(path, FrameDecoder(path, ctx), part)
+
+    def nvdec_engines(mut self, d: FrameDecoder) -> Int:
+        return self.open.engines(d)
+
+    def decoders_at_once(self) -> Int:
+        return self.limit
+
+    def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
+        return Error("another size")
+
+
+def test_side_by_side(path: String, ctx: DeviceContext) raises:
+    """F-269: with several engines, several decoders have a batch under way at the same time (counted; this card's own number of engines
+    does not matter), and every frame is the one a decoder alone gives, whatever the number of engines, files and decoders kept."""
+    var alone = VideoDecoder(path, ctx)
+    var h = alone.height()
+    var w = alone.width()
+    var size = 3 * h * w
+    # one file under six names, rows of all of them mixed, dense and scattered, some repeated
+    var names = List[String]()
+    for i in range(6):
+        names.append(path.replace("/chunk-000/", "/" * (i + 1) + "chunk-000/"))
+    var which = List[Int]()
+    var at = List[Float64]()
+    for i in range(90):
+        which.append((i * 5) % 6)
+        at.append(Float64((i * 37) % 700) / 30.0 + 0.01)
+    var want = _host(ctx, alone.frames(at), len(at) * size)
+    var files = (names^, which^)
+    # (engines, decoders kept, how many must be at work together)
+    var cases: List[List[Int]] = [[1, 16, 1], [3, 16, 6], [4, 3, 3], [2, 2, 2], [0, 16, 0]]
+    for c in cases:
+        var src = Counting(c[1])
+        for round in range(2):                            # the second with the decoders the first left
+            var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+            expect(frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, c[0]) == 6, "side by side: every file done")
+            expect(_same(_host(ctx, buf, len(at) * size), want), "side by side: the frames of one decoder alone")
+        expect(c[2] == 0 or src.most == c[2], "side by side: " + String(src.most) + " decoders at work together, not " + String(c[2]))
+        expect(src.busy() == 0 and len(src.open) <= c[1], "side by side: none left at work, no more kept than allowed")
+
+    # one long file: parts on several decoders, cut at keyframes (no picture is decoded twice), rows in any order
+    var ts = List[Float64]()
+    for i in range(300):
+        ts.append(Float64((i * 7) % 300) / 30.0 + 0.01)
+    var fed0 = alone.fed
+    var long = _host(ctx, alone.frames(ts), len(ts) * size)
+    var fed = alone.fed - fed0
+    var one = (List[String](length=1, fill=path), List[Int](length=len(ts), fill=0))
+    var src = Counting(16)
+    var buf = ctx.enqueue_create_buffer[DType.uint8](len(ts) * size)
+    _ = frames_side_by_side(src, one, ts, "cam", h, w, buf, ctx, 4)
+    expect(_same(_host(ctx, buf, len(ts) * size), long), "one file on four decoders: the same frames")
+    expect(src.most == 4 and len(src.open) == 4, "one file on four decoders: " + String(src.most) + " at work together")
+    var sent = 0
+    for a in src.open._dec:
+        sent += UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[].fed()
+    expect(sent == fed, "one file on four decoders: " + String(sent) + " samples sent, one alone sends " + String(fed))
+
+    # a file that fails while others are at work: the error comes out, nothing stays at work, and the next call is right
+    buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+    var bad = at.copy()
+    bad[89] = 1e9
+    var refused = False
+    try:
+        _ = frames_side_by_side(src, files, bad, "cam", h, w, buf, ctx, 4)
+    except e:
+        refused = "past the end" in String(e)
+    expect(refused and src.busy() == 0, "side by side: a time past the end raises and leaves nothing at work")
+    _ = frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, 4)
+    expect(_same(_host(ctx, buf, len(at) * size), want), "side by side: right again after a refused call")
+    refused = False
+    try:
+        _ = frames_side_by_side(src, files, at, "cam", h, w - 2, buf, ctx, 4)
+    except e:
+        refused = "another size" in String(e)
+    expect(refused and src.busy() == 0, "side by side: pictures of another size are refused")
+    print("ok side by side (", src.open.made(), "decoders made )")
+
+
 def main() raises:
     var path = _so100()
     if not exists(path):
@@ -186,3 +289,4 @@ def main() raises:
     var ctx = DeviceContext()
     test_kernel(ctx)
     test_decode(path, ctx)
+    test_side_by_side(path, ctx)

@@ -35,7 +35,7 @@ from ..gpu import gpu_budget, human_bytes
 from ..query import AUTO
 from ..asof import asof_windows, ASOF_NEAREST
 from .trust import FileTrust, reword, close_quietly
-from .video.decoder import FrameDecoder, OpenDecoders, check_decoder_name, memory_budget
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
 from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
 from .plugins import plugin_call_begin, plugin_call_end, plugin_check
 
@@ -228,7 +228,7 @@ struct OwnSource(Movable):
         _ = len(eps)
 
 
-struct Dataset(Movable):
+struct Dataset(DecoderSource, Movable):
     var root: String
     var repo: String                 # the folder's name
     var version: String              # info.json's codebase_version (v3.x)
@@ -571,10 +571,22 @@ struct Dataset(Movable):
         Hugging Face repo's blobs). A path that does not resolve passes (opening the file then says it is missing)."""
         self.trust.check(path)
 
-    def _decoder(mut self, path: String, ctx: DeviceContext) raises -> _DecP:
+    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> _DecP:
+        return self._decoder(path, ctx, part)
+
+    def nvdec_engines(mut self, d: FrameDecoder) -> Int:
+        return self._open.engines(d)
+
+    def decoders_at_once(self) -> Int:
+        return self.max_decoders
+
+    def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
+        return _size_error(path, camera, have_w, have_h, w, h)
+
+    def _decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> _DecP:
         """The kept decoder of `path`, or a new one (another file gives its decoder up first when `max_decoders` have one: `OpenDecoders`)."""
         self._open.limit = self.max_decoders
-        var kept = self._open.find(path)
+        var kept = self._open.find(path, part)
         if kept:
             return kept.value()
         self.check_inside(path)
@@ -583,7 +595,7 @@ struct Dataset(Movable):
         try:
             var dec = FrameDecoder(rp, ctx, self.decoder)
             close_quietly(f)                             # (the decoder keeps its own mapping of the file)
-            return self._open.keep(path, dec^)
+            return self._open.keep(path, dec^, part)
         except e:
             close_quietly(f)
             raise reword(e, rp, path)
@@ -623,10 +635,14 @@ def _time_in_file(ds: Dataset, camera: String, episode: Int, t: Float64) raises 
     return span[0] + min(max(t, 0.0), room)
 
 
+def _size_error(path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
+    return fail(OMX_E_FORMAT, "frames: `" + path + "` holds " + String(have_w) + "x" + String(have_h) + " pictures, `" + camera + "` is " +
+                String(w) + "x" + String(h) + " (the reader's stated size, or the call's first file): one call returns frames of one size")
+
+
 def _same_size(d: _DecP, path: String, camera: String, h: Int, w: Int) raises:
     if d[].width() != w or d[].height() != h:
-        raise fail(OMX_E_FORMAT, "frames: `" + path + "` holds " + String(d[].width()) + "x" + String(d[].height()) + " pictures, `" + camera + "` is " +
-                    String(w) + "x" + String(h) + " (the reader's stated size, or the call's first file): one call returns frames of one size")
+        raise _size_error(path, camera, d[].width(), d[].height(), w, h)
 
 
 def frames(mut ds: Dataset, episode: Int, times: List[Float64], camera: String, ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
@@ -708,11 +724,16 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
                           frames_that_fit(files, hw, room))
     if len(files[0]) == 1:
         var d = ds._decoder(files[0][0], ctx)
+        if splits_a_file(d[], n):
+            var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
+            _ = frames_side_by_side(ds, files, at, camera, h, w, whole, ctx)
+            return whole^
         var buf = d[].frames_within(at, room)
         _same_size(d, files[0][0], camera, h, w)
         return buf^
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    for j in range(len(files[0])):
+    var done = frames_side_by_side(ds, files, at, camera, h, w, out, ctx) if on_gpu(ctx) else 0
+    for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
         var ts = List[Float64]()
         var slots = List[Int]()
         for i in range(n):

@@ -10,6 +10,8 @@ cache is warm after the warm-up run):
   decode    1 frame every 0.5 s (mid-frame) of every selected episode, uint8 (N,3,H,W) left on the GPU
             engine: Dataset.frames_device (torch reads it zero copy)   stack: torchcodec VideoDecoder(cuda), per file,
             opened in its faster "approximate" mode; both sides open their decoders in every run
+            stack_pynv: the same stack with PyNvVideoCodec's MultiVideoDecoder (8 files at once; frame index =
+            floor(time * fps)); its decoder object is kept for the process, in its favour: making one takes ~2 s
   embed     the plugin's, the same code in both (timed separately, not in `total`): a stand-in embedder on the GPU,
             8x8 average pool of each frame -> 192-d, L2-normalised (a real model's time belongs to its plugin)
   search    nearest-k by example: rank the selected episodes by their normalised mean vector against the first one's, k 5
@@ -140,15 +142,43 @@ def flow_engine(cfg, out: Path, times: dict, keep: dict | None):
 
 
 _FAISS_RES = None
+_PYNV = None
 
 
-def flow_stack(cfg, out: Path, times: dict, keep: dict | None):
+def _decode_torchcodec(by_file, n):
+    import torch
+    from torchcodec.decoders import VideoDecoder, set_cuda_backend
+    frames = None
+    with set_cuda_backend("nvdec"):
+        for path, items in by_file.items():
+            got = VideoDecoder(path, device="cuda", seek_mode="approximate").get_frames_played_at([s for _, s in items]).data
+            if frames is None:
+                frames = torch.empty((n,) + tuple(got.shape[1:]), dtype=torch.uint8, device="cuda")
+            frames[torch.tensor([i for i, _ in items], device="cuda")] = got
+    return frames
+
+
+def _decode_pynv(by_file, n, fps):
+    global _PYNV
+    if _PYNV is None:
+        _PYNV = C.PyNvFrames()
+    want = [None] * n
+    for path, items in by_file.items():
+        for i, s in items:
+            want[i] = (path, int(np.floor(s * fps + 1e-6)))
+    return _PYNV.get(want)
+
+
+def flow_stack_pynv(cfg, out: Path, times: dict, keep: dict | None):
+    return flow_stack(cfg, out, times, keep, pynv=True)
+
+
+def flow_stack(cfg, out: Path, times: dict, keep: dict | None, pynv: bool = False):
     import torch
     import polars as pl
     import faiss
     import faiss.contrib.torch_utils  # noqa: F401  (GPU indexes take torch CUDA tensors)
     from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
-    from torchcodec.decoders import VideoDecoder, set_cuda_backend
     t = time.perf_counter()
     meta = LeRobotDatasetMetadata(cfg["dataset"], root=cfg["root"])
     t = _stage(times, "open", t)
@@ -167,13 +197,7 @@ def flow_stack(cfg, out: Path, times: dict, keep: dict | None):
         _, _, ch, fi, t0, _ = by[e]
         path = str(Path(cfg["root"]) / meta.video_path.format(video_key=cam, chunk_index=ch, file_index=fi))
         by_file.setdefault(path, []).append((i, t0 + s))
-    frames = None
-    with set_cuda_backend("nvdec"):
-        for path, items in by_file.items():
-            got = VideoDecoder(path, device="cuda", seek_mode="approximate").get_frames_played_at([s for _, s in items]).data
-            if frames is None:
-                frames = torch.empty((len(rows),) + tuple(got.shape[1:]), dtype=torch.uint8, device="cuda")
-            frames[torch.tensor([i for i, _ in items], device="cuda")] = got
+    frames = _decode_pynv(by_file, len(rows), meta.fps) if pynv else _decode_torchcodec(by_file, len(rows))
     t = _stage(times, "decode", t)
     vec = embed(frames)
     t = _stage(times, "embed (plugin)", t)
@@ -217,7 +241,24 @@ def _worker(flow, name):
     return run
 
 
-TOOLS = {"engine": _worker(flow_engine, "engine"), "stack": _worker(flow_stack, "stack")}
+TOOLS = {"engine": _worker(flow_engine, "engine"), "stack": _worker(flow_stack, "stack"),
+         "stack_pynv": _worker(flow_stack_pynv, "stack_pynv")}
+
+
+def differences(e: dict, s: dict) -> tuple:
+    """What a stack's answers `s` do not share with the engine's `e` (none: []), and the largest frame difference."""
+    why = []
+    if e["episodes"] != s["episodes"]:
+        why.append("selected episodes differ")
+    fa, fb = np.load(e["frames_path"]), np.load(s["frames_path"])
+    mad = np.abs(fa.astype(np.int16) - fb.astype(np.int16)).reshape(len(fa), -1).mean(1) if fa.shape == fb.shape else None
+    if mad is None or (mad > 3).any():
+        why.append("frames differ" if mad is None else f"{int((mad > 3).sum())} frames past 3/255")
+    if e["topk"] != s["topk"]:
+        why.append(f"top-k {e['topk']} vs {s['topk']}")
+    if e["export_sha1"] != s["export_sha1"]:
+        why.append("exported data differ")
+    return why, None if mad is None else float(mad.max())
 
 
 def main():
@@ -229,34 +270,28 @@ def main():
         res = {t: C.run_worker(Path(__file__), t, cfg) for t in TOOLS}
         for t, r in res.items():
             print(f"[fused] {ds} {t}: {r.get('error', 'ok')[:400]}", flush=True)
-        check = {"equal": False, "why": "a stack failed"}
-        if all("error" not in r for r in res.values()):
-            e, s = res["engine"]["answer"], res["stack"]["answer"]
-            why = []
-            if e["episodes"] != s["episodes"]:
-                why.append("selected episodes differ")
-            fa, fb = np.load(e["frames_path"]), np.load(s["frames_path"])
-            mad = np.abs(fa.astype(np.int16) - fb.astype(np.int16)).reshape(len(fa), -1).mean(1) if fa.shape == fb.shape else None
-            if mad is None or (mad > 3).any():
-                why.append("frames differ" if mad is None else f"{int((mad > 3).sum())} frames past 3/255")
-            if e["topk"] != s["topk"]:
-                why.append(f"top-k {e['topk']} vs {s['topk']}")
-            if e["export_sha1"] != s["export_sha1"]:
-                why.append("exported data differ")
-            check = {"equal": not why, "why": "; ".join(why) or "equal", "max_mad": None if mad is None else float(mad.max()),
-                     "topk": e["topk"], "selected": len(e["episodes"]), "frames": e["frames"]}
+        checks = {}
+        for t, r in res.items():                             # each stack against the engine; the engine's own time stands when one agrees
+            if "error" in r or "error" in res["engine"]:
+                checks[t] = {"equal": False, "why": "a stack failed"}
+                continue
+            why, mad = differences(res["engine"]["answer"], r["answer"]) if t != "engine" else ([], 0.0)
+            checks[t] = {"equal": not why, "why": "; ".join(why) or "equal", "max_mad": mad}
+        if not any(c["equal"] for t, c in checks.items() if t != "engine"):
+            checks["engine"] = {"equal": False, "why": "no stack agrees with it"}
         for t, r in res.items():
             if "error" in r:
                 rows.append([ds, t, "-", "-", "error: " + r["error"][:200]])
                 continue
+            ok = checks[t]["equal"]
             for st, v in r["stages"].items():
-                rows.append([ds, t, st, C.fmt_time(v) if check["equal"] else "-", ""])
-            rows.append([ds, t, "**total (without embed)**", C.fmt_time(r["total_ms"]) if check["equal"] else "-",
-                         check["why"]])
-        payload["datasets"].append({"dataset": ds, "plan": cfg, "check": check, "results": res})
+                rows.append([ds, t, st, C.fmt_time(v) if ok else "-", ""])
+            rows.append([ds, t, "**total (without embed)**", C.fmt_time(r["total_ms"]) if ok else "-", checks[t]["why"]])
+        payload["datasets"].append({"dataset": ds, "plan": cfg, "checks": checks, "results": res})
     payload["state_after"] = C.machine_state()
     notes += ["every run opens the dataset afresh; ms = median (min-max) over repeats after one warm-up run",
               "both sides open the dataset and its video decoders in every run; torchcodec opens in approximate mode (no scan of the file)",
+              "stack_pynv: the stack with PyNvVideoCodec 3's MultiVideoDecoder for the decode; its decoder object is kept for the process (making one takes ~2 s)",
               "export: the engine's Dataset.export (F-229) vs tests/reference/robot_ref/exporter.py for the stack; their data Parquet checked equal",
               "engine search: the index reads the vectors from GPU memory (VectorIndex.add_rows takes the CUDA tensor)"]
     C.write_report("fused", payload, rows, ["dataset", "stack", "stage", "ms median (min-max)", "check"], notes, a.quick)

@@ -647,6 +647,13 @@ struct FrameDecoder(Movable):
     def resized(self) -> Bool:
         return self._n()[].resized() if self._nv != 0 else self._p()[].resized()
 
+    def is_nvdec(self) -> Bool:
+        return self._nv != 0
+
+    def busy(self) -> Bool:
+        """In the middle of a batch (`VideoDecoder.start`)."""
+        return self._nv != 0 and self._n()[].busy()
+
     def seeks(self) -> Int:
         return self._n()[].seeks if self._nv != 0 else self._p()[].seeks
 
@@ -711,20 +718,36 @@ struct OpenDecoders(Movable, Sized):
     A pointer it returns is good until the next `find` or `keep`."""
     var limit: Int
     var _paths: List[String]
+    var _part: List[Int]         # a file decoded by several decoders at once is open once for each (0, 1, ...)
     var _dec: List[Int]          # heap FrameDecoders
     var _used: List[Int]         # when each was last asked for
     var _live: List[Bool]        # has a decoder, or gets one when it first decodes
     var _tick: Int
     var _made: Int               # NVDEC decoders created for files closed since
+    var _codecs: List[Int32]     # the codecs the driver was asked about, and
+    var _engines: List[Int]      # how many NVDEC engines decode each
 
     def __init__(out self, limit: Int):
         self.limit = limit
         self._paths = List[String]()
+        self._part = List[Int]()
         self._dec = List[Int]()
         self._used = List[Int]()
         self._live = List[Bool]()
         self._tick = 0
         self._made = 0
+        self._codecs = List[Int32]()
+        self._engines = List[Int]()
+
+    def engines(mut self, d: FrameDecoder) -> Int:
+        """How many NVDEC engines decode `d`'s codec (`VideoDecoder.engines`), asked once: the driver takes ~10 ms to answer."""
+        var codec = d._n()[].codec_id()
+        for i in range(len(self._codecs)):
+            if self._codecs[i] == codec:
+                return self._engines[i]
+        self._codecs.append(codec)
+        self._engines.append(d._n()[].engines())
+        return self._engines[len(self._engines) - 1]
 
     def __del__(deinit self):
         for i in range(len(self._dec)):
@@ -744,11 +767,11 @@ struct OpenDecoders(Movable, Sized):
             n += _decoder_at(self._dec[i])[].decoders_made()
         return n
 
-    def find(mut self, path: String) -> Optional[UnsafePointer[FrameDecoder, MutAnyOrigin]]:
+    def find(mut self, path: String, part: Int = 0) -> Optional[UnsafePointer[FrameDecoder, MutAnyOrigin]]:
         """The open file `path`, ready to decode."""
         self._tick += 1
         for i in range(len(self._paths)):
-            if self._paths[i] == path:
+            if self._part[i] == part and self._paths[i] == path:
                 var p = _decoder_at(self._dec[i])
                 self._used[i] = self._tick
                 if not self._live[i]:
@@ -759,7 +782,7 @@ struct OpenDecoders(Movable, Sized):
                 return p
         return None
 
-    def keep(mut self, path: String, var dec: FrameDecoder) -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+    def keep(mut self, path: String, var dec: FrameDecoder, part: Int = 0) -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
         """Keep `dec`, just opened for `path` (which messages then name)."""
         self._make_room(dec)
         var samples = dec.samples()
@@ -775,6 +798,7 @@ struct OpenDecoders(Movable, Sized):
         var mem = unsafe_alloc[FrameDecoder](1)
         mem.unsafe_write(dec^)
         self._paths.append(path)
+        self._part.append(part)
         self._dec.append(Int(mem))
         self._used.append(self._tick)
         self._live.append(True)
@@ -788,6 +812,8 @@ struct OpenDecoders(Movable, Sized):
         """Fewer than `limit` files with a decoder, so that `dec` may have one: the last to lose its own hands it to `dec` if it can."""
         while len(self) >= max(self.limit, 1):
             var k = self._oldest(True, dec)
+            if k < 0:
+                return                                   # every decoder is in the middle of a batch (`limit` is lower than those at work)
             ref o = _decoder_at(self._dec[k])[]
             if o._nv == 0:
                 self._close(k)
@@ -799,10 +825,10 @@ struct OpenDecoders(Movable, Sized):
             self._live[k] = False
 
     def _oldest(self, live: Bool) -> Int:
-        """The least recently used file with (`live`) or without a decoder; -1 for none."""
+        """The least recently used file with (`live`) or without a decoder, none in the middle of a batch; -1 for none."""
         var k = -1
         for i in range(len(self._dec)):
-            if self._live[i] == live and (k < 0 or self._used[i] < self._used[k]):
+            if self._live[i] == live and not _decoder_at(self._dec[i])[].busy() and (k < 0 or self._used[i] < self._used[k]):
                 k = i
         return k
 
@@ -810,7 +836,7 @@ struct OpenDecoders(Movable, Sized):
         """The same among the files whose decoder `dec` can take over, if there is one."""
         var k = -1
         for i in range(len(self._dec)):
-            if self._live[i] == live and _same_stream(dec, _decoder_at(self._dec[i])[]) and (k < 0 or self._used[i] < self._used[k]):
+            if self._live[i] == live and not _decoder_at(self._dec[i])[].busy() and _same_stream(dec, _decoder_at(self._dec[i])[]) and (k < 0 or self._used[i] < self._used[k]):
                 k = i
         return k if k >= 0 else self._oldest(live)
 
@@ -818,9 +844,148 @@ struct OpenDecoders(Movable, Sized):
         self._made += _decoder_at(self._dec[k])[].decoders_made()
         _free_decoder(self._dec[k])
         _ = self._paths.pop(k)
+        _ = self._part.pop(k)
         _ = self._dec.pop(k)
         _ = self._used.pop(k)
         _ = self._live.pop(k)
+
+
+# ---- several files at once ---------------------------------------------------------------------------------------------
+
+comptime SESSIONS_AN_ENGINE = 2          # sessions fed at the same time for each NVDEC engine of the card (measured: F-269)
+comptime PART_ROWS = 64                  # a file is split over several decoders only into parts of at least this many rows
+
+def splits_a_file(d: FrameDecoder, rows: Int) -> Bool:
+    """Can `frames_side_by_side` gain on one file: enough rows for two parts, and the built-in decoder on the GPU."""
+    return rows >= 2 * PART_ROWS and d.is_nvdec() and on_gpu(d.ctx)
+
+
+trait DecoderSource:
+    """Whoever keeps the decoders: a dataset, a loader."""
+
+    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+        """The kept decoder of `path` (the `part`-th, when several decode it at once), or a new one; the pointer is good until the next
+        call, and longer while its decoder is `busy`."""
+        ...
+
+    def nvdec_engines(mut self, d: FrameDecoder) -> Int:
+        """How many of the card's engines decode the codec of `d` (`OpenDecoders.engines`)."""
+        ...
+
+    def decoders_at_once(self) -> Int:
+        """How many decoders may be kept at once."""
+        ...
+
+    def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
+        """`path` holds pictures of another size than the call returns."""
+        ...
+
+
+def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String,
+                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0) raises -> Int:
+    """Decode row i's frame (file `files[0][files[1][i]]`, `at[i]` seconds in it) into slot i of `dst`. On a card with several NVDEC
+    engines, several sessions are fed a sample each in turn, and the driver spreads them over the engines (F-269): one a file, or, for
+    fewer files than engines, several a file, each with its own keyframe intervals. On one engine: one file after another, as more
+    sessions gain nothing there. Returns how many files it did, in order: it stops before the first one that a decoder plugin
+    decodes. `dst` is ready when it returns; no other device memory is taken for frames. `engines`: 0 asks the card."""
+    var nf = len(files[0])
+    if nf == 0:
+        return 0
+    var rows = List[List[Int]](capacity=nf)
+    for _ in range(nf):
+        rows.append(List[Int]())
+    for i in range(len(at)):
+        rows[files[1][i]].append(i)
+    var work = List[_Job]()
+    var next = 0                                          # the next file, and what is left of it to start
+    var parts = List[List[Int]]()
+    var part = 0
+    var cores = engines
+    var most = 0
+    var stop = nf
+    var base = Int(dst.unsafe_ptr())
+    var room = len(at) * 3 * h * w
+    try:
+        with ctx.push_context():
+            while True:
+                while next < stop and len(work) < max(most, 1):
+                    var d = src.open_decoder(files[0][next], ctx, part)
+                    if not d[].is_nvdec() or not on_gpu(d[].ctx):
+                        stop = next
+                        break
+                    ref nv = d[]._n()[]
+                    if most == 0:
+                        cores = cores if cores > 0 else src.nvdec_engines(d[])
+                        most = max(min(cores * SESSIONS_AN_ENGINE if cores > 1 else 1, src.decoders_at_once()), 1)
+                    if part == 0:
+                        parts = _split_rows(nv.video, rows[next], at, min(cores, most) // nf)
+                    var ts = List[Float64](capacity=len(parts[part]))
+                    for i in parts[part]:
+                        ts.append(at[i])
+                    nv.start(want_frames(nv.video, ts), parts[part], base, room, w, h)
+                    work.append(_Job(Int(d), next))
+                    part += 1
+                    if part == len(parts):
+                        next += 1
+                        part = 0
+                if len(work) == 0:
+                    break
+                var k = 0
+                while k < len(work):
+                    ref d = _decoder_at(work[k].addr)[]
+                    var more: Bool
+                    try:
+                        more = d._n()[].step()
+                    except e:
+                        if d.resized():
+                            raise src.size_error(files[0][work[k].file], camera, d.width(), d.height(), w, h)
+                        raise e^
+                    if more:
+                        k += 1
+                    else:
+                        _ = work.pop(k)
+            ctx.synchronize()
+    except e:
+        with ctx.push_context():
+            for j in work:
+                if _decoder_at(j.addr)[].busy():
+                    _ = _decoder_at(j.addr)[]._n()[].abandon()
+        raise e^
+    return stop
+
+
+@fieldwise_init
+struct _Job(Copyable, Movable):
+    """A decoder at work and the file it decodes."""
+    var addr: Int                # a heap FrameDecoder of the source, busy until its batch ends
+    var file: Int
+
+
+def _split_rows(video: Mp4Video, rows: List[Int], at: List[Float64], want: Int) raises -> List[List[Int]]:
+    """`rows` of one file in at most `want` parts of at least PART_ROWS rows, in time order, cut only where a new keyframe interval
+    starts: no picture is decoded for two parts."""
+    var n = min(want, len(rows) // PART_ROWS)
+    var out = List[List[Int]]()
+    if n <= 1:
+        out.append(rows.copy())
+        return out^
+    var ts = List[Float64](capacity=len(rows))
+    for i in rows:
+        ts.append(at[i])
+    var w = want_frames(video, ts)                        # `need`: the samples in decode order; slot / pts: the rows in pts order
+    var part = List[Int]()
+    var each = ceildiv(len(rows), n)
+    var last = -1
+    for k in range(len(w.slot)):
+        var row = rows[w.slot[k]]
+        var key = video.key_before(video.played_at(at[row]))
+        if len(part) >= each and key > last:
+            out.append(part^)
+            part = List[Int]()
+        last = max(last, key)
+        part.append(row)
+    out.append(part^)
+    return out^
 
 
 def _same_stream(a: FrameDecoder, b: FrameDecoder) -> Bool:

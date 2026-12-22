@@ -48,7 +48,7 @@ from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_t
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
 from .av1 import stream_colour
-from .plan import want_frames, seek_plan
+from .plan import Wanted, SeekPlan, want_frames, seek_plan
 from ..errors import fail, coded, budget_fail, OMX_E_ARG, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED
 
 comptime NVDEC = HAS_GPU and CompilationTarget.is_linux()
@@ -97,6 +97,8 @@ comptime _PROC_SIZE = 264             # CUVIDPROCPARAMS
 comptime _DISP_INDEX = 0              # CUVIDPARSERDISPINFO
 comptime _DISP_TIMESTAMP = 16
 comptime _PROC_OUTPUT_STREAM = 56     # CUVIDPROCPARAMS.output_stream (CUstream)
+comptime _CAPS_SIZE = 88              # CUVIDDECODECAPS: codec, chroma format, bit depth - 8 in; the rest out
+comptime _CAPS_ENGINES = 25           # nNumNVDECs (a byte)
 comptime _OUTPUT_SURFACES = 4        # pictures mapped at once: converted together, then one sync and unmap for the lot
 comptime _DISPLAY_DELAY = 2
 
@@ -162,7 +164,7 @@ struct _DecState(Movable):
     var err: String              # the first failure inside a callback ("" while none)
     var want_pts: List[Int]      # the frames this batch wants, sorted by pts
     var want_slot: List[Int]     # and the output slot each goes to
-    var filled: List[Bool]       # per slot
+    var filled: List[Bool]       # per entry of want_pts
     var out: Int                 # the output buffer's device address
     var out_len: Int             # its length in bytes: no slot is written past it
     var frame_w: Int             # the width and height each slot of the output buffer was sized for
@@ -415,7 +417,7 @@ def _on_display(user: Int, info: Int) -> Int32:
             st[].ctx.enqueue_function[nv12_to_rgb_kernel](
                 Int64(dptr), Int64(pitch), Int64(chroma), Int64(st[].out + slot * frame), Int64(w), Int64(h),
                 Int64(st[].bt709), Int64(st[].full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
-            st[].filled[slot] = True
+            st[].filled[k] = True
             k += 1
     except e:
         st[].err = coded(OMX_E_FAILED, "video: the colour conversion kernel failed: " + String(e))
@@ -462,6 +464,8 @@ struct VideoDecoder(Movable):
     var _cuda: OwnedDLHandle
     var seeks: Int               # how many times decoding (re)started at a keyframe (for tests and tuning)
     var fed: Int                 # samples sent to the decoder
+    var _plan: SeekPlan          # the samples of the batch under way (`start`)
+    var _at: Int                 # how many of them were sent; -1: no batch under way
 
     def __init__(out self, path: String, ctx: DeviceContext) raises:
         comptime if not NVDEC:
@@ -487,6 +491,8 @@ struct VideoDecoder(Movable):
         self.seeks = 0
         self.fed = 0
         self._next = -1
+        self._plan = SeekPlan()
+        self._at = -1
         self._parser = 0
         var f = open(path, "r")
         var size = file_seek(f._get_raw_fd(), 0, 2)
@@ -588,6 +594,25 @@ struct VideoDecoder(Movable):
         self._parser = 0
         self._next = -1
 
+    def codec_id(self) -> Int32:
+        """The driver's number for this file's codec (cudaVideoCodec)."""
+        return self._state()[].cuvid_codec
+
+    def engines(self) -> Int:
+        """How many of the card's NVDEC engines decode this file's codec (at least 1; 1 when the driver does not say). The CUDA context
+        is current. One session runs on one engine; the driver places each new session."""
+        var caps = _zeroed(_CAPS_SIZE)
+        caps.bitcast[Int32]()[0] = self._state()[].cuvid_codec
+        caps.bitcast[Int32]()[1] = _CHROMA_420
+        var n = 1
+        try:
+            if _sym[_Fn1](self._state()[].cuvid, "cuvidGetDecoderCaps")(Int(caps)) == 0:
+                n = max(Int(caps[_CAPS_ENGINES]), 1)
+        except:
+            pass
+        caps.free()
+        return n
+
     def _state(self) -> _State:
         return _State(unsafe_from_address=self._st)
 
@@ -645,7 +670,9 @@ struct VideoDecoder(Movable):
 
     def _seek(mut self, key: Int) raises:
         """Start decoding at keyframe `key`: the sequence header (`av1C` for AV1, Annex-B `avcC`/`hvcC` VPS/SPS/PPS for
-        H.264/HEVC) first, then the keyframe, marked as a discontinuity on the same parser. The parser may still hold up to
+        H.264/HEVC) first, then the keyframe, on the same parser. For AV1 it is not marked as a discontinuity: the parser then
+        hands out what it holds at once, and mapping a picture still being decoded waits for it, 0.03 ms a seek with nothing sent
+        meanwhile (F-269); a sequence header and a keyframe start afresh without the mark. The parser may still hold up to
         _DISPLAY_DELAY pictures from before the seek; they come out later with their own timestamps, and a picture is only ever
         matched to a wanted frame by its timestamp, so a held picture cannot land in another frame's slot (pinned by
         tests/test_robot_frames_native.py::test_hidden_frames_equal_pyav: libaom's hidden alt-ref frames, seeks in every
@@ -658,8 +685,7 @@ struct VideoDecoder(Movable):
             self._feed(key, len(self.video.annexb_config) == 0)
         else:
             if len(self.video.config) > 0:
-                self._send(Int(self.video.config.unsafe_ptr()), len(self.video.config), _PKT_DISCONTINUITY,
-                           self.video.pts[key])
+                self._send(Int(self.video.config.unsafe_ptr()), len(self.video.config), 0, self.video.pts[key])
                 _ = len(self.video.config)
             self._feed(key, len(self.video.config) == 0)
         self._next = key + 1
@@ -680,7 +706,6 @@ struct VideoDecoder(Movable):
         and call again, or use `frames_within`, which does both. (The output buffer is allocated at the stated size.)"""
         var n = len(times)
         var st = self._state()
-        st[].resized = False
         # the sample each time needs (raises for NaN or past the end before anything is decoded), sorted by pts (plan.mojo)
         var want = want_frames(self.video, times)
         var w = self.width()
@@ -688,56 +713,99 @@ struct VideoDecoder(Movable):
         var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * 3 * w * h)
         if n == 0:
             return out^
-        st[].want_pts = want.pts.copy()
-        st[].want_slot = want.slot.copy()
-        st[].filled = List[Bool](length=n, fill=False)
-        st[].out = Int(out.unsafe_ptr())
-        st[].out_len = max(n, 1) * 3 * w * h
+        var slots = List[Int](capacity=n)
+        for i in range(n):
+            slots.append(i)
+        with self.ctx.push_context():
+            self.start(want^, slots, Int(out.unsafe_ptr()), n * 3 * w * h, w, h)
+            while self.step():
+                pass
+        return out^
+
+    def busy(self) -> Bool:
+        """A batch is under way: `start` was called and `step` has not returned False or raised."""
+        return self._at >= 0
+
+    def start(mut self, var want: Wanted, slots: List[Int], dst: Int, dst_len: Int, w: Int, h: Int) raises:
+        """Begin a batch: the frame of request i (`want`, from `want_frames`) goes to slot `slots[i]` of the device memory `dst`
+        (`dst_len` bytes of 3 x h x w frames), which must live until the batch ends. Then `step` until it returns False. Between two
+        steps other decoders can be stepped (`frames_side_by_side`): the card decodes meanwhile. The CUDA context is current for both."""
+        var st = self._state()
+        st[].resized = False
+        for k in range(len(want.slot)):
+            want.slot[k] = slots[want.slot[k]]
+        st[].filled = List[Bool](length=len(want.pts), fill=False)
+        st[].out = dst
+        st[].out_len = dst_len
         st[].frame_w = w
         st[].frame_h = h
-        with self.ctx.push_context():
-            if self._parser == 0:              # a failed reset left the session without one
-                self._new_parser()
+        # decode order: the samples needed, each run started at the keyframe before it (the engine's plan)
+        self._plan = seek_plan(self.video, want.need)
+        st[].want_pts = want.pts.copy()
+        st[].want_slot = want.slot.copy()
+        self._at = 0
+        if self._parser == 0:                  # a failed reset, or a decoder handed on, left the session without one
             try:
-                # decode order: the samples needed, each run started at the keyframe before it (the engine's plan)
-                var plan = seek_plan(self.video, want.need)
-                for k in range(len(plan.sample)):
-                    if plan.seek[k]:
-                        if k > 0 and self.video.nal_length_size > 0:
-                            self._flush()      # emit DPB-held reference pictures before starting the next H.264/HEVC GOP
-                        self._seek(plan.sample[k])
-                    else:
-                        self._feed(plan.sample[k], False)
-                        self._next = plan.sample[k] + 1
-                self._flush()
-                if _unmap_all(st) == 0:
-                    raise Error(st[].err)
+                self._new_parser()
             except e:
-                # leave nothing behind: no picture mapped, no wanted list, a fresh parser for the next batch
-                st[].broken = st[].broken or not st[].resized
-                st[].want_pts = List[Int]()
-                st[].want_slot = List[Int]()
-                _ = _unmap_all(st)
-                st[].err = String()
-                st[].out = 0
-                st[].out_len = 0
-                try:
-                    self._new_parser()
-                except e2:
-                    raise Error(String(e) + " (and the decoder could not be reset: " + String(e2) + ")")
+                self._end()
                 raise e^
+
+    def step(mut self) raises -> Bool:
+        """Send the next sample of the batch, or finish it: False when every frame is in place (or on its way there on `ctx`'s stream)."""
+        var st = self._state()
+        var k = self._at
+        try:
+            if k < len(self._plan.sample):
+                var s = self._plan.sample[k]
+                if self._plan.seek[k]:
+                    if k > 0 and self.video.nal_length_size > 0:
+                        self._flush()          # emit DPB-held reference pictures before starting the next H.264/HEVC GOP
+                    self._seek(s)
+                else:
+                    self._feed(s, False)
+                    self._next = s + 1
+                self._at = k + 1
+                return True
+            self._flush()
+            if _unmap_all(st) == 0:
+                raise Error(st[].err)
+        except e:
+            var why = self.abandon()
+            raise Error(String(e) + why)
+        var n = len(st[].filled)
         var missing = 0
         for i in range(n):
             if not st[].filled[i]:
                 missing += 1
+        self._end()
+        if missing > 0:
+            st[].broken = True
+            raise fail(OMX_E_FAILED, "video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
+        return False
+
+    def abandon(mut self) -> String:
+        """Give up the batch under way and leave nothing behind: no picture mapped, no wanted list, a fresh parser for the next batch.
+        Returns what to add to the batch's error when the parser could not be made."""
+        var st = self._state()
+        st[].broken = st[].broken or not st[].resized
+        self._end()
+        _ = _unmap_all(st)
+        st[].err = String()
+        try:
+            self._new_parser()
+        except e:
+            return " (and the decoder could not be reset: " + String(e) + ")"
+        return String()
+
+    def _end(mut self):
+        var st = self._state()
         st[].want_pts = List[Int]()
         st[].want_slot = List[Int]()
         st[].out = 0
         st[].out_len = 0
-        if missing > 0:
-            st[].broken = True
-            raise fail(OMX_E_FAILED, "video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
-        return out^
+        self._plan = SeekPlan()
+        self._at = -1
 
     def frames_within(mut self, times: List[Float64], budget: Int) raises -> DeviceBuffer[DType.uint8]:
         """`frames`, refusing an output past `budget` bytes of device memory before allocating it, and asking again
