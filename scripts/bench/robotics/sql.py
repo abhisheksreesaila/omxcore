@@ -9,8 +9,8 @@ Parquet; DuckDB: CREATE TABLE ... AS read_parquet; Polars: read_parquet into Dat
             (length / fps), robot
   frames    every column of data/**/*.parquet (observation.state and action as fixed-size float lists)
   tasks     task_index, task
-then runs each query warm (repeats after a warm-up), one at a time. The engine's time is `Dataset.result(sql)` (the
-answer in its result handle, no conversion), DuckDB's `execute(sql).fetch_arrow_table()`, Polars' `LazyFrame.collect()`
+then runs each query warm (repeats after a warm-up), one at a time. The engine's time is `Dataset.sql(sql)` (the
+answer as an Arrow table), DuckDB's `execute(sql).fetch_arrow_table()`, Polars' `LazyFrame.collect()`
 on in-memory frames (its expression API, the fast path, not SQLContext). Answers are compared row for row (floats to
 1e-9 relative; nearest-k by score to 1e-5 relative: float32 dot products, ties in any order) before a time counts.
 """
@@ -129,7 +129,7 @@ def tool_engine(cfg):
         ans = _rows(ds.sql(eng, params))
 
         def run(eng=eng, params=params):
-            ds.result(eng, params).close()
+            ds.sql(eng, params)
         out[name] = {"answer": ans, "time": C.timeit(run, warmup=1, repeats=cfg["repeats"], sync=None)}
     gaps = {}
     for name, sql in GAPS:
@@ -139,7 +139,7 @@ def tool_engine(cfg):
         except Exception as e:
             gaps[name] = str(e)[:300]
     return {"open_ms": round(opened, 1), "queries": out, "gaps": gaps,
-            "setup": "omxcore.robot.native.Dataset(path) (C omx_dataset_open); time = Dataset.result(sql) (omx_dataset_sql)"}
+            "setup": "omxcore.robot.native.Dataset(path) (C omx_dataset_open); time = Dataset.sql(sql), the answer as an Arrow table"}
 
 
 def tool_duckdb(cfg):

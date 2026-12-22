@@ -56,17 +56,14 @@ def engine_lib() -> Path:
 
 
 def import_native():
-    """omxcore.robot._lib (the ctypes layer) from this checkout, through an `omxcore` link to it (as tests/conftest.py makes
-    one), so the robotics env needs no install (F-243: `omxcore.robot.native` is a deprecated alias of `_lib`)."""
+    """omxcore.robot._lib (the ctypes layer) from this checkout's python/ folder, so the robotics env needs no install
+    (F-243: `omxcore.robot.native` is a deprecated alias of `_lib`)."""
     os.environ.setdefault("OMXCORE_ROBOT_LIB", str(engine_lib()))
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import scratch
-    shim = scratch.shim_dir(ROOT, "omxcore-shim")
-    if not (shim / "omxcore").exists():
-        (shim / "omxcore").symlink_to(ROOT)
-    if str(shim) not in sys.path:
-        sys.path.insert(0, str(shim))
+    if str(ROOT / "python") not in sys.path:
+        sys.path.insert(0, str(ROOT / "python"))
     from omxcore.robot import _lib
+    if ROOT not in Path(_lib.__file__).resolve().parents:
+        raise ImportError(f"omxcore.robot comes from {_lib.__file__}, not from this checkout ({ROOT})")
     return _lib
 
 
@@ -160,7 +157,7 @@ def engine_version() -> dict:
     import hashlib
     lib = engine_lib()
     sha = _run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
-    dirty = _run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "mojo", "robot", "include"])
+    dirty = _run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "mojo", "python", "include"])
     return {"commit": sha, "engine_sources_dirty": bool(dirty), "lib": str(lib),
             "lib_sha1": hashlib.sha1(lib.read_bytes()).hexdigest()[:12]}
 

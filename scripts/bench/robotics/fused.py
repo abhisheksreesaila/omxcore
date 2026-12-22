@@ -8,7 +8,8 @@ cache is warm after the warm-up run):
   select    engine: SQL over its episodes table                stack: Polars over the metadata's episodes table
             (episodes longer than the median, a slice of the dataset by episode_index)
   decode    1 frame every 0.5 s (mid-frame) of every selected episode, uint8 (N,3,H,W) left on the GPU
-            engine: Dataset.frames_device (torch reads it zero copy)   stack: torchcodec VideoDecoder(cuda), per file
+            engine: Dataset.frames_device (torch reads it zero copy)   stack: torchcodec VideoDecoder(cuda), per file,
+            opened in its faster "approximate" mode; both sides open their decoders in every run
   embed     the plugin's, the same code in both (timed separately, not in `total`): a stand-in embedder on the GPU,
             8x8 average pool of each frame -> 192-d, L2-normalised (a real model's time belongs to its plugin)
   search    nearest-k by example: rank the selected episodes by their normalised mean vector against the first one's, k 5
@@ -124,7 +125,7 @@ def flow_engine(cfg, out: Path, times: dict, keep: dict | None):
     del frames
     f.release()
     idx = native.VectorIndex(vec.shape[1])
-    idx.add_rows(vec.cpu().numpy(), np.asarray(groups, np.int64))     # finding: no device-pointer ingestion: a host round trip
+    idx.add_rows(vec, np.asarray(groups, np.int64))          # the CUDA tensor itself: the vectors stay on the GPU (F-245)
     idx.build(gpu=True)
     ex = eps[0][0]
     ids, _ = idx.search(idx.group_vector([ex]), k=cfg["k"], unit="group_mean", exclude=[ex], device="gpu")
@@ -169,7 +170,7 @@ def flow_stack(cfg, out: Path, times: dict, keep: dict | None):
     frames = None
     with set_cuda_backend("nvdec"):
         for path, items in by_file.items():
-            got = VideoDecoder(path, device="cuda", seek_mode="exact").get_frames_played_at([s for _, s in items]).data
+            got = VideoDecoder(path, device="cuda", seek_mode="approximate").get_frames_played_at([s for _, s in items]).data
             if frames is None:
                 frames = torch.empty((len(rows),) + tuple(got.shape[1:]), dtype=torch.uint8, device="cuda")
             frames[torch.tensor([i for i, _ in items], device="cuda")] = got
@@ -255,8 +256,9 @@ def main():
         payload["datasets"].append({"dataset": ds, "plan": cfg, "check": check, "results": res})
     payload["state_after"] = C.machine_state()
     notes += ["every run opens the dataset afresh; ms = median (min-max) over repeats after one warm-up run",
+              "both sides open the dataset and its video decoders in every run; torchcodec opens in approximate mode (no scan of the file)",
               "export: the engine's Dataset.export (F-229) vs tests/reference/robot_ref/exporter.py for the stack; their data Parquet checked equal",
-              "engine search includes a host round trip of the vectors (VectorIndex takes host rows only)"]
+              "engine search: the index reads the vectors from GPU memory (VectorIndex.add_rows takes the CUDA tensor)"]
     C.write_report("fused", payload, rows, ["dataset", "stack", "stage", "ms median (min-max)", "check"], notes, a.quick)
 
 

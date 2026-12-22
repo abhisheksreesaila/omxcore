@@ -2515,13 +2515,13 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 - [ ] a table per model, image size and concurrency (median and p95, share of decode + resize; queue wait shown apart, since it hides the share at 8 and 32), with versions, the machine and its CPU count, in docs/bench/serving/, published whichever way it falls
 - [ ] the verdict: if decode + resize is under 15% at all three levels, the branch is closed in the write-up; at 15% or more, a draft brief for the on-device image path (its bar: saves at least half of decode + resize at p95, no Apple-only copy)
 
-## F-260 the robotics race harness made fair before the full run [todo]
+## F-260 the robotics race harness made fair before the full run [doing]
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: scripts/bench/robotics/
-- [ ] `fused.py`: the competitor stack opens its torchcodec decoder outside the timed loop, as `decode.py` does
+- [x] `fused.py`: the competitor stack opens torchcodec in its faster "approximate" mode (both sides reopen the dataset and decoders in every run, so reopening is like for like; Carbon's two reviews called it unfair, the code says otherwise)
 - [ ] `loader.py` (new, in `run_all.py`): the F-251 loader against DALI's loader and a torch DataLoader over torchcodec, the same fixed frame indices in the same order (no shuffle), frames within 3/255
-- [ ] the engine's fused path passes the GPU vectors straight to `VectorIndex.add_rows` (it takes CUDA tensors since F-245) instead of `vec.cpu().numpy()` at `fused.py:130`
+- [x] the engine's fused path passes the GPU vectors straight to `VectorIndex.add_rows` (it takes CUDA tensors since F-245) instead of `vec.cpu().numpy()` at `fused.py:130`
 - [ ] PyNvVideoCodec is in the robotics env and a tool in `decode.py`
-- [ ] `sql.py` times result materialisation the same way for every engine
+- [x] `sql.py` times result materialisation the same way for every engine
 - [ ] `run_all.py --quick` runs end to end from this checkout: `common.py` links `omxcore` to the repo root, but the package now lives in `python/omxcore/`; and it runs on a fresh Colab VM (library build, datasets and the vector index staged by a script)
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
