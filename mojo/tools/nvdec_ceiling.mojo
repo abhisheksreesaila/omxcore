@@ -1,11 +1,14 @@
-# F-232: the decoder ceiling of a card, raw NVDEC: the first 2,000 pictures of one file are decoded again and again, none is converted or copied (only the last is mapped, so
-# the clock stops when the hardware is done). One session; scripts/bench/robotics/ceiling.py runs several processes at once, one a decoder engine.
-# Usage: nvdec_ceiling <file.mp4> <start, unix seconds> <seconds>     Prints: <pictures decoded> <start> <end> (unix seconds)
+# F-232: the decoder ceiling of a card, raw NVDEC: the first 5,000 pictures of one file are decoded again and again without a pause, none is
+# mapped, converted or copied. One session; scripts/bench/robotics/ceiling.py runs several processes at once.
+# Usage: nvdec_ceiling <file.mp4>     Prints "ready" once decoding runs, then reads one line "<from> <to>" (unix seconds) and keeps decoding until
+# half a second past `to`. Prints: <pictures shown between the two moments> <the first moment> <the second> as they were really read.
+# The count is of pictures that left the decoder's queue in a steady state: what is still queued at `from` and at `to` is the same amount.
 from std.sys import argv
-from std.time import sleep
 from std.ffi import external_call
 from max.gpu.host import DeviceContext
-from omxcore.robot.video.nvdec import VideoDecoder, _unmap_all
+from omxcore.robot.video.nvdec import VideoDecoder
+
+comptime PICTURES = 5000
 
 
 def _now() -> Float64:
@@ -14,54 +17,54 @@ def _now() -> Float64:
     return Float64(t[0]) + Float64(t[1]) / 1e9
 
 
-comptime PICTURES = 2000
+struct Loop(Movable):
+    """The file's first pictures in a circle, fed one at a time."""
+    var d: VideoDecoder
+    var n: Int
+    var i: Int
 
+    def __init__(out self, var d: VideoDecoder):
+        self.n = min(d.video.samples(), PICTURES)
+        self.d = d^
+        self.i = 0
 
-def _stretch(mut d: VideoDecoder) raises:
-    """Decode the first PICTURES samples in order; the last picture shown is the only one wanted."""
-    var n = min(d.video.samples(), PICTURES)
-    var last = 0
-    for i in range(n):
-        if d.video.pts[i] > d.video.pts[last]:
-            last = i
-    var st = d._state()
-    var frame = 3 * d.width() * d.height()
-    var out = d.ctx.enqueue_create_buffer[DType.uint8](frame)
-    st[].want_pts = [d.video.pts[last]]
-    st[].want_slot = [0]
-    st[].filled = [False]
-    st[].out = Int(out.unsafe_ptr())
-    st[].out_len = frame
-    st[].frame_w = d.width()
-    st[].frame_h = d.height()
-    with d.ctx.push_context():
-        if d._parser == 0:
-            d._new_parser()
-        d._seek(0)
-        for i in range(1, n):
-            d._feed(i, False)
-        d._flush()
-        if _unmap_all(st) == 0:
-            raise Error(st[].err)
-    if not st[].filled[0]:
-        raise Error("the last picture never came out")
-    st[].want_pts = List[Int]()
-    st[].want_slot = List[Int]()
-    _ = out^
+    def step(mut self) raises:
+        if self.i == 0:
+            if self.d.video.nal_length_size > 0 and self.d.fed > 0:
+                self.d._flush()                              # H.264 / HEVC hold pictures back; AV1 starts again on the same parser
+            self.d._seek(0)
+        else:
+            self.d._feed(self.i, False)
+        self.i = (self.i + 1) % self.n
+
+    def shown(self) -> Int:
+        return self.d._state()[].shown
 
 
 def main() raises:
     var ctx = DeviceContext()
-    var d = VideoDecoder(String(argv()[1]), ctx)
-    _stretch(d)                                          # the decoder is made, the stretch is in memory
-    var start = Float64(String(argv()[2]))
-    var seconds = Float64(String(argv()[3]))
-    if _now() > start:
-        raise Error("not ready at the start time: give the sessions longer to open")
-    while _now() < start:
-        sleep(0.001)
-    var before = d._state()[].decoded
-    var t0 = _now()
-    while _now() < start + seconds:
-        _stretch(d)
-    print(d._state()[].decoded - before, t0, _now())
+    var loop = Loop(VideoDecoder(String(argv()[1]), ctx))
+    with ctx.push_context():
+        for _ in range(1000):
+            loop.step()
+        print("ready", flush=True)
+        var ask = input().split(" ")
+        var start = Float64(String(ask[0]))
+        var stop = Float64(String(ask[1]))
+        if _now() > start:
+            raise Error("the window began before this session was told of it")
+        var t = _now()
+        while t < start:
+            loop.step()
+            t = _now()
+        var from_t = t
+        var before = loop.shown()
+        while t < stop:
+            loop.step()
+            t = _now()
+        var count = loop.shown() - before
+        var to_t = t
+        while t < stop + 0.5:                                # the other sessions' windows end under the same load
+            loop.step()
+            t = _now()
+        print(count, from_t, to_t)

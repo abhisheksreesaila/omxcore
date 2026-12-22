@@ -391,7 +391,7 @@ def ceilings(cases: list, quick: bool) -> dict:
         try:
             if not ceiling.TOOL.exists():
                 raise RuntimeError("build/nvdec_ceiling is not built (scripts/mojo_build.sh mojo/tools/nvdec_ceiling.mojo build/nvdec_ceiling)")
-            out[w["dataset"]] = ceiling.ceiling(w["file_rows"][0][0], 2.0 if quick else 4.0)
+            out[w["dataset"]] = ceiling.ceiling(w["file_rows"][0][0], 1.0 if quick else 4.0)
         except Exception as e:
             out[w["dataset"]] = {"error": str(e)[:300]}
         print(f"[decode] ceiling {w['dataset']}: {out[w['dataset']]}", flush=True)
@@ -439,7 +439,8 @@ def main():
     payload["state_after"] = C.machine_state()
     for ds, c in payload["ceiling"].items():
         notes.append(f"the decoder's ceiling for {ds}: " + (c["error"] if "error" in c else
-                     f"{c['frames_s']:,} pictures/s with {c['sessions']} sessions at once ({c['one_session']:,} with one)") )
+                     f"{c['frames_s']:,} pictures/s with {c['sessions']} sessions at once ({c['one_session']:,} with one)" +
+                     (f"; session counts that failed: {', '.join(map(str, c['failed']))}" if c["failed"] else "")))
     notes.append("the ceiling is raw NVDEC on one of the case's files, no conversion or copy (ceiling.py); a sparse case must decode more "
                  "pictures than it returns, so its share understates how busy the decoder is; pyav runs on the CPU, its share only compares")
     notes += ["frames/s = frames / warm median; first_call = opening decoders (and DALI reading the files into memory) "
