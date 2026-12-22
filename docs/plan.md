@@ -2582,13 +2582,14 @@ Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/
 - [ ] rerun F-232's decode area on an L4: sparse LIBERO at least PyNvVideoCodec's frames/s, no case slower than in the table of 2026-12-22; the fused area gets a second stack that decodes with PyNvVideoCodec (today's uses torchcodec, so our 1.43x on LIBERO is not against the fastest decoder)
 - [ ] what part of the sparse gap is this and what part is pictures decoded that nobody asked for (seek granularity) is measured first
 
-## F-270 GPU vector search at least as fast as torch, and filters that save time [todo] (found 2026-12-22 by F-232's full search race on an L4)
+## F-270 GPU vector search at least as fast as torch, and filters that save time [doing] (found 2026-12-22 by F-232's full search race on an L4)
 Needs: F-225 · Touches: mojo/omxcore/vector.mojo, vecsql.mojo
 Evidence (docs/bench/robotics/search.md, ms, k 10): 10M x 64 without a filter 13.4 against torch's 10.6; with one 18.7 against 10.8; 1M x 768 with a 10% filter 13.2, where FAISS over a prebuilt index of the matching rows takes 1.5 and our own CPU path 7.7. We lose 27 of 28 GPU cases to the faster of torch and FAISS. `_scores_kernel` scores every row and masks afterwards. Through SQL a filtered search costs 1.1x to 2.2x the native call (10M x 64, 50%: 29.1 against 18.8): WHERE runs on the CPU. Building the GPU index takes 6.8 s for 1M x 768 where torch's setup takes 0.9.
-- [ ] first measure where the time goes, per phase (bitmap to the card, scoring, top-k, back), without and with a filter; no fix before that
+- [x] first measure where the time goes, per phase (mojo/tools/vector_phases.mojo; 3090, 10M x 64, k 10): the bitmap's upload 0.17 ms, scoring 3.9 (0.8 of it reading group ids nobody asked for; 0.8 more with a filter, which saved nothing), a full sort for the top k 2.0, back 0.01
+- [x] the fix: filters are read before the vector and a row they clear is skipped; group ids only when groups are filtered; the top k sorts only scores at or above a floor (the k-th best of every 64th), everything when more than half survive. Whole search, same probe, before -> after: 10M x 64 5.88 -> 3.50 ms, with a 10% filter 6.80 -> 2.41; 1M x 768 3.82 -> 3.70, 10% filter 3.83 -> 0.64. Metal keeps the full sort (atomics in a kernel not proven there)
 - [ ] a filtered search costs no more than an unfiltered one; a selective filter scores only the rows that pass; one kept by the app stays on the card between queries
 - [ ] AUTO takes the CPU where it is faster (10% of 1M rows; by example over 10,000 means of 64 dims, but not over 1,851 of 768: the size of the work decides, not the group count)
-- [ ] the index build is timed by phase and within 2x of torch's setup, answers unchanged
+- [ ] the index build is timed by phase and within 2x of torch's setup, answers unchanged. So far (3090, add + build, 1M x 768): about 3.1 -> 0.79 s against torch's 0.31; 3M x 64 0.54 -> 0.22 against 0.08 (copy and group means on every core, means bit for bit as before; the host copy for CPU search is most of what is left)
 - [ ] answers exactly as before (test_vector, test_robot_search_native, test_f245_vectors); rerun F-232's search area on an L4: no case slower than torch by more than 5%; against FAISS's prebuilt filter indexes the gap that remains is explained
 
 ## F-271 small SQL queries against Polars [todo] (found 2026-12-22 by F-232's full SQL race on a Colab L4 VM)

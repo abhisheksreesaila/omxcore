@@ -188,6 +188,47 @@ def edge_cases() raises:
     print("ok edge cases")
 
 
+def means() raises:
+    """F-270: the group means are computed on every core; they equal the plain one-thread sum bit for bit, uneven groups, a group with a
+    NaN and one with no rows included."""
+    var rng = Rng(5)
+    var dim = 37
+    var n = 60_000
+    var G = 700
+    var data = List[Float32](capacity=n * dim)
+    var groups = List[Int](capacity=n)
+    for _ in range(n):
+        for _ in range(dim):
+            data.append(Float32(rng.int(-1000000, 1000000)) / 777777)
+        var g = rng.int(0, G - 1)
+        groups.append(0 if rng.int(0, 3) == 0 or g == 13 else g)      # group 0 holds a quarter, group 13 nothing
+    var bad_row = 0
+    while groups[bad_row] != 21:
+        bad_row += 1
+    data[bad_row * dim + 2] = Float32(from_bits=UInt32(0x7FC00000))
+    var idx = VectorIndex(dim)
+    idx.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr())), n, groups)
+    for i in range(n * dim):
+        expect(idx.data[i] == data[i] or data[i] != data[i], "value " + String(i) + " copied")
+    idx.build(use_gpu=False)
+    var acc = List[Float64](length=G * dim, fill=0)
+    for r in range(n):
+        for d in range(dim):
+            acc[groups[r] * dim + d] += Float64(data[r * dim + d])
+    for g in range(G):
+        var s = Float64(0)
+        for d in range(dim):
+            s += acc[g * dim + d] * acc[g * dim + d]
+        s = sqrt(s)
+        for d in range(dim):
+            var want = Float32(acc[g * dim + d] / s) if s > 0 else Float32(0)
+            expect(idx.gmean[g * dim + d] == want or g == 21, "group " + String(g) + " mean " + String(d))
+    for h in idx.search(List[Float32](length=dim, fill=1), 512, VEC_GROUP_MEAN, device=0):
+        expect(h.id != 13 and h.id != 21, "no answer from an empty or a NaN group")
+    _ = data^
+    print("ok means")
+
+
 def many(kind: String, n: Int) raises:
     """F-270: over 65,536 scores the GPU sorts only those at or above the k-th best of every 64th: the shapes that could go wrong
     are all scores equal, scores that rise or fall with the row, the best rows all off or all on the sample, and few rows passing.
@@ -242,6 +283,7 @@ def main() raises:
     run(12, 9, 48, 1)              # small: one tile
     run(400, 13, 768, 2)           # 5,200 rows of 768: three tiles, two passes
     run(3000, 10, 64, 3)           # 30,000 rows: 15 tiles, k 512 -> two merge passes
+    means()
     for kind in ["random", "few values", "equal", "rising", "falling", "best off the sample", "best on the sample"]:
         many(kind, 200_003)
     many("random", 65_536)

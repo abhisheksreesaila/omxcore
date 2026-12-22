@@ -422,6 +422,74 @@ struct _VecDevice(Movable):
 
 # ---- the index -----------------------------------------------------------------------------------------------------
 
+comptime _HOST_TASK_FLOATS = 1 << 18           # below this many values a second thread costs more than it saves
+
+
+def _copy_floats(dst_a: Int, src_a: Int, count: Int):
+    """`count` float32 values from one address to another, a thread per slice (the first write of new memory is most of the cost)."""
+    var tasks = max(1, min(core_count(), count // _HOST_TASK_FLOATS))
+
+    def work(t: Int) {imm}:
+        var lo = count * t // tasks
+        var hi = count * (t + 1) // tasks
+        var d = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=dst_a)
+        var s = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=src_a)
+        var i = lo
+        while i + 16 <= hi:
+            d.store(i, s.load[width=16](i))
+            i += 16
+        while i < hi:
+            d[i] = s[i]
+            i += 1
+
+    if tasks == 1:
+        work(0)
+    else:
+        par_n(work, tasks, tasks)
+
+
+def _group_means(data_a: Int, dim: Int, order_a: Int, offs_a: Int, n: Int, G: Int, gmean_a: Int, bad_a: Int):
+    """Each group's mean direction: its rows summed in float64 in row order, normalised, into gmean[g * dim ..] (a zero sum stays zero);
+    bad[g] = 1 when the sum is NaN or infinite. Groups are shared out over the threads, one group is never split, so the values do
+    not depend on the thread count."""
+    var tasks = max(1, min(min(core_count() * 4, G), n * dim // _HOST_TASK_FLOATS))
+
+    def work(t: Int) {imm}:
+        var data = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=data_a)
+        var order = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=order_a)
+        var offs = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=offs_a)
+        var out = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=gmean_a)
+        var bad = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bad_a)
+        var acc = List[Float64](length=dim, fill=0)
+        var ap = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=Int(acc.unsafe_ptr()))
+        for g in range(G * t // tasks, G * (t + 1) // tasks):
+            for d in range(dim):
+                ap[d] = 0
+            for j in range(Int(offs[g]), Int(offs[g + 1])):
+                var row = data + Int(order[j]) * dim
+                var d = 0
+                while d + 8 <= dim:
+                    ap.store(d, ap.load[width=8](d) + row.load[width=8](d).cast[DType.float64]())
+                    d += 8
+                while d < dim:
+                    ap[d] += Float64(row[d])
+                    d += 1
+            var norm = Float64(0)
+            for d in range(dim):
+                norm += ap[d] * ap[d]
+            norm = sqrt(norm)
+            for d in range(dim):
+                out[g * dim + d] = Float32(ap[d] / norm) if norm > 0 else Float32(0)
+            if norm != norm or norm == Float64.MAX or norm > 1e300:
+                bad[g] = 1
+        _ = acc^
+
+    if tasks == 1:
+        work(0)
+    else:
+        par_n(work, tasks, tasks)
+
+
 struct VectorIndex(Movable):
     var dim: Int
     var _rows: Int                   # total rows added (host or device)
@@ -510,10 +578,9 @@ struct VectorIndex(Movable):
             _free_staging(self._staging)
             self._staging = 0
         var at = len(self.data)
-        self.data.resize(at + n * self.dim, 0)
-        var dst = self.data.unsafe_ptr() + at
-        for i in range(n * self.dim):
-            dst[i] = vectors[i]
+        var count = n * self.dim
+        self.data.resize(unsafe_uninit_length=at + count)      # every value is written below
+        _copy_floats(Int(self.data.unsafe_ptr()) + 4 * at, Int(vectors), count)
         self.group.extend(groups.copy())
         self._rows += n
         self.built = False
@@ -578,26 +645,12 @@ struct VectorIndex(Movable):
         _free_staging(self._staging)
         self._staging = 0
         self.gmean = List[Float32](length=G * self.dim, fill=0)
-        var acc = List[Float64](length=self.dim, fill=0)
-        var bad = List[Int]()
-        for g in range(G):
-            for d in range(self.dim):
-                acc[d] = 0
-            for j in range(Int(self.offs[g]), Int(self.offs[g + 1])):
-                var r = Int(self.order[j])
-                for d in range(self.dim):
-                    acc[d] += Float64(self.data[r * self.dim + d])
-            var norm = Float64(0)
-            for d in range(self.dim):
-                norm += acc[d] * acc[d]
-            norm = sqrt(norm)
-            for d in range(self.dim):
-                self.gmean[g * self.dim + d] = Float32(acc[d] / norm) if norm > 0 else Float32(0)
-            if norm != norm or norm == Float64.MAX or norm > 1e300:
-                bad.append(g)                                # a NaN or infinite value in the group: no mean to rank by
+        var bad = List[UInt8](length=max(G, 1), fill=0)      # groups with a NaN or infinite value: no mean to rank by
+        _group_means(Int(self.data.unsafe_ptr()), self.dim, Int(self.order.unsafe_ptr()), Int(self.offs.unsafe_ptr()), n, G,
+                     Int(self.gmean.unsafe_ptr()), Int(bad.unsafe_ptr()))
         self.present = List[UInt8]()
         for g in range(G):
-            if self.offs[g] == self.offs[g + 1] or g in bad:   # a gap in the ids, or no usable mean: never an answer
+            if self.offs[g] == self.offs[g + 1] or bad[g] != 0:   # a gap in the ids, or no usable mean: never an answer
                 if len(self.present) == 0:
                     self.present = List[UInt8](length=ceildiv(G, 8), fill=0xFF)
                 self.present[g >> 3] &= ~(UInt8(1) << UInt8(g & 7))
