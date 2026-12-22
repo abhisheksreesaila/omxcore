@@ -17,8 +17,12 @@ from pathlib import Path
 OUT, W = Path("/content/out"), Path("/content/work")
 VENV, MODEL, VER = W / "venv", os.environ.get("VLM", "Qwen/Qwen2.5-VL-3B-Instruct"), "26.8.0"
 URL = "http://127.0.0.1:8000"
-N = {1: 40, 8: 96, 32: 160}
-CELL_CAP = 420            # s; a cell stops taking new requests after this
+N = {1: 30, 8: 80, 32: 128}
+MAX_PIXELS = 1280 * 28 * 28       # ~1 megapixel into the model: its vision attention needs memory by the square of the patches
+FLAGS = [["--max-length", "4096", "--max-batch-size", "32", "--max-batch-input-tokens", "2048"],      # the first that starts is used
+         ["--max-length", "4096", "--max-batch-size", "32", "--max-batch-input-tokens", "1536"],
+         ["--max-length", "4096", "--max-batch-size", "16", "--max-batch-input-tokens", "1536", "--device-memory-utilization", "0.85"]]
+CELL_CAP = 240            # s; a cell stops taking new requests after this
 MAX_TOKENS = 16
 
 
@@ -109,12 +113,12 @@ class Server:
     def __init__(self, timed: bool):
         self.name = "timed" if timed else "plain"
         self.times = OUT / "times.jsonl"
-        env = dict(os.environ, MAX_SERVE_HOST="127.0.0.1", HF_HUB_DISABLE_TELEMETRY="1", MODULAR_TELEMETRY_ENABLED="0")
+        env = dict(os.environ, MAX_SERVE_HOST="127.0.0.1", HF_HUB_DISABLE_TELEMETRY="1", MODULAR_TELEMETRY_ENABLED="0", VLM_MAX_PIXELS=str(MAX_PIXELS))
         env.pop("SERVE_TIMES", None)
         if timed:
             env["SERVE_TIMES"] = str(self.times)
         self.f = open(OUT / f"server-{self.name}.log", "a")
-        cmd = [str(VENV / "bin/python"), "/content/job/serve_timed.py", "serve", "--model", MODEL, "--max-length", "8192", "--max-batch-size", "32"]
+        cmd = [str(VENV / "bin/python"), "/content/job/serve_timed.py", "serve", "--model", MODEL, *FLAGS[0]]
         log("start", self.name, " ".join(cmd))
         self.p = sp.Popen(cmd, env=env, stdout=self.f, stderr=sp.STDOUT, start_new_session=True)
 
@@ -133,7 +137,12 @@ class Server:
             if int(time.time() - t0) % 60 < 5:
                 log("waiting for the server")
         self.__exit__()
-        raise SystemExit("server did not start:\n" + (OUT / f"server-{self.name}.log").read_text()[-5000:])
+        log("server did not start:\n" + (OUT / f"server-{self.name}.log").read_text()[-2500:])
+        FLAGS.pop(0)
+        if not FLAGS:
+            raise SystemExit("no server settings worked")
+        self.__init__(self.name == "timed")
+        return self.__enter__()
 
     def __exit__(self, *a):
         import signal
@@ -176,8 +185,7 @@ def main():
             jobs = [(src, w, h, seed + i, t) for i in range(n)]
             seed += n
             return list(ex.map(make_jpeg, jobs, chunksize=2))
-        plan = [(True, s, c, N[c]) for s in list(sizes)[:2] for c in N] + [(False, s, c, N[c]) for s in list(sizes)[:2] for c in (1, 8)]
-        plan.insert(6, (True, "phone 4032x3024", 1, 12))
+        plan = [(True, s, c, N[c]) for s in sizes for c in N] + [(False, s, c, N[c]) for s in list(sizes)[:2] for c in (1, 8)]
         for timed, s, c, n in plan:
             pool[timed, s, c] = pics(s, n)
         warm = {t: pics("small 640x480", 8) + pics("large 1920x1280", 4) for t in (True, False)}
@@ -194,7 +202,7 @@ def main():
                 m0, t0 = metrics(), time.time()
                 ttft, texts, errs = asyncio.run(load(pool[t, s, c], c))
                 m1 = metrics()
-                r = {"image": s, "c": c, "server": srv.name, "seconds": time.time() - t0, "sent": n, "errors": len(errs), "error": errs[:2], "answers": texts[:2],
+                r = {"flags": " ".join(FLAGS[0]), "image": s, "c": c, "server": srv.name, "seconds": time.time() - t0, "sent": n, "errors": len(errs), "error": errs[:2], "answers": texts[:2],
                      "max_counters": {k: v - m0.get(k, 0) for k, v in m1.items() if isinstance(v, float)}, "jpeg_kb": sum(map(len, pool[t, s, c])) / n / 1e3}
                 if ttft:
                     r["client_ttft"] = {"p50": report.st.median(ttft), "p95": report.pct(ttft, 0.95)}

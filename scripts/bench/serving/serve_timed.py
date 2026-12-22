@@ -110,7 +110,17 @@ def patch(path: str) -> None:
     TokenGeneratorPipeline.next_token_chunk = chunk_timed
 
 
+def cap_pixels(n: int) -> None:
+    """Resize pictures to at most `n` pixels before the model (MAX has no flag for it; its default is 12.8 megapixels)."""
+    from max.pipelines.architectures.qwen2_5vl import tokenizer as tk
+    from max.pipelines.architectures.qwen2_5vl.nn import qwen_vl_utils as u
+    assert u.MAX_PIXELS and tk.MAX_PIXELS and tk.fetch_image is u.fetch_image
+    u.MAX_PIXELS = tk.MAX_PIXELS = n
+
+
 if __name__ == "__main__":
+    if os.environ.get("VLM_MAX_PIXELS"):
+        cap_pixels(int(os.environ["VLM_MAX_PIXELS"]))
     if os.environ.get("SERVE_TIMES"):
         patch(os.environ["SERVE_TIMES"])
     from max._entrypoints.pipelines import main
