@@ -2508,7 +2508,7 @@ At 65a8ac9 the repo does not run on a Mac without local edits: mojo-test 39 ok /
 ## Data plane, proven (brief docs/briefs/data-plane-proofs.md, approved 2026-12-21)
 Order (plan reviewed by Carbon 2026-12-21, fixes taken): F-259 first (cheapest, can close a branch); F-260, F-258 and F-253 touch different files and can run beside it; then F-261 and F-232 sharing Colab sessions; F-262 after F-253. Timed races never on the home PC (it hard-stops under sustained GPU load); Colab rows are reported apart from RTX 3090 rows. A loss is published with a ticket to win it, never tuned away.
 
-## F-259 the share of time to first token spent before the model, in MAX serving [todo]
+## F-259 the share of time to first token spent before the model, in MAX serving [doing]
 Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new scripts/bench/serving/, docs/bench/serving/ · Measure only, no engine code
 - [ ] timers: the installed 26.6 has no image-decode counter, so a launcher wraps MAX's own functions in the API process, per request: fetch (URL or base64 to bytes), decode (PIL load), preprocess (resize and patches), tokenizer rest, then submit to first token (queue wait + vision + prefill). The wrapped parts add up to the server's time to first token within 5%, and the run without the wrappers shows the same time to first token within noise
 - [ ] one vision-language model MAX serves with resizing to the image's own size (Qwen2.5-VL), on one Colab card, at 1, 8 and 32 concurrent requests, small and large JPEGs. Every request's image is unique (no vision or prefix cache hits). Images go in as base64, so network fetch is out of the share by design; a second model with a fixed input size only if the verdict is close to 15%
