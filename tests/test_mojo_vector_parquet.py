@@ -191,9 +191,9 @@ def test_an_arrow_schema_that_lies_about_the_size_raises(dumper, tmp_path):
 
 
 # sha256 of the file the engine wrote for `fixed_table()` before F-224 (pq_copy built at d86e3cf): a table with no VECTOR column is written
-# byte for byte as before (no ARROW:schema). One change since, meant: W6.2 (2026-12-14) writes min, max and null count for every INT, DECIMAL
+# byte for byte as before (no ARROW:schema). Two changes since, both meant: F-266 states the column order, so other readers use min / max; W6.2 (2026-12-14) writes min, max and null count for every INT, DECIMAL
 # and DATE column, not only sorted ones, for the GPU reader's column widths. Until then the file was dbbad4e2... (built at 48f5112, checked in F-266)
-PINNED_SHA256 = "e9709b690df601af3570f4e4b5b5f509018139ca2c27e7363e07588954511b0a"
+PINNED_SHA256 = "6b86f384f6a99800c5c9492fd354bbb5168d74095e25468890732643cba55a05"
 
 
 def fixed_table():
@@ -216,3 +216,48 @@ def test_a_file_without_vectors_is_written_as_before(copier, tmp_path):
     pq.write_table(fixed_table(), src, store_schema=False, compression="none")
     subprocess.run([str(copier), str(src), str(out)], check=True, capture_output=True)
     assert hashlib.sha256(out.read_bytes()).hexdigest() == PINNED_SHA256
+
+
+def test_other_readers_can_use_the_statistics(copier, tmp_path):
+    """F-266: min / max count for a reader only when the footer states the column order (FileMetaData.column_orders, field 7); without
+    it pyarrow ignored them and read every row group. Three groups of 1,000 rows: values right, and a filter reads one group."""
+    import datetime
+    import decimal
+    import pyarrow.compute as pc
+    import pyarrow.dataset as pads
+    n = 3000
+    t = pa.table({
+        "id": pa.array([i - 1500 for i in range(n)], pa.int64()),
+        "part": pa.array([None if i % 7 == 3 else -5 * i for i in range(n)], pa.int64()),
+        "late": pa.array([None if i < 1000 else i for i in range(n)], pa.int64()),
+        "d": pa.array([datetime.date(1969, 6, 1) + datetime.timedelta(i) for i in range(n)], pa.date32()),
+        "m": pa.array([decimal.Decimal(i - 2000).scaleb(-2) for i in range(n)], pa.decimal128(12, 2)),
+        "x": pa.array([i * 0.5 for i in range(n)], pa.float64()),
+        "w": pa.array([f"w{i}" for i in range(n)]),
+    })
+    src, out = tmp_path / "src.parquet", tmp_path / "out.parquet"
+    pq.write_table(t, src)
+    subprocess.run([str(copier), str(src), str(out)], check=True, capture_output=True)
+    md = pq.ParquetFile(out).metadata
+    assert md.num_row_groups == 3
+    for g in range(3):
+        part = t.slice(1000 * g, 1000)
+        for c in range(5):
+            st, col = md.row_group(g).column(c).statistics, part.column(c)
+            assert st.null_count == col.null_count
+            assert st.has_min_max == (col.null_count < 1000), (g, c)
+            if st.has_min_max:
+                want = (pc.min(col).as_py(), pc.max(col).as_py())
+                if t.column_names[c] == "m":             # pyarrow has no DECIMAL view of INT64 statistics: the unscaled values
+                    assert (st.min_raw, st.max_raw) == tuple(int(v.scaleb(2)) for v in want), g
+                else:
+                    assert (st.min, st.max) == want, (g, c)
+    (frag,) = pads.dataset(out).get_fragments()
+    for f in (pc.field("id") == 700, pc.field("d") == datetime.date(1969, 6, 1), pc.field("m") == decimal.Decimal("-15.00")):
+        if "m ==" not in str(f):                         # (pyarrow prunes no INT64 DECIMAL, its own files included)
+            assert frag.subset(f).num_row_groups == 1
+        assert pads.dataset(out).to_table(filter=f).equals(t.filter(f).cast(pads.dataset(out).schema))
+    import duckdb
+    for where in ("id = 700", "id < -1400", "part > -20", "late = 2500", "late IS NULL", "d = DATE '1969-06-01'", "m = -15.00", "m > 9.90"):
+        ask = lambda path: duckdb.sql(f"SELECT * FROM '{path}' WHERE {where} ORDER BY id").fetchall()
+        assert ask(out) == ask(src) and len(ask(out)) > 0, where

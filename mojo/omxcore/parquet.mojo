@@ -1391,6 +1391,12 @@ def _footer(t: Table, optional: List[Bool], n: Int, groups: List[List[_Chunk]], 
             w.binary(2, extra[2 * i + 1])
             w.end_struct()
     w.binary(6, "omxcore version 0.6.0")
+    w.list_header(7, T_STRUCT, ncols)                   # column_orders, one a leaf: without it a reader must ignore min_value / max_value (F-266)
+    for _ in range(ncols):
+        w.begin_list_element_struct()
+        w.begin_struct(1)                               # TYPE_ORDER: the order the column's type defines
+        w.end_struct()
+        w.end_struct()
     w.end()
     return w^.take()
 

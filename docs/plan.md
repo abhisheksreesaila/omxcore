@@ -2552,12 +2552,20 @@ Needs: none · Touches: tests/test_mojo_vector_parquet.py, maybe mojo/omxcore/pa
 - [x] find the commit that changed the bytes, and whether it was meant; the file reads back equal in pyarrow and DuckDB
 - [x] meant: the pinned checksum is updated with the reason; not meant: the writer is fixed
 Found: between bb7eeb2 and caee689 (2026-12-14, W6.2). Meant: min / max / null count now written for every INT, DECIMAL and DATE column, +64 bytes here. pyarrow and DuckDB read the old file, the new one and the source as equal. The checksum is updated with the reason.
+Neon's review: the footer had no `column_orders`, so by the Parquet spec other readers must ignore our min / max, and pyarrow did (it read every row group). Written now; `test_other_readers_can_use_the_statistics` checks the values, the pruning in pyarrow and filters in DuckDB. (pyarrow prunes no INT64 DECIMAL, its own files included.)
 
 ## F-267 the site and README tests follow the pages of 2026-12-19 [todo] (found 2026-12-22 in a full suite run)
 Needs: none · Touches: README.md or docs/site/, tests/test_site_{engine,benchmarks,story}.py
 Four tests fail since 139713a rewrote the cover page, the benchmarks page and the README: the README no longer links docs/briefs/positioning.md, the benchmarks page no longer loads js/bench.js or says the load was checked before each run, the front page no longer links deck.html.
 - [ ] for each: was it dropped on purpose (the owner's page)? Yes: the test follows; no: the page gets it back. The load note is an honesty note and comes back either way
 - [ ] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function, so test_verify_wheel_passes_on_built_dist_wheel fails until the next wheel is built
+
+## F-268 seven tests that fail behind older engine changes [todo] (found 2026-12-22 in a full suite run: 7,927 passed, 12 failed)
+Needs: none · All seven fail on 139713a (2026-12-19) too. The other five are F-267's.
+- [ ] memory over its bound, look at these first: `test_mojo_parquet.py::test_an_edited_streamed_file_...` (query peak 182 MB for a 333 MB file, bound a third), `test_sort_spill_memory.py::test_the_peak_is_the_budget_not_the_file` (143 MB, bound 132)
+- [ ] plan notes: `test_f161_join_speed.py::test_a_filter_across_both_tables_...` ("probe filter first" where the test expects none), `test_f202_multiway.py::...[negative_keys]` (the cut now runs on negative keys); check the answers against DuckDB, then the test or the planner is fixed
+- [ ] messages: `test_mojo_join.py::test_unsupported_joins_say_so` (a plain LEFT JOIN is told to chain ASOF JOINs: a wrong hint), `test_mojo_sql.py::...[skewness]` (the list of functions grew)
+- [ ] `test_robot_examples.py::test_shell_quick_start`: the output differs from the recorded one the docs site shows
 
 ## F-261 TPC-H against the GPU engines: Sirius, cuDF, Polars GPU [todo]
 Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other than the G4) · Touches: new scripts/bench/gpu_engines/, docs/bench/STATUS.md · The NVIDIA-only installs live in their own env, not this repo's pixi env
