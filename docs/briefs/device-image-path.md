@@ -23,6 +23,7 @@ Steps 1 and 2 may end with "nothing to build". That is the likely outcome for or
 2. Products here will send phone-size photos to a model: yes. So the phone-size rows decide, and step 2 follows if they are 15% or more under load.
 
 ## Step 1's result (2026-12-23, docs/bench/serving/2026-12-23-vlm-ttft-a100.md)
-- Phone photos on an A100, decode + resize + patches, median share of time to first token: 41.9% at 1 client, 16.7% at 8, 8.5% at 32. The 15% line is crossed at 8, so step 2 is next (F-285).
-- Expect little from it under load: the GPU was still the limit, and the phone photos' extra image work cost about 11% at 8 clients and 5% at 32. The clear gain is one photo at a time (320 of 764 ms), which more threads do not help: there is no wait to remove. That gain needs faster resize and patches, which is step 3.
-- Step 2 needs an A100 again; the owner's yes covered step 1 only.
+- Phone photos on an A100, decode + resize + patches, median share of time to first token: 41.9% at 1 client, 16.7% at 8, 8.5% at 32. Step 2's 15% line is crossed at 8.
+- **Step 2 will probably recover little, so Claude recommends skipping it.** One photo at a time never waits for the thread. Under load the thread is about twice as fast as the server. By queueing arithmetic (not measured), photos arriving at 80% of the A100's rate would wait under 0.1 s for the thread, out of more than a second.
+- The clear gain is one photo at a time: resize and patches are 230 of 764 ms, which is what step 3 would move to the device. JPEG decode (90 ms) would stay on the CPU. Step 3 is worth a brief only if a product cares about that quarter of a second.
+- Step 2 (F-285) would need an A100 again; the owner's yes covered step 1 only.
