@@ -211,19 +211,14 @@ def test_the_shown_entry_point_loads():
     assert (obj.kind, obj.name) == ("reader", m.group(1)) and "own_frames" in obj.caps
 
 
-def test_reading_fonts_are_self_hosted():
+def test_reading_styles_load_after_the_site_and_fonts_are_self_hosted():
+    """Type comes from paper-skin.css (its fonts are checked in test_docs_site.py); reading.css holds only the robotics pages' own parts."""
     css = (SITE / "reading" / "reading.css").read_text()
-    fonts = re.findall(r"url\(([\w./-]+)\)", css)
-    assert len(fonts) == 3
-    for f in fonts:
-        assert (SITE / "reading" / f).is_file(), f
-    for lic in ("LICENSE-newsreader.txt", "LICENSE-inter.txt"):
-        assert (SITE / "reading" / "fonts" / lic).is_file()
-    assert "//" not in "".join(fonts) and "googleapis" not in css
+    assert "url(" not in css and "@font-face" not in css and "googleapis" not in css
     for p in PAGES:
         t = p.read_text()
         assert '"reading/reading.css"' in t and t.index('"site.css"') < t.index('"reading/reading.css"'), p.name
-        assert "oq-read" in re.search(r"<html[^>]*>", t).group(0), p.name
+        assert "oq-paper" in re.search(r"<html[^>]*>", t).group(0), p.name
 
 
 def _chromium():

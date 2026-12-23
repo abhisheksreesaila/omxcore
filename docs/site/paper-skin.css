@@ -1,0 +1,41 @@
+/* Editorial paper for a page already built on omxqua tokens: documentation with tables, charts and demos.
+   Add oq-paper oq-light to the root and link this file after components.css (and after a brand file). New reading pages use paper.css.
+   Colours, type and the masthead only; the page keeps its own parts. Night, when the reader picks it, is the warm paper dark. */
+@font-face { font-family: "Newsreader"; src: url(omxqua/fonts/newsreader-variable.woff2) format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "Newsreader"; src: url(omxqua/fonts/newsreader-italic-variable.woff2) format("woff2"); font-weight: 200 800; font-style: italic; font-display: swap; }
+.oq-root.oq-paper { --oq-font-display: "Newsreader", Georgia, "Times New Roman", serif; --oq-font: "Geist", system-ui, sans-serif;
+  --paper-accent: #1d7443; --paper-accent-dark: #f0b184; }
+.oq-root.oq-paper.px-core { --paper-accent: #1f5dae; --paper-accent-dark: #8fbdf5; }
+.oq-root.oq-paper.px-code { --paper-accent: #b0353d; --paper-accent-dark: #ff9a9f; }
+.oq-root.oq-paper.oq-light { --oq-surface-0: #faf9f4; --oq-surface-1: #f0efe8; --oq-surface-2: #faf9f4; --oq-surface-3: #ffffff;
+  --oq-ink: #20251f; --oq-ink-2: #545b54; --oq-ink-faint: #cfcec4; --oq-line: #cfcec4; --oq-line-2: #deddd3; --oq-state: 32 37 31;
+  --oq-accent: var(--paper-accent); --oq-on-accent: #faf9f4;
+  --oq-ok: #137036; --oq-warn: #855000; --oq-bad: #b3262b; --oq-info: #0b5aa8;
+  --oq-data-1: #5f50d8; --oq-data-2: #1f6fc0; --oq-data-3: #0c7a6c; --oq-data-4: #b84f0f; --oq-data-5: #b3262b; --oq-data-6: #7d6300;
+  --oq-shadow-1: 0 0 0 1px var(--oq-line-2); --oq-shadow-2: 0 0 0 1px var(--oq-line); --oq-shadow-3: 0 14px 40px -18px rgb(32 37 31 / .4), 0 0 0 1px var(--oq-line); --oq-shadow-4: var(--oq-shadow-3); }
+.oq-root.oq-paper.oq-night { --oq-surface-0: #171310; --oq-surface-1: #1f1915; --oq-surface-2: #28211b; --oq-surface-3: #322a23;
+  --oq-ink: #f6ece0; --oq-ink-2: #c5b6a6; --oq-ink-faint: #4a4037; --oq-line: #3b322a; --oq-line-2: #2c2520; --oq-state: 246 236 224;
+  --oq-accent: var(--paper-accent-dark); --oq-on-accent: #171310;
+  --oq-shadow-1: 0 0 0 1px var(--oq-line-2); --oq-shadow-2: 0 0 0 1px var(--oq-line); }
+
+/* the masthead: the name, the page's links, one filled button; then the section's pages in a row that scrolls sideways on a phone */
+.pmast, .ppages, .pfoot { width: min(1200px, 88%); margin-inline: auto; box-sizing: border-box; font-family: var(--oq-font); }
+.pmast { display: flex; align-items: center; gap: 30px; height: 82px; border-bottom: 1px solid var(--oq-line); font-size: 15px; }
+.pmast a, .ppages a, .pfoot a { color: var(--oq-ink); text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; white-space: nowrap; }
+.pmast a:not(.pcta):hover, .ppages a:hover, .pfoot a:hover { color: var(--oq-accent); }
+.pmast .pbrand { margin-right: auto; font-size: 20px; font-weight: 580; letter-spacing: -.04em; }
+.pmast nav { display: flex; gap: 28px; }
+.pmast .pcta { padding: 0 18px; border-radius: 40px; background: var(--oq-ink); color: var(--oq-surface-0); font-weight: 510; transition: background .2s; }
+.pmast .pcta:hover { background: var(--oq-accent); color: var(--oq-on-accent); }
+.pmast button { border: 0; background: none; padding: 0; min-height: 44px; font: inherit; color: var(--oq-ink); cursor: pointer; }
+.pmast button:hover { color: var(--oq-accent); }
+.ppages { display: flex; gap: 4px 26px; padding-block: 8px; border-bottom: 1px solid var(--oq-line); font-size: 15px; overflow-x: auto; scrollbar-width: none; }
+.ppages::-webkit-scrollbar { display: none; }
+.ppages a { flex: none; color: var(--oq-ink-2); }
+.ppages a[aria-current] { color: var(--oq-ink); box-shadow: inset 0 -2px 0 var(--oq-accent); }
+.pfoot { margin-top: 90px; padding: 26px 0 44px; border-top: 1px solid var(--oq-line); font-size: 15px; line-height: 1.55; color: var(--oq-ink-2); }
+.pfoot .row { display: flex; flex-wrap: wrap; gap: 2px 26px; }
+.pfoot p { margin: 12px 0 0; max-width: 56em; color: inherit; font: inherit; }
+.pskip { position: absolute; left: -999px; top: 8px; z-index: 99; padding: 12px 18px; background: var(--oq-ink); color: var(--oq-surface-0); }
+.pskip:focus { left: 8px; }
+@media (max-width: 700px) { .pmast { height: 68px; gap: 18px; } .pmast nav { display: none; } }

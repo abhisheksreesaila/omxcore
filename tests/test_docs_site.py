@@ -10,9 +10,10 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 PAGES = sorted(SITE.glob("*.html"))
-# Pages on editorial paper (owner, 2026-12-22): light, set by paper.css alone. They keep their own versions of the dark pages' rules below.
+# Every page people read is on editorial paper (owner, 2026-12-22 and 23). The cover is set by paper.css alone; the docs keep the omxqua
+# components and wear paper-skin.css. Only the slides stay dark: they are presented, not read.
 PAPER = [SITE / "index.html"]
-DARK = [p for p in PAGES if p not in PAPER]
+DOCS = [p for p in PAGES if p not in PAPER]
 
 
 class _Page(HTMLParser):
@@ -56,10 +57,10 @@ def test_bench_link_reaches_benchmark_files():
 LANDING = {"story.html", "deck.html"}   # the story and its slides: their own frame instead of the docs top bar, the same tokens (below)
 
 
-@pytest.mark.parametrize("page", [p for p in DARK if p.name not in LANDING], ids=lambda p: p.name)
+@pytest.mark.parametrize("page", [p for p in DOCS if p.name not in LANDING], ids=lambda p: p.name)
 def test_page_shell(page):
     p = _parse(page)
-    assert p.theme == "dark", "night is the default theme (omxcore blue on dark, as on omxlabs.tech)"
+    assert p.theme == "light", "paper is the default for pages people read; night is the reader's choice (site.js)"
     assert "site.css" in p.refs and "site.js" in p.refs
     assert "read" in p.classes, 'every page opens with a "how to read this" box'
 
@@ -121,17 +122,20 @@ def test_vendored_omxqua_is_complete():
         assert (SITE / "omxqua/fonts" / font).is_file(), font
 
 
-@pytest.mark.parametrize("page", DARK, ids=lambda p: p.name)
+@pytest.mark.parametrize("page", DOCS, ids=lambda p: p.name)
 def test_every_page_loads_omxqua_in_order_with_the_dev_family(page):
-    """The four files in the documented order, root classes oq-root + oq-night + oq-family-dev + oq-app-core (+ oq-top for the pages
-    with the shell), no font service and no omxqua CDN."""
+    """The four files in the documented order, root classes oq-root + oq-family-dev + oq-app-core (+ oq-paper, oq-light and px-core for the pages
+    people read, night for the slides), no font service and no omxqua CDN."""
     text = page.read_text()
     at = [text.index(f'"{ref}"') for ref in OMXQUA]
     assert at == sorted(at), f"{page.name}: omxqua files out of order"
     root = re.search(r"<html[^>]*class=\"([^\"]*)\"", text).group(1).split()
-    assert {"oq-root", "oq-night", "oq-family-dev", "oq-app-core"} <= set(root), root   # omxcore blue (brand.css), replacing teal (2026-10-20)
-    if page.name != "deck.html":
-        assert "oq-top" in root, "the shell is Top islands"
+    assert {"oq-root", "oq-family-dev", "oq-app-core"} <= set(root), root   # omxcore blue (brand.css), replacing teal (2026-10-20)
+    if page.name == "deck.html":
+        assert "oq-night" in root and "oq-paper" not in root
+    else:
+        assert {"oq-paper", "oq-light", "px-core"} <= set(root) and "oq-night" not in root, root
+        assert text.index('"brand.css"') < text.index('"paper-skin.css"') < text.index('"site.css"'), page.name
     assert "googleapis" not in text and "jsdelivr.net/gh/" not in text, page.name
     assert "Space+Mono" not in text
 
@@ -169,7 +173,7 @@ def test_every_link_that_looks_like_a_button_springs():
                 assert "data-press" in tag, f"{page.name}: {tag}"
 
 
-@pytest.mark.parametrize("page", DARK, ids=lambda p: p.name)
+@pytest.mark.parametrize("page", DOCS, ids=lambda p: p.name)
 def test_every_page_wears_the_omxcore_brand(page):
     """omxcore's brand from omxlabs.tech: brand.css (the blue and the chip mark) after omxqua's components and before
     site.css, and the chip favicon."""
@@ -183,7 +187,7 @@ def test_brand_blue_and_mark_come_from_omxlabs():
     css = (SITE / "brand.css").read_text()
     assert "--ox-core: #4aa8ff" in css and ".oq-night.oq-app-core { --oq-accent: var(--ox-core); --oq-on-accent: #0b0b0d; }" in css
     assert "prefers-reduced-motion" in css
-    assert 'class="lm lm-core"' in (SITE / "site.js").read_text()
+    assert 'class="lm lm-core"' in (SITE / "deck.html").read_text()
 
 
 @pytest.mark.parametrize("page", PAPER, ids=lambda p: p.name)
@@ -226,3 +230,30 @@ def test_front_page_numbers_match_the_benchmarks():
     status = (SITE / "bench" / "STATUS.md").read_text()
     h100 = next(line for line in status.splitlines() if line.startswith("| **Colab H100**"))
     assert h100.split("|")[6].strip().startswith("**20 / 22**") and "it won 20 of the 22" in text
+
+
+def test_paper_skin_ships_its_fonts_and_reads_well_in_both_themes():
+    """The docs' palette (omxqua src/paper-skin.css): its fonts exist, and words and the accent are 4.5:1 on both papers, light and night."""
+    css = (SITE / "paper-skin.css").read_text()
+    fonts = re.findall(r"url\(([^)]+)\)", css)
+    assert len(fonts) == 2 and all((SITE / f).is_file() for f in fonts)
+
+    def lum(h):
+        v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return sum(k * (c / 12.92 if c <= .03928 else ((c + .055) / 1.055) ** 2.4) for k, c in zip((.2126, .7152, .0722), v))
+    accent = re.search(r"px-core \{ --paper-accent: (#\w{6}); --paper-accent-dark: (#\w{6})", css).groups()
+    for theme, acc in (("oq-light", accent[0]), ("oq-night", accent[1])):
+        rule = re.search(r"\.oq-paper\." + theme + r" \{([^}]*)\}", css).group(1)
+        tok = dict(re.findall(r"--oq-([\w-]+): (#\w{6})", rule))
+        for bg in ("surface-0", "surface-1"):
+            for fg in (tok["ink"], tok["ink-2"], acc):
+                a, b = sorted((lum(fg), lum(tok[bg])), reverse=True)
+                assert (a + .05) / (b + .05) >= 4.5, (theme, fg, bg)
+
+
+def test_the_shell_names_the_author_and_moves_nothing_on_scroll():
+    js = (SITE / "site.js").read_text()
+    assert 'href="https://profile.omxlabs.tech/"' in js and "not affiliated with or endorsed by Modular" in js
+    for page in DOCS:
+        if page.name != "deck.html":
+            assert not re.search(r'class="[^"]*\b(settle|rv|rise)\b', page.read_text()), f"{page.name}: content hidden until it is scrolled to"

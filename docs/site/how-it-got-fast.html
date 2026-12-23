@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top" data-theme="dark">
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
@@ -10,24 +10,25 @@
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
 <link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
 <link rel="stylesheet" href="site.css">
 <script src="omxqua/src/omxqua.js" defer></script>
 <script src="site.js"></script>
 <style>
   .card .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
   .card .pair p { margin: 2px 0 10px; font-size: 14px; }
-  .card h4 { margin: 0; font: 700 10.5px var(--oq-font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--oq-ink-2); }
-  .card .tag { font: 600 11px var(--oq-font-mono); color: var(--oq-ink); }
+  .card h4 { margin: 0; font: 700 13px var(--oq-font-mono); letter-spacing: .01em; color: var(--oq-ink-2); }
+  .card .tag { font: 600 13px var(--oq-font-mono); color: var(--oq-ink); }
   .card-h .sp { flex: 1; }
   .card-h .ttl { text-transform: none; letter-spacing: 0; font: 600 14px var(--oq-font); }
   .card-h { flex-wrap: wrap; }
   .card.hide { display: none; }
-  .from { font: 11.5px var(--oq-font-mono); color: var(--oq-ink-2); }
+  .from { font: 13px var(--oq-font-mono); color: var(--oq-ink-2); }
   .feat { margin: 10px 0 0; }
   .feat td:first-child { white-space: nowrap; }
   .chart-wrap { margin: 6px 0 0; }
   #progress svg { min-width: 0; max-width: 100%; }
-  .note-honest { border-left: 2px solid var(--oq-warn); background: color-mix(in srgb, var(--oq-warn) 12%, transparent); padding: 8px 12px; margin: 10px 0 0; font-size: 13.5px; border-radius: 0 var(--oq-radius-in) var(--oq-radius-in) 0; }
+  .note-honest { border-left: 2px solid var(--oq-warn); background: color-mix(in srgb, var(--oq-warn) 12%, transparent); padding: 8px 12px; margin: 10px 0 0; font-size: 14.5px; border-radius: 0 var(--oq-radius-in) var(--oq-radius-in) 0; }
   svg .hit { cursor: pointer; fill: transparent; }
   .card-b { overflow-x: auto; }
   @media (max-width: 820px) {

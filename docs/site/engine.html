@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top" data-theme="dark">
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
 <link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
 <link rel="stylesheet" href="site.css">
 <script src="omxqua/src/omxqua.js" defer></script>
 <script src="site.js"></script>
@@ -22,7 +23,7 @@
   .hero .top .sp { flex: 1; }
   .hero .body { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 28px; padding-top: 20px; }
   .hero .focus { display: flex; align-items: flex-end; gap: 26px; flex-wrap: wrap; }
-  .hero .big { font: 600 144px/.85 var(--oq-font-mono); letter-spacing: -.05em; color: var(--oq-ink); }
+  .hero .big { font: 425 150px/.85 var(--oq-font-display); letter-spacing: -.05em; color: var(--oq-ink); }
   .hero em { font-style: normal; color: var(--oq-ink-2); }
   .hero .wm .x { font-style: normal; }
   .hero .big em { font-size: 56px; letter-spacing: 0; margin-left: 10px; }
@@ -34,22 +35,22 @@
   .hero .ledger { border-left: 1px solid var(--oq-line); padding-left: 26px; display: flex; flex-direction: column; justify-content: center; }
   .hero .hrow { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--oq-line-2); }
   .hero .hrow:last-child { border-bottom: 0; }
-  .hero .hrow .n { font: 600 36px/1 var(--oq-font-mono); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hero .hrow .n { font: 430 42px/1 var(--oq-font-display); letter-spacing: -.03em; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .hero .hrow .n em { font-size: 20px; margin-left: 6px; }
-  .hero .hrow .t { text-align: right; font-size: 13px; color: var(--oq-ink-2); }
+  .hero .hrow .t { text-align: right; font-size: 14.5px; color: var(--oq-ink-2); }
   .hero .hrow .t b { display: block; color: var(--oq-ink); font-weight: 600; }
-  .hero .cav { font: 11.5px/1.5 var(--oq-font-mono); color: var(--oq-ink-2); margin: 14px 0 0; }
+  .hero .cav { font: 13px/1.5 var(--oq-font-mono); color: var(--oq-ink-2); margin: 14px 0 0; }
 
   .glance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
   .glance .gt:last-child:nth-child(4n + 3) { grid-column: span 2; }
   .gt { background: var(--oq-surface-1); box-shadow: var(--oq-shadow-1); border-radius: var(--oq-radius-card); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; }
-  .gt .i { font: 600 10px var(--oq-font-mono); color: var(--oq-ink-2); letter-spacing: .1em; }
+  .gt .i { font: 600 13px var(--oq-font-mono); color: var(--oq-ink-2); letter-spacing: .1em; }
   .gt .nm { font: 600 13.5px var(--oq-font); color: var(--oq-ink); }
-  .gt .n { font: 700 24px/1.15 var(--oq-font-mono); color: var(--oq-ink); margin: 6px 0 0; font-variant-numeric: tabular-nums; }
-  .gt .ln { font-size: 12.5px; line-height: 1.4; color: var(--oq-ink-2); }
-  .gt .tk { font: 10px var(--oq-font-mono); color: var(--oq-ink-2); margin-top: auto; padding-top: 6px; }
+  .gt .n { font: 430 32px/1.1 var(--oq-font-display); letter-spacing: -.03em; color: var(--oq-ink); margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+  .gt .ln { font-size: 14.5px; line-height: 1.4; color: var(--oq-ink-2); }
+  .gt .tk { font: 13px var(--oq-font-mono); color: var(--oq-ink-2); margin-top: auto; padding-top: 6px; }
 
-  .card-b > p.note { font-size: 13px; margin: 8px 0 0; }
+  .card-b > p.note { font-size: 14.5px; margin: 8px 0 0; }
   .ch svg { display: block; width: 100%; height: auto; }
   .ch svg text { font: 11px var(--oq-font-mono); fill: var(--oq-ink-2); }
   .ch svg text.lab { font: 600 13px var(--oq-font); fill: var(--oq-ink); }
@@ -61,16 +62,16 @@
   .stats3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .stats3 div { border-radius: var(--oq-radius-in); padding: 10px 12px; background: var(--oq-surface-0); }
   .stats3 b { display: block; font: 700 22px var(--oq-font-mono); color: var(--oq-ink); }
-  .stats3 span { font-size: 12.5px; color: var(--oq-ink-2); }
+  .stats3 span { font-size: 14.5px; color: var(--oq-ink-2); }
 
   .strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); box-shadow: var(--oq-shadow-1); border-radius: var(--oq-radius-card); background: var(--oq-surface-1); }
   .strip div { padding: 14px 16px; border-left: 1px solid var(--oq-line-2); }
   .strip div:first-child { border-left: 0; }
-  .strip b { display: block; font: 700 13px var(--oq-font-mono); color: var(--oq-ok); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+  .strip b { display: block; font: 700 13px var(--oq-font-mono); color: var(--oq-ok); letter-spacing: .01em; margin-bottom: 4px; }
   .strip b::before { content: '✓ '; }
-  .strip span { font-size: 13px; color: var(--oq-ink-2); line-height: 1.45; display: block; }
+  .strip span { font-size: 14.5px; color: var(--oq-ink-2); line-height: 1.45; display: block; }
   .behind-card .card-h { background: color-mix(in srgb, var(--oq-bad) 12%, transparent); border-radius: var(--oq-radius-card) var(--oq-radius-card) 0 0; padding-bottom: 14px; }
-  .cav-line { font: 12px/1.6 var(--oq-font-mono); color: var(--oq-ink-2); border-top: 1px solid var(--oq-line-2); padding-top: 14px; margin-top: 36px; }
+  .cav-line { font: 13px/1.6 var(--oq-font-mono); color: var(--oq-ink-2); border-top: 1px solid var(--oq-line-2); padding-top: 14px; margin-top: 36px; }
 
   @media (prefers-reduced-motion: no-preference) {
     .fade { animation: fade .35s ease-out both; }
@@ -88,6 +89,8 @@
 <body>
 <div class="screen">
 <main class="main" id="main">
+  <span class="kick">omxcore · the engine</span>
+  <h1>What the engine does, <span class="tone2">and how each part got fast</span></h1>
   <div class="read"><b>What you're looking at</b>What omxcore's Mojo engine does and how each part got fast, area by area, against DuckDB 1.5.1 and pyarrow on the same files. Bars are times: shorter is faster. Hover a bar or dot for its numbers; every chart has a data table under it. All numbers come from one file, <a href="bench/engine-informal.json">bench/engine-informal.json</a>, which quotes <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/mojo-engine.md">docs/mojo-engine.md</a>. They are <b style="display:inline;font:inherit;text-transform:none;letter-spacing:0">informal</b>: measured on a shared machine while other work ran.</div>
 
   <section class="hero fade" id="hero"><div class="status">loading bench/engine-informal.json…</div></section>

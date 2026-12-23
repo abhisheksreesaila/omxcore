@@ -1,47 +1,26 @@
 if (location.hostname === "abhisheksreesaila.github.io") { location.replace("https://omxlabs.tech" + location.pathname + location.search + location.hash); }
-// omxcore docs site: the omxqua shell (Top islands on desktop, tab bar and a "More" sheet on the phone), the light / night
-// choice shared by every page, tooltip, small SVG and CSV helpers. Every page includes this file (in <head>) and wraps its
-// content as <div class="screen"><main class="main">…</main></div>; the islands are built here. Pages are listed once, here.
-// A page can set window.SHELL_ITEMS = [{href: "#journey", label: "Journey"}, …] to list its own sections instead (the story does).
+// omxcore docs site: the paper masthead and footer, the light / night choice shared by every page, tooltip, small SVG and CSV helpers.
+// Every page includes this file (in <head>) and wraps its content as <div class="screen"><main class="main">…</main></div>.
+// Pages are listed once, here. A page can set window.SHELL_ITEMS = [{href: "#journey", label: "Journey"}, …] to list its own sections instead (the story does).
 const PAGES = [
-  ["story.html", "The story", "book", "Story"],
-  ["engine.html", "Engine", "cpu"],
-  ["gpu-jit.html", "GPU JIT", "zap"],
-  ["robotics.html", "Robotics", "bot"],   // the robotics section: robotics-*.html light this item too
-  ["benchmarks.html", "Benchmarks", "chart"],
-  ["auto-mode.html", "CPU or GPU", "zap"],
-  ["internals.html", "Internals", "layers"],
-  ["how-it-got-fast.html", "How it got fast", "gauge"],
+  ["story.html", "The story"],
+  ["engine.html", "Engine"],
+  ["gpu-jit.html", "GPU JIT"],
+  ["robotics.html", "Robotics"],   // robotics-*.html light this item too
+  ["benchmarks.html", "Benchmarks"],
+  ["auto-mode.html", "CPU or GPU"],
+  ["internals.html", "Internals"],
+  ["how-it-got-fast.html", "How it got fast"],
 ];
 const REPO = "https://github.com/abhisheksreesaila/omxcore";
-const ICONS = {  // Lucide-style strokes (ISC)
-  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
-  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
-  chart: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
-  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
-  layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
-  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
-  dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
-  home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
-  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>',
-  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
-  out: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-  x: '<path d="M18 6 6 18M6 6l12 12"/>',
-  flag: '<path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 8 2a6 6 0 0 0 4-1v12a6 6 0 0 1-4 1c-3 0-5-2-8-2a6 6 0 0 0-4 1"/>',
-  bot: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M12 8V4H8"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
-  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
-};
-// omxcore's mark (omxlabs/assets/marks.js "core"): a chip with nine cores; brand.css lights them in a wave on hover
-const CORE_MARK = '<span class="pm"><svg class="lm lm-core" viewBox="0 0 24 24" aria-hidden="true"><rect class="s" x="5" y="5" width="14" height="14" rx="2.5"/><path class="s pin" d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/><circle class="f d" style="--i:0" cx="9" cy="9" r="1.2"/><circle class="f d" style="--i:1" cx="12" cy="9" r="1.2"/><circle class="f d" style="--i:2" cx="15" cy="9" r="1.2"/><circle class="f d" style="--i:1" cx="9" cy="12" r="1.2"/><circle class="f d" style="--i:2" cx="12" cy="12" r="1.2"/><circle class="f d" style="--i:3" cx="15" cy="12" r="1.2"/><circle class="f d" style="--i:2" cx="9" cy="15" r="1.2"/><circle class="f d" style="--i:3" cx="12" cy="15" r="1.2"/><circle class="f d" style="--i:4" cx="15" cy="15" r="1.2"/></svg></span>';
-const ico = (n) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
 
-// ---------- light / night: oq-night by default (omxcore's brand is blue on dark), oq-light when chosen; one choice for every page ("mx-theme") ----------
+// ---------- light / night: each page opens as its data-theme says (paper for reading, night for the slides); the reader's choice is kept for every page ("mx-theme") ----------
 function applyTheme(t) {
   const r = document.documentElement;
   r.classList.toggle("oq-night", t !== "light"); r.classList.toggle("oq-light", t === "light");
   r.dataset.theme = t === "light" ? "light" : "dark";
 }
-applyTheme(localStorage.getItem("mx-theme"));
+applyTheme(localStorage.getItem("mx-theme") || document.documentElement.dataset.theme);
 
 function toggleTheme() {
   const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -55,115 +34,38 @@ function syncThemeButton() {
   if (!btn) return;
   const dark = document.documentElement.dataset.theme === "dark";
   btn.setAttribute("aria-pressed", dark);
-  btn.innerHTML = ico(dark ? "sun" : "moon") + `<span class="t">${dark ? "Light" : "Night"}</span>`;
+  btn.textContent = dark ? "Light" : "Night";
 }
 
-// ---------- the shell ----------
+// ---------- the shell: the paper masthead, the pages of these docs in a row, and the footer ----------
 function shellItems() {
-  if (window.SHELL_ITEMS) return window.SHELL_ITEMS.map((it, i) => ({ ...it, icon: it.icon || "flag", on: false, i }));
+  if (window.SHELL_ITEMS) return window.SHELL_ITEMS.map((it) => ({ ...it, on: false }));
   const here = location.pathname.split("/").pop() || "index.html";
   const inSection = (href) => href === here || here.startsWith(href.replace(/\.html$/, "-"));   // robotics-plugins.html is under robotics.html
-  return PAGES.map(([href, label, icon, short], i) => ({ href, label, short: short || label, icon, on: inSection(href), i }));
-}
-
-function renderSuiteBar() {
-  if (document.querySelector(".ox-bar")) return;
-  const BASE = location.pathname.startsWith("/omxcore/") ? "" : "https://omxlabs.tech";
-  const items = [
-    { u: BASE + "/", n: "omxplorer", r: "", c: "var(--oq-ok)", on: false },
-    null,
-    { u: BASE + "/omxcore/", n: "omxcore", r: "Engine", c: "var(--oq-accent)", on: true },
-    { u: BASE + "/omxcode/", n: "omxcode", r: "Framework", c: "var(--oq-bad)", on: false },
-    { u: BASE + "/omxqua/", n: "omxqua", r: "Design", c: "var(--oq-data-5)", on: false },
-    null,
-    { u: BASE + "/omxcode/gallery/", n: "Gallery", r: "", c: "var(--oq-warn)", on: false },
-  ];
-  const bar = document.createElement("div");
-  bar.className = "ox-bar";
-  bar.setAttribute("role", "navigation");
-  bar.setAttribute("aria-label", "omxlabs suite");
-  bar.innerHTML =
-    `<a class="ox-bar-brand" href="${BASE}/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>omxlabs</a>` +
-    `<div class="ox-bar-links">` + items.map(it => it ? `<a href="${it.u}" style="--ox:${it.c}"${it.on ? ' class="on" aria-current="page"' : ""}><i></i>${it.n}${it.r ? `<em>${it.r}</em>` : ""}</a>` : `<span class="ox-bar-sep" aria-hidden="true"></span>`).join("") + `</div>` +
-    `<a class="ox-bar-gh" href="${REPO}">GitHub ↗</a>`;
-  document.body.prepend(bar);
+  return PAGES.map(([href, label]) => ({ href, label, on: inSection(href) }));
 }
 
 function renderShell() {
-  if (!document.body.dataset.project) renderSuiteBar();
-  const screen = document.querySelector(".screen");
-  if (!screen || screen.querySelector(".topnav")) return;
-  const items = shellItems(), here = location.pathname.split("/").pop() || "index.html";
+  const screen = document.querySelector(".screen"), main = document.querySelector("main");
+  if (!screen || document.querySelector(".pmast")) return;
   const sections = !!window.SHELL_ITEMS;
-  const btn = (it) => `<button type="button" data-i="${it.i}" data-href="${it.href}"${it.on ? ' class="on" aria-current="page"' : ""}>${it.label}</button>`;
-  // desktop: brand island · nav pill · the right island (the Beacon's place; nothing here is live, so it holds the theme choice)
-  const brand = `<a class="brand-isl" href="${sections ? "#top" : "index.html"}">${CORE_MARK}omxcore</a>`;
-  const topnav = `<nav class="topnav" id="topnav" aria-label="${sections ? "On this page" : "Pages"}"><i class="tb-thumb"></i>` +
-    items.map((it) => btn(it)).join("") +
-    `<button type="button" class="more" data-more aria-label="Show all pages">+<span>${items.length - 4}</span></button></nav>`;
-  const right = `<div class="isl-r"><span class="badge ok"><i></i>open source · Apache-2.0</span>` +
-    `<button type="button" class="btn text" id="theme-btn" aria-label="Switch light and night" aria-pressed="false"></button></div>`;
-  // phone: the tab bar holds up to 4 pages and a More sheet holds the rest (never a hamburger)
-  const tabItems = sections ? items.slice(0, 5) : items.slice(0, 3), rest = sections ? [] : items.slice(3);
-  const moreOn = rest.some((it) => it.on) || (!sections && here === "index.html");
-  const tabbar = `<nav class="tabbar" aria-label="${sections ? "On this page" : "Pages"}"><i class="tb-thumb"></i>` +
-    tabItems.map((it) => `<button type="button" data-href="${it.href}"${it.on ? ' class="on" aria-current="page"' : ""}>${ico(it.icon)}${it.short || it.label}</button>`).join("") +
-    (rest.length ? `<button type="button" data-sheet${moreOn ? ' class="on"' : ""} aria-haspopup="dialog">${ico("dots")}More</button>` : "") + `</nav>`;
-  const sheet = rest.length ? `<div class="sheet-wrap" hidden><div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true" aria-label="More pages"><div class="grab"></div>` +
-    `<div style="display:flex;align-items:center;margin-bottom:4px"><div class="lab" style="flex:1">More pages</div><button type="button" class="xbtn" data-close aria-label="Close">${ico("x")}</button></div>` +
-    rest.map((it) => `<a class="mi${it.on ? " on" : ""}" href="${it.href}"${it.on ? ' aria-current="page"' : ""}>${ico(it.icon)}${it.label}</a>`).join("") +
-    `<a class="mi${here === "index.html" ? " on" : ""}" href="index.html">${ico("home")}Overview</a><hr>` +
-    `<a class="mi" href="${REPO}/blob/main/docs/reference.md">${ico("file")}API${ico("out")}</a><a class="mi" href="${REPO}">${ico("out")}GitHub</a></div></div>` : "";
-  screen.insertAdjacentHTML("afterbegin", brand + topnav + right + tabbar + sheet);
+  main.id ||= "main";
+  screen.insertAdjacentHTML("afterbegin",
+    `<a class="pskip" href="#${main.id}">Skip to content</a>` +
+    `<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a>` +
+    `<nav aria-label="omxcore"><a href="index.html">omxcore</a>${sections ? '<a href="engine.html">Docs</a>' : ""}<a href="${REPO}">GitHub</a></nav>` +
+    `<button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false"></button><a class="pcta" href="index.html#try">Try it</a></header>` +
+    `<nav class="ppages" aria-label="${sections ? "On this page" : "omxcore docs"}">` +
+    shellItems().map((it) => `<a href="${it.href}"${it.on ? ' aria-current="page"' : ""}>${it.label}</a>`).join("") + `</nav>`);
+  const row = screen.querySelector(".ppages"), on = row.querySelector("[aria-current]");
+  if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - 20;   // on a phone the row scrolls: start at this page
   syncThemeButton();
   document.getElementById("theme-btn").onclick = toggleTheme;
-
-  const nav = document.getElementById("topnav"), tb = screen.querySelector(".tabbar"), wrap = screen.querySelector(".sheet-wrap");
-  const go = (b) => { const h = b.dataset.href; if (h) { if (h[0] === "#") { document.querySelector(h)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); history.replaceState(null, "", h); } else location.href = h; } };
-  nav.addEventListener("click", (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    if (b.matches("[data-more]")) return Omxqua.openTopnav(nav, true);
-    go(b);
-  });
-  nav.addEventListener("pointerenter", () => Omxqua.holdTopnav(nav));
-  nav.addEventListener("pointerleave", () => Omxqua.foldTopnavLater(nav));
-  tb.addEventListener("click", (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    if (b.matches("[data-sheet]")) { wrap.hidden = false; const s = wrap.querySelector(".sheet"); if (!matchMedia("(prefers-reduced-motion: reduce)").matches) s.animate([{ transform: "translateY(40px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 320, easing: "cubic-bezier(.2,0,0,1)" }); wrap.querySelector("[data-close]").focus(); return; }
-    go(b);
-  });
-  if (wrap) {
-    const close = () => { wrap.hidden = true; tb.querySelector("[data-sheet]")?.focus(); };
-    wrap.addEventListener("click", (e) => { if (e.target.matches(".scrim, [data-close], [data-close] *")) close(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !wrap.hidden) close(); });
-  }
-
-  // place the pill and the thumbs once the fonts are in, and again when the window crosses the phone breakpoint
-  const place = () => {
-    for (const el of [nav, tb]) { const t = el.firstElementChild, tr = t.style.transition; t.style.transition = "none"; if (el === nav) Omxqua.layoutTopnav(nav, false); else Omxqua.placeThumb(tb); requestAnimationFrame(() => { if (el === nav) Omxqua.placeThumb(nav); t.offsetWidth; t.style.transition = tr; }); }
-  };
-  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { place(); new ResizeObserver(place).observe(screen); });
-
-  if (sections) {  // the thumb follows the section in view
-    const targets = items.map((it) => document.querySelector(it.href)).filter(Boolean);
-    const io = new IntersectionObserver((es) => {
-      const e = es.filter((x) => x.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0]; if (!e) return;
-      const i = targets.indexOf(e.target);
-      nav.querySelectorAll("button[data-i]").forEach((b) => b.classList.toggle("on", +b.dataset.i === i));
-      [...tb.querySelectorAll("button")].forEach((b, k) => b.classList.toggle("on", k === i));
-      Omxqua.layoutTopnav(nav, true); Omxqua.placeThumb(tb);
-    }, { rootMargin: "-30% 0px -60% 0px" });
-    targets.forEach((t) => io.observe(t));
-  }
-
-  const main = document.querySelector("main");
-  if (main && !sections && !main.querySelector(".foot-links"))
-    main.insertAdjacentHTML("beforeend", `<p class="foot-links">` +
-      `<a href="story.html">The story</a> · <a href="index.html">Overview</a> · ` +
-      `<a href="visualize/omxcore_pipeline.html">Kernel visualizer ↗</a> · ` +  // copied in by pages.yml
-      `<a href="${REPO}/blob/main/docs/reference.md">API ↗</a> · <a href="${REPO}">GitHub ↗</a> · ` +
-      `<a href="${REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API ↗</a> · <a href="${REPO}/blob/main/CHANGELOG.md">Changelog ↗</a> · ` +
-      `omxcore is Apache-2.0</p>`);
+  screen.insertAdjacentHTML("beforeend", `<div class="pfoot" role="contentinfo"><div class="row">` +
+    `<a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a>` +
+    `<a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="${REPO}/blob/main/docs/reference.md">API</a>` +   // copied in by pages.yml, and by omxlabs/tools/sync_suite.py
+    `<a href="${REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="${REPO}/blob/main/CHANGELOG.md">Changelog</a><a href="${REPO}">GitHub</a></div>` +
+    `<p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></div>`);
 }
 
 // colour token as a value (charts are SVG and need real colours)

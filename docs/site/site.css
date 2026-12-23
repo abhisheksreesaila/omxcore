@@ -1,7 +1,7 @@
-/* omxcore docs site on omxqua (vendored in omxqua/, v0.1.4): family dev, shell top, night by default, light when chosen; omxcore blue from brand.css.
+/* omxcore docs site on omxqua (vendored in omxqua/, v0.1.4) and editorial paper (paper-skin.css): light by default, warm night when chosen.
    Every colour, radius, size and curve here is an --oq-* token; the parts (.card, .btn, .chip, .badge, .tbl, .src, ...) come
    from omxqua's components.css. This file only adds what a documentation page needs on top of them.
-   Load order on every page: omxqua/src/fonts.css, tokens.css, components.css, brand.css, then this file, then omxqua.js. */
+   Load order on every page: omxqua/src/fonts.css, tokens.css, components.css, brand.css, paper-skin.css, then this file, then omxqua.js. */
 
 /* chart series, named once. omxcore is the accent (brand blue: oq-app-core on every page, defined in brand.css); DuckDB and Polars are data colours that pass contrast in both themes. */
 .oq-root {
@@ -11,41 +11,44 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-padding-top: 84px; }
-body { margin: 0; background: var(--oq-surface-0); color: var(--oq-ink); font: 15px/1.65 var(--oq-font); -webkit-font-smoothing: antialiased; }
+html { scroll-padding-top: 20px; }
+body { margin: 0; background: var(--oq-surface-0); color: var(--oq-ink); font: 17px/1.65 var(--oq-font); -webkit-font-smoothing: antialiased; }
 /* the container the phone rules measure; the islands are fixed to the window, so the page scrolls normally */
 .screen { container-type: inline-size; position: relative; min-height: 100vh; }
-.oq-root .main { display: block; overflow: visible; }
+.oq-root .main { display: block; overflow: visible; width: min(1200px, 88%); max-width: none; margin: 0 auto; padding: 56px 0 0; box-sizing: border-box; }
+/* words keep a reading measure; tables, charts and code use the whole width */
+.main > :is(p, ul, ol, .read, .lede) { max-width: 42em; }
 .oq-root .main > * { flex-shrink: initial; }
 
 a { color: var(--oq-ink); text-decoration: underline; text-decoration-color: var(--oq-ink-2); text-underline-offset: 3px; }
 a:hover { text-decoration-color: var(--oq-ink); }
-a.btn, a.card, a.chip, a.brand-isl, a.mi, a.nav { text-decoration: none; }
+a.btn, a.card, a.chip { text-decoration: none; }
 a.btn { color: inherit; } a.btn.fill { color: var(--oq-on-accent); }
 :focus-visible { outline: 2px solid var(--oq-accent); outline-offset: 2px; border-radius: 4px; }
-h1 { font: 650 clamp(34px, 5vw, 52px)/1.1 var(--oq-font-display); letter-spacing: -.035em; margin: 6px 0 18px; }
-h2 { font: 650 clamp(24px, 3vw, 30px)/1.2 var(--oq-font-display); letter-spacing: -.03em; margin: 56px 0 12px; }
-h3 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; margin: 22px 0 6px; }
+h1 { font: 425 clamp(42px, 5.2vw, 70px)/1.03 var(--oq-font-display); letter-spacing: -.045em; margin: 14px 0 22px; text-wrap: balance; }
+h2 { font: 425 clamp(30px, 3.4vw, 42px)/1.1 var(--oq-font-display); letter-spacing: -.035em; margin: 76px 0 16px; text-wrap: balance; }
+h3 { font: 430 24px/1.2 var(--oq-font-display); letter-spacing: -.02em; margin: 26px 0 8px; }
 p, li { color: var(--oq-ink-2); }
 code, pre, .mono { font-family: var(--oq-font-mono); }
-code, pre { font-size: 12.5px; }
+code { font-size: .88em; } pre, pre code { font-size: 14px; }
 :not(pre) > code { background: rgb(var(--oq-state) / .07); padding: 1px 5px; border-radius: var(--oq-radius-xs); color: var(--oq-ink); }
 pre { margin: 0; padding: 14px 16px; overflow: auto; color: var(--oq-ink-2); }
-.tone2 { color: var(--oq-accent); }   /* owner, 2026-10-20: "a little colour": the accent also marks eyebrows and the second half of a headline */
+.tone2 { color: var(--oq-accent); font-style: italic; font-weight: 400; }   /* the accent marks labels and the turn in a headline */
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
 .k { color: var(--oq-data-1); } .s { color: var(--oq-ok); } .c { color: var(--oq-ink-2); }
 .num { font-variant-numeric: tabular-nums; font-weight: 650; }
-.kick { display: block; font: 500 12px var(--oq-font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--oq-accent); margin-bottom: 10px; }
-.label { font: 500 11px var(--oq-font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--oq-ink-2); }
-main > p.lede { font-size: 21px; line-height: 1.55; max-width: 680px; color: var(--oq-ink-2); }
+.main > .kick + h1 { margin-top: 10px; }
+.kick { display: block; font: 500 13px var(--oq-font-mono); letter-spacing: .04em; color: var(--oq-accent); margin-bottom: 10px; }
+.label { font: 500 13px var(--oq-font-mono); letter-spacing: .02em; color: var(--oq-ink-2); }
+main > p.lede { font-size: 21px; line-height: 1.55; max-width: 34em; color: var(--oq-ink-2); }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 12px; }
 .btns.cta { margin: 26px 0 44px; gap: 12px; }
 .btns .gap { width: 12px; }
-.foot-links { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--oq-line); font: 12.5px/1.8 var(--oq-font-mono); color: var(--oq-ink-2); }
+.foot-links { display: none; }   /* the footer is built in site.js */
 
 /* "how to read this": first element on every page, after the title */
-.read { background: var(--oq-surface-1); box-shadow: var(--oq-shadow-1); padding: 14px 18px; border-radius: var(--oq-radius-card); font-size: 14px; color: var(--oq-ink-2); margin: 0 0 22px; }
-.read b { color: var(--oq-ink); font: 500 11px var(--oq-font-mono); letter-spacing: .12em; text-transform: uppercase; display: block; margin-bottom: 4px; }
+.read { background: var(--oq-surface-1); box-shadow: var(--oq-shadow-1); padding: 14px 18px; border-radius: var(--oq-radius-card); font-size: 16px; color: var(--oq-ink-2); margin: 0 0 26px; }
+.read b { color: var(--oq-ink); font: 430 21px/1.25 var(--oq-font-display); letter-spacing: -.02em; display: block; margin-bottom: 4px; }
 
 /* omxqua cards, with the page's own pieces */
 .card-h { font-weight: 600; letter-spacing: -.01em; flex-wrap: wrap; }
@@ -57,6 +60,7 @@ a.card:hover { box-shadow: var(--oq-shadow-2); }
 .badge { font-family: var(--oq-font-mono); }
 .card-h .badge { white-space: normal; line-height: 1.3; }
 .tbl .r { text-align: right; }
+.oq-root .tbl th { text-transform: none; letter-spacing: 0; font: 500 14px var(--oq-font); }
 .tbl th, .tbl td { padding: 8px 12px; vertical-align: top; }
 .tbl th.r, .tbl td.r { font-family: var(--oq-font-mono); font-variant-numeric: tabular-nums; }
 details > summary { cursor: pointer; margin: 4px 0; min-height: var(--oq-target); display: flex; align-items: center; }
@@ -66,15 +70,15 @@ details > summary { cursor: pointer; margin: 4px 0; min-height: var(--oq-target)
 .grid { display: grid; gap: 16px; }
 .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.stat { padding: 14px 16px; } .stat .badge { align-self: flex-start; margin-top: 4px; } .stat .num { font: 600 28px/1.15 var(--oq-font-mono); letter-spacing: -.035em; display: block; }
+.stat { padding: 14px 16px; } .stat .badge { align-self: flex-start; margin-top: 4px; } .stat .num { font: 430 36px/1.1 var(--oq-font-display); letter-spacing: -.03em; display: block; }
 
 /* charts: colours come from the series above and the ink tokens */
-.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--oq-ink-2); margin: 0 0 6px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 14.5px; color: var(--oq-ink-2); margin: 0 0 6px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
 .legend i.sq { border-radius: 2px; }
 .chart { overflow-x: auto; } .chart svg { display: block; min-width: 560px; }
 svg text { font-family: var(--oq-font-mono); font-size: 10px; fill: var(--oq-ink-2); }
-.status { color: var(--oq-ink-2); font: 12px var(--oq-font-mono); padding: 12px 0; }
+.status { color: var(--oq-ink-2); font: 13px var(--oq-font-mono); padding: 12px 0; }
 .status.err { color: var(--oq-bad); }
 
 /* layer stack (internals) */
@@ -82,64 +86,14 @@ svg text { font-family: var(--oq-font-mono); font-size: 10px; fill: var(--oq-ink
   background: var(--oq-surface-1); cursor: pointer; text-align: left; width: 100%; color: var(--oq-ink); font: inherit; }
 .layer:hover { background: rgb(var(--oq-state) / .06); }
 .layer.on { border-color: var(--oq-accent); box-shadow: var(--oq-shadow-1); }
-.layer .n { font: 600 11px var(--oq-font-mono); color: var(--oq-ink-2); width: 22px; flex: none; }
-.layer .d { color: var(--oq-ink-2); font-size: 12.5px; }
-.arrow { text-align: center; color: var(--oq-ink-2); font: 11px var(--oq-font-mono); line-height: 20px; }
+.layer .n { font: 600 13px var(--oq-font-mono); color: var(--oq-ink-2); width: 22px; flex: none; }
+.layer .d { color: var(--oq-ink-2); font-size: 14.5px; }
+.arrow { text-align: center; color: var(--oq-ink-2); font: 13px var(--oq-font-mono); line-height: 20px; }
 
 /* the hover tooltip (omxqua's .tip, followed to the pointer) */
-.tip { position: fixed; z-index: 99; white-space: normal; max-width: 320px; line-height: 1.45; background: var(--oq-ink); color: var(--oq-surface-1); padding: 8px 10px; border-radius: var(--oq-radius-in); font-size: 12px; }
+.tip { position: fixed; z-index: 99; white-space: normal; max-width: 320px; line-height: 1.45; background: var(--oq-ink); color: var(--oq-surface-1); padding: 8px 10px; border-radius: var(--oq-radius-in); font-size: 14.5px; }
 .tip[hidden] { display: none; }
-
-/* ---------- the shell: omxqua Top islands, fixed to the window ---------- */
-.oq-root .brand-isl, .oq-root .topnav, .oq-root .tabbar, .oq-root .isl-r { position: fixed; }
-.brand-isl { color: var(--oq-ink); }
-.oq-root .brand-isl { top: 14px; left: 16px; }
-.isl-r { top: 14px; right: 16px; z-index: 31; height: 44px; padding: 0 6px 0 14px; border-radius: 999px; background: var(--oq-surface-2); box-shadow: var(--oq-shadow-2); display: flex; align-items: center; gap: 10px; }
-.isl-r .badge { border: 0; background: none; padding: 0; }
-@container (max-width: 1100px) { .isl-r .badge { display: none; } .isl-r { padding-left: 6px; } }
-.topnav .ico, .tabbar .ico { width: 16px; height: 16px; }
-.tabbar button { min-width: 0; }
-.oq-root .tabbar { bottom: 22px; }
-.sheet-wrap { position: fixed; inset: 0; z-index: 60; }
-.sheet-wrap[hidden] { display: none; }
-.sheet-wrap .scrim { position: absolute; }
-.sheet-wrap .sheet { position: absolute; max-height: 80vh; overflow: auto; }
-.sheet .grab { width: 40px; height: 4px; border-radius: 2px; background: var(--oq-ink-faint); margin: 0 auto 12px; }
-.sheet .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border-radius: 8px; color: var(--oq-ink); font-size: 15px; border: 0; background: none; text-align: left; }
-.sheet .mi:hover { background: rgb(var(--oq-state) / .08); }
-.sheet .mi.on { font-weight: 650; }
-.sheet .lab { font: 500 10.5px var(--oq-font-mono); color: var(--oq-ink-2); text-transform: uppercase; letter-spacing: .08em; padding: 10px 10px 4px; }
-.sheet hr { border: 0; border-top: 1px solid var(--oq-line-2); margin: 6px 4px; }
-@container (max-width: 640px) {
-  .oq-root .main { padding: 70px 16px 110px; }
-  .isl-r { padding: 0 4px; height: 44px; }
-  .isl-r .btn .t { display: none; }
-}
-@container (min-width: 641px) { .sheet-wrap { display: none !important; } }
 
 @media (max-width: 820px) {
   .g2, .g3, .grid { grid-template-columns: minmax(0, 1fr) !important; }
 }
-
-
-/* Unified omxlabs suite strip — shared across omxplorer, omxcore, omxcode, omxqua, Gallery */
-body { padding-top: 38px; }
-html { scroll-padding-top: 122px; }
-.oq-root .brand-isl, .oq-top .topnav, .isl-r { top: 52px !important; }
-.ox-bar { position: fixed; top: 0; left: 0; right: 0; height: 38px; box-sizing: border-box; z-index: 55; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 18px; background: var(--oq-surface-1); border-bottom: 1px solid rgb(var(--oq-state) / .08); font: 550 12.5px/1 "Geist", system-ui, sans-serif; color: rgb(var(--oq-state) / .72); }
-.ox-bar a { text-decoration: none; color: inherit; }
-.ox-bar-brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 750; font-size: 13.5px; letter-spacing: -.02em; color: var(--oq-ink); white-space: nowrap; flex: none; }
-.ox-bar-brand svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.ox-bar-links { display: flex; align-items: center; gap: 3px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; min-width: 0; }
-.ox-bar-links::-webkit-scrollbar { display: none; }
-.ox-bar-links a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; white-space: nowrap; transition: background .16s, color .16s; }
-.ox-bar-links a:hover { color: var(--oq-ink); background: rgb(var(--oq-state) / .08); }
-.ox-bar-links a i { width: 6px; height: 6px; border-radius: 50%; background: var(--ox, var(--oq-ink-2)); flex: none; }
-.ox-bar-links a em { font: 500 10.5px/1 "Geist Mono", ui-monospace, monospace; font-style: normal; opacity: .62; }
-.ox-bar-links a.on { color: var(--oq-ink); background: color-mix(in srgb, var(--ox, var(--oq-ink)) 18%, rgb(var(--oq-state) / .06)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ox, var(--oq-ink)) 45%, transparent); }
-.ox-bar-links a.on em { opacity: .9; }
-.ox-bar-sep { width: 1px; height: 12px; background: rgb(var(--oq-state) / .14); margin: 0 3px; flex: none; }
-.ox-bar-gh { white-space: nowrap; font-size: 12px; color: rgb(var(--oq-state) / .65); flex: none; }
-.ox-bar-gh:hover { color: var(--oq-ink); }
-@media (max-width: 1020px) { .ox-bar-links a em { display: none; } }
-@media (max-width: 680px) { .ox-bar { padding: 0 12px; gap: 8px; } .ox-bar-gh { display: none; } }

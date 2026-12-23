@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top" data-theme="dark">
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
 <link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
 <link rel="stylesheet" href="site.css">
 <script src="omxqua/src/omxqua.js" defer></script>
 <style>
@@ -23,9 +24,6 @@
 #perquery th:first-child{text-align:left}summary{cursor:pointer}#perquery pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--oq-font-mono);max-width:60ch}
 @media(max-width:700px){#comparison{grid-template-columns:1fr}.choose{gap:10px}.choose select{font-size:14px;padding:8px}.performance .card-b{padding:14px}}
 </style><script src="site.js"></script>
-<link rel="stylesheet" href="projects.css">
-<script defer src="projects.js"></script>
-<style>body[data-project]{padding-top:0}body[data-project] .project-switch{position:fixed;z-index:40;left:16px;top:12px;background:var(--oq-surface-1);padding:0 12px;border-radius:24px}body[data-project] :is(.topnav,.isl-r){top:12px !important}</style>
 <style>
 .main > .lede { max-width: 64ch; line-height: 1.55; font-size: clamp(17px,1.55vw,20px); }
 .performance { margin: 34px 0 24px; }
@@ -34,20 +32,10 @@
 #comparison h3 { font-size: 21px; margin-bottom: 18px; }
 #comparison .track { margin-bottom: 16px; }
 #comparison .rowline { font-size: 16px; }
-@media(max-width: 700px) { .oq-root .main { padding-top: 92px; } .main .choose select { padding: 10px 6px; } }
-</style>
-<style>
-@media(min-width: 641px) and (max-width: 780px) {
-  body[data-project] .topnav { left: calc(50% + 38px); }
-  body[data-project] .topnav button { padding-inline: 7px; }
-  body[data-project] .isl-r .btn .t { display: none; }
-}
-@media(min-width: 641px) and (max-width: 1100px) {
-  body[data-project] .topnav.open { z-index: 48; left: 50%; max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; }
-}
+@media(max-width: 700px) { .main .choose select { padding: 10px 6px; } }
 </style>
 </head>
-<body data-project="omxcore">
+<body>
 <div class="screen">
 <main class="main" id="main">
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top" data-theme="dark">
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
@@ -13,38 +13,36 @@
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
 <link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
 <link rel="stylesheet" href="site.css">
 <script src="omxqua/src/omxqua.js" defer></script>
 <script>window.SHELL_ITEMS = [{href: "#journey", label: "Journey", icon: "flag"}, {href: "#mojo", label: "Why Mojo", icon: "zap"}, {href: "#agents", label: "Agents", icon: "cpu"}, {href: "#unique", label: "Numbers", icon: "chart"}, {href: "#read", label: "Docs", icon: "book"}];</script>
 <script src="site.js"></script>
 <style>
-  /* The story on omxqua: family dev, shell top (the islands come from site.js), the landing layer turned up:
-     big display type, two-tone titles, one idea per screen, 70 px above and below each section (140 px between),
-     motion only on scroll. Every colour, radius and size is an --oq-* token. */
+  /* The story on editorial paper (paper-skin.css; the masthead comes from site.js). Every colour, radius and size is an --oq-* token. */
   html { scroll-behavior: smooth; }
-  body { font-size: 17px; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+  body { font-size: 18px; }
+  .wrap { width: min(1200px, 88%); margin: 0 auto; }
   h1, h2, h3 { margin: 0; }
-  h2 { font: 800 clamp(40px, 5.5vw, 64px)/1 var(--oq-font-display); letter-spacing: -.05em; margin: 0; }
-  h3 { font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
+  h2 { font: 425 clamp(36px, 4.3vw, 62px)/1.05 var(--oq-font-display); letter-spacing: -.035em; margin: 0; }
+  h3 { font: 430 26px/1.15 var(--oq-font-display); letter-spacing: -.025em; }
   p { margin: 0 0 14px; }
   .kick { margin-bottom: 18px; }
-  .lede { font-size: 22px; line-height: 1.5; max-width: 720px; color: var(--oq-ink-2); }
+  .lede { font-size: 20px; line-height: 1.55; max-width: 34em; color: var(--oq-ink-2); }
   section { padding: 70px 0; }
   section.tight { padding: 48px 0; }
   .band { background: var(--oq-surface-1); box-shadow: 0 1px 0 var(--oq-line), 0 -1px 0 var(--oq-line); }
   .band .card { background: var(--oq-surface-0); }
 
   /* 1 · calm: a statement */
-  .hero { padding: 150px 0 70px; }
-  .hero h1 { font: 800 clamp(48px, 8.5vw, 112px)/.98 var(--oq-font-display); letter-spacing: -.055em; max-width: 1000px; }
-  .hero h1 .w { display: inline-block; }
-  .hero .lede { margin: 30px 0 34px; font-size: 24px; }
+  .hero { padding: 90px 0 60px; }
+  .hero h1 { font: 425 clamp(44px, 6vw, 84px)/1.02 var(--oq-font-display); letter-spacing: -.048em; max-width: 13em; }
+  .hero .lede { margin: 26px 0 32px; font-size: 21px; }
   .hero .cta { display: flex; gap: 12px; flex-wrap: wrap; }
   .shot { margin: 64px 0 0; overflow: hidden; box-shadow: var(--oq-shadow-2); }
   .shot img { display: block; width: 100%; height: auto; }
   .quiet { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; }
-  .quiet p.big { font-size: 24px; line-height: 1.3; color: var(--oq-ink); font-weight: 600; letter-spacing: -.02em; margin-bottom: 10px; }
+  .quiet p.big { font: 430 27px/1.15 var(--oq-font-display); color: var(--oq-ink); letter-spacing: -.025em; margin-bottom: 10px; }
 
   /* 2 · journey */
   .timeline { position: relative; margin-top: 56px; padding-left: 28px; border-left: 2px solid var(--oq-line); }
@@ -52,7 +50,7 @@
   .step::before { content: ""; position: absolute; left: -37px; top: 6px; width: 14px; height: 14px; border-radius: 50%; background: var(--oq-surface-0); border: 2px solid var(--oq-accent); }
   .step.now::before { background: var(--oq-accent); }
   .step .when { font: 500 13px var(--oq-font-mono); color: var(--oq-ink-2); }
-  .step h3 { margin: 2px 0 6px; }
+  .step h3 { margin: 6px 0 8px; }
   .step p { max-width: 720px; margin: 0; }
 
   /* cards: omxqua's, each ending in its mono source line */
@@ -60,12 +58,12 @@
   .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
   .card .in { padding: 22px 22px 18px; flex: 1; }
   .card h3 { margin-bottom: 8px; } .card h3 .badge { margin-left: 8px; vertical-align: 2px; }
-  .card p { font-size: 15px; margin: 0 0 8px; }
+  .card p { font-size: 16.5px; margin: 0 0 8px; }
   .card img { display: block; width: 100%; height: auto; }
   .links a.card { text-decoration: none; color: inherit; }
 
   /* agent-native: a real exchange */
-  .term { margin: 0; padding: 20px 22px; font: 12.5px/1.7 var(--oq-font-mono); color: var(--oq-ink); overflow-x: auto; }
+  .term { margin: 0; padding: 20px 22px; font: 13px/1.7 var(--oq-font-mono); color: var(--oq-ink); overflow-x: auto; }
   .term .p { color: var(--oq-ink-2); } .term .c { color: var(--oq-ink-2); } .term .s { color: var(--oq-ok); } .term .k { color: var(--oq-data-1); }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 40px; align-items: start; }
   .split .card { margin-bottom: 16px; }
@@ -74,36 +72,31 @@
   .nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .num { padding: 22px 22px 18px; }
   .num + .num { border-left: 1px solid var(--oq-line-2); }
-  .num .n { font: 600 40px/1 var(--oq-font-mono); letter-spacing: -.035em; color: var(--oq-ink); font-variant-numeric: tabular-nums; }
-  .num .v { font: 13px var(--oq-font-mono); color: var(--oq-ink-2); margin-top: 10px; }
-  .num .l { font-size: 14px; color: var(--oq-ink-2); margin-top: 6px; }
+  .num .n { font: 430 46px/1 var(--oq-font-display); letter-spacing: -.035em; color: var(--oq-ink); font-variant-numeric: tabular-nums; }
+  .num .v { font: 15px var(--oq-font); color: var(--oq-ink-2); margin-top: 10px; }
+  .num .l { font-size: 15.5px; color: var(--oq-ink-2); margin-top: 6px; }
   table { width: 100%; }
-  .tbl { font-size: 14.5px; }
+  .tbl { font-size: 16px; }
   .tbl th, .tbl td { padding: 10px 14px; }
   .tbl td b { color: var(--oq-ink); }
   .scrollx { overflow-x: auto; }
   table.vs td:nth-child(2) { background: rgb(var(--oq-state) / .05); color: var(--oq-ink); font-weight: 500; }
   table.vs th:nth-child(2) { color: var(--oq-ink); }
-  .note { font: 12.5px/1.6 var(--oq-font-mono); color: var(--oq-ink-2); margin-top: 14px; }
-  .specs dt { font: 500 12px var(--oq-font-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--oq-ink-2); margin-top: 22px; }
+  .note { font: 13px/1.6 var(--oq-font-mono); color: var(--oq-ink-2); margin-top: 14px; }
+  .specs dt { font: 500 13px var(--oq-font-mono); color: var(--oq-ink-2); margin-top: 22px; }
   .specs dd { margin: 4px 0 0; }
 
-  footer { padding: 70px 0 120px; }
+  footer { padding: 70px 0 0; }
   .links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 40px; }
 
-  /* motion happens on scroll, once: sections rise 28 px and settle; the hero's words rise in turn */
-  .settle { opacity: 0; transform: translateY(28px); transition: opacity .6s var(--oq-ease-in), transform .6s var(--oq-ease-in); }
-  .settle.in-view { opacity: 1; transform: none; }
-  .hero h1 .w { opacity: 0; transform: translateY(.35em); transition: opacity .6s var(--oq-ease-in), transform .6s var(--oq-ease-in); }
-  .hero h1.go .w { opacity: 1; transform: none; }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .settle, .hero h1 .w { opacity: 1; transform: none; transition: none; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
   @media (max-width: 860px) {
     section { padding: 48px 0; } .hero { padding: 96px 0 48px; }
     .quiet, .grid2, .grid3, .split, .links { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .num:nth-child(3) { border-left: 0; } .num:nth-child(n+3) { border-top: 1px solid var(--oq-line-2); }
-    .wrap { padding: 0 16px; }
+    
     .lede, .hero .lede { font-size: 19px; }
   }
 </style>
@@ -129,9 +122,9 @@
 
 <section class="tight band">
   <div class="wrap quiet">
-    <div class="settle"><p class="big">Your files stay yours.</p><p>No import, no new format, nothing to convert. Point it at a CSV or a Parquet file and ask. What it writes, every other tool reads.</p></div>
-    <div class="settle"><p class="big">Your hardware, all of it.</p><p>Most laptops and workstations have a GPU that analytics engines never touch. omxcore decides per query whether the CPU or the GPU is faster, and says why.</p></div>
-    <div class="settle"><p class="big">Answers an agent can trust.</p><p>Exact decimals, errors with a line, a column and a hint, and a note for every decision the engine made. Nothing to guess.</p></div>
+    <div class="block"><p class="big">Your files stay yours.</p><p>No import, no new format, nothing to convert. Point it at a CSV or a Parquet file and ask. What it writes, every other tool reads.</p></div>
+    <div class="block"><p class="big">Your hardware, all of it.</p><p>Most laptops and workstations have a GPU that analytics engines never touch. omxcore decides per query whether the CPU or the GPU is faster, and says why.</p></div>
+    <div class="block"><p class="big">Answers an agent can trust.</p><p>Exact decimals, errors with a line, a column and a hint, and a note for every decision the engine made. Nothing to guess.</p></div>
   </div>
 </section>
 
@@ -142,12 +135,12 @@
     <h2>From a GPU experiment <span class="tone2">to an engine apps stand on</span></h2>
     <p class="lede" style="margin-top:16px">Six months, one founder, a team of AI agents and one rule: every claim is a test, and every gap is written down.</p>
     <div class="timeline">
-      <div class="step settle"><div class="when">April 2026</div><h3>A GPU-first dataframe in Mojo</h3><p>The first commit: Mojo kernels for filters and group-bys, driven from Python. The question was simple: could a new compiled language make the GPU an everyday tool for data?</p></div>
-      <div class="step settle"><div class="when">July 2026 · 0.5.0</div><h3>All 22 TPC-H queries, on CPU and GPU</h3><p>Fused GPU kernels for the hard queries, text predicates on the GPU, and a benchmark that runs every query in its own process. The CPU path beat Polars on 22 of 22 queries at a million rows. We wrote down every query where it didn't win.</p></div>
-      <div class="step settle"><div class="when">October 13 · 0.6.0</div><h3>A native Mojo CPU executor</h3><p>All 22 TPC-H queries ran natively in Mojo, with every answer equal to DuckDB's, and well ahead of Polars. That release's benchmark harness was later replaced by a stricter one (standard SQL text, typed data), where DuckDB is still ahead on the TPC-H total. We publish where it loses, too.</p></div>
-      <div class="step settle"><div class="when">October 14–17</div><h3>The engine leaves Python behind</h3><p>A Mojo API with no Python at all: parallel CSV, Parquet decoded at memory speed, a 1.6 GB file streamed through 72 MB, edits with undo, formulas, and the GPU when it pays. The first app, omxplorer, links it directly.</p></div>
-      <div class="step settle"><div class="when">October 18–19</div><h3>SQL and joins, with no Python</h3><p>A parser, binder and cost-based planner in Mojo: GROUP BY, HAVING, CASE, dates, text functions, and inner, left, semi and anti joins across up to nine tables. And <code>mx</code>, a command line that answers in JSON.</p></div>
-      <div class="step now settle"><div class="when">October 20 · today</div><h3>omxcore</h3><p>Background queries with cancel and progress, range totals in 2 ms, grid blocks in a hundredth of a millisecond. And a new name for what it has become: not a dataframe library, but the core that apps and agents build on.</p></div>
+      <div class="step"><div class="when">April 2026</div><h3>A GPU-first dataframe in Mojo</h3><p>The first commit: Mojo kernels for filters and group-bys, driven from Python. The question was simple: could a new compiled language make the GPU an everyday tool for data?</p></div>
+      <div class="step"><div class="when">July 2026 · 0.5.0</div><h3>All 22 TPC-H queries, on CPU and GPU</h3><p>Fused GPU kernels for the hard queries, text predicates on the GPU, and a benchmark that runs every query in its own process. The CPU path beat Polars on 22 of 22 queries at a million rows. We wrote down every query where it didn't win.</p></div>
+      <div class="step"><div class="when">October 13 · 0.6.0</div><h3>A native Mojo CPU executor</h3><p>All 22 TPC-H queries ran natively in Mojo, with every answer equal to DuckDB's, and well ahead of Polars. That release's benchmark harness was later replaced by a stricter one (standard SQL text, typed data), where DuckDB is still ahead on the TPC-H total. We publish where it loses, too.</p></div>
+      <div class="step"><div class="when">October 14–17</div><h3>The engine leaves Python behind</h3><p>A Mojo API with no Python at all: parallel CSV, Parquet decoded at memory speed, a 1.6 GB file streamed through 72 MB, edits with undo, formulas, and the GPU when it pays. The first app, omxplorer, links it directly.</p></div>
+      <div class="step"><div class="when">October 18–19</div><h3>SQL and joins, with no Python</h3><p>A parser, binder and cost-based planner in Mojo: GROUP BY, HAVING, CASE, dates, text functions, and inner, left, semi and anti joins across up to nine tables. And <code>mx</code>, a command line that answers in JSON.</p></div>
+      <div class="step now"><div class="when">October 20 · today</div><h3>omxcore</h3><p>Background queries with cancel and progress, range totals in 2 ms, grid blocks in a hundredth of a millisecond. And a new name for what it has become: not a dataframe library, but the core that apps and agents build on.</p></div>
     </div>
   </div>
 </section>
@@ -159,12 +152,12 @@
     <h2>Written in Mojo, <span class="tone2">top to bottom</span></h2>
     <p class="lede" style="margin:16px 0 40px">DuckDB is C++ and runs on the CPU. Polars is Rust and runs on the CPU. GPU engines like cuDF are CUDA, tied to NVIDIA and driven from Python. omxcore is an analytics engine written in Mojo from the SQL parser to the GPU kernels, in a language built for exactly this: CPU and GPU code in one language, compiled ahead of time.</p>
     <div class="grid3">
-      <div class="card settle"><div class="in"><h3>One language, CPU and GPU</h3><p>The SQL parser, the planner, the SIMD CPU kernels and the GPU kernels are all Mojo. No CUDA C++ beside a Rust core, no Python glue in between. One codebase to make faster.</p></div><div class="src note">mojo/omxcore · kernels/</div></div>
-      <div class="card settle"><div class="in"><h3>Compiled like C++, reads like Python</h3><p>Ahead-of-time native code with SIMD types, compile-time specialisation and no garbage collector. Kernels are specialised at compile time, so the hot loop carries no branches it doesn't need.</p></div><div class="src note">Mojo 1.1 · AOT · no GC</div></div>
-      <div class="card settle"><div class="in"><h3>Not tied to one GPU vendor</h3><p>Mojo targets NVIDIA, AMD and Apple GPUs from the same source. Today omxcore's GPU path is validated on NVIDIA; the others are the next targets, not a rewrite.</p></div><div class="src note">validated on NVIDIA · AMD and Apple next</div></div>
-      <div class="card settle"><div class="in"><h3>Links anywhere, no runtime</h3><p>One native library or one binary. No Python to install, no JVM, no server. It links on Linux and macOS (arm64) today.</p></div><div class="src note">libpython guard · Mac link check</div></div>
-      <div class="card settle"><div class="in"><h3>Modern algorithms</h3><p>Morsel-driven parallelism, radix-partitioned hash joins without atomics, parallel radix sort, HyperLogLog-sized hash sets, bounded top-k heaps, bulk SIMD Parquet decode, reproducible float sums.</p></div><div class="src note">docs/mojo-engine.md</div></div>
-      <div class="card settle"><div class="in"><h3>Honest about the trade-off</h3><p>Mojo is young. Some wins here are the algorithms, not the language, and the docs say which. The compiler is still maturing: one of our tickets waits on a compiler crash today.</p></div><div class="src note">docs/mojo-engine.md · F-158</div></div>
+      <div class="card"><div class="in"><h3>One language, CPU and GPU</h3><p>The SQL parser, the planner, the SIMD CPU kernels and the GPU kernels are all Mojo. No CUDA C++ beside a Rust core, no Python glue in between. One codebase to make faster.</p></div><div class="src note">mojo/omxcore · kernels/</div></div>
+      <div class="card"><div class="in"><h3>Compiled like C++, reads like Python</h3><p>Ahead-of-time native code with SIMD types, compile-time specialisation and no garbage collector. Kernels are specialised at compile time, so the hot loop carries no branches it doesn't need.</p></div><div class="src note">Mojo 1.1 · AOT · no GC</div></div>
+      <div class="card"><div class="in"><h3>Not tied to one GPU vendor</h3><p>Mojo targets NVIDIA, AMD and Apple GPUs from the same source. Today omxcore's GPU path is validated on NVIDIA; the others are the next targets, not a rewrite.</p></div><div class="src note">validated on NVIDIA · AMD and Apple next</div></div>
+      <div class="card"><div class="in"><h3>Links anywhere, no runtime</h3><p>One native library or one binary. No Python to install, no JVM, no server. It links on Linux and macOS (arm64) today.</p></div><div class="src note">libpython guard · Mac link check</div></div>
+      <div class="card"><div class="in"><h3>Modern algorithms</h3><p>Morsel-driven parallelism, radix-partitioned hash joins without atomics, parallel radix sort, HyperLogLog-sized hash sets, bounded top-k heaps, bulk SIMD Parquet decode, reproducible float sums.</p></div><div class="src note">docs/mojo-engine.md</div></div>
+      <div class="card"><div class="in"><h3>Honest about the trade-off</h3><p>Mojo is young. Some wins here are the algorithms, not the language, and the docs say which. The compiler is still maturing: one of our tickets waits on a compiler crash today.</p></div><div class="src note">docs/mojo-engine.md · F-158</div></div>
     </div>
   </div>
 </section>
@@ -178,13 +171,13 @@
     <div class="split">
       <div>
         <h3 style="margin-bottom:14px">Today <span class="badge ok"><i></i>works now</span></h3>
-        <div class="card settle" style="margin-bottom:16px"><div class="in"><h3><code>mx</code>: SQL in, JSON out</h3><p>One native binary that starts in 12 ms. JSON, JSON lines, CSV or Parquet out. No Python environment to install or break.</p></div><div class="src">mx sql · mx explain · mx schema</div></div>
-        <div class="card settle" style="margin-bottom:16px"><div class="in"><h3>Any file, no setup</h3><p><code>FROM 'orders.csv'</code> or <code>FROM 'events.parquet'</code> just works. Big Parquet files stream automatically, a row group at a time. <code>mx schema</code> shows the columns, types, row groups and null counts of a file before the agent writes a query.</p></div><div class="src note">plug and play · FROM 'file'</div></div>
-        <div class="card settle" style="margin-bottom:16px"><div class="in"><h3>Answers it can trust</h3><p>Money is exact: decimals are scaled integers, not floats. Every result carries notes on how it was computed, and <code>EXPLAIN</code> shows each planner decision with its reason. Results are checked against DuckDB in the tests.</p></div><div class="src note">notes · EXPLAIN [ANALYZE] · DuckDB oracle</div></div>
-        <div class="card settle"><div class="in"><h3>Errors it can fix in one round</h3><p>A wrong query returns the line, the column and a hint ("did you mean <code>region</code>?") with a distinct exit code, so the agent corrects itself instead of guessing.</p></div><div class="src note">{"error": {message, line, column, hint}}</div></div>
+        <div class="card" style="margin-bottom:16px"><div class="in"><h3><code>mx</code>: SQL in, JSON out</h3><p>One native binary that starts in 12 ms. JSON, JSON lines, CSV or Parquet out. No Python environment to install or break.</p></div><div class="src">mx sql · mx explain · mx schema</div></div>
+        <div class="card" style="margin-bottom:16px"><div class="in"><h3>Any file, no setup</h3><p><code>FROM 'orders.csv'</code> or <code>FROM 'events.parquet'</code> just works. Big Parquet files stream automatically, a row group at a time. <code>mx schema</code> shows the columns, types, row groups and null counts of a file before the agent writes a query.</p></div><div class="src note">plug and play · FROM 'file'</div></div>
+        <div class="card" style="margin-bottom:16px"><div class="in"><h3>Answers it can trust</h3><p>Money is exact: decimals are scaled integers, not floats. Every result carries notes on how it was computed, and <code>EXPLAIN</code> shows each planner decision with its reason. Results are checked against DuckDB in the tests.</p></div><div class="src note">notes · EXPLAIN [ANALYZE] · DuckDB oracle</div></div>
+        <div class="card"><div class="in"><h3>Errors it can fix in one round</h3><p>A wrong query returns the line, the column and a hint ("did you mean <code>region</code>?") with a distinct exit code, so the agent corrects itself instead of guessing.</p></div><div class="src note">{"error": {message, line, column, hint}}</div></div>
       </div>
-      <div class="settle">
-<div class="card settle"><pre class="term" aria-label="An agent querying a CSV file with mx"><span class="c"># an agent asks a question of a file it has never seen</span>
+      <div class="block">
+<div class="card"><pre class="term" aria-label="An agent querying a CSV file with mx"><span class="c"># an agent asks a question of a file it has never seen</span>
 <span class="p">$</span> mx sql <span class="s">"SELECT region, sum(revenue) AS revenue
          FROM 'orders.csv' GROUP BY region
          ORDER BY revenue DESC LIMIT 2"</span>
@@ -219,7 +212,7 @@
     <div class="kick">Built on omxcore</div>
     <h2>omxplorer: <span class="tone2">a million rows, in a native app</span></h2>
     <p class="lede" style="margin:16px 0 0">The first app on omxcore is a Numbers-style data explorer. It links the engine directly, with no Python and no server: open a file, format, sort, add formulas, pivot and chart, with every total computed by omxcore on the GPU.</p>
-    <figure class="card shot settle" style="margin-top:40px">
+    <figure class="card shot" style="margin-top:40px">
       <img src="img/story/omxplorer-sheet.jpg" loading="lazy" width="1400" height="870" alt="omxplorer, an app built on omxcore: a million orders in a Numbers-style sheet, revenue formatted as currency in the inspector, and the sum of a million rows in the status bar, computed in 0.4 ms on the GPU">
       <figcaption class="src note">omxplorer · 1,000,000 rows · sum $114,007,922 · 0.4 ms on an NVIDIA RTX 3090 · <a href="https://github.com/abhisheksreesaila/mxapp">built with omxapp</a></figcaption>
     </figure>
@@ -231,16 +224,16 @@
   <div class="wrap">
     <div class="kick">The numbers</div>
     <h2>Fast, <span class="tone2">and honest about where it isn't yet</span></h2>
-    <div class="card nums-card settle"><div class="nums">
-      <div class="num"><div class="n" data-count>85 / 100</div><div class="v">1.77x DuckDB · M4 Mac: 90 / 100, 2.01x</div><div class="l">Random SQL queries won, SF1, Linux CPU</div></div>
-      <div class="num"><div class="n" data-count>9 ms</div><div class="v">DuckDB 35 ms</div><div class="l">NOT EXISTS, 6M × 1.5M rows</div></div>
-      <div class="num"><div class="n" data-count>398 ms</div><div class="v">DuckDB 2,208 ms</div><div class="l">Median over 1M groups, 20M rows</div></div>
-      <div class="num"><div class="n" data-count>72 MB</div><div class="v">for a 1.6 GB file</div><div class="l">Bigger than memory, streamed</div></div>
+    <div class="card nums-card"><div class="nums">
+      <div class="num"><div class="n">85 / 100</div><div class="v">1.77x DuckDB · M4 Mac: 90 / 100, 2.01x</div><div class="l">Random SQL queries won, SF1, Linux CPU</div></div>
+      <div class="num"><div class="n">9 ms</div><div class="v">DuckDB 35 ms</div><div class="l">NOT EXISTS, 6M × 1.5M rows</div></div>
+      <div class="num"><div class="n">398 ms</div><div class="v">DuckDB 2,208 ms</div><div class="l">Median over 1M groups, 20M rows</div></div>
+      <div class="num"><div class="n">72 MB</div><div class="v">for a 1.6 GB file</div><div class="l">Bigger than memory, streamed</div></div>
     </div>
     <div class="src note">bench/STATUS.md · bench/engine-informal.json</div></div>
     <p class="note">The random-query numbers are the 2026-11-12 quiet-night run (one fresh process per query, the median of 3, every answer equal to DuckDB's). The rest are informal timings on a shared machine while other work ran. DuckDB is still faster on TPC-H in total (Linux SF10: 4 of 22 queries won, 0.56x), mostly on subquery-shaped queries and multi-way joins (Q17, Q21, Q11, Q5, Q7). <a href="engine.html">Every number, and where it's behind →</a></p>
 
-    <div class="scrollx settle" style="margin-top:56px"><div class="card"><table class="tbl vs">
+    <div class="scrollx" style="margin-top:56px"><div class="card"><table class="tbl vs">
       <tr><th></th><th>omxcore</th><th>DuckDB</th><th>Polars</th><th>cuDF</th></tr>
       <tr><td><b>Written in</b></td><td>Mojo, CPU and GPU kernels alike</td><td>C++</td><td>Rust</td><td>C++ / CUDA</td></tr>
       <tr><td><b>Runs on</b></td><td>CPU and GPU, chosen per query with a reason</td><td>CPU</td><td>CPU; GPU through cuDF</td><td>GPU, NVIDIA only</td></tr>
@@ -256,9 +249,9 @@
     <div class="kick">Where it's going</div>
     <h2>Next</h2>
     <div class="grid3" style="margin-top:28px">
-      <div class="card settle"><div class="in"><h3>Pass the gate</h3><p>All 22 TPC-H queries through <code>mx</code> with no Python, then a published quiet-machine scoreboard against DuckDB and Polars, CPU and GPU, gaps included.</p></div><div class="src note">M8 · F-162 · F-166</div></div>
-      <div class="card settle"><div class="in"><h3>The agent toolkit</h3><p>An MCP server for the engine, then GPU vector search, agent search, classification and memory as plugins.</p></div><div class="src note">F-169 · M10</div></div>
-      <div class="card settle"><div class="in"><h3>The Linux fast path</h3><p>GPUDirect Storage, io_uring, huge pages and pinning, behind build switches, so the core stays portable.</p></div><div class="src note">M11</div></div>
+      <div class="card"><div class="in"><h3>Pass the gate</h3><p>All 22 TPC-H queries through <code>mx</code> with no Python, then a published quiet-machine scoreboard against DuckDB and Polars, CPU and GPU, gaps included.</p></div><div class="src note">M8 · F-162 · F-166</div></div>
+      <div class="card"><div class="in"><h3>The agent toolkit</h3><p>An MCP server for the engine, then GPU vector search, agent search, classification and memory as plugins.</p></div><div class="src note">F-169 · M10</div></div>
+      <div class="card"><div class="in"><h3>The Linux fast path</h3><p>GPUDirect Storage, io_uring, huge pages and pinning, behind build switches, so the core stays portable.</p></div><div class="src note">M11</div></div>
     </div>
   </div>
 </section>
@@ -278,37 +271,10 @@
       <a data-press class="card" href="auto-mode.html"><div class="in"><h3>CPU or GPU →</h3><p>How AUTO decides where each query runs, and why.</p></div><div class="src note">auto-mode.html</div></a>
       <a data-press class="card" href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/briefs/positioning.md"><div class="in"><h3>Where it's going →</h3><p>The positioning, the path, and what "replace DuckDB" requires.</p></div><div class="src note">docs/briefs/positioning.md</div></a>
     </div>
-    <p class="note" style="margin-top:40px">omxcore is Apache-2.0. Built in Mojo by one founder and a team of AI agents, 2026.</p>
+    <p class="note" style="margin-top:40px">Built in Mojo by one founder and a team of AI agents, 2026.</p>
   </div>
 </footer>
 </div>
 
-<script>
-  // the light / night choice and the islands come from site.js; this page adds only its scroll motion, once
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // the hero's words rise in, ~70 ms apart
-  const h1 = document.querySelector(".hero h1");
-  (function split(node) {
-    [...node.childNodes].forEach((n) => {
-      if (n.nodeType === 3) n.replaceWith(...n.textContent.split(/(\s+)/).map((t) => { if (!t.trim()) return document.createTextNode(t); const w = document.createElement("span"); w.className = "w"; w.textContent = t; return w; }));
-      else if (n.nodeType === 1) split(n);
-    });
-  })(h1);
-  h1.querySelectorAll(".w").forEach((w, i) => (w.style.transitionDelay = i * 70 + "ms"));
-  requestAnimationFrame(() => requestAnimationFrame(() => h1.classList.add("go")));
-  // new content settles in once; numbers count up once
-  const count = (el) => {
-    const m = el.textContent.match(/^([\d,.]+)(.*)$/); if (!m || calm) return;
-    const end = parseFloat(m[1].replace(/,/g, "")), dec = (m[1].split(".")[1] || "").length, t0 = performance.now();
-    const fmt = (v) => v.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
-    const tick = (t) => { const k = Math.min(1, (t - t0) / 900), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(end * e) + m[2]; if (k < 1) requestAnimationFrame(tick); };
-    requestAnimationFrame(tick);
-  };
-  const io = new IntersectionObserver((es) => es.forEach((e) => {
-    if (!e.isIntersecting) return;
-    e.target.classList.add("in-view"); e.target.querySelectorAll("[data-count]").forEach(count); io.unobserve(e.target);
-  }), { threshold: .12 });
-  document.querySelectorAll(".settle").forEach((el) => io.observe(el));
-</script>
 </body>
 </html>
