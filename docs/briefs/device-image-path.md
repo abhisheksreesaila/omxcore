@@ -21,3 +21,8 @@ Steps 1 and 2 may end with "nothing to build". That is the likely outcome for or
 ## The owner's answers (2026-12-22)
 1. A100 for step 1: yes. Running as colab-lab job 15, the same harness and settings as the L4 run.
 2. Products here will send phone-size photos to a model: yes. So the phone-size rows decide, and step 2 follows if they are 15% or more under load.
+
+## Step 1's result (2026-12-23, docs/bench/serving/2026-12-23-vlm-ttft-a100.md)
+- Phone photos on an A100, decode + resize + patches, median share of time to first token: 41.9% at 1 client, 16.7% at 8, 8.5% at 32. The 15% line is crossed at 8, so step 2 is next (F-285).
+- Expect little from it under load: the GPU was still the limit, and the phone photos' extra image work cost about 11% at 8 clients and 5% at 32. The clear gain is one photo at a time (320 of 764 ms), which more threads do not help: there is no wait to remove. That gain needs faster resize and patches, which is step 3.
+- Step 2 needs an A100 again; the owner's yes covered step 1 only.

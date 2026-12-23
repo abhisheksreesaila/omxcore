@@ -2563,6 +2563,13 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 - [x] a table per model, image size and concurrency (median and p95, share of decode + resize; queue wait shown apart, since it hides the share at 8 and 32), with versions, the machine and its CPU count, in docs/bench/serving/, published whichever way it falls
 - [x] the verdict: if decode + resize is under 15% at all three levels, the branch is closed in the write-up; at 15% or more, a draft brief for the on-device image path (its bar: saves at least half of decode + resize at p95, no Apple-only copy)
 Result 2026-12-22 (docs/bench/serving/2026-12-22-vlm-ttft.md): decode + resize 0.6% to 4.9% of time to first token for ordinary pictures; 17.4% / 6.3% / 3.1% for 12-megapixel ones at 1 / 8 / 32 clients. Draft brief: docs/briefs/device-image-path.md.
+Again on an A100, 2026-12-23 (docs/bench/serving/2026-12-23-vlm-ttft-a100.md): phone photos 31.0% / 14.2% / 7.6%, with patches 41.9% / 16.7% / 8.5%. Over the line at 8 clients: F-285.
+
+## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [blocked: the owner's yes for one more A100 run, about 15 minutes] (step 2 of docs/briefs/device-image-path.md)
+Needs: F-259 · Touches: scripts/bench/serving/ · Measure only, no engine code
+- [ ] the same harness with 1, 2, 4 and 8 preprocessing threads, phone photos at 1, 8 and 32 clients, one VM, the 1-thread run repeated at the end; answers unchanged by the thread count
+- [ ] the change in time to first token and photos a second, median and p95, published whichever way it falls
+- [ ] the verdict: recovered -> a note for Modular (the owner's yes to send it); not recovered -> what is left, and whether step 3 is worth a brief for one photo at a time
 
 ## F-260 the robotics race harness made fair before the full run [done]
 Brief: docs/briefs/data-plane-proofs.md item 2 · Needs: none · Touches: scripts/bench/robotics/
