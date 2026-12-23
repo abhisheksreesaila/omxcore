@@ -375,6 +375,7 @@ static omx_status s_flush(void *self, void *ses) {
     release_cur(s);
     s->eos = 1;
     OSStatus rc = s->vt ? VTDecompressionSessionWaitForAsynchronousFrames(s->vt) : noErr;      /* every callback has run: receive hands the rest out */
+    if (rc != noErr) { pthread_mutex_lock(&s->lock); if (!s->err) s->err = rc; pthread_mutex_unlock(&s->lock); }      /* closed, not kept */
     return rc == noErr ? OMX_OK : vt_fail(rc, "waiting for the last pictures failed");
 }
 

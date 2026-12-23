@@ -184,9 +184,11 @@ struct Counting(DecoderSource):
     var midway: Int              # the most that had sent samples of their batch and not finished it, at such a moment
 
     var decoder: String
+    var serial: Bool             # its plugin is not thread safe
 
     def __init__(out self, limit: Int, decoder: String = "auto"):
         self.decoder = decoder
+        self.serial = False
         self.open = OpenDecoders(limit)
         self.limit = limit
         self.most = 0
@@ -202,7 +204,9 @@ struct Counting(DecoderSource):
         self.most = max(self.most, self.busy() + 1)
         if self.decoder != "auto":
             var kept = self.open.find(path, part)
-            return kept.value() if kept else self.open.keep(path, FrameDecoder(path, ctx, self.decoder), part)
+            var p = kept.value() if kept else self.open.keep(path, FrameDecoder(path, ctx, self.decoder), part)
+            p[]._p()[].safe = not self.serial
+            return p
         var midway = 0
         for a in self.open._dec:
             midway += Int(UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[]._n()[]._at > 0)
@@ -434,12 +438,18 @@ def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext, name:
     frames_side_by_side(src, one, at, "cam", h, w, buf, ctx, 4, part_rows=8)
     expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: parts of one file")
     expect(src.most > 1, "plugin side by side: one file, several sessions")
+    src = Counting(16, name)
+    src.serial = True
+    frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, 4)
+    expect(src.most == 1, "plugin side by side: a plugin that is not thread safe has one session at work")
+    expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: and its frames are right")
     # the third file's time is past its end: that error, whichever thread sees it first, and the next call works
     var bad = at.copy()
     for i in range(len(at)):
         if files[1][i] == 2:
             bad[i] = 1e9
             break
+    src = Counting(16, name)
     var refused = String()
     try:
         frames_side_by_side(src, files, bad, "cam", h, w, buf, ctx, 4)
@@ -447,15 +457,66 @@ def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext, name:
         refused = String(e)
     expect("past the end" in refused, "plugin side by side: a time past the end raises, got: " + refused)
     expect(src.busy() == 0, "plugin side by side: none left at work after a failure")
-    refused = String()
-    try:
-        frames_side_by_side(src, files, at, "cam", h, w - 2, buf, ctx, 4)
-    except e:
-        refused = String(e)
-    expect(refused == "another size", "plugin side by side: another size is the source's error, got: " + refused)
+    # another size than the pictures': decoders that have decoded, new ones, a call for smaller and for larger pictures than they are
+    for fresh in [False, True]:
+        for dw in [-16, 16]:
+            if fresh:
+                src = Counting(16, name)
+            refused = String()
+            var room = ctx.enqueue_create_buffer[DType.uint8](len(at) * 3 * h * (w + 16))
+            try:
+                frames_side_by_side(src, files, at, "cam", h, w + dw, room, ctx, 4)
+            except e:
+                refused = String(e)
+            expect(refused == "another size", "plugin side by side: another size is the source's error, got: " + refused)
+    # two files that fail, each its own way: the first in order is told, however the threads run
+    for i in range(len(at)):
+        if files[1][i] == 4:
+            bad[i] = Float64(0) / Float64(0)
+            break
+    for _ in range(5):
+        refused = String()
+        try:
+            frames_side_by_side(src, files, bad, "cam", h, w, buf, ctx, 4)
+        except e:
+            refused = String(e)
+        expect("past the end" in refused, "plugin side by side: the first file's error, got: " + refused)
     frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, 4)
     expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: works after a failure")
     print("ok plugin side by side", name)
+
+
+def test_a_plugins_different_files(ctx: DeviceContext, name: String) raises:
+    """Files with pictures of their own on a plugin's sessions: each frame from its file."""
+    var hub = getenv("HOME") + "/.cache/huggingface/hub/datasets--lerobot--libero/snapshots"
+    var names = List[String]()
+    if exists(hub):
+        for snap in listdir(hub):
+            for i in range(6):
+                var p = hub + "/" + String(snap) + "/videos/observation.images.image/chunk-000/file-00" + String(i) + ".mp4"
+                if exists(p):
+                    names.append(p)
+            break
+    if len(names) < 6:
+        print("skip a plugin's different files: LIBERO's videos are not in the Hugging Face cache")
+        return
+    var size = 3 * 256 * 256
+    var which = List[Int]()
+    var at = List[Float64]()
+    for i in range(6 * 10):
+        which.append((i * 5) % 6)
+        at.append(Float64((i * 37) % 200) / 10.0 + 0.01)
+    var files = (names^, which^)
+    var src = Counting(3, name)
+    var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+    frames_side_by_side(src, files, at, "cam", 256, 256, buf, ctx, 3)
+    var got = _host(ctx, buf, len(at) * size)
+    for f in range(6):
+        var alone = FrameDecoder(files[0][f], ctx, name)
+        for i in range(len(at)):
+            if files[1][i] == f:
+                expect(_same(_frame(got, i, size), _host(ctx, alone.frames([at[i]]), size)), "plugin side by side: row " + String(i) + " is not its file's")
+    print("ok a plugin's different files", name)
 
 
 def main() raises:
@@ -468,6 +529,7 @@ def main() raises:
         if e.table and decodes(e.codecs, open_mp4_video(path).codec):
             test_a_plugins_sessions_side_by_side(path, engine_context(), e.name)
             test_a_plugins_sessions_side_by_side(path, DeviceContext(api="cpu"), e.name)
+            test_a_plugins_different_files(engine_context(), e.name)
     if not nvdec_available():
         print("skip decode: no NVDEC on this machine")
         return

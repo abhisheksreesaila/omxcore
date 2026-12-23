@@ -148,16 +148,16 @@ def test_a_dataset_and_its_loader_on_a_mac(lib):
     with pytest.raises(robot.ArgError, match="on a Mac"):
         ds.decode(3, [0.0], device="cuda")
     rows = {}
-    for dev in ("auto", "cpu"):
+    for dev in ("auto", "gpu"):                      # auto is the CPU for a loader on a Mac: faster there (F-282)
         with ds.loader(batch_size=4, episodes=[3], resize=(96, 128), device=dev, output="tensor") as ldr:
             t = ldr.next()["frames"]
             rows[dev] = t.numpy()
-            assert ldr.device == t.device == ("metal:0" if dev == "auto" and lib.gpu_available() else "cpu")
+            assert ldr.device == t.device == ("metal:0" if dev == "gpu" else "cpu")
             if t.on_gpu:
                 with pytest.raises(BufferError, match="use .numpy"):
                     np.from_dlpack(t)
                 assert not hasattr(t, "__cuda_array_interface__")
-    assert np.abs(rows["auto"] - rows["cpu"]).max() < 1.1 / 255      # a value truncated one level apart, at most
+    assert np.abs(rows["auto"] - rows["gpu"]).max() < 1.1 / 255      # a value truncated one level apart, at most
 
 
 class _Picture(C.Structure):
@@ -197,6 +197,55 @@ def test_packets_may_run_ahead_of_the_pictures(lib, tmp_path):
         got.append(pic.pts)
     d.close(d.self, ses)
     assert sorted(got) == sorted(p[1] for p in packets)
+
+
+def test_a_closed_session_is_taken_over(lib, tmp_path):
+    """The next stream of the same codec and size gets the closed session (its frames its own), another size a new one, and a session whose
+    stream failed is not kept."""
+    import av
+
+    def stream(name, **kw):
+        mp4 = _encode_mp4(tmp_path / name, "libx264", n=8, fps=10, gop=8, codec_tag="avc1", **kw)
+        with av.open(str(mp4)) as c:
+            st = c.streams.video[0]
+            return bytes(st.codec_context.extradata), st.width, st.height, [(bytes(p), p.pts, p.is_keyframe) for p in c.demux(st) if p.size]
+
+    so = C.CDLL(str(ROOT / "plugins/videotoolbox/build/libomx_videotoolbox.dylib"))
+    so.omx_plugin_entry.restype = C.POINTER(C.POINTER(_Decoder))
+    d = so.omx_plugin_entry(1, C.byref(C.c_int64()))[0].contents
+
+    def opened(m):
+        ses = C.c_void_p()
+        assert d.open(d.self, b"avc1", m[0], len(m[0]), m[1], m[2], -1, C.byref(ses)) == 0, d.last_error(d.self)
+        return ses
+
+    def pictures(m, ses):
+        pic, got = _Picture(), []
+        for data, pts, key in m[3]:
+            assert d.send(d.self, ses, data, len(data), pts, int(key)) == 0, d.last_error(d.self)
+        assert d.flush(d.self, ses) == 0
+        while d.receive(d.self, ses, C.byref(pic)) == 0:
+            got.append((pic.pts, C.string_at(pic.plane[0], pic.width)))
+        return sorted(got)
+
+    a, b, other = stream("a.mp4", w=176, h=112), stream("b.mp4", w=176, h=112, bt709=True), stream("c.mp4", w=320, h=240)
+    fresh = opened(b)
+    want = pictures(b, fresh)
+    one = opened(a)
+    pictures(a, one)
+    d.close(d.self, one)
+    big = opened(other)
+    assert big.value != one.value
+    again = opened(b)
+    assert again.value == one.value, "the closed session was not taken over"
+    assert pictures(b, again) == want
+    assert d.send(d.self, again, b"\x00\x00\x00\x04\x65\xff\xff\xff", 8, 0, 1) != 0 or d.flush(d.self, again) != 0 or \
+        d.receive(d.self, again, C.byref(_Picture())) < 0
+    d.close(d.self, again)
+    after = opened(b)
+    assert pictures(b, after) == want
+    for s in (after, big, fresh):
+        d.close(d.self, s)
 
 
 def test_large_pictures_fill_the_session(lib, tmp_path):

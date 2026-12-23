@@ -521,10 +521,13 @@ Needs: F-253 · Touches: plugins/videotoolbox/, mojo/omxcore/robot/video/decoder
 - [x] the loader is no slower (M4, numpy out, 8 sessions against 1, same bytes): SO-100 in order 427 against 422 frames/s, shuffled 429 / 371; LIBERO in order 1,558 / 1,426, shuffled 1,074 / 750. Decoding is not its limit in order: the float frames are
 - Left: dense SO-100 gives 5,900 of the media engine's 15,500 pictures/s: the uploads take turns on Metal, about 2.7 ms for 16 pictures. See F-282
 
-## F-282 on a Mac, uploading decoded pictures takes longer than decoding them [todo] (found 2026-12-23 by F-279)
-Needs: F-279 · Touches: mojo/omxcore/robot/video/decoder.mojo · dense SO-100 (640 x 480) on the M4: 153 ms for 900 frames, about 60 of them the media engine's
-- [ ] measured first: how much of an upload's 2.7 ms is the copy, the wait for the conversions before it, and MAX's own wait
-- [ ] then the smallest change that helps (larger or fewer uploads, two staging buffers, memory both sides can read), or why none does
+## F-282 on a Mac, copying pictures to and from the GPU takes longer than decoding them [in review] (found 2026-12-23 by F-279)
+Needs: F-279 · Touches: mojo/omxcore/robot/video/{decoder,convert}.mojo, dataset.mojo, loader.mojo, mojo/capi/libomxcore.mojo
+- [x] measured first (M4, 2026-12-23, 16 pictures of 640 x 480): copy up 0.47 ms, conversions on the GPU 1.47, finished frames back down 5.3; the same conversions on one CPU thread 6.6
+- [x] frames for host memory (`ds.decode` on a Mac, `omx_dataset_frames`) are converted by the decoding threads, straight into the caller's memory: nothing goes to the GPU. The CPU conversion does 16 pixels at a time (6.6 -> 2.3 ms, same bytes, every platform)
+- [x] host frames, before F-279 -> with it -> now (trial runs, frames/s): sparse LIBERO 2,256 -> 5,456 -> 11,574; dense LIBERO 3,906 -> 5,870 -> 17,854; 37 files 769 -> 3,332 -> 10,664; sparse SO-100 900 -> 1,819 -> 5,613; dense SO-100 1,715 -> 1,919 -> 10,667. Every byte equal to the GPU's
+- [x] a loader on the CPU decodes side by side as well, and `device="auto"` is the CPU on a Mac (frames/s, GPU -> CPU, shuffled): SO-100 429 -> 786 to 901, LIBERO 1,035 -> 4,292 to 5,070; resized to 224, LIBERO 1,111 -> 3,252 and SO-100 1,269 -> 1,187, the one case 7% slower
+- Left: frames asked for on Metal are now slower than frames on the host (dense LIBERO 10,900 against 17,900): F-262
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.

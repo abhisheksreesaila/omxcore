@@ -33,7 +33,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, engine_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, engine_context, host_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -681,7 +681,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
     if len(files[0]) == 1:
         var d = dec.open_decoder(files[0][0], ctx)
         var d_gpu = on_gpu(d[].ctx)
-        if gpu and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
+        if (gpu or not d_gpu) and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
             frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
             return whole^
@@ -699,10 +699,10 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    if gpu:
+    if gpu or not on_gpu(dec.open_decoder(files[0][0], ctx)[].ctx):
         frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
         return out^
-    for j in range(len(files[0])):                       # frames for the CPU: the decoder may still work on the GPU
+    for j in range(len(files[0])):                       # NVDEC's frames, for a loader on the CPU
         var ts = List[Float64]()
         var slots = List[Int]()
         for i in range(n):
@@ -710,28 +710,18 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
                 ts.append(at[i])
                 slots.append(i)
         var d = dec.open_decoder(files[0][j], ctx)
-        var d_gpu = on_gpu(d[].ctx)
-        var sub_room = max(ws_budget - n * frame, len(ts) * frame)
-        if d_gpu:
-            sub_room = min(sub_room, memory_budget(d[].ctx))
-        var buf = d[].frames_within(ts, sub_room)
+        var buf = d[].frames_within(ts, min(max(ws_budget - n * frame, len(ts) * frame), memory_budget(d[].ctx)))
         if d[].height() != src_h or d[].width() != src_w:
             raise dec.size_error(files[0][j], cam_name, d[].width(), d[].height(), src_w, src_h)
-        if d_gpu:
-            var stage = List[UInt8](length=len(slots) * frame, fill=0)
-            d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(stage.unsafe_ptr())),
-                                 src_buf=buf.create_sub_buffer[DType.uint8](0, len(slots) * frame))
-            d[].ctx.synchronize()
-            var out_base = Int(out.unsafe_ptr())
-            var stage_base = Int(stage.unsafe_ptr())
-            for q in range(len(slots)):
-                _ = external_call["memcpy", Int](out_base + slots[q] * frame, stage_base + q * frame, frame)
-            _ = stage^
-        else:
-            var out_base = Int(out.unsafe_ptr())
-            var src_base = Int(buf.unsafe_ptr())
-            for q in range(len(slots)):
-                _ = external_call["memcpy", Int](out_base + slots[q] * frame, src_base + q * frame, frame)
+        var stage = List[UInt8](length=len(slots) * frame, fill=0)
+        d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(stage.unsafe_ptr())),
+                             src_buf=buf.create_sub_buffer[DType.uint8](0, len(slots) * frame))
+        d[].ctx.synchronize()
+        var out_base = Int(out.unsafe_ptr())
+        var stage_base = Int(stage.unsafe_ptr())
+        for q in range(len(slots)):
+            _ = external_call["memcpy", Int](out_base + slots[q] * frame, stage_base + q * frame, frame)
+        _ = stage^
         _ = buf^
     return out^
 
@@ -1324,8 +1314,8 @@ def _make_loader_context(device: Int) raises -> DeviceContext:
         return DeviceContext()
     if device == DEVICE_CPU:
         return DeviceContext(api="cpu")
-    if device == DEVICE_AUTO:
-        return engine_context()
+    if device == DEVICE_AUTO:                          # a Mac decodes into host memory, and its CPU makes the batch faster than two copies to
+        return host_context(engine_context())          # and from Metal take (M4: 2 to 4 times, F-282)
     raise fail(OMX_E_ARG, "loader: device must be AUTO (-1), CPU (0), or GPU (1), not " + String(device))
 
 

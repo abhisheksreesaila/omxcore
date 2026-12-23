@@ -29,5 +29,6 @@ A source checkout finds it in `plugins/*/build/`; elsewhere put the library in a
 
 ## Speed (M4)
 
-docs/bench/robotics/decode-mac.md, against PyAV (FFmpeg on the CPU). It wins where a call reads many pictures of one file, most of all
-when it has to decode far more than it returns, and loses on small pictures spread over many files (F-279).
+docs/bench/robotics/decode-mac.md, against PyAV (FFmpeg on the CPU). Up to 8 sessions decode at once, on different files or parts of one, and
+a closed session is taken over by the next file. Frames for the host are converted on the CPU by the threads that decode: on an M4 that is
+faster than leaving them on the GPU.

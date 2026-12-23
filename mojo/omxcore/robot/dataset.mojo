@@ -593,6 +593,7 @@ struct Dataset(DecoderSource, Movable):
         self._open.limit = self.max_decoders
         var kept = self._open.find(path, part)
         if kept:
+            kept.value()[].use(ctx)
             return kept.value()
         self.check_inside(path)
         var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
@@ -707,8 +708,9 @@ def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], ca
 
 
 def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], episodes: List[Int], times: List[Float64], camera: String,
-                    ctx: DeviceContext, budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
-    """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks)."""
+                    ctx: DeviceContext, budget: Int = -1, dst: Int = 0) raises -> DeviceBuffer[DType.uint8]:
+    """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks). `dst`: on a CPU
+    context, the caller's memory to decode into (the buffer returned only points at it)."""
     var n = len(times)
     if len(episodes) != n or len(files[1]) != n:
         raise fail(OMX_E_ARG, "frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
@@ -727,6 +729,10 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
         raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +
                           " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room,
                           frames_that_fit(files, hw, room))
+    if dst != 0:
+        var theirs = DeviceBuffer[DType.uint8](ctx, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), n * frame, owning=False)
+        frames_side_by_side(ds, files, at, camera, h, w, theirs, ctx)
+        return theirs^
     if len(files[0]) == 1:
         var d = ds._decoder(files[0][0], ctx)
         if splits_a_file(d[], n):

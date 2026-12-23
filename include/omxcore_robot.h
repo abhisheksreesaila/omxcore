@@ -770,7 +770,7 @@ omx_status omx_plugin_call_end(void *token);
 typedef struct omx_loader omx_loader;
 typedef struct omx_batch  omx_batch;
 
-#define OMX_LOADER_DEVICE_AUTO 0   /* 0 so memset(&opts, 0, sizeof(opts)) selects GPU when usable, else CPU */
+#define OMX_LOADER_DEVICE_AUTO 0   /* 0 so memset(&opts, 0, sizeof(opts)) selects the GPU when usable (the CPU on a Mac: faster there), else the CPU */
 #define OMX_LOADER_DEVICE_CPU  1
 #define OMX_LOADER_DEVICE_GPU  2
 

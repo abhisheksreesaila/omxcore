@@ -32,7 +32,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
 from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu_turn import gpu_turn
-from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, check_decoder_name, decoder_possible, CPU_DECODER_HINT
+from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, host_context, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
@@ -1637,7 +1637,10 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
     except e:
         return _fail(e, OMX_E_NO_GPU, what)
     try:
-        ref ctx = d[].device()[]
+        var ctx = d[].device()[]
+        var budget = _ctx_budget(ctx)
+        if out_handle == 0:
+            ctx = host_context(ctx)
         if out_handle != 0 and not on_gpu(ctx):
             return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none (the frames decode on "
                               "the CPU)", "use omx_dataset_frames (host memory)")
@@ -1646,13 +1649,15 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         if out_handle == 0 and dst_bytes < need:
             return _set_error(OMX_E_ARG, what + ": the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed (" + String(n) +
                               " x 3 x " + String(hw[0]) + " x " + String(hw[1]) + ")")
-        var budget = _ctx_budget(ctx)
         var peak = _peak_of(files, hw)
         if peak > budget:
             var fit = frames_that_fit(files, hw, budget)
             return _set_failure(OMX_E_BUDGET, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +
                                 human_bytes(peak) + " of device memory, " + human_bytes(budget) + " can be used on this GPU now; ask for fewer frames a call",
                                 budget_hint(fit), peak, budget, fit)
+        if out_handle == 0 and not on_gpu(ctx):
+            _ = frames_of_files(d[].ds, files, eps, ts, cam, ctx, budget, dst)
+            return OMX_OK
         var buf = frames_of_files(d[].ds, files, eps, ts, cam, ctx, budget)
         if out_handle != 0:
             ctx.synchronize()

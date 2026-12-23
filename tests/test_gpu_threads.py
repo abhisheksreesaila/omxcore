@@ -89,12 +89,12 @@ def work(tmp: str, kinds: str):
 
     def loader(i):
         ds = robot.open(str(_dataset(Path(tmp) / f"l{i}")))
-        kept = ds.loader(batch_size=4, prefetch=2, shuffle=True, output="numpy")
+        kept = ds.loader(batch_size=4, prefetch=2, shuffle=True, output="numpy", device="gpu")
 
         def f():
             kept.set_epoch(3)                                                   # what its thread made ahead is thrown away
             a = next(iter(kept))["frames"].copy()
-            with ds.loader(batch_size=4, prefetch=i % 3, output="numpy") as ldr:      # and one opened, read once and closed
+            with ds.loader(batch_size=4, prefetch=i % 3, output="numpy", device="gpu") as ldr:      # and one opened, read once and closed
                 return np.concatenate([a, next(iter(ldr))["frames"]])
         return f
 
