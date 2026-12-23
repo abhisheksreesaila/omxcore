@@ -58,9 +58,9 @@ def _encode_mp4(
     if codec_name == "libx264":
         opts.setdefault("crf", "12")
         opts.setdefault("preset", "ultrafast" if bframes == 0 else "veryfast")
-        opts["bframes"] = str(bframes)
-        opts["keyint"] = str(gop)
-        opts["min-keyint"] = str(gop)
+        opts["bf"] = str(bframes)                        # FFmpeg's names: x264's own (keyint, bframes) are ignored here, one keyframe a file
+        opts["g"] = str(gop)
+        opts["keyint_min"] = str(gop)
         if bt709 or full_range:
             params = []
             if bt709:
@@ -106,6 +106,9 @@ def _encode_mp4(
                 c.mux(pkt)
         for pkt in s.encode():
             c.mux(pkt)
+    with av.open(str(path)) as c:
+        keys = [p.pts for p in c.demux(video=0) if p.size and p.is_keyframe]
+    assert codec_name not in ("libx264", "libx265") or len(keys) >= min(n // gop, 2), f"{codec_name}: {len(keys)} keyframes in {n} frames, asked for one in {gop}"
     return path
 
 

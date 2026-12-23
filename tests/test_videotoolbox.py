@@ -1,0 +1,117 @@
+"""F-253: plugins/videotoolbox, the Mac's media engine behind the engine's decoder contract (macOS only: skipped elsewhere).
+
+H.264, HEVC and AV1 decoding is bit-exact, so PyAV's planes are the reference: every frame must be those planes converted with the matrix and
+range the stream states (tests/test_f248_codecs.py, `_planes_to_rgb`), whichever of the two conversions ran (the GPU's or the CPU's).
+"""
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+if sys.platform != "darwin":
+    pytest.skip("VideoToolbox is macOS only", allow_module_level=True)
+
+from test_f248_codecs import _encode_mp4, _planes_to_rgb
+
+ROOT = Path(__file__).resolve().parent.parent
+CODECS = [("libx264", "avc1"), ("libx265", "hvc1"), ("libsvtav1", None)]
+
+
+@pytest.fixture(scope="module")
+def lib():
+    r = subprocess.run(["bash", str(ROOT / "plugins/videotoolbox/build.sh")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    from omxcore.robot import _lib
+    return _lib
+
+
+def off(got, ref):
+    """The largest difference to the reference, in levels: a truncated value is less than one below it."""
+    return np.abs(got.transpose(0, 2, 3, 1).astype(np.float64) - ref).max()
+
+
+@pytest.mark.parametrize("name, tag", CODECS)
+@pytest.mark.parametrize("bt709, full", [(False, False), (True, False), (False, True), (True, True)])
+def test_frames_are_the_streams_own(lib, tmp_path, name, tag, bt709, full):
+    """Cropped 164x148 pictures, reordered (B-frames), several runs: dense, sparse, backwards and repeated times."""
+    opts = {} if tag else {"preset": "10", "crf": "20", "svtav1-params": f"lp=2:matrix-coefficients={1 if bt709 else 2}:color-range={int(full)}"}
+    mp4 = _encode_mp4(tmp_path / "a.mp4", name, n=40, w=164, h=148, fps=10, gop=8, codec_tag=tag, bt709=bt709, full_range=full, options=opts,
+                      pix_fmt="yuvj420p" if full and tag else "yuv420p")
+    dense = [i / 10 for i in range(40)]
+    ref = _planes_to_rgb(mp4, dense, bt709, full)
+    v = lib.Video(mp4, decoder="videotoolbox")
+    assert v.decoder == "videotoolbox" and (v.width, v.height) == (164, 148)
+    assert off(v.frames(dense), ref) < 1.01
+    for pick in ([39, 0, 17, 17, 3], [5], list(range(39, -1, -3))):
+        assert off(v.frames([dense[i] for i in pick]), ref[pick]) < 1.01, pick
+    v.close()
+
+
+@pytest.mark.parametrize("name, tag", [("libx264", "avc3"), ("libx265", "hev1")])
+def test_parameter_sets_in_band(lib, tmp_path, name, tag):
+    mp4 = _encode_mp4(tmp_path / "a.mp4", name, n=16, w=128, h=96, fps=10, gop=8, codec_tag=tag, bt709=True)
+    t = [0.0, 0.9, 1.5]
+    assert off(lib.Video(mp4, decoder="videotoolbox").frames(t), _planes_to_rgb(mp4, t, True, False)) < 1.01
+
+
+def test_auto_picks_it_on_a_mac(lib, tmp_path):
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx264", n=4, codec_tag="avc1")
+    assert lib.Video(mp4, decoder="auto").decoder == "videotoolbox"
+
+
+def test_a_damaged_packet_is_an_error_and_the_session_goes_on(lib, tmp_path):
+    """The second run's keyframe is overwritten: its frames are refused, the first run's still come, before and after."""
+    import av
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx264", n=24, fps=10, gop=8, bframes=0, codec_tag="avc1")
+    with av.open(str(mp4)) as c:
+        key = [p for p in c.demux(video=0) if p.size and p.is_keyframe][1]
+        at, size = key.pos, key.size
+    ref = _planes_to_rgb(mp4, [0.0, 0.5], False, False)
+    b = bytearray(mp4.read_bytes())
+    b[at + 4:at + size] = bytes([0x65]) + bytes((i * 37 + 11) % 256 for i in range(size - 5))      # the length stays right
+    mp4.write_bytes(b)
+    v = lib.Video(mp4, decoder="videotoolbox")
+    for _ in range(3):
+        assert off(v.frames([0.0, 0.5]), ref) < 1.01
+        try:
+            v.frames([0.8, 1.2])                         # an error, or a concealed picture: the media engine decides
+        except lib.EngineError as e:
+            assert "videotoolbox" in str(e), e
+    v.close()
+
+
+def test_twelve_files_from_four_threads(lib, tmp_path):
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx265", n=32, fps=10, gop=8, codec_tag="hvc1")
+    t = [i / 10 for i in range(32)]
+    ref = _planes_to_rgb(mp4, t, False, False)
+    bad = []
+
+    def work():
+        try:
+            for _ in range(3):
+                with lib.Video(mp4, decoder="videotoolbox") as v:
+                    if off(v.frames(t), ref) >= 1.01:
+                        bad.append("frames differ")
+        except Exception as e:
+            bad.append(repr(e))
+    ts = [threading.Thread(target=work) for _ in range(4)]
+    [x.start() for x in ts]
+    [x.join() for x in ts]
+    assert not bad, bad
+
+
+def test_memory_does_not_grow(lib, tmp_path):
+    """200 opens and decodes: the pictures and sessions are given back (peak memory, so it is taken after a warm-up)."""
+    import resource
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx264", n=16, w=640, h=480, fps=10, gop=8, codec_tag="avc1")
+    peak = []
+    for k in range(200):
+        with lib.Video(mp4, decoder="videotoolbox") as v:
+            v.frames([0.0, 1.5])
+        if k in (60, 199):
+            peak.append(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6)
+    assert peak[1] - peak[0] < 60, peak
