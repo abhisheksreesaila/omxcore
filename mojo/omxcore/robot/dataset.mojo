@@ -37,6 +37,7 @@ from ..asof import asof_windows, ASOF_NEAREST
 from .trust import FileTrust, reword, close_quietly
 from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
 from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
+from ..gpu_turn import gpu_turn_down
 from .plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
@@ -137,13 +138,14 @@ struct OwnSource(Movable):
 
     def __del__(deinit self):
         if self.reader_addr != 0:
-            var token = 0
-            try:
-                token = plugin_call_begin(self.reader_addr)
-            except:
-                token = 0
-            _ = _call_fn[_FnClose](_word_at(self.reader_addr + 104))(_word_at(self.reader_addr + 40), self.source)
-            plugin_call_end(token)
+            with gpu_turn_down():                         # a plugin's own code (F-280)
+                var token = 0
+                try:
+                    token = plugin_call_begin(self.reader_addr)
+                except:
+                    token = 0
+                _ = _call_fn[_FnClose](_word_at(self.reader_addr + 104))(_word_at(self.reader_addr + 40), self.source)
+                plugin_call_end(token)
         if self.mutex != 0:
             comptime if THREADS:
                 _ = external_call["pthread_mutex_destroy", Int32](self.mutex)
@@ -161,19 +163,20 @@ struct OwnSource(Movable):
             raise fail(OMX_E_ARG, "episode " + String(episode) + " not found")
         var cam = _c_name(camera)
         var out = List[Int64](length=2, fill=0)
-        self._lock()
-        var token = 0
-        try:
-            token = plugin_call_begin(self.reader_addr)
-            var rc = _call_fn[_FnFrameSize](_word_at(self.reader_addr + 96))(_word_at(self.reader_addr + 40), self.source,
-                                                                              Int(cam.unsafe_ptr()), Int64(episode), Int(out.unsafe_ptr()))
-            plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: frame_size(`" + camera + "`, " + String(episode) + ")")
-            plugin_call_end(token)
-            self._unlock()
-        except e:
-            plugin_call_end(token)
-            self._unlock()
-            raise e^
+        with gpu_turn_down():                             # the reader's own code, and the wait for its lock (F-280)
+            self._lock()
+            var token = 0
+            try:
+                token = plugin_call_begin(self.reader_addr)
+                var rc = _call_fn[_FnFrameSize](_word_at(self.reader_addr + 96))(_word_at(self.reader_addr + 40), self.source,
+                                                                                  Int(cam.unsafe_ptr()), Int64(episode), Int(out.unsafe_ptr()))
+                plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: frame_size(`" + camera + "`, " + String(episode) + ")")
+                plugin_call_end(token)
+                self._unlock()
+            except e:
+                plugin_call_end(token)
+                self._unlock()
+                raise e^
         _ = len(cam)
         var h = Int(out[0])
         var w = Int(out[1])
@@ -210,20 +213,21 @@ struct OwnSource(Movable):
         var eps = List[Int64](capacity=n)
         for e in episodes:
             eps.append(Int64(e))
-        self._lock()
-        var token = 0
-        try:
-            token = plugin_call_begin(self.reader_addr)
-            var rc = _call_fn[_FnDecode](_word_at(self.reader_addr + 88))(_word_at(self.reader_addr + 40), self.source,
-                                                                         Int(cam.unsafe_ptr()), Int(eps.unsafe_ptr()), Int(times.unsafe_ptr()),
-                                                                         Int64(n), dst, Int64(need))
-            plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: decode(`" + camera + "`, " + String(n) + " frames)")
-            plugin_call_end(token)
-            self._unlock()
-        except e:
-            plugin_call_end(token)
-            self._unlock()
-            raise e^
+        with gpu_turn_down():                             # the reader's own code, and the wait for its lock (F-280)
+            self._lock()
+            var token = 0
+            try:
+                token = plugin_call_begin(self.reader_addr)
+                var rc = _call_fn[_FnDecode](_word_at(self.reader_addr + 88))(_word_at(self.reader_addr + 40), self.source,
+                                                                             Int(cam.unsafe_ptr()), Int(eps.unsafe_ptr()), Int(times.unsafe_ptr()),
+                                                                             Int64(n), dst, Int64(need))
+                plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: decode(`" + camera + "`, " + String(n) + " frames)")
+                plugin_call_end(token)
+                self._unlock()
+            except e:
+                plugin_call_end(token)
+                self._unlock()
+                raise e^
         _ = len(cam)
         _ = len(eps)
 

@@ -149,6 +149,11 @@ def omx_status_name(status: Int32) abi("C") -> Int:
 
 @export
 def omx_gpu_available() abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_gpu_available()
+
+
+def _omx_gpu_available() -> Int32:
     return 1 if gpu_available() else 0
 
 
@@ -605,6 +610,11 @@ def _omx_vec_build(h: Int, use_gpu: Int) -> Int32:
 
 @export
 def omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_vec_group_vector(h, groups, n, out_q)
+
+
+def _omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) -> Int32:
     """The query for "like these groups": the mean of their mean vectors, normalised, into out_q[dim]."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_group_vector: NULL handle")
@@ -632,7 +642,7 @@ def omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) abi("C") -> In
 @export
 def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, keep_bytes: Int, exclude: Int, n_exclude: Int,
                    device: Int, out_ids: Int, out_scores: Int, out_count: Int) abi("C") -> Int32:
-    with gpu_turn(device != 0):
+    with gpu_turn():                                   # a CPU search too: it may fetch rows added on the GPU
         return _omx_vec_search(h, q, q_len, k, unit, keep, keep_bytes, exclude, n_exclude, device, out_ids, out_scores, out_count)
 
 
@@ -987,6 +997,11 @@ def omx_frames_shape(f: Int, out4: Int) abi("C") -> Int32:
 
 @export
 def omx_frames_device_id(f: Int) abi("C") -> Int:
+    with gpu_turn():
+        return _omx_frames_device_id(f)
+
+
+def _omx_frames_device_id(f: Int) -> Int:
     """The CUDA device ordinal the frames live on (their context is that device's primary context)."""
     if f == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_frames_device_id: NULL handle"))
@@ -2140,6 +2155,11 @@ def _omx_index_free(h: Int):
 
 @export
 def omx_index_save(h: Int, path: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_index_save(h, path)
+
+
+def _omx_index_save(h: Int, path: Int) -> Int32:
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_index_save: NULL handle")
     if path == 0:
@@ -2299,6 +2319,11 @@ def _omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n
 
 @export
 def omx_index_table(h: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_index_table(h, out_handle)
+
+
+def _omx_index_table(h: Int, out_handle: Int) -> Int32:
     """The moments table as a result (shared, no copy; it outlives the index)."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_index_table: out is NULL")

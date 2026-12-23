@@ -1848,12 +1848,14 @@ struct Loader(Movable):
             batch_anchors.append(self._perm[k])
         self._cons_cursor += 1
         try:
-            var mem = unsafe_alloc[LoaderBatch](1)
+            var at = 0
             with gpu_turn(on_gpu(self._ctx)):
                 var batch = _produce_batch(self._plan, self._dec, self._ctx, batch_anchors)
+                var mem = unsafe_alloc[LoaderBatch](1)
                 mem.unsafe_write(batch^)
+                at = Int(mem)
             _ = batch_anchors^
-            return Int(mem)
+            return at
         except e:
             _ = batch_anchors^
             self._sticky_err = String(e)

@@ -202,3 +202,5 @@ Claude reads this at the start of each session. -->
 - 2026-12-23: PyAV 15's `rgb24` ignores a stream's BT.709 matrix, PyAV 17 honours it: compare colours with a reference computed from the planes, not with a library's RGB (F-253).
 - 2026-12-23: Mojo frees a value at its last use, and `x.unsafe_ptr()` in a call's arguments can be that: then the memory is free before the call runs. For device memory one thread never notices (F-281: wrong search results with two). `_ = x^` after the call; the lifetime check knows the shape `f(x.unsafe_ptr()); x = y^`.
 - 2026-12-23: a promise about threads needs a test with threads: docs/c-api.md promised them, no test mixed searches, decodes and a loader, and the first one that did found two bugs (F-280, F-281).
+- 2026-12-23: in Mojo a value not named in an `except` branch is freed on entry to it, before a `synchronize()` written there: `_ = buf^` after the wait (F-281, two places).
+- 2026-12-23: never run a plugin's callback, or wait for a plugin's lock, while holding an engine-wide lock (F-280: two ways to hang). Release it first, as Python does with its own.
