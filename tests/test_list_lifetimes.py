@@ -20,6 +20,14 @@ def test_the_repos_mojo_code_passes():
 
 
 BAD = {
+    "a context returned out of a conditional expression": """
+def host() raises -> DeviceContext:
+    return DeviceContext(api="cpu") if MAC else engine_context()
+""",
+    "a context assigned out of one": """
+def run() raises:
+    ctx = pick() if auto else DeviceContext()
+""",
     "a list whose address goes into a call and is never named again": """
 def run() -> Int:
     var xs = List[Int64](length=4, fill=0)
@@ -292,6 +300,12 @@ def run():
     return cs^
 """
 GOOD = {
+    "a context out of an if statement": """
+def host() raises -> DeviceContext:
+    if MAC:
+        return DeviceContext(api="cpu")
+    return engine_context()
+""",
     "a buffer kept until the call that reads it is made, then replaced (F-281)": """
 def run():
     var cs = ctx.enqueue_create_buffer[DType.float32](8)
@@ -432,7 +446,7 @@ def test_the_check_catches(tmp_path, name):
     f = tmp_path / "bad.mojo"
     f.write_text(BAD[name])
     r = check(f)
-    assert r.returncode == 1 and "is not used afterwards" in r.stdout, (name, r.stdout)
+    assert r.returncode == 1 and ("is not used afterwards" in r.stdout or "is already freed" in r.stdout), (name, r.stdout)
 
 
 @pytest.mark.parametrize("name", list(GOOD))

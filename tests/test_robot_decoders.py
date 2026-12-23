@@ -539,3 +539,26 @@ def test_a_cpu_loader_over_a_plugins_file_and_nvdecs(dav1d, tmp_path):
         print(json.dumps({{"worst": float(d.max()), "std": float(out["cpu"].std())}}))
         """.replace("\n        ", "\n"), env={"OMXCORE_PLUGIN_PATH": str(dav1d.parent)}))
     assert got["worst"] < 1.1 / 255 and got["std"] > 0.01, got
+
+
+def test_a_cpu_loader_on_a_plugin_leaves_the_gpu_alone(dav1d, so100):
+    """A CPU loader whose files a plugin decodes, named or "auto": no CUDA context is made in the process (hundreds of MB of the GPU's
+    memory), and the GPU's budget is not read (F-282 review). Frames for host memory in the same process still work after."""
+    if shutil.which("nvidia-smi") is None:
+        pytest.skip("no NVIDIA GPU")
+    got = _last_json(_py(f"""
+        import ctypes, json, numpy as np
+        import omxcore.robot as robot
+        cuda = ctypes.CDLL("libcuda.so.1")
+        def active():
+            flags, on = ctypes.c_uint(), ctypes.c_int()
+            assert cuda.cuInit(0) == 0 and cuda.cuDevicePrimaryCtxGetState(0, ctypes.byref(flags), ctypes.byref(on)) == 0
+            return on.value
+        out = {{}}
+        with robot.open({str(so100)!r}) as ds:
+            for name in ("dav1d", "auto"):
+                with ds.loader(batch_size=4, device="cpu", output="numpy", prefetch=0, decoder=name, gpu_budget=1 << 30) as ldr:
+                    out[name] = [float(np.asarray(next(v for k, v in ldr.next().items() if np.asarray(v).ndim >= 4)).std()), active()]
+        print(json.dumps(out))
+        """.replace("\n        ", "\n"), env={"OMXCORE_PLUGIN_PATH": str(dav1d.parent), "MXFRAME_GPU_MEM_BUDGET": "bogus"}))
+    assert all(std > 0.01 and on == 0 for std, on in got.values()), got

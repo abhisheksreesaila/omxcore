@@ -2629,7 +2629,10 @@ def cmd_robot_decode() raises:
         robot_raise(e, OMX_E_PLUGIN, a.json)
     var ctx: DeviceContext
     try:
-        ctx = DeviceContext(api="cpu") if dev == "cpu" else engine_context()    # --device auto: the GPU when there is one
+        if dev == "cpu":
+            ctx = DeviceContext(api="cpu")
+        else:
+            ctx = engine_context()                       # --device auto: the GPU when there is one
         if not ds.own_frames():
             decoder_possible(decoder, ctx)               # a decoder can run here (NVDEC on the GPU, or a CPU plugin)
     except e:

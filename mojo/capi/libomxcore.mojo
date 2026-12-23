@@ -35,6 +35,7 @@ from omxcore.gpu_turn import gpu_turn
 from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, host_context, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
+from std.sys import CompilationTarget
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
 from omxcore.robot.readers.lerobot import open_lerobot
 from omxcore.robot.readers import open_dataset, read_mcap_topic
@@ -1087,15 +1088,21 @@ struct _Dataset(Movable):
 
     def device(mut self) raises -> _CtxP:
         if self.ctx == 0:
+            var made = engine_context()                 # the GPU, or MAX's CPU context when this process has none (F-240)
             var mem = unsafe_alloc[DeviceContext](1)
-            mem.unsafe_write(engine_context())          # the GPU, or MAX's CPU context when this process has none (F-240)
+            mem.unsafe_write(made^)
             self.ctx = Int(mem)
         return _CtxP(unsafe_from_address=self.ctx)
 
     def host_device(mut self) raises -> _CtxP:
+        """Where frames for host memory are made: `host_context`, a context of its own only on a Mac. Elsewhere it is `device()`: a second
+        context on the same GPU is a second stream, and the kept decoders would work on one while the call waits for the other."""
+        comptime if not CompilationTarget.is_macos():
+            return self.device()
         if self.host == 0:
+            var made = host_context()
             var mem = unsafe_alloc[DeviceContext](1)
-            mem.unsafe_write(host_context())
+            mem.unsafe_write(made^)
             self.host = Int(mem)
         return _CtxP(unsafe_from_address=self.host)
 
@@ -1648,7 +1655,7 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         return _fail(e, OMX_E_NO_GPU, what)
     try:
         var ctx = (d[].host_device() if out_handle == 0 else d[].device())[]
-        var budget = _ctx_budget(ctx)
+        var budget: Int
         if out_handle == 0 and not on_gpu(ctx):                  # nothing but the caller's own memory is written: only a budget set by hand counts
             var o = 0                                            # (as `_ctx_budget`: a budget that cannot be read is none at all)
             try:
@@ -1656,6 +1663,8 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
             except:
                 pass
             budget = o // 100 * GPU_USABLE_PERCENT if o >= 0 else Int.MAX
+        else:
+            budget = _ctx_budget(ctx)
         if out_handle != 0 and not on_gpu(ctx):
             return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none (the frames decode on "
                               "the CPU)", "use omx_dataset_frames (host memory)")

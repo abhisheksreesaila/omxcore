@@ -197,6 +197,11 @@ struct _DecoderPool(DecoderSource, Movable):
     var part_rows: Int           # the fewest rows of a batch worth a decoder of their own (LOADER_PART_ROWS)
     var decoder: String
     var _open: OpenDecoders
+    var _spare: Int              # bytes for decoders in the memory of the loader's own device (`share_out`),
+    var _gpu: Int                # and in the GPU's, for a CPU loader that opened a file with NVDEC; -1: it has not
+    var _call: Int               # the frames of one call, in bytes: NVDEC puts them in the GPU's memory
+    var _pixels: Int
+    var _cams: Int
 
     def __init__(out self, ds: Dataset, decoder_choice: String):
         self.repo = ds.repo
@@ -214,14 +219,26 @@ struct _DecoderPool(DecoderSource, Movable):
         self.part_rows = PART_ROWS
         self.decoder = decoder_choice if decoder_choice.byte_length() > 0 else ds.decoder
         self._open = OpenDecoders(self.max_decoders)
+        self._spare = Int.MAX
+        self._gpu = -1
+        self._call = 0
+        self._pixels = 1
+        self._cams = 1
 
-    def share_out(mut self, cameras: Int, batches: Int, spare: Int, frame_pixels: Int):
+    def share_out(mut self, cameras: Int, batches: Int, spare: Int, frame_pixels: Int, call_bytes: Int):
         """Before the first batch: the decoders fit the `spare` bytes of the budget (one a camera is always kept), and each camera gets an
         equal part of them, so that two cameras do not take each other's at every batch. A batch is split only when others follow."""
-        var n = max(cameras, 1)
-        self._open.limit = max(min(self.max_decoders, max(spare, 0) // decoder_bytes(frame_pixels)), min(n, self.max_decoders))
-        self.share = max(self._open.limit // n, 1)
+        self._cams = max(cameras, 1)
+        self._spare = max(spare, 0)
+        self._pixels = frame_pixels
+        self._call = call_bytes
+        self._fit()
         self.part_rows = LOADER_PART_ROWS if batches > 1 else PART_ROWS
+
+    def _fit(mut self):
+        var room = self._spare if self._gpu < 0 else min(self._spare, max(self._gpu - self._call, 0))
+        self._open.limit = max(min(self.max_decoders, room // decoder_bytes(self._pixels)), min(self._cams, self.max_decoders))
+        self.share = max(self._open.limit // self._cams, 1)
 
     def camera_index(self, camera: String) raises -> Int:
         for i in range(len(self.cameras)):
@@ -281,6 +298,9 @@ struct _DecoderPool(DecoderSource, Movable):
         var rp = self.trust.read_path(f, path)
         try:
             var dec = self._new_decoder(rp, ctx)
+            if self._gpu < 0 and dec.is_nvdec() and not on_gpu(ctx):      # asked only now: a CPU loader that never gets here leaves the GPU alone
+                self._gpu = memory_budget(dec.ctx)
+                self._fit()
             close_quietly(f)
             return self._open.keep(path, dec^, part)
         except e:
@@ -1593,6 +1613,7 @@ struct Loader(Movable):
             active_eps.append(ep_order[0])
 
         var max_ws_bytes = 0
+        var call_bytes = 0
         var elem_bytes = 2 if plan.dtype == LOADER_DTYPE_BF16 else 4
         var cam_out_bytes_per_anchor = 0
 
@@ -1655,6 +1676,7 @@ struct Loader(Movable):
             var ws = mult * u_max * 3 * sh * sw + u_max * 4
             if ws > max_ws_bytes:
                 max_ws_bytes = ws
+            call_bytes = max(call_bytes, u_max * 3 * sh * sw)
 
         # Enforce GPU / host memory budget before allocating ring buffers or spawning worker thread
         var eff_prefetch = opts.prefetch
@@ -1693,10 +1715,7 @@ struct Loader(Movable):
             var pixels = 1
             for c in range(len(plan.cameras)):
                 pixels = max(pixels, plan.cam_src_h[c] * plan.cam_src_w[c])
-            var spare = room - peak_need
-            if not gpu and nvdec_available():                 # its decoders may be NVDEC's all the same: they live in the GPU's memory
-                spare = min(spare, memory_budget(engine_context()))
-            dec.share_out(len(plan.cameras), plan.batch_count(), spare, pixels)
+            dec.share_out(len(plan.cameras), plan.batch_count(), room - peak_need, pixels, call_bytes)
 
         self._gpu = gpu
         self._anchor_count = len(plan.anchors)

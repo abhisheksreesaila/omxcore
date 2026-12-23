@@ -277,6 +277,14 @@ def replaced_between(cbody, name, at, end):
     return False
 
 
+# F-283: `return DeviceContext(...) if c else f()` (or `ctx = ...`): Mojo frees the context that comes out of it
+TERNARY = re.compile(r"\b(?:DeviceContext|engine_context|host_context)\([^()]*\)\s+if\b|\bif\b.+\belse\s+(?:DeviceContext|engine_context|host_context)\(")
+
+
+def ternary_contexts(path):
+    return [i + 1 for i, line in enumerate(strip(open(path).read().split("\n"))) if TERNARY.search(line)]
+
+
 def check(path):
     raw = open(path).read().split("\n")
     code = strip(raw)
@@ -373,4 +381,7 @@ if __name__ == "__main__":
     for path, line, name in problems:
         print(f"{path}:{line}: `{name}` has its address taken here and is not used afterwards: it is freed before the kernel reads it "
               f"(own it in a KernelRun, or add `_ = {name}^` after the call)")
-    sys.exit(1 if problems else 0)
+    contexts = [(f, line) for f in files for line in ternary_contexts(f)]
+    for path, line in contexts:
+        print(f"{path}:{line}: a DeviceContext out of `a if c else b` is already freed: write `if` and `else` as statements")
+    sys.exit(1 if problems or contexts else 0)

@@ -266,12 +266,17 @@ def test_loader_engines() raises:
     var o = LoaderOptions()
     o.prefetch = 0
     var ldr = Loader(ds, o)
-    ldr._dec.share_out(2, 10, 1 << 40, 640 * 480)
+    ldr._dec.share_out(2, 10, 1 << 40, 640 * 480, 0)
     expect(ldr._dec.share == 8 and ldr._dec.part_rows == 8, "loader: half of 16 decoders a camera")
-    ldr._dec.share_out(2, 1, 0, 640 * 480)
+    ldr._dec.share_out(2, 1, 0, 640 * 480, 0)
     expect(ldr._dec.share == 1 and ldr._dec._open.limit == 2 and ldr._dec.part_rows == 64, "loader: no room, one batch: one decoder a camera")
-    ldr._dec.share_out(1, 10, 45 << 20, 640 * 480)
+    ldr._dec.share_out(1, 10, 45 << 20, 640 * 480, 0)
     expect(ldr._dec.share == 4, "loader: 45 MB hold 4 decoders of 640x480, not " + String(ldr._dec.share))
+    ldr._dec._gpu = 45 << 20                                    # (what a CPU loader finds when it first opens a file with NVDEC)
+    ldr._dec.share_out(1, 10, 1 << 40, 640 * 480, 0)
+    expect(ldr._dec.share == 4, "loader: on the CPU, NVDEC's decoders fit the GPU's memory, not the host's")
+    ldr._dec.share_out(1, 10, 1 << 40, 640 * 480, 23 << 20)
+    expect(ldr._dec.share == 2, "loader: and leave room there for the frames of one call, not " + String(ldr._dec.share))
     print("ok loader engines")
 
     # an epoch in order over many files, each split in four: the second epoch opens none of them again

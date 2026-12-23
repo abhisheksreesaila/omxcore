@@ -803,7 +803,7 @@ struct FrameDecoder(Movable):
         """Give the next frames on `ctx`. NVDEC's are always on the GPU it was opened on: another context is refused."""
         if self._pl != 0:
             self._p()[].use(ctx)
-            self.ctx = ctx
+            self.ctx = self._p()[].ctx                    # (it keeps its own for another context on the same GPU)
         elif not on_gpu(ctx) or ctx.id() != self.ctx.id():
             raise fail(OMX_E_ARG, "this file's decoder is NVDEC on GPU " + String(self.ctx.id()) + ", where its frames are, and the call asks for them on " +
                        (("GPU " + String(ctx.id())) if on_gpu(ctx) else String("the CPU")),
