@@ -262,7 +262,28 @@ def run():
 """,
 }
 
+BAD["a buffer replaced right after the call that reads it (F-281)"] = """
+def run():
+    var cs = ctx.enqueue_create_buffer[DType.float32](8)
+    while tiles > 1:
+        var ns = ctx.enqueue_create_buffer[DType.float32](8)
+        ctx.enqueue_function[k](Int64(Int(cs.unsafe_ptr())),
+            Int64(Int(ns.unsafe_ptr())), grid_dim=1)
+        cs = ns^
+    return cs^
+"""
 GOOD = {
+    "a buffer kept until the call that reads it is made, then replaced (F-281)": """
+def run():
+    var cs = ctx.enqueue_create_buffer[DType.float32](8)
+    while tiles > 1:
+        var ns = ctx.enqueue_create_buffer[DType.float32](8)
+        ctx.enqueue_function[k](Int64(Int(cs.unsafe_ptr())),
+            Int64(Int(ns.unsafe_ptr())), grid_dim=1)
+        _ = cs^
+        cs = ns^
+    return cs^
+""",
     "kept alive by `_ = xs^`": """
 def run() -> Int:
     var xs = List[Int64](length=4, fill=0)

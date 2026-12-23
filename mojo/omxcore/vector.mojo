@@ -1093,6 +1093,8 @@ def _tiles(ctx: DeviceContext, in_s: Int, in_id: Int, stride: Int, m: Int, k: In
         var ni = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
         ctx.enqueue_function[_tile_topk_kernel](Int64(Int(cs.unsafe_ptr())), Int64(Int(ci.unsafe_ptr())), Int64(1), Int64(cm), Int64(kk),
             Int64(Int(ns.unsafe_ptr())), Int64(Int(ni.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK)
+        _ = cs^                                 # kept until the kernel is queued: freed sooner, another thread's search could be handed this
+        _ = ci^                                 # memory and write to it first (F-281)
         cs = ns^
         ci = ni^
     return (cs^, ci^)
