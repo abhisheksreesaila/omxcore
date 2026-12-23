@@ -11,8 +11,8 @@ budgets and the YUV -> RGB conversion (convert.mojo). A decoder only turns packe
   - a decoder plugin (the `omx_decoder` table of include/omxcore_robot.h, e.g. plugins/dav1d): the engine sends the plan's packets
     (`send`), takes every picture out after each one (`receive` until OMX_DECODER_AGAIN), ends each run with `flush` and takes
     the pictures it still holds, and converts each wanted host picture at once: uploaded and converted by the GPU kernel when
-    the context is a GPU, converted on the CPU otherwise. The colour (matrix, range) comes from the stream's sequence header
-    (av1.mojo), the same facts NVDEC reads, so every decoder's frames are the same bytes.
+    the context is a GPU, converted on the CPU otherwise. The colour (matrix, range) comes from the stream's own header
+    (colour.mojo), the same facts NVDEC reads, so every decoder's frames are the same bytes.
 
 Choice (`choose_decoder`): "auto" is `nvdec` when the context is a GPU, NVDEC works and the codec is one it decodes, else the first
 registered decoder plugin (registration order: libraries in the scan's order) whose codecs hold the file's and that gives host
@@ -40,7 +40,7 @@ from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from .nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
 from .plan import want_frames, seek_plan, first_wanted, Wanted
 from .convert import yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, _BLOCK
-from .av1 import stream_colour, Av1Colour
+from .colour import stream_colour
 from ..plugins import decoder_entries, decodes, DecoderEntry, CAP_HOST_OUTPUT, CAP_DEVICE_OUTPUT, NVDEC_CODECS, plugin_call_begin, plugin_call_end
 from ..errors import (fail, coded, budget_fail, code_of, code_name, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                       OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN)

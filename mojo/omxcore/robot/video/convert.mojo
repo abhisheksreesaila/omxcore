@@ -10,6 +10,7 @@
 The YUV->RGB paths spell out one formula (`_rgb`), and the RGB transform paths share `_rgb_transform_pixel` + `_f32_to_bf16_bits`
 (IEEE-754 RNE `float32 -> bfloat16`; unresized `(px / 255 - mean) / std` is bit-identical to PyTorch, and bilinear resize is within 1 ULP)."""
 from max.gpu import thread_idx, block_idx
+from std.sys import is_apple_gpu
 
 comptime _BLOCK = 256
 comptime DTYPE_F32 = 0
@@ -17,10 +18,13 @@ comptime DTYPE_BF16 = 1
 
 # ---- the conversion kernel ------------------------------------------------------------------------------------------
 
-comptime _BP = Pointer[UInt8, MutUntrackedOrigin]
-comptime _U16P = Pointer[UInt16, MutUntrackedOrigin]
-comptime _I32P = Pointer[Int32, MutUntrackedOrigin]
-comptime _F32P = Pointer[Float32, MutUntrackedOrigin]
+# Memory reached through an address passed as an integer: on an Apple GPU such a pointer must be in the device address space, or its
+# writes vanish without an error (kernels/pipeline_gpu.mojo, F-253); elsewhere, the CPU included, the plain pointer as before.
+comptime _KAS = AddressSpace.GLOBAL if is_apple_gpu() else AddressSpace.GENERIC
+comptime _BP = Pointer[UInt8, MutUntrackedOrigin, address_space=_KAS]
+comptime _U16P = Pointer[UInt16, MutUntrackedOrigin, address_space=_KAS]
+comptime _I32P = Pointer[Int32, MutUntrackedOrigin, address_space=_KAS]
+comptime _F32P = Pointer[Float32, MutUntrackedOrigin, address_space=_KAS]
 
 
 def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int64, w_i: Int64, h_i: Int64,
