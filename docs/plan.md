@@ -2574,19 +2574,19 @@ Needs: none · All seven failed on 139713a (2026-12-19) too. The other five are 
 - [x] `scripts/check_mac_link.sh` passes again: f23be42 (2026-12-13) divided 128-bit numbers in the wide-sum estimate (___divti3, not in Apple's libSystem); now exact without a division
 - [x] Neon's second review: PASS (its one note, a frame snapshot that freed the cache its identity names, is fixed)
 
-## F-269 decode on all of the card's NVDEC engines at once [todo] (found 2026-12-22 by F-232's full decode race on an L4)
+## F-269 decode on all of the card's NVDEC engines at once [done 2026-12-23, review PASS] (found 2026-12-22 by F-232's full decode race on an L4)
 Needs: F-263 · Touches: mojo/omxcore/robot/video/nvdec.mojo, decoder.mojo, dataset.mojo, loader.mojo
 Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/s with 4 sessions at once, 12,373 with one; the engine's best case (dense LIBERO, 11,327 frames/s) stops at what one session gives. It loses sparse LIBERO (35 files) to PyNvVideoCodec, 4,605 against 8,147 frames/s, and wins the other four cases. The 3090 has one engine; PyNvVideoCodec was not raced there.
 - [x] what part of the sparse gap is what, measured first (2026-12-22): not pictures nobody asked for (both libraries need about 1.5 a frame, GOPs are 2 long) and not the change of file. Each seek was marked as a discontinuity, which makes NVIDIA's parser hand out pictures still being decoded: 0.03 ms of waiting a seek. Unmarked, a 3090 (one engine) does sparse LIBERO in 840 ms, not 1,040; the rest was using one engine of four
 - [x] a test first: with several files wanted, more than one decoder is midway through its batch at the same time (counted, mojo/tests/test_video_decode.mojo)
-- [x] files are decoded side by side, two sessions an engine and at most half of the decoders kept; one long file in parts cut at keyframes, no picture decoded twice; frames go straight to their place in the output, so no more memory than before; one engine: one file after another. Frames equal, also with a build told it has four engines
+- [x] files are decoded side by side, two sessions an engine and at most half of the decoders kept (never fewer than one an engine); one long file in parts cut at keyframes, no picture decoded twice; frames go straight to their place in the output, so no more memory than before; one engine: one file after another. Frames equal, also with a build told it has four engines
 - [x] F-232's decode area on an L4 (docs/bench/robotics/decode.md): ahead in 5 of 5, 2.9x to 5.0x; sparse LIBERO 4,605 -> 23,294 frames/s against PyNvVideoCodec's 8,002; no case slower. The whole flow against a stack on PyNvVideoCodec too: ahead of the better stack by 2.0x and 1.7x
 - [x] the loader area on an L4 with this engine (docs/bench/robotics/loader.md): ahead in 4 of 4, LIBERO shuffled 4,459 -> 10,409 frames/s, no case slower
-- [ ] review PASS of the final code and texts
+- [x] review PASS of the final code and texts (Neon, 2026-12-23; its wording notes taken)
 
 ## F-275 decoders sometimes land on half of the card's engines [todo] (found 2026-12-23 by F-269's L4 runs)
 Needs: F-269 · Touches: mojo/omxcore/robot/video/decoder.mojo, dataset.mojo
-Evidence (L4, mojo/tools/decode_side.mojo): dense LIBERO takes 17 ms, or 34, what two of four engines give, and stays so while the decoders live. 2 of 12 fresh processes had it, 0 of 12 openings one after another in one process; in the first sweep, with other numbers of sessions opened and closed in between, most did. The whole-flow race's LIBERO decode: 1,266 to 2,340 ms. The driver places a session and its interface has no choice of engine. Not the reopening itself, as first thought.
+Evidence (L4, mojo/tools/decode_side.mojo): dense LIBERO takes 17 ms, or 34, what two of four engines give, and stays so while the decoders live. 2 of 12 fresh processes had it, 0 of 12 openings one after another in one process; in the first sweep, with other numbers of sessions opened and closed in between, most of the LIBERO runs (many files) did and none of the 12 SO-100 runs (one file). The whole-flow race's LIBERO decode: 1,266 to 2,340 ms. The driver places a session and its interface has no choice of engine. Not the reopening itself, as first thought.
 - [ ] find what decides it (load on the card at that moment, order and timing of creation), then either avoid it or notice an uneven spread and make the slow decoders again
 - [ ] 20 fresh processes within 15% of each other
 

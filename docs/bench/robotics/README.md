@@ -63,9 +63,9 @@ opening a dataset without reading its data files (F-244).
 | dense SO-100, 1 file | 12,067 | DALI 3,024 | 4.0x | 4,219 |
 
 What changed (F-269): the L4 has four hardware decoders and the engine now feeds them all, several files or parts of one long file at a time; and a jump
-to another keyframe no longer makes the decoder wait. On a card with one decoder (RTX 3090) only the second helps: sparse LIBERO 1,040 -> 840 ms. Read it with care:
+to another keyframe no longer makes the decoder wait (AV1, which both datasets are). On a card with one decoder (RTX 3090) only the second helps: sparse LIBERO 1,040 -> 840 ms (measured with mojo/tools/decode_side.mojo, no report kept). Read it with care:
 
-- The dense cases run at the card's ceiling, measured apart (32,223 LIBERO and 11,200 SO-100 pictures/s; a few percent above it is the error of that measurement).
+- The dense cases run at the card's ceiling, measured apart (32,223 LIBERO and 11,200 SO-100 pictures/s; 4% and 8% above it here: it is measured on other pictures of the file).
 - The driver chooses the decoder each session runs on, and sometimes uses only two of the four: about half of these speeds until the decoders are made
   again. Measured apart, 2 of 12 fresh processes had it and none of 12 openings within one process, though an earlier sweep in one process had it often (F-275).
 - With frames copied to the host (`engine_host`) the engine is still ahead of the best GPU tool in four of five cases, behind DALI in dense SO-100 (2,481 against 3,024).
@@ -174,11 +174,11 @@ Decode is most of the time on every side, so this is mostly the decode result ("
 - The stack's export opens the dataset's metadata again inside the timed stage and is our own reference exporter in Python, not a tuned tool. That
   is part of the 19 against 309 ms on LIBERO.
 - The vectors stay on the GPU, but the example's group mean goes to the host and back as the query.
-- Opening LIBERO is slower with us (20.8 against 11.2 ms).
+- Opening LIBERO is slower with us (20.8 against 11.1 and 11.3 ms).
 
 ### What these numbers support
 
 - Ahead: decode (5 of 5), the loader (4 of 4), the whole flow against both stacks (2 of 2), SQL against DuckDB (20 of 20), exact search on the CPU (28 of 28).
 - Level with torch or ahead in 26 of 28 GPU searches; behind FAISS where it has an index prepared for the filter, and in most searches by example.
 - Behind: small SQL queries against Polars.
-- So "fastest for robot data" is not a claim we can make today. One card (L4), one run a case set, a VM or two each: ratios within about 5% are level.
+- So "fastest for robot data" is not a claim we can make today. One card (L4), one run a case set, one VM an area: ratios within about 5% are level.
