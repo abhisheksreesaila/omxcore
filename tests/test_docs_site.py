@@ -2,6 +2,7 @@
 "how to read this" box, and every local link, script, image and data file it names exists."""
 from html.parser import HTMLParser
 from pathlib import Path
+import json
 import re
 
 import pytest
@@ -9,6 +10,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 PAGES = sorted(SITE.glob("*.html"))
+# Pages on editorial paper (owner, 2026-12-22): light, set by paper.css alone. They keep their own versions of the dark pages' rules below.
+PAPER = [SITE / "index.html"]
+DARK = [p for p in PAGES if p not in PAPER]
 
 
 class _Page(HTMLParser):
@@ -52,7 +56,7 @@ def test_bench_link_reaches_benchmark_files():
 LANDING = {"story.html", "deck.html"}   # the story and its slides: their own frame instead of the docs top bar, the same tokens (below)
 
 
-@pytest.mark.parametrize("page", [p for p in PAGES if p.name not in LANDING], ids=lambda p: p.name)
+@pytest.mark.parametrize("page", [p for p in DARK if p.name not in LANDING], ids=lambda p: p.name)
 def test_page_shell(page):
     p = _parse(page)
     assert p.theme == "dark", "night is the default theme (omxcore blue on dark, as on omxlabs.tech)"
@@ -117,7 +121,7 @@ def test_vendored_omxqua_is_complete():
         assert (SITE / "omxqua/fonts" / font).is_file(), font
 
 
-@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+@pytest.mark.parametrize("page", DARK, ids=lambda p: p.name)
 def test_every_page_loads_omxqua_in_order_with_the_dev_family(page):
     """The four files in the documented order, root classes oq-root + oq-night + oq-family-dev + oq-app-core (+ oq-top for the pages
     with the shell), no font service and no omxqua CDN."""
@@ -142,7 +146,7 @@ def _style_and_script(text):
     return "\n".join(parts)
 
 
-@pytest.mark.parametrize("path", [*PAGES, SITE / "site.css", SITE / "site.js", SITE / "js" / "bench.js"], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [*PAGES, SITE / "site.css", SITE / "site.js", SITE / "js" / "bench.js", SITE / "js" / "race.js"], ids=lambda p: p.name)
 def test_no_page_defines_its_own_colour(path):
     """Every colour is an omxqua --oq-* token. A literal hex, rgb() or hsl() in a page's CSS or JS would be a second palette
     (charts read tokens through cssVar; they never carry a colour of their own); no gradients, blur or glass either."""
@@ -165,7 +169,7 @@ def test_every_link_that_looks_like_a_button_springs():
                 assert "data-press" in tag, f"{page.name}: {tag}"
 
 
-@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+@pytest.mark.parametrize("page", DARK, ids=lambda p: p.name)
 def test_every_page_wears_the_omxcore_brand(page):
     """omxcore's brand from omxlabs.tech: brand.css (the blue and the chip mark) after omxqua's components and before
     site.css, and the chip favicon."""
@@ -180,3 +184,36 @@ def test_brand_blue_and_mark_come_from_omxlabs():
     assert "--ox-core: #4aa8ff" in css and ".oq-night.oq-app-core { --oq-accent: var(--ox-core); --oq-on-accent: #0b0b0d; }" in css
     assert "prefers-reduced-motion" in css
     assert 'class="lm lm-core"' in (SITE / "site.js").read_text()
+
+
+@pytest.mark.parametrize("page", PAPER, ids=lambda p: p.name)
+def test_paper_page_shell(page):
+    """A paper page takes its whole look from paper.css, says how to read its chart, carries the chip favicon and names its author."""
+    text, p = page.read_text(), _parse(page)
+    assert [r for r in p.refs if r.endswith(".css")] == ["paper.css"]
+    assert 'class="px-core"' in text and "how-to-read" in p.classes
+    assert '<link rel="icon" href="favicon-core.svg" type="image/svg+xml">' in text
+    assert 'href="https://profile.omxlabs.tech/"' in text
+    assert "<style" not in text and "googleapis" not in text and "jsdelivr" not in text
+
+
+def test_paper_css_ships_its_fonts_and_one_palette():
+    css = re.sub(r"/\*.*?\*/", "", (SITE / "paper.css").read_text(), flags=re.S)
+    fonts = re.findall(r"url\(([^)]+)\)", css)
+    assert len(fonts) == 4 and all((SITE / f).is_file() for f in fonts)
+    rules = re.sub(r":root\{[^}]*\}|\.px-\w+\{--accent:[^}]*\}", "", css)
+    assert not re.findall(r"#[0-9a-fA-F]{3,8}\b", rules.replace("#fff", "")), "colours belong in :root"
+
+
+def test_front_page_numbers_match_the_benchmarks():
+    """Every time quoted on the front page is the one in the benchmark file the chart reads."""
+    text = (SITE / "index.html").read_text()
+    m4, rtx = (json.loads((SITE / f"bench/2026-12-16-wave7c/{n}-sf10-inmem.json").read_text()) for n in ("m4", "rtx3090"))
+    for d in (m4, rtx):
+        row = f"<td>{d['sum_duck_ms'] / 1000:.2f} s</td><td>{d['sum_auto_ms'] / 1000:.2f} s</td><td>{d['sum_duck_ms'] / d['sum_auto_ms']:.1f}×</td>"
+        assert row in text, row
+        assert d["cpu_wins"] == d["gpu_wins"] == d["auto_wins"] == d["n_queries"] == 22
+    gpu_faster = [sum(q["gpu"] < q["cpu"] for q in d["queries"].values()) for d in (m4, rtx)]
+    assert gpu_faster == [17, 22]
+    assert "faster chip on 17 of them" in text and "faster on the other five" in text and "faster on all 22" in text
+    assert f"to the GPU takes {m4['sum_gpu_ms'] / 1000:.2f} seconds" in text and f"decide takes {m4['sum_auto_ms'] / 1000:.2f}" in text

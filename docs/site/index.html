@@ -1,274 +1,77 @@
 <!doctype html>
-<html lang="en" class="oq-root oq-night oq-family-dev oq-app-core oq-top" data-theme="dark">
+<html lang="en">
 <head>
-<meta charset="utf-8">
-<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
-<link rel="canonical" href="https://omxlabs.tech/omxcore/">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>omxcore · Faster than DuckDB on all 22 TPC-H queries (Mac &amp; Linux)</title>
-<meta name="description" content="omxcore 1.0: one ~13 MB native Mojo SQL, Arrow, and GPU JIT engine (Metal 3.2 &amp; PTX 7.0). Faster than DuckDB on all 22 TPC-H SF10 queries on both Apple M4 and Linux, CPU and GPU, with bit-exact answers and reproducible datasets on Hugging Face.">
-<link rel="stylesheet" href="omxqua/src/fonts.css">
-<link rel="stylesheet" href="omxqua/src/tokens.css">
-<link rel="stylesheet" href="omxqua/src/components.css">
-<link rel="stylesheet" href="brand.css">
-<link rel="stylesheet" href="site.css">
-<script src="omxqua/src/omxqua.js" defer></script>
-<script src="site.js"></script>
-<style>
-.performance{margin:28px 0 22px}.performance .card-b{padding:clamp(16px,3vw,32px)}
-.choose{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px}
-.choose label{font-size:14px;color:var(--oq-ink-2)}
-.choose select{display:block;margin-top:4px;padding:9px 12px;border:1px solid var(--oq-line);background:var(--oq-surface-1);color:var(--oq-ink);border-radius:8px;font:500 15px var(--oq-font);cursor:pointer}
-.kpi-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0 24px;font-variant-numeric:tabular-nums}
-.kpi{padding:14px 16px;border:1px solid var(--oq-line);border-radius:12px;background:var(--oq-surface-1)}
-.kpi .k-label{display:block;font-size:12.5px;color:var(--oq-ink-2);margin-bottom:4px}
-.kpi .k-val{display:block;font-size:clamp(22px,2.4vw,28px);font-weight:700;letter-spacing:-0.02em;color:var(--oq-ink)}
-.kpi .k-sub{display:block;font-size:12.5px;color:var(--oq-ink-2);margin-top:4px}
-.kpi.accent .k-val{color:var(--oq-accent)}
-#comparison{display:grid;grid-template-columns:1fr 1fr;gap:20px 6%;margin:22px 0;font-variant-numeric:tabular-nums}
-#comparison h3{margin:0 0 14px;font-size:18px}.rowline{display:flex;justify-content:space-between;gap:8px;font-size:15px}
-.track{height:10px;margin:6px 0 14px;background:var(--oq-surface-2);border-radius:3px}
-.track i{display:block;height:100%;border-radius:3px;background:var(--d-cpu)}
-.track .gpu{background:var(--d-gpu)}.track .auto{background:var(--oq-accent)}.track .duckdb{background:var(--dk)}
-.performance .method{font:400 14.5px/1.55 var(--oq-font);margin:8px 0;color:var(--oq-ink-2)}
-.performance summary{cursor:pointer;color:var(--oq-ink);padding-block:8px;font-weight:500}
-#perquery{overflow:auto;margin-top:10px}
-#perquery table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;font-size:13.5px}
-#perquery th,#perquery td{padding:7px 10px;border-bottom:1px solid var(--oq-line)}
-#perquery th:first-child,#perquery td:first-child{text-align:left;font-weight:600}
-#perquery .win{color:var(--oq-accent);font-weight:600}
-.scale-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:18px 0 28px;font-variant-numeric:tabular-nums}
-.scale-card .num{font-size:clamp(24px,2.5vw,30px);font-weight:700;color:var(--oq-accent);display:block;margin:6px 0 4px}
-.scale-card .meta{font-size:13.5px;color:var(--oq-ink-2);margin:0}
-.main > .lede{max-width:66ch;line-height:1.55;font-size:clamp(17px,1.55vw,20px)}
-.repro-split{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start;margin:18px 0 28px}
-@media(max-width:860px){.kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}.repro-split,.scale-grid{grid-template-columns:1fr}}
-@media(max-width:700px){#comparison{grid-template-columns:1fr}.oq-root .main{padding-top:92px}.choose select{font-size:14px;padding:8px 10px}.performance .card-b{padding:14px}}
-</style>
-<link rel="stylesheet" href="projects.css">
-<script defer src="projects.js"></script>
-<style>body[data-project]{padding-top:0}body[data-project] .project-switch{position:fixed;z-index:40;left:16px;top:12px;background:var(--oq-surface-1);padding:0 12px;border-radius:24px}body[data-project] :is(.topnav,.isl-r){top:12px !important}</style>
-<style>
-@media(min-width: 641px) and (max-width: 780px) {
-  body[data-project] .topnav { left: calc(50% + 38px); }
-  body[data-project] .topnav button { padding-inline: 7px; }
-  body[data-project] .isl-r .btn .t { display: none; }
-}
-@media(min-width: 641px) and (max-width: 1100px) {
-  body[data-project] .topnav.open { z-index: 48; left: 50%; max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; }
-}
-</style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omxcore · What if the database chose the right chip?</title>
+<meta name="description" content="omxcore is a SQL engine written in Mojo that chooses between the CPU and the GPU for every query. Faster than DuckDB on all 22 TPC-H queries at SF10 with the data already loaded.">
+<meta property="og:title" content="What if the database chose the right chip for every question?">
+<meta property="og:description" content="omxcore, a SQL engine that chooses between the CPU and the GPU. 22 questions, timed on both and on DuckDB.">
+<meta property="og:url" content="https://omxlabs.tech/omxcore/"><meta name="author" content="Abhishek Sreesaila">
+<link rel="canonical" href="https://omxlabs.tech/omxcore/"><link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<link rel="preload" href="omxqua/fonts/newsreader-variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="paper.css"><script defer src="js/race.js"></script>
 </head>
-<body data-project="omxcore">
-<div class="screen">
-<main class="main" id="main">
-
-  <span class="kick">omxlabs · Engine · omxcore 1.0 · Wave 7C</span>
-  <h1>Faster than DuckDB on all 22 TPC-H queries — Mac &amp; Linux.</h1>
-  <p class="lede">One ~13 MB native Mojo SQL &amp; Arrow engine with a runtime GPU JIT (Metal 3.2 zero-copy on Apple Silicon, PTX 7.0 on NVIDIA). It beats DuckDB 22/22 on both CPU and GPU with bit-exact answers — and the exact Parquet data and verification script are live on Hugging Face.</p>
-  <div class="btns cta">
-    <a data-press class="btn fill" href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks" target="_blank" rel="noopener">Reproduce on Hugging Face ↗</a>
-    <a data-press class="btn tonal" href="gpu-jit.html">How the GPU JIT works</a>
-    <a data-press class="btn tonal" href="benchmarks.html">Full benchmarks</a>
-    <a data-press class="btn tonal" href="story.html">Read the story</a>
-    <a data-press class="btn tonal" href="deck.html">Watch it as slides</a>
-  </div>
-
-  <div class="card performance">
-    <div class="card-b">
-      <div class="choose">
-        <label>Hardware (TPC-H SF10 · 60M rows · In-Memory)
-          <select id="machine">
-            <option value="mac">Apple M4 Laptop · 10c + Metal 3.2 zero-copy</option>
-            <option value="linux">Home Linux · 24c + RTX 3090 (PTX 7.0 JIT)</option>
-          </select>
-        </label>
-        <span class="badge ok"><i></i>22 / 22 wins · 0 answer mismatches</span>
-      </div>
-
-      <div class="kpi-row" id="kpis" aria-live="polite">
-        <div class="kpi"><span class="k-label">Loading Wave 7C results…</span><span class="k-val">—</span></div>
-      </div>
-
-      <div id="comparison" aria-live="polite">Loading per-query comparison…</div>
-
-      <p class="method" id="method-line">Longer bars mean faster queries. DuckDB is 1.00×. All 22 answers verified bit-exact against DuckDB.</p>
-
-      <details class="method">
-        <summary>Inspect all 22 TPC-H SF10 queries &amp; methodology (2026-12-16 · Wave 7C)</summary>
-        <p id="rev-line">Loading run metadata…</p>
-        <p>Preloaded in memory (RAM for DuckDB &amp; omxcore CPU; compact VRAM on RTX 3090 or zero-copy unified memory on Apple M4 for GPU/AUTO), median of 3 runs, every answer verified against DuckDB. Queries are TPC-H–derived (unofficial). Full tables &amp; CLI logs: <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/STATUS.md" target="_blank" rel="noopener">docs/bench/STATUS.md ↗</a> · <a href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks" target="_blank" rel="noopener">omxlabs/omxcore-benchmarks on Hugging Face ↗</a>.</p>
-        <div id="perquery"></div>
-      </details>
-    </div>
-  </div>
-
-  <div class="read"><b>omxcore 1.0 · One native Mojo engine, zero Python inside</b>Apps and products (<a href="https://omxlabs.tech/">omxplorer</a>, <code>mx</code>) link <code>omxcore.mojoc</code> directly. Python users get a zero-dependency SQL + two-way Arrow PyCapsule front-end over one ~13 MB C-ABI library (<code>libomxcore</code>), with optional <code>omxcore.robot</code> for LeRobot datasets.</div>
-
-  <h2>Across laptop, desktop, datacenter &amp; 1 billion rows</h2>
-  <div class="scale-grid">
-    <div class="card scale-card">
-      <div class="card-h">Apple M4 Laptop · SF10 (60M rows)</div>
-      <div class="card-b">
-        <span class="num">4.88× GPU · 3.48× CPU</span>
-        <p class="meta"><b>22 / 22 wins</b> vs DuckDB 1.5.6 (<code>1.44 s</code> Metal 3.2 vs <code>7.01 s</code>; <code>2.01 s</code> CPU). All 8 SF10 tables pinned in <code>45.8 ms</code> with zero bytes copied. Q1 <b>45.8×</b>, Q19 <b>44.7×</b>, Q14 <b>27.7×</b>, Q6 <b>16.9×</b>.</p>
-      </div>
-      <div class="src note">bench/2026-12-16-wave7c/m4-sf10-inmem.json</div>
-    </div>
-    <div class="card scale-card">
-      <div class="card-h">Home Linux · 24c + RTX 3090 · SF10</div>
-      <div class="card-b">
-        <span class="num">2.46× GPU · 1.63× CPU</span>
-        <p class="meta"><b>22 / 22 wins</b> vs DuckDB 1.5.1 (<code>1.29 s</code> PTX 7.0 JIT vs <code>3.18 s</code>; <code>1.96 s</code> CPU). Q1 <b>51.2×</b> (<code>3.0 ms</code>), Q6 <b>38.9×</b> (<code>1.2 ms</code>), Q19 <b>16.4×</b>, Q18 <b>7.4×</b>.</p>
-      </div>
-      <div class="src note">bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json</div>
-    </div>
-    <div class="card scale-card">
-      <div class="card-h">Blackwell RTX PRO 6000 (96 GB) · SF100 (600M rows)</div>
-      <div class="card-b">
-        <span class="num">9.29× SUM · 22 / 22 wins</span>
-        <p class="meta"><b>5.81 s</b> vs DuckDB <b>53.94 s</b> (4.58× geomean, Wave 6.4 AUTO on 48c + G4 Blackwell). On H100 80 GB: <code>2.15×</code> SUM (<code>11.7 s</code> vs <code>25.2 s</code>).</p>
-      </div>
-      <div class="src note">docs/bench/STATUS.md · Wave 6.4</div>
-    </div>
-    <div class="card scale-card">
-      <div class="card-h">1 Billion Rows · Parquet → Compact GPU (RTX 3090)</div>
-      <div class="card-b">
-        <span class="num">6.53× SUM · 5 / 5 wins</span>
-        <p class="meta">Streams 1B rows (<code>2.05 GB</code> ZSTD Parquet) straight into <code>13.0 GiB</code> VRAM — <b>1.22 s</b> vs DuckDB <b>7.94 s</b> (1M-group aggregate <b>17.0×</b>).</p>
-      </div>
-      <div class="src note">docs/bench/STATUS.md · Wave 6.3</div>
-    </div>
-  </div>
-
-  <h2>Verify it yourself — or embed it in 5 lines</h2>
-  <div class="repro-split">
-    <div class="card">
-      <div class="card-h">omxcore 1.0 · Zero-dependency Python + Arrow + GPU pin</div>
-<pre><span class="k">import</span> omxcore <span class="k">as</span> omx
-
-<span class="k">with</span> omx.connect() <span class="k">as</span> conn:
-    conn.register(<span class="s">"lineitem"</span>, <span class="s">"lineitem.parquet"</span>, pin=<span class="k">True</span>)
-    res = conn.sql(<span class="s">"""
-        SELECT l_returnflag, SUM(l_extendedprice * (1 - l_discount)) AS rev
-        FROM lineitem WHERE l_shipdate &lt;= DATE '1998-09-02'
-        GROUP BY l_returnflag ORDER BY l_returnflag
-    """</span>, device=<span class="s">"auto"</span>)
-    print(res.device, res.fetchall())   <span class="c"># zero-copy: res.to_arrow() / res.to_polars()</span></pre>
-      <div class="src">Zero mandatory deps · 0.08 ms Python+C-ABI overhead · <code>mx sql</code> CLI needs no Python</div>
-    </div>
-    <div class="card">
-      <div class="card-h">Reproduce on your own machine (Hugging Face)</div>
-<pre><span class="c"># Exact typed SF1 (311 MiB) &amp; SF10 (3.3 GiB) Parquet + SHA256SUMS</span>
-curl -fsSLO https://huggingface.co/datasets/omxlabs/omxcore-benchmarks/resolve/main/reproduce.py
-python reproduce.py --repo omxlabs/omxcore-benchmarks --scale sf1 --verify-sha256 --out results.json</pre>
-      <div class="card-b" style="padding-top:8px">
-        <p style="margin:0 0 12px;font-size:13.5px;color:var(--oq-ink-2)">Checks <b>22/22 answer parity</b> against DuckDB first, then times CPU, unpinned AUTO, and pinned GPU separately. If any answer or timing disagrees on your hardware, attach <code>results.json</code> to an issue.</p>
-        <div class="btns">
-          <a data-press class="btn tonal" href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks" target="_blank" rel="noopener">Dataset on Hugging Face ↗</a>
-          <a data-press class="btn tonal" href="https://github.com/abhisheksreesaila/omxcore/issues" target="_blank" rel="noopener">Report a disagreement ↗</a>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <h2>How one ~13 MB Mojo engine does it</h2>
-  <div class="grid g3" style="margin:14px 0 28px">
-    <div class="card"><div class="card-h">Runtime GPU JIT (PTX &amp; Metal)</div><div class="card-b"><p style="margin:0">Pure Mojo emits specialized PTX 7.0 kernels on NVIDIA and Metal 3.2 shaders on Apple Silicon at query time — fusing filters, joins, expressions, and group-by into a single GPU pass.</p></div></div>
-    <div class="card"><div class="card-h">Zero-copy unified &amp; compact memory</div><div class="card-b"><p style="margin:0">On Apple Silicon, GPU pinning maps host buffers straight into Metal with zero bytes copied (<code>46 ms</code> for all 8 SF10 tables). On NVIDIA, compact 1/2/4-byte columns stream directly from Parquet into VRAM.</p></div></div>
-    <div class="card"><div class="card-h">SIMD CPU + one codebase</div><div class="card-b"><p style="margin:0">The same Mojo engine beats DuckDB 22/22 on CPU alone (<code>3.48×</code> on M4, <code>1.63×</code> on Linux) — no separate C++, CUDA, and Metal trees, shipping in ~13 MB vs DuckDB's 60 MB.</p></div></div>
-  </div>
-
-  <h2>Explore the docs</h2>
-  <div class="grid g2" id="pages"></div>
-</main>
+<body class="px-core">
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap mast"><a class="brand" href="https://omxlabs.tech/">omxlabs</a><nav><a href="#result">The result</a><a href="#how">How it works</a><a href="#read">Read more</a></nav><a class="solid" href="#try">Try it</a></header>
+<main id="main">
+<div class="wrap hero"><div>
+<p class="label">omxcore, a SQL engine</p>
+<h1>What if the database chose <em>the right chip</em> for every question?</h1>
+<p class="lede">Your computer has two chips that can answer a question about your data: the CPU and the graphics card. omxcore estimates which will be faster, then uses that one. It reads the CSV and Parquet files you already have.</p>
+<div class="links"><a class="solid" href="#try">Run it yourself</a><a href="https://github.com/abhisheksreesaila/omxcore">Read the source</a></div>
+<p class="by">Designed and built by <a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a> in San Francisco.</p>
 </div>
-<script>
-const CARDS = [
-  ["gpu-jit.html", "GPU JIT: One Mojo Brain, Native PTX & Metal", "Why SQL needs a runtime GPU compiler, an animated row simulator, live M4 & RTX 3090 Wave 7C numbers, and why vectorized engines retrofit GPUs.", "img/gpu-jit.png"],
-  ["robotics.html", "Robot data (omxcore.robot)", "Open LeRobot v3 datasets where they sit: SQL, GPU video decode, vector search by example, and export in Python, C, and mx.", "img/robotics.png"],
-  ["benchmarks.html", "Benchmarks & Archive", "22 TPC-H queries, 100 random SQL queries, and the historical benchmark archive across hardware.", "img/benchmarks.png"],
-  ["engine.html", "The Mojo Engine", "How omxcore executes SQL, CSV, and Parquet natively in Mojo with zero Python inside.", "img/how-it-got-fast.png"],
-  ["how-it-got-fast.html", "How it got fast", "From 22.7 s to 1.29 s at SF10 — which wins came from Mojo and which came from query planning.", "img/how-it-got-fast.png"],
-  ["story.html", "The story", "Why we built omxcore in Mojo, why it's built for agents, and where it's going.", "img/internals.png"],
-];
-document.getElementById("pages").innerHTML = CARDS.map(([href, title, what, img]) =>
-  `<a data-press class="card" href="${href}"><img class="thumb" src="${img}" alt="${title} page"><div class="card-b"><b>${title}</b><p style="margin:4px 0 0;font-size:13.5px">${what}</p></div><div class="src note">${href}</div></a>`).join("");
+<figure class="race"><div class="top"><div class="seg" role="group" aria-label="Computer"><button data-m="m4" aria-pressed="true">M4 laptop</button><button data-m="rtx" aria-pressed="false">RTX 3090</button></div>
+<div class="key"><span><i class="kg"></i>GPU</span><span><i class="kc"></i>CPU</span><span><i class="kd"></i>DuckDB</span></div></div>
+<div class="scrub" tabindex="0" role="slider" aria-label="Question" aria-valuemin="1" aria-valuemax="22" aria-valuenow="1"><svg class="plot" aria-hidden="true"></svg></div>
+<div class="read"><b>Loading the timings…</b><span></span></div>
+<figcaption class="cap how-to-read">The 22 questions of TPC-H, a standard database test, over 60 million rows. Further left is faster. Each step on the scale is ten times longer. Tap a row to read it. <a href="bench/2026-12-16-wave7c/m4-sf10-inmem.json">Laptop timings</a>, <a href="bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json">RTX 3090 timings</a>.</figcaption></figure></div>
 
-(() => {
-  const FILES = {
-    mac: "bench/2026-12-16-wave7c/m4-sf10-inmem.json",
-    linux: "bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json",
-  };
-  const NOTES = {
-    mac: "Apple M4 (10-core CPU + 10-core Metal 3.2 GPU, 45.8 ms zero-copy unified-memory pin) vs DuckDB 1.5.6.",
-    linux: "Home Linux (24-core CPU + RTX 3090 24 GB, PTX 7.0 runtime JIT) vs DuckDB 1.5.1.",
-  };
-  const sel = document.getElementById("machine");
-  const kpis = document.getElementById("kpis");
-  const comp = document.getElementById("comparison");
-  const revLine = document.getElementById("rev-line");
-  const perq = document.getElementById("perquery");
-  let req = 0;
+<section class="tint" id="result"><div class="wrap essay"><div><p class="label">The result</p><h2>Twenty-two questions, <em>twenty-two wins.</em></h2></div>
+<div class="prose"><p>On a laptop, DuckDB answers all 22 questions in 7.01 seconds. omxcore, left to choose its own chip, takes <strong>1.57 seconds</strong>. Every answer was checked against DuckDB’s.</p><p>The GPU was the faster chip on 17 of them. The CPU was faster on the other five. On the desktop, with a much bigger graphics card, the GPU was faster on all 22.</p>
+<table><thead><tr><th>Computer</th><th>Rows</th><th>DuckDB</th><th>omxcore</th><th>Faster by</th></tr></thead><tbody>
+<tr><td>Apple M4 laptop</td><td>60M</td><td>7.01 s</td><td>1.57 s</td><td>4.5×</td></tr>
+<tr><td>Desktop, RTX 3090</td><td>60M</td><td>3.18 s</td><td>1.31 s</td><td>2.4×</td></tr>
+<tr><td>Server, RTX PRO 6000</td><td>600M</td><td>53.94 s</td><td>5.81 s</td><td>9.3×</td></tr></tbody></table>
+<p class="note">Data already loaded into memory, or onto the GPU. The laptop and desktop times are medians of three runs. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
 
-  async function render() {
-    const id = ++req;
-    const key = sel.value;
-    const path = FILES[key];
-    try {
-      const d = await loadJSON(path);
-      if (id !== req) return;
-      kpis.innerHTML = [
-        ["GPU / DuckDB (SUM)", `${d.gpu_sum_ratio.toFixed(2)}×`, `${(d.sum_gpu_ms / 1000).toFixed(2)} s vs ${(d.sum_duck_ms / 1000).toFixed(2)} s`, true],
-        ["GPU Geomean", `${d.gpu_gmean.toFixed(2)}×`, `AUTO ${d.auto_gmean.toFixed(2)}× · CPU ${d.cpu_gmean.toFixed(2)}×`, true],
-        ["CPU / DuckDB (SUM)", `${d.cpu_sum_ratio.toFixed(2)}×`, `${(d.sum_cpu_ms / 1000).toFixed(2)} s vs ${(d.sum_duck_ms / 1000).toFixed(2)} s`, false],
-        ["Queries Won", `${d.gpu_wins} / ${d.n_queries}`, `CPU ${d.cpu_wins}/${d.n_queries} · AUTO ${d.auto_wins}/${d.n_queries}`, false],
-      ].map(([label, val, sub, accent]) =>
-        `<div class="kpi${accent ? " accent" : ""}"><span class="k-label">${label}</span><span class="k-val">${val}</span><span class="k-sub">${sub}</span></div>`
-      ).join("");
+<section><div class="wrap essay"><div><p class="label">The catch</p><h2>When does <em>the GPU lose?</em></h2></div>
+<div class="prose"><p>When it’s cold. In November I timed the same work with nothing loaded on the graphics card. Moving a table there often took longer than letting the CPU answer the question.</p>
+<p>That is why the engine has to choose. A small question goes straight to the CPU. The GPU only gets the work when it should win by a margin.</p>
+<p>Choosing isn’t free, either. On the laptop, sending everything to the GPU takes 1.44 seconds. Letting omxcore decide takes 1.57. That gap is the price of not being told the answer in advance.</p>
+<p><a href="benchmarks.html">See the November measurements</a></p></div></div></section>
 
-      const maxSum = Math.max(d.gpu_sum_ratio, d.auto_sum_ratio, d.cpu_sum_ratio, 1.0);
-      const maxGeo = Math.max(d.gpu_gmean, d.auto_gmean, d.cpu_gmean, 1.0);
-      const barBlock = (title, rows, maxV) => `<div><h3>${title}</h3>` + rows.map(([name, val, cls, extra]) =>
-        `<div class="rowline"><span>${name}</span><b>${val.toFixed(2)}×${extra ? " <small>(" + extra + ")</small>" : ""}</b></div>` +
-        `<div class="track"><i class="${cls}" style="width:${Math.max(4, (val / maxV) * 100).toFixed(1)}%"></i></div>`
-      ).join("") + `</div>`;
+<section class="tint" id="how"><div class="wrap"><p class="label">How it works</p><h2 style="margin-top:14px">One language, <em>two kinds of chip.</em></h2>
+<ol class="three"><li><h3>It writes a program for your question</h3><p>For the GPU, omxcore turns each query into its own small program. Filtering, joining and adding up can happen in a single pass over the data.</p></li>
+<li><h3>It avoids moving data</h3><p>On a Mac, both chips share memory, so the GPU reads the tables where they already are. On NVIDIA cards, columns are packed small before they go across.</p></li>
+<li><h3>It’s one codebase</h3><p>The CPU and GPU code are both written in Mojo. The whole engine is about 13 MB, with no Python inside.</p></li></ol></div></section>
 
-      comp.innerHTML =
-        barBlock("Total time speedup (22-query SUM)", [
-          ["omxcore GPU", d.gpu_sum_ratio, "gpu", `${(d.sum_gpu_ms / 1000).toFixed(2)} s`],
-          ["omxcore AUTO", d.auto_sum_ratio, "auto", `${(d.sum_auto_ms / 1000).toFixed(2)} s`],
-          ["omxcore CPU", d.cpu_sum_ratio, "cpu", `${(d.sum_cpu_ms / 1000).toFixed(2)} s`],
-          ["DuckDB " + d.duckdb_version, 1.0, "duckdb", `${(d.sum_duck_ms / 1000).toFixed(2)} s`],
-        ], maxSum) +
-        barBlock("Per-query speedup (Geometric mean)", [
-          ["omxcore GPU", d.gpu_gmean, "gpu", `${d.gpu_wins}/${d.n_queries} wins`],
-          ["omxcore AUTO", d.auto_gmean, "auto", `${d.auto_wins}/${d.n_queries} wins`],
-          ["omxcore CPU", d.cpu_gmean, "cpu", `${d.cpu_wins}/${d.n_queries} wins`],
-          ["DuckDB " + d.duckdb_version, 1.0, "duckdb", "baseline"],
-        ], maxGeo);
+<section id="try"><div class="wrap essay"><div><p class="label">Try it</p><h2>Don’t take <em>my word for it.</em></h2></div>
+<div class="prose"><p>The data and the script are public. This checks all 22 answers against DuckDB first, then times both.</p>
+<pre>curl -fsSLO https://huggingface.co/datasets/omxlabs/\
+omxcore-benchmarks/resolve/main/reproduce.py
 
-      revLine.innerHTML = `${NOTES[key]} Source: <code>${path}</code> · commit <code>${d.commit.slice(0, 7)}</code> · ${d.cpus} CPUs · ${d.gpu}.`;
+python reproduce.py --repo omxlabs/omxcore-benchmarks \
+  --scale sf1 --verify-sha256 --out results.json</pre>
+<p>Or use it from Python on a file of your own:</p>
+<pre>import omxcore as omx
 
-      const qkeys = Object.keys(d.queries).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-      perq.innerHTML =
-        `<table><thead><tr><th>Query</th><th>DuckDB ms</th><th>omx CPU ms</th><th>omx GPU ms</th><th>CPU ×</th><th>GPU ×</th></tr></thead><tbody>` +
-        qkeys.map((qk) => {
-          const q = d.queries[qk];
-          return `<tr><td>${qk}</td><td>${q.duck.toFixed(1)}</td><td>${q.cpu.toFixed(1)}</td><td>${q.gpu.toFixed(1)}</td>` +
-            `<td class="${q.cpu_ratio >= 1 ? "win" : ""}">${q.cpu_ratio.toFixed(2)}×</td>` +
-            `<td class="${q.gpu_ratio >= 1 ? "win" : ""}">${q.gpu_ratio.toFixed(2)}×</td></tr>`;
-        }).join("") +
-        `<tr><td>SUM</td><td>${d.sum_duck_ms.toFixed(1)}</td><td>${d.sum_cpu_ms.toFixed(1)}</td><td>${d.sum_gpu_ms.toFixed(1)}</td>` +
-        `<td class="win">${d.cpu_sum_ratio.toFixed(2)}×</td><td class="win">${d.gpu_sum_ratio.toFixed(2)}×</td></tr></tbody></table>`;
-    } catch (err) {
-      showError(comp, path, err);
-    }
-  }
+with omx.connect() as conn:
+    conn.register("orders", "orders.parquet")
+    res = conn.sql("SELECT region, SUM(revenue) "
+                   "FROM orders GROUP BY region",
+                   device="auto")
+    print(res.device, res.fetchall())</pre>
+<div class="links"><a class="solid" href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks">Get the data</a><a href="https://github.com/abhisheksreesaila/omxcore/issues">Report a different result</a></div></div></div></section>
 
-  sel.addEventListener("change", render);
-  render();
-})();
-</script>
-</body>
-</html>
+<section class="tint" id="read"><div class="wrap"><h2>Read more</h2><p class="note" style="margin-top:14px">Or <a href="deck.html">watch it as slides</a>.</p><div class="index small">
+<a href="story.html"><h3>The story</h3><p>Why I built a data engine, and why in Mojo.</p><span class="arrow">→</span></a>
+<a href="how-it-got-fast.html"><h3>How it got fast</h3><p>Each optimisation, and whether the win came from Mojo or from ordinary engineering.</p><span class="arrow">→</span></a>
+<a href="gpu-jit.html"><h3>Writing GPU programs on the fly</h3><p>Why SQL needs a compiler that runs at query time.</p><span class="arrow">→</span></a>
+<a href="benchmarks.html"><h3>Benchmarks</h3><p>A hundred random queries as well as the standard 22, including the ones it lost.</p><span class="arrow">→</span></a>
+<a href="internals.html"><h3>How a query runs</h3><p>The path from a line of SQL to an answer, layer by layer.</p><span class="arrow">→</span></a>
+<a href="robotics.html"><h3>Robot data</h3><p>Asking questions of robot recordings without moving them.</p><span class="arrow">→</span></a></div></div></section>
+</main>
+<footer class="wrap"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="https://omxlabs.tech/">omxplorer</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+</body></html>
