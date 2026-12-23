@@ -530,13 +530,15 @@ Needs: F-279 · Touches: mojo/omxcore/robot/video/{decoder,convert}.mojo, datase
 - [x] the CPU loader also splits a batch of one file (Neon's finding: it never got a loader's part size). M4, frames/s, this morning's GPU loader -> now, same bytes: SO-100 in order 422 -> 1,675, shuffled 371 -> 1,436; LIBERO in order 1,426 -> 6,178, shuffled 750 -> 4,482
 - [x] frames for the CPU never go to an NVDEC session: a CPU loader's batch over an AV1 file (dav1d) and an H.264 one (NVDEC only) passed NVDEC a host address (Neon; found before it was released)
 - [x] the published race (quiet M4, engine d5e7927c, docs/bench/robotics/decode-mac.md), host frames/s against PyAV: 12,171 / 3,183, 17,831 / 7,118, 10,780 / 3,291, 6,117 / 114, 10,843 / 1,459
-- Left: a dataset's first call on small files is still slower than PyAV's (dense LIBERO 124 ms against 84, 37 files 108 against 56): F-283
+- Left: a process's first call on small files is still slower than PyAV's: F-283
 - Left: frames asked for on Metal are now slower than frames on the host (dense LIBERO 10,900 against 17,900): F-262
 
-## F-283 on a Mac, a dataset's first call opens its decoder sessions one after another [todo] (found 2026-12-23 by F-282's race)
-Needs: F-282 · Touches: mojo/omxcore/robot/video/decoder.mojo · about 3.2 ms a session, up to 16, under the lock the threads share
-- [ ] the first call's time by phase, then sessions opened by the threads that use them; `auto` still goes on to the next decoder when one cannot open
-- [ ] the first call on LIBERO no slower than PyAV's, or the reason published
+## F-283 on a Mac, a process's first decode call is slower than PyAV's on small files [in review] (found 2026-12-23 by F-282's race)
+Needs: F-282 · Touches: mojo/omxcore/robot/video/decoder.mojo, mojo/capi/libomxcore.mojo
+- [x] measured by phase (M4). The first guess, sessions opened one after another, was wrong: a session opens in 0.5 ms and 16 at once take 6.5 ms against 7.7. The time was a Metal device context (15 to 27 ms) made for frames that never go to the GPU, and Apple's own start-up, 37 ms inside a process's first `VTDecompressionSessionCreate`
+- [x] frames for host memory create no Metal context. Making it found a crash: `return DeviceContext(...) if c else f()` in Mojo returns a freed context (docs/lessons.md)
+- [x] first call, before -> now, against PyAV (published, engine 44383cb0): dense LIBERO 124 -> 109 ms (84), 37 files 108 -> 96 (59); the other three cases were already faster than PyAV's. Every later call is faster than PyAV in all five cases
+- [x] the reason it stays behind, published: the 37 ms are Apple's, once per process; a software decoder has no such start
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.

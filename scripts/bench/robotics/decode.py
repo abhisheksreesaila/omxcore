@@ -455,7 +455,8 @@ def main():
         notes[:] = [n for n in notes if "ceiling" not in n and "DALI's" not in n] + [
             "the engine decodes through plugins/videotoolbox (the Mac's media engine). Its pictures arrive in host memory: engine_device "
             "copies them to Metal and converts there, frames left on the GPU; engine_host converts them on the CPU, in the threads that decode",
-            "pyav is FFmpeg on the CPU: PyAV could not drive Apple's AV1 decoder, so no rival here uses the media engine"]
+            "pyav is FFmpeg on the CPU: PyAV could not drive Apple's AV1 decoder, so no rival here uses the media engine",
+            "a process's first call includes about 37 ms in which macOS starts its video decoder (once per process); on small files that leaves the engine's first call behind PyAV's, every later call is ahead"]
     C.write_report("decode", payload, rows, ["case", "work", "tool", "warm ms median (min-max)", "frames/s",
                                               "of the decoder's ceiling", "first call ms", "max MAD / why not counted"], notes, a.quick)
 
