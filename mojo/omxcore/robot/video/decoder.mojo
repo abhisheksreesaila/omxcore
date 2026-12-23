@@ -706,7 +706,7 @@ struct FrameDecoder(Movable):
                               budget // frame if frame > 0 else 0)
 
 
-comptime MAX_OPEN_FILES = 128            # files an OpenDecoders keeps mapped, with their sample tables read ...
+comptime MAX_OPEN_FILES = 512            # files (one split over 4 engines counts 4 times, F-276) an OpenDecoders keeps mapped, with their sample tables read ...
 comptime MAX_OPEN_SAMPLES = 4_000_000    # ... and the samples in those tables (~40 bytes of host memory each)
 
 

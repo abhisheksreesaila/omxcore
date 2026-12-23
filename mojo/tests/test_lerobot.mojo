@@ -274,6 +274,35 @@ def test_loader_engines() raises:
     expect(ldr._dec.share == 4, "loader: 45 MB hold 4 decoders of 640x480, not " + String(ldr._dec.share))
     print("ok loader engines")
 
+    # an epoch in order over many files, each split in four: the second epoch opens none of them again
+    root = snapshot("libero")
+    if root.byte_length() == 0:
+        return
+    var lib = open_lerobot(root)
+    var eps = lib.episodes_table()
+    var many = LoaderOptions()
+    many.prefetch = 0
+    many.has_cameras = True
+    many.cameras = [lib.cameras[0]]
+    many.has_episodes = True
+    for i in range(60):
+        many.episodes.append(Int(eps.get(eps.index("episode_index"), i * (eps.rows() // 60))))
+    var scan = Loader(lib, many)
+    var first = scan._dec.open_decoder(scan._dec.video_file(0, many.episodes[0]), ctx)
+    scan._dec._open._codecs = [first[]._n()[].codec_id()]
+    scan._dec._open._engines = [4]
+    while scan.next():
+        pass
+    var opened = scan._dec._open._dec.copy()
+    scan.set_epoch(1)
+    while scan.next():
+        pass
+    var kept = len(opened) == len(scan._dec._open._dec) and len(opened) > 128
+    for i in range(min(len(opened), len(scan._dec._open._dec))):
+        kept = kept and opened[i] == scan._dec._open._dec[i]
+    expect(kept, "loader: " + String(len(opened)) + " open files (more than 128) stay open for the next epoch")
+    print("ok loader keeps its files open")
+
 
 def test_refusals() raises:
     try:
