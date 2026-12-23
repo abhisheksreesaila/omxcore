@@ -512,8 +512,9 @@ Cause: the top-k's rounds replace their buffers (`kernel(cs.unsafe_ptr()); cs = 
 
 ## F-279 on a Mac, small pictures decode slower than on its CPU [todo] (found 2026-12-23 by F-253's race)
 Needs: F-253 · Touches: plugins/videotoolbox/, mojo/omxcore/robot/video/decoder.mojo · LIBERO (256 x 256) on the M4, engine on the GPU against PyAV on the CPU: about 5,700 against 7,600 frames/s dense, 2,700 against 3,200 sparse, 830 against 3,300 on 37 files of 4 frames each
-- [ ] where a call's time goes, measured before anything is changed: opening a session per file, VideoToolbox's own time per packet (about 100 us seen), copies
-- [ ] several plugin sessions side by side (the engine already does it for NVDEC, `frames_side_by_side`), frames equal to today's
+- [x] where a call's time goes, measured before anything is changed (M4, 2026-12-23). One session at a time is the limit: the plugin alone gives 10,752 LIBERO pictures/s with 1 session, 16,789 with 2, 20,683 with 4, 24,038 with 8 (SO-100: 5,416, 9,538, 12,960, 15,505). Opening a session takes 3.2 ms (closing 0.4), so 37 files cost about 130 ms before a picture, three times PyAV's whole call; with every session already open the 37 files take 64 ms, PyAV 41
+- [ ] several plugin sessions side by side, each fed by its own thread, one design with F-275 (several threads for NVDEC's driver calls); on a Mac only the decoding runs beside each other, the Metal work stays one at a time (F-280); frames equal to today's
+- [ ] a session is taken over by the next file of the same codec and size instead of opened again (`VTDecompressionSessionCanAcceptFormatDescription`; NVDEC does it since F-263)
 - [ ] at least PyAV's speed on the three cases, or the reason it cannot be, published
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
