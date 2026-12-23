@@ -2072,7 +2072,23 @@ def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_column_data")
     if rc != OMX_OK:
         return 0
-    return _arrow_column_data(_ResP(unsafe_from_address=r)[].t, c)
+    ref t = _ResP(unsafe_from_address=r)[].t
+    # F-286: Parquet columns of small values are kept in 1 or 4 bytes; the caller reads int64 slots, so say no rather than hand those out
+    if t.kind(c) != VECTOR and t.rows() > 0 and t.col_elem_bytes(c) != 8:
+        _ = _set_error(
+            OMX_E_UNSUPPORTED,
+            "omx_result_column_data: column `" + t.name(c) + "` is stored in " + String(t.col_elem_bytes(c)) + "-byte values, not int64 slots",
+            "use omx_result_int64, or omx_result_arrow for the buffer with its type",
+        )
+        return 0
+    if t.is_wide(c):                                   # its int64 slots are only the lower half of each value
+        _ = _set_error(
+            OMX_E_UNSUPPORTED,
+            "omx_result_column_data: column `" + t.name(c) + "` holds 128-bit values, not int64 slots",
+            "use omx_result_wide_int128 or omx_result_arrow",
+        )
+        return 0
+    return _arrow_column_data(t, c)
 
 
 # ---- the moments index (F-237): its own block (omxcore/robot/index.mojo does the work; this block checks and codes) ----

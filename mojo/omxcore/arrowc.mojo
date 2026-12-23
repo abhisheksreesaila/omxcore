@@ -1750,7 +1750,7 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
                     why = IMPORT_MALFORMED
                     raise Error(sp.what_kid + ": its offsets buffer is NULL")
                 var same = False                               # the held one's words at other addresses
-                if sp.held != 0 and d.length == sp.h_len and (d.buffer(2) != 0 or d.length == 0):
+                if sp.held != 0 and d.length == sp.h_len and (d.buffer(2) != 0 or sp.h_last == sp.h_first):
                     same = _same_bytes(sp, d, dvalid, dw)
                 var dlast: Int
                 if same:                                       # its offsets and words are the ones checked: valid
@@ -1759,7 +1759,7 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
                     dlast = _offsets(doffs, dw, d.offset, d.length, _MAX_LEN, sp.what_kid, why)
                 var dfirst = Int(_int_at(doffs, d.offset, dw, True))
                 _batch_bytes(bud, sp, dlast - dfirst, dlast, "dictionary's ", " text bytes", batch, why)
-                var ddata = d.data(2, d.length, sp.what_kid, why)
+                var ddata = d.data(2, dlast - dfirst, sp.what_kid, why)   # NULL is allowed when the words hold no byte at all
                 if not same:
                     for k in range(d.length):
                         if dvalid == 0 or _bit_at(dvalid, d.offset + k):

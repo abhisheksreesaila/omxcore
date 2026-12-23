@@ -322,6 +322,8 @@ def refuse_vector_reads(t: SharedTable, nodes: List[PlanNode], windows: List[Win
         var c = t.index(nm)
         if c >= 0 and t.kind(c) == VECTOR:
             raise Error(vector_refusal(t.name(c)))
+        if c >= 0:
+            t.refuse_wide(c)
 
 
 struct Query(Movable, ViewSource):
@@ -586,6 +588,8 @@ struct Query(Movable, ViewSource):
         if len(left_on) == 0 or len(left_on) != len(right_on):
             raise Error("join: `left_on` and `right_on` name the same number of columns, at least one")
         var left = self.joined_table()                                  # (a table: itself; a Frame: its edited rows; a joined query: its rows)
+        left.refuse_any_wide()
+        other.refuse_any_wide()
         var lcols = List[Int]()
         var rcols = List[Int]()
         for k in range(len(left_on)):
@@ -672,6 +676,8 @@ struct Query(Movable, ViewSource):
         var rb_names = by.copy() if len(by) > 0 else right_by.copy()
         var r_on = right_on if right_on.byte_length() > 0 else left_on
         var left = self.joined_table()
+        left.refuse_any_wide()
+        other.refuse_any_wide()
         var lcols = List[Int]()
         var rcols = List[Int]()
         for k in range(len(lb_names)):

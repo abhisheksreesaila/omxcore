@@ -209,6 +209,8 @@ def _check_by_pair(lt: SharedTable, lc: Int, rt: SharedTable, rc: Int) raises:
         raise Error("ASOF JOIN BY: left column index " + String(lc) + " is out of range")
     if rc < 0 or rc >= rt.columns():
         raise Error("ASOF JOIN BY: right column index " + String(rc) + " is out of range")
+    lt.refuse_wide(lc)
+    rt.refuse_wide(rc)
     var lk = lt.kind(lc)
     var rk = rt.kind(rc)
     if lk == VECTOR:
@@ -233,6 +235,8 @@ def _check_time_pair(lt: SharedTable, lc: Int, rt: SharedTable, rc: Int) raises 
         raise Error("ASOF JOIN: left time column index " + String(lc) + " is out of range")
     if rc < 0 or rc >= rt.columns():
         raise Error("ASOF JOIN: right time column index " + String(rc) + " is out of range")
+    lt.refuse_wide(lc)
+    rt.refuse_wide(rc)
     var lk = lt.kind(lc)
     var rk = rt.kind(rc)
     if lk == VECTOR:

@@ -151,6 +151,10 @@ omx_status  omx_result_float64(const omx_result *r, int64_t c, double *dst, int6
 omx_status  omx_result_vectors(const omx_result *r, int64_t c, float *dst, int64_t n);
 int64_t     omx_result_word_count(const omx_result *r, int64_t c);
 const char *omx_result_word(omx_result *r, int64_t c, int64_t code);
+/* The engine's own storage of column c, valid until the result is freed: 8-byte slots (int64, or a FLOAT's double), or a VECTOR's
+ * float32 rows. NULL for a column with no rows, on an error, and for a column the engine keeps in narrower values
+ * (OMX_E_UNSUPPORTED; common in results read from Parquet): use omx_result_int64 or omx_result_arrow for those. NULL with
+ * OMX_E_UNSUPPORTED also for a 128-bit wide column: use omx_result_wide_int128 or omx_result_arrow. */
 const void *omx_result_column_data(const omx_result *r, int64_t c);
 
 /* Two-way Arrow C Data / Stream Interface on results:

@@ -358,6 +358,29 @@ def test_parquet_read_write_scan_roundtrip(core_lib, tmp_path):
         core_lib.omx_scan_free(scan)
 
 
+def test_column_data_never_hands_out_narrow_values(core_lib, tmp_path):
+    """F-286: a Parquet column of small numbers is kept in 1 or 4 bytes; its address was returned as if it held int64 slots."""
+    n = 1000
+    pq = pytest.importorskip("pyarrow.parquet")
+    want = {"one": [i % 100 for i in range(n)], "four": [i * 70_000 for i in range(n)], "eight": [i << 40 for i in range(n)]}
+    path = tmp_path / "narrow.parquet"
+    pq.write_table(pa.table({k: pa.array(v, pa.int64()) for k, v in want.items()}), path)
+    core_lib.omx_result_column_data.restype, core_lib.omx_result_column_data.argtypes = C.c_void_p, [C.c_void_p, C.c_int64]
+    res = C.c_void_p()
+    assert core_lib.omx_read_parquet(str(path).encode(), C.byref(res)) == OMX_OK
+    try:
+        for c, (name, vals) in enumerate(want.items()):
+            assert _read_i64_col(core_lib, res, c) == vals
+            at = core_lib.omx_result_column_data(res, c)
+            if name == "eight":
+                assert list((C.c_int64 * n).from_address(at)) == vals
+            else:
+                assert at is None, f"{name}: {(C.c_int64 * 2).from_address(at)[:]}"
+                assert f"`{name}` is stored in" in core_lib.omx_last_error().decode()
+    finally:
+        core_lib.omx_result_free(res)
+
+
 def test_wide_int128_refusal_and_exact_reconstruction(core_lib):
     # Sum values whose 128-bit total overflows signed int64 (2^63 - 1 = 9_223_372_036_854_775_807)
     big = 5_000_000_000_000_000_000  # 5e18 -> 3 * 5e18 = 1.5e19 > INT64_MAX
@@ -408,6 +431,13 @@ def test_wide_int128_refusal_and_exact_reconstruction(core_lib):
             assert "omx_result_wide_int128" in core_lib.omx_last_error_hint().decode()
 
             assert core_lib.omx_result_int64(res, 2, tmp, 3) == OMX_E_UNSUPPORTED
+
+            # ... and nor does the address of their storage come out, whose int64 slots are only the lower halves (F-288)
+            core_lib.omx_result_column_data.restype, core_lib.omx_result_column_data.argtypes = C.c_void_p, [C.c_void_p, C.c_int64]
+            for c in (1, 2):
+                assert core_lib.omx_result_column_data(res, c) is None
+                assert "128-bit" in core_lib.omx_last_error().decode()
+            assert core_lib.omx_result_column_data(res, 0)
 
             # omx_result_wide_int128 reconstructs exact signed 128-bit values (positive, negative, and NULL)
             def read_i128(col: int) -> list[int | None]:

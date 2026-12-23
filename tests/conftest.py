@@ -46,6 +46,18 @@ def oracle_connection(*args, **kw):
     return duckdb.connect(*args, config={**kw.pop("config", {}), "threads": 1}, **kw)
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _real_hub_path(request):
+    """A file that imports tests/real_hub_path.py runs with HF_HUB_CACHE at the cache's real folder; the next file does not."""
+    helper = getattr(request.module, "real_hub_path", None)
+    if helper is None:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HF_HUB_CACHE", helper.REAL)
+        yield
+
+
 def _mx_env():
     return {k: v for k, v in os.environ.items() if k.startswith("MXFRAME_")}
 

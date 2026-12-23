@@ -339,6 +339,24 @@ def test_a_malformed_batch_is_refused_and_the_stream_released(lib, table, hook, 
     assert ts.released == 1
 
 
+@pytest.mark.parametrize("text", [pa.string(), pa.large_string()])
+def test_a_dictionary_of_empty_words_may_have_no_text_buffer(lib, text):
+    """F-288: Arrow lets a buffer of 0 bytes be NULL. Two batches, so the dictionary held from the first is compared with the second's."""
+    def no_text(ts, a):
+        d = ArrowArray.from_address(ts.child(a, 0).dictionary)
+        ts.buffers(d, [*(C.c_void_p * 3).from_address(d.buffers)[:2], None])
+    col = pa.chunked_array([pa.DictionaryArray.from_arrays(pa.array([0, None, 0], pa.int32()), pa.array([""], text)) for _ in range(2)])
+    ts = Tampered(pa.table({"t": col}), array_hook=no_text)
+    r = C.c_void_p()
+    status = lib.lib().omx_result_from_arrow_stream(C.addressof(ts.st), C.byref(r))
+    assert status == 0, lib.lib().omx_last_error().decode()
+    res = lib.Result(r)
+    try:
+        assert pa.table(res)["t"].to_pylist() == ["", None, "", "", None, ""]
+    finally:
+        res.close()
+
+
 def test_a_malformed_schema_is_refused(lib):
     ts = Tampered(INTS, schema_hook=lambda t, s: t.set(s, "n_children", -4))
     assert run_stream(lib, ts) == -6 and ts.released == 1

@@ -724,6 +724,15 @@ struct SharedTable(ImplicitlyCopyable):
     def is_wide(self, c: Int) -> Bool:
         return self._table[].is_wide(c)
 
+    def refuse_wide(self, c: Int) raises:
+        """F-288: what reads a column's int64 slots says no to one of 128-bit values, whose slots are only their lower halves."""
+        if self._table[].is_wide(c):
+            raise Error(wide_refusal(self.name(c)))
+
+    def refuse_any_wide(self) raises:
+        for c in range(self.columns()):
+            self.refuse_wide(c)
+
     def get_high(self, c: Int, row: Int) -> Int64:
         return self._table[].get_high(c, row)
 
@@ -773,6 +782,11 @@ struct SharedTable(ImplicitlyCopyable):
 
     def code_of(self, c: Int, word: String) -> Int:
         return self._table[].code_of(c, word)
+
+
+def wide_refusal(name: String) -> String:
+    return ("column `" + name + "` holds values past int64 (128 bits), which a query cannot read yet: leave it out of the query, " +
+            "or store it as DOUBLE or with fewer digits first")
 
 
 def take_rows(t: SharedTable, rows: List[Int], cols: List[Int] = List[Int]()) raises -> Table:

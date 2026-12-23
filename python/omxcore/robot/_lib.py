@@ -908,7 +908,8 @@ class Result(_Handle):
         return self.to_reader().__arrow_c_stream__(requested_schema)
 
     def column_data(self, c: int) -> int:
-        """The address of the engine's own storage of column c (`omx_result_column_data`): what a zero-copy Arrow buffer points at."""
+        """The address of the engine's own storage of column c (`omx_result_column_data`): what a zero-copy Arrow buffer points at;
+        0 for a column with no rows, and for one kept in values narrower than 8 bytes (small numbers read from Parquet)."""
         h, c = self._live(), int(c)
         n = len(self.column_names)
         if not 0 <= c < n:
