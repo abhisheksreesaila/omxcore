@@ -66,8 +66,8 @@ What changed (F-269): the L4 has four hardware decoders and the engine now feeds
 to another keyframe no longer makes the decoder wait (AV1, which both datasets are). On a card with one decoder (RTX 3090) only the second helps: sparse LIBERO 1,040 -> 840 ms (measured with mojo/tools/decode_side.mojo, no report kept). Read it with care:
 
 - The dense cases run at the card's ceiling, measured apart (32,223 LIBERO and 11,200 SO-100 pictures/s; 4% and 8% above it here: it is measured on other pictures of the file).
-- The driver chooses the decoder each session runs on, and sometimes uses only two of the four: about half of these speeds until the decoders are made
-  again. Measured apart, 2 of 12 fresh processes had it and none of 12 openings within one process, though an earlier sweep in one process had it often (F-275).
+- Decoding of small pictures (LIBERO) sometimes falls to about half of these speeds for a while: measured apart, in 2 of 12 fresh processes. The cause is
+  not found yet (F-275).
 - With frames copied to the host (`engine_host`) the engine is still ahead of the best GPU tool in four of five cases, behind DALI in dense SO-100 (2,481 against 3,024).
 - DALI's frames come back channels last, the others' channels first.
 
@@ -82,7 +82,7 @@ to another keyframe no longer makes the decoder wait (AV1, which both datasets a
 
 What changed (F-276): a batch of 32 frames from one file is now decoded in parts of 8 on the card's four decoders, where one decoder did it all.
 **LIBERO in order is unsteady**: its nine epochs, all in one process, took 406 to 854 ms (11,000 to 23,400 frames/s); shuffled, 711 to 949 ms, as before F-276.
-The slowest is still ahead of every rival's fastest. The likely cause, not proven, is how the driver spreads the sessions over the four decoders (F-275).
+The slowest is still ahead of every rival's fastest. The cause is not found yet; it is not how decoders are spread over the engines, as first thought (F-275).
 The columns before F-276 and F-269 were measured on other VMs of the same kind.
 This is the most a loader can deliver: no resize, no state or action columns, and a consumer that does nothing. It is not training speed. When shuffled over
 LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (128 frames/s) and PyNvVideoCodec (1,773). Both are called the way their

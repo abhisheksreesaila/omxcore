@@ -2584,11 +2584,11 @@ Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/
 - [x] the loader area on an L4 with this engine (docs/bench/robotics/loader.md): ahead in 4 of 4, LIBERO shuffled 4,459 -> 10,409 frames/s, no case slower
 - [x] review PASS of the final code and texts (Neon, 2026-12-23; its wording notes taken)
 
-## F-275 decoders sometimes land on half of the card's engines [todo] (found 2026-12-23 by F-269's L4 runs)
-Needs: F-269 · Touches: mojo/omxcore/robot/video/decoder.mojo, dataset.mojo
-Evidence (L4, mojo/tools/decode_side.mojo): dense LIBERO takes 17 ms, or 34, what two of four engines give, and stays so while the decoders live. 2 of 12 fresh processes had it, 0 of 12 openings one after another in one process; in the first sweep, with other numbers of sessions opened and closed in between, most of the LIBERO runs (many files) did and none of the 12 SO-100 runs (one file). The whole-flow race's LIBERO decode: 1,266 to 2,340 ms. The driver places a session and its interface has no choice of engine. Not the reopening itself, as first thought.
-More evidence (F-276, L4, a loader keeping 16 decoders over 36 files): it also changes from epoch to epoch within one process: LIBERO in order 406 to 854 ms, shuffled 711 to 949, the same shuffled spread before F-276; one file (SO-100) varies less, and on a 3090 (one engine) nothing varies. Guess to test: which of the 16 kept decoders a batch gets differs by epoch, and with it how many engines are at work.
-- [ ] find what decides it (load on the card at that moment, order and timing of creation), then either avoid it or notice an uneven spread and make the slow decoders again
+## F-275 the L4 decodes many small pictures at half speed in some spells [doing] (found 2026-12-23 by F-269's L4 runs; first title: decoders land on half of the engines)
+Needs: F-269 · Touches: mojo/omxcore/robot/video/decoder.mojo, nvdec.mojo, dataset.mojo
+Evidence: dense LIBERO takes 17 ms or 34 (decode_side; 2 of 12 fresh processes); the loader's LIBERO epochs 406 to 854 ms within one process, shuffled 711 to 949; the whole-flow race's LIBERO decode 1,266 to 2,340 ms. SO-100 (pictures 4.7x larger) and the one-engine 3090 stay steady.
+First explanation refuted (2026-12-23, L4, mojo/tools/nvdec_spread.mojo, 6 processes a setting): decoders are not tied to an engine. Which pairs slow each other down changes from minute to minute with the same decoders. 8 LIBERO decoders together take 2.3x one alone (2.0 is perfect), 16 take 4.8x at best, and in slow spells 12.5x to 18x. Per picture that is 23 us at best and 60 to 90 us in a slow spell. SO-100 needs about 59 us a picture anyway, which would hide such a cost.
+- [ ] find what a picture waits for in a slow spell: each driver call timed beside the GPU's clocks on an L4 (colab-lab job 17). Suspects: the compute clock dropping while the card looks idle; the one thread that waits for every decoder in turn. Then fix that
 - [ ] 20 fresh processes within 15% of each other
 - [ ] F-276's last target: LIBERO in order at least 23,166 frames/s in the loader race on an L4 (median), epochs within 15% of each other
 

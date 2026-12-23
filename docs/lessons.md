@@ -192,3 +192,4 @@ Claude reads this at the start of each session. -->
 - 2026-12-22 · `pixi run pytest` does not run the 61 engine tests in mojo/tests: a change to mojo/omxcore also needs `pixi run mojo-test` (split the files over two or three processes). The view cache was off for six days because only the pytest groups were run.
 - 2026-12-22: the default pixi environment skips many robotics tests ("robotics env only") and the robotics one cannot compile Mojo: run a robotics change's tests in both, and read the skips before calling them passed.
 - 2026-12-23: a cause seen once in a sweep is a guess (F-275, "reopened decoders are slow"): measure it apart, with a control (fresh processes), before it goes into a ticket or a report.
+- 2026-12-23 · Before building on a guess about what hardware does ("the driver put them on two of four engines"), test the guess itself: a probe took an hour and refuted what a ticket and the public page had said for a day (F-275).
