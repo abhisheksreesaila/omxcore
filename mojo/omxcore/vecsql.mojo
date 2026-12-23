@@ -17,7 +17,7 @@ from max.gpu.host import DeviceContext
 from .table import Table, SharedTable, Column, INT, TEXT, FLOAT, VECTOR, F32_COLUMN, take_rows
 from .sql import (SqlStatement, SqlExpr, SelectItem, OrderItem, sql_error, lower_ascii, X_COL, X_CALL, X_PARAM, X_INT, X_NEG, X_NULL,
                   X_CAST, X_SUBIN, X_IN_Q, X_EXISTS, X_EXISTS_Q, X_SCALAR_Q, EXPLAIN_NONE, SET_NONE, parse_query)
-from .bind import Catalog, SqlSource, SRC_TABLE, SRC_FRAME, SRC_SCAN, bind_statement, DOT_REFUSAL
+from .bind import Catalog, SqlSource, SRC_TABLE, SRC_FRAME, SRC_SCAN, bind_statement, parse_number, DOT_REFUSAL
 from .planner import Planner, PlannerOptions, RulePlanner, commas
 from .query import CPU, GPU, AUTO
 from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable
@@ -1247,6 +1247,63 @@ def _compute_vec_agg_for_group(t: SharedTable, spec: _VecAggSpec, rows: List[Int
     return (True, out^)
 
 
+def _resolve_group_names(mut st: SqlStatement, t: SharedTable, node_to_spec: List[Int]) raises:
+    """`GROUP BY 1` and `GROUP BY alias` name select items, as in every other statement (bind.mojo): the rows are grouped here, before the
+    binder sees them, so they are resolved here too."""
+    for g in range(len(st.group_by)):
+        var ast = st.group_by[g]
+        var gx = st.exprs[ast].copy()
+        var target = ast
+        if gx.kind == X_INT and not gx.flag:
+            for it in st.items:
+                if it.star:
+                    raise _err(st, ast, "GROUP BY " + gx.text + " with `*` in the select list is not supported here: name the column")
+            var n = Int(parse_number(gx.text).value)
+            if n < 1 or n > len(st.items):
+                raise _err(st, ast, "GROUP BY " + gx.text + " is out of range: the select list has " + String(len(st.items)) + " items")
+            target = st.items[n - 1].expr
+        elif gx.kind == X_COL and gx.text2.byte_length() == 0:
+            var is_column = False
+            for c in range(t.columns()):
+                if lower_ascii(t.name(c)) == lower_ascii(gx.text):
+                    is_column = True
+            if not is_column:
+                for it in st.items:
+                    if not it.star and it.has_alias and lower_ascii(it.alias) == lower_ascii(gx.text):
+                        target = it.expr
+                        break
+        if target != ast:
+            var sub = List[Int]()
+            _walk(st, target, sub)
+            for u in sub:
+                if (u < len(node_to_spec) and node_to_spec[u] >= 0) or (st.exprs[u].kind == X_CALL and _is_agg(st.exprs[u].text)):
+                    raise _err(st, ast, "GROUP BY " + gx.text + " refers to an aggregate")
+            st.group_by[g] = target
+
+
+def _vector_item_err(st: SqlStatement, ast: Int, item: Int) -> Error:
+    var shown = st.render(st.items[item].expr)
+    return _err(st, ast, "`" + st.exprs[ast].text + "` names the VECTOR aggregate `" + shown + "`, which returns a VECTOR: it cannot order or " +
+                "filter the groups. Index an element instead (`" + shown + "[1]`)")
+
+
+def _refuse_vector_alias(st: SqlStatement, ast: Int, vec_items: List[Int]) raises:
+    """Refuses an alias of a VECTOR select item in HAVING / ORDER BY. An aggregate's own arguments are the table's columns, not aliases."""
+    if ast < 0 or len(vec_items) == 0:
+        return
+    ref x = st.exprs[ast]
+    if x.kind == X_COL:
+        if x.text2.byte_length() == 0:
+            for k in vec_items:
+                if st.items[k].has_alias and lower_ascii(st.items[k].alias) == lower_ascii(x.text):
+                    raise _vector_item_err(st, ast, k)
+        return
+    if x.kind == X_CALL and _is_agg(x.text):
+        return
+    for kid in _kids(x):
+        _refuse_vector_alias(st, kid, vec_items)
+
+
 def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: String, planner: P, opts: PlannerOptions) raises -> SqlResult:
     """F-245: executes a statement with element-wise `VECTOR` aggregates (`avg(v)`, `min(v)`, `max(v)`, `sum(v)`, `unit_mean(v)`,
     `group_vector(v, episode)`), ungrouped or with `GROUP BY`, alongside any ordinary scalar aggregates, `WHERE`, `HAVING`, `ORDER BY`, and `LIMIT`."""
@@ -1277,6 +1334,8 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
             gc = _resolve_col_single(st, t, x.items[1])
             if t.kind(gc) == VECTOR:
                 raise _err(st, x.items[1], "group_vector(): grouping column `" + t.name(gc) + "` cannot be a VECTOR")
+            if t.is_wide(gc):
+                raise _err(st, x.items[1], "group_vector(): grouping by a DECIMAL column holding values past int64 (`" + t.name(gc) + "`) is not supported yet")
         elif len(x.items) != 1:
             raise _err(st, i, lower_ascii(x.text) + "(v) takes 1 argument, found " + String(len(x.items)))
         node_to_spec[i] = len(specs)
@@ -1293,6 +1352,8 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         er.device = CPU
         er.notes.append("vector: element-wise aggregate on CPU")
         return er^
+
+    _resolve_group_names(st, t, node_to_spec)
 
     # `v[i]`, `length(v)`, ... of the rows (F-278): read from the real table before any copy without its vectors is made. `base` is `t` with
     # those as columns; the aggregates themselves read `t`.
@@ -1369,6 +1430,18 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
             if u < len(node_to_spec) and node_to_spec[u] >= 0 and not allowed_bare[u]:
                 raise _err(st, u, "VECTOR aggregate `" + st.render(u) + "` returns a VECTOR: select it directly, index an element (`" +
                            st.render(u) + "[1]`), or pass a scalar subquery to dot(..., (SELECT ...))")
+
+    # HAVING and ORDER BY may name a select item by its alias or number: a VECTOR has no order and no truth, and the item is rewritten to a
+    # row id below, so say no here.
+    if st.having >= 0:
+        _refuse_vector_alias(st, st.having, top_vec_item)
+    for oi in st.order_by:
+        ref ox = st.exprs[oi.expr]
+        if ox.kind == X_INT and not ox.flag:
+            for k in top_vec_item:
+                if String(k + 1) == ox.text:
+                    raise _vector_item_err(st, oi.expr, k)
+        _refuse_vector_alias(st, oi.expr, top_vec_item)
 
     # Filter rows via WHERE.
     var notes = List[String]()
@@ -1447,7 +1520,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
                 elif kt.kind(kc) == FLOAT:
                     kstr += "F" + String(float_key(kt.get(kc, rr))) + ";"
                 else:
-                    kstr += "V" + String(kt.get(kc, rr)) + ";"
+                    kstr += "V" + String(kt.get(kc, rr)) + (("," + String(kt.get_high(kc, rr))) if kt.is_wide(kc) else String()) + ";"
             var gid = key_map.get(kstr, -1)
             if gid < 0:
                 gid = len(group_rows)

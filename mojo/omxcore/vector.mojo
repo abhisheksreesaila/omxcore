@@ -542,6 +542,13 @@ struct VectorIndex(Movable):
             return
         self.data = _download_staging_or_dev(self._staging, self._dev, self._rows * self.dim)
 
+    def _take_to_host(mut self) raises:
+        """Every row so far in `self.data`, before host rows are appended: they may be in GPU memory only, staged or already built (F-288)."""
+        self.ensure_host_data()
+        if self._staging != 0:
+            _free_staging(self._staging)
+            self._staging = 0
+
     def add_rows(mut self, vectors: List[Float32], groups: List[Int]) raises:
         """Appends n = len(vectors) / dim rows, with a group id each (or `groups` empty when the index has none)."""
         if len(vectors) % self.dim != 0:
@@ -554,10 +561,7 @@ struct VectorIndex(Movable):
         for g in groups:
             if g < 0:
                 raise Error("group ids start at 0")
-        if self._staging != 0:
-            self.ensure_host_data()
-            _free_staging(self._staging)
-            self._staging = 0
+        self._take_to_host()
         self.data.extend(vectors.copy())
         self.group.extend(groups.copy())
         self._rows += n
@@ -574,10 +578,7 @@ struct VectorIndex(Movable):
         for g in groups:
             if g < 0:
                 raise Error("group ids start at 0")
-        if self._staging != 0:
-            self.ensure_host_data()
-            _free_staging(self._staging)
-            self._staging = 0
+        self._take_to_host()
         var at = len(self.data)
         var count = n * self.dim
         self.data.resize(unsafe_uninit_length=at + count)      # every value is written below

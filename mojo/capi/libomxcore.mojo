@@ -2081,6 +2081,13 @@ def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
             "use omx_result_int64, or omx_result_arrow for the buffer with its type",
         )
         return 0
+    if t.is_wide(c):                                   # its int64 slots are only the lower half of each value
+        _ = _set_error(
+            OMX_E_UNSUPPORTED,
+            "omx_result_column_data: column `" + t.name(c) + "` holds 128-bit values, not int64 slots",
+            "use omx_result_wide_int128 or omx_result_arrow",
+        )
+        return 0
     return _arrow_column_data(t, c)
 
 

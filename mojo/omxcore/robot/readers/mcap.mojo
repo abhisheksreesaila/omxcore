@@ -732,35 +732,54 @@ struct _Cdr:
         self.pos += slen
         return s^
 
+    def _peek_u32(self, at: Int) -> Int:
+        """The u32 at `at`, -1 past the end."""
+        if at < 0 or at + 4 > self.length:
+            return -1
+        return Int(_u32_le(self.addr, at) if self.little_endian else _u32_be(self.addr, at))
+
+    def _prefix_end(self, at: Int) -> Int:
+        """Where a DHEADER at `at` says its sequence ends, -2 when it cannot be one."""
+        var n = self._peek_u32(at)
+        return at + 4 + n if n >= 4 and at + 4 + n <= self.length else -2
+
+    def _names_end(self, at: Int) -> Int:
+        """Where the `sequence<string>` that starts with its count at `at` ends (4-byte alignment), -1 when it does not fit the message."""
+        var n = self._peek_u32(at)
+        if n < 0 or n > VECTOR_MAX_DIM:
+            return -1
+        var p = at + 4
+        for _ in range(n):
+            p = 4 + (p - 4 + 3) // 4 * 4
+            var sl = self._peek_u32(p)
+            if sl < 0 or p + 4 + sl > self.length:
+                return -1
+            p += 4 + sl
+        return p
+
+    def _joint_walk(self, at: Int, prefix: Int) -> Bool:
+        """Whether a JointState's names (count at `at`) and its three float64 sequences end where the message does (a writer may pad it by up
+        to 3 bytes); `prefix` is where their DHEADER is, -1 without one."""
+        var p = self._names_end(at)
+        if p < 0 or (prefix >= 0 and p != self._prefix_end(prefix)):
+            return False
+        for _ in range(3):
+            p = 4 + (p - 4 + 3) // 4 * 4
+            var n = self._peek_u32(p)
+            if n < 0 or n > VECTOR_MAX_DIM or p + 4 + 8 * n > self.length:
+                return False
+            p += 4 + 8 * n
+        return self.length - p < 4
+
     def string_seq(mut self) raises -> List[String]:
         """Reads `sequence<string>`, supporting OMG XCDR2's 4-byte `DHEADER` byte-length prefix (`max_align == 4`) as well as plain XCDR1."""
         if self.max_align == 4:
             self.align(4)
-            if self.pos + 4 <= self.length:
-                var first_u = _u32_le(self.addr, self.pos) if self.little_endian else _u32_be(self.addr, self.pos)
-                var dh = Int(first_u)
-                if dh >= 4 and self.pos + 4 + dh <= self.length:
-                    var d_end = self.pos + 4 + dh
-                    var probe = self.pos + 4
-                    var n_cand = Int(_u32_le(self.addr, probe) if self.little_endian else _u32_be(self.addr, probe))
-                    probe += 4
-                    var valid_dh = n_cand >= 0 and n_cand <= VECTOR_MAX_DIM
-                    if valid_dh:
-                        for _ in range(n_cand):
-                            var rem = (probe - 4) % 4
-                            if rem != 0:
-                                probe += 4 - rem
-                            if probe + 4 > d_end:
-                                valid_dh = False
-                                break
-                            var sl = Int(_u32_le(self.addr, probe) if self.little_endian else _u32_be(self.addr, probe))
-                            probe += 4
-                            if sl < 0 or probe + sl > d_end:
-                                valid_dh = False
-                                break
-                            probe += sl
-                    if valid_dh and probe == d_end:
-                        self.pos += 4                 # consume XCDR2 DHEADER
+            # The standard puts the prefix there; some writers leave it out. Whichever reading walks the whole message to its end is right
+            # (the prefix one when both do). When neither does the message is broken, and reading on says how.
+            if self._joint_walk(self.pos + 4, self.pos) or not self._joint_walk(self.pos, -1):
+                if self._names_end(self.pos + 4) == self._prefix_end(self.pos):
+                    self.pos += 4                     # consume the DHEADER
         var n_names = Int(self.u32())
         if n_names < 0 or n_names > VECTOR_MAX_DIM:
             raise fail(OMX_E_FORMAT, self.what + ": JointState name count " + String(n_names) + " is out of range")
@@ -1988,6 +2007,14 @@ def _build_episode_topic_table(ep_accs: List[_TopicAccum], ep_ids: List[Int], op
             n_sz = base + ".byte_length"
         c1 = t.add_column(n_sz, INT)
         feat_names.append(n_sz)
+    elif a0.schema_kind == _SCH_STRING:
+        var n_txt = opts.mapped_name(topic + ".data")
+        if n_txt.byte_length() == 0:
+            n_txt = opts.mapped_name(prefix + ".data")
+        if n_txt.byte_length() == 0:
+            n_txt = direct if direct.byte_length() > 0 else prefix + ".data"
+        c0 = t.add_column(n_txt, TEXT)
+        feat_names.append(n_txt)
 
     for e_i in range(len(ep_accs)):
         ref acc = ep_accs[e_i]
@@ -2025,6 +2052,8 @@ def _build_episode_topic_table(ep_accs: List[_TopicAccum], ep_ids: List[Int], op
                     t.append_vector(c2, acc.v2[r])
             elif a0.schema_kind == _SCH_COMPRESSED_IMAGE:
                 t.append(c1, acc.sizes[r])
+            elif a0.schema_kind == _SCH_STRING:
+                t.append_text(c0, acc.texts[r])
     t.check()
     return t^.share()
 
@@ -2119,6 +2148,10 @@ def open_mcap(path: String, options_json: String = "") raises -> Dataset:
                 all_topics.append(acc.topic)
                 per_topic_accs.append(List[_TopicAccum]())
                 per_topic_eps.append(List[Int]())
+            elif per_topic_accs[idx][0].schema_kind != acc.schema_kind:
+                raise fail(OMX_E_FORMAT, "`" + bag_files[b_idx] + "`: topic `" + acc.topic + "` is a `" + acc.schema_name + "`, but `" +
+                           bag_files[per_topic_eps[idx][0]] + "` has it as a `" + per_topic_accs[idx][0].schema_name + "`",
+                           "open the bags one at a time, or choose other topics with the `topics` option")
             per_topic_accs[idx].append(acc^)
             per_topic_eps[idx].append(b_idx)
 
@@ -2388,7 +2421,7 @@ def open_mcap(path: String, options_json: String = "") raises -> Dataset:
         if fc < 0:
             continue
         var fk = ds.frames.kind(fc)
-        var dtype = String("float32") if fk == VECTOR else (String("int64") if fk == INT else String("float64"))
+        var dtype = String("float32") if fk == VECTOR else (String("int64") if fk == INT else (String("string") if fk == TEXT else String("float64")))
         var dim = ds.frames.dim(fc) if fk == VECTOR else 1
         var names_json = String("null")
         if fname in feat_joint_names:

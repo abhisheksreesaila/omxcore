@@ -81,6 +81,12 @@ def _filter_side_table[P: Planner](t: SharedTable, tab_name: String, tab_alias: 
     """Applies single-side `ON` / `WHERE` predicates to `t` (preserving `VECTOR` columns via row-id `take_rows`)."""
     if len(conj) == 0 or t.rows() == 0:
         return t
+    var refs = List[Int]()
+    for e in conj:
+        _collect_col_refs(st_orig, e, refs)
+    var read = Dict[String, Bool]()
+    for e in refs:
+        read[lower_ascii(st_orig.exprs[e].text)] = True
     var flat = Table()
     for c in range(t.columns()):
         if t.kind(c) != VECTOR:
@@ -91,6 +97,14 @@ def _filter_side_table[P: Planner](t: SharedTable, tab_name: String, tab_alias: 
             flat.cols[oc].nulls = t._table[].cols[c].nulls
             if t.kind(c) == TEXT:
                 flat.cols[oc].dict = t._table[].cols[c].dict
+        elif lower_ascii(t.name(c)) in read:                    # `v[1] > 0`: only the VECTOR columns the predicates name are copied
+            ref sc = t._table[].cols[c]
+            var oc = flat.add_vector_column(sc.name, sc.dim, sc.scale)
+            flat.cols[oc].copy_values_from(sc)
+            flat.cols[oc].validity = sc.validity.copy()
+            flat.cols[oc].nulls = sc.nulls
+            flat.cols[oc].vecs = sc.vecs.copy()
+            flat.cols[oc].vecs64 = sc.vecs64.copy()
     var rid_name = String("__asof_side_rid")
     var rc = flat.add_column(rid_name, INT)
     flat.cols[rc].values = List[Int64](length=t.rows(), fill=0)
@@ -125,6 +139,20 @@ def _filter_side_table[P: Planner](t: SharedTable, tab_name: String, tab_alias: 
     return take_rows(t, rids).share()
 
 
+def _side_named(q: String, l_name: String, l_alias: String, r_name: String, r_alias: String) -> Int:
+    """Which side the lower-case qualifier `q` names (0 left, 1 right, -1 neither). The names in force come first (an alias, or the table's
+    name when it has none); an aliased table's own name is still taken when nothing else answers to it."""
+    var ln = lower_ascii(l_name)
+    var rn = lower_ascii(r_name)
+    if q == (lower_ascii(l_alias) if l_alias.byte_length() > 0 else ln):
+        return 0
+    if q == (lower_ascii(r_alias) if r_alias.byte_length() > 0 else rn):
+        return 1
+    if ln == rn:
+        return -1
+    return 0 if q == ln else (1 if q == rn else -1)
+
+
 def _lookup_two(st: SqlStatement, lt: SharedTable, rt: SharedTable, l_name: String, l_alias: String,
                 r_name: String, r_alias: String, using_cols: List[String], ast: Int,
                 in_on: Bool = False) raises -> Tuple[Int, Int]:
@@ -133,15 +161,9 @@ def _lookup_two(st: SqlStatement, lt: SharedTable, rt: SharedTable, l_name: Stri
     var key = lower_ascii(x.text)
     if x.text2.byte_length() > 0:
         var q = lower_ascii(x.text2)
-        var match_l = (l_alias.byte_length() > 0 and q == lower_ascii(l_alias)) or (l_alias.byte_length() == 0 and q == lower_ascii(l_name)) or q == lower_ascii(l_name)
-        var match_r = (r_alias.byte_length() > 0 and q == lower_ascii(r_alias)) or (r_alias.byte_length() == 0 and q == lower_ascii(r_name)) or q == lower_ascii(r_name)
-        if l_alias.byte_length() > 0 and q != lower_ascii(l_alias) and lower_ascii(l_name) == lower_ascii(r_name):
-            match_l = False
-        if r_alias.byte_length() > 0 and q != lower_ascii(r_alias) and lower_ascii(l_name) == lower_ascii(r_name):
-            match_r = False
-        if not match_l and not match_r:
+        var side = _side_named(q, l_name, l_alias, r_name, r_alias)
+        if side < 0:
             raise _err(st, ast, "unknown table or alias `" + x.text2 + "` in `" + x.text2 + "." + x.text + "`")
-        var side = 0 if match_l else 1
         ref tbl = lt if side == 0 else rt
         for c in range(tbl.columns()):
             if lower_ascii(tbl.name(c)) == key:
@@ -302,7 +324,7 @@ def _parse_tolerance(st: SqlStatement, tol_ast: Int, time_kind: ColumnKind, targ
                 raise _err(st, tol_ast, "TOLERANCE `" + tx.text + "` has more decimal places than DECIMAL scale " + String(target_scale))
             var m = Int64(1)
             for _ in range(target_scale - pn.scale):
-                if pn.value > 0 and pn.value > Int64.MAX // 10:
+                if pn.value > 0 and pn.value > Int64.MAX // (m * 10):
                     raise _err(st, tol_ast, "TOLERANCE `" + tx.text + "` overflows DECIMAL(18, " + String(target_scale) + ")")
                 m *= 10
             return (pn.value * m, 0.0)
@@ -382,8 +404,8 @@ def run_asof_sql[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: S
     var same_src = lower_ascii(l_name) == lower_ascii(r_name)
     if same_src and (l_alias.byte_length() == 0 or r_alias.byte_length() == 0 or lower_ascii(l_alias) == lower_ascii(r_alias)):
         raise sql_error(st.right_line, st.right_col, "joining `" + l_name + "` with itself needs a different alias for each side (FROM t a ASOF JOIN t b ...)")
-    if not same_src and l_alias.byte_length() > 0 and lower_ascii(l_alias) == lower_ascii(r_alias):
-        raise sql_error(st.right_line, st.right_col, "the alias `" + r_alias + "` is used for both tables")
+    if not same_src and lower_ascii(l_alias if l_alias.byte_length() > 0 else l_name) == lower_ascii(r_alias if r_alias.byte_length() > 0 else r_name):
+        raise sql_error(st.right_line, st.right_col, "the name `" + (r_alias if r_alias.byte_length() > 0 else r_name) + "` is used for both tables")
 
     var lt = _realize_side_table(catalog, src_l, planner, opts)
     var rt = _realize_side_table(catalog, src_r, planner, opts)
@@ -582,11 +604,8 @@ def run_asof_sql[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: S
         var only = -1
         if it.alias.byte_length() > 0:
             var q = lower_ascii(it.alias)
-            if q == lower_ascii(l_shown) or q == lower_ascii(l_name):
-                only = 0
-            elif q == lower_ascii(r_shown) or q == lower_ascii(r_name):
-                only = 1
-            else:
+            only = _side_named(q, l_name, l_alias, r_name, r_alias)
+            if only < 0:
                 raise sql_error(it.line, it.col, "unknown table or alias `" + it.alias + "` in `" + it.alias + ".*`")
         if only <= 0:
             for c in range(lt.columns()):
@@ -705,6 +724,14 @@ def run_asof_sql[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: S
                     vec_item_idx.append(i)
                     vec_jcol_idx.append(jc)
                     vec_out_names.append(st.items[i].alias if st.items[i].has_alias else ix.text)
+
+    # ... and the row id that carries them has no order anyone asked for
+    for oi in st.order_by:
+        ref ox = st.exprs[oi.expr]
+        for i in vec_item_idx:
+            if (ox.kind == X_INT and not ox.flag and ox.text == String(i + 1)) or \
+               (ox.kind == X_COL and ox.text2.byte_length() == 0 and lower_ascii(ox.text) == lower_ascii(st.items[i].alias)):
+                raise _err(st, oi.expr, "ORDER BY `" + ox.text + "`: it is a VECTOR column, which has no order (order by an element, `v[1]`)")
 
     if len(vec_item_idx) > 0:
         var rid_col_name = _unique_out_name("__asof_rid", j_name_seen)

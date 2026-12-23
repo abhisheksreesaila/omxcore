@@ -451,7 +451,7 @@ Evidence: on a Colab A100 (sm_80), `pixi run test` at b715b5e: 31,503 tests, 7,2
 - Review (Neon): round 1 NEEDS WORK (macOS Metal broken by an unconditional flag, stamp ignored the target, the test passed cubin-only builds, build_vector_probe.sh and PUBLISHING.md missed) → fixed; round 2 PASS, its two test nits done
 - [ ] the A100 run of colab-lab job 03 passes its GPU tests (and the G4 / H100 ones)
 
-## F-256 Q5's star build took 30 to 612 ms from run to run: MADV_HUGEPAGE stalled on memory compaction [done 2026-12-10, review pending] (found 2026-12-10 during F-255's A/B)
+## F-256 Q5's star build took 30 to 612 ms from run to run: MADV_HUGEPAGE stalled on memory compaction [done 2026-12-10, Neon PASS 2026-12-23] (found 2026-12-10 during F-255's A/B)
 Needs: none · Size: S · `kernels_aot/hashjoin_cpu.mojo` (`_alloc`), `kernels_aot/pipeline_cpu.mojo` (`big_alloc`), `mojo/omxcore/sqlexec.mojo` (the star dimension's EXPLAIN line), the CPU libraries rebuilt, test `tests/test_f256_no_hugepage_hint.py`.
 Found: EXPLAIN's "star dimension orders+customer ... built in" split into group / keys / map: only the map moved; inside `hj_build` only `_build_hash` (the 2.27M keys into 512 partitions of 16,384 16-byte slots, a 134 MB table): 30 ms in one run, 485 to 612 ms in the others, the same input. Every Q5 run had 100 to 214 compaction stalls (/proc/vmstat `compact_stall`, most `compact_fail`, 5 to 13M pages scanned): the allocators marked every buffer over 2 MiB MADV_HUGEPAGE, and with THP `defrag=madvise` (this machine; the common default) a marked region's first touch compacts memory synchronously when free 2 MiB blocks are scarce (310 here). F-202's "Q5 is load noise" was this.
 - [x] neither allocator marks its buffers (still 2 MiB aligned, so THP `enabled=always` backs them with huge pages when some are free): Q5's `_build_hash` 18 to 21 ms in 8 runs of 8, Q5 154 to 168 ms
@@ -473,11 +473,12 @@ Also found: a join step's EXPLAIN time includes the reduced read of its leaf (`t
 - Review (Neon): PASS; should-fixes done: the test streams 70,000-row row groups as chunks (`--stream always`), so appends land on rows already collected, with columns whose NULLs are in the first or the last row group only, and a computed column without NULLs (a planted `+ at` bug now fails 16 of 36); `_build_cluster`'s star-dimension step timer starts after the leaf's read too. Nits left: `at[nblk]` is written and never read; `math.nan` is already the one NaN, so canonicalisation is covered by test_float.mojo, not here
 - [ ] G4 scoreboard after merge (colab-lab queue, job 04)
 
-## F-254 the C ABI's own checks fail on main: symbol pin stale, errors mapped by their words [todo] (found 2026-12-10 while verifying the F-233/F-233b/F-235/F-203 review fixes; present at 6143e4f, not caused by them)
-- [ ] `tests/test_robot_capi.py::test_header_and_library_agree` pins 101 exported symbols; the library has 129 (F-248..F-251 added `omx_batch_*`, `omx_asof_windows`, loader and MCAP calls without the pin, the header comment or docs/c-api.md). Recount, check each new symbol is in include/omxcore_robot.h with its doc, then update the pin
-- [ ] `tests/test_robot_errors.py::test_capi_maps_errors_by_prefix_only` fails: F-245 (3d6b5f4) maps errors in mojo/capi/omxcore_robot.mojo by their text (`"holds a NaN" in msg`, `"is not unit length" in msg`, `"no GPU" in msg`, `.find(` ...; 8+ sites near line 316). Raise those through `fail(code, ...)` in the engine (vector.mojo / vecsql.mojo) so the capi maps by code prefix, as D-W234 requires
-- [ ] both tests pass; the robot pytest set (test_robot_*.py, test_f248_codecs.py) passes in full
-- [ ] also failing on main at b715b5e (found in F-255's full run, 2026-12-10, confirmed on main's code): `test_docs_site.py::test_no_page_defines_its_own_colour[site.css / site.js]` (colours outside the shared tokens), `test_mojo_join.py::test_unsupported_joins_say_so` (a LEFT JOIN with a third table: the message changed), `test_mojo_sql.py::test_unsupported_and_misspelled_queries_say_what_and_where[SELECT skewness(x) FROM t]`; and `mojo/tests/test_sql_parse.mojo` (same cause as test_mojo_join: F-249, 48f5112, changed the LEFT JOIN + third table message to suggest a CTE chain; the tests still want "(F-159)")
+## F-254 the C ABI's own checks fail on main: symbol pin stale, errors mapped by their words [done, closed 2026-12-23] (found 2026-12-10 while verifying the F-233/F-233b/F-235/F-203 review fixes; present at 6143e4f, not caused by them)
+- [x] `tests/test_robot_capi.py::test_header_and_library_agree` pins 101 exported symbols; the library has 129 (F-248..F-251 added `omx_batch_*`, `omx_asof_windows`, loader and MCAP calls without the pin, the header comment or docs/c-api.md). Recount, check each new symbol is in include/omxcore_robot.h with its doc, then update the pin
+- [x] `tests/test_robot_errors.py::test_capi_maps_errors_by_prefix_only` fails: F-245 (3d6b5f4) maps errors in mojo/capi/omxcore_robot.mojo by their text (`"holds a NaN" in msg`, `"is not unit length" in msg`, `"no GPU" in msg`, `.find(` ...; 8+ sites near line 316). Raise those through `fail(code, ...)` in the engine (vector.mojo / vecsql.mojo) so the capi maps by code prefix, as D-W234 requires
+- [x] both tests pass; the robot pytest set (test_robot_*.py, test_f248_codecs.py) passes in full
+- [x] also failing on main at b715b5e (found in F-255's full run, 2026-12-10, confirmed on main's code): `test_docs_site.py::test_no_page_defines_its_own_colour[site.css / site.js]` (colours outside the shared tokens), `test_mojo_join.py::test_unsupported_joins_say_so` (a LEFT JOIN with a third table: the message changed), `test_mojo_sql.py::test_unsupported_and_misspelled_queries_say_what_and_where[SELECT skewness(x) FROM t]`; and `mojo/tests/test_sql_parse.mojo` (same cause as test_mojo_join: F-249, 48f5112, changed the LEFT JOIN + third table message to suggest a CTE chain; the tests still want "(F-159)")
+Fixed along the way by F-256's and later work; every test named here passes in the full run of 2026-12-23.
 
 ## F-252 resident GPU session daemon & MCP server (`mx serve`, evolves F-169) [todo]
 Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-191, F-231 · Touches: mojo/cli/mx.mojo, new mojo/cli/serve.mojo
@@ -2572,6 +2573,31 @@ Evidence: `omx_result_column_data` on a result read from Parquet: a column of 0.
 - [x] a test on 1-, 4- and 8-byte columns (tests/test_capi_v1.py)
 - [x] F-256's test: a check that could not fail is gone, plugin and C sources are covered too, a flag in a comment no longer counts (Neon)
 - [x] the full Python suite on ea0d91fc: 8,049 passed, 5 failed, none the engine's: one test file changed the dataset cache path for the files after it. Fixed, those files pass together
+
+## F-287 SQL that gave wrong answers: SELECT * beside a filter and EXISTS, and correlated COALESCE over an empty group [in review] (found 2026-12-23 by Neon before naming a stable version)
+Needs: none · Touches: mojo/omxcore/sqlquery.mojo, subq.mojo, sqlexec.mojo, joincore.mojo, joinq.mojo, kernels/hashagg_cpu.mojo
+Both are in today's stable `a1bf8b3` too (the second one in `834ef9a` as well).
+- [x] `SELECT *` (or `t.*`) with a WHERE filter and an EXISTS / NOT EXISTS / IN subquery lost or mixed up columns; every column comes back in the table's order now
+- [x] a correlated scalar subquery whose expression is not NULL over an empty group (`COALESCE(SUM(x), 0)`, `CASE WHEN SUM(x) IS NULL ...`) dropped the rows without a match; and `COUNT` inside an expression, refused before, works
+- [x] three copies to the GPU read up to 7 bytes past their host list; the row-id limit is checked before every join kernel that needs it; one buffer leak on a failed group-by
+- [x] 30 query shapes against DuckDB: 27 equal, 3 refused by name (tests/test_f287_wrong_answers.py keeps 19 of them)
+
+## F-288 the vector, Arrow, ASOF, LeRobot and MCAP findings of the same reviews [in review] (2026-12-23)
+Needs: none · Touches: mojo/omxcore/vector.mojo, vecsql.mojo, arrowc.mojo, asof_sql.mojo, robot/dataset.mojo, robot/readers/mcap.mojo, mojo/capi/libomxcore.mojo
+- [x] vectors added from the CPU to an index built on the GPU from GPU rows were lost, and the next GPU build read past its data
+- [x] `avg(v)` and the other VECTOR aggregates: `GROUP BY 1` and `GROUP BY alias` (one group for all rows), keys past int64 (merged), `ORDER BY` / `HAVING` naming the VECTOR item (used a row number; refused now)
+- [x] `omx_result_column_data` handed out the lower halves of a 128-bit column; NULL and OMX_E_UNSUPPORTED now
+- [x] an Arrow dictionary of empty words with a NULL text buffer was refused
+- [x] ASOF JOIN: an alias equal to the other table's name read the wrong table; a DECIMAL TOLERANCE that overflows is refused; `l.v[1] > 0` in WHERE / ON works; ORDER BY a VECTOR item is refused
+- [x] LeRobot: quoted names (`"frames"`, `"task"`) load the data as bare ones do (0 rows or NULL tasks before); the first episodes table lives as long as the dataset, for threads that hold it while the tasks are read
+- [x] MCAP: a folder whose bags disagree on a topic's type is refused (it ended the process); an asked-for `std_msgs/String` topic is in the frames; joint names without their length prefix read correctly
+- [x] tests: tests/test_f287_wrong_answers.py, test_capi_v1.py, test_robot_arrow_import.py
+
+## F-289 GPU error paths free host memory without waiting for the copy that reads it [todo] (found 2026-12-23 by Neon; reasoned, not reproduced)
+Needs: none · Touches: mojo/omxcore/rows.mojo, sqlexec.mojo, query.mojo, gpu.mojo, cuda_jit.mojo, metal_jit.mojo
+- [ ] every path that gives up on the GPU after starting a copy waits (`ctx.synchronize()`) and keeps the host list alive until then: `try_gpu_filter_bitmask`, `_run_dense_fused_gpu`, `_run_hashed_gpu`, `_run_gpu_cols`, `DeviceTable(scan)`, `_stage_load` / `_stage_range`
+- [ ] low risk on NVIDIA (pageable copies are staged before the call returns), unknown on Metal: check there first
+- [ ] cuda_jit / metal_jit leak one library handle a process
 
 ## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [closed 2026-12-23: the owner closed the photo work] (step 2 of docs/briefs/device-image-path.md)
 Needs: F-259 · Touches: scripts/bench/serving/ · Measure only, no engine code

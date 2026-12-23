@@ -432,6 +432,13 @@ def test_wide_int128_refusal_and_exact_reconstruction(core_lib):
 
             assert core_lib.omx_result_int64(res, 2, tmp, 3) == OMX_E_UNSUPPORTED
 
+            # ... and nor does the address of their storage come out, whose int64 slots are only the lower halves (F-288)
+            core_lib.omx_result_column_data.restype, core_lib.omx_result_column_data.argtypes = C.c_void_p, [C.c_void_p, C.c_int64]
+            for c in (1, 2):
+                assert core_lib.omx_result_column_data(res, c) is None
+                assert "128-bit" in core_lib.omx_last_error().decode()
+            assert core_lib.omx_result_column_data(res, 0)
+
             # omx_result_wide_int128 reconstructs exact signed 128-bit values (positive, negative, and NULL)
             def read_i128(col: int) -> list[int | None]:
                 lo = (C.c_int64 * 3)()

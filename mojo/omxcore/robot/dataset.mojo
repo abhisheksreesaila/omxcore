@@ -29,7 +29,7 @@ from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ..table import Table, SharedTable
 from ..bind import Catalog
-from ..sql import lex_sql, T_IDENT, T_SYM
+from ..sql import lex_sql, T_IDENT, T_QIDENT, T_SYM
 from ..job import THREADS
 from ..gpu import gpu_budget, human_bytes
 from ..query import AUTO
@@ -59,6 +59,7 @@ struct _LazyState(Movable):
     var loader: Int                  # _FnLazy address (0: eager dataset, ds.episodes / ds.frames hold everything)
     var episodes: SharedTable
     var frames: SharedTable
+    var first_episodes: SharedTable  # the table `episodes` was before its tasks were read: kept, so a thread copying it then holds a live table
     var frames_schema: SharedTable   # 0-row schema table with all frames columns + <camera>.file / <camera>.ts
     var data_paths: List[String]
     var data_tpl: String
@@ -71,6 +72,7 @@ struct _LazyState(Movable):
         self.loader = 0
         self.episodes = Table.empty().share()
         self.frames = Table.empty().share()
+        self.first_episodes = Table.empty().share()
         self.frames_schema = Table.empty().share()
         self.data_paths = List[String]()
         self.data_tpl = String()
@@ -339,6 +341,7 @@ struct Dataset(DecoderSource, Movable):
         self._lazy[].state[0] = 1 if ep_task_ready else 0
         self._lazy[].state[1] = 0
         self._lazy[].episodes = self.episodes
+        self._lazy[].first_episodes = self.episodes
         self._lazy[].frames = self.frames
         self._lazy[].frames_schema = frames_schema
         self._lazy[].data_paths = data_paths^
@@ -432,12 +435,13 @@ struct Dataset(DecoderSource, Movable):
             for k in range(len(ts)):
                 ref t = ts[k]
                 var after_as = k > 0 and ts[k - 1].kind == T_IDENT and ts[k - 1].up == "AS"
-                if t.kind == T_IDENT and not after_as:
-                    if t.up == "FRAMES":
+                if (t.kind == T_IDENT or t.kind == T_QIDENT) and not after_as:
+                    var up = t.up.upper() if t.kind == T_QIDENT else t.up         # a quoted name keeps its case, and names match without it
+                    if up == "FRAMES":
                         need_frames = True
-                    elif t.up == "EPISODES":
+                    elif up == "EPISODES":
                         has_episodes = True
-                    elif t.up == "TASK":
+                    elif up == "TASK":
                         has_task_or_star = True
                 elif t.kind == T_SYM and t.text == "*":
                     var is_count_star = (k >= 2 and k + 1 < len(ts) and ts[k - 2].kind == T_IDENT and ts[k - 2].up == "COUNT" and
