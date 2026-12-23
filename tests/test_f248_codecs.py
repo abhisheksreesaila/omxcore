@@ -378,7 +378,7 @@ def _chain_moov(moov: bytes, kinds: list[bytes]) -> list[tuple[int, int]]:
         i = s + 8
         if moov[s + 4 : s + 8] == b"stsd":
             i = s + 16
-        elif moov[s + 4 : s + 8] in (b"avc1", b"avc3", b"hvc1", b"hev1"):
+        elif moov[s + 4 : s + 8] in (b"avc1", b"avc3", b"hvc1", b"hev1", b"av01"):
             i = s + 86
         while i + 8 <= s + sz:
             n = int.from_bytes(moov[i : i + 4], "big")

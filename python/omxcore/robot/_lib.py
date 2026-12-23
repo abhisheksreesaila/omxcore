@@ -641,6 +641,15 @@ class VectorIndex(_Handle):
         return ids[:n.value].copy(), scores[:n.value].copy()
 
 
+METAL = sys.platform == "darwin"         # the engine's GPU is Apple's there: no other library can read its device memory by address
+_NO_HANDOFF = "GPU memory on a Mac cannot be handed to another library without a copy: use .numpy(), or .torch() for a host tensor"
+
+
+def gpu_label(device_id: int) -> str:
+    """What `device` says for the engine's GPU memory: "cuda:N", or "metal:0" on a Mac (F-253)."""
+    return "metal:0" if METAL else f"cuda:{device_id}"
+
+
 def _wait_for_consumers(device_id: int):
     """Wait for the work torch and CuPy queued on this device, when either has started CUDA in this process (neither
     is imported here). torch.cuda.synchronize waits for every stream of the device, so a kernel still reading the

@@ -115,3 +115,45 @@ def test_memory_does_not_grow(lib, tmp_path):
         if k in (60, 199):
             peak.append(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6)
     assert peak[1] - peak[0] < 60, peak
+
+
+def test_an_av1_file_whose_box_holds_no_header(lib, tmp_path):
+    """av1C may leave the sequence header out: the session starts with the first keyframe's."""
+    from test_f248_codecs import _find_top, _rebuild_mp4_with_moov, _replace_in_moov
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libsvtav1", n=16, w=128, h=96, fps=10, gop=8, options={"preset": "10"})
+    t = [0.0, 1.5, 0.4]
+    ref = _planes_to_rgb(mp4, t, False, False)
+    b = mp4.read_bytes()
+    at, size = _find_top(b)[b"moov"]
+    moov = b[at:at + size]
+    i = moov.index(b"av1C") - 4
+    head = moov[i + 8:i + 12]
+    kinds = [b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"av01", b"av1C"]
+    mp4.write_bytes(_rebuild_mp4_with_moov(b, _replace_in_moov(moov, kinds, (12).to_bytes(4, "big") + b"av1C" + head)))
+    assert off(lib.Video(mp4, decoder="videotoolbox").frames(t), ref) < 1.01
+
+
+def test_a_dataset_and_its_loader_on_a_mac(lib):
+    """The product's own calls: frames come to the host, batches say where they are, nothing claims to be CUDA."""
+    import omxcore.robot as robot
+    from omxcore.robot import hub
+    try:
+        hub.resolve("lerobot/svla_so100_pickplace", download_missing=False)
+    except Exception:
+        pytest.skip("LeRobot SO-100 pick-place is not in the Hugging Face cache")
+    ds = robot.open("lerobot/svla_so100_pickplace")
+    px = ds.decode(3, [0.0, 0.5])
+    assert ds.device == "metal:0" and px.device == "cpu" and px.numpy().shape == (2, 3, 480, 640) and px.numpy().std() > 1
+    with pytest.raises(robot.ArgError, match="on a Mac"):
+        ds.decode(3, [0.0], device="cuda")
+    rows = {}
+    for dev in ("auto", "cpu"):
+        with ds.loader(batch_size=4, episodes=[3], resize=(96, 128), device=dev, output="tensor") as ldr:
+            t = ldr.next()["frames"]
+            rows[dev] = t.numpy()
+            assert ldr.device == t.device == ("metal:0" if dev == "auto" and lib.gpu_available() else "cpu")
+            if t.on_gpu:
+                with pytest.raises(BufferError, match="use .numpy"):
+                    np.from_dlpack(t)
+                assert not hasattr(t, "__cuda_array_interface__")
+    assert np.abs(rows["auto"] - rows["cpu"]).max() < 1.1 / 255      # a value truncated one level apart, at most

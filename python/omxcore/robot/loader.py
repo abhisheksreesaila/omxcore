@@ -213,13 +213,13 @@ class BatchTensor:
 
     @property
     def on_gpu(self) -> bool:
-        """True when the tensor resides in CUDA device memory, False on host CPU."""
+        """True when the tensor resides in GPU memory, False on host CPU."""
         return self._owner.on_gpu
 
     @property
     def device(self) -> str:
-        """`"cuda:N"` on GPU or `"cpu"` on host."""
-        return f"cuda:{self._owner.device_id}" if self._owner.on_gpu else "cpu"
+        """`"cuda:N"` on GPU (`"metal:0"` on a Mac) or `"cpu"` on host."""
+        return _lib.gpu_label(self._owner.device_id) if self._owner.on_gpu else "cpu"
 
     @property
     def data_ptr(self) -> int:
@@ -238,6 +238,8 @@ class BatchTensor:
         return (_KDL_CUDA, self._owner.device_id) if self._owner.on_gpu else (_KDL_CPU, 0)
 
     def __dlpack__(self, *, stream: Any = None, max_version: Any = None, dl_device: Any = None, copy: bool | None = None) -> Any:
+        if self._owner.on_gpu and _lib.METAL:
+            raise BufferError(_lib._NO_HANDOFF)
         if copy:
             raise BufferError("BatchTensor exports without a copy only (copy=True requested)")
         if dl_device is not None and tuple(dl_device) != self.__dlpack_device__():
@@ -264,6 +266,8 @@ class BatchTensor:
     def __cuda_array_interface__(self) -> dict[str, Any]:
         if not self._owner.on_gpu:
             raise AttributeError("host BatchTensor has no __cuda_array_interface__ (use __dlpack__ / numpy())")
+        if _lib.METAL:
+            raise AttributeError(_lib._NO_HANDOFF)
         self._owner._check_open()
         return {
             "shape": self.shape,
@@ -314,6 +318,8 @@ class BatchTensor:
         """
         self._owner._check_open()
         import torch
+        if self._owner.on_gpu and _lib.METAL:
+            return torch.from_numpy(self.numpy())
         return torch.from_dlpack(self)
 
 
@@ -386,8 +392,8 @@ class Batch(Mapping[str, Any]):
 
     @property
     def device(self) -> str:
-        """`"cuda:N"` on GPU or `"cpu"` on host."""
-        return f"cuda:{self._owner.device_id}" if self._owner.on_gpu else "cpu"
+        """`"cuda:N"` on GPU (`"metal:0"` on a Mac) or `"cpu"` on host."""
+        return _lib.gpu_label(self._owner.device_id) if self._owner.on_gpu else "cpu"
 
     @property
     def closed(self) -> bool:
@@ -494,7 +500,7 @@ def _parse_loader_device(device: str | None, ds_device: str) -> int:
         return _lib.LOADER_DEVICE_AUTO
     if s == "cpu":
         return _lib.LOADER_DEVICE_CPU
-    if s in ("gpu", "cuda", "cuda:0"):
+    if s in ("gpu", "metal", "metal:0") if _lib.METAL else s in ("gpu", "cuda", "cuda:0"):
         return _lib.LOADER_DEVICE_GPU
     if s.startswith("cuda:") and s[5:].isdigit() and int(s[5:]) != 0:
         from .errors import UnsupportedError
@@ -803,7 +809,7 @@ class Loader:
     @property
     def device(self) -> str:
         """`"cuda:0"` on GPU or `"cpu"` on host."""
-        return "cuda:0" if self._on_gpu else "cpu"
+        return _lib.gpu_label(0) if self._on_gpu else "cpu"
 
     @property
     def epoch(self) -> int:

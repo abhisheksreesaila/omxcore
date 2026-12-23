@@ -60,9 +60,14 @@ def parse_budget(budget) -> int | None:
 
 
 def _resolve_device(device: str) -> str:
-    """"auto" -> "cuda:0" when the engine has a usable GPU, else "cpu"; "cuda" -> "cuda:0"; "cpu" stays."""
-    if device is None or str(device).lower() == "auto":
-        return "cuda:0" if _lib.gpu_available() else "cpu"
+    """"auto" -> "cuda:0" ("metal:0" on a Mac) when the engine has a usable GPU, else "cpu"; "cuda" -> "cuda:0"; "cpu" stays."""
+    d = "auto" if device is None else str(device).lower()
+    if d == "auto":
+        return _lib.gpu_label(0) if _lib.gpu_available() else "cpu"
+    if _lib.METAL and d != "cpu":
+        if d in ("gpu", "metal", "metal:0"):
+            return "metal:0"
+        raise ArgError(f"device `{device}`: \"auto\", \"cpu\" or \"gpu\" on a Mac")
     kind, idx = _parse_device(device)
     if kind == "cpu":
         return "cpu"
@@ -440,7 +445,7 @@ class Dataset:
             if dev != "cpu" and not _lib.gpu_available():
                 raise NoGPUError(f"device `{dev}`: this machine has no GPU the engine can use", hint="decode with device=\"cpu\" "
                                  "(a CPU decoder plugin such as plugins/dav1d decodes there)")
-            if dev == "cpu":
+            if dev == "cpu" or _lib.METAL:            # a Mac's GPU converts the pictures too; only the host can hand them on (F-253)
                 hh, ww = h.frame_size(cam, rows[0][0])
                 _check_host_budget(len(rows), 3 * hh * ww, ww, hh)
                 return Frames(h.frames_at(rows, cam))
