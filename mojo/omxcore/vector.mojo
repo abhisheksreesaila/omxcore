@@ -16,7 +16,8 @@ Units, as the Python reference `omxcore.robot.Index.search` (robot/search.py) do
 - VEC_GROUP_MEAN  every group by dot(mean of its rows, normalised, q), all its rows     (by example: an episode's vector)
 `keep` masks rows (VEC_ROWS, VEC_GROUP_MAX: a group's best is over its kept rows, so a group filter is a row mask built
 from it) or groups (VEC_GROUP_MEAN); `exclude` lists groups to leave out (the examples themselves; an id with no group
-raises). A group id with no rows, or whose rows hold a NaN or infinity, is never an answer; a NaN or -inf score is never an answer (a row
+raises). A group id with no rows is never an answer, nor by VEC_GROUP_MEAN one with a NaN or infinity in
+any row (its other rows still answer in the other two units: F-274); a NaN or -inf score is never an answer (a row
 whose vector holds NaN, or an infinity that makes its score NaN or -inf); a query vector holding NaN or an infinity raises (`check_query`). Ties go to the lower id, so the CPU, the GPU and a brute force agree exactly whenever the
 arithmetic is exact (tests use small-integer vectors for that).
 

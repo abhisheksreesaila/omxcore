@@ -134,8 +134,8 @@ int32_t omx_vec_on_gpu(const omx_vec *h);   /* 1 when the last build uploaded th
  * out_q[dim]. n >= 1 group ids, each 0 .. omx_vec_groups(h) - 1. Needs omx_vec_build. */
 omx_status omx_vec_group_vector(omx_vec *h, const int64_t *groups, int64_t n, float *out_q);
 
-/* The exact top k (1 .. OMX_VEC_MAX_K), best first; ties go to the lower id, a NaN score or a group without usable
- * rows is never an answer.
+/* The exact top k (1 .. OMX_VEC_MAX_K), best first; ties go to the lower id. A score of NaN or -infinity, a group with
+ * no rows, and by OMX_VEC_GROUP_MEAN a group with a broken row are never answers.
  *   q, q_len     the query, q_len must equal the index's dim (cosine similarity when rows and q are unit length)
  *   unit         OMX_VEC_ROWS / OMX_VEC_GROUP_MAX / OMX_VEC_GROUP_MEAN (the group units need group ids)
  *   keep         optional filter bitmap (NULL: everything), Arrow layout: id i is kept when bit (i % 8) of byte

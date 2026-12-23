@@ -317,7 +317,7 @@ int32_t omx_nvdec_available(void);       <span class="c">/* 1 when NVDEC video d
 void       omx_vec_free(omx_vec *h);
 </pre>
 <span class="anchor" id="omx_vec_add_rows"></span>
-<div class="hprose"><p>Append n rows: `vectors` is n * dim float32, row-major; `groups` is n int64 group ids (0 .. 2^31 - 1), or NULL when the index has no groups. Every row has a group id or none does. Both arrays are copied. Group ids need not be dense: an id with no rows is simply never an answer. If the index records a normalised embedder (omx_vec_set_embedder), a row whose squared length is off 1 by more than 2e-3 is refused (<code>OMX_E_ARG</code>) and nothing is added. Without a normalised embedder the values are not checked: a row holding a NaN or an infinity is accepted, its scores are NaN and it is never an answer (nor is a group whose mean it makes NaN). Adding rows unbuilds the index: call omx_vec_build again before searching.</p></div>
+<div class="hprose"><p>Append n rows: `vectors` is n * dim float32, row-major; `groups` is n int64 group ids (0 .. 2^31 - 1), or NULL when the index has no groups. Every row has a group id or none does. Both arrays are copied. Group ids need not be dense: an id with no rows is simply never an answer. If the index records a normalised embedder (omx_vec_set_embedder), a row whose squared length is off 1 by more than 2e-3 is refused (<code>OMX_E_ARG</code>) and nothing is added. Without a normalised embedder the values are not checked: a row holding a NaN or an infinity is accepted. A score of NaN or -infinity is never an answer, +infinity ranks first (as in SQL); the other rows of its group still answer, but the group has no mean and never answers by <code>OMX_VEC_GROUP_MEAN</code>. Adding rows unbuilds the index: call omx_vec_build again before searching.</p></div>
 <pre class="decl" data-header>omx_status omx_vec_add_rows(omx_vec *h, const float *vectors, int64_t n, const int64_t *groups);
 </pre>
 <span class="anchor" id="omx_vec_add_rows_device"></span>
@@ -340,7 +340,7 @@ int32_t omx_vec_on_gpu(const omx_vec *h);   <span class="c">/* 1 when the last b
 <pre class="decl" data-header>omx_status omx_vec_group_vector(omx_vec *h, const int64_t *groups, int64_t n, float *out_q);
 </pre>
 <span class="anchor" id="omx_vec_search"></span>
-<div class="hprose"><p>The exact top k (1 .. <code>OMX_VEC_MAX_K</code>), best first; ties go to the lower id, a NaN score or a group without usable rows is never an answer.</p>
+<div class="hprose"><p>The exact top k (1 .. <code>OMX_VEC_MAX_K</code>), best first; ties go to the lower id. A score of NaN or -infinity, a group with no rows, and by <code>OMX_VEC_GROUP_MEAN</code> a group with a broken row are never answers.</p>
 <pre class="hdoc">  q, q_len     the query, q_len must equal the index's dim (cosine similarity when rows and q are unit length)
   unit         OMX_VEC_ROWS / OMX_VEC_GROUP_MAX / OMX_VEC_GROUP_MEAN (the group units need group ids)
   keep         optional filter bitmap (NULL: everything), Arrow layout: id i is kept when bit (i % 8) of byte

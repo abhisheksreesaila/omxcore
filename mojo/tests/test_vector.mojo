@@ -268,7 +268,7 @@ def floor_same(idx: VectorIndex, q: List[Float32], what: String, keep: List[UInt
         var b = ctx.enqueue_create_buffer[DType.float32](n)
         ctx.enqueue_copy(dst_buf=b, src_ptr=s.unsafe_ptr())
         ctx.synchronize()
-        var plain = VectorIndex(idx.dim)         # no groups: a group without a usable mean would take its rows out
+        var plain = VectorIndex(idx.dim)         # the rows alone: this checks the floor, not the groups
         plain.add_rows(idx.data, List[Int]())
         plain.build(use_gpu=False)
         for k in [1, 10, 100, 512]:

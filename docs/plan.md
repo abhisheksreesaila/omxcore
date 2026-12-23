@@ -2617,7 +2617,7 @@ Evidence (L4, 10M x 64, k 10, 50% filter, docs/bench/robotics/search-gpu.md): 23
 - [ ] measure the parts (filter, packing, upload); then the filter runs where the vectors are when its columns are on the card, or the CPU path writes bits directly
 - [ ] answers as before; SQL within 1.5x of the native call in every filtered case of F-232's search area
 
-## F-274 a row search hides good rows of a group that has one broken vector [in review] (found 2026-12-22 by F-270's tests; old behaviour)
+## F-274 a row search hides good rows of a group that has one broken vector [done 2026-12-23; review: the fix sound on every path, its docs and test findings fixed] (found 2026-12-22 by F-270's tests; old behaviour)
 Needs: none · Touches: mojo/omxcore/vector.mojo
 A NaN or infinite value in one row makes its group's mean unusable, and `VectorIndex.search` then leaves out every row of that group in a ROW search too (`present` is applied to rows); SQL over the same table does not. By group mean it is right; by row, only the NaN row should go.
 - [x] rows and best-row-per-group searches answer with the good rows, CPU and GPU, equal to SQL; by group mean unchanged

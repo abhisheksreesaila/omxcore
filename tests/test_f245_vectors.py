@@ -333,13 +333,18 @@ def test_one_broken_row_leaves_its_groups_other_rows_in_the_index_as_in_sql(prob
     vi.build(gpu=(device != "cpu"))
     at = "cpu" if device == "cpu" else "gpu"
     ids, scores = vi.search(q, k=20, device=at)
-    top, _ = vi.search(q, k=1, unit="group_max", device=at)
-    means, _ = vi.search(q, k=512, unit="group_mean", device=at)
+    by = {u: vi.search(q, k=512, unit=u, device=at) for u in ("group_max", "group_mean")}
     vi.close()
     assert ids.tolist() == [r[0] for r in sql]
     np.testing.assert_array_equal(scores, np.array([r[1] for r in sql], dtype=np.float32))
-    assert best in ids.tolist()[:2] and top.tolist() == [group[best]]
-    assert group[best] not in means.tolist(), "no mean to rank by"
+    assert best in ids.tolist()[:2]
+    for unit, expr in (("group_max", "max(dot(v, ?))"), ("group_mean", "dot(mean_by(v, episode), ?)")):
+        tail = "GROUP BY episode " if unit == "group_max" else ""
+        want = _decode_rows(_run_probe(probe, f"SELECT episode, {expr} AS s FROM t {tail}ORDER BY s DESC LIMIT 512", path, params=[q], device=device))
+        got = sorted(zip(by[unit][1].tolist(), by[unit][0].tolist()), reverse=True)              # equal scores: the two number groups differently
+        assert got == sorted(((float(np.float32(s)), e) for e, s in want), reverse=True), unit
+        assert (group[best] in by[unit][0].tolist()) == (unit == "group_max"), "one broken row takes the group's mean, not its good rows"
+        assert len(got) == len(set(group.tolist())) - (unit == "group_mean")
 
 
 @pytest.mark.parametrize("device", DEVICES)
