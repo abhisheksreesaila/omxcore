@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>omxcore · What if the database chose the right chip?</title>
-<meta name="description" content="omxcore is a SQL engine written in Mojo that chooses between the CPU and the GPU for every query. Faster than DuckDB on all 22 TPC-H queries at SF10 with the data already loaded.">
+<meta name="description" content="omxcore is a SQL engine written in Mojo that chooses between the CPU and the GPU for every query. On an M4 laptop and an RTX 3090 it beat DuckDB on all 22 TPC-H queries at SF10, with the data already loaded.">
 <meta property="og:title" content="What if the database chose the right chip for every question?">
 <meta property="og:description" content="omxcore, a SQL engine that chooses between the CPU and the GPU. 22 questions, timed on both and on DuckDB.">
 <meta property="og:url" content="https://omxlabs.tech/omxcore/"><meta name="author" content="Abhishek Sreesaila">
@@ -18,7 +18,7 @@
 <div class="wrap hero"><div>
 <p class="label">omxcore, a SQL engine</p>
 <h1>What if the database chose <em>the right chip</em> for every question?</h1>
-<p class="lede">Your computer has two chips that can answer a question about your data: the CPU and the graphics card. omxcore estimates which will be faster, then uses that one. It reads the CSV and Parquet files you already have.</p>
+<p class="lede">Your computer has two chips that can answer a question about your data: the CPU and the graphics card. omxcore can use both. Left to itself, it picks one by how big the data is and whether the graphics card already has it. It reads the CSV and Parquet files you already have.</p>
 <div class="links"><a class="solid" href="#try">Run it yourself</a><a href="https://github.com/abhisheksreesaila/omxcore">Read the source</a></div>
 <p class="by">Designed and built by <a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a> in San Francisco.</p>
 </div>
@@ -30,22 +30,22 @@
 
 <section class="tint" id="result"><div class="wrap essay"><div><p class="label">The result</p><h2>Twenty-two questions, <em>twenty-two wins.</em></h2></div>
 <div class="prose"><p>On a laptop, DuckDB answers all 22 questions in 7.01 seconds. omxcore, left to choose its own chip, takes <strong>1.57 seconds</strong>. Every answer was checked against DuckDB’s.</p><p>The GPU was the faster chip on 17 of them. The CPU was faster on the other five. On the desktop, with a much bigger graphics card, the GPU was faster on all 22.</p>
-<table><thead><tr><th>Computer</th><th>Rows</th><th>DuckDB</th><th>omxcore</th><th>Faster by</th></tr></thead><tbody>
-<tr><td>Apple M4 laptop</td><td>60M</td><td>7.01 s</td><td>1.57 s</td><td>4.5×</td></tr>
-<tr><td>Desktop, RTX 3090</td><td>60M</td><td>3.18 s</td><td>1.31 s</td><td>2.4×</td></tr>
-<tr><td>Server, RTX PRO 6000</td><td>600M</td><td>53.94 s</td><td>5.81 s</td><td>9.3×</td></tr></tbody></table>
-<p class="note">Data already loaded into memory, or onto the GPU. The laptop and desktop times are medians of three runs. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
+<table><thead><tr><th>Computer</th><th>DuckDB</th><th>omxcore</th><th>Faster by</th></tr></thead><tbody>
+<tr><td>Apple M4 laptop<small>60 million rows</small></td><td>7.01 s</td><td>1.57 s</td><td>4.5×</td></tr>
+<tr><td>Desktop, RTX 3090<small>60 million rows</small></td><td>3.18 s</td><td>1.31 s</td><td>2.4×</td></tr>
+<tr><td>Server, RTX PRO 6000<small>600 million rows</small></td><td>53.94 s</td><td>5.81 s</td><td>9.3×</td></tr></tbody></table>
+<p class="note">Data already loaded into memory, or onto the GPU. The laptop and desktop times are medians of three runs. It didn’t win everywhere: on a rented H100 server with 600 million rows, it won 20 of the 22. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
 
 <section><div class="wrap essay"><div><p class="label">The catch</p><h2>When does <em>the GPU lose?</em></h2></div>
 <div class="prose"><p>When it’s cold. In November I timed the same work with nothing loaded on the graphics card. Moving a table there often took longer than letting the CPU answer the question.</p>
-<p>That is why the engine has to choose. A small question goes straight to the CPU. The GPU only gets the work when it should win by a margin.</p>
-<p>Choosing isn’t free, either. On the laptop, sending everything to the GPU takes 1.44 seconds. Letting omxcore decide takes 1.57. That gap is the price of not being told the answer in advance.</p>
+<p>So omxcore uses the GPU only when three things are true: the table is big, the GPU can already reach it, and the GPU knows how to run that question. Otherwise the CPU answers.</p>
+<p>It doesn’t always choose well. On the laptop, sending everything to the GPU takes 1.44 seconds, and letting omxcore decide takes 1.57. Half of that gap is question 13, which took 283 ms when omxcore decided. Either chip alone took about 220.</p>
 <p><a href="benchmarks.html">See the November measurements</a></p></div></div></section>
 
 <section class="tint" id="how"><div class="wrap"><p class="label">How it works</p><h2 style="margin-top:14px">One language, <em>two kinds of chip.</em></h2>
 <ol class="three"><li><h3>It writes a program for your question</h3><p>For the GPU, omxcore turns each query into its own small program. Filtering, joining and adding up can happen in a single pass over the data.</p></li>
 <li><h3>It avoids moving data</h3><p>On a Mac, both chips share memory, so the GPU reads the tables where they already are. On NVIDIA cards, columns are packed small before they go across.</p></li>
-<li><h3>It’s one codebase</h3><p>The CPU and GPU code are both written in Mojo. The whole engine is about 13 MB, with no Python inside.</p></li></ol></div></section>
+<li><h3>It’s one codebase</h3><p>The CPU and GPU code both come from Mojo, with a small Objective-C layer to reach the GPU on a Mac. The whole engine is about 13 MB, with no Python inside.</p></li></ol></div></section>
 
 <section id="try"><div class="wrap essay"><div><p class="label">Try it</p><h2>Don’t take <em>my word for it.</em></h2></div>
 <div class="prose"><p>The data and the script are public. This checks all 22 answers against DuckDB first, then times both.</p>

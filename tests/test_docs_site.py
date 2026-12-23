@@ -209,11 +209,20 @@ def test_front_page_numbers_match_the_benchmarks():
     """Every time quoted on the front page is the one in the benchmark file the chart reads."""
     text = (SITE / "index.html").read_text()
     m4, rtx = (json.loads((SITE / f"bench/2026-12-16-wave7c/{n}-sf10-inmem.json").read_text()) for n in ("m4", "rtx3090"))
-    for d in (m4, rtx):
+    server = json.loads((SITE / "bench/2026-12-14-wave6/g4-sf100-inmem.json").read_text())
+    for d in (m4, rtx, server):
         row = f"<td>{d['sum_duck_ms'] / 1000:.2f} s</td><td>{d['sum_auto_ms'] / 1000:.2f} s</td><td>{d['sum_duck_ms'] / d['sum_auto_ms']:.1f}×</td>"
         assert row in text, row
-        assert d["cpu_wins"] == d["gpu_wins"] == d["auto_wins"] == d["n_queries"] == 22
+        assert row.startswith("<td>") and f"{6 * d['sf']} million rows</small></td>{row}" in text, "each row names its size"
+        assert d["gpu_wins"] == d["auto_wins"] == d["n_queries"] == 22
+    assert m4["cpu_wins"] == rtx["cpu_wins"] == 22
     gpu_faster = [sum(q["gpu"] < q["cpu"] for q in d["queries"].values()) for d in (m4, rtx)]
     assert gpu_faster == [17, 22]
     assert "faster chip on 17 of them" in text and "faster on the other five" in text and "faster on all 22" in text
     assert f"to the GPU takes {m4['sum_gpu_ms'] / 1000:.2f} seconds" in text and f"decide takes {m4['sum_auto_ms'] / 1000:.2f}" in text
+    q13 = m4["queries"]["Q13"]
+    assert f"took {q13['auto']:.0f} ms when omxcore decided" in text and round(q13["cpu"], -1) == round(q13["gpu"], -1) == 220
+    assert .45 < (q13["auto"] - q13["gpu"]) / (m4["sum_auto_ms"] - m4["sum_gpu_ms"]) < .55, "half of the gap"
+    status = (SITE / "bench" / "STATUS.md").read_text()
+    h100 = next(line for line in status.splitlines() if line.startswith("| **Colab H100**"))
+    assert h100.split("|")[6].strip().startswith("**20 / 22**") and "it won 20 of the 22" in text

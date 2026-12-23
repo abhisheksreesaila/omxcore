@@ -4,7 +4,7 @@
 @font-face{font-family:Newsreader;font-style:italic;src:url(omxqua/fonts/newsreader-italic-variable.woff2);font-weight:200 800;font-display:swap}
 /* Editorial paper, shared by omxlabs.tech pages. The master is omxlabs assets/paper.css; omxcore/paper.css is the same file (tools/check_evidence.py).
    Same paper, ink, rules and type as profile.omxlabs.tech; only the accent changes per product. */
-:root{--bg:#faf9f4;--surface:#f0efe8;--fg:#20251f;--muted:#545b54;--rule:#cfcec4;--accent:#1d7443;--night:#171d1b;--on-night:#eef0e8;--trace:#7fd3a0;--picked:#2d4639;--ring:#8a8f87;--serif:Newsreader,Georgia,serif;--mono:"Geist Mono",monospace;
+:root{--bg:#faf9f4;--surface:#f0efe8;--fg:#20251f;--muted:#545b54;--rule:#cfcec4;--accent:#1d7443;--night:#171d1b;--on-night:#eef0e8;--trace:#7fd3a0;--picked:#2d4639;--ring:#70756d;--serif:Newsreader,Georgia,serif;--mono:"Geist Mono",monospace;
 --spring:linear(0,.22 12%,.58 26%,.86 42%,.97 58%,1)}
 .px-core{--accent:#1f5dae}
 *{box-sizing:border-box}
@@ -21,7 +21,7 @@ a,button,summary,input{touch-action:manipulation}
 .label{font:500 12.5px/1.4 var(--mono);letter-spacing:.06em;color:var(--accent)}
 p{text-wrap:pretty}.nb{white-space:nowrap}
 .mast{display:flex;align-items:center;gap:32px;height:82px;border-bottom:1px solid var(--rule);font-size:15px}
-.mast .brand{margin-right:auto;font-size:20px;font-weight:580;letter-spacing:-.04em;text-decoration:none}
+.mast .brand{margin-right:auto;font-size:20px;font-weight:580;letter-spacing:-.04em;text-decoration:none;min-height:44px;display:inline-flex;align-items:center}
 .mast nav{display:flex;gap:30px}.mast nav a{text-decoration:none;min-height:48px;display:flex;align-items:center}
 .solid{display:inline-flex;align-items:center;min-height:50px;padding:0 24px;border-radius:40px;background:var(--fg);color:var(--bg);font-weight:510;font-size:16px;text-decoration:none;white-space:nowrap;transition:transform .32s var(--spring),background .2s}
 .solid:hover{background:var(--accent);color:var(--bg)}.solid:active{transform:scale(.96)}
@@ -79,6 +79,7 @@ footer{padding:30px 0 44px;font-size:15px;color:var(--muted)}footer .row{display
 .jumps .play{background:var(--on-night);color:var(--night);font-weight:530;margin-right:auto;min-width:78px}.jumps [aria-pressed=true]{background:var(--picked)}
 .cap{margin-top:14px;font-size:15.5px;color:var(--muted)}
 /* 22 questions */
+[hidden]{display:none!important}
 .race .top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
 .seg{display:flex;padding:3px;border-radius:30px;background:var(--surface);border:1px solid var(--rule)}.seg button{min-height:44px;padding:0 17px;border-radius:30px;font-size:15.5px;transition:background .2s}.seg [aria-pressed=true]{background:var(--fg);color:var(--bg)}
 .key{display:flex;gap:16px;font-size:15px;color:var(--muted)}.key span{display:flex;align-items:center;gap:7px}.key i{width:11px;height:11px;border-radius:50%}
@@ -97,7 +98,7 @@ h1{font-size:clamp(40px,11.2vw,60px);margin:14px 0 18px}.lede{font-size:18.5px}.
 .three{grid-template-columns:1fr;margin-top:34px}.three li,.three li:first-child,.three li:last-child{border:0;border-bottom:1px solid var(--rule);padding:24px 0}
 .index a{grid-template-columns:1fr auto;gap:6px 14px}.index p{grid-column:1/-1;grid-row:2}.index h3{font-size:32px}
 .clip{margin-inline:-3%}.jumps button{padding:0 13px}.rates li{gap:0 16px}td{white-space:nowrap}td:first-child{white-space:normal}.rates b{font-size:34px}
-th:nth-child(2),td:nth-child(2){display:none}td:last-child{font-size:28px}
+td:last-child{font-size:28px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .skip{position:fixed;left:12px;top:-100px;z-index:5;padding:12px 16px;background:var(--fg);color:var(--bg)}.skip:focus{top:10px}
