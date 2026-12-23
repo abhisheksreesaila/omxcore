@@ -24,7 +24,7 @@ from .frame import text_ranks, _radix_order
 from .job import JobCtl, STAGE_AGGREGATE, STAGE_FINISH, STAGE_SORT, STAGE_WRITE      # F-175
 from .sortspill import SpillSort, run_row_cap, sort_budget_bytes      # F-167
 from .parquet import ParquetWriter, WRITE_BUDGET
-from .query import Program, CPU, MAGIC, SRC_WORDS, CTL_REG, OVERFLOW_MESSAGE, overflow_message, _compact_registers, DT_I64, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_F2I
+from .query import Program, CPU, MAGIC, SRC_WORDS, CTL_REG, overflow_message, _compact_registers, DT_I64, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_F2I
 from .gpu import DeviceTable, HAS_GPU, gpu_available
 from .kernels.pipeline_gpu import run_filter_mask_gpu, int_word_program_ok, APPLE_GPU, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS
 from .kernels._fpenv import core_count
@@ -176,12 +176,23 @@ def _find_dt_rows(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceTable]
     return None
 
 
+comptime GPU_FILTER_MIN_ROWS = 262_144
+
+
+def gpu_filter_table(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceTable]:
+    """The attached copy of `t` on the device that a GPU filter would read; None when there is none, or `t` is too small for one."""
+    if t.rows() < GPU_FILTER_MIN_ROWS:
+        return None
+    var dt = _find_dt_rows(t, opts)
+    return dt if dt and dt.value().has_device_buffers() else None
+
+
 def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOptions, mask_addr: Int = 0) raises -> Optional[List[UInt32]]:
     """Wave 2C: Evaluates `sp.p.pred` on a GPU-resident table in 1 pass, returning a packed UInt32 bitmask
     (1 bit per row, exact input row order), or None to fall back to CPU."""
     comptime if HAS_GPU:
         var n = chunk.rows()
-        if opts.device == CPU or n < 262_144:
+        if opts.device == CPU or n < GPU_FILTER_MIN_ROWS:
             return None
         ref p = sp.p
         if p.has_float or p.repro or p.pred_reg < 0 or len(p.pred) == 0:
@@ -192,8 +203,8 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
         for i in range(len(p.pred) // 5):
             if not _gpu_filter_op_ok(Int(p.pred[i * 5])):
                 return None
-        var dt_opt = _find_dt_rows(chunk, opts)
-        if not dt_opt or not dt_opt.value().has_device_buffers():
+        var dt_opt = gpu_filter_table(chunk, opts)
+        if not dt_opt:
             return None
         if not gpu_available():
             return None
@@ -282,14 +293,9 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
             _ = d_omask^, d_code^, d_consts^, d_cols^, d_dt^, d_sb^, d_sm^, d_mask^, d_ovf^
             _ = code^, consts^, cols^, dtypes^
             if ovf[0] != 0:
-                if mask_addr != 0:
-                    return None
-                raise Error(overflow_message(p.conv_text()))
+                return None                      # the CPU runs it again and has the last word: its rows, or its error (F-273)
             return mask^
-        except e:
-            var msg = String(e)
-            if msg == OVERFLOW_MESSAGE or msg.startswith("a value could not be converted"):
-                raise e^
+        except:
             return None
     return None
 
@@ -305,6 +311,7 @@ def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions
     var n = chunk.rows()
     if n == 0:
         return False
+    opts.job.check()
     var gm = try_gpu_filter_bitmask(chunk, sp, opts, ch.mask_addr)
     if gm:
         var mask = gm.take()

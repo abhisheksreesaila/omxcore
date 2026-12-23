@@ -41,6 +41,14 @@ def run(probe, sql, path, params=(), device="cpu", expect_error=False):
     return out
 
 
+def run_any(probe, sql, path, q, device):
+    """The rows, or the error's message."""
+    try:
+        return run(probe, sql, path, [q], device)["rows"]
+    except AssertionError as e:
+        return str(e)
+
+
 def values(out):
     rows = []
     for r in out["rows"]:
@@ -344,3 +352,18 @@ def test_a_where_on_the_gpu_in_the_group_units_and_past_int64(probe, big):  # no
     sql = "SELECT id FROM t WHERE huge * huge > 5 ORDER BY dot(v, ?) DESC LIMIT 3"
     cpu, gpu = (run(probe, sql, big["path"], [q], d, expect_error=True)["error"] for d in ("cpu", "attach"))
     assert cpu == gpu, "a value past 64 bits is the same error on both"
+    for first in ("id < 0", "id = 5", "i = 7", "id >= 0 AND i > 48"):          # only rows an earlier AND ruled out overflow: the CPU has the last word
+        sql = f"SELECT id FROM t WHERE {first} AND huge * id * 10000 > 5 ORDER BY dot(v, ?) DESC LIMIT 3"
+        cpu, gpu = (run_any(probe, sql, big["path"], q, d) for d in ("cpu", "attach"))
+        assert cpu == gpu, first
+
+
+@pytest.mark.skipif(not HAS_GPU, reason="needs a GPU")
+def test_explain_says_where_the_filter_runs(probe, big, pool):  # noqa: F811
+    """On the GPU only for a table that is attached and large enough; the run's note agrees."""
+    may = "on the GPU when its programs run the condition"
+    for data, cond, device, gpu in ((big, "i = 7", "attach", True), (big, "i = 7", "gpu", False), (big, "i = 7", "cpu", False), (pool, "w = 7", "attach", False)):
+        q = [np.ones(4 if data is big else D, dtype=np.float32)]
+        sql = f"SELECT id FROM t WHERE {cond} ORDER BY dot(v, ?) DESC LIMIT 3"
+        assert (may in run(probe, "EXPLAIN " + sql, data["path"], q, device)["explain"]) == gpu, (cond, device)
+        assert any("filter: ran on the GPU" in n for n in run(probe, sql, data["path"], q, device)["notes"]) == gpu, (cond, device)

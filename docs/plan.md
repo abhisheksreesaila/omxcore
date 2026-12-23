@@ -2612,11 +2612,12 @@ Evidence (docs/bench/robotics/search.md, ms, k 10): 10M x 64 without a filter 13
 - [x] answers exactly as before (test_vector, test_robot_search_native, test_f245_vectors); F-232's search area on an L4 again (docs/bench/robotics/search-gpu.md): ahead of torch in 20 of 28, within 5% in 6. NOT met in 2: 1M x 64, k = 100, 20% and 16% slower. The floor's size rule was measured on the 3090 and the L4 would switch earlier; left so, it is 0.2 ms and the cards disagree. FAISS's lead with few rows passing is its prebuilt index a filter
 
 ## F-273 nearest-k in SQL: the WHERE costs more than the search [in review; L4 rerun waits for a machine] (found 2026-12-22 by F-270's L4 rerun)
-Needs: F-270 · Touches: mojo/omxcore/vecsql.mojo
+Needs: F-270 · Touches: mojo/omxcore/{vecsql,rows,planner}.mojo
 Evidence (L4, 10M x 64, k 10, 50% filter, docs/bench/robotics/search-gpu.md): 23.0 ms through SQL, 9.8 for the same bitmap handed to the index. `_keep_from_where` runs the filter on the CPU, a byte a row, then packs it to bits, for every query.
 - [x] measured (3090, 10M rows, 50% kept, table attached): a zeroed byte a row 0.7 ms, the filter on the CPU 3.1, packing to bits 1.1 to 1.7, search and upload 3.4
-- [x] the filter runs on the GPU when the search does, the table is attached (`DeviceTable`) and the condition is one the GPU programs run (integers, decimals, dates, NULL tests; not floats): 5.5 -> 0.7 ms, whole query 8.3 to 9.1 -> 4.1 to 4.2. Otherwise the CPU kernel writes bits, no bytes; no measurable gain there. EXPLAIN and the notes say where it ran
+- [x] the filter runs on the GPU when the search does, the table is attached (`DeviceTable`) with 262,144 rows or more, and the condition is one the GPU programs run (integers, decimals, dates, NULL tests; not floats): 5.5 -> 0.7 ms, whole query 8.3 to 9.1 -> 4.1 to 4.2. Otherwise the CPU kernel writes bits, no bytes; no measurable gain there. EXPLAIN and the notes say where it ran
 - [x] answers as before: 11 conditions on 300,011 rows against DuckDB on the CPU, the GPU and an attached table; the group units; the overflow error
+- [x] Neon's review: after an overflow on the GPU the CPU filters again and has the last word (both gave the same error in every query tried); a cancelled job stops before the filter; EXPLAIN looks at the table actually attached
 - [ ] SQL within 1.5x of the native call in every filtered case of F-232's search area, on an L4 (was 23.0 against 9.8 ms)
 
 ## F-274 a row search hides good rows of a group that has one broken vector [done 2026-12-23; review: the fix sound on every path, its docs and test findings fixed] (found 2026-12-22 by F-270's tests; old behaviour)

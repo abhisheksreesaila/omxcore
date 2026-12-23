@@ -28,7 +28,7 @@ from .holistic import float_key
 from .sqleval import float_bits
 from .kernels._fpenv import core_count, par_n
 from .sqlexec import SqlResult, run_sql
-from .rows import FILTER_ON_GPU
+from .rows import FILTER_ON_GPU, gpu_filter_table
 
 comptime SCORE_COL = "__vec_score"
 comptime RANK_COL = "__vec_rank"
@@ -292,7 +292,7 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
         var q = bind_statement(mut_cat, fs^, text)
         q.keep_flags = True
         var o2 = opts.copy()
-        o2.device = GPU if device == GPU and opts.device_table else CPU
+        o2.device = GPU if device == GPU and gpu_filter_table(t, opts) else CPU
         var t0 = perf_counter_ns()
         keep = _zero_words(n)
         o2.keep_at = Int(keep.unsafe_ptr())
@@ -315,8 +315,7 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
 
 def where_mask(catalog: Catalog, table: String, where: String, opts: PlannerOptions = PlannerOptions()) raises -> List[UInt8]:
     """F-237: the rows of catalog table `table` where the SQL boolean `where` holds, as a row bitmap (Arrow layout: bit i of byte
-    i // 8; a NULL condition is false), by the engine's own filter (F-205's flags: one byte a row, no row copied), the same path a
-    nearest-k query's WHERE takes."""
+    i // 8; a NULL condition is false), by the engine's own filter on the CPU (no row copied)."""
     var text = "SELECT 1 AS __k FROM \"" + table.replace("\"", "\"\"") + "\" WHERE " + where
     var q = parse_query(text)
     if len(q.stmts) != 1:
@@ -641,7 +640,7 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
                 String(t.dim(sh.vcol)) + " float32")
     plan.append("  unit: " + unit_text)
     plan.append("  filter: " + (("WHERE " + st.render(st.where) + " -> a row bitmap by the engine's row filter (" +
-                ("on the GPU when its programs run the condition, else the CPU" if dev[0] == GPU and opts.device_table else "CPU") + ")") if st.where >= 0 else
+                ("on the GPU when its programs run the condition, else the CPU" if dev[0] == GPU and gpu_filter_table(t, opts) else "CPU") + ")") if st.where >= 0 else
                 String("none")) + "; rows with a NULL vector never answer, nor rows whose score is NaN or -inf (a NaN or infinite value in the vector)")
     if dev[0] == GPU:
         plan.append("  search: GPU, VectorIndex kernels (one warp a row, exact top-k by bitonic 2,048-entry tiles); " + dev[1])
