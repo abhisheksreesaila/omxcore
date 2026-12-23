@@ -410,6 +410,46 @@ def test_vector_elements_and_row_reductions_match_duckdb(probe, vec_pool, robot_
     ]
 
 
+def test_a_vector_in_the_first_column_answers_the_same(vec_pool, robot_mod):
+    """A table's row count is its first column's: with the VECTOR first (LeRobot's `action`), v[i] returned no rows and no error."""
+    t = vec_pool["table"]
+    queries = (
+        "SELECT id, v[1] AS a, v[-1] AS b FROM t ORDER BY id",
+        "SELECT id, length(v) AS l, list_sum(v) AS s FROM t WHERE v[2] > 0 ORDER BY id",
+        "SELECT id, v[1 + id % 3] AS a FROM t ORDER BY id",
+        "SELECT episode, avg(v[1]) AS a, max(v[2]) AS b FROM t GROUP BY episode ORDER BY episode",
+        "SELECT episode, avg(v)[1] AS a, count(*) AS n FROM t WHERE v[1] > 0 GROUP BY episode ORDER BY episode",
+        "SELECT a.id, a.v[1] AS x, b.v[2] AS y FROM t a JOIN t b ON a.id = b.id ORDER BY a.id",
+        "SELECT count(*) AS n, min(v[3]) AS m FROM t",
+    )
+    first = t.select(["v"] + [c for c in t.column_names if c != "v"])
+    last = t.select([c for c in t.column_names if c != "v"] + ["v"])
+    for q in queries:
+        want = robot_mod.sql(q, tables={"t": last}).to_pylist()
+        assert len(want) > 0, q
+        assert robot_mod.sql(q, tables={"t": first}).to_pylist() == want, q
+    only = robot_mod.sql("SELECT v[1] AS a FROM t", tables={"t": t.select(["v"])}).to_pylist()
+    assert only == [{"a": None if r in vec_pool["null"] else float(vec_pool["vecs"][r, 0])} for r in range(N)]
+
+
+def test_a_vector_aggregate_beside_vector_elements(vec_pool, robot_mod):
+    """`avg(v)` in one query with `v[i]` in WHERE, GROUP BY or another aggregate: it read the elements from a copy without vectors and crashed."""
+    ids = [r for r in range(N) if r not in vec_pool["null"]]
+    vecs, ep = vec_pool["vecs"], vec_pool["episode"]
+    sql = lambda q: robot_mod.sql(q, tables={"t": vec_pool["table"]}).to_pylist()  # noqa: E731
+    kept = [r for r in ids if vecs[r, 0] > 0]
+    np.testing.assert_allclose(sql("SELECT avg(v) AS a FROM t WHERE v[1] > 0")[0]["a"], vecs[kept].astype(np.float64).mean(axis=0), rtol=0, atol=1e-6)
+    got = sql("SELECT avg(v) AS a, avg(v[1]) AS b, max(length(v)) AS l FROM t")[0]
+    np.testing.assert_allclose(got["a"][0], got["b"], rtol=0, atol=1e-6)
+    assert got["l"] == D
+    rows = sql("SELECT episode, avg(v)[1] AS a, count(*) AS n FROM t WHERE v[1] > 0 GROUP BY episode ORDER BY episode")
+    want = {int(e): [r for r in kept if ep[r] == e] for e in ep[kept]}
+    assert [(r["episode"], r["n"]) for r in rows] == [(e, len(want[e])) for e in sorted(want)]
+    np.testing.assert_allclose([r["a"] for r in rows], [vecs[want[e], 0].astype(np.float64).mean() for e in sorted(want)], rtol=0, atol=1e-6)
+    each = sql("SELECT v[1] AS x, avg(v)[1] AS a FROM t WHERE v[1] IS NOT NULL GROUP BY v[1] ORDER BY x")
+    assert len(each) == len({float(x) for x in vecs[ids, 0]}) and all(abs(r["x"] - r["a"]) < 1e-6 for r in each)
+
+
 def test_vector_aggregates_grouped_and_ungrouped(probe, vec_pool, robot_mod):
     # Ungrouped element-wise avg, min, max, sum, unit_mean, plus agg(v)[i]
     out = _run_probe(

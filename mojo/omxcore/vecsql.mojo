@@ -752,13 +752,16 @@ def _parse_const_idx(st: SqlStatement, e: Int) -> Tuple[Bool, Bool, Int]:
 
 
 def _shadow_without_vecs(t: SharedTable) raises -> Table:
-    """Clones `t`'s non-VECTOR columns (sharing TEXT dictionaries) and keeps VECTOR columns as empty-`vecs` placeholders so `run_sql`
+    """Clones `t`'s non-VECTOR columns (sharing TEXT dictionaries) and keeps VECTOR columns without their `vecs` so `run_sql`
     never touches `vecs` while `bind_statement` still enforces `vector_refusal` on bare `v`."""
     var out = Table()
     for c in range(t.columns()):
         ref sc = t._table[].cols[c]
         if sc.kind == VECTOR:
-            _ = out.add_vector_column(sc.name, sc.dim)
+            var vc = out.add_vector_column(sc.name, sc.dim)      # its rows and NULL flags stay: a table's row count is its first column's
+            out.cols[vc].copy_values_from(sc)
+            out.cols[vc].validity = sc.validity.copy()
+            out.cols[vc].nulls = sc.nulls
         else:
             var oc = out.add_column(sc.name, sc.kind, scale=sc.scale)
             ref dc = out.cols[oc]
@@ -1291,6 +1294,12 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         er.notes.append("vector: element-wise aggregate on CPU")
         return er^
 
+    # `v[i]`, `length(v)`, ... of the rows (F-278): read from the real table before any copy without its vectors is made. `base` is `t` with
+    # those as columns; the aggregates themselves read `t`.
+    var cat0 = catalog.copy()
+    _ = lower_vector_scalars(cat0, st, text)
+    var base = cat0.sources[cat0.find(st.table)].table
+
     # Preserve unaliased SelectItem names before rewriting expressions.
     for k in range(len(st.items)):
         if not st.items[k].star and not st.items[k].has_alias:
@@ -1363,7 +1372,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
 
     # Filter rows via WHERE.
     var notes = List[String]()
-    var kk = _keep_from_where(catalog, st, t, -1, text, planner, opts, notes)
+    var kk = _keep_from_where(cat0, st, base, -1, text, planner, opts, notes)
     var keep = kk[0].copy()
     var n = t.rows()
     var has_keep = len(keep) > 0
@@ -1384,10 +1393,10 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         if rep >= 0:
             rep_to_gid[rep] = 0
     elif len(st.group_by) == 1 and st.exprs[st.group_by[0]].kind == X_COL:
-        var gcol = _resolve_col_single(st, t, st.group_by[0])
-        if t.kind(gcol) == VECTOR:
+        var gcol = _resolve_col_single(st, base, st.group_by[0])
+        if base.kind(gcol) == VECTOR:
             raise _err(st, st.group_by[0], "GROUP BY a VECTOR column is not supported")
-        var lay_arc = _group_layout(t, gcol)
+        var lay_arc = _group_layout(base, gcol)
         ref lay = lay_arc[]
         for g in range(lay.n_groups):
             var grows = List[Int]()
@@ -1405,7 +1414,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
     else:
         # Multi-column or expression GROUP BY: evaluate group keys on kept rows via the SQL engine.
         var gcat = Catalog()
-        var gsh = _shadow_without_vecs(t)
+        var gsh = _shadow_without_vecs(base)
         var gseq = 0
         var rid_nm = _unused_col_name(gsh, gseq, "__vrid_")
         var rid_c = gsh.add_column(rid_nm, INT)
@@ -1423,7 +1432,6 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         ks.items.append(SelectItem(len(ks.exprs) - 1, rid_nm, True, st.table_line, st.table_col))
         for gi in range(len(st.group_by)):
             ks.items.append(SelectItem(st.group_by[gi], "__gk_" + String(gi), True, st.table_line, st.table_col))
-        _ = lower_vector_scalars(gcat, ks, text)
         var kb = bind_statement(gcat, ks^, text)
         var ko = opts.copy()
         ko.device = CPU
@@ -1471,7 +1479,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         res_vecs.append(v_flat^)
 
     # Build the shadow table for the outer SQL execution: `__vrow_id` (`0 .. n-1`) plus one column per `agg(v)[const_int]`.
-    var sh_tbl = _shadow_without_vecs(t)
+    var sh_tbl = _shadow_without_vecs(base)
     var seq = 0
     var row_id_col_name = _unused_col_name(sh_tbl, seq, "__vrow_")
     var rc_idx = sh_tbl.add_column(row_id_col_name, INT)
@@ -1525,7 +1533,6 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
 
     var cat2 = catalog.copy()
     cat2.add_table(catalog.sources[si].name, sh_tbl^.share())
-    _ = lower_vector_scalars(cat2, st, text)
     var bq = bind_statement(cat2, st^, text)
     var o2 = opts.copy()
     o2.device = CPU
