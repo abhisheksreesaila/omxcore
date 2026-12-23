@@ -34,7 +34,7 @@ and every run in the JSON). The parent compares answers first; a tool whose answ
 | loader (`loader.py`): a whole epoch in batches of 32, in order and shuffled; LIBERO and SO-100 | the engine's loader (F-251), float32 on the GPU | DALI 2.4 (our order, and its own shuffle), torchcodec 0.17 (GPU; CPU in a torch DataLoader), PyNvVideoCodec 3.0 | as decode |
 | search (`search.py`): exact top-k, k 10 / 100, no filter / 10% / 50%, by-example group mean; 30k x 768 real, 1M x 768, 1M x 64, 10M x 64 random unit vectors | native `VectorIndex` (GPU and CPU) and SQL nearest-k (`sql_probe`, DeviceTable attached) | FAISS 1.14 GpuIndexFlatIP and IndexFlatIP, torch matmul + topk, LanceDB 0.41 flat (exact); LanceDB IVF_FLAT reported separately as approximate with recall | k distinct ids passing the filter whose exact float64 scores match the exact top-k within 2e-5 |
 | SQL (`sql.py`): 10 queries over episodes / frames / tasks (group by task, time windows, frames x episodes join, aggregates, moment lookup, nearest-k over `action`, best moment per episode) | `Dataset.sql` (omx_dataset_sql) | DuckDB 1.5 (in-memory tables), Polars 1.34 (expressions over in-memory frames) | rows equal to DuckDB's (floats 1e-9 relative; nearest-k by score) |
-| fused (`fused.py`): open, select episodes by SQL, decode, embed (the plugin's, timed apart), nearest-k by example, export | the engine end to end | LeRobot 0.7 metadata + Polars + torchcodec + FAISS GPU | same episodes, frames, top-k and exported data rows (types and values) |
+| fused (`fused.py`): open, select episodes by SQL, decode, embed (the plugin's, timed apart), nearest-k by example, export | the engine end to end | LeRobot 0.7 metadata + Polars + torchcodec or PyNvVideoCodec + FAISS GPU | same episodes, frames, top-k and exported data rows (types and values) |
 
 Fairness choices (each in `docs/goals/engine-world-class/decisions.md`, D-W232-*): mid-frame sample times; DALI through its
 file reader (its in-memory decoder decodes each file from the start per call); FAISS GPU filters through an index per
@@ -52,20 +52,24 @@ opening a dataset without reading its data files (F-244).
 
 `decode.md`, `loader.md`, `search.md`, `search-gpu.md`, `sql.md` and `fused.md` from the full runs (`*-quick.md` from the correctness runs).
 
-**Decode, full run, 2026-12-22, one Colab L4** (NVIDIA L4 24 GB, 12 vCPUs; engine 82216fb; frames/s, frames left on the GPU, higher is better):
+**Decode, full run, 2026-12-23, one Colab L4** (NVIDIA L4 24 GB, 12 vCPUs; engine 60a2a97; frames/s, frames left on the GPU, higher is better):
 
-| case | omxcore | best competitor | omxcore against it |
-| --- | --- | --- | --- |
-| sparse LIBERO, 35 files | 4,605 | PyNvVideoCodec 8,147 | **0.57x (a loss, F-269)** |
-| dense LIBERO, 10 files | 11,327 | PyNvVideoCodec 7,746 | 1.46x |
-| many files, LIBERO, 37 files | 4,867 | PyNvVideoCodec 3,521 | 1.38x |
-| sparse SO-100, 1 file | 1,992 | torchcodec (approximate seek) 1,678 | 1.19x |
-| dense SO-100, 1 file | 4,219 | DALI 3,010 | 1.40x |
+| case | omxcore | best competitor | omxcore against it | omxcore before F-269 |
+| --- | --- | --- | --- | --- |
+| sparse LIBERO, 35 files | 23,294 | PyNvVideoCodec 8,002 | 2.9x | 4,605 (behind) |
+| dense LIBERO, 10 files | 33,487 | PyNvVideoCodec 8,045 | 4.2x | 11,327 |
+| many files, LIBERO, 37 files | 18,060 | PyNvVideoCodec 3,620 | 5.0x | 4,867 |
+| sparse SO-100, 1 file | 7,454 | DALI 1,687 | 4.4x | 1,992 |
+| dense SO-100, 1 file | 12,067 | DALI 3,024 | 4.0x | 4,219 |
 
-With frames copied to the host (`engine_host`) the engine is slower than the best tool that leaves them on the GPU in every case but one
-(many files). The L4 can decode 32,228 LIBERO pictures/s with four sessions; the engine uses one at a time (F-269), so its best case is 35% of that.
-The SO-100 file's ceiling is 11,161 pictures/s with eight sessions and 4,338 with one: dense SO-100 is at 38% of the first and 97% of the second.
-DALI's frames come back channels last, the others' channels first.
+What changed (F-269): the L4 has four hardware decoders and the engine now feeds them all, several files or parts of one long file at a time; and a jump
+to another keyframe no longer makes the decoder wait. On a card with one decoder (RTX 3090) only the second helps: sparse LIBERO 1,040 -> 840 ms. Read it with care:
+
+- The dense cases run at the card's ceiling, measured apart (32,223 LIBERO and 11,200 SO-100 pictures/s; a few percent above it is the error of that measurement).
+- The driver chooses the decoder each session runs on, and it does not always spread them. In a fresh process, as here, it did. When one process closes and
+  reopens its files, some runs get about half of these speeds (F-275).
+- With frames copied to the host (`engine_host`) the engine is still ahead of the best GPU tool in four of five cases, behind DALI in dense SO-100 (2,481 against 3,024).
+- DALI's frames come back channels last, the others' channels first.
 
 **Loader, full run, 2026-12-22, one Colab L4** (another VM of the same kind; engine 489f491, the same engine code; a whole epoch in batches of 32,
 frames/s, higher is better):
@@ -154,18 +158,19 @@ first one, which also has LanceDB and FAISS on the CPU (not raced again).
   10.1 ms) but returned 21% of the true top 10 there, looking at 32 of about 3,162 partitions: random vectors have no clusters, the worst case for such an index.
 - The 1M and 10M pools are random vectors; only the 29k pool is real data: 1,851 episodes, 8.3 hours of robot video from four datasets. 10M x 768 was not run (30.7 GB, more than the card has).
 
-**The whole flow** (open, select, decode, search, export; the embedding model is a plugin, both sides pay the same for it and it is left out):
+**The whole flow, 2026-12-23** (engine 60a2a97; ms; open, select, decode, search, export; the embedding model is a plugin, every side pays the same for it
+and it is left out). The rival is LeRobot + Polars + FAISS with one of two decoders:
 
-| data | omxcore | LeRobot + Polars + torchcodec + FAISS | ratio | decode alone | the rest |
-| --- | --- | --- | --- | --- | --- |
-| SO-100 | 446 | 520 | 1.16x | 398 against 440 | 48 against 80 |
-| LIBERO | 4,252 | 6,060 | 1.43x | 4,209 against 5,735 | 43 against 325 |
+| data | omxcore | rival with torchcodec | rival with PyNvVideoCodec | against the better one | our decode alone | the rest, ours against theirs |
+| --- | --- | --- | --- | --- | --- | --- |
+| SO-100 | 264 | 528 | 586 | 2.0x | 216 | 48 against 83 |
+| LIBERO | 1,692 | 6,000 | 2,838 | 1.7x | 1,649 | 43 against 328 |
 
-Decode is 85% to 99% of the time on both sides, so this result is mostly the decode result ("the rest" is the total less decode). Read it with care:
+Decode is most of the time on every side, so this is mostly the decode result ("the rest" is the total less decode). Read it with care:
 
-- **The other stack decodes with torchcodec, not with the fastest decoder.** PyNvVideoCodec beats both sides on warm sparse LIBERO reads (8,147 frames/s, ours
-  4,605, torchcodec 3,518). Every run here opens its decoders afresh and then
-  decodes far more frames than that case (20,573 on LIBERO); a stack built on PyNvVideoCodec has not been timed, so which way it would go is not known (F-269).
+- Every run opens its files and decoders afresh, except that PyNvVideoCodec's decoder object is kept, in its favour (making one takes about 2 s).
+- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work: the uneven spread of reopened decoders (F-275). The slowest is still ahead of
+  the rival's fastest (2,425).
 - The stack's export opens the dataset's metadata again inside the timed stage and is our own reference exporter in Python, not a tuned tool. That
   is part of the 19 against 309 ms on LIBERO.
 - The vectors stay on the GPU, but the example's group mean goes to the host and back as the query.
@@ -173,7 +178,7 @@ Decode is 85% to 99% of the time on both sides, so this result is mostly the dec
 
 ### What these numbers support
 
-- Ahead: the loader (4 of 4), the whole flow against a torchcodec stack (2 of 2), decode except the large sparse read (sparse LIBERO, 4 of 5), SQL against DuckDB (20 of 20), exact search on the CPU (28 of 28).
+- Ahead: decode (5 of 5), the loader (4 of 4), the whole flow against both stacks (2 of 2), SQL against DuckDB (20 of 20), exact search on the CPU (28 of 28).
 - Level with torch or ahead in 26 of 28 GPU searches; behind FAISS where it has an index prepared for the filter, and in most searches by example.
-- Behind: the large sparse decode, small SQL queries against Polars.
-- So "fastest for robot data" is not a claim we can make today. One card (L4), one run a case set, four VMs: ratios within about 5% are level.
+- Behind: small SQL queries against Polars.
+- So "fastest for robot data" is not a claim we can make today. One card (L4), one run a case set, a VM or two each: ratios within about 5% are level.

@@ -1,58 +1,58 @@
 # F-232 decode
 
-Run 2026-12-22 16:20:58 on NVIDIA L4, 23034 MiB, 580.82.07, 3, 16; engine 82216fbe (lib a81bf1bf7d83).
+Run 2026-12-23 00:11:40 on NVIDIA L4, 23034 MiB, 580.82.07, 3, 16; engine 60a2a97e (lib f5850e802339).
 
-Machine before: load [1.51, 3.72, 2.87], GPU 0, 0, 23034, 39, 210, 12.80, GPU processes []; quiet: quiet.
-Machine after: load [2.26, 2.83, 2.76], GPU 0, 0, 23034, 44, 210, 16.81.
+Machine before: load [0.81, 2.65, 2.48], GPU 0, 0, 23034, 43, 795, 22.14, GPU processes []; quiet: quiet.
+Machine after: load [2.05, 2.62, 2.56], GPU 0, 0, 23034, 40, 210, 17.00.
 
 Versions: numpy 2.2.6, pyarrow 26.0.1, torch 2.15.0+cu132, torchcodec 0.17.0+cu130, av 15.1.0, PyNvVideoCodec 3.0.0, nvidia.dali 2.4.0, faiss 1.14.1, lancedb 0.41.0, duckdb 1.5.6, polars 1.34.0, lerobot 0.7.0, torch.cuda 13.2
 
 | case | work | tool | warm ms median (min-max) | frames/s | of the decoder's ceiling | first call ms | max MAD / why not counted |
 |---|---|---|---|---|---|---|---|
-| sparse_libero | 6453 frames / 35 files | engine_device | 1401.355 (1217.922-1414.409) | 4,605 | 14% | 2506.58 | - |
-| sparse_libero | 6453 frames / 35 files | engine_host | 1706.161 (1664.995-1854.397) | 3,782 | 12% | 2445.49 | 0.0 |
-| sparse_libero | 6453 frames / 35 files | dali | 3311.472 (3267.942-3464.243) | 1,949 | 6% | 54996.95 | 1.119 |
-| sparse_libero | 6453 frames / 35 files | torchcodec | 2012.731 (1757.457-2129.406) | 3,206 | 10% | 4198.05 | 0.006 |
-| sparse_libero | 6453 frames / 35 files | torchcodec_approx | 1834.501 (1682.150-2102.775) | 3,518 | 11% | 3068.17 | 0.006 |
-| sparse_libero | 6453 frames / 35 files | pynvvideocodec | 792.040 (780.846-893.811) | 8,147 | 25% | 2930.56 | 0.018 |
-| sparse_libero | 6453 frames / 35 files | pynv_simple | 2208.104 (2000.636-2732.398) | 2,922 | 9% | 5206.04 | 0.018 |
-| sparse_libero | 6453 frames / 35 files | pyav | 4424.937 (4279.936-5366.803) | 1,458 | 5% | 4383.13 | 0.814 |
-| dense_libero | 600 frames / 10 files | engine_device | 52.973 (52.882-52.992) | 11,327 | 35% | 649.48 | - |
-| dense_libero | 600 frames / 10 files | engine_host | 95.999 (95.537-96.406) | 6,250 | 19% | 645.25 | 0.0 |
-| dense_libero | 600 frames / 10 files | dali | 164.871 (163.711-167.646) | 3,639 | 11% | 954.58 | 1.062 |
-| dense_libero | 600 frames / 10 files | torchcodec | 93.761 (93.346-94.025) | 6,399 | 20% | 956.71 | 0.006 |
-| dense_libero | 600 frames / 10 files | torchcodec_approx | 94.019 (93.106-95.844) | 6,382 | 20% | 643.71 | 0.006 |
-| dense_libero | 600 frames / 10 files | pynvvideocodec | 77.460 (67.963-80.108) | 7,746 | 24% | 2111.15 | 0.017 |
-| dense_libero | 600 frames / 10 files | pynv_simple | 158.076 (156.653-160.026) | 3,796 | 12% | 2295.61 | 0.017 |
-| dense_libero | 600 frames / 10 files | pyav | 166.872 (162.050-173.189) | 3,596 | 11% | 179.53 | 0.808 |
-| manyfiles_libero | 148 frames / 37 files | engine_device | 30.409 (30.223-30.522) | 4,867 | 15% | 759.61 | - |
-| manyfiles_libero | 148 frames / 37 files | engine_host | 41.211 (41.022-43.574) | 3,591 | 11% | 758.29 | 0.0 |
-| manyfiles_libero | 148 frames / 37 files | dali | 347.229 (343.421-351.670) | 426 | 1% | 3190.49 | 1.113 |
-| manyfiles_libero | 148 frames / 37 files | torchcodec | 47.390 (46.812-47.709) | 3,123 | 10% | 2423.64 | 0.001 |
-| manyfiles_libero | 148 frames / 37 files | torchcodec_approx | 52.242 (46.633-55.524) | 2,833 | 9% | 1326.14 | 0.001 |
-| manyfiles_libero | 148 frames / 37 files | pynvvideocodec | 42.030 (38.706-42.423) | 3,521 | 11% | 2114.5 | 0.001 |
-| manyfiles_libero | 148 frames / 37 files | pynv_simple | 106.143 (104.948-107.563) | 1,394 | 4% | 3197.78 | 0.001 |
-| manyfiles_libero | 148 frames / 37 files | pyav | 109.824 (106.105-124.894) | 1,348 | 4% | 153.36 | 0.808 |
-| sparse_so100 | 1329 frames / 1 files | engine_device | 667.024 (651.717-668.341) | 1,992 | 18% | 1365.39 | - |
-| sparse_so100 | 1329 frames / 1 files | engine_host | 1082.908 (1069.168-1096.662) | 1,227 | 11% | 1349.92 | 0.0 |
-| sparse_so100 | 1329 frames / 1 files | dali | 794.546 (773.541-799.490) | 1,673 | 15% | 12255.12 | 1.105 |
-| sparse_so100 | 1329 frames / 1 files | torchcodec | 846.171 (793.815-849.280) | 1,571 | 14% | 1191.66 | 0.006 |
-| sparse_so100 | 1329 frames / 1 files | torchcodec_approx | 791.819 (782.948-808.154) | 1,678 | 15% | 1062.83 | 0.006 |
-| sparse_so100 | 1329 frames / 1 files | pynvvideocodec | 882.481 (868.162-899.414) | 1,506 | 13% | 2674.1 | 0.015 |
-| sparse_so100 | 1329 frames / 1 files | pynv_simple | 1007.630 (976.283-1035.177) | 1,319 | 12% | 2920.16 | 0.015 |
-| sparse_so100 | 1329 frames / 1 files | pyav | 25619.805 (25524.670-25873.614) | 52 | 0% | 25900.46 | 0.578 |
-| dense_so100 | 900 frames / 1 files | engine_device | 213.319 (213.130-213.563) | 4,219 | 38% | 784.63 | - |
-| dense_so100 | 900 frames / 1 files | engine_host | 504.286 (501.471-512.667) | 1,785 | 16% | 775.7 | 0.0 |
-| dense_so100 | 900 frames / 1 files | dali | 299.020 (296.969-305.065) | 3,010 | 27% | 805.58 | 1.108 |
-| dense_so100 | 900 frames / 1 files | torchcodec | 315.515 (312.134-317.477) | 2,852 | 26% | 726.53 | 0.006 |
-| dense_so100 | 900 frames / 1 files | torchcodec_approx | 315.781 (313.578-347.702) | 2,850 | 26% | 590.16 | 0.006 |
-| dense_so100 | 900 frames / 1 files | pynvvideocodec | 423.202 (417.790-441.519) | 2,127 | 19% | 2282.4 | 0.015 |
-| dense_so100 | 900 frames / 1 files | pynv_simple | 492.027 (480.624-510.331) | 1,829 | 16% | 2384.97 | 0.015 |
-| dense_so100 | 900 frames / 1 files | pyav | 1496.236 (1475.695-1557.088) | 602 | 5% | 1586.92 | 0.58 |
+| sparse_libero | 6453 frames / 35 files | engine_device | 277.023 (272.395-285.088) | 23,294 | 72% | 1439.03 | - |
+| sparse_libero | 6453 frames / 35 files | engine_host | 729.172 (721.606-736.712) | 8,850 | 27% | 1433.59 | 0.0 |
+| sparse_libero | 6453 frames / 35 files | dali | 3371.372 (3283.465-3417.938) | 1,914 | 6% | 53738.06 | 1.119 |
+| sparse_libero | 6453 frames / 35 files | torchcodec | 2096.266 (1840.143-2135.419) | 3,078 | 10% | 4074.25 | 0.006 |
+| sparse_libero | 6453 frames / 35 files | torchcodec_approx | 1842.283 (1647.683-2090.309) | 3,503 | 11% | 2991.9 | 0.006 |
+| sparse_libero | 6453 frames / 35 files | pynvvideocodec | 806.446 (736.713-866.842) | 8,002 | 25% | 2989.14 | 0.018 |
+| sparse_libero | 6453 frames / 35 files | pynv_simple | 2398.642 (2107.433-2555.507) | 2,690 | 8% | 5242.16 | 0.018 |
+| sparse_libero | 6453 frames / 35 files | pyav | 4561.932 (4325.943-4806.134) | 1,415 | 4% | 4433.49 | 0.814 |
+| dense_libero | 600 frames / 10 files | engine_device | 17.917 (17.492-21.150) | 33,487 | 104% | 612.08 | - |
+| dense_libero | 600 frames / 10 files | engine_host | 61.496 (60.564-62.078) | 9,757 | 30% | 606.65 | 0.0 |
+| dense_libero | 600 frames / 10 files | dali | 169.479 (167.304-173.223) | 3,540 | 11% | 935.41 | 1.062 |
+| dense_libero | 600 frames / 10 files | torchcodec | 102.677 (93.649-109.741) | 5,844 | 18% | 959.1 | 0.006 |
+| dense_libero | 600 frames / 10 files | torchcodec_approx | 94.993 (94.144-97.181) | 6,316 | 20% | 638.08 | 0.006 |
+| dense_libero | 600 frames / 10 files | pynvvideocodec | 74.576 (67.350-82.207) | 8,045 | 25% | 2176.15 | 0.017 |
+| dense_libero | 600 frames / 10 files | pynv_simple | 158.752 (156.860-161.186) | 3,779 | 12% | 2345.49 | 0.017 |
+| dense_libero | 600 frames / 10 files | pyav | 165.322 (164.381-176.371) | 3,629 | 11% | 184.98 | 0.808 |
+| manyfiles_libero | 148 frames / 37 files | engine_device | 8.195 (7.800-8.438) | 18,060 | 56% | 748.16 | - |
+| manyfiles_libero | 148 frames / 37 files | engine_host | 14.735 (14.375-20.477) | 10,044 | 31% | 742.58 | 0.0 |
+| manyfiles_libero | 148 frames / 37 files | dali | 347.701 (335.967-361.701) | 426 | 1% | 3194.98 | 1.113 |
+| manyfiles_libero | 148 frames / 37 files | torchcodec | 47.612 (47.243-52.633) | 3,108 | 10% | 2423.63 | 0.001 |
+| manyfiles_libero | 148 frames / 37 files | torchcodec_approx | 48.529 (48.067-50.281) | 3,050 | 9% | 1331.4 | 0.001 |
+| manyfiles_libero | 148 frames / 37 files | pynvvideocodec | 40.882 (39.528-43.071) | 3,620 | 11% | 2127.41 | 0.001 |
+| manyfiles_libero | 148 frames / 37 files | pynv_simple | 106.954 (106.600-112.566) | 1,384 | 4% | 3200.63 | 0.001 |
+| manyfiles_libero | 148 frames / 37 files | pyav | 112.239 (108.076-116.017) | 1,319 | 4% | 167.08 | 0.808 |
+| sparse_so100 | 1329 frames / 1 files | engine_device | 178.283 (176.283-181.746) | 7,454 | 67% | 985.6 | - |
+| sparse_so100 | 1329 frames / 1 files | engine_host | 611.446 (603.675-619.602) | 2,174 | 19% | 947.11 | 0.0 |
+| sparse_so100 | 1329 frames / 1 files | dali | 787.856 (770.962-798.290) | 1,687 | 15% | 12484.35 | 1.105 |
+| sparse_so100 | 1329 frames / 1 files | torchcodec | 789.585 (785.200-827.469) | 1,683 | 15% | 1185.46 | 0.006 |
+| sparse_so100 | 1329 frames / 1 files | torchcodec_approx | 797.600 (785.162-828.180) | 1,666 | 15% | 1048.81 | 0.006 |
+| sparse_so100 | 1329 frames / 1 files | pynvvideocodec | 881.878 (870.940-908.778) | 1,507 | 13% | 2692.18 | 0.015 |
+| sparse_so100 | 1329 frames / 1 files | pynv_simple | 997.246 (969.547-1034.196) | 1,333 | 12% | 2921.81 | 0.015 |
+| sparse_so100 | 1329 frames / 1 files | pyav | 25600.769 (25506.706-25692.720) | 52 | 0% | 25672.95 | 0.578 |
+| dense_so100 | 900 frames / 1 files | engine_device | 74.582 (72.283-76.526) | 12,067 | 108% | 737.3 | - |
+| dense_so100 | 900 frames / 1 files | engine_host | 362.712 (357.640-367.410) | 2,481 | 22% | 729.0 | 0.0 |
+| dense_so100 | 900 frames / 1 files | dali | 297.624 (296.563-315.942) | 3,024 | 27% | 802.76 | 1.108 |
+| dense_so100 | 900 frames / 1 files | torchcodec | 313.626 (311.154-315.594) | 2,870 | 26% | 730.59 | 0.006 |
+| dense_so100 | 900 frames / 1 files | torchcodec_approx | 333.971 (311.733-350.628) | 2,695 | 24% | 577.43 | 0.006 |
+| dense_so100 | 900 frames / 1 files | pynvvideocodec | 421.623 (420.813-451.041) | 2,135 | 19% | 2332.3 | 0.015 |
+| dense_so100 | 900 frames / 1 files | pynv_simple | 499.258 (482.502-516.759) | 1,803 | 16% | 2387.39 | 0.015 |
+| dense_so100 | 900 frames / 1 files | pyav | 1476.122 (1458.237-1562.713) | 610 | 5% | 1643.88 | 0.58 |
 
 Notes:
-- the decoder's ceiling for lerobot/libero: 32,228 pictures/s with 4 sessions at once (12,373 with one)
-- the decoder's ceiling for lerobot/svla_so100_pickplace: 11,161 pictures/s with 8 sessions at once (4,338 with one)
+- the decoder's ceiling for lerobot/libero: 32,223 pictures/s with 4 sessions at once (12,374 with one)
+- the decoder's ceiling for lerobot/svla_so100_pickplace: 11,200 pictures/s with 8 sessions at once (4,339 with one)
 - the ceiling is raw NVDEC on one of the case's files, no conversion or copy (ceiling.py); a sparse case must decode more pictures than it returns, so its share understates how busy the decoder is; pyav runs on the CPU, its share only compares
 - frames/s = frames / warm median; first_call = opening decoders (and DALI reading the files into memory) plus the first decode
 - check: per-frame mean absolute difference vs engine_device <= 3.0/255 (every frame in --quick, 400 evenly spaced in a full run)
