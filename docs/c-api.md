@@ -788,6 +788,8 @@ YUV -> RGB conversion, so every decoder's frames are the same bytes. `nvdec` is 
 `bash plugins/dav1d/build.sh`) is the example plugin, and with it a machine without a GPU decodes (host frames only: the
 `_device` calls are `OMX_E_NO_GPU` there). `plugins/videotoolbox` (macOS, `bash plugins/videotoolbox/build.sh`) decodes H.264,
 HEVC and AV1 on a Mac's media engine; its pictures go to the GPU through host memory (F-253).
+On a Mac ask for frames in host memory: they are faster than frames on the GPU (M4, 24% to 128% more frames a second),
+because MAX cannot read a Metal buffer it did not make, so frames for the GPU always cost a copy there (F-262).
 
 ```
 omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a GPU, else the first CPU plugin for the codec

@@ -2718,9 +2718,9 @@ Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other 
 - [ ] stop line: if omxcore trails Sirius by more than 25% (geometric mean), the write-up says the kernels are the problem
 - [ ] a section in docs/bench/STATUS.md beside the DuckDB one; the README headline adds GPU engines only for what was measured
 
-## F-262 decoder frames that stay on the device, on Apple [todo]
-Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: include/omxcore_robot.h (decoder section), mojo/omxcore/robot/video/decoder.mojo, plugins/videotoolbox/, docs/c-api.md
-- [ ] the `omx_decoder` contract reads pictures a plugin leaves in device memory (`on_device = 1`, refused today); NVDEC and dav1d unchanged (their tests pass as before)
-- [ ] the VideoToolbox plugin hands IOSurface-backed frames to the Metal kernels; whether a host copy remains (the SQL Metal path and MAX's DeviceContext are separate today) is measured and written down as a finding
-- [ ] 4b timed against 4a (F-253's host hand-off) on the same files
-- [ ] stop line: if Apple needs a copy NVIDIA does not, that is published, not hidden
+## F-262 decoder frames that stay on the device, on Apple [done 2026-12-23: a finding, no engine code; the stop line]
+Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: docs/c-api.md, scripts/repro/metal_memory/
+- [x] the finding: **Apple needs a copy NVIDIA does not.** MAX refuses a Metal buffer it did not make (`Invalid source buffer`, given our own shared MTLBuffer by its GPU address), and `map_to_host` is a copy both ways: 5.3 ms for 14.7 MB, against 1.5 ms for a plain copy up (M4; repro in scripts/repro/metal_memory). A buffer of MAX's own has no address the CPU can write to
+- [x] 4b against 4a on the same files (docs/bench/robotics/decode-mac.md, frames/s, frames on the GPU / in host memory): 9,521 / 12,226, 10,238 / 18,017, 4,766 / 10,876, 4,935 / 6,131, 5,508 / 10,693. So on a Mac host memory is the fast way, and it is a loader's default there
+- Not built, on purpose: reading `on_device = 1` pictures in the decoder contract. Nothing could use it: on Apple MAX refuses the buffer, and NVDEC is built in. Built when a plugin needs it
+- Not built: finished frames converted on the CPU and copied up whole. One copy of 16 SO-100 frames is 1.5 ms against about 2.9 for today's GPU path, so at best 1.7x, only for a program that wants its frames on Metal, and still slower than host frames
