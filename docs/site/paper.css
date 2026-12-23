@@ -2,8 +2,9 @@
 @font-face{font-family:"Geist Mono";src:url(omxqua/fonts/geist-mono-variable.woff2);font-weight:100 900;font-display:swap}
 @font-face{font-family:Newsreader;src:url(omxqua/fonts/newsreader-variable.woff2);font-weight:200 800;font-display:swap}
 @font-face{font-family:Newsreader;font-style:italic;src:url(omxqua/fonts/newsreader-italic-variable.woff2);font-weight:200 800;font-display:swap}
-/* Editorial paper, shared by omxlabs.tech pages. The master is omxlabs assets/paper.css; omxcore/paper.css is the same file (tools/check_evidence.py).
-   Same paper, ink, rules and type as profile.omxlabs.tech; only the accent changes per product. */
+/* Editorial paper: omxqua's default for pages people read (owner, 2026-12-23). LANGUAGE.md, Editorial paper.
+   The master is omxqua src/paper.css. Sites that copy it change only the font paths. A page sets its own --accent; the
+   px- classes are omxlabs' products. For a dark page, link paper-dark.css after this file. */
 :root{--bg:#faf9f4;--surface:#f0efe8;--fg:#20251f;--muted:#545b54;--rule:#cfcec4;--accent:#1d7443;--night:#171d1b;--on-night:#eef0e8;--trace:#7fd3a0;--picked:#2d4639;--ring:#70756d;--serif:Newsreader,Georgia,serif;--mono:"Geist Mono",monospace;
 --spring:linear(0,.22 12%,.58 26%,.86 42%,.97 58%,1)}
 .px-core{--accent:#1f5dae}.px-code{--accent:#b0353d}.px-console{--accent:#96540f}.px-qua{--accent:#7b3fb5}
