@@ -501,7 +501,7 @@ Evidence (M4, macOS 27.2): two `omx_video` handles decoding on two threads end i
 - [x] a test first (tests/test_gpu_threads.py): videos, vector searches, a loader and `decode` from four threads, every answer equal to the one-thread answer. On the M4 all three mixes crashed before, all pass now
 - [x] one lock for the process, macOS only: C API calls that may touch the GPU take it (an SQL query with device CPU does not), and the loader's thread while it makes a batch. GPU calls therefore take turns on a Mac
 - [x] one-thread speed on the M4: the decode race's ten rows within 5% of before or faster (sparse SO-100 varies by 40% between its own runs: 991 ms before, 1,289 and 928 after)
-- [x] the small program kept for new Mojo versions, the rule in docs/c-api.md. Not covered: Mojo code that calls the engine from threads of its own (`with gpu_turn():` is there for it). Not reported to Modular: needs the owner's yes
+- [x] the small program kept for new Mojo versions, the rule in docs/c-api.md. Not covered: Mojo code that calls the engine from threads of its own (`with gpu_turn():` is there for it). Reported to Modular 2026-12-23 with the owner's yes, still there on MAX 26.8: https://github.com/modular/modular/issues/8165
 - [x] Neon's review (2026-12-23, NEEDS WORK), findings fixed: five calls that also reach the GPU were not covered; the lock was held while a plugin's callback ran and while waiting for a plugin's lock, which can hang (two tests, both hung on the M4 before): it is now put down there (`gpu_turn_down`), so callbacks may wait for other threads; a small leak on a failing batch
 
 ## F-281 GPU vector search from several threads can return wrong rows, on NVIDIA too [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-280's test; old: since GPU search was built, F-225, so released versions have it)
@@ -2565,7 +2565,7 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 Result 2026-12-22 (docs/bench/serving/2026-12-22-vlm-ttft.md): decode + resize 0.6% to 4.9% of time to first token for ordinary pictures; 17.4% / 6.3% / 3.1% for 12-megapixel ones at 1 / 8 / 32 clients. Draft brief: docs/briefs/device-image-path.md.
 Again on an A100, 2026-12-23 (docs/bench/serving/2026-12-23-vlm-ttft-a100.md): phone photos 31.0% / 14.2% / 7.6%, with patches 41.9% / 16.7% / 8.5%. The image-path brief's step 2 line (decode + resize + patches at 15% under load) is crossed at 8 clients: F-285.
 
-## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [blocked: the owner's choice: skip it (recommended, little to gain expected) or one more A100 run] (step 2 of docs/briefs/device-image-path.md)
+## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [closed 2026-12-23: the owner closed the photo work] (step 2 of docs/briefs/device-image-path.md)
 Needs: F-259 · Touches: scripts/bench/serving/ · Measure only, no engine code
 - [ ] photos arrive at their own pace, at about 50% and 80% of the server's rate, not from clients in step (Neon: in F-259's traffic the threads cannot show a gain)
 - [ ] 1, 2 and 4 threads for the image work only; the tokenizer stays on one thread (MAX keeps it there because its Rust part is not thread-safe); answers unchanged; the 1-thread run repeated at the end

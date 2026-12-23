@@ -208,3 +208,4 @@ Claude reads this at the start of each session. -->
 - 2026-12-23: name the test files a Mac run covers when reporting it: "the Mac tests pass" hid four decoder tests that had never run there (F-283).
 - 2026-12-23: two `DeviceContext`s on one GPU are two streams that do not wait for each other: a handle keeps one, and a Mac-only context is made only on a Mac (F-283 review).
 - A closed loop with equal-length answers sends in waves: use arrivals at their own pace when the question is about waiting, and never subtract two cells that differ in more than one thing (F-259, Neon).
+- 2026-12-23: run the exact test list of .github/workflows/test.yml before a push: tests/test_f257_gpu_target.py was in no local group and had been out of date since F-253.

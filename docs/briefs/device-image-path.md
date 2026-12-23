@@ -1,6 +1,6 @@
 # Image path for model serving: is it worth building?
 
-Status: draft (written by Claude 2026-12-22 because F-259 crossed the 15% line in one cell; step 1 approved by the owner 2026-12-22, steps 2 and 3 are not)
+Status: closed 2026-12-23 by the owner after step 1 (steps 2 and 3 not built)
 
 ## What F-259 found (docs/bench/serving/2026-12-22-vlm-ttft.md)
 - Decode + resize is 17.4% of time to first token for 12-megapixel pictures with one request at a time; 0.6% to 6.3% in the other eight cells (medians). The p95 at 8 clients is 27.8% for those pictures.
