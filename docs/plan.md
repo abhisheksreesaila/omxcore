@@ -2565,6 +2565,14 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 Result 2026-12-22 (docs/bench/serving/2026-12-22-vlm-ttft.md): decode + resize 0.6% to 4.9% of time to first token for ordinary pictures; 17.4% / 6.3% / 3.1% for 12-megapixel ones at 1 / 8 / 32 clients. Draft brief: docs/briefs/device-image-path.md.
 Again on an A100, 2026-12-23 (docs/bench/serving/2026-12-23-vlm-ttft-a100.md): phone photos 31.0% / 14.2% / 7.6%, with patches 41.9% / 16.7% / 8.5%. The image-path brief's step 2 line (decode + resize + patches at 15% under load) is crossed at 8 clients: F-285.
 
+## F-286 the C call for a column's address handed out narrow values as int64 slots [in review] (found 2026-12-23 by Neon before naming a stable version)
+Needs: none · Touches: mojo/capi/libomxcore.mojo, include/omxcore.h, docs/c-api.md
+Evidence: `omx_result_column_data` on a result read from Parquet: a column of 0..99 is kept in 1-byte values, and its address read as int64 slots gave 506097522914230528 for the first row, and past the end further on. `omx_result_int64`, Arrow export and Python results were right. Compact columns are new since a1bf8b3, so no stable version has it.
+- [x] NULL and OMX_E_UNSUPPORTED, with the column named, for a column in 1- or 4-byte values; 8-byte columns as before; the header and docs/c-api.md say so
+- [x] a test on 1-, 4- and 8-byte columns (tests/test_capi_v1.py)
+- [x] F-256's test: a check that could not fail is gone, plugin and C sources are covered too, a flag in a comment no longer counts (Neon)
+- [x] the full Python suite on ea0d91fc: 8,049 passed, 5 failed, none the engine's: one test file changed the dataset cache path for the files after it. Fixed, those files pass together
+
 ## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [closed 2026-12-23: the owner closed the photo work] (step 2 of docs/briefs/device-image-path.md)
 Needs: F-259 · Touches: scripts/bench/serving/ · Measure only, no engine code
 - [ ] photos arrive at their own pace, at about 50% and 80% of the server's rate, not from clients in step (Neon: in F-259's traffic the threads cannot show a gain)

@@ -336,7 +336,7 @@ header when a program includes that first. The spec: <https://arrow.apache.org/d
 | `omx_result_arrow_stream(r, chunk_rows, &stream)` | an `ArrowArrayStream` of batches of `chunk_rows` rows (0: one batch; no rows: no batch) |
 | `omx_dataset_table_arrow(d, "frames", &schema, &array)` | the same for a dataset's table, without a result handle |
 | `omx_dataset_table_arrow_stream(d, "frames", chunk_rows, &stream)` | the stream form |
-| `omx_result_column_data(r, c)` | the engine's own buffer of column c (what the zero-copy buffers point at) |
+| `omx_result_column_data(r, c)` | the engine's own buffer of column c: 8-byte slots, or a VECTOR's float32 rows; NULL with `OMX_E_UNSUPPORTED` for a column kept in narrower values (small numbers read from Parquet) |
 
 | Engine kind | Arrow type (format) | Crosses |
 | --- | --- | --- |

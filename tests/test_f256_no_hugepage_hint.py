@@ -4,10 +4,7 @@ build (100 to 200 compaction stalls a run) instead of 18 to 21 ms, and Q5 was 3.
 huge pages when it has some (THP `enabled=always`). Linux has no madvise flag for "huge pages without compaction", so the engine makes
 no madvise call at all except where it gives pages back (arrowc.mojo `_give_back`: MADV_DONTNEED / MADV_FREE_REUSABLE; mapped.mojo
 `give_back`, F-268: MADV_DONTNEED on a decoded row group's file pages)."""
-import os
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -50,7 +47,9 @@ def _enclosing_def(lines, at):
 
 def test_the_engine_makes_no_madvise_call_but_giving_pages_back():
     bad = []
-    for p in (ROOT / "mojo").rglob("*.mojo"):
+    files = list((ROOT / "mojo").rglob("*.mojo"))
+    assert len(files) > 100, files
+    for p in files:
         rel = str(p.relative_to(ROOT))
         lines = _code_lines(p.read_text())
         for k, (i, line) in enumerate(lines):
@@ -62,15 +61,12 @@ def test_the_engine_makes_no_madvise_call_but_giving_pages_back():
 
 @pytest.mark.parametrize("rel", list(ALLOWED))
 def test_the_allowed_sites_only_give_pages_back(rel):
-    text = (ROOT / rel).read_text()
-    flags = re.findall(r'external_call\["madvise"[^\n]*Int32\((\d+)\)', text)
+    text = "\n".join(code for _, code in _code_lines((ROOT / rel).read_text()))
+    flags = re.findall(r'external_call\["madvise"[^\n]*?Int32\((\d+)\)', text)
     assert len(flags) == len(CALL.findall(text)) and flags and set(flags) <= FLAGS[rel], f"{rel}'s madvise flags {flags}: only {FLAGS[rel]}"
 
 
-@pytest.mark.skipif(os.uname().sysname != "Linux" or not shutil.which("nm"), reason="ELF dynamic symbols: Linux with nm")
-def test_no_built_native_library_imports_madvise_outside_arrowc():
-    """Verify the unified libomxcore.so builds cleanly (only the two give-back functions may reference madvise, checked above)."""
-    lib = ROOT / "build" / "libomxcore.so"
-    if not lib.exists():
-        pytest.skip("build/libomxcore.so is not built")
-    assert lib.stat().st_size > 0
+def test_no_c_or_plugin_source_calls_madvise():
+    files = [p for d in ("c", "plugins") for p in (ROOT / d).rglob("*") if p.suffix in (".c", ".cc", ".cpp", ".h", ".m", ".mm", ".mojo")]
+    assert files
+    assert not [str(p) for p in files if "madvise" in p.read_text(errors="replace")]
