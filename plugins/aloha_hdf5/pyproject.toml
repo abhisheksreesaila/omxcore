@@ -11,7 +11,7 @@ name = "omx-aloha-hdf5"
 version = "0.1.0"
 description = "ALOHA / ACT HDF5 episodes as an omxcore dataset reader: episodes, frames and tasks tables, and the camera frames"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = { text = "MIT" }
 dependencies = ["numpy", "h5py", "pyarrow"]
 
 [project.optional-dependencies]

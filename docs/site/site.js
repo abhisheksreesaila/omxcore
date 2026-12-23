@@ -101,7 +101,7 @@ function renderShell() {
   const topnav = `<nav class="topnav" id="topnav" aria-label="${sections ? "On this page" : "Pages"}"><i class="tb-thumb"></i>` +
     items.map((it) => btn(it)).join("") +
     `<button type="button" class="more" data-more aria-label="Show all pages">+<span>${items.length - 4}</span></button></nav>`;
-  const right = `<div class="isl-r"><span class="badge ok"><i></i>open source · Apache-2.0</span>` +
+  const right = `<div class="isl-r"><span class="badge ok"><i></i>open source · MIT</span>` +
     `<button type="button" class="btn text" id="theme-btn" aria-label="Switch light and night" aria-pressed="false"></button></div>`;
   // phone: the tab bar holds up to 4 pages and a More sheet holds the rest (never a hamburger)
   const tabItems = sections ? items.slice(0, 5) : items.slice(0, 3), rest = sections ? [] : items.slice(3);
@@ -163,7 +163,7 @@ function renderShell() {
       `<a href="visualize/omxcore_pipeline.html">Kernel visualizer ↗</a> · ` +  // copied in by pages.yml
       `<a href="${REPO}/blob/main/docs/reference.md">API ↗</a> · <a href="${REPO}">GitHub ↗</a> · ` +
       `<a href="${REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API ↗</a> · <a href="${REPO}/blob/main/CHANGELOG.md">Changelog ↗</a> · ` +
-      `omxcore is Apache-2.0</p>`);
+      `omxcore is open source under the MIT licence</p>`);
 }
 
 // colour token as a value (charts are SVG and need real colours)

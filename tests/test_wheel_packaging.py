@@ -17,7 +17,7 @@ def test_pyproject_metadata_is_zero_dependency_omxcore_v1():
     assert proj["name"] == "omxcore"
     assert proj["version"] == "1.0.0"
     assert proj["dependencies"] == []
-    assert proj["license"] == "Apache-2.0"
+    assert proj["license"] == "MIT"
     assert set(proj["license-files"]) == {"LICENSE", "THIRD_PARTY_NOTICES.md"}
     opt = proj["optional-dependencies"]
     for extra in ("arrow", "polars", "pandas", "robot", "dev"):
@@ -30,7 +30,11 @@ def test_pyproject_metadata_is_zero_dependency_omxcore_v1():
 def test_license_and_third_party_notices_present():
     assert (ROOT / "LICENSE").is_file()
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
-    assert "Apache License" in notices
+    assert (ROOT / "LICENSE").read_text().startswith("MIT License")
+    assert "MIT License" in notices
+    # Modular's own source in llm-ctx/ keeps its licence and its text
+    assert "Apache License v2.0 with LLVM" in notices
+    assert "LLVM Exceptions" in (ROOT / "llm-ctx" / "LICENSE").read_text()
     assert "Modular MAX License" in notices
     for lib in (
         "libKGENCompilerRTShared",
