@@ -521,7 +521,7 @@ Needs: F-253 · Touches: plugins/videotoolbox/, mojo/omxcore/robot/video/decoder
 - [x] the loader is no slower (M4, numpy out, 8 sessions against 1, same bytes): SO-100 in order 427 against 422 frames/s, shuffled 429 / 371; LIBERO in order 1,558 / 1,426, shuffled 1,074 / 750. Decoding is not its limit in order: the float frames are
 - Left: dense SO-100 gives 5,900 of the media engine's 15,500 pictures/s: the uploads take turns on Metal, about 2.7 ms for 16 pictures. See F-282
 
-## F-282 on a Mac, copying pictures to and from the GPU takes longer than decoding them [in review] (found 2026-12-23 by F-279)
+## F-282 on a Mac, copying pictures to and from the GPU takes longer than decoding them [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-279)
 Needs: F-279 · Touches: mojo/omxcore/robot/video/{decoder,convert}.mojo, dataset.mojo, loader.mojo, mojo/capi/libomxcore.mojo
 - [x] measured first (M4, 2026-12-23, 16 pictures of 640 x 480): copy up 0.47 ms, conversions on the GPU 1.47, finished frames back down 5.3; the same conversions on one CPU thread 6.6
 - [x] frames for host memory (`ds.decode` on a Mac, `omx_dataset_frames`) are converted by the decoding threads, straight into the caller's memory: nothing goes to the GPU. The CPU conversion does 16 pixels at a time (6.6 -> 2.3 ms, same bytes, every platform)
@@ -533,7 +533,7 @@ Needs: F-279 · Touches: mojo/omxcore/robot/video/{decoder,convert}.mojo, datase
 - Left: a process's first call on small files is still slower than PyAV's: F-283
 - Left: frames asked for on Metal are now slower than frames on the host (dense LIBERO 10,900 against 17,900): F-262
 
-## F-283 on a Mac, a process's first decode call is slower than PyAV's on small files [in review] (found 2026-12-23 by F-282's race)
+## F-283 on a Mac, a process's first decode call is slower than PyAV's on small files [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-282's race)
 Needs: F-282 · Touches: mojo/omxcore/robot/video/decoder.mojo, mojo/capi/libomxcore.mojo
 - [x] measured by phase (M4). The first guess, sessions opened one after another, was wrong: a session opens in 0.5 ms and 16 at once take 6.5 ms against 7.7. The time was a Metal device context (15 to 27 ms) made for frames that never go to the GPU, and Apple's own start-up, 37 ms inside a process's first `VTDecompressionSessionCreate`
 - [x] frames for host memory create no Metal context. Making it found a crash: `return DeviceContext(...) if c else f()` in Mojo returns a freed context (docs/lessons.md)

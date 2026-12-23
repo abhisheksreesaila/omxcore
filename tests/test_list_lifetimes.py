@@ -24,6 +24,10 @@ BAD = {
 def host() raises -> DeviceContext:
     return DeviceContext(api="cpu") if MAC else engine_context()
 """,
+    "a context with a call among its arguments": """
+def run() raises:
+    ctx = DeviceContext(device_id=Int(id)) if gpu else other()
+""",
     "a context assigned out of one": """
 def run() raises:
     ctx = pick() if auto else DeviceContext()

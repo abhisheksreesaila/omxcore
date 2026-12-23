@@ -278,7 +278,7 @@ def replaced_between(cbody, name, at, end):
 
 
 # F-283: `return DeviceContext(...) if c else f()` (or `ctx = ...`): Mojo frees the context that comes out of it
-TERNARY = re.compile(r"\b(?:DeviceContext|engine_context|host_context)\([^()]*\)\s+if\b|\bif\b.+\belse\s+(?:DeviceContext|engine_context|host_context)\(")
+TERNARY = re.compile(r"\b(?:DeviceContext|engine_context|host_context)\((?:[^()]|\([^()]*\))*\)\s+if\b|\bif\b.+\belse\s+(?:DeviceContext|engine_context|host_context)\(")
 
 
 def ternary_contexts(path):
