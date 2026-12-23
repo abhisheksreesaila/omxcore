@@ -1313,7 +1313,7 @@ def _make_loader_context(device: Int) raises -> DeviceContext:
     if device == DEVICE_CPU:
         return DeviceContext(api="cpu")
     if device == DEVICE_AUTO:                          # a Mac decodes into host memory, and its CPU makes the batch faster than two copies to
-        return host_context(engine_context())          # and from Metal take (M4: 2 to 4 times, F-282)
+        return host_context()                           # and from Metal take (M4: 2 to 4 times, F-282)
     raise fail(OMX_E_ARG, "loader: device must be AUTO (-1), CPU (0), or GPU (1), not " + String(device))
 
 
@@ -1693,7 +1693,10 @@ struct Loader(Movable):
             var pixels = 1
             for c in range(len(plan.cameras)):
                 pixels = max(pixels, plan.cam_src_h[c] * plan.cam_src_w[c])
-            dec.share_out(len(plan.cameras), plan.batch_count(), room - peak_need, pixels)
+            var spare = room - peak_need
+            if not gpu and nvdec_available():                 # its decoders may be NVDEC's all the same: they live in the GPU's memory
+                spare = min(spare, memory_budget(engine_context()))
+            dec.share_out(len(plan.cameras), plan.batch_count(), spare, pixels)
 
         self._gpu = gpu
         self._anchor_count = len(plan.anchors)

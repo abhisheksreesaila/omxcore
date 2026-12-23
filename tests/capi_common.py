@@ -2,13 +2,14 @@
 import glob
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 
 ROOT = Path(__file__).resolve().parent.parent
-LIB = ROOT / "build" / "libomxcore_robot.so"
+LIB = ROOT / "build" / ("libomxcore_robot.dylib" if sys.platform == "darwin" else "libomxcore_robot.so")
 HEADER = ROOT / "include" / "omxcore_robot.h"
 HUB = Path(os.environ.get("HF_HUB_CACHE", Path.home() / ".cache" / "huggingface" / "hub"))
 

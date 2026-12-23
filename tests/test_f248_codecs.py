@@ -332,6 +332,7 @@ def test_an_episodes_table_without_to_timestamp_refuses_decode(tmp_path: Path):
             ds.decode([(1, 0.2)], camera="observation.images.top", device="cuda")
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="a Mac decodes H.264 with VideoToolbox, which CUDA_VISIBLE_DEVICES does not hide")
 def test_no_gpu_h264_gives_clear_no_gpu_error(tmp_path: Path):
     mp4 = _encode_mp4(tmp_path / "cpu_refusal.mp4", "libx264", n=6, w=64, h=48, fps=10, gop=6, bframes=0, codec_tag="avc1")
     code = f"""

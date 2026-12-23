@@ -291,7 +291,7 @@ def test_a_codec_the_decoder_does_not_take(dav1d, tmp_path):
 
 def test_no_decoder_at_all_is_no_gpu_with_the_hint(lib, so100, tmp_path):
     """An installed library (no checkout beside it, so no plugins/*/build) with the GPU hidden has no decoder that can run:
-    NoGPUError before any file is opened, its hint naming plugins/dav1d."""
+    NoGPUError before any file is opened, its hint naming the plugin to build (dav1d; on a Mac videotoolbox)."""
     (tmp_path / "build").mkdir()
     shutil.copy2(LIB, tmp_path / "build" / LIB.name)
     os.symlink(ROOT / ".pixi", tmp_path / ".pixi")                 # the runtime the library's RUNPATH names ($ORIGIN/../.pixi/...)
@@ -310,7 +310,8 @@ def test_no_decoder_at_all_is_no_gpu_with_the_hint(lib, so100, tmp_path):
                                             "OMXCORE_PLUGIN_PATH": ""}))
     assert got["decoders"] == ["nvdec"], got
     msg, hint, opened = got["out"]
-    assert "NVDEC" in msg and "no CPU decoder plugin" in msg and "plugins/dav1d" in hint and opened == 0, got
+    plugin = "plugins/videotoolbox" if sys.platform == "darwin" else "plugins/dav1d"
+    assert "NVDEC" in msg and "no CPU decoder plugin" in msg and plugin in hint and opened == 0, got
 
 
 # ---- decoder plugins that break the contract -----------------------------------------------------------------------------
@@ -349,8 +350,8 @@ MISBEHAVE = {
 def test_misbehaving_decoders_are_refused(misbehave, so100, device):
     """Each misbehaving decoder by name, its frames to the host ("cpu"), wherever the engine puts them ("auto"), and with the
     GPU hidden ("nogpu": the CPU converter reads the pictures; after the failures `garbage` still decodes, as nvdec does on a
-    GPU)."""
-    after = "garbage" if device == "nogpu" else "auto"
+    GPU; a Mac has no NVDEC and its `auto` starts with the plugins of this folder)."""
+    after = "garbage" if device == "nogpu" or sys.platform == "darwin" else "auto"
     env = {"OMXCORE_PLUGIN_PATH": str(misbehave)}
     if device == "nogpu":
         env["CUDA_VISIBLE_DEVICES"] = ""

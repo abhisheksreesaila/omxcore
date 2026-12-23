@@ -204,3 +204,5 @@ Claude reads this at the start of each session. -->
 - 2026-12-23: a promise about threads needs a test with threads: docs/c-api.md promised them, no test mixed searches, decodes and a loader, and the first one that did found two bugs (F-280, F-281).
 - 2026-12-23: in Mojo a value not named in an `except` branch is freed on entry to it, before a `synchronize()` written there: `_ = buf^` after the wait (F-281, two places).
 - 2026-12-23: never run a plugin's callback, or wait for a plugin's lock, while holding an engine-wide lock (F-280: two ways to hang). Release it first, as Python does with its own.
+- 2026-12-23: in Mojo, `return DeviceContext(...) if c else other()` hands back a context that is already freed (a crash on the Mac, F-283): write a plain `if` with two `return`s for anything that owns memory.
+- 2026-12-23: name the test files a Mac run covers when reporting it: "the Mac tests pass" hid four decoder tests that had never run there (F-283).

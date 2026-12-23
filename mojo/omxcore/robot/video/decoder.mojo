@@ -81,10 +81,13 @@ def engine_context() raises -> DeviceContext:
     return DeviceContext(api="cpu")
 
 
-def host_context(ctx: DeviceContext) raises -> DeviceContext:
-    """Where frames that end in host memory are made, in a process whose engine context is `ctx`: on a Mac the CPU, as its decoders give host
-    pictures, and taking the finished frames back from the GPU costs three times their conversion (F-282); elsewhere `ctx`."""
-    return DeviceContext(api="cpu") if _ON_MAC and on_gpu(ctx) else ctx
+def host_context() raises -> DeviceContext:
+    """Where frames that end in host memory are made: on a Mac the CPU, as its decoders give host pictures, and taking the finished frames back
+    from the GPU costs three times their conversion (F-282); elsewhere the engine's context. It does not touch the Mac's GPU, whose first
+    context takes 15 to 25 ms (F-283)."""
+    if _ON_MAC:                                            # (not `a if c else b`: Mojo then frees the context it returns)
+        return DeviceContext(api="cpu")
+    return engine_context()
 
 
 def on_gpu(ctx: DeviceContext) -> Bool:
@@ -797,13 +800,14 @@ struct FrameDecoder(Movable):
         return self._n()[].resized() if self._nv != 0 else self._p()[].resized()
 
     def use(mut self, ctx: DeviceContext) raises:
-        """Give the next frames on `ctx`. NVDEC's are always on the GPU: another context is refused."""
+        """Give the next frames on `ctx`. NVDEC's are always on the GPU it was opened on: another context is refused."""
         if self._pl != 0:
             self._p()[].use(ctx)
             self.ctx = ctx
-        elif not on_gpu(ctx):
-            raise fail(OMX_E_ARG, "this file's decoder is NVDEC, whose frames are on the GPU, and the call asks for them on the CPU",
-                       hint="ask on the GPU's context, or name a decoder plugin")
+        elif not on_gpu(ctx) or ctx.id() != self.ctx.id():
+            raise fail(OMX_E_ARG, "this file's decoder is NVDEC on GPU " + String(self.ctx.id()) + ", where its frames are, and the call asks for them on " +
+                       (("GPU " + String(ctx.id())) if on_gpu(ctx) else String("the CPU")),
+                       hint="ask on that GPU's context, open the dataset again for another one, or name a decoder plugin")
 
     def is_nvdec(self) -> Bool:
         return self._nv != 0

@@ -1059,6 +1059,7 @@ struct _Dataset(Movable):
     var moments: SharedTable        # attached moments rows (when has_moments is True)
     var has_moments: Bool
     var ctx: Int                    # a heap DeviceContext, 0 until the first frames call
+    var host: Int                   # the same for frames that go to host memory (`host_context`)
     var strings: List[Int]          # the C strings handed out: [0] robot, [1 + i] camera i; 0 until first asked (freed with the handle)
 
     def __init__(out self, var ds: Dataset):
@@ -1067,6 +1068,7 @@ struct _Dataset(Movable):
         self.strings = List[Int](length=3 + len(ds.cameras), fill=0)   # F-241: [1 + cameras] reader, [2 + cameras] info JSON
         self.ds = ds^
         self.ctx = 0
+        self.host = 0
 
     def catalog_for(self, query: String) raises -> Catalog:
         var cat = self.ds.catalog_for_sql(query)
@@ -1090,14 +1092,22 @@ struct _Dataset(Movable):
             self.ctx = Int(mem)
         return _CtxP(unsafe_from_address=self.ctx)
 
+    def host_device(mut self) raises -> _CtxP:
+        if self.host == 0:
+            var mem = unsafe_alloc[DeviceContext](1)
+            mem.unsafe_write(host_context())
+            self.host = Int(mem)
+        return _CtxP(unsafe_from_address=self.host)
+
     def __del__(deinit self):
         for p in self.strings:
             if p != 0:
                 external_call["free", NoneType](p)
-        if self.ctx != 0:
-            var c = _CtxP(unsafe_from_address=self.ctx)
-            _ = c.take_pointee()
-            c.free()
+        for a in [self.ctx, self.host]:
+            if a != 0:
+                var c = _CtxP(unsafe_from_address=a)
+                _ = c.take_pointee()
+                c.free()
 
 
 comptime _CtxP = UnsafePointer[DeviceContext, MutAnyOrigin]
@@ -1580,11 +1590,11 @@ def _omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) -> Int
         return _set_error(OMX_E_IO, "omx_dataset_frame_size: `" + path + "` cannot be opened for reading")
     _runtime()
     try:
-        decoder_possible(d[].ds.decoder, d[].device()[])
+        decoder_possible(d[].ds.decoder, d[].host_device()[])
     except e:
         return _fail(e, OMX_E_NO_GPU, "omx_dataset_frame_size")
     try:
-        var hw = d[].ds.frame_size(cam, episode, d[].device()[])
+        var hw = d[].ds.frame_size(cam, episode, d[].host_device()[])
         var o = _I64(unsafe_from_address=out2)
         o[0] = Int64(hw[0])
         o[1] = Int64(hw[1])
@@ -1633,17 +1643,19 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
             return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading")
     _runtime()
     try:
-        decoder_possible(d[].ds.decoder, d[].device()[])         # a decoder can run here (NVDEC, or a CPU plugin), before any file opens
+        decoder_possible(d[].ds.decoder, (d[].host_device() if out_handle == 0 else d[].device())[])      # a decoder can run here (NVDEC, or a CPU plugin), before any file opens
     except e:
         return _fail(e, OMX_E_NO_GPU, what)
     try:
-        var ctx = d[].device()[]
+        var ctx = (d[].host_device() if out_handle == 0 else d[].device())[]
         var budget = _ctx_budget(ctx)
-        if out_handle == 0:
-            ctx = host_context(ctx)
-            if not on_gpu(ctx):                                  # nothing but the caller's own memory is written: only a budget set by hand counts
-                var o = gpu_budget_override(0)
-                budget = o // 100 * GPU_USABLE_PERCENT if o >= 0 else Int.MAX
+        if out_handle == 0 and not on_gpu(ctx):                  # nothing but the caller's own memory is written: only a budget set by hand counts
+            var o = 0                                            # (as `_ctx_budget`: a budget that cannot be read is none at all)
+            try:
+                o = gpu_budget_override(0)
+            except:
+                pass
+            budget = o // 100 * GPU_USABLE_PERCENT if o >= 0 else Int.MAX
         if out_handle != 0 and not on_gpu(ctx):
             return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none (the frames decode on "
                               "the CPU)", "use omx_dataset_frames (host memory)")
