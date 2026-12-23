@@ -6,7 +6,7 @@
 
 ### ✨ [Live cover page & interactive results →](https://omxlabs.tech/omxcore/) · 🤗 [Reproduce on Hugging Face →](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) · 🚀 [GPU JIT deep dive →](https://abhisheksreesaila.github.io/omxcore/gpu-jit.html)
 
-[![Benchmarks on HF](https://img.shields.io/badge/Hugging%20Face-omxlabs%2Fomxcore--benchmarks-0e7c86)](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) [![Site](https://img.shields.io/badge/omxlabs.tech-omxcore-0e7c86)](https://omxlabs.tech/omxcore/) [![Mojo](https://img.shields.io/badge/written%20in-Mojo-0e7c86)](https://github.com/abhisheksreesaila/omxcore/tree/main/mojo) [![License](https://img.shields.io/badge/license-Apache--2.0-5d6571)](LICENSE)
+[![Benchmarks on HF](https://img.shields.io/badge/Hugging%20Face-omxlabs%2Fomxcore--benchmarks-0e7c86)](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) [![Site](https://img.shields.io/badge/omxlabs.tech-omxcore-0e7c86)](https://omxlabs.tech/omxcore/) [![Mojo](https://img.shields.io/badge/written%20in-Mojo-0e7c86)](https://github.com/abhisheksreesaila/omxcore/tree/main/mojo) [![License](https://img.shields.io/badge/license-MIT-5d6571)](LICENSE)
 
 - **22 / 22 faster than DuckDB on Mac & Linux.** Beats DuckDB on CPU alone (`3.48×` M4, `1.63×` Linux) and pulls further ahead with runtime GPU JIT (`4.88×` Metal 3.2 zero-copy on M4, `2.46×` PTX 7.0 on RTX 3090, `9.29×` on SF100 Blackwell).
 - **Open & reproducible.** Exact typed Parquet datasets (SF1 & SF10 + `SHA256SUMS`) and a 1-file verification script live at [`omxlabs/omxcore-benchmarks`](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks). Run it on your hardware — if any answer disagrees with DuckDB, open an issue.
@@ -78,4 +78,4 @@ with omx.connect() as conn:
 | 🔥 [Mojo API](docs/omxcore-mojo-api.md) | tables, frames, SQL, jobs and blocks, with no Python |
 | 🤖 [Robotics](examples/robot/) | `omxcore.robot` for LeRobot v3 datasets: SQL, GPU video decode, search by example, export |
 
-Build from source with [pixi](https://pixi.sh): `git clone https://github.com/abhisheksreesaila/omxcore && cd omxcore && pixi install && pixi run build-capi && pixi run test`. [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · License: [Apache-2.0](LICENSE) ([Third-Party Notices](THIRD_PARTY_NOTICES.md)).
+Build from source with [pixi](https://pixi.sh): `git clone https://github.com/abhisheksreesaila/omxcore && cd omxcore && pixi install && pixi run build-capi && pixi run test`. [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · License: [MIT](LICENSE) ([Third-Party Notices](THIRD_PARTY_NOTICES.md)).

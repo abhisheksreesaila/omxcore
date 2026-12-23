@@ -10,7 +10,7 @@ name = "omx-embeddinggemma"
 version = "0.1.0"
 description = "EmbeddingGemma 2 as an omxcore embedder plugin: frames and text in, unit-length float32 rows out"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = { text = "MIT" }
 dependencies = ["numpy", "torch", "sentence-transformers", "pillow"]
 
 [project.entry-points."omxcore.plugins"]

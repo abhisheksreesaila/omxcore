@@ -1,7 +1,14 @@
 # Third-Party Notices
 
 `omxcore` source code (Mojo engine, C headers, and Python bindings) is licensed under the
-**Apache License, Version 2.0** (see `LICENSE`).
+**MIT License** (see `LICENSE`). Versions published before 2026-12-23 were released under the Apache License 2.0 and stay
+available under it.
+
+## Modular source in this repository
+
+`llm-ctx/` holds reference copies of Mojo source and examples © Modular Inc., under the **Apache License v2.0 with LLVM
+Exceptions** (see `llm-ctx/LICENSE`; the files keep their headers). The MIT License above does not cover them, and they are
+not part of the built packages.
 
 ## Bundled Runtime Libraries (Binary Wheels Only)
 

@@ -27,7 +27,7 @@ FOOT = (f'<footer class="pfoot"><div class="row"><a href="https://profile.omxlab
         f'<a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a>'   # copied in by pages.yml, and by omxlabs/tools/sync_suite.py
         f'<a href="{REPO}/blob/main/docs/reference.md">API</a><a href="{REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API</a>'
         f'<a href="{REPO}/blob/main/CHANGELOG.md">Changelog</a><a href="{REPO}">GitHub</a></div>'
-        '<p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>')
+        '<p>omxcore is open source under the MIT licence. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>')
 NOSCRIPT = ('<noscript><style>.status { display: none; }</style><p class="read">The charts and tables on this page are drawn by JavaScript. '
             f'Their numbers are plain files in <a href="{REPO}/tree/main/docs/bench">docs/bench</a>.</p></noscript>')
 

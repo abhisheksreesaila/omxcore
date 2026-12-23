@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "omxcore: native Mojo SQL, Arrow, and GPU compute engine (CUDA & Apple Metal) with a zero-dependency Python front-end."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "Apache-2.0"
+license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [
     { name = "Abhishek Sreesaila", email = "abhisheksreesaila@users.noreply.github.com" },
