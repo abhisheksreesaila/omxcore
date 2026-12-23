@@ -916,7 +916,10 @@ def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String],
                     ref nv = d[]._n()[]
                     if most == 0:
                         cores = cores if cores > 0 else src.nvdec_engines(d[])
-                        most = max(min(cores * SESSIONS_AN_ENGINE if cores > 1 else 1, src.decoders_at_once()), 1)
+                        var kept = src.decoders_at_once()
+                        # half of those kept (at least one an engine), so files of two kinds, a dataset's two cameras, do not
+                        # push each other's decoders out at every call
+                        most = max(min(cores * SESSIONS_AN_ENGINE if cores > 1 else 1, kept, max(kept // 2, cores)), 1)
                     if part == 0:
                         parts = _split_rows(nv.video, rows[next], at, min(cores, most) // nf)
                     var ts = List[Float64](capacity=len(parts[part]))

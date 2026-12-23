@@ -234,7 +234,7 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
     var want = _host(ctx, alone.frames(at), len(at) * size)
     var files = (names^, which^)
     # (engines, decoders kept, how many must be at work together)
-    var cases: List[List[Int]] = [[1, 16, 1], [3, 16, 6], [4, 3, 3], [2, 2, 2], [0, 16, 0]]
+    var cases: List[List[Int]] = [[1, 16, 1], [3, 16, 6], [4, 3, 3], [2, 2, 2], [7, 16, 6], [7, 4, 4], [0, 16, 0]]
     for c in cases:
         var src = Counting(c[1])
         for round in range(2):                            # the second with the decoders the first left
