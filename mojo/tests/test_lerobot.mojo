@@ -303,6 +303,12 @@ def test_loader_engines() raises:
     expect(kept, "loader: " + String(len(opened)) + " open files (more than 128) stay open for the next epoch")
     print("ok loader keeps its files open")
 
+    # two cameras of many files: a call may have its camera's whole share at work, not half of it
+    many.cameras = lib.cameras.copy()
+    var both = Loader(lib, many)
+    expect(both._dec.decoders_at_once(4) == 8, "loader: " + String(both._dec.decoders_at_once(4)) + " decoders at work for one of two cameras, not 8")
+    expect(lib.decoders_at_once(4) == 8 and lib.decoders_at_once(12) == 12, "dataset: half of the 16 kept, or one an engine")
+
 
 def test_refusals() raises:
     try:

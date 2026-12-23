@@ -208,8 +208,8 @@ struct Counting(DecoderSource):
     def nvdec_engines(mut self, d: FrameDecoder) -> Int:
         return self.open.engines(d)
 
-    def decoders_at_once(self) -> Int:
-        return self.limit
+    def decoders_at_once(self, engines: Int) -> Int:
+        return min(self.limit, max(self.limit // 2, engines))
 
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
         return Error("another size")

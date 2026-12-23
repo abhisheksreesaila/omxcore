@@ -288,7 +288,7 @@ struct _DecoderPool(DecoderSource, Movable):
     def nvdec_engines(mut self, d: FrameDecoder) -> Int:
         return self._open.engines(d)
 
-    def decoders_at_once(self) -> Int:
+    def decoders_at_once(self, engines: Int) -> Int:
         return self.share
 
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:

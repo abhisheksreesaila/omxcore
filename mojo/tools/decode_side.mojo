@@ -20,7 +20,7 @@ struct Src(DecoderSource):
         return self.o.keep(path, FrameDecoder(path, ctx), part)
     def nvdec_engines(mut self, d: FrameDecoder) -> Int:
         return self.o.engines(d)
-    def decoders_at_once(self) -> Int:
+    def decoders_at_once(self, engines: Int) -> Int:
         return self.k
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
         return Error("size")

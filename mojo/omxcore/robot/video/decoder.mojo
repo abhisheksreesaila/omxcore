@@ -865,7 +865,7 @@ def decoder_bytes(pixels: Int) -> Int:
 
 def splits_a_file(d: FrameDecoder, rows: Int, part_rows: Int = PART_ROWS) -> Bool:
     """Can `frames_side_by_side` gain on one file: enough rows for two parts, and the built-in decoder on the GPU."""
-    return rows >= 2 * part_rows and d.is_nvdec() and on_gpu(d.ctx)
+    return rows >= 2 * max(part_rows, 1) and d.is_nvdec() and on_gpu(d.ctx)
 
 
 trait DecoderSource:
@@ -880,8 +880,9 @@ trait DecoderSource:
         """How many of the card's engines decode the codec of `d` (`OpenDecoders.engines`)."""
         ...
 
-    def decoders_at_once(self) -> Int:
-        """How many decoders may be kept at once."""
+    def decoders_at_once(self, engines: Int) -> Int:
+        """How many decoders one call may have at work at once on a card with this many engines, so that calls for other files (another
+        camera's) find their own still there."""
         ...
 
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
@@ -925,10 +926,7 @@ def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String],
                     ref nv = d[]._n()[]
                     if most == 0:
                         cores = cores if cores > 0 else src.nvdec_engines(d[])
-                        var kept = src.decoders_at_once()
-                        # half of those kept (at least one an engine), so files of two kinds, a dataset's two cameras, do not
-                        # push each other's decoders out at every call
-                        most = max(min(cores * SESSIONS_AN_ENGINE if cores > 1 else 1, kept, max(kept // 2, cores)), 1)
+                        most = max(min(cores * SESSIONS_AN_ENGINE if cores > 1 else 1, src.decoders_at_once(cores)), 1)
                     if part == 0:
                         parts = _split_rows(nv.video, rows[next], at, min(cores, most) // nf, part_rows)
                     var ts = List[Float64](capacity=len(parts[part]))

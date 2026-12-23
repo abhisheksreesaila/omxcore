@@ -577,8 +577,9 @@ struct Dataset(DecoderSource, Movable):
     def nvdec_engines(mut self, d: FrameDecoder) -> Int:
         return self._open.engines(d)
 
-    def decoders_at_once(self) -> Int:
-        return self.max_decoders
+    def decoders_at_once(self, engines: Int) -> Int:
+        """Half of those kept, or one an engine: a dataset's two cameras do not push each other's decoders out at every call."""
+        return min(self.max_decoders, max(self.max_decoders // 2, engines))
 
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
         return _size_error(path, camera, have_w, have_h, w, h)
