@@ -437,7 +437,7 @@ Engine, likely real:
 - [ ] mojo `test_jobs`: "the cancels reached running jobs (2)": a cancel race that 48 cores expose
 Tests that assume the home machine:
 - [ ] test_mx_robot `test_ctrl_c_mid_decode_leaves_nothing`: the decode finishes before the signal on a fast GPU; `test_malformed_npy_vectors_are_refused_never_crash` (4): the refusal message differs (read the run's xml)
-- [ ] first, rerun the suites at current main: this list is from 4ef251f, before omxcore 1.0 (`tests/test_f056_step3c.py`, once listed here, no longer exists)
+- [ ] first, rerun the suites at current main (the owner said yes to a G4 on 2026-12-22; colab-lab job 16, with the dataset in place and the card's smallest decode sizes printed): this list is from 4ef251f, before omxcore 1.0 (`tests/test_f056_step3c.py`, once listed here, no longer exists)
 - [ ] test_robot_arrow_import `test_null_vector_rows_count_their_zeros_against_the_budget` (2): `LLVM ERROR: pthread_create failed` with 8 pytest workers x 48 cores: the runtime's thread count per process, or skip under a thread cap
 - [ ] test_robot_embed (12) and robot.Dataset.embed's docstring: they need the lerobot/svla_so100_pickplace snapshot and the `meancolor` test plugin installed; they fail on setup instead of skipping when either is missing
 
