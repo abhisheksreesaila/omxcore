@@ -154,6 +154,31 @@ def test_python_decode_by_name_on_the_gpu(dav1d, so100, nvdec_frames, lib):
     assert (a == nvdec_frames).all() and (b == nvdec_frames).all() and (c == nvdec_frames).all()
 
 
+def test_many_files_and_long_calls_equal_short_ones(dav1d, so100, lib):
+    """F-269: rows over many files (NVDEC side by side, dav1d one file after another) and 300 rows of one file (split over the card's
+    engines) are the frames a call for one file and few rows gives."""
+    import omxcore.robot as robot
+    from omxcore.robot import _lib
+    mp4 = libero_mp4()
+    if mp4 is None or not _lib.nvdec_available():
+        pytest.skip("needs LIBERO's videos in the Hugging Face cache and NVDEC")
+    with robot.open(str(Path(mp4).parents[3])) as ds:
+        cam = "observation.images.image"
+        eps = list(range(0, 400, 25))
+        rows = [(e, t) for t in (2.05, 0.55, 1.05) for e in eps]
+        got = ds.decode(rows, camera=cam, decoder="nvdec").numpy()
+        for e in eps:
+            at = [i for i, r in enumerate(rows) if r[0] == e]
+            assert (ds.decode([rows[i] for i in at], camera=cam, decoder="nvdec").numpy() == got[at]).all(), e
+        with ds.decode(rows, camera=cam, decoder="dav1d") as dev:                  # decoded on the CPU, frames on the GPU
+            assert (dev.numpy() == got).all()
+    with robot.open(str(so100)) as ds:
+        rows = [(3, (i * 7 % 300) / 30 + 0.01) for i in range(300)]
+        got = ds.decode(rows, camera=CAM, decoder="nvdec").numpy()
+        short = [ds.decode(rows[i:i + 100], camera=CAM, decoder="nvdec").numpy() for i in range(0, 300, 100)]
+        assert (np.concatenate(short) == got).all()
+
+
 C_PROGRAM = r"""
 #include <stdio.h>
 #include <stdlib.h>
