@@ -48,6 +48,7 @@ main > p.lede { font-size: 21px; line-height: 1.55; max-width: 34em; color: var(
 
 /* "how to read this": first element on every page, after the title */
 .read { background: var(--oq-surface-1); box-shadow: var(--oq-shadow-1); padding: 14px 18px; border-radius: var(--oq-radius-card); font-size: 16px; color: var(--oq-ink-2); margin: 0 0 26px; }
+noscript .read { width: min(1200px, 88%); margin: 24px auto 0; }
 .read b { color: var(--oq-ink); font: 430 21px/1.25 var(--oq-font-display); letter-spacing: -.02em; display: block; margin-bottom: 4px; }
 
 /* omxqua cards, with the page's own pieces */

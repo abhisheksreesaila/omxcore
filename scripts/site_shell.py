@@ -36,11 +36,12 @@ def head(name: str, text: str) -> str:
     story = name == "story.html"
     items = "".join(f'<a href="{h}"{" aria-current=" + chr(34) + "page" + chr(34) if h == name or name.startswith(h[:-5] + "-") and not story else ""}>{t}</a>'
                     for h, t in (STORY if story else PAGES))
-    needs_js = "bench/" in text and re.search(r'class="status"|js/residency\.js', text)
+    needs_js = "bench/" in text and re.search(r'class="status"|js/residency\.js', text) or name == "internals.html"
+    note = NOSCRIPT if name != "internals.html" else '<noscript><p class="read">The layer diagram in section 1 is drawn by JavaScript. The rest of the page reads without it.</p></noscript>'
     return (f'<a class="pskip" href="#main">Skip to content</a>\n<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a>'
             f'<nav aria-label="omxcore"><a href="index.html">omxcore</a>{"<a href=" + chr(34) + "engine.html" + chr(34) + ">Docs</a>" if story else ""}<a href="{REPO}">GitHub</a></nav>'
             '<button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="index.html#try">Try it</a></header>\n'
-            f'<nav class="ppages" aria-label="{"On this page" if story else "omxcore docs"}">{items}</nav>' + ("\n" + NOSCRIPT if needs_js else ""))
+            f'<nav class="ppages" aria-label="{"On this page" if story else "omxcore docs"}">{items}</nav>' + ("\n" + note if needs_js else ""))
 
 
 def block(kind: str, body: str) -> str:
