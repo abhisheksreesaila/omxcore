@@ -24,6 +24,7 @@ from ..sql import SqlQuery, parse_query, query_files, SET_NONE, EXPLAIN_NONE, lo
 from ..sqlquery import sql
 from ..vecsql import where_mask
 from ..job import SERIAL, THREADS
+from ..gpu_turn import gpu_turn
 from ..kernels._fpenv import start_pool
 from ..gpu import gpu_available, human_bytes
 from ..asof import ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
@@ -988,7 +989,8 @@ def _free_batch_ptr(addr: Int):
     if addr == 0:
         return
     var p = _BatchP(unsafe_from_address=addr)
-    _ = p.take_pointee()
+    with gpu_turn():
+        _ = p.take_pointee()
     p.free()
 
 
@@ -1096,10 +1098,11 @@ def _loader_worker_entry(arg: Int) abi("C") -> Int:
             var b_ptr = 0
             var err_msg = String()
             try:
-                var batch = _produce_batch(st[].plan, st[].dec, st[].ctx, batch_anchors)
-                var mem = unsafe_alloc[LoaderBatch](1)
-                mem.unsafe_write(batch^)
-                b_ptr = Int(mem)
+                with gpu_turn(on_gpu(st[].ctx)):
+                    var batch = _produce_batch(st[].plan, st[].dec, st[].ctx, batch_anchors)
+                    var mem = unsafe_alloc[LoaderBatch](1)
+                    mem.unsafe_write(batch^)
+                    b_ptr = Int(mem)
             except e:
                 err_msg = String(e)
             _ = batch_anchors^
@@ -1748,20 +1751,26 @@ struct Loader(Movable):
         self._dec = dec^
         self._ctx = ctx
 
-    def __del__(deinit self):
+    def stop(mut self):
+        """Ends the loader's thread, when there is one, and waits for it: not to be called while holding a `gpu_turn`."""
         comptime if THREADS:
-            if not self._sync_mode and self._ring != 0:
+            if not self._sync_mode and self._ring != 0 and not self._joined:
                 var st = _RingP(unsafe_from_address=self._ring)
-                if not self._joined:
-                    _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
-                    st[].stop = True
-                    _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
-                    _ = external_call["pthread_mutex_unlock", c_int](st[].mutex)
-                    _ = external_call["pthread_join", c_int](self._tid, 0)
-                    self._joined = True
+                _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
+                st[].stop = True
+                _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
+                _ = external_call["pthread_mutex_unlock", c_int](st[].mutex)
+                _ = external_call["pthread_join", c_int](self._tid, 0)
+                self._joined = True
+
+    def __del__(deinit self):
+        self.stop()
+        if not self._sync_mode and self._ring != 0:
+            var st = _RingP(unsafe_from_address=self._ring)
+            with gpu_turn():
                 _ = st.take_pointee()
-                st.free()
-                self._ring = 0
+            st.free()
+            self._ring = 0
 
     def anchor_count(self) -> Int:
         return self._anchor_count
@@ -1839,10 +1848,11 @@ struct Loader(Movable):
             batch_anchors.append(self._perm[k])
         self._cons_cursor += 1
         try:
-            var batch = _produce_batch(self._plan, self._dec, self._ctx, batch_anchors)
-            _ = batch_anchors^
             var mem = unsafe_alloc[LoaderBatch](1)
-            mem.unsafe_write(batch^)
+            with gpu_turn(on_gpu(self._ctx)):
+                var batch = _produce_batch(self._plan, self._dec, self._ctx, batch_anchors)
+                mem.unsafe_write(batch^)
+            _ = batch_anchors^
             return Int(mem)
         except e:
             _ = batch_anchors^

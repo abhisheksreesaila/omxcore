@@ -31,6 +31,7 @@ from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
 from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
+from omxcore.gpu_turn import gpu_turn
 from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from std.os.path import isfile, isdir
@@ -153,6 +154,11 @@ def omx_gpu_available() abi("C") -> Int32:
 
 @export
 def omx_device_info(dst: Int, dst_bytes: Int) abi("C") -> Int:
+    with gpu_turn():
+        return _omx_device_info(dst, dst_bytes)
+
+
+def _omx_device_info(dst: Int, dst_bytes: Int) -> Int:
     """Copies GPU description ("<name> · <api>", or "" when no GPU) into dst; returns bytes needed including NUL."""
     return _device_info_impl(dst, dst_bytes)
 
@@ -197,16 +203,31 @@ def omx_scan_columns(s: Int) abi("C") -> Int:
 
 @export
 def omx_device_table_from_result(r: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_device_table_from_result(r, out_handle)
+
+
+def _omx_device_table_from_result(r: Int, out_handle: Int) -> Int32:
     return _device_table_from_result_impl(r, out_handle)
 
 
 @export
 def omx_device_table_from_scan(s: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_device_table_from_scan(s, out_handle)
+
+
+def _omx_device_table_from_scan(s: Int, out_handle: Int) -> Int32:
     return _device_table_from_scan_impl(s, out_handle)
 
 
 @export
 def omx_device_table_free(dt: Int) abi("C"):
+    with gpu_turn():
+        _omx_device_table_free(dt)
+
+
+def _omx_device_table_free(dt: Int):
     _device_table_free_impl(dt)
 
 
@@ -232,46 +253,91 @@ def omx_connect(out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_close(c: Int) abi("C"):
+    with gpu_turn():
+        _omx_close(c)
+
+
+def _omx_close(c: Int):
     _close_impl(c)
 
 
 @export
 def omx_conn_register_result(c: Int, name: Int, r: Int, pin: Int32) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_register_result(c, name, r, pin)
+
+
+def _omx_conn_register_result(c: Int, name: Int, r: Int, pin: Int32) -> Int32:
     return _conn_register_result_impl(c, name, r, pin)
 
 
 @export
 def omx_conn_register_scan(c: Int, name: Int, s: Int, pin: Int32) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_register_scan(c, name, s, pin)
+
+
+def _omx_conn_register_scan(c: Int, name: Int, s: Int, pin: Int32) -> Int32:
     return _conn_register_scan_impl(c, name, s, pin)
 
 
 @export
 def omx_conn_register_device_table(c: Int, name: Int, dt: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_register_device_table(c, name, dt)
+
+
+def _omx_conn_register_device_table(c: Int, name: Int, dt: Int) -> Int32:
     return _conn_register_device_table_impl(c, name, dt)
 
 
 @export
 def omx_conn_register_parquet(c: Int, name: Int, path: Int, pin: Int32) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_register_parquet(c, name, path, pin)
+
+
+def _omx_conn_register_parquet(c: Int, name: Int, path: Int, pin: Int32) -> Int32:
     return _conn_register_parquet_impl(c, name, path, pin)
 
 
 @export
 def omx_conn_register_arrow_stream(c: Int, name: Int, stream: Int, pin: Int32) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_register_arrow_stream(c, name, stream, pin)
+
+
+def _omx_conn_register_arrow_stream(c: Int, name: Int, stream: Int, pin: Int32) -> Int32:
     return _conn_register_arrow_stream_impl(c, name, stream, pin)
 
 
 @export
 def omx_conn_unregister(c: Int, name: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_unregister(c, name)
+
+
+def _omx_conn_unregister(c: Int, name: Int) -> Int32:
     return _conn_unregister_impl(c, name)
 
 
 @export
 def omx_conn_pin(c: Int, name: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_pin(c, name)
+
+
+def _omx_conn_pin(c: Int, name: Int) -> Int32:
     return _conn_pin_impl(c, name)
 
 
 @export
 def omx_conn_unpin(c: Int, name: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_conn_unpin(c, name)
+
+
+def _omx_conn_unpin(c: Int, name: Int) -> Int32:
     return _conn_unpin_impl(c, name)
 
 
@@ -282,11 +348,21 @@ def omx_conn_is_pinned(c: Int, name: Int) abi("C") -> Int32:
 
 @export
 def omx_conn_sql(c: Int, query: Int, device: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_conn_sql(c, query, device, out_handle)
+
+
+def _omx_conn_sql(c: Int, query: Int, device: Int, out_handle: Int) -> Int32:
     return _conn_sql_impl(c, query, 0, 0, 0, device, out_handle, "omx_conn_sql")
 
 
 @export
 def omx_conn_sql_params(c: Int, query: Int, params: Int, param_lens: Int, n_params: Int, device: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_conn_sql_params(c, query, params, param_lens, n_params, device, out_handle)
+
+
+def _omx_conn_sql_params(c: Int, query: Int, params: Int, param_lens: Int, n_params: Int, device: Int, out_handle: Int) -> Int32:
     return _conn_sql_impl(c, query, params, param_lens, n_params, device, out_handle, "omx_conn_sql_params")
 
 
@@ -332,6 +408,11 @@ def omx_vec_create(dim: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_vec_free(h: Int) abi("C"):
+    with gpu_turn():
+        _omx_vec_free(h)
+
+
+def _omx_vec_free(h: Int):
     if h == 0:
         return
     var p = _VecP(unsafe_from_address=h)
@@ -415,6 +496,11 @@ def omx_vec_on_gpu(h: Int) abi("C") -> Int32:
 
 @export
 def omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_vec_add_rows(h, vectors, n, groups)
+
+
+def _omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) -> Int32:
     """Copy n rows of dim float32 (row-major) and, when `groups` is not NULL, n int64 group ids."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_add_rows: NULL handle")
@@ -456,6 +542,11 @@ def omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) abi("C") -> Int3
 
 @export
 def omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int, groups: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_vec_add_rows_device(h, vectors_device, device_id, n, groups)
+
+
+def _omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int, groups: Int) -> Int32:
     """F-245: copy n rows of dim float32 directly from GPU memory (`vectors_device` on `device_id` 0) with no host round trip."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_add_rows_device: NULL handle")
@@ -496,6 +587,11 @@ def omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int,
 
 @export
 def omx_vec_build(h: Int, use_gpu: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_vec_build(h, use_gpu)
+
+
+def _omx_vec_build(h: Int, use_gpu: Int) -> Int32:
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_build: NULL handle")
     var v = _VecP(unsafe_from_address=h)
@@ -536,6 +632,12 @@ def omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) abi("C") -> In
 @export
 def omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, keep_bytes: Int, exclude: Int, n_exclude: Int,
                    device: Int, out_ids: Int, out_scores: Int, out_count: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_vec_search(h, q, q_len, k, unit, keep, keep_bytes, exclude, n_exclude, device, out_ids, out_scores, out_count)
+
+
+def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, keep_bytes: Int, exclude: Int, n_exclude: Int,
+                   device: Int, out_ids: Int, out_scores: Int, out_count: Int) -> Int32:
     """The top k, best first: ids (rows for OMX_VEC_ROWS, groups otherwise) into out_ids[k], scores into out_scores[k],
     how many into *out_count (fewer than k when fewer pass the filters)."""
     if h == 0:
@@ -611,6 +713,11 @@ comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
 
 @export
 def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_video_open(path, out_handle)
+
+
+def _omx_video_open(path: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_video_open: out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
@@ -638,6 +745,11 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_video_free(h: Int) abi("C"):
+    with gpu_turn():
+        _omx_video_free(h)
+
+
+def _omx_video_free(h: Int):
     if h == 0:
         return
     var p = _DecP(unsafe_from_address=h)
@@ -747,6 +859,11 @@ def _size_changed(d: _DecP, h0: Int, w0: Int) -> Int32:
 
 @export
 def omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_video_frames(h, times, n, dst, dst_bytes)
+
+
+def _omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) -> Int32:
     """The frame played at each time (seconds in the file), as uint8 (n, 3, H, W) planar RGB copied into the caller's
     host buffer of dst_bytes (at least n * 3 * height * width at the size read before the call). When the call learns
     that the pictures are another size than the file states, nothing is copied and it is OMX_E_ARG ("picture size
@@ -805,6 +922,11 @@ def _device_frames(d: _DecP, var buf: DeviceBuffer[DType.uint8], n: Int, out_han
 
 @export
 def omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_video_frames_device(h, times, n, out_handle)
+
+
+def _omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) -> Int32:
     """As omx_video_frames, the frames left in device memory: *out gets an omx_frames handle (free with omx_frames_free).
     The shape is the handle's own, so a file whose pictures are another size than it states needs no retry by the
     caller: the call learns the real size, checks the output still fits the device, and asks once more."""
@@ -876,6 +998,11 @@ def omx_frames_device_id(f: Int) abi("C") -> Int:
 
 @export
 def omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_frames_copy_to_host(f, dst, dst_bytes)
+
+
+def _omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) -> Int32:
     if f == 0:
         return _set_error(OMX_E_HANDLE, "omx_frames_copy_to_host: NULL handle")
     var fr = _FramesP(unsafe_from_address=f)
@@ -893,6 +1020,11 @@ def omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
 
 @export
 def omx_frames_free(f: Int) abi("C"):
+    with gpu_turn():
+        _omx_frames_free(f)
+
+
+def _omx_frames_free(f: Int):
     if f == 0:
         return
     var p = _FramesP(unsafe_from_address=f)
@@ -978,6 +1110,11 @@ def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_dataset_free(h: Int) abi("C"):
+    with gpu_turn():
+        _omx_dataset_free(h)
+
+
+def _omx_dataset_free(h: Int):
     _free_box[_Dataset](h)
 
 
@@ -1123,12 +1260,22 @@ def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params
 
 @export
 def omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_sql(h, query, params, param_lens, n_params, out_handle)
+
+
+def _omx_dataset_sql(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, out_handle: Int) -> Int32:
     """Runs one SQL query over the dataset's tables. `params`: the `?` vectors, float32, one after the other; `param_lens[i]` floats each."""
     return _dataset_sql_impl(h, query, params, param_lens, n_params, -1, out_handle, "omx_dataset_sql")
 
 
 @export
 def omx_dataset_sql_device(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, device: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_dataset_sql_device(h, query, params, param_lens, n_params, device, out_handle)
+
+
+def _omx_dataset_sql_device(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, device: Int, out_handle: Int) -> Int32:
     """F-249: `omx_dataset_sql` with explicit `device` (`OMX_DEVICE_AUTO` / `_CPU` / `_GPU`)."""
     return _dataset_sql_impl(h, query, params, param_lens, n_params, device, out_handle, "omx_dataset_sql_device")
 
@@ -1196,6 +1343,12 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
 @export
 def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
             out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_sql(query, table_names, tables, n_tables, params, param_lens, n_params, out_handle)
+
+
+def _omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
+            out_handle: Int) -> Int32:
     """F-245: runs one SQL query over `n_tables` named result tables and/or Parquet / CSV / TSV files named in FROM / JOIN."""
     return _sql_impl(query, table_names, tables, n_tables, params, param_lens, n_params, -1, out_handle, "omx_sql")
 
@@ -1203,6 +1356,12 @@ def omx_sql(query: Int, table_names: Int, tables: Int, n_tables: Int, params: In
 @export
 def omx_sql_device(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
                    device: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_sql_device(query, table_names, tables, n_tables, params, param_lens, n_params, device, out_handle)
+
+
+def _omx_sql_device(query: Int, table_names: Int, tables: Int, n_tables: Int, params: Int, param_lens: Int, n_params: Int,
+                   device: Int, out_handle: Int) -> Int32:
     """F-249: `omx_sql` with explicit `device` (`OMX_DEVICE_AUTO` / `_CPU` / `_GPU`)."""
     return _sql_impl(query, table_names, tables, n_tables, params, param_lens, n_params, device, out_handle, "omx_sql_device")
 
@@ -1245,6 +1404,13 @@ def _read_c_deltas_and_cols(deltas_sec: Int, n_deltas: Int, columns: Int, n_colu
 def omx_dataset_windows(h: Int, deltas_sec: Int, n_deltas: Int, columns: Int, n_columns: Int, anchors: Int,
                         by_col: Int, time_col: Int, tolerance_sec: Float64, direction: Int, device: Int,
                         out_handle: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_dataset_windows(h, deltas_sec, n_deltas, columns, n_columns, anchors, by_col, time_col, tolerance_sec, direction, device, out_handle)
+
+
+def _omx_dataset_windows(h: Int, deltas_sec: Int, n_deltas: Int, columns: Int, n_columns: Int, anchors: Int,
+                        by_col: Int, time_col: Int, tolerance_sec: Float64, direction: Int, device: Int,
+                        out_handle: Int) -> Int32:
     """F-249: episode-clamped `delta_timestamps` horizon gather over `d`'s `frames` table."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_windows: out is NULL")
@@ -1280,6 +1446,13 @@ def omx_dataset_windows(h: Int, deltas_sec: Int, n_deltas: Int, columns: Int, n_
 def omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int, by_col: Int, time_col: Int,
                      columns: Int, n_columns: Int, tolerance_sec: Float64, direction: Int, device: Int,
                      out_handle: Int) abi("C") -> Int32:
+    with gpu_turn(device != 0):
+        return _omx_asof_windows(source, anchors, deltas_sec, n_deltas, by_col, time_col, columns, n_columns, tolerance_sec, direction, device, out_handle)
+
+
+def _omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int, by_col: Int, time_col: Int,
+                     columns: Int, n_columns: Int, tolerance_sec: Float64, direction: Int, device: Int,
+                     out_handle: Int) -> Int32:
     """F-249: episode-clamped `delta_timestamps` horizon gather over arbitrary `omx_result` tables."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_asof_windows: out is NULL")
@@ -1340,12 +1513,22 @@ def omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int, 
 
 @export
 def omx_dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_frames(h, camera, episodes, times, n, dst, dst_bytes)
+
+
+def _omx_dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) -> Int32:
     """Frames for n (episode, seconds) rows from one camera, uint8 (n, 3, H, W) into the caller's host buffer."""
     return _dataset_frames(h, camera, episodes, times, n, dst, dst_bytes, 0, "omx_dataset_frames")
 
 
 @export
 def omx_dataset_frames_device(h: Int, camera: Int, episodes: Int, times: Int, n: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_frames_device(h, camera, episodes, times, n, out_handle)
+
+
+def _omx_dataset_frames_device(h: Int, camera: Int, episodes: Int, times: Int, n: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_frames_device: out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
@@ -1354,6 +1537,11 @@ def omx_dataset_frames_device(h: Int, camera: Int, episodes: Int, times: Int, n:
 
 @export
 def omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_frame_size(h, camera, episode, out2)
+
+
+def _omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) -> Int32:
     """out2[2] = height, width of `camera`'s frames of `episode` (opens, and keeps, that episode's decoder)."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_dataset_frame_size: NULL handle")
@@ -1942,6 +2130,11 @@ def omx_index_open(path: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_index_free(h: Int) abi("C"):
+    with gpu_turn():
+        _omx_index_free(h)
+
+
+def _omx_index_free(h: Int):
     _free_box[_Index](h)
 
 
@@ -2032,6 +2225,11 @@ def omx_index_check_embedder(h: Int, info: Int) abi("C") -> Int32:
 
 @export
 def omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, vectors: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_index_add(h, d, dataset, episodes, t, n, vectors)
+
+
+def _omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, vectors: Int) -> Int32:
     """Appends n moments of dataset d (named `dataset`, NULL: the dataset's folder name): episodes[i] at t[i] seconds, vector i
     (dim float32, row-major; all copied)."""
     if h == 0 or d == 0:
@@ -2061,6 +2259,12 @@ def omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, v
 @export
 def omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, vectors_device: Int,
                          device_id: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_index_add_device(h, d, dataset, episodes, t, n, vectors_device, device_id)
+
+
+def _omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, vectors_device: Int,
+                         device_id: Int) -> Int32:
     """F-245: appends n moments of dataset d whose vectors already sit on the GPU (`vectors_device` on `device_id` 0), keeping them
     on the GPU with no host round trip."""
     if h == 0 or d == 0:
@@ -2111,6 +2315,11 @@ def omx_index_table(h: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_index_search(h: Int, query: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_index_search(h, query, out_handle)
+
+
+def _omx_index_search(h: Int, query: Int, out_handle: Int) -> Int32:
     """The top k as a result: dataset, episode, task, robot, score, row (+ t for OMX_UNIT_MOMENT), best first."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_index_search: out is NULL")
@@ -2181,6 +2390,11 @@ def omx_index_search(h: Int, query: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_dataset_attach_index(d: Int, h: Int, dataset: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_attach_index(d, h, dataset)
+
+
+def _omx_dataset_attach_index(d: Int, h: Int, dataset: Int) -> Int32:
     """Registers the index's moments of this dataset (named `dataset` in the index; NULL: the dataset's folder name) as SQL table
     `moments` of d (a copy of those rows: the index may be freed after). h NULL detaches (drops the table)."""
     if d == 0:
@@ -2285,6 +2499,11 @@ def omx_plugin_registry_json() abi("C") -> Int:
 
 @export
 def omx_dataset_set_decoder(h: Int, name: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_set_decoder(h, name)
+
+
+def _omx_dataset_set_decoder(h: Int, name: Int) -> Int32:
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_dataset_set_decoder: NULL handle")
     if name == 0:
@@ -2298,6 +2517,11 @@ def omx_dataset_set_decoder(h: Int, name: Int) abi("C") -> Int32:
 
 @export
 def omx_video_open_with(path: Int, decoder: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_video_open_with(path, decoder, out_handle)
+
+
+def _omx_video_open_with(path: Int, decoder: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_video_open_with: out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
@@ -2400,6 +2624,11 @@ def _write_stats(stats: Int, s: _EmbedStats):
 
 @export
 def omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_dataset_embed(h, embedder, opts, into, stats)
+
+
+def _omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) -> Int32:
     """Embeds d's moments with the registered embedder `embedder` into *into (a new index recording it when *into is NULL; the
     same model otherwise, OMX_E_MISMATCH when not). Nothing is added, and *into stays as it was, on an error."""
     if h == 0:
@@ -2882,6 +3111,11 @@ def _loader_options(opts: Int, mut o: _LoaderOptions) -> Int32:
 
 @export
 def omx_loader_create(h: Int, opts: Int, out_handle: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_loader_create(h, opts, out_handle)
+
+
+def _omx_loader_create(h: Int, opts: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_loader_create: out is NULL")
     _I64(unsafe_from_address=out_handle)[] = 0
@@ -2906,7 +3140,9 @@ def omx_loader_create(h: Int, opts: Int, out_handle: Int) abi("C") -> Int32:
 def omx_loader_free(l: Int) abi("C"):
     if l == 0:
         return
-    _free_box[_Loader](l)
+    _LoaderP(unsafe_from_address=l)[].loader.stop()        # its thread first: it may be waiting for the turn on the GPU
+    with gpu_turn():
+        _free_box[_Loader](l)
 
 
 @export
@@ -2982,6 +3218,11 @@ def omx_loader_next(l: Int, out_handle: Int) abi("C") -> Int32:
 
 @export
 def omx_batch_free(b: Int) abi("C"):
+    with gpu_turn():
+        _omx_batch_free(b)
+
+
+def _omx_batch_free(b: Int):
     if b == 0:
         return
     _free_box[_Batch](b)
@@ -3092,6 +3333,11 @@ def omx_batch_tensor_shape(b: Int, i: Int, out_dims: Int, max_dims: Int) abi("C"
 
 @export
 def omx_batch_tensor_copy_to_host(b: Int, i: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
+    with gpu_turn():
+        return _omx_batch_tensor_copy_to_host(b, i, dst, dst_bytes)
+
+
+def _omx_batch_tensor_copy_to_host(b: Int, i: Int, dst: Int, dst_bytes: Int) -> Int32:
     var rc = _check_batch_tensor(b, i, "omx_batch_tensor_copy_to_host")
     if rc != OMX_OK:
         return rc

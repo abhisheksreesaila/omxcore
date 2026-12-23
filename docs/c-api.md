@@ -92,7 +92,9 @@ interface when it is native.
   are yours, sized as the header says. A handle is yours until its `omx_*_free`, called once; `omx_*_free(NULL)` does
   nothing.
 - **Threads.** A handle is not locked: use each handle from one thread at a time. Different handles can be used
-  from different threads at once (the C test searches two indexes from two threads). The last error is per thread.
+  from different threads at once (the C test searches two indexes from two threads). The last error is per thread. On a Mac
+  the calls that may use the GPU take turns, because Metal through MAX cannot be shared by threads (F-280): a callback of yours that
+  runs inside such a call (an embedder) must not wait for another thread that calls the engine.
 - **Integers** are `int64_t` (counts, ids, k, flags); statuses are `int32_t`.
 - **Values** are not checked in an index without a normalised embedder: a row holding NaN or infinity is accepted.
   A row whose score is NaN or -infinity is never an answer; one that scores +infinity ranks first, as in SQL. Other rows of
