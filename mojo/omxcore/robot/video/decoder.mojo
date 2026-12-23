@@ -949,7 +949,7 @@ def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String],
         with ctx.push_context():
             for j in work:
                 if _decoder_at(j.addr)[].busy():
-                    _ = _decoder_at(j.addr)[]._n()[].abandon()
+                    _ = _decoder_at(j.addr)[]._n()[].abandon(failed=False)
         raise e^
     return stop
 

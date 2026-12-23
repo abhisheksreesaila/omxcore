@@ -290,7 +290,7 @@ def main():
         payload["datasets"].append({"dataset": ds, "plan": cfg, "checks": checks, "results": res})
     payload["state_after"] = C.machine_state()
     notes += ["every run opens the dataset afresh; ms = median (min-max) over repeats after one warm-up run",
-              "both sides open the dataset and its video decoders in every run; torchcodec opens in approximate mode (no scan of the file)",
+              "every side opens the dataset and its video decoders in every run (stack_pynv: below); torchcodec opens in approximate mode (no scan of the file)",
               "stack_pynv: the stack with PyNvVideoCodec 3's MultiVideoDecoder for the decode; its decoder object is kept for the process (making one takes ~2 s)",
               "export: the engine's Dataset.export (F-229) vs tests/reference/robot_ref/exporter.py for the stack; their data Parquet checked equal",
               "engine search: the index reads the vectors from GPU memory (VectorIndex.add_rows takes the CUDA tensor)"]

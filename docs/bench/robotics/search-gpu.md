@@ -3,7 +3,7 @@
 Run 2026-12-22 23:01:15 on NVIDIA L4, 23034 MiB, 580.82.07, 3, 16; engine 22f8b6ee (lib 3778d1a11499).
 
 Machine before: load [1.57, 3.89, 2.75], GPU 0, 0, 23034, 34, 210, 13.06, GPU processes []; quiet: quiet.
-Machine after: load [1.35, 3.54, 2.68], GPU 4, 0, 23034, 38, 2040, 31.37.
+Machine after: load [1.32, 1.56, 1.93], GPU 0, 0, 23034, 43, 210, 17.22.
 
 Versions: numpy 2.2.6, pyarrow 26.0.1, torch 2.15.0+cu132, torchcodec 0.17.0+cu130, av 15.1.0, PyNvVideoCodec 3.0.0, nvidia.dali 2.4.0, faiss 1.14.1, lancedb 0.41.0, duckdb 1.5.6, polars 1.34.0, lerobot 0.7.0, torch.cuda 13.2
 

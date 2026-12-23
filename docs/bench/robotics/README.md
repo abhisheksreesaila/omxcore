@@ -146,7 +146,7 @@ first one, which also has LanceDB and FAISS on the CPU (not raced again).
   bitmap from the host with each query and skip the rows it rules out.
 - By example (ranking episodes by their mean vector) FAISS leads on the three smaller pools, by 0.03 to 0.08 ms.
 - The two losses to torch come from a size rule (from how many scores on a shortcut replaces a full sort) measured on an RTX 3090. The L4 would switch
-  earlier: with the shortcut on, the same two cases were 6% and 2% slower than torch in a race an hour before (engine 6f32912).
+  earlier: with the shortcut on, the same two cases were 6% and 2% slower than torch in a race an hour before (engine 6f32912; its tables are not kept here).
 - On the CPU we were ahead of FAISS in all 28 cases of the first race, 1.1 to 6.8 times. Our CPU path beats our GPU path in one case (by example, 1M x 64).
 - Asked through SQL, a filtered GPU search costs 1.4 to 4.2 times the native call (F-273): the WHERE runs on the CPU for every query.
 - Building our GPU index takes 0.7 to 2.0 times torch's setup (up to 7.2 times before). It is outside the query times.

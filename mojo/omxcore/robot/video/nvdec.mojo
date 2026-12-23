@@ -727,9 +727,11 @@ struct VideoDecoder(Movable):
         return self._at >= 0
 
     def start(mut self, var want: Wanted, slots: List[Int], dst: Int, dst_len: Int, w: Int, h: Int) raises:
-        """Begin a batch: the frame of request i (`want`, from `want_frames`) goes to slot `slots[i]` of the device memory `dst`
+        """Begin a batch (one at a time a decoder): the frame of request i (`want`, from `want_frames`) goes to slot `slots[i]` of the device memory `dst`
         (`dst_len` bytes of 3 x h x w frames), which must live until the batch ends. Then `step` until it returns False. Between two
         steps other decoders can be stepped (`frames_side_by_side`): the card decodes meanwhile. The CUDA context is current for both."""
+        if self.busy():
+            raise fail(OMX_E_ARG, "video: `" + self.video.path + "` is already in the middle of a batch")
         var st = self._state()
         st[].resized = False
         for k in range(len(want.slot)):
@@ -753,6 +755,8 @@ struct VideoDecoder(Movable):
 
     def step(mut self) raises -> Bool:
         """Send the next sample of the batch, or finish it: False when every frame is in place (or on its way there on `ctx`'s stream)."""
+        if not self.busy():
+            return False
         var st = self._state()
         var k = self._at
         try:
@@ -784,11 +788,12 @@ struct VideoDecoder(Movable):
             raise fail(OMX_E_FAILED, "video: " + String(missing) + " of " + String(n) + " frames were not produced by the decoder")
         return False
 
-    def abandon(mut self) -> String:
+    def abandon(mut self, failed: Bool = True) -> String:
         """Give up the batch under way and leave nothing behind: no picture mapped, no wanted list, a fresh parser for the next batch.
+        `failed`: this file's own batch went wrong, so its decoder is not handed on; False when another file's did.
         Returns what to add to the batch's error when the parser could not be made."""
         var st = self._state()
-        st[].broken = st[].broken or not st[].resized
+        st[].broken = st[].broken or (failed and not st[].resized)
         self._end()
         _ = _unmap_all(st)
         st[].err = String()

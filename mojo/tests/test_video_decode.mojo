@@ -2,7 +2,7 @@
 # checks what needs no Python: the conversion kernel against the formula on the CPU, the demuxer's sample table for a
 # known file, and that every route to a frame (one batch, one time at a time, out of order, repeated, dense forward
 # decoding) gives the same bytes. Skips cleanly without the LeRobot file in the Hugging Face cache or without NVDEC.
-from std.os import getenv
+from std.os import getenv, listdir
 from std.os.path import exists
 from std.math import ceildiv
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -180,11 +180,13 @@ struct Counting(DecoderSource):
     var open: OpenDecoders
     var limit: Int
     var most: Int                # with the one about to start
+    var midway: Int              # the most that had sent samples of their batch and not finished it, at such a moment
 
     def __init__(out self, limit: Int):
         self.open = OpenDecoders(limit)
         self.limit = limit
         self.most = 0
+        self.midway = 0
 
     def busy(self) -> Int:
         var n = 0
@@ -194,6 +196,10 @@ struct Counting(DecoderSource):
 
     def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
         self.most = max(self.most, self.busy() + 1)
+        var midway = 0
+        for a in self.open._dec:
+            midway += Int(UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[]._n()[]._at > 0)
+        self.midway = max(self.midway, midway)
         var d = self.open.find(path, part)
         if d:
             return d.value()
@@ -236,6 +242,8 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
             expect(frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, c[0]) == 6, "side by side: every file done")
             expect(_same(_host(ctx, buf, len(at) * size), want), "side by side: the frames of one decoder alone")
         expect(c[2] == 0 or src.most == c[2], "side by side: " + String(src.most) + " decoders at work together, not " + String(c[2]))
+        # three at a time, six files: when the fourth starts, the other two are midway (one after another, neither has begun)
+        expect(c[1] != 3 or src.midway == 2, "side by side: " + String(src.midway) + " decoders midway when another starts")
         expect(src.busy() == 0 and len(src.open) <= c[1], "side by side: none left at work, no more kept than allowed")
 
     # one long file: parts on several decoders, cut at keyframes (no picture is decoded twice), rows in any order
@@ -277,6 +285,89 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
     print("ok side by side (", src.open.made(), "decoders made )")
 
 
+def test_different_files(so100: String, ctx: DeviceContext) raises:
+    """F-269: files with pictures of their own side by side (each frame from its file), two files on four engines split as well, and a
+    file that fails while the others have pictures mapped: nothing stays at work and their decoders are handed on, not made again."""
+    var hub = getenv("HOME") + "/.cache/huggingface/hub/datasets--lerobot--libero/snapshots"
+    var names = List[String]()
+    if exists(hub):
+        for snap in listdir(hub):
+            for i in range(6):
+                var p = hub + "/" + String(snap) + "/videos/observation.images.image/chunk-000/file-00" + String(i) + ".mp4"
+                if exists(p):
+                    names.append(p)
+            break
+    if len(names) < 6:
+        print("skip different files: LIBERO's videos are not in the Hugging Face cache")
+        return
+    comptime H = 256
+    comptime W = 256
+    var size = 3 * H * W
+    var which = List[Int]()
+    var at = List[Float64]()
+    for i in range(6 * 40):
+        which.append((i * 5) % 6)
+        at.append(Float64((i * 37) % 700) / 10.0 + 0.01)
+    var want = List[List[UInt8]]()                         # per file, its rows in order, from a decoder alone
+    for f in range(6):
+        var ts = List[Float64]()
+        for i in range(len(at)):
+            if which[i] == f:
+                ts.append(at[i])
+        want.append(_host(ctx, decode_frames(names[f], ts, ctx), len(ts) * size))
+    var files = (names.copy(), which.copy())
+    var src = Counting(3)
+    var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+    expect(frames_side_by_side(src, files, at, "cam", H, W, buf, ctx, 4) == 6, "different files: all done")
+    var got = _host(ctx, buf, len(at) * size)
+    var seen = List[Int](length=6, fill=0)
+    for i in range(len(at)):
+        var f = which[i]
+        expect(_same(_frame(got, i, size), _frame(want[f], seen[f], size)), "different files: row " + String(i) + " is from its own file")
+        seen[f] += 1
+
+    # two files on four engines: two parts each
+    var two = List[Int]()
+    var ts = List[Float64]()
+    for i in range(2 * 150):
+        two.append(i % 2)
+        ts.append(Float64((i * 7) % 300) / 10.0 + 0.01)
+    var pair: List[String] = [names[0], names[1]]
+    var pairs = (pair^, two^)
+    var one = Counting(16)
+    var single = ctx.enqueue_create_buffer[DType.uint8](len(ts) * size)
+    _ = frames_side_by_side(one, pairs, ts, "cam", H, W, single, ctx, 1)
+    var split = Counting(16)
+    var parts = ctx.enqueue_create_buffer[DType.uint8](len(ts) * size)
+    _ = frames_side_by_side(split, pairs, ts, "cam", H, W, parts, ctx, 4)
+    expect(one.most == 1 and split.most == 4 and len(split.open) == 4, "two files on four engines: four at work, " + String(split.most))
+    expect(_same(_host(ctx, single, len(ts) * size), _host(ctx, parts, len(ts) * size)), "two files on four engines: the same frames")
+
+    # the first file is short; the fourth, which starts when it ends, has pictures of another size: the second and third are midway
+    var mixed: List[String] = [names[0], names[1], names[2], so100]
+    var rows: List[Int] = [0, 3]
+    var mt: List[Float64] = [0.01, 0.51]
+    for i in range(200):
+        rows.append(1 + i % 2)
+        mt.append(Float64(i) / 10.0 + 0.01)
+    var bad = Counting(3)
+    var room = ctx.enqueue_create_buffer[DType.uint8](len(mt) * size)
+    var refused = False
+    try:
+        _ = frames_side_by_side(bad, (mixed^, rows^), mt, "cam", H, W, room, ctx, 4)
+    except e:
+        refused = "another size" in String(e)
+    expect(refused and bad.busy() == 0, "a file of another size: refused, nothing left at work")
+    expect(bad.midway == 2, "a file of another size: the other two were midway, not " + String(bad.midway))
+    var made = bad.open.made()
+    var later: List[String] = [names[3], names[4]]
+    var lw: List[Int] = [0, 1]
+    var lt: List[Float64] = [1.01, 2.01]
+    _ = frames_side_by_side(bad, (later^, lw^), lt, "cam", H, W, room, ctx, 4)
+    expect(bad.open.made() == made, "the decoders of the files that did not fail are handed on (" + String(bad.open.made() - made) + " made again)")
+    print("ok different files side by side")
+
+
 def main() raises:
     var path = _so100()
     if not exists(path):
@@ -290,3 +381,4 @@ def main() raises:
     test_kernel(ctx)
     test_decode(path, ctx)
     test_side_by_side(path, ctx)
+    test_different_files(path, ctx)
