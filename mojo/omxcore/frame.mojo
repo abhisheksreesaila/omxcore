@@ -1276,9 +1276,12 @@ def _perm_run(mut spill: Optional[SpillSort], mut keys: List[Int64], mut rows: L
 comptime JOB_SORT_STEP = 1 << 20      # F-175: elements a sort handles between two cancel checks (and one progress add)
 
 
+comptime SMALL_SORT_ROWS = 32_768      # F-271: fewer rows than this sort by 8-bit digits
+
+
 def _radix_order_job(keys: List[Int64], rows: List[Int], descending: Bool, job: JobCtl) raises -> List[Int]:
-    """`rows` ordered by `keys` (same length), stable. LSD radix sort, 16 bits a pass, only the passes the keys'
-    range needs; descending flips the keys, so equal keys still keep their order."""
+    """`rows` ordered by `keys` (same length), stable. LSD radix sort, 16 bits a pass (8 for few rows, where
+    65,536 counts would cost more than the rows: F-271), only the passes the keys' range needs; descending flips the keys, so equal keys still keep their order."""
     var n = len(keys)
     var u = List[UInt64](length=n, fill=0)
     var lo = UInt64.MAX
@@ -1300,34 +1303,37 @@ def _radix_order_job(keys: List[Int64], rows: List[Int], descending: Bool, job: 
     var span = hi - lo if n > 0 else UInt64(0)
     var u2 = List[UInt64](length=n, fill=0)
     var i2 = List[Int](length=n, fill=0)
-    var counts = List[Int](length=65537, fill=0)
+    var bits = 8 if n < SMALL_SORT_ROWS else 16
+    var digits = 1 << bits
+    var mask = UInt64(digits - 1)
+    var counts = List[Int](length=digits + 1, fill=0)
     var shift = 0
     var passes = 0
-    while passes < 4 and (span >> UInt64(16 * passes)) != 0:
+    while passes < 64 // bits and (span >> UInt64(bits * passes)) != 0:
         passes += 1
     job.add_total(2 * n * passes)
     while shift < 64 and (span >> UInt64(shift)) != 0:
-        for d in range(65537):
+        for d in range(digits + 1):
             counts[d] = 0
         for i in range(n):
             if i & (JOB_SORT_STEP - 1) == 0:
                 job.check()
                 job.advance(min(JOB_SORT_STEP, n - i))
-            counts[Int((u[i] >> UInt64(shift)) & 0xFFFF) + 1] += 1
-        for d in range(65536):
+            counts[Int((u[i] >> UInt64(shift)) & mask) + 1] += 1
+        for d in range(digits):
             counts[d + 1] += counts[d]
         for i in range(n):
             if i & (JOB_SORT_STEP - 1) == 0:
                 job.check()
                 job.advance(min(JOB_SORT_STEP, n - i))
-            var d = Int((u[i] >> UInt64(shift)) & 0xFFFF)
+            var d = Int((u[i] >> UInt64(shift)) & mask)
             var at = counts[d]
             counts[d] = at + 1
             u2[at] = u[i]
             i2[at] = idx[i]
         swap(u, u2)
         swap(idx, i2)
-        shift += 16
+        shift += bits
     return idx^
 
 

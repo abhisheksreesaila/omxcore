@@ -54,16 +54,22 @@ def _sub(src: Span[UInt8, _], a: Int, b: Int) -> String:
 
 
 def upper_ascii(s: String) -> String:
-    var out = String()
-    for b in s.as_bytes():
-        out += chr(Int(b - 32)) if UInt8(97) <= b <= UInt8(122) else chr(Int(b))
+    """`s` with its ASCII letters in upper case, every other byte as it is (names are compared this way many times a statement: F-271)."""
+    var out = s.copy()
+    var p = out.unsafe_ptr_mut()
+    for i in range(out.byte_length()):
+        if UInt8(97) <= p[i] <= UInt8(122):
+            p[i] -= 32
     return out^
 
 
 def lower_ascii(s: String) -> String:
-    var out = String()
-    for b in s.as_bytes():
-        out += chr(Int(b + 32)) if UInt8(65) <= b <= UInt8(90) else chr(Int(b))
+    """`s` with its ASCII letters in lower case, every other byte as it is (names are compared this way many times a statement: F-271)."""
+    var out = s.copy()
+    var p = out.unsafe_ptr_mut()
+    for i in range(out.byte_length()):
+        if UInt8(65) <= p[i] <= UInt8(90):
+            p[i] += 32
     return out^
 
 
