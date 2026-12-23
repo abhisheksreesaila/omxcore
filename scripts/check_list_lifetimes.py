@@ -327,8 +327,7 @@ def check(path):
                 if u is None:
                     continue
                 deep = min(deep, len(cbody[u[0]]) - len(cbody[u[0]].lstrip()))
-                between = "\n".join(cbody[at + 1:u[0]])
-                if used_in(name, between):         # (the general rule below judges it)
+                if replaced_between(cbody, name, at, u[0]):      # (the general rule below reports it)
                     continue
                 later = after_call(cbody, *u)
             for line in later.split("\n"):

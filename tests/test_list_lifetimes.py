@@ -264,6 +264,9 @@ def run():
 
 for _name, _call in {"its address held in a variable": """        var p = Int(cs.unsafe_ptr())
         ctx.enqueue_function[k](p, Int64(8), grid_dim=1)
+""", "its address held in a variable, its length read before the call": """        var p = Int(cs.unsafe_ptr())
+        var n = len(cs)
+        ctx.enqueue_function[k](p, Int64(n), grid_dim=1)
 """, "a branch that returns in between": """        ctx.enqueue_function[k](Int(cs.unsafe_ptr()), grid_dim=1)
         if tiles == 7:
             return 0
