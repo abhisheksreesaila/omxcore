@@ -486,7 +486,7 @@ Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-191, F-231 · Touches: mojo/cl
 
 ## F-253 Apple `VideoToolbox` hardware decoder plugin (`plugins/videotoolbox/`) [todo]
 Brief: docs/briefs/robotics-gpu-v2.md; docs/briefs/data-plane-proofs.md item 4a (approved 2026-12-21) · Needs: F-240 · Touches: new plugins/videotoolbox/ · Runs on the M4 over SSH (the pixi `robotics` env is linux-64 only: the Mac needs its own)
-- [ ] the codecs the M4's hardware decodes are checked on the machine (VTIsHardwareDecodeSupported), not assumed; pictures go back as host planes under today's contract
+- [ ] the codecs the M4's hardware decodes are checked on the machine (VTIsHardwareDecodeSupported), not assumed (2026-12-23, macOS 27.2: H.264, HEVC and AV1 yes, VP9 no); pictures go back as host planes under today's contract
 - [ ] `ds.decode` and the loader use it on the M4; F-232's decode cases rerun on the M4, the host hand-off stated beside the numbers
 - [ ] first slice, before the plugin (touches mojo/omxcore/robot/video/convert.mojo, decoder.mojo): the YUV to RGB kernels write on Metal. They build pointers from integers with no address space, which Metal treats as thread-private and drops silently (docs/lessons.md 2026-10-25); a test on the M4 with known planes proves the bytes arrive, NVIDIA results unchanged
 - [ ] same slice: H.264 / HEVC colour (matrix, range) reaches a plugin's conversion. `stream_colour` (av1.mojo) reads AV1 only, so a full-range or BT.709 H.264 file would convert with the defaults
