@@ -2587,14 +2587,19 @@ Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/
 ## F-275 decoders sometimes land on half of the card's engines [todo] (found 2026-12-23 by F-269's L4 runs)
 Needs: F-269 · Touches: mojo/omxcore/robot/video/decoder.mojo, dataset.mojo
 Evidence (L4, mojo/tools/decode_side.mojo): dense LIBERO takes 17 ms, or 34, what two of four engines give, and stays so while the decoders live. 2 of 12 fresh processes had it, 0 of 12 openings one after another in one process; in the first sweep, with other numbers of sessions opened and closed in between, most of the LIBERO runs (many files) did and none of the 12 SO-100 runs (one file). The whole-flow race's LIBERO decode: 1,266 to 2,340 ms. The driver places a session and its interface has no choice of engine. Not the reopening itself, as first thought.
+More evidence (F-276, L4, a loader keeping 16 decoders over 36 files): it also changes from epoch to epoch within one process: LIBERO in order 406 to 854 ms, shuffled 711 to 949, the same shuffled spread before F-276; one file (SO-100) varies less, and on a 3090 (one engine) nothing varies. Guess to test: which of the 16 kept decoders a batch gets differs by epoch, and with it how many engines are at work.
 - [ ] find what decides it (load on the card at that moment, order and timing of creation), then either avoid it or notice an uneven spread and make the slow decoders again
 - [ ] 20 fresh processes within 15% of each other
+- [ ] F-276's last target: LIBERO in order at least 23,166 frames/s in the loader race on an L4 (median), epochs within 15% of each other
 
-## F-276 the loader decodes several batches at once [todo] (found 2026-12-23 by F-269's loader race)
-Needs: F-269 · Touches: mojo/omxcore/robot/loader.mojo
-Evidence (docs/bench/robotics/loader.md, L4): a batch of 32 from one file runs on one of four engines: LIBERO in order 11,583 frames/s where the card decodes 32,223 pictures, SO-100 3,911 of 11,200. The loader already works up to 3 batches ahead, one after another.
-- [ ] the batches ahead are decoded together, within `gpu_budget`; same batches, same order, same memory rule
-- [ ] the loader area on an L4: LIBERO and SO-100 in order at least twice today's, none slower; a one-engine card no slower
+## F-276 the loader uses all of the card's decoders [doing: built, code review PASS; one speed target left, waits on F-275] (found 2026-12-23 by F-269's loader race)
+Needs: F-269 · Touches: mojo/omxcore/robot/loader.mojo, dataset.mojo, video/decoder.mojo
+Evidence (L4, engine 92afa1a): a batch of 32 from one file runs on one of four engines: LIBERO in order 11,583 frames/s where the card decodes 32,223 pictures, SO-100 3,911 of 11,200. The loader already works up to 3 batches ahead, one after another.
+- [x] built differently from the first title (several batches at once): one batch is split into parts of 8 rows over the engines; same batches, same order, the budget counts the extra decoders; cameras share them. Part size swept on an L4: 8 as fast as 4, larger slower
+- [x] an epoch over many files no longer reopens them: 36 files x 4 parts passed the limit of 128 open files, now 512. First guess refuted: keeping 4, 8, 12 or 16 decoders made no real difference
+- [x] SO-100 in order at least double on an L4: 3,911 -> 8,974 frames/s; none slower (LIBERO shuffled 10,409 -> 11,518, SO-100 shuffled 2,324 -> 5,586)
+- [ ] LIBERO in order at least double on an L4: NOT met, 11,583 -> 14,621 (1.3x). Its nine epochs in one process took 406 to 854 ms; the best is double, the median is not. The probe (loader_probe, same card and hour, 3 processes) held 409 to 425 ms. See F-275
+- [x] a one-engine card no slower: RTX 3090, loader_probe, 92afa1a against 16bdf85, 3 processes each, turn about: all four cases within 1%, every epoch steady
 
 ## F-270 GPU vector search at least as fast as torch, and filters that save time [done 2026-12-22, review PASS] (found 2026-12-22 by F-232's full search race on an L4)
 Needs: F-225 · Touches: mojo/omxcore/vector.mojo, vecsql.mojo

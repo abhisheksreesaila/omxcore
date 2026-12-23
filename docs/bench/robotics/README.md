@@ -71,18 +71,21 @@ to another keyframe no longer makes the decoder wait (AV1, which both datasets a
 - With frames copied to the host (`engine_host`) the engine is still ahead of the best GPU tool in four of five cases, behind DALI in dense SO-100 (2,481 against 3,024).
 - DALI's frames come back channels last, the others' channels first.
 
-**Loader, full run, 2026-12-23, one Colab L4** (another VM of the same kind; engine 92afa1a; a whole epoch in batches of 32, frames/s, higher is better):
+**Loader, full run, 2026-12-23, one Colab L4** (another VM of the same kind; engine 95ad421; a whole epoch in batches of 32, frames/s, median of 9 epochs, higher is better):
 
-| case | omxcore | best competitor | omxcore against it | omxcore before F-269 |
-| --- | --- | --- | --- | --- |
-| LIBERO in order, 36 files | 11,583 | torchcodec on the GPU 5,527 | 2.1x | 11,165 |
-| LIBERO shuffled, 36 files | 10,409 | torchcodec on the CPU 3,028 | 3.4x | 4,459 |
-| SO-100 in order, 1 file | 3,911 | DALI 2,896 | 1.35x | 3,916 |
-| SO-100 shuffled, 1 file | 2,324 | DALI 1,805 | 1.29x | 2,014 |
+| case | omxcore | best competitor | omxcore against it | omxcore before F-276 | before F-269 |
+| --- | --- | --- | --- | --- | --- |
+| LIBERO in order, 36 files | 14,621 | torchcodec on the GPU 5,390 | 2.7x | 11,583 | 11,165 |
+| LIBERO shuffled, 36 files | 11,518 | torchcodec on the CPU 3,055 | 3.8x | 10,409 | 4,459 |
+| SO-100 in order, 1 file | 8,974 | torchcodec on the GPU 2,810 | 3.2x | 3,911 | 3,916 |
+| SO-100 shuffled, 1 file | 5,586 | DALI 1,795 | 3.1x | 2,324 | 2,014 |
 
-A batch of 32 frames from one file still runs on one of the card's four decoders: that is why three of the cases moved little (F-276).
+What changed (F-276): a batch of 32 frames from one file is now decoded in parts of 8 on the card's four decoders, where one decoder did it all.
+**LIBERO in order is unsteady**: its nine epochs, all in one process, took 406 to 854 ms (11,000 to 23,400 frames/s); shuffled, 711 to 949 ms, as before F-276.
+The slowest is still ahead of every rival's fastest. The likely cause, not proven, is how the driver spreads the sessions over the four decoders (F-275).
+The columns before F-276 and F-269 were measured on other VMs of the same kind.
 This is the most a loader can deliver: no resize, no state or action columns, and a consumer that does nothing. It is not training speed. When shuffled over
-LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (135 frames/s) and PyNvVideoCodec (1,794). Both are called the way their
+LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (128 frames/s) and PyNvVideoCodec (1,773). Both are called the way their
 interface allows, frame by frame or batch by batch; a tuned setup might do better.
 
 **SQL, full run, 2026-12-22, one Colab L4** (a third VM of the same kind; engine 9938415).
