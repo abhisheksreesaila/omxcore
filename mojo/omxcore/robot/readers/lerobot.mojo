@@ -582,7 +582,7 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
     var count = List[Int](length=ne, fill=0)
     var last = 0
     var row = -1
-    var fine = ft >= 0 and _all_finite(fr.cols[ft])
+    var fine = _all_finite(fr.cols[ft])                   # (the open refuses a dataset without one)
     var fev = fr.cols[fe].view()
     for r in range(fr.rows()):
         if fev.is_null(r):
@@ -1007,6 +1007,9 @@ def open_lerobot(path: String) raises -> Dataset:
     var fe_c = fschema_t.index("episode_index")
     if fe_c < 0 or fschema_t.kind(fe_c) != INT:
         raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no episode_index (INT)")
+    var ts_c = fschema_t.index("timestamp")
+    if ts_c < 0 or fschema_t.kind(ts_c) != FLOAT:
+        raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no timestamp (FLOAT: seconds from the episode's start)")
     for k in range(len(ds.cameras)):
         var cam = ds.cameras[k]
         _ = fschema_t.add_column(cam + ".file", TEXT)

@@ -282,6 +282,15 @@ def test_sql_errors(mx):
     error(mx, ["robot", "sql", "lerobot/omx_not_in_the_cache", "SELECT 1"], "OMX_E_IO")
 
 
+def test_data_files_without_a_timestamp_are_refused(mx, tmp_path):
+    """`mx` opens a LeRobot folder without the checks the library's other callers run first (F-284 review: it read past the columns)."""
+    import test_robot_dataset_paths as paths
+    root = paths.make(snapshot(SO100), tmp_path / "x", data=False, videos=False)
+    cut = lambda t: t.drop_columns(["timestamp"])
+    paths.many_files(snapshot(SO100), root, 2, {0: cut, 1: cut})
+    assert "no timestamp" in error(mx, ["robot", "sql", str(root), "SELECT count(*) FROM frames"], "OMX_E_FORMAT")["message"]
+
+
 def test_sql_refuses_bad_params_and_a_missing_gpu(mx, tmp_path):
     """F-231b nits: `--param 1,,2` (an empty value), more --vector / --param than the query's `?`s, and `--device gpu` without a GPU
     (CUDA_VISIBLE_DEVICES="" here; it ran on the CPU before) are refused, in mx robot sql and mx sql alike."""
