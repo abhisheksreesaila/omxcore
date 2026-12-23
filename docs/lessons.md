@@ -197,3 +197,6 @@ Claude reads this at the start of each session. -->
 - 2026-12-23: a check that two versions give equal tables proves nothing until the row counts are read: both gave 0 rows, and that was the bug (F-278). Print the size beside the hash.
 - 2026-12-23: a loop that asks a service for something needs a pause between tries even when a try usually takes minutes: Colab began refusing in 2 seconds and got 460 asks in 18 minutes.
 - 2026-12-23: `cp -s` or a link in a Colab job folder is not uploaded: the script checks the size of the link itself, and the granted machine is lost. Copy the files (`cp -L`), and run `find jobs/<job> -type l` before queueing.
+- 2026-12-23: a Mojo shared library built on a Mac without `--target-accelerator metal:N` holds an empty Metal library and nothing complains until the first kernel is made. Build through `scripts/gpu_target.sh`; `check_capi_symbols.py` counts the functions (F-253).
+- 2026-12-23: a test video's options must be read back: PyAV ignored x264's `keyint` (its name there is `g`), so "seek" tests ran on files with one keyframe. Assert the keyframe count (F-253).
+- 2026-12-23: PyAV 15's `rgb24` ignores a stream's BT.709 matrix, PyAV 17 honours it: compare colours with a reference computed from the planes, not with a library's RGB (F-253).

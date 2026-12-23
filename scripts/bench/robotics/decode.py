@@ -452,7 +452,7 @@ def main():
               "DALI's AV1 support, checked on the 3090 (Ampere) before this run: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 "
               "on the 3090; the legacy fn.readers.video refuses it ('Unhandled codec 222')"]
     if sys.platform == "darwin":
-        notes[:] = [n for n in notes if "ceiling" not in n and "DALI" not in n] + [
+        notes[:] = [n for n in notes if "ceiling" not in n and "DALI's" not in n] + [
             "the engine decodes through plugins/videotoolbox (the Mac's media engine). Its pictures arrive in host memory: engine_device "
             "copies them to Metal and converts there, frames left on the GPU; engine_host also brings the finished frames back",
             "pyav is FFmpeg on the CPU: PyAV could not drive Apple's AV1 decoder, so no rival here uses the media engine"]

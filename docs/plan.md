@@ -484,13 +484,21 @@ Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-191, F-231 · Touches: mojo/cl
 - [ ] `mx serve [--mcp | --socket PATH]` keeps `Catalog`, `ViewCache`, `DeviceTable`, `MomentIndex`, and open `Dataset` decoder pools resident in process & GPU memory across JSON-RPC / MCP tool calls (`sql`, `explain`, `schema`, `robot_describe`, `robot_search`, `robot_decode`, `evict`)
 - [ ] bounded by `--gpu-budget` with LRU eviction of resident `DeviceTable`s; zero Python dependencies; repeat GPU SQL and vector searches skip the ~200 ms cold context + upload cost
 
-## F-253 Apple `VideoToolbox` hardware decoder plugin (`plugins/videotoolbox/`) [todo]
-Brief: docs/briefs/robotics-gpu-v2.md; docs/briefs/data-plane-proofs.md item 4a (approved 2026-12-21) · Needs: F-240 · Touches: new plugins/videotoolbox/ · Runs on the M4 over SSH (the pixi `robotics` env is linux-64 only: the Mac needs its own)
-- [ ] the codecs the M4's hardware decodes are checked on the machine (VTIsHardwareDecodeSupported), not assumed (2026-12-23, macOS 27.2: H.264, HEVC and AV1 yes, VP9 no); pictures go back as host planes under today's contract
-- [ ] `ds.decode` and the loader use it on the M4; F-232's decode cases rerun on the M4, the host hand-off stated beside the numbers
-- [ ] first slice, before the plugin (touches mojo/omxcore/robot/video/convert.mojo, decoder.mojo): the YUV to RGB kernels write on Metal. They build pointers from integers with no address space, which Metal treats as thread-private and drops silently (docs/lessons.md 2026-10-25); a test on the M4 with known planes proves the bytes arrive, NVIDIA results unchanged
-- [ ] same slice: H.264 / HEVC colour (matrix, range) reaches a plugin's conversion. `stream_colour` (av1.mojo) reads AV1 only, so a full-range or BT.709 H.264 file would convert with the defaults
-- [ ] C / Objective-C `omx_decoder` plugin over `VTDecompressionSession` (AV1, H.264, HEVC) for macOS arm64: within 3/255 of NVDEC on all three codecs, and of `dav1d` on AV1 (it decodes nothing else)
+## F-253 Apple `VideoToolbox` hardware decoder plugin (`plugins/videotoolbox/`) [in review]
+Brief: docs/briefs/robotics-gpu-v2.md; docs/briefs/data-plane-proofs.md item 4a (approved 2026-12-21) · Needs: F-240 · Touches: new plugins/videotoolbox/, mojo/omxcore/robot/video/ · Run on the M4 over SSH
+- [x] the codecs the M4's hardware decodes are checked on the machine (macOS 27.2: H.264, HEVC and AV1 yes, VP9 no); pictures go back as host planes under today's contract
+- [x] first slice: the YUV to RGB kernels write on Metal. Before: 9,189 of 9,216 bytes wrong; now equal to the CPU (`mojo/tests/test_convert_kernels.mojo`); NVIDIA's frames unchanged
+- [x] same slice: H.264 / HEVC colour (matrix, range) reaches a plugin's conversion (`video/h26x.mojo`, `video/colour.mojo`), checked in four matrix and range combinations
+- [x] the plugin over `VTDecompressionSession`: 96 SO-100 AV1 frames differ from NVDEC's in 0 of 88,473,600 bytes; H.264 and HEVC equal the standard's formula (`tests/test_videotoolbox.py`, 20 tests on the M4)
+- [x] `ds.decode` and the loader use it on the M4 (host frames from `decode`; the loader converts and resizes on `metal:0`)
+- [x] F-232's decode cases on the M4, the host hand-off stated: docs/bench/robotics/decode-mac.md. Ahead of PyAV on SO-100 (sparse about 8 to 12 times), behind it on all three LIBERO cases: F-279
+- found on the way: a Mac library built without `--target-accelerator metal:N` holds an empty Metal library and says nothing (Mojo 1.1): vector search and video failed at the first call. `scripts/gpu_target.sh` now sets it and `scripts/check_capi_symbols.py` refuses such a build. CI already passed the flag and no Mac wheel was published, so only local builds had it. F-248's H.264 tests held one keyframe a file, so they never tested a seek; fixed.
+
+## F-279 on a Mac, small pictures decode slower than on its CPU [todo] (found 2026-12-23 by F-253's race)
+Needs: F-253 · Touches: plugins/videotoolbox/, mojo/omxcore/robot/video/decoder.mojo · LIBERO (256 x 256) on the M4, engine on the GPU against PyAV on the CPU: about 5,700 against 7,600 frames/s dense, 2,700 against 3,200 sparse, 830 against 3,300 on 37 files of 4 frames each
+- [ ] where a call's time goes, measured before anything is changed: opening a session per file, VideoToolbox's own time per packet (about 100 us seen), copies
+- [ ] several plugin sessions side by side (the engine already does it for NVDEC, `frames_side_by_side`), frames equal to today's
+- [ ] at least PyAV's speed on the three cases, or the reason it cannot be, published
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
