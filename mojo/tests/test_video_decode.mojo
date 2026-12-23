@@ -264,17 +264,31 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
         sent += UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[].fed()
     expect(sent == fed, "one file on four decoders: " + String(sent) + " samples sent, one alone sends " + String(fed))
 
-    # a loader's batch: 32 rows in a row, or anywhere in the file, in parts of 8; 15 rows are one part
-    for step in [1, 9]:
+    # a loader's batch: 32 rows in a row, or anywhere in the file and in any order, in parts of 8
+    for step in [1, 9, 37]:
         var bt = List[Float64]()
         for i in range(32):
-            bt.append(Float64(100 + i * step) / 30.0 + 0.01)
+            bt.append(Float64(100 + i * step % 331) / 30.0 + 0.01)
         var br = (List[String](length=1, fill=path), List[Int](length=32, fill=0))
         var small = ctx.enqueue_create_buffer[DType.uint8](32 * size)
         var few = Counting(16)
         _ = frames_side_by_side(few, br, bt, "cam", h, w, small, ctx, 4, part_rows=8)
         expect(few.most == 4, "a batch of 32 in parts of 8: " + String(few.most) + " at work together")
         expect(_same(_host(ctx, small, 32 * size), _host(ctx, alone.frames(bt), 32 * size)), "a batch of 32 in parts of 8: the same frames")
+        var made = few.open.made()
+        _ = frames_side_by_side(few, br, bt, "cam", h, w, small, ctx, 4, part_rows=8)
+        expect(made == 4 and few.open.made() == made, "the next batch makes no decoder")
+    # not split: 15 rows in parts of 8, 32 rows for a caller that is no loader, 32 rows on a card with one engine
+    var plain: List[List[Int]] = [[15, 4, 8], [32, 4, 64], [32, 1, 8]]
+    for c in plain:
+        var pt = List[Float64]()
+        for i in range(c[0]):
+            pt.append(Float64(i) / 30.0 + 0.01)
+        var pr = (List[String](length=1, fill=path), List[Int](length=c[0], fill=0))
+        var pb = ctx.enqueue_create_buffer[DType.uint8](c[0] * size)
+        var lone = Counting(16)
+        _ = frames_side_by_side(lone, pr, pt, "cam", h, w, pb, ctx, c[1], part_rows=c[2])
+        expect(lone.most == 1, String(c[0]) + " rows, " + String(c[1]) + " engines, parts of " + String(c[2]) + ": not split")
 
     # a file that fails while others are at work: the error comes out, nothing stays at work, and the next call is right
     buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)

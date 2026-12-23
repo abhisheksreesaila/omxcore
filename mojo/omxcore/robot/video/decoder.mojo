@@ -857,6 +857,12 @@ comptime PART_ROWS = 64                  # a file is split over several decoders
                                          # be the only one, and each decoder more takes ~30 ms to make
 comptime LOADER_PART_ROWS = 8            # the same for a loader, which uses its decoders for an epoch (F-276)
 
+def decoder_bytes(pixels: Int) -> Int:
+    """About the device memory one NVDEC session takes for pictures of this many pixels (measured on a 3090: 10 MB at 640x480, 3 MB at
+    256x256), rounded up."""
+    return 24 * pixels + (3 << 20)
+
+
 def splits_a_file(d: FrameDecoder, rows: Int, part_rows: Int = PART_ROWS) -> Bool:
     """Can `frames_side_by_side` gain on one file: enough rows for two parts, and the built-in decoder on the GPU."""
     return rows >= 2 * part_rows and d.is_nvdec() and on_gpu(d.ctx)
@@ -970,7 +976,7 @@ struct _Job(Copyable, Movable):
 def _split_rows(video: Mp4Video, rows: List[Int], at: List[Float64], want: Int, part_rows: Int) raises -> List[List[Int]]:
     """`rows` of one file in at most `want` parts of at least `part_rows` rows, in time order, cut only where a new keyframe interval
     starts: no picture is decoded for two parts."""
-    var n = min(want, len(rows) // part_rows)
+    var n = min(want, len(rows) // max(part_rows, 1))
     var out = List[List[Int]]()
     if n <= 1:
         out.append(rows.copy())

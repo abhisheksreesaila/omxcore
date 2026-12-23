@@ -935,7 +935,8 @@ anchor filtering (`episodes` + SQL `where` over `frames`, `episodes`, `tasks`, `
 `<key>_is_pad` / `pad_mask` tensors, frame deduplication + GOP decode on an isolated `FrameDecoder` cache, fused
 `crop + align_corners=False bilinear resize + (px / 255 - mean) / std` into contiguous `[B, T, 3, H, W]` `float32` or
 IEEE-754 RNE `bfloat16` tensors, and background `pthread` ring prefetching bounded up front by `gpu_budget` (`OMX_E_BUDGET`
-with `omx_last_error_budget`).
+with `omx_last_error_budget`). The budget counts the batches and the frames being decoded; one hardware decoder a camera (about 10 MB at 640x480) comes on
+top of it, and on a card with several decoders more are used only as far as the budget has room for them.
 
 ```
 omx_loader_options opts = { .size = sizeof(omx_loader_options), .batch_size = 32, .shuffle = 1, .seed = 42, .prefetch = 2 };

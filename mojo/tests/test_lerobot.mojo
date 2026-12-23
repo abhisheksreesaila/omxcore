@@ -8,6 +8,7 @@ from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from omxcore import Catalog, sql, sql_params, TEXT, FLOAT, INT, VECTOR, nvdec_available, VideoDecoder
 from omxcore.robot.readers.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
+from omxcore.robot.loader import Loader, LoaderOptions
 from omxcore.robot.json import parse_json, J_OBJ, J_ARR, J_STR
 
 
@@ -208,6 +209,72 @@ def check_dataset(name: String, robot: String, episodes: Int, frames_n: Int, cam
         expect("no camera `nope`" in String(err), "an unknown camera raises: " + String(err))
 
 
+def _batches(mut ds: LeRobotDataset, engines: Int, ctx: DeviceContext, want_files: Int) raises -> List[UInt8]:
+    """Three shuffled batches of two cameras, the loader told that the card has `engines`; `want_files`: how many (file, part) it may have
+    opened by then, the same after the first batch as after the third."""
+    var o = LoaderOptions()
+    o.batch_size = 32
+    o.shuffle = True
+    o.prefetch = 0
+    o.has_cameras = True
+    o.cameras = ds.cameras.copy()
+    var ldr = Loader(ds, o)
+    var path = ldr._dec.video_file(0, 0)
+    var d = ldr._dec.open_decoder(path, ctx)
+    ldr._dec._open._codecs = [d[]._n()[].codec_id()]
+    ldr._dec._open._engines = [engines]
+    var all = List[UInt8]()
+    var made = 0
+    for b in range(3):
+        var batch = ldr.next()
+        ref got = batch.value()
+        for k in range(len(got.tensors)):
+            ref t = got.tensors[k]
+            if len(t.shape) != 5:
+                continue
+            var host = List[UInt8](length=len(t.buf), fill=0)
+            ctx.enqueue_copy(dst_ptr=host.unsafe_ptr(), src_buf=t.buf)
+            ctx.synchronize()
+            for i in range(0, len(host), 101):
+                all.append(host[i])
+        if b == 0:
+            made = ldr._dec._open.made()
+        expect(len(ldr._dec._open._paths) == want_files, "loader, " + String(engines) + " engines: " + String(len(ldr._dec._open._paths)) + " open, not " + String(want_files))
+    expect(ldr._dec._open.made() == made and made <= ds.max_decoders, "loader: no decoder is made after the first batch")
+    return all^
+
+
+def test_loader_engines() raises:
+    """F-276: a batch split over several engines is the batch of one engine; the cameras share the decoders kept, so with 4 of them each
+    of two cameras uses its own 2 at every batch; the budget and a loader of one batch keep them few."""
+    var root = snapshot("svla_so100_pickplace")
+    if root.byte_length() == 0 or not nvdec_available():
+        print("skip loader engines: no SO-100 in the Hugging Face cache, or no NVDEC")
+        return
+    var ctx = DeviceContext()
+    var ds = open_lerobot(root)
+    var one = _batches(ds, 1, ctx, 2)
+    var four = _batches(ds, 4, ctx, 8)
+    ds.max_decoders = 4
+    var shared = _batches(ds, 4, ctx, 4)
+    expect(len(one) > 100000 and len(one) == len(four) and len(one) == len(shared), "loader: as many bytes")
+    var same = True
+    for i in range(len(one)):
+        same = same and one[i] == four[i] and one[i] == shared[i]
+    expect(same, "loader: the same batches on one engine and on four")
+    ds.max_decoders = 16
+    var o = LoaderOptions()
+    o.prefetch = 0
+    var ldr = Loader(ds, o)
+    ldr._dec.share_out(2, 10, 1 << 40, 640 * 480)
+    expect(ldr._dec.share == 8 and ldr._dec.part_rows == 8, "loader: half of 16 decoders a camera")
+    ldr._dec.share_out(2, 1, 0, 640 * 480)
+    expect(ldr._dec.share == 1 and ldr._dec._open.limit == 2 and ldr._dec.part_rows == 64, "loader: no room, one batch: one decoder a camera")
+    ldr._dec.share_out(1, 10, 45 << 20, 640 * 480)
+    expect(ldr._dec.share == 4, "loader: 45 MB hold 4 decoders of 640x480, not " + String(ldr._dec.share))
+    print("ok loader engines")
+
+
 def test_refusals() raises:
     try:
         _ = open_lerobot("/nonexistent/folder")
@@ -225,6 +292,7 @@ def main() raises:
     test_json()
     test_template()
     test_refusals()
+    test_loader_engines()
     check_dataset("svla_so100_pickplace", "so100", 50, 19631, 2)
     check_dataset("libero", "panda", 1693, 273465, 2)
     print("ok")

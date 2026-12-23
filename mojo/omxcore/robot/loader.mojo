@@ -31,7 +31,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, LOADER_PART_ROWS, engine_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, engine_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -191,6 +191,8 @@ struct _DecoderPool(DecoderSource, Movable):
     var vto: List[List[Float64]]
     var vto_err: List[String]
     var max_decoders: Int
+    var share: Int               # of those, how many one camera's files may have at work at once
+    var part_rows: Int           # the fewest rows of a batch worth a decoder of their own (LOADER_PART_ROWS)
     var decoder: String
     var _open: OpenDecoders
 
@@ -206,8 +208,18 @@ struct _DecoderPool(DecoderSource, Movable):
         self.vto = ds._vto.copy()
         self.vto_err = ds._vto_err.copy()
         self.max_decoders = ds.max_decoders if ds.max_decoders > 0 else MAX_DECODERS
+        self.share = self.max_decoders
+        self.part_rows = PART_ROWS
         self.decoder = decoder_choice if decoder_choice.byte_length() > 0 else ds.decoder
         self._open = OpenDecoders(self.max_decoders)
+
+    def share_out(mut self, cameras: Int, batches: Int, spare: Int, frame_pixels: Int):
+        """Before the first batch: the decoders fit the `spare` bytes of the budget (one a camera is always kept), and each camera gets an
+        equal part of them, so that two cameras do not take each other's at every batch. A batch is split only when others follow."""
+        var n = max(cameras, 1)
+        self._open.limit = max(min(self.max_decoders, max(spare, 0) // decoder_bytes(frame_pixels)), min(n, self.max_decoders))
+        self.share = max(self._open.limit // n, 1)
+        self.part_rows = LOADER_PART_ROWS if batches > 1 else PART_ROWS
 
     def camera_index(self, camera: String) raises -> Int:
         for i in range(len(self.cameras)):
@@ -277,7 +289,7 @@ struct _DecoderPool(DecoderSource, Movable):
         return self._open.engines(d)
 
     def decoders_at_once(self) -> Int:
-        return self.max_decoders
+        return self.share
 
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
         return fail(OMX_E_FORMAT, "loader: `" + path + "` holds " + String(have_w) + "x" + String(have_h) + " pictures, expected " +
@@ -667,9 +679,9 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
     if len(files[0]) == 1:
         var d = dec.open_decoder(files[0][0], ctx)
         var d_gpu = on_gpu(d[].ctx)
-        if gpu and n * frame <= ws_budget and splits_a_file(d[], n, LOADER_PART_ROWS):
+        if gpu and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=LOADER_PART_ROWS)
+            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows)
             return whole^
         var room = min(ws_budget, memory_budget(d[].ctx)) if (d_gpu and not gpu) else ws_budget
         var buf = d[].frames_within(at, room)
@@ -685,7 +697,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=LOADER_PART_ROWS) if gpu else 0
+    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows) if gpu else 0
     for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
         var ts = List[Float64]()
         var slots = List[Int]()
@@ -1689,6 +1701,11 @@ struct Loader(Movable):
                               " memory, " + human_bytes(room) + " can be used; lower batch_size or prefetch",
                               peak_need, room, max_b, b_hint)
         plan.ws_budget = max(max_ws_bytes, 1)
+        if gpu and not own:
+            var pixels = 1
+            for c in range(len(plan.cameras)):
+                pixels = max(pixels, plan.cam_src_h[c] * plan.cam_src_w[c])
+            dec.share_out(len(plan.cameras), plan.batch_count(), room - peak_need, pixels)
 
         self._gpu = gpu
         self._anchor_count = len(plan.anchors)
