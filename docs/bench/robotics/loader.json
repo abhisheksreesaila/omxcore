@@ -1,7 +1,7 @@
 {
  "area": "loader",
  "quick": false,
- "started": "2026-12-22 17:23:33",
+ "started": "2026-12-23 01:43:05",
  "hardware": {
   "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
   "cores": 12,
@@ -26,29 +26,29 @@
   "torch.cuda": "13.2"
  },
  "engine": {
-  "commit": "489f4915",
+  "commit": "92afa1a4",
   "engine_sources_dirty": false,
   "lib": "/content/omxcore/build/libomxcore_robot.so",
-  "lib_sha1": "be0efc082593"
+  "lib_sha1": "095d7979310c"
  },
  "state_before": {
-  "time": "2026-12-22 17:23:33",
+  "time": "2026-12-23 01:43:05",
   "gpu": 0,
-  "gpu_util_mem_temp_sm_power": "0, 0, 23034, 44, 210, 13.45",
+  "gpu_util_mem_temp_sm_power": "0, 0, 23034, 42, 2040, 28.36",
   "gpu_compute_processes": [],
   "loadavg": [
-   1.34,
-   3.55,
-   2.71
+   1.19,
+   3.29,
+   2.58
   ],
   "top_cpu": [
-   "428 python",
-   "12.3 pixi",
-   "7.2 python",
-   "1.3 python3",
-   "0.5 jupyter-server",
-   "0.2 node",
-   "0.2 python3",
+   "695 python",
+   "17.7 pixi",
+   "8.5 python",
+   "1.8 python3",
+   "0.7 jupyter-server",
+   "0.3 python3",
+   "0.3 node",
    "0.0 kernel_manager_"
   ]
  },
@@ -123,28 +123,28 @@
    "results": {
     "engine": {
      "time": {
-      "median_ms": 849.227,
-      "min_ms": 847.0612,
-      "max_ms": 905.0389,
-      "iqr_ms": 3.6259,
+      "median_ms": 818.5991,
+      "min_ms": 812.0179,
+      "max_ms": 866.4478,
+      "iqr_ms": 4.8676,
       "runs": 9,
       "all_ms": [
-       847.0612,
-       848.5272,
-       848.7265,
-       848.8909,
-       849.227,
-       849.2334,
-       852.1229,
-       852.3825,
-       905.0389
+       812.0179,
+       815.3005,
+       815.9895,
+       817.991,
+       818.5991,
+       819.5957,
+       820.1409,
+       820.8843,
+       866.4478
       ]
      },
-     "first_batch_ms": 2610.46,
+     "first_batch_ms": 2629.4,
      "answer": "/content/f232-cache/answers/loader/libero_scan/engine.npy",
      "setup": "Dataset.loader(prefetch=3), kept between epochs",
      "tool": "engine",
-     "worker_wall_s": 12.69,
+     "worker_wall_s": 12.45,
      "check": {
       "equal": true,
       "why": "reference"
@@ -152,28 +152,28 @@
     },
     "dali": {
      "time": {
-      "median_ms": 1760.3714,
-      "min_ms": 1755.2105,
-      "max_ms": 1801.0225,
-      "iqr_ms": 20.7796,
+      "median_ms": 1772.1915,
+      "min_ms": 1735.5233,
+      "max_ms": 1978.0441,
+      "iqr_ms": 86.9539,
       "runs": 9,
       "all_ms": [
-       1755.2105,
-       1756.7776,
-       1758.8173,
-       1759.7584,
-       1760.3714,
-       1761.4568,
-       1777.4668,
-       1779.6873,
-       1801.0225
+       1735.5233,
+       1750.6637,
+       1754.1193,
+       1757.1647,
+       1772.1915,
+       1794.0052,
+       1817.3037,
+       1861.3871,
+       1978.0441
       ]
      },
-     "first_batch_ms": 4091.91,
+     "first_batch_ms": 4124.24,
      "answer": "/content/f232-cache/answers/loader/libero_scan/dali.npy",
      "setup": "fn.experimental.readers.video(gpu), 60 runs of frames, random_shuffle=False, crop_mirror_normalize, prefetch 3",
      "tool": "dali",
-     "worker_wall_s": 22.72,
+     "worker_wall_s": 23.07,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -185,32 +185,32 @@
     },
     "torchcodec_gpu": {
      "time": {
-      "median_ms": 1816.8726,
-      "min_ms": 1542.8889,
-      "max_ms": 2002.2853,
-      "iqr_ms": 292.8225,
+      "median_ms": 1715.4558,
+      "min_ms": 1532.2083,
+      "max_ms": 2066.8253,
+      "iqr_ms": 352.2874,
       "runs": 9,
       "all_ms": [
-       1542.8889,
-       1650.7131,
-       1659.1311,
-       1764.5781,
-       1816.8726,
-       1913.5238,
-       1933.5268,
-       1961.9625,
-       2002.2853
+       1532.2083,
+       1535.7029,
+       1539.5688,
+       1545.5367,
+       1715.4558,
+       1797.9148,
+       1835.6311,
+       1944.2153,
+       2066.8253
       ]
      },
-     "first_batch_ms": 3419.92,
+     "first_batch_ms": 3456.69,
      "answer": "/content/f232-cache/answers/loader/libero_scan/torchcodec_gpu-thread.npy",
      "setup": "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch, no thread",
      "both_ms": {
-      "no thread": 1816.8726,
-      "a background thread 3 batches ahead": 1878.7974
+      "no thread": 1715.4558,
+      "a background thread 3 batches ahead": 1806.2839
      },
      "tool": "torchcodec_gpu",
-     "worker_wall_s": 41.87,
+     "worker_wall_s": 40.68,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -222,28 +222,28 @@
     },
     "torchcodec_cpu": {
      "time": {
-      "median_ms": 2009.5364,
-      "min_ms": 1968.7319,
-      "max_ms": 2044.4683,
-      "iqr_ms": 24.6488,
+      "median_ms": 2031.9259,
+      "min_ms": 1999.4004,
+      "max_ms": 2040.5907,
+      "iqr_ms": 32.3833,
       "runs": 9,
       "all_ms": [
-       1968.7319,
-       2000.0812,
-       2004.1346,
-       2004.3247,
-       2009.5364,
-       2012.1053,
-       2017.4852,
-       2036.0283,
-       2044.4683
+       1999.4004,
+       2004.0485,
+       2009.0254,
+       2026.1488,
+       2031.9259,
+       2034.4278,
+       2038.4895,
+       2039.351,
+       2040.5907
       ]
      },
-     "first_batch_ms": 17826.16,
+     "first_batch_ms": 17231.24,
      "answer": "/content/f232-cache/answers/loader/libero_scan/torchcodec_cpu.npy",
      "setup": "torch DataLoader, 8 worker processes, torchcodec on the CPU, pinned memory",
      "tool": "torchcodec_cpu",
-     "worker_wall_s": 39.63,
+     "worker_wall_s": 39.68,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -255,32 +255,32 @@
     },
     "pynvvideocodec": {
      "time": {
-      "median_ms": 2408.5453,
-      "min_ms": 2383.1831,
-      "max_ms": 2448.1478,
-      "iqr_ms": 54.1054,
+      "median_ms": 2381.6887,
+      "min_ms": 2352.1369,
+      "max_ms": 2435.5243,
+      "iqr_ms": 31.6113,
       "runs": 9,
       "all_ms": [
-       2383.1831,
-       2387.4128,
-       2392.3136,
-       2405.5962,
-       2408.5453,
-       2421.3244,
-       2440.4582,
-       2447.479,
-       2448.1478
+       2352.1369,
+       2364.0784,
+       2371.9257,
+       2376.7116,
+       2381.6887,
+       2382.6541,
+       2399.4292,
+       2399.7975,
+       2435.5243
       ]
      },
-     "first_batch_ms": 1863.08,
+     "first_batch_ms": 1795.43,
      "answer": "/content/f232-cache/answers/loader/libero_scan/pynvvideocodec-thread.npy",
      "setup": "MultiVideoDecoder kept, a decode thread a file (8 at once), no thread",
      "both_ms": {
-      "no thread": 2408.5453,
-      "a background thread 3 batches ahead": 2413.2307
+      "no thread": 2381.6887,
+      "a background thread 3 batches ahead": 2388.3849
      },
      "tool": "pynvvideocodec",
-     "worker_wall_s": 51.16,
+     "worker_wall_s": 50.68,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -292,32 +292,32 @@
     },
     "pynv_simple": {
      "time": {
-      "median_ms": 2457.3368,
-      "min_ms": 2350.3493,
-      "max_ms": 2661.6749,
-      "iqr_ms": 194.4385,
+      "median_ms": 2389.7196,
+      "min_ms": 2360.4319,
+      "max_ms": 2532.2901,
+      "iqr_ms": 143.3184,
       "runs": 9,
       "all_ms": [
-       2350.3493,
-       2357.5841,
-       2378.8913,
-       2435.2172,
-       2457.3368,
-       2489.0227,
-       2533.8932,
-       2591.4593,
-       2661.6749
+       2360.4319,
+       2362.5531,
+       2365.9446,
+       2384.1115,
+       2389.7196,
+       2397.7099,
+       2493.0276,
+       2522.1069,
+       2532.2901
       ]
      },
-     "first_batch_ms": 1823.02,
-     "answer": "/content/f232-cache/answers/loader/libero_scan/pynv_simple-ahead.npy",
-     "setup": "SimpleDecoder a file, kept, a background thread 3 batches ahead",
+     "first_batch_ms": 1923.59,
+     "answer": "/content/f232-cache/answers/loader/libero_scan/pynv_simple-thread.npy",
+     "setup": "SimpleDecoder a file, kept, no thread",
      "both_ms": {
-      "no thread": 2625.2941,
-      "a background thread 3 batches ahead": 2457.3368
+      "no thread": 2389.7196,
+      "a background thread 3 batches ahead": 2438.523
      },
      "tool": "pynv_simple",
-     "worker_wall_s": 55.64,
+     "worker_wall_s": 53.83,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -398,28 +398,28 @@
    "results": {
     "engine": {
      "time": {
-      "median_ms": 2126.3738,
-      "min_ms": 2116.5444,
-      "max_ms": 2319.9377,
-      "iqr_ms": 96.5839,
+      "median_ms": 910.964,
+      "min_ms": 707.6581,
+      "max_ms": 1006.7449,
+      "iqr_ms": 248.0671,
       "runs": 9,
       "all_ms": [
-       2116.5444,
-       2116.8926,
-       2119.8481,
-       2125.6881,
-       2126.3738,
-       2138.1034,
-       2198.23,
-       2231.6785,
-       2319.9377
+       707.6581,
+       707.9603,
+       711.2294,
+       716.1347,
+       910.964,
+       946.5158,
+       953.3474,
+       961.9765,
+       1006.7449
       ]
      },
-     "first_batch_ms": 3017.52,
+     "first_batch_ms": 2999.12,
      "answer": "/content/f232-cache/answers/loader/libero_shuffled/engine.npy",
      "setup": "Dataset.loader(prefetch=3), kept between epochs",
      "tool": "engine",
-     "worker_wall_s": 25.65,
+     "worker_wall_s": 12.68,
      "check": {
       "equal": true,
       "why": "reference"
@@ -427,28 +427,28 @@
     },
     "dali": {
      "time": {
-      "median_ms": 71049.5801,
-      "min_ms": 70207.1626,
-      "max_ms": 71769.2981,
-      "iqr_ms": 884.5008,
+      "median_ms": 70393.14,
+      "min_ms": 70187.1472,
+      "max_ms": 70598.072,
+      "iqr_ms": 194.3138,
       "runs": 9,
       "all_ms": [
-       70207.1626,
-       70472.1876,
-       70689.4392,
-       70987.99,
-       71049.5801,
-       71334.8072,
-       71435.0414,
-       71495.5871,
-       71769.2981
+       70187.1472,
+       70264.5057,
+       70285.1061,
+       70290.8902,
+       70393.14,
+       70412.3834,
+       70461.4437,
+       70476.7957,
+       70598.072
       ]
      },
-     "first_batch_ms": 74172.69,
+     "first_batch_ms": 73986.88,
      "answer": "/content/f232-cache/answers/loader/libero_shuffled/dali.npy",
      "setup": "fn.experimental.readers.video(gpu), 9479 runs of frames, random_shuffle=False, crop_mirror_normalize, prefetch 3",
      "tool": "dali",
-     "worker_wall_s": 786.6,
+     "worker_wall_s": 779.42,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -460,28 +460,28 @@
     },
     "dali_own_shuffle": {
      "time": {
-      "median_ms": 71086.555,
-      "min_ms": 70605.5924,
-      "max_ms": 71607.2955,
-      "iqr_ms": 604.9212,
+      "median_ms": 71478.324,
+      "min_ms": 70995.371,
+      "max_ms": 71803.4284,
+      "iqr_ms": 244.5262,
       "runs": 9,
       "all_ms": [
-       70605.5924,
-       70910.0967,
-       71032.0886,
-       71066.8822,
-       71086.555,
-       71422.3372,
-       71571.5943,
-       71580.4334,
-       71607.2955
+       70995.371,
+       71350.3107,
+       71392.2592,
+       71475.8386,
+       71478.324,
+       71496.8113,
+       71584.7407,
+       71646.8815,
+       71803.4284
       ]
      },
-     "first_batch_ms": 4418.14,
+     "first_batch_ms": 4463.55,
      "answer": "/content/f232-cache/answers/loader/libero_shuffled/dali_own_shuffle.npy",
      "setup": "fn.experimental.readers.video(gpu), 60 runs of frames, random_shuffle=True, crop_mirror_normalize, prefetch 3",
      "tool": "dali_own_shuffle",
-     "worker_wall_s": 718.15,
+     "worker_wall_s": 720.65,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -493,32 +493,32 @@
     },
     "torchcodec_gpu": {
      "time": {
-      "median_ms": 4310.3453,
-      "min_ms": 4025.0856,
-      "max_ms": 4795.7564,
-      "iqr_ms": 522.5501,
+      "median_ms": 4324.0033,
+      "min_ms": 3968.9082,
+      "max_ms": 4880.479,
+      "iqr_ms": 381.551,
       "runs": 9,
       "all_ms": [
-       4025.0856,
-       4056.7751,
-       4060.4405,
-       4267.8875,
-       4310.3453,
-       4398.1636,
-       4449.3751,
-       4712.9408,
-       4795.7564
+       3968.9082,
+       4149.3626,
+       4288.2817,
+       4322.4696,
+       4324.0033,
+       4495.878,
+       4526.2826,
+       4674.4637,
+       4880.479
       ]
      },
-     "first_batch_ms": 3965.17,
+     "first_batch_ms": 3935.7,
      "answer": "/content/f232-cache/answers/loader/libero_shuffled/torchcodec_gpu-thread.npy",
      "setup": "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch, no thread",
      "both_ms": {
-      "no thread": 4310.3453,
-      "a background thread 3 batches ahead": 4402.9654
+      "no thread": 4324.0033,
+      "a background thread 3 batches ahead": 4479.7223
      },
      "tool": "torchcodec_gpu",
-     "worker_wall_s": 92.16,
+     "worker_wall_s": 93.37,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -530,28 +530,28 @@
     },
     "torchcodec_cpu": {
      "time": {
-      "median_ms": 3113.9508,
-      "min_ms": 3029.4826,
-      "max_ms": 3146.2261,
-      "iqr_ms": 61.4988,
+      "median_ms": 3131.373,
+      "min_ms": 3072.5255,
+      "max_ms": 3206.0509,
+      "iqr_ms": 112.0407,
       "runs": 9,
       "all_ms": [
-       3029.4826,
-       3055.0965,
-       3059.8228,
-       3111.1015,
-       3113.9508,
-       3114.0154,
-       3114.5724,
-       3123.3444,
-       3146.2261
+       3072.5255,
+       3072.8111,
+       3075.6851,
+       3089.2151,
+       3131.373,
+       3143.3337,
+       3178.8666,
+       3193.711,
+       3206.0509
       ]
      },
-     "first_batch_ms": 18230.88,
+     "first_batch_ms": 17944.22,
      "answer": "/content/f232-cache/answers/loader/libero_shuffled/torchcodec_cpu.npy",
      "setup": "torch DataLoader, 8 worker processes, torchcodec on the CPU, pinned memory",
      "tool": "torchcodec_cpu",
-     "worker_wall_s": 50.9,
+     "worker_wall_s": 50.73,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -563,32 +563,32 @@
     },
     "pynvvideocodec": {
      "time": {
-      "median_ms": 5342.329,
-      "min_ms": 5283.589,
-      "max_ms": 5430.9083,
-      "iqr_ms": 60.0222,
+      "median_ms": 5285.9112,
+      "min_ms": 5253.666,
+      "max_ms": 5345.4568,
+      "iqr_ms": 57.5367,
       "runs": 9,
       "all_ms": [
-       5283.589,
-       5317.5255,
-       5320.8794,
-       5333.1569,
-       5342.329,
-       5358.0279,
-       5372.2245,
-       5386.2247,
-       5430.9083
+       5253.666,
+       5259.548,
+       5264.8361,
+       5278.2378,
+       5285.9112,
+       5301.4433,
+       5309.981,
+       5329.4765,
+       5345.4568
       ]
      },
-     "first_batch_ms": 2207.07,
-     "answer": "/content/f232-cache/answers/loader/libero_shuffled/pynvvideocodec-ahead.npy",
-     "setup": "MultiVideoDecoder kept, a decode thread a file (8 at once), a background thread 3 batches ahead",
+     "first_batch_ms": 2146.11,
+     "answer": "/content/f232-cache/answers/loader/libero_shuffled/pynvvideocodec-thread.npy",
+     "setup": "MultiVideoDecoder kept, a decode thread a file (8 at once), no thread",
      "both_ms": {
-      "no thread": 5365.9699,
-      "a background thread 3 batches ahead": 5342.329
+      "no thread": 5285.9112,
+      "a background thread 3 batches ahead": 5286.466
      },
      "tool": "pynvvideocodec",
-     "worker_wall_s": 110.57,
+     "worker_wall_s": 109.25,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -600,32 +600,32 @@
     },
     "pynv_simple": {
      "time": {
-      "median_ms": 10784.972,
-      "min_ms": 10596.1022,
-      "max_ms": 11898.6241,
-      "iqr_ms": 410.9347,
+      "median_ms": 10826.7523,
+      "min_ms": 10658.6287,
+      "max_ms": 11212.2057,
+      "iqr_ms": 365.0654,
       "runs": 9,
       "all_ms": [
-       10596.1022,
-       10597.8522,
-       10674.3492,
-       10749.7747,
-       10784.972,
-       10845.5738,
-       10905.7689,
-       11188.3018,
-       11898.6241
+       10658.6287,
+       10662.3206,
+       10769.111,
+       10811.1916,
+       10826.7523,
+       10876.3448,
+       10959.7773,
+       11201.785,
+       11212.2057
       ]
      },
-     "first_batch_ms": 2565.15,
+     "first_batch_ms": 2598.38,
      "answer": "/content/f232-cache/answers/loader/libero_shuffled/pynv_simple-ahead.npy",
      "setup": "SimpleDecoder a file, kept, a background thread 3 batches ahead",
      "both_ms": {
-      "no thread": 11359.0373,
-      "a background thread 3 batches ahead": 10784.972
+      "no thread": 11507.9534,
+      "a background thread 3 batches ahead": 10826.7523
      },
      "tool": "pynv_simple",
-     "worker_wall_s": 227.73,
+     "worker_wall_s": 226.04,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -656,28 +656,28 @@
    "results": {
     "engine": {
      "time": {
-      "median_ms": 1012.4033,
-      "min_ms": 1012.1686,
-      "max_ms": 1055.7762,
-      "iqr_ms": 1.0845,
+      "median_ms": 1013.9321,
+      "min_ms": 1013.1033,
+      "max_ms": 1052.5415,
+      "iqr_ms": 1.8397,
       "runs": 9,
       "all_ms": [
-       1012.1686,
-       1012.2026,
-       1012.2533,
-       1012.2871,
-       1012.4033,
-       1012.6259,
-       1013.2707,
-       1013.3543,
-       1055.7762
+       1013.1033,
+       1013.1763,
+       1013.7847,
+       1013.8661,
+       1013.9321,
+       1014.5672,
+       1014.8945,
+       1015.7459,
+       1052.5415
       ]
      },
-     "first_batch_ms": 1961.32,
+     "first_batch_ms": 1979.98,
      "answer": "/content/f232-cache/answers/loader/so100_scan/engine.npy",
      "setup": "Dataset.loader(prefetch=3), kept between epochs",
      "tool": "engine",
-     "worker_wall_s": 13.27,
+     "worker_wall_s": 13.29,
      "check": {
       "equal": true,
       "why": "reference"
@@ -685,28 +685,28 @@
     },
     "dali": {
      "time": {
-      "median_ms": 1367.6935,
-      "min_ms": 1359.869,
-      "max_ms": 1405.9586,
-      "iqr_ms": 20.2922,
+      "median_ms": 1369.0578,
+      "min_ms": 1356.5609,
+      "max_ms": 1390.5017,
+      "iqr_ms": 17.8561,
       "runs": 9,
       "all_ms": [
-       1359.869,
-       1361.6744,
-       1365.1157,
-       1366.9734,
-       1367.6935,
-       1367.9081,
-       1376.8337,
-       1390.541,
-       1405.9586
+       1356.5609,
+       1358.5727,
+       1362.153,
+       1365.1377,
+       1369.0578,
+       1370.2676,
+       1374.4557,
+       1381.9822,
+       1390.5017
       ]
      },
-     "first_batch_ms": 2484.31,
+     "first_batch_ms": 2528.63,
      "answer": "/content/f232-cache/answers/loader/so100_scan/dali.npy",
      "setup": "fn.experimental.readers.video(gpu), 10 runs of frames, random_shuffle=False, crop_mirror_normalize, prefetch 3",
      "tool": "dali",
-     "worker_wall_s": 17.37,
+     "worker_wall_s": 17.42,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -718,32 +718,32 @@
     },
     "torchcodec_gpu": {
      "time": {
-      "median_ms": 1415.8257,
-      "min_ms": 1382.4547,
-      "max_ms": 1537.1451,
-      "iqr_ms": 97.0043,
+      "median_ms": 1381.7433,
+      "min_ms": 1367.1108,
+      "max_ms": 1437.0218,
+      "iqr_ms": 42.5253,
       "runs": 9,
       "all_ms": [
-       1382.4547,
-       1387.8927,
-       1397.4317,
-       1406.3331,
-       1415.8257,
-       1418.0955,
-       1481.0109,
-       1498.3222,
-       1537.1451
+       1367.1108,
+       1372.3537,
+       1375.3798,
+       1377.306,
+       1381.7433,
+       1383.7542,
+       1412.8317,
+       1419.9524,
+       1437.0218
       ]
      },
-     "first_batch_ms": 3360.88,
-     "answer": "/content/f232-cache/answers/loader/so100_scan/torchcodec_gpu-ahead.npy",
-     "setup": "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch, a background thread 3 batches ahead",
+     "first_batch_ms": 3385.0,
+     "answer": "/content/f232-cache/answers/loader/so100_scan/torchcodec_gpu-thread.npy",
+     "setup": "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch, no thread",
      "both_ms": {
-      "no thread": 1419.7505,
-      "a background thread 3 batches ahead": 1415.8257
+      "no thread": 1381.7433,
+      "a background thread 3 batches ahead": 1391.4875
      },
      "tool": "torchcodec_gpu",
-     "worker_wall_s": 33.82,
+     "worker_wall_s": 33.15,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -755,28 +755,28 @@
     },
     "torchcodec_cpu": {
      "time": {
-      "median_ms": 3332.036,
-      "min_ms": 3300.8942,
-      "max_ms": 3516.0296,
-      "iqr_ms": 139.9815,
+      "median_ms": 3304.0565,
+      "min_ms": 3144.6205,
+      "max_ms": 3484.7379,
+      "iqr_ms": 150.4615,
       "runs": 9,
       "all_ms": [
-       3300.8942,
-       3304.3295,
-       3305.4958,
-       3313.6975,
-       3332.036,
-       3408.8958,
-       3443.3758,
-       3446.4124,
-       3516.0296
+       3144.6205,
+       3235.6415,
+       3264.2121,
+       3288.2311,
+       3304.0565,
+       3337.2301,
+       3348.6675,
+       3452.1092,
+       3484.7379
       ]
      },
-     "first_batch_ms": 18158.41,
+     "first_batch_ms": 18047.74,
      "answer": "/content/f232-cache/answers/loader/so100_scan/torchcodec_cpu.npy",
      "setup": "torch DataLoader, 8 worker processes, torchcodec on the CPU, pinned memory",
      "tool": "torchcodec_cpu",
-     "worker_wall_s": 53.61,
+     "worker_wall_s": 52.91,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -788,32 +788,32 @@
     },
     "pynvvideocodec": {
      "time": {
-      "median_ms": 2069.7732,
-      "min_ms": 2057.5859,
-      "max_ms": 2101.2518,
-      "iqr_ms": 31.85,
+      "median_ms": 2072.6909,
+      "min_ms": 2059.1416,
+      "max_ms": 2087.3183,
+      "iqr_ms": 24.4184,
       "runs": 9,
       "all_ms": [
-       2057.5859,
-       2061.4859,
-       2064.4586,
-       2069.554,
-       2069.7732,
-       2085.1265,
-       2088.4697,
-       2101.1747,
-       2101.2518
+       2059.1416,
+       2060.5668,
+       2062.7193,
+       2069.8677,
+       2072.6909,
+       2083.8706,
+       2085.0747,
+       2087.0482,
+       2087.3183
       ]
      },
-     "first_batch_ms": 1869.9,
+     "first_batch_ms": 1909.74,
      "answer": "/content/f232-cache/answers/loader/so100_scan/pynvvideocodec-ahead.npy",
      "setup": "MultiVideoDecoder kept, a decode thread a file (8 at once), a background thread 3 batches ahead",
      "both_ms": {
-      "no thread": 2083.5374,
-      "a background thread 3 batches ahead": 2069.7732
+      "no thread": 2078.1204,
+      "a background thread 3 batches ahead": 2072.6909
      },
      "tool": "pynvvideocodec",
-     "worker_wall_s": 44.93,
+     "worker_wall_s": 44.98,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -825,32 +825,32 @@
     },
     "pynv_simple": {
      "time": {
-      "median_ms": 2241.0605,
-      "min_ms": 2223.0295,
-      "max_ms": 2355.5336,
-      "iqr_ms": 45.4779,
+      "median_ms": 2300.4164,
+      "min_ms": 2222.3754,
+      "max_ms": 2341.6414,
+      "iqr_ms": 105.0872,
       "runs": 9,
       "all_ms": [
-       2223.0295,
-       2224.0867,
-       2225.4648,
-       2226.9804,
-       2241.0605,
-       2242.4531,
-       2247.9389,
-       2292.5684,
-       2355.5336
+       2222.3754,
+       2226.4083,
+       2228.293,
+       2230.3882,
+       2300.4164,
+       2317.7246,
+       2328.2201,
+       2336.6556,
+       2341.6414
       ]
      },
-     "first_batch_ms": 1912.97,
+     "first_batch_ms": 1912.56,
      "answer": "/content/f232-cache/answers/loader/so100_scan/pynv_simple-ahead.npy",
      "setup": "SimpleDecoder a file, kept, a background thread 3 batches ahead",
      "both_ms": {
-      "no thread": 2372.8931,
-      "a background thread 3 batches ahead": 2241.0605
+      "no thread": 2375.0076,
+      "a background thread 3 batches ahead": 2300.4164
      },
      "tool": "pynv_simple",
-     "worker_wall_s": 49.54,
+     "worker_wall_s": 49.72,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -881,28 +881,28 @@
    "results": {
     "engine": {
      "time": {
-      "median_ms": 1969.159,
-      "min_ms": 1966.2893,
-      "max_ms": 1997.5172,
-      "iqr_ms": 10.4726,
+      "median_ms": 1706.2729,
+      "min_ms": 1701.503,
+      "max_ms": 1731.7044,
+      "iqr_ms": 5.367,
       "runs": 9,
       "all_ms": [
-       1966.2893,
-       1966.7987,
-       1968.6563,
-       1968.8598,
-       1969.159,
-       1970.4891,
-       1971.5855,
-       1984.8148,
-       1997.5172
+       1701.503,
+       1703.2268,
+       1703.9216,
+       1704.9836,
+       1706.2729,
+       1707.3593,
+       1708.8612,
+       1709.0213,
+       1731.7044
       ]
      },
-     "first_batch_ms": 1998.5,
+     "first_batch_ms": 1975.68,
      "answer": "/content/f232-cache/answers/loader/so100_shuffled/engine.npy",
      "setup": "Dataset.loader(prefetch=3), kept between epochs",
      "tool": "engine",
-     "worker_wall_s": 22.78,
+     "worker_wall_s": 20.02,
      "check": {
       "equal": true,
       "why": "reference"
@@ -910,28 +910,28 @@
     },
     "dali": {
      "time": {
-      "median_ms": 2201.9617,
-      "min_ms": 2184.7463,
-      "max_ms": 2252.1439,
-      "iqr_ms": 27.398,
+      "median_ms": 2196.9583,
+      "min_ms": 2174.9574,
+      "max_ms": 2311.3272,
+      "iqr_ms": 72.8111,
       "runs": 9,
       "all_ms": [
-       2184.7463,
-       2194.0815,
-       2198.5225,
-       2201.5166,
-       2201.9617,
-       2212.182,
-       2212.7536,
-       2234.6465,
-       2252.1439
+       2174.9574,
+       2177.1953,
+       2185.4704,
+       2192.2885,
+       2196.9583,
+       2240.3843,
+       2247.783,
+       2260.5047,
+       2311.3272
       ]
      },
-     "first_batch_ms": 35886.01,
+     "first_batch_ms": 34660.59,
      "answer": "/content/f232-cache/answers/loader/so100_shuffled/dali.npy",
      "setup": "fn.experimental.readers.video(gpu), 3964 runs of frames, random_shuffle=False, crop_mirror_normalize, prefetch 3",
      "tool": "dali",
-     "worker_wall_s": 59.28,
+     "worker_wall_s": 58.04,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -943,24 +943,24 @@
     },
     "dali_own_shuffle": {
      "time": {
-      "median_ms": 2205.9355,
-      "min_ms": 2185.6882,
-      "max_ms": 2315.8592,
-      "iqr_ms": 56.5651,
+      "median_ms": 2217.5104,
+      "min_ms": 2184.8129,
+      "max_ms": 2273.3512,
+      "iqr_ms": 63.5856,
       "runs": 9,
       "all_ms": [
-       2185.6882,
-       2194.7578,
-       2202.6612,
-       2203.5418,
-       2205.9355,
-       2218.2238,
-       2234.8058,
-       2275.7434,
-       2315.8592
+       2184.8129,
+       2190.4839,
+       2210.9698,
+       2213.8273,
+       2217.5104,
+       2255.1839,
+       2261.1821,
+       2267.4427,
+       2273.3512
       ]
      },
-     "first_batch_ms": 2515.52,
+     "first_batch_ms": 2481.0,
      "answer": "/content/f232-cache/answers/loader/so100_shuffled/dali_own_shuffle.npy",
      "setup": "fn.experimental.readers.video(gpu), 10 runs of frames, random_shuffle=True, crop_mirror_normalize, prefetch 3",
      "tool": "dali_own_shuffle",
@@ -976,32 +976,32 @@
     },
     "torchcodec_gpu": {
      "time": {
-      "median_ms": 2454.3653,
-      "min_ms": 2383.5853,
-      "max_ms": 2551.2225,
-      "iqr_ms": 87.5081,
+      "median_ms": 2364.619,
+      "min_ms": 2326.3545,
+      "max_ms": 2474.671,
+      "iqr_ms": 97.4238,
       "runs": 9,
       "all_ms": [
-       2383.5853,
-       2390.8739,
-       2407.2949,
-       2451.0611,
-       2454.3653,
-       2455.7329,
-       2465.7232,
-       2507.462,
-       2551.2225
+       2326.3545,
+       2358.8845,
+       2359.0793,
+       2362.8429,
+       2364.619,
+       2380.8652,
+       2444.7927,
+       2468.0189,
+       2474.671
       ]
      },
-     "first_batch_ms": 3430.15,
-     "answer": "/content/f232-cache/answers/loader/so100_shuffled/torchcodec_gpu-thread.npy",
-     "setup": "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch, no thread",
+     "first_batch_ms": 3377.11,
+     "answer": "/content/f232-cache/answers/loader/so100_shuffled/torchcodec_gpu-ahead.npy",
+     "setup": "VideoDecoder(cuda, nvdec, approximate) a file, kept; get_frames_at a batch, a background thread 3 batches ahead",
      "both_ms": {
-      "no thread": 2454.3653,
-      "a background thread 3 batches ahead": 2489.8352
+      "no thread": 2458.8131,
+      "a background thread 3 batches ahead": 2364.619
      },
      "tool": "torchcodec_gpu",
-     "worker_wall_s": 54.88,
+     "worker_wall_s": 54.13,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -1013,28 +1013,28 @@
     },
     "torchcodec_cpu": {
      "time": {
-      "median_ms": 4942.7711,
-      "min_ms": 4764.4863,
-      "max_ms": 5137.1757,
-      "iqr_ms": 170.2673,
+      "median_ms": 4789.8455,
+      "min_ms": 4681.8727,
+      "max_ms": 5232.456,
+      "iqr_ms": 173.2308,
       "runs": 9,
       "all_ms": [
-       4764.4863,
-       4873.7006,
-       4887.1523,
-       4898.6344,
-       4942.7711,
-       4984.6546,
-       5045.6619,
-       5055.7256,
-       5137.1757
+       4681.8727,
+       4709.675,
+       4765.0275,
+       4786.457,
+       4789.8455,
+       4857.3752,
+       4889.0401,
+       4932.1239,
+       5232.456
       ]
      },
-     "first_batch_ms": 19183.19,
+     "first_batch_ms": 17861.85,
      "answer": "/content/f232-cache/answers/loader/so100_shuffled/torchcodec_cpu.npy",
      "setup": "torch DataLoader, 8 worker processes, torchcodec on the CPU, pinned memory",
      "tool": "torchcodec_cpu",
-     "worker_wall_s": 70.29,
+     "worker_wall_s": 68.27,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -1046,32 +1046,32 @@
     },
     "pynvvideocodec": {
      "time": {
-      "median_ms": 2940.9172,
-      "min_ms": 2909.208,
-      "max_ms": 2977.9877,
-      "iqr_ms": 26.214,
+      "median_ms": 2926.1298,
+      "min_ms": 2896.966,
+      "max_ms": 2957.0232,
+      "iqr_ms": 33.3786,
       "runs": 9,
       "all_ms": [
-       2909.208,
-       2922.7634,
-       2930.0397,
-       2933.1062,
-       2940.9172,
-       2950.2674,
-       2952.1888,
-       2953.0424,
-       2977.9877
+       2896.966,
+       2905.8086,
+       2914.7995,
+       2919.0423,
+       2926.1298,
+       2936.6489,
+       2942.4589,
+       2944.9065,
+       2957.0232
       ]
      },
-     "first_batch_ms": 1983.64,
+     "first_batch_ms": 1934.2,
      "answer": "/content/f232-cache/answers/loader/so100_shuffled/pynvvideocodec-ahead.npy",
      "setup": "MultiVideoDecoder kept, a decode thread a file (8 at once), a background thread 3 batches ahead",
      "both_ms": {
-      "no thread": 2952.2313,
-      "a background thread 3 batches ahead": 2940.9172
+      "no thread": 2942.4025,
+      "a background thread 3 batches ahead": 2926.1298
      },
      "tool": "pynvvideocodec",
-     "worker_wall_s": 62.54,
+     "worker_wall_s": 62.22,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -1083,32 +1083,32 @@
     },
     "pynv_simple": {
      "time": {
-      "median_ms": 3403.7282,
-      "min_ms": 3390.9655,
-      "max_ms": 3579.6397,
-      "iqr_ms": 51.25,
+      "median_ms": 3396.9516,
+      "min_ms": 3381.4836,
+      "max_ms": 3520.3592,
+      "iqr_ms": 54.5824,
       "runs": 9,
       "all_ms": [
-       3390.9655,
-       3393.9732,
-       3394.3395,
-       3399.5721,
-       3403.7282,
-       3404.8307,
-       3427.8701,
-       3462.9426,
-       3579.6397
+       3381.4836,
+       3384.5185,
+       3384.7039,
+       3385.0844,
+       3396.9516,
+       3431.2153,
+       3434.7856,
+       3443.6017,
+       3520.3592
       ]
      },
-     "first_batch_ms": 1942.73,
-     "answer": "/content/f232-cache/answers/loader/so100_shuffled/pynv_simple-ahead.npy",
-     "setup": "SimpleDecoder a file, kept, a background thread 3 batches ahead",
+     "first_batch_ms": 1927.32,
+     "answer": "/content/f232-cache/answers/loader/so100_shuffled/pynv_simple-thread.npy",
+     "setup": "SimpleDecoder a file, kept, no thread",
      "both_ms": {
-      "no thread": 3517.9532,
-      "a background thread 3 batches ahead": 3403.7282
+      "no thread": 3396.9516,
+      "a background thread 3 batches ahead": 3484.9726
      },
      "tool": "pynv_simple",
-     "worker_wall_s": 72.74,
+     "worker_wall_s": 72.24,
      "check": {
       "equal": true,
       "frames_checked": 256,
@@ -1122,19 +1122,19 @@
   }
  ],
  "state_after": {
-  "time": "2026-12-22 18:11:15",
+  "time": "2026-12-23 02:30:12",
   "gpu": 0,
-  "gpu_util_mem_temp_sm_power": "0, 0, 23034, 49, 210, 21.43",
+  "gpu_util_mem_temp_sm_power": "0, 0, 23034, 64, 210, 22.37",
   "gpu_compute_processes": [],
   "loadavg": [
-   2.29,
-   2.5,
-   2.15
+   1.11,
+   1.96,
+   1.93
   ],
   "top_cpu": [
    "0.8 python",
    "0.4 python3",
-   "0.1 jupyter-server",
+   "0.2 jupyter-server",
    "0.1 node",
    "0.0 python3",
    "0.0 oom_monitor.sh",

@@ -66,26 +66,26 @@ What changed (F-269): the L4 has four hardware decoders and the engine now feeds
 to another keyframe no longer makes the decoder wait. On a card with one decoder (RTX 3090) only the second helps: sparse LIBERO 1,040 -> 840 ms. Read it with care:
 
 - The dense cases run at the card's ceiling, measured apart (32,223 LIBERO and 11,200 SO-100 pictures/s; a few percent above it is the error of that measurement).
-- The driver chooses the decoder each session runs on, and it does not always spread them. In a fresh process, as here, it did. When one process closes and
-  reopens its files, some runs get about half of these speeds (F-275).
+- The driver chooses the decoder each session runs on, and sometimes uses only two of the four: about half of these speeds until the decoders are made
+  again. Measured apart, 2 of 12 fresh processes had it and none of 12 openings within one process, though an earlier sweep in one process had it often (F-275).
 - With frames copied to the host (`engine_host`) the engine is still ahead of the best GPU tool in four of five cases, behind DALI in dense SO-100 (2,481 against 3,024).
 - DALI's frames come back channels last, the others' channels first.
 
-**Loader, full run, 2026-12-22, one Colab L4** (another VM of the same kind; engine 489f491, the same engine code; a whole epoch in batches of 32,
-frames/s, higher is better):
+**Loader, full run, 2026-12-23, one Colab L4** (another VM of the same kind; engine 92afa1a; a whole epoch in batches of 32, frames/s, higher is better):
 
-| case | omxcore | best competitor | omxcore against it |
-| --- | --- | --- | --- |
-| LIBERO in order, 36 files | 11,165 | DALI 5,386 | 2.07x |
-| LIBERO shuffled, 36 files | 4,459 | torchcodec on the CPU 3,045 | 1.46x |
-| SO-100 in order, 1 file | 3,916 | DALI 2,899 | 1.35x |
-| SO-100 shuffled, 1 file | 2,014 | DALI 1,801 | 1.12x |
+| case | omxcore | best competitor | omxcore against it | omxcore before F-269 |
+| --- | --- | --- | --- | --- |
+| LIBERO in order, 36 files | 11,583 | torchcodec on the GPU 5,527 | 2.1x | 11,165 |
+| LIBERO shuffled, 36 files | 10,409 | torchcodec on the CPU 3,028 | 3.4x | 4,459 |
+| SO-100 in order, 1 file | 3,911 | DALI 2,896 | 1.35x | 3,916 |
+| SO-100 shuffled, 1 file | 2,324 | DALI 1,805 | 1.29x | 2,014 |
 
+A batch of 32 frames from one file still runs on one of the card's four decoders: that is why three of the cases moved little (F-276).
 This is the most a loader can deliver: no resize, no state or action columns, and a consumer that does nothing. It is not training speed. When shuffled over
-LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (133 frames/s) and PyNvVideoCodec (1,775). Both are called the way their
+LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (135 frames/s) and PyNvVideoCodec (1,794). Both are called the way their
 interface allows, frame by frame or batch by batch; a tuned setup might do better.
 
-**SQL and the whole flow, full run, 2026-12-22, one Colab L4** (a third VM of the same kind; engine 9938415, the same engine code).
+**SQL, full run, 2026-12-22, one Colab L4** (a third VM of the same kind; engine 9938415).
 Every exact answer was checked equal. All times in ms, lower is better; ratios are the other tool's time over ours, above 1 we are faster,
 **bold is a loss of more than 5%**.
 
@@ -169,7 +169,7 @@ and it is left out). The rival is LeRobot + Polars + FAISS with one of two decod
 Decode is most of the time on every side, so this is mostly the decode result ("the rest" is the total less decode). Read it with care:
 
 - Every run opens its files and decoders afresh, except that PyNvVideoCodec's decoder object is kept, in its favour (making one takes about 2 s).
-- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work: the uneven spread of reopened decoders (F-275). The slowest is still ahead of
+- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work, most likely the uneven spread of the decoders over the engines (F-275). The slowest is still ahead of
   the rival's fastest (2,425).
 - The stack's export opens the dataset's metadata again inside the timed stage and is our own reference exporter in Python, not a tuned tool. That
   is part of the 19 against 309 ms on LIBERO.
