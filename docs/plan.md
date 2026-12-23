@@ -2627,10 +2627,10 @@ A NaN or infinite value in one row makes its group's mean unusable, and `VectorI
 - [x] rows and best-row-per-group searches answer with the good rows, CPU and GPU, equal to SQL; by group mean unchanged
 Fixed 2026-12-23: the "has a usable mean" bitmap now filters searches by group mean only. Kept on purpose: a score of +infinity ranks first, as SQL documents; the C header and docs/c-api.md said such a row never answers and are corrected.
 
-## F-271 small SQL queries against Polars [in review; L4 rerun waits for a machine] (found 2026-12-22 by F-232's full SQL race on a Colab L4 VM)
+## F-271 small SQL queries against Polars [reviewed by Neon, its two findings fixed; L4 rerun waits for a machine] (found 2026-12-22 by F-232's full SQL race on a Colab L4 VM)
 Needs: none · Touches: mojo/omxcore/{kernels/_fpenv,sql,frame}.mojo, mojo/tests/test_small_sorts.mojo
 Evidence (docs/bench/robotics/sql.md, ms): behind Polars in 7 of 20, all under 3 ms: SO-100 episodes_per_task 0.32 against 0.09, long_episodes 0.44 / 0.28, moment_lookup 0.39 / 0.30; LIBERO frames_in_window 2.67 / 2.24, per_task_aggregates 1.89 / 1.15, long_episodes 0.57 / 0.31, moment_lookup 1.09 / 0.55. Ahead of DuckDB in all 20.
-- [x] the harness records the device the engine picked (it ran on AUTO; the CPU in every case, all tables are under the 1,000,000 rows where AUTO takes the GPU) and what `open` loads: ours left the frames on disk, the others loaded them; now it counts that load too, which is a loss (F-277)
+- [x] the harness records the device the engine picked (it ran on AUTO; the CPU in every case: the scans and aggregates because the tables are under the 1,000,000 rows where AUTO takes the GPU, the two joins because a join runs on the CPU at any size) and what `open` loads: ours left the frames on disk, the others loaded them; now it counts that load too, which is a loss (F-277)
 - [x] first measure how much is fixed cost per statement (3090 PC, 12 cores): 50 to 70 us, of which parsing about 10; Polars' side has no SQL to parse, that is all it explains. The rest was three costs of ours, each in every query:
   - `par` started its tasks without a worker count, so Mojo woke 24 workers for a pool of 12: 240 us a call instead of 40, for two tasks too. `SELECT count(*)` on 273,465 rows took 372 us on 24 threads and 154 on one
   - `lower_ascii` built a new string a character at a time for every column name compared: about a quarter of long_episodes
@@ -2639,15 +2639,17 @@ Evidence (docs/bench/robotics/sql.md, ms): behind Polars in 7 of 20, all under 3
 - [x] here, ms before -> after (Polars): SO-100 episodes_per_task 0.147 -> 0.094 (0.051), long_episodes 0.205 -> 0.074 (0.117), moment_lookup 0.165 -> 0.104 (0.129); LIBERO frames_in_window 1.08 -> 0.90 (1.36), per_task_aggregates 0.76 -> 0.54 (0.81), long_episodes 0.26 -> 0.11 (0.13), moment_lookup 0.45 -> 0.22 (0.19). Still behind on two: episodes_per_task on 50 rows, where the statement's fixed cost is as large as Polars' whole query, and moment_lookup by about 0.03 ms
 - [ ] rerun: no case behind Polars by more than 10%, or the rest explained
 
-## F-277 loading a LeRobot dataset of many files into memory [in review; L4 rerun waits for a machine] (found 2026-12-23 by F-271: the race's `open` rows did not count our load of the frames)
+## F-277 loading a LeRobot dataset of many files into memory [reviewed by Neon, its two findings fixed; L4 rerun waits for a machine] (found 2026-12-23 by F-271: the race's `open` rows did not count our load of the frames)
 Needs: none · Touches: mojo/omxcore/robot/readers/lerobot.mojo, mojo/omxcore/parquet.mojo
 Evidence (3090 PC): LIBERO, 377 data files, 273,465 rows: `omx_dataset_open` 21 ms, 362 with the first query on `frames`. Polars loads the three tables in 97 ms, DuckDB in 112. `_read_all` reads one file after another.
 - [x] the files are read side by side, two a core at a time; the first file in order names the error, every file still goes through the trust check
 - [x] an episode is looked up once a run of rows, the video columns are written in place, a row group under 32,768 values is decoded without waking other threads
 - [x] LIBERO loaded at least as fast as Polars on the same machine: 362 -> 91 ms (3090 PC). SO-100 (one file) 20 -> 16
+- [x] files read side by side hold at most 512 MiB on disk together (Neon: 24 large ones at once would all be in memory)
+- [x] tests: more files than a wave, row groups over 32,768 values, two bad files in one wave (the first is named), a link outside, episode -1, NULL episode, timestamp, video start and camera file
 - [ ] sql.md's `open` rows from the harness that counts the whole load
 
-## F-278 vector elements in SQL: no rows with the vector in the first column, a crash beside a vector aggregate [in review] (found 2026-12-23 while checking F-277's tables; both old, since F-245)
+## F-278 vector elements in SQL: no rows with the vector in the first column, a crash beside a vector aggregate [done; Neon PASS] (found 2026-12-23 while checking F-277's tables; both old, since F-245)
 Needs: none · Touches: mojo/omxcore/vecsql.mojo, tests/test_f245_vectors.py
 Evidence: `SELECT action[1] FROM frames` gave 0 rows and no error on every LeRobot dataset whose first column is `action` or `observation.state` (LIBERO, SO-100): a table's row count is its first column's, and the working copy kept VECTOR columns empty. `SELECT avg(v) FROM t WHERE v[1] > 0` ended the process: the elements were read from that copy, which has no vectors.
 - [x] the copy keeps a VECTOR column's rows and NULL flags; seven queries give the same answers with the vector first as with it last, and a table of only a vector answers

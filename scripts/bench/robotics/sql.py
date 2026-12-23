@@ -116,6 +116,16 @@ def _rows(tbl) -> list:
     return [tuple(r.values()) for r in tbl.to_pylist()]
 
 
+def _device(ds, sql, params):
+    """The device the engine picked: from the plan, or, for a join (planned as it runs), from the plan with a run."""
+    for how in ("EXPLAIN ", "EXPLAIN ANALYZE "):
+        for r in _rows(ds.sql(how + sql, params)):
+            for ln in "\n".join(str(v) for v in r).splitlines():
+                if ln.strip().startswith(("device:", "search:")):
+                    return ln.split(":", 1)[1].strip()
+    return "not in the plan"
+
+
 def tool_engine(cfg):
     native = C.import_native()
     root = Path(cfg["root"])
@@ -132,9 +142,7 @@ def tool_engine(cfg):
 
         def run(eng=eng, params=params):
             ds.sql(eng, params)
-        plan = "\n".join(str(v) for r in _rows(ds.sql("EXPLAIN " + eng, params)) for v in r)
-        dev = next((ln.split(":", 1)[1].strip() for ln in plan.splitlines() if ln.strip().startswith(("device:", "search:"))), "not in the plan")
-        out[name] = {"device": dev, "answer": ans, "time": C.timeit(run, warmup=1, repeats=cfg["repeats"], sync=None)}
+        out[name] = {"device": _device(ds, eng, params), "answer": ans, "time": C.timeit(run, warmup=1, repeats=cfg["repeats"], sync=None)}
     gaps = {}
     for name, sql in GAPS:
         try:

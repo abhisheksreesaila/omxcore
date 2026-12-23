@@ -196,3 +196,4 @@ Claude reads this at the start of each session. -->
 - 2026-12-23: Mojo's `parallelize(f, n)` without a worker count wakes a worker per logical CPU, more than its pool holds: 240 us a call instead of 40. Go through `par` / `par_n`, which pass one (F-271).
 - 2026-12-23: a check that two versions give equal tables proves nothing until the row counts are read: both gave 0 rows, and that was the bug (F-278). Print the size beside the hash.
 - 2026-12-23: a loop that asks a service for something needs a pause between tries even when a try usually takes minutes: Colab began refusing in 2 seconds and got 460 asks in 18 minutes.
+- 2026-12-23: `cp -s` or a link in a Colab job folder is not uploaded: the script checks the size of the link itself, and the granted machine is lost. Copy the files (`cp -L`), and run `find jobs/<job> -type l` before queueing.

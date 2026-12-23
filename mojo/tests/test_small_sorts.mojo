@@ -1,6 +1,6 @@
 from omxcore.sql import lower_ascii, upper_ascii
 from omxcore.frame import _radix_order
-from std.random import random_si64, seed
+from std.random import random_si64
 
 def main() raises:
     if lower_ascii("ÀbC_é9Z[@`{") != "Àbc_é9z[@`{" or upper_ascii("Àbc_é9z[@`{") != "ÀBC_é9Z[@`{" or lower_ascii("") != "":
@@ -16,6 +16,8 @@ def main() raises:
                 var k = List[Int64](); var r = List[Int]()
                 for i in range(n):
                     k.append(random_si64(-Int64(wide), Int64(wide))); r.append(i)
+                if n > 2 and wide == Int.MAX:            # both ends of the range, twice each: no overflow, ties in order
+                    k[0] = Int64.MIN; k[n - 1] = Int64.MIN; k[1] = Int64.MAX; k[n // 2] = Int64.MAX
                 var o = _radix_order(k, r, desc)
                 if len(o) != n: raise Error("length")
                 for i in range(1, n):

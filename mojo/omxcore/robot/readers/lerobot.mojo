@@ -32,7 +32,7 @@ snapshot, in its own repo's blob store; the file that was opened is checked agai
 that resolves to `/` is refused.
 
 """
-from std.os import listdir
+from std.os import listdir, stat
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.memory import Pointer, UnsafePointer
 from std.time import perf_counter_ns
@@ -286,15 +286,39 @@ def _has_col_checked(trust: FileTrust, path: String, col: String) raises -> Bool
         raise reword(e, rp, path)
 
 
+comptime WAVE_BYTES = 512 << 20      # files read side by side hold at most this much on disk together: their tables are all in memory at once
+
+
+def _file_bytes(path: String) -> Int:
+    """The size of `path`; 0 when it cannot be asked (reading it says why)."""
+    try:
+        return Int(stat(path).st_size)
+    except:
+        return 0
+
+
+def _wave_end(sizes: List[Int], at: Int, most: Int, budget: Int) -> Int:
+    """Where the wave that starts at file `at` ends: at least one file, at most `most`, and no more than `budget` bytes together."""
+    var end = at + 1
+    var held = sizes[at]
+    while end < len(sizes) and end - at < most and held + sizes[end] <= budget:
+        held += sizes[end]
+        end += 1
+    return end
+
+
 def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool, keep_task_min: Bool = False) raises -> Table:
-    """The rows of `files` in order. Files are read side by side, two a core at a time (F-277: a dataset can be hundreds of small ones);
+    """The rows of `files` in order. Files are read side by side, two a core at a time and
+    `WAVE_BYTES` together at most (F-277: a dataset can be hundreds of small ones);
     the first file in order that cannot be read or does not fit is the one an error names, as when they were read one by one."""
     var t = Table.empty()
     var n = len(files)
-    var wave = 2 * core_count()
+    var sizes = List[Int](capacity=n)
+    for i in range(n):
+        sizes.append(_file_bytes(files[i]))
     var at = 0
     while at < n:
-        var k = min(wave, n - at)
+        var k = _wave_end(sizes, at, 2 * core_count(), WAVE_BYTES) - at
         var got = List[Optional[Table]]()
         var errs = List[Optional[Error]]()
         for _ in range(k):
