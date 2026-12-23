@@ -264,6 +264,18 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
         sent += UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[].fed()
     expect(sent == fed, "one file on four decoders: " + String(sent) + " samples sent, one alone sends " + String(fed))
 
+    # a loader's batch: 32 rows in a row, or anywhere in the file, in parts of 8; 15 rows are one part
+    for step in [1, 9]:
+        var bt = List[Float64]()
+        for i in range(32):
+            bt.append(Float64(100 + i * step) / 30.0 + 0.01)
+        var br = (List[String](length=1, fill=path), List[Int](length=32, fill=0))
+        var small = ctx.enqueue_create_buffer[DType.uint8](32 * size)
+        var few = Counting(16)
+        _ = frames_side_by_side(few, br, bt, "cam", h, w, small, ctx, 4, part_rows=8)
+        expect(few.most == 4, "a batch of 32 in parts of 8: " + String(few.most) + " at work together")
+        expect(_same(_host(ctx, small, 32 * size), _host(ctx, alone.frames(bt), 32 * size)), "a batch of 32 in parts of 8: the same frames")
+
     # a file that fails while others are at work: the error comes out, nothing stays at work, and the next call is right
     buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
     var bad = at.copy()

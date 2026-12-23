@@ -31,7 +31,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, engine_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, LOADER_PART_ROWS, engine_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -667,9 +667,9 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
     if len(files[0]) == 1:
         var d = dec.open_decoder(files[0][0], ctx)
         var d_gpu = on_gpu(d[].ctx)
-        if gpu and n * frame <= ws_budget and splits_a_file(d[], n):
+        if gpu and n * frame <= ws_budget and splits_a_file(d[], n, LOADER_PART_ROWS):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx)
+            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=LOADER_PART_ROWS)
             return whole^
         var room = min(ws_budget, memory_budget(d[].ctx)) if (d_gpu and not gpu) else ws_budget
         var buf = d[].frames_within(at, room)
@@ -685,7 +685,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx) if gpu else 0
+    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=LOADER_PART_ROWS) if gpu else 0
     for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
         var ts = List[Float64]()
         var slots = List[Int]()

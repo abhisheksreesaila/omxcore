@@ -853,11 +853,13 @@ struct OpenDecoders(Movable, Sized):
 # ---- several files at once ---------------------------------------------------------------------------------------------
 
 comptime SESSIONS_AN_ENGINE = 2          # sessions fed at the same time for each NVDEC engine of the card (measured: F-269)
-comptime PART_ROWS = 64                  # a file is split over several decoders only into parts of at least this many rows
+comptime PART_ROWS = 64                  # a file is split over several decoders only into parts of at least this many rows: a call may
+                                         # be the only one, and each decoder more takes ~30 ms to make
+comptime LOADER_PART_ROWS = 8            # the same for a loader, which uses its decoders for an epoch (F-276)
 
-def splits_a_file(d: FrameDecoder, rows: Int) -> Bool:
+def splits_a_file(d: FrameDecoder, rows: Int, part_rows: Int = PART_ROWS) -> Bool:
     """Can `frames_side_by_side` gain on one file: enough rows for two parts, and the built-in decoder on the GPU."""
-    return rows >= 2 * PART_ROWS and d.is_nvdec() and on_gpu(d.ctx)
+    return rows >= 2 * part_rows and d.is_nvdec() and on_gpu(d.ctx)
 
 
 trait DecoderSource:
@@ -882,12 +884,13 @@ trait DecoderSource:
 
 
 def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String,
-                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0) raises -> Int:
+                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0, part_rows: Int = PART_ROWS) raises -> Int:
     """Decode row i's frame (file `files[0][files[1][i]]`, `at[i]` seconds in it) into slot i of `dst`. On a card with several NVDEC
     engines, several sessions are fed a sample each in turn, and the driver spreads them over the engines (F-269): one a file, or, for
     fewer files than engines, several a file, each with its own keyframe intervals. On one engine: one file after another, as more
     sessions gain nothing there. Returns how many files it did, in order: it stops before the first one that a decoder plugin
-    decodes. `dst` is ready when it returns; no other device memory is taken for frames. `engines`: 0 asks the card."""
+    decodes. `dst` is ready when it returns; no other device memory is taken for frames. `engines`: 0 asks the card.
+    `part_rows`: the fewest rows worth a decoder of their own when a file is split."""
     var nf = len(files[0])
     if nf == 0:
         return 0
@@ -921,7 +924,7 @@ def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String],
                         # push each other's decoders out at every call
                         most = max(min(cores * SESSIONS_AN_ENGINE if cores > 1 else 1, kept, max(kept // 2, cores)), 1)
                     if part == 0:
-                        parts = _split_rows(nv.video, rows[next], at, min(cores, most) // nf)
+                        parts = _split_rows(nv.video, rows[next], at, min(cores, most) // nf, part_rows)
                     var ts = List[Float64](capacity=len(parts[part]))
                     for i in parts[part]:
                         ts.append(at[i])
@@ -964,10 +967,10 @@ struct _Job(Copyable, Movable):
     var file: Int
 
 
-def _split_rows(video: Mp4Video, rows: List[Int], at: List[Float64], want: Int) raises -> List[List[Int]]:
-    """`rows` of one file in at most `want` parts of at least PART_ROWS rows, in time order, cut only where a new keyframe interval
+def _split_rows(video: Mp4Video, rows: List[Int], at: List[Float64], want: Int, part_rows: Int) raises -> List[List[Int]]:
+    """`rows` of one file in at most `want` parts of at least `part_rows` rows, in time order, cut only where a new keyframe interval
     starts: no picture is decoded for two parts."""
-    var n = min(want, len(rows) // PART_ROWS)
+    var n = min(want, len(rows) // part_rows)
     var out = List[List[Int]]()
     if n <= 1:
         out.append(rows.copy())

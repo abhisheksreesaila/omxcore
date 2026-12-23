@@ -1,5 +1,5 @@
 # F-269: frames of many files side by side on several NVDEC sessions (frames_side_by_side).
-# Usage: decode_side <list: one line a file: path t t t ...> <height> <width> <engines>:<sessions at most> ...   (engines 0: ask the card)
+# Usage: decode_side <list: one line a file: path t t t ...> <height> <width> <engines>:<sessions at most>[:<fewest rows a part>] ...   (engines 0: ask the card)
 # Prints per setting the first call, the best of five and a sum over the pixels (the same for every setting).
 from std.sys import argv
 from std.time import perf_counter_ns
@@ -45,6 +45,7 @@ def main() raises:
     for a in range(4, len(argv())):
         var pair = String(argv()[a]).split(":")
         var eng = atol(String(pair[0]))
+        var part_rows = atol(String(pair[2])) if len(pair) > 2 else 64
         var src = Src(atol(String(pair[1])))
         var first = 0.0
         var best = 1e18
@@ -52,7 +53,7 @@ def main() raises:
         for rep in range(5):
             var t0 = perf_counter_ns()
             var out = ctx.enqueue_create_buffer[DType.uint8](len(at) * 3 * h * w)
-            _ = frames_side_by_side(src, fw, at, "cam", h, w, out, ctx, eng)
+            _ = frames_side_by_side(src, fw, at, "cam", h, w, out, ctx, eng, part_rows)
             var ms = Float64(perf_counter_ns() - t0) / 1e6
             if rep == 0:
                 first = ms
@@ -63,4 +64,4 @@ def main() raises:
                 ctx.synchronize()
                 for i in range(0, len(out), 97):
                     sum = (sum * 31 + Int(host[i])) % 1000000007
-        print("engines", eng, "limit", src.k, "first ms", first, "best ms", best, "frames", len(at), "sum", sum)
+        print("engines", eng, "limit", src.k, "part rows", part_rows, "first ms", first, "best ms", best, "frames", len(at), "sum", sum)
