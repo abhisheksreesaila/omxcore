@@ -142,14 +142,26 @@ def test_an_alias_equal_to_the_vector_column_still_reads_the_column_inside_an_ag
     assert got == {"g": [2], "v": [[2.0, 3.0]]}
 
 
-def test_vector_aggregates_and_128_bit_keys(con):
-    big = 1 + (1 << 64)                                          # the same lower 64 bits as 1
-    con.register("t", pa.table({"d": pa.array([Decimal(1), Decimal(big), Decimal(1)], pa.decimal128(38, 0)), "k": [1, 1, 1],
-                                "v": _vec([[1, 0], [100, 0], [3, 0]])}))
-    got = con.sql("SELECT d, k, avg(v) AS av FROM t GROUP BY d, k ORDER BY d").to_pydict()
-    assert [int(x) for x in got["d"]] == [1, big] and got["av"] == [[2.0, 0.0], [100.0, 0.0]]
+@pytest.mark.parametrize("q", [
+    "SELECT d FROM t", "SELECT * FROM t", "SELECT x FROM t WHERE d = 1", "SELECT x FROM t ORDER BY d", "SELECT DISTINCT d FROM t",
+    "SELECT d, count(*) FROM t GROUP BY d", "SELECT k, max(d) FROM t GROUP BY k", "SELECT sum(d + 1) FROM t", "SELECT median(d) FROM t",
+    "SELECT row_number() OVER (ORDER BY d) FROM t", "WITH a AS (SELECT d, x FROM t) SELECT x FROM a WHERE d = 1",
+    "SELECT t.x FROM t JOIN u ON t.d = u.x", "SELECT t.x FROM t JOIN u USING (d)", "SELECT t.x, u.d FROM t JOIN u ON t.x = u.x",
+    "SELECT x FROM u WHERE x IN (SELECT d FROM t)", "SELECT x FROM u WHERE EXISTS (SELECT 1 FROM t WHERE t.d = u.x)",
+    "SELECT d, k, avg(v) FROM t GROUP BY d, k", "SELECT d, avg(v) FROM t GROUP BY d", "SELECT group_vector(v, d) FROM t",
+    "SELECT d FROM t WHERE v[1] > 0", "SELECT t.x FROM t ASOF JOIN u ON t.d >= u.x", "SELECT t.d FROM t ASOF JOIN u ON t.x >= u.x",
+    "SELECT t.x FROM t ASOF JOIN u ON t.x >= u.x WHERE t.d = 1", "SELECT t.x FROM t ASOF JOIN u BY d ON t.x >= u.x",
+])
+def test_a_stored_128_bit_column_is_refused_not_cut_to_64_bits(con, q):
+    """An Arrow DECIMAL(38) column with values past int64, registered as a table: every query read the lower halves (2^64 + 1 as 1)."""
+    d = pa.array([Decimal(1), Decimal(1 + (1 << 64)), Decimal(1)], pa.decimal128(38, 0))
+    con.register("t", pa.table({"d": d, "k": [1, 1, 1], "x": [1, 2, 3], "v": _vec([[1, 0], [100, 0], [3, 0]])}))
+    con.register("u", pa.table({"x": [1, 2, 3], "d": d}))
     with pytest.raises(Exception, match="past int64"):
-        con.sql("SELECT group_vector(v, d) AS gv FROM t")
+        con.sql(q)
+    # the other columns of the same table still answer
+    assert con.sql("SELECT sum(x) AS s, count(*) AS n FROM t").to_pydict() == {"s": [6], "n": [3]}
+    assert con.sql("SELECT k, avg(v) AS a FROM t WHERE x <> 2 GROUP BY k").to_pydict() == {"k": [1], "a": [[2.0, 0.0]]}
 
 
 # ---- F-288: ASOF JOIN ------------------------------------------------------------------------------------------------------------------
@@ -259,7 +271,7 @@ def test_bags_that_disagree_on_a_topic_are_refused(omx, tmp_path):
     """In a child process: this used to end it."""
     _bag(tmp_path / "bag_0.mcap", "sensor_msgs/msg/Imu", "/sensor", [encode_imu_cdr(T0, [0, 0, 0, 1], [0, 0, 0], [0, 0, 9.8])])
     _bag(tmp_path / "bag_1.mcap", "sensor_msgs/msg/CompressedImage", "/sensor", [encode_compressed_image_cdr(T0, "jpeg", b"\xff\xd8\xff")])
-    p = subprocess.run([sys.executable, "-c", "import sys, omxcore\ntry: omxcore.robot.open(sys.argv[1])\nexcept omxcore.robot.errors.FormatError as e: print('refused', e)",
+    p = subprocess.run([sys.executable, "-c", "import sys, omxcore.robot, omxcore.robot.errors\ntry: omxcore.robot.open(sys.argv[1])\nexcept omxcore.robot.errors.FormatError as e: print('refused', e)",
                         str(tmp_path)], capture_output=True, text=True)
     assert p.returncode == 0 and "refused" in p.stdout and "/sensor" in p.stdout and "bag_1.mcap" in p.stdout, (p.returncode, p.stdout, p.stderr[-500:])
 

@@ -126,6 +126,7 @@ def _resolve_col_single(st: SqlStatement, t: SharedTable, ce: Int) raises -> Int
             c = i
     if c < 0:
         raise _err(st, ce, "column `" + cname + "` not found in table `" + st.table + "`")
+    t.refuse_wide(c)
     return c
 
 
@@ -1334,8 +1335,6 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
             gc = _resolve_col_single(st, t, x.items[1])
             if t.kind(gc) == VECTOR:
                 raise _err(st, x.items[1], "group_vector(): grouping column `" + t.name(gc) + "` cannot be a VECTOR")
-            if t.is_wide(gc):
-                raise _err(st, x.items[1], "group_vector(): grouping by a DECIMAL column holding values past int64 (`" + t.name(gc) + "`) is not supported yet")
         elif len(x.items) != 1:
             raise _err(st, i, lower_ascii(x.text) + "(v) takes 1 argument, found " + String(len(x.items)))
         node_to_spec[i] = len(specs)
@@ -1520,7 +1519,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
                 elif kt.kind(kc) == FLOAT:
                     kstr += "F" + String(float_key(kt.get(kc, rr))) + ";"
                 else:
-                    kstr += "V" + String(kt.get(kc, rr)) + (("," + String(kt.get_high(kc, rr))) if kt.is_wide(kc) else String()) + ";"
+                    kstr += "V" + String(kt.get(kc, rr)) + ";"
             var gid = key_map.get(kstr, -1)
             if gid < 0:
                 gid = len(group_rows)

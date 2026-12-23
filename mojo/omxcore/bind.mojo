@@ -8,7 +8,7 @@ The binder turns a parsed statement (`sql.mojo`) into a `BoundQuery`:
 It checks types the way DuckDB does for the subset (decimal scales aligned, a string literal read as a DATE next to a
 DATE) and raises with the position of the offending text. Nothing here reads data: the planner and the executor do.
 """
-from .table import SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
+from .table import SharedTable, ColumnKind, wide_refusal, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
 from .output import timestamp_text
 from .wide import parse_wide, wide_lo, wide_hi, wide_make, wide_text
 from .parquet import ParquetScan
@@ -691,6 +691,7 @@ struct _Binder(Movable):
     var src_names: List[String]       # the source's columns
     var src_kinds: List[Int]
     var src_scales: List[Int]
+    var src_wide: List[Bool]          # F-288: stored as 128-bit values, which no kernel here reads
     var table_name: String
     var table_alias: String
     var q: BoundQuery
@@ -727,6 +728,7 @@ struct _Binder(Movable):
         self.src_names = List[String]()
         self.src_kinds = List[Int]()
         self.src_scales = List[Int]()
+        self.src_wide = List[Bool]()
         self.table_name = String()
         self.table_alias = String()
         self.q = BoundQuery()
@@ -864,7 +866,12 @@ struct _Binder(Movable):
                 where_ = "`" + x.text2 + "`"
             raise self.err(ast, "column `" + x.text + "` not found in " + where_ +
                            ((" (did you mean `" + hint + "`?)") if hint.byte_length() > 0 else ""))
+        if self.is_wide(r[0]):
+            raise self.err(ast, wide_refusal(self.src_names[r[0]]))
         return r[0]
+
+    def is_wide(self, c: Int) -> Bool:
+        return c < len(self.src_wide) and self.src_wide[c]            # (formula columns come after the stored ones and are never wide)
 
     def split_and(self, e: Int, mut out: List[Int]):
         """The conjuncts of an AND chain (syntax-tree indices)."""
@@ -978,6 +985,8 @@ struct _Binder(Movable):
         for c in [lc, rc]:
             if self.src_kinds[c] == VECTOR.value:                  # (join keys skip value(): F-224 review)
                 raise sql_error(line, col, vector_refusal(self.src_names[c]))
+            if self.is_wide(c):
+                raise sql_error(line, col, wide_refusal(self.src_names[c]))
         var lk = self.src_kinds[lc]
         var rk = self.src_kinds[rc]
         var ok = (_is_numeric(lk) and _is_numeric(rk)) or (lk == rk and (lk == DATE.value or lk == TIMESTAMP.value or lk == BOOL.value or lk == TEXT.value or lk == FLOAT.value))
@@ -2950,6 +2959,7 @@ def bind_statement(catalog: Catalog, var st: SqlStatement, text: String) raises 
         b.src_names.append(catalog.sources[src].table.name(c))
         b.src_kinds.append(catalog.sources[src].table.kind(c).value)
         b.src_scales.append(catalog.sources[src].table.scale(c))
+        b.src_wide.append(catalog.sources[src].table.is_wide(c))
     b.n_stored = len(b.src_names)
     b.tab_names.append(b.table_name)
     b.tab_alias.append(b.table_alias)
@@ -2966,6 +2976,7 @@ def bind_statement(catalog: Catalog, var st: SqlStatement, text: String) raises 
             b.src_names.append(catalog.sources[src2].table.name(c))
             b.src_kinds.append(catalog.sources[src2].table.kind(c).value)
             b.src_scales.append(catalog.sources[src2].table.scale(c))
+            b.src_wide.append(catalog.sources[src2].table.is_wide(c))
         b.n_stored = len(b.src_names)
         b.q.sources.append(src2)
         for u in b.st.join_using:
@@ -2981,6 +2992,7 @@ def bind_statement(catalog: Catalog, var st: SqlStatement, text: String) raises 
                 b.src_names.append(sx.table.name(c))
                 b.src_kinds.append(sx.table.kind(c).value)
                 b.src_scales.append(sx.table.scale(c))
+                b.src_wide.append(sx.table.is_wide(c))
             b.n_stored = len(b.src_names)
             b.q.sources.append(extra_src[y])
     b.q.col_names = b.src_names.copy()

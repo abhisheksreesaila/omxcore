@@ -2585,8 +2585,9 @@ Both are in today's stable `a1bf8b3` too (the second one in `834ef9a` as well).
 ## F-288 the vector, Arrow, ASOF, LeRobot and MCAP findings of the same reviews [in review] (2026-12-23)
 Needs: none · Touches: mojo/omxcore/vector.mojo, vecsql.mojo, arrowc.mojo, asof_sql.mojo, robot/dataset.mojo, robot/readers/mcap.mojo, mojo/capi/libomxcore.mojo
 - [x] vectors added from the CPU to an index built on the GPU from GPU rows were lost, and the next GPU build read past its data
-- [x] `avg(v)` and the other VECTOR aggregates: `GROUP BY 1` and `GROUP BY alias` (one group for all rows), keys past int64 (merged), `ORDER BY` / `HAVING` naming the VECTOR item (used a row number; refused now)
+- [x] `avg(v)` and the other VECTOR aggregates: `GROUP BY 1` and `GROUP BY alias` (one group for all rows), `ORDER BY` / `HAVING` naming the VECTOR item (used a row number; refused now)
 - [x] `omx_result_column_data` handed out the lower halves of a 128-bit column; NULL and OMX_E_UNSUPPORTED now
+- [x] an Arrow DECIMAL(38) column with values past int64, registered as a table: every query read the lower 64 bits of each value in silence (2^64 + 1 as 1). SQL, ASOF, the VECTOR aggregates and the Mojo builder refuse the column by name now, as Parquet files and Frames did; a query that does not read it runs (tests: 24 shapes). Reading them is F-192's open item
 - [x] an Arrow dictionary of empty words with a NULL text buffer was refused
 - [x] ASOF JOIN: an alias equal to the other table's name read the wrong table; a DECIMAL TOLERANCE that overflows is refused; `l.v[1] > 0` in WHERE / ON works; ORDER BY a VECTOR item is refused
 - [x] LeRobot: quoted names (`"frames"`, `"task"`) load the data as bare ones do (0 rows or NULL tasks before); the first episodes table lives as long as the dataset, for threads that hold it while the tasks are read
