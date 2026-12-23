@@ -188,6 +188,25 @@ def edge_cases() raises:
             raise Error("FAILED: exclude of a missing group must raise")
         except e:
             expect("no group 9" in String(e), "clear error: " + String(e))
+    # F-274: one broken row takes away its group's mean, not the group's good rows; NaN and -inf scores never answer, +inf ranks first (as in SQL)
+    for bad in [UInt32(0x7FC00000), UInt32(0x7F800000), UInt32(0xFF800000)]:
+        var d2: List[Float32] = [1, 1,  3, 1,  0, 0,  2, 1,  -1, 1]
+        d2[4] = Float32(from_bits=bad)                # row 2, in group 1 beside rows 1 and 3
+        for grouped in [True, False]:
+            var ix = VectorIndex(2)
+            ix.add_rows(d2, [0, 1, 1, 1, 2] if grouped else List[Int]())
+            ix.build(use_gpu=True)
+            var q2: List[Float32] = [1, 1]
+            for dev in devices:
+                var where = (" gpu" if dev == 1 else " cpu") + String(" bits ") + String(bad)
+                var rows: List[Int] = [2, 1, 3, 0, 4] if bad == 0x7F800000 else [1, 3, 0, 4]
+                same(ids(ix.search(q2, 10, VEC_ROWS, device=dev)), rows, "only the broken row left out" + where)
+                if grouped:
+                    same(ids(ix.search(q2, 10, VEC_GROUP_MAX, device=dev)), [1, 0, 2], "the group answers with its best good row" + where)
+                    same(ids(ix.search(q2, 10, VEC_GROUP_MEAN, device=dev)), [0, 2], "no mean to rank by" + where)
+                    same(ids(ix.search(q2, 10, VEC_ROWS, exclude=[1], device=dev)), [0, 4], "an excluded group's rows stay out" + where)
+                    var only: List[UInt8] = [0b01100]
+                    same(ids(ix.search(q2, 10, VEC_GROUP_MAX, keep=only, device=dev)), [1], "kept: the broken row and a good one" + where)
     print("ok edge cases")
 
 

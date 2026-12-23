@@ -499,7 +499,7 @@ struct VectorIndex(Movable):
     var order: List[Int32]           # rows by group, stable (rows of a group in row order)
     var offs: List[Int32]            # group g's rows are order[offs[g] .. offs[g + 1])
     var gmean: List[Float32]         # G * dim: each group's mean vector, normalised to length 1 (a zero mean stays zero)
-    var present: List[UInt8]         # groups that have rows (bitmap), empty when every id 0 .. G-1 has rows
+    var present: List[UInt8]         # groups with a usable mean (bitmap): they have rows, all finite; empty when every id 0 .. G-1 has one
     var built: Bool
     var _dev: Int                    # address of a _VecDevice, 0: CPU only
     var _staging: Int                # address of a _VecStaging when vectors were handed in from GPU memory, 0 otherwise
@@ -696,7 +696,8 @@ struct VectorIndex(Movable):
         var ids = self.rows() if unit != VEC_GROUP_MEAN else self.n_groups
         if len(keep) != 0 and len(keep) < ceildiv(ids, 8):
             raise Error("the filter bitmap covers " + String(len(keep) * 8) + " of " + String(ids) + " ids")
-        var gkeep = self.present.copy()                    # groups that can answer: those with rows, less the exclusions
+        # groups that can answer: by mean, those that have one; by row, all (a broken row's score leaves it out, not its group: F-274)
+        var gkeep = self.present.copy() if unit == VEC_GROUP_MEAN else List[UInt8]()
         if len(exclude) > 0:
             if len(gkeep) == 0:
                 gkeep = List[UInt8](length=ceildiv(self.n_groups, 8), fill=0xFF)

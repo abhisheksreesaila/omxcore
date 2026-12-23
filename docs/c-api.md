@@ -94,8 +94,9 @@ interface when it is native.
 - **Threads.** A handle is not locked: use each handle from one thread at a time. Different handles can be used
   from different threads at once (the C test searches two indexes from two threads). The last error is per thread.
 - **Integers** are `int64_t` (counts, ids, k, flags); statuses are `int32_t`.
-- **Values** are not checked in an index without a normalised embedder: a row holding NaN or infinity is accepted, its
-  scores are NaN and it is never an answer. With `omx_vec_set_embedder(..., normalized = 1)` every row must have unit
+- **Values** are not checked in an index without a normalised embedder: a row holding NaN or infinity is accepted.
+  A row whose score is NaN or -infinity is never an answer; one that scores +infinity ranks first, as in SQL. Other rows of
+  its group still answer, but the group has no mean and never answers by `OMX_VEC_GROUP_MEAN`. With `omx_vec_set_embedder(..., normalized = 1)` every row must have unit
   length (a NaN row fails that). Record the embedder on the empty index: after rows it is `OMX_E_STATE`.
 - **Unloading.** The per-thread last error is freed by a destructor inside the library: do not `dlclose` it while a
   thread that called it is alive.

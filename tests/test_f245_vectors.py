@@ -316,6 +316,33 @@ def test_sql_group_mean_matches_vector_index_and_reference(probe, vec_pool, robo
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_one_broken_row_leaves_its_groups_other_rows_in_the_index_as_in_sql(probe, vec_pool, robot_mod, tmp_path, device, bad):
+    """F-274: a broken value took every row of its group out of a row search; SQL over the same table kept them."""
+    vecs = vec_pool["vecs"].copy()
+    group = np.asarray(vec_pool["episode"], dtype=np.int64)
+    q = np.array([1, -2, 3, 0, -1, 2, 1, -1, 0, 2, -3, 1], dtype=np.float32)
+    best = int(np.argmax(vecs @ q))
+    broken = next(r for r in range(N) if group[r] == group[best] and r != best)
+    vecs[broken, 0] = bad
+    path = tmp_path / "broken.parquet"
+    pq.write_table(pa.table({"rid": pa.array(range(N), pa.int64()), "episode": group, "v": pa.array(list(vecs), pa.list_(pa.float32(), D))}), path)
+    sql = _decode_rows(_run_probe(probe, "SELECT rid, dot(v, ?) AS s FROM t ORDER BY s DESC LIMIT 20", path, params=[q], device=device))
+    vi = robot_mod.VectorIndex(D)
+    vi.add_rows(vecs, groups=group)
+    vi.build(gpu=(device != "cpu"))
+    at = "cpu" if device == "cpu" else "gpu"
+    ids, scores = vi.search(q, k=20, device=at)
+    top, _ = vi.search(q, k=1, unit="group_max", device=at)
+    means, _ = vi.search(q, k=512, unit="group_mean", device=at)
+    vi.close()
+    assert ids.tolist() == [r[0] for r in sql]
+    np.testing.assert_array_equal(scores, np.array([r[1] for r in sql], dtype=np.float32))
+    assert best in ids.tolist()[:2] and top.tolist() == [group[best]]
+    assert group[best] not in means.tolist(), "no mean to rank by"
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_sql_by_example_scalar_vector_subquery(probe, vec_pool, robot_mod, device):
     """Search-by-example in pure SQL: `(SELECT group_vector(v, episode) FROM t WHERE episode IN (1, 4))` equals
     `VectorIndex.group_vector([1, 4])`."""

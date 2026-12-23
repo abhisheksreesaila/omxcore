@@ -108,7 +108,8 @@ void       omx_vec_free(omx_vec *h);
  * dense: an id with no rows is simply never an answer. If the index records a normalised embedder
  * (omx_vec_set_embedder), a row whose squared length is off 1 by more than 2e-3 is refused (OMX_E_ARG) and nothing
  * is added. Without a normalised embedder the values are not checked: a row holding a NaN or an infinity is
- * accepted, its scores are NaN and it is never an answer (nor is a group whose mean it makes NaN). Adding rows
+ * accepted. A score of NaN or -infinity is never an answer, +infinity ranks first (as in SQL); the other rows of its
+ * group still answer, but the group has no mean and never answers by OMX_VEC_GROUP_MEAN. Adding rows
  * unbuilds the index: call omx_vec_build again before searching. */
 omx_status omx_vec_add_rows(omx_vec *h, const float *vectors, int64_t n, const int64_t *groups);
 
