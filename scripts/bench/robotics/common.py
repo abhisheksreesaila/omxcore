@@ -85,6 +85,9 @@ def gpu_index() -> int:
 def machine_state() -> dict:
     """Load right now: GPU utilisation and memory, compute processes on the GPU we use, CPU load average, top CPU users."""
     g = gpu_index()
+    if sys.platform == "darwin":                 # no tool reads the GPU's load there without root: the load average has to do
+        return {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "gpu": 0, "gpu_util_mem_temp_sm_power": "load not readable on a Mac",
+                "gpu_compute_processes": [], "loadavg": [round(x, 2) for x in os.getloadavg()], "top_cpu": []}
     smi = _run(["nvidia-smi", f"--id={g}", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,"
                 "clocks.sm,power.draw", "--format=csv,noheader,nounits"])
     procs = _run(["nvidia-smi", f"--id={g}", "--query-compute-apps=pid,process_name,used_memory",
@@ -106,8 +109,8 @@ def _mib(proc_line: str) -> int:
 
 def is_quiet(state: dict, max_load: float = 2.0, max_util: int = 5) -> tuple[bool, str]:
     why = []
-    try:
-        util = int(state["gpu_util_mem_temp_sm_power"].split(",")[0])
+    try:                                         # on a Mac the GPU's load is not readable: the load average decides
+        util = 0 if sys.platform == "darwin" else int(state["gpu_util_mem_temp_sm_power"].split(",")[0])
         if util > max_util:
             why.append(f"GPU {state['gpu']} at {util}% utilisation")
     except Exception:
@@ -142,10 +145,10 @@ def _short(proc_line: str) -> str:
 
 def hardware() -> dict:
     g = gpu_index()
-    return {"cpu": _run(["sh", "-c", "sysctl -n machdep.cpu.brand_string" if sys.platform == "darwin" else
-                               "lscpu | grep 'Model name' | sed 's/.*: *//'"]), "cores": os.cpu_count(),
+    mac = _run(["sysctl", "-n", "machdep.cpu.brand_string"]) if sys.platform == "darwin" else ""
+    return {"cpu": mac or _run(["sh", "-c", "lscpu | grep 'Model name' | sed 's/.*: *//'"]), "cores": os.cpu_count(),
             "ram_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1),
-            "gpu": _run(["nvidia-smi", f"--id={g}", "--query-gpu=name,memory.total,driver_version,pcie.link.gen.max,"
+            "gpu": f"{mac} GPU, memory shared with the CPU" if mac else _run(["nvidia-smi", f"--id={g}", "--query-gpu=name,memory.total,driver_version,pcie.link.gen.max,"
                          "pcie.link.width.max", "--format=csv,noheader"]),
             "kernel": platform.release(), "python": platform.python_version()}
 
@@ -340,7 +343,7 @@ def _write_whole(path: Path, text: str) -> None:
 def write_report(area: str, payload: dict, table_rows: list, header: list, notes: list, quick: bool):
     """docs/bench/robotics/<area>[-quick].json and .md: the setup first, then one row per (case, tool)."""
     OUT.mkdir(parents=True, exist_ok=True)
-    stem = f"{area}-quick" if quick else area
+    stem = area + ("-mac" if sys.platform == "darwin" else "") + ("-quick" if quick else "")
     _write_whole(OUT / f"{stem}.json", json.dumps(payload, indent=1, default=_jsonable))
     md = [f"# F-232 {area}{' (quick: small sizes, correctness first; times are not for publication)' if quick else ''}",
           "", f"Run {payload['started']} on {payload['hardware']['gpu']}; engine {payload['engine']['commit']} "

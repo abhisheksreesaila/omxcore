@@ -784,7 +784,8 @@ A decoder plugin is codec-level: packets in, 8-bit YUV 4:2:0 pictures out (`omx_
 "How the engine drives a decoder" has the rules). The engine keeps the MP4 file, the seek plan, batching, budgets and the
 YUV -> RGB conversion, so every decoder's frames are the same bytes. `nvdec` is built in; `plugins/dav1d` (AV1 on the CPU,
 `bash plugins/dav1d/build.sh`) is the example plugin, and with it a machine without a GPU decodes (host frames only: the
-`_device` calls are `OMX_E_NO_GPU` there).
+`_device` calls are `OMX_E_NO_GPU` there). `plugins/videotoolbox` (macOS, `bash plugins/videotoolbox/build.sh`) decodes H.264,
+HEVC and AV1 on a Mac's media engine; its pictures go to the GPU through host memory (F-253).
 
 ```
 omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a GPU, else the first CPU plugin for the codec
@@ -792,7 +793,7 @@ omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a 
 omx_dataset_frames(d, cam, eps, ts, n, dst, dst_bytes);
 omx_video *v;
 omx_video_open_with("file.mp4", "auto", &v);    /* omx_video_open stays NVDEC only */
-puts(omx_video_decoder(v));                     /* "nvdec" or "dav1d" */
+puts(omx_video_decoder(v));                     /* "nvdec", "dav1d", "videotoolbox" */
 ```
 
 A plugin's statuses, picture layout, sizes and pitches (U and V of one pitch) are checked, a decoder that yields pictures for

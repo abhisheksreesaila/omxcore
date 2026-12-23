@@ -33,6 +33,7 @@ checked width, height and pitches cover. A failed call leaves the session closed
 from std.memory import Pointer, UnsafePointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv
+from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ...gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
 from ...mapped import _Mapped, file_seek
@@ -45,7 +46,8 @@ from ..plugins import decoder_entries, decodes, DecoderEntry, CAP_HOST_OUTPUT, C
 from ..errors import (fail, coded, budget_fail, code_of, code_name, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                       OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN)
 
-comptime CPU_DECODER_HINT = "build a CPU decoder plugin: `bash plugins/dav1d/build.sh` (AV1 through libdav1d), then decoder \"auto\" or \"dav1d\""
+comptime _ON_MAC = CompilationTarget.is_macos()
+comptime CPU_DECODER_HINT = "build the Mac's decoder plugin: `bash plugins/videotoolbox/build.sh` (H.264, HEVC and AV1 through VideoToolbox), then decoder \"auto\" or \"videotoolbox\"" if _ON_MAC else "build a CPU decoder plugin: `bash plugins/dav1d/build.sh` (AV1 through libdav1d), then decoder \"auto\" or \"dav1d\""
 comptime DECODER_AGAIN: Int32 = 1
 comptime YUV_I420: Int32 = 0
 comptime YUV_NV12: Int32 = 1
@@ -134,7 +136,7 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext) raises -> 
         if len(hp) > 0:
             return hp[0].copy()
         if decodes(NVDEC_CODECS, codec):
-            var hint = String(CPU_DECODER_HINT) if codec == CODEC_AV1 else (
+            var hint = String(CPU_DECODER_HINT) if codec == CODEC_AV1 or _ON_MAC else (
                 String("enable a CUDA GPU with NVDEC, or register an omx_decoder plugin for `") + codec + "`")
             raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ", and no CPU decoder plugin for `" + codec + "` is registered (decoders: " +
                        _decoder_names(es) + ")", hint=hint)

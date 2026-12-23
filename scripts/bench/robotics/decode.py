@@ -297,7 +297,7 @@ def tool_pynvvideocodec(cfg, simple: bool = False):
                      "gathered into row order on the GPU; frame index = floor(time * fps)"}
 
 
-def tool_pyav(cfg, hardware: str = ""):
+def tool_pyav(cfg):
     import time
     from concurrent.futures import ThreadPoolExecutor
     import av
@@ -308,11 +308,10 @@ def tool_pyav(cfg, hardware: str = ""):
     t0 = time.perf_counter()
     conts = {}
     for f in groups:
-        c = av.open(f, hwaccel=av.codec.hwaccel.HWAccel(hardware, allow_software_fallback=False)) if hardware else av.open(f)
+        c = av.open(f)
         s = c.streams.video[0]
-        if not hardware:
-            s.thread_type = "AUTO"
-            s.codec_context.thread_count = threads_each
+        s.thread_type = "AUTO"
+        s.codec_context.thread_count = threads_each
         conts[f] = c
     out = [None] * n
 
@@ -352,7 +351,7 @@ def tool_pyav(cfg, hardware: str = ""):
     first = (time.perf_counter() - t0) * 1e3
     t = C.timeit(run, warmup=1, repeats=cfg["repeats"], sync=None)
     return {"first_call_ms": round(first, 2), "time": t, "answer": _save_answer(cfg, cfg["tool"], ans), "shape": list(ans.shape),
-            "setup": f"PyAV {av.__version__} {hardware or 'libdav1d'}, containers kept open, {workers} files in parallel threads x "
+            "setup": f"PyAV {av.__version__} libdav1d, containers kept open, {workers} files in parallel threads x "
                      f"{threads_each} decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host"}
 
 
@@ -366,13 +365,12 @@ TOOLS = {
     "pynvvideocodec": tool_pynvvideocodec,
     "pynv_simple": lambda c: tool_pynvvideocodec(c, True),
     "pyav": tool_pyav,
-    "pyav_videotoolbox": lambda c: tool_pyav(c, "videotoolbox"),      # macOS: the same media engine through FFmpeg
 }
 REFERENCE = "engine_device"
 # dali_decoders (in-memory fn.decoders.video) decodes each file from its start on every call here (2.7 s for 90 frames
 # deep in a 200 MB SO-100 file, measured 2026-11-14): it is kept as a tool (--tools dali_decoders) but left out of the
 # default set; DALI's fast path for positions in files is its reader (`dali`)
-DEFAULT_TOOLS = ["engine_device", "engine_host", "pyav", "pyav_videotoolbox"] if sys.platform == "darwin" else ["engine_device", "engine_host", "dali", "torchcodec", "torchcodec_approx", "pynvvideocodec", "pynv_simple", "pyav"]
+DEFAULT_TOOLS = ["engine_device", "engine_host", "pyav"] if sys.platform == "darwin" else ["engine_device", "engine_host", "dali", "torchcodec", "torchcodec_approx", "pynvvideocodec", "pynv_simple", "pyav"]
 
 
 def compare(ref_path: str, got_path: str) -> dict:
@@ -453,6 +451,11 @@ def main():
               f"(every frame in --quick, {CHECK_MAX_FRAMES} evenly spaced in a full run)",
               "DALI's AV1 support, checked on the 3090 (Ampere) before this run: fn.decoders.video ('mixed') and fn.experimental.readers.video decode AV1 "
               "on the 3090; the legacy fn.readers.video refuses it ('Unhandled codec 222')"]
+    if sys.platform == "darwin":
+        notes[:] = [n for n in notes if "ceiling" not in n and "DALI" not in n] + [
+            "the engine decodes through plugins/videotoolbox (the Mac's media engine). Its pictures arrive in host memory: engine_device "
+            "copies them to Metal and converts there, frames left on the GPU; engine_host also brings the finished frames back",
+            "pyav is FFmpeg on the CPU: PyAV could not drive Apple's AV1 decoder, so no rival here uses the media engine"]
     C.write_report("decode", payload, rows, ["case", "work", "tool", "warm ms median (min-max)", "frames/s",
                                               "of the decoder's ceiling", "first call ms", "max MAD / why not counted"], notes, a.quick)
 

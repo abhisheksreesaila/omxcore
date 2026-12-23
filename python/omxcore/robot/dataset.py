@@ -424,7 +424,7 @@ class Dataset:
         (default: the dataset's) "cuda" gives device Frames (zero copy into torch / CuPy / JAX), "cpu" host Frames. Decoding
         runs on `decoder` (F-240): "auto" (NVDEC when this machine has it, else the best registered decoder plugin for the codec:
         plugins/dav1d decodes AV1 on the CPU), "nvdec", or a plugin's name ("dav1d"); every decoder gives the same frames. With
-        no decoder that can run, NoGPUError (the hint names plugins/dav1d); an unknown name, PluginNotFoundError. Without a GPU the
+        no decoder that can run, NoGPUError (the hint names the plugin to build); an unknown name, PluginNotFoundError. Without a GPU the
         frames are decoded and converted on the CPU and returned on the host (`device="cuda"` then raises NoGPUError). Device
         frames larger than `gpu_budget`, or host frames larger than the memory available now, raise BudgetError before any
         work (`.max_frames` says how many fit: decode the episode in slices of times then).
@@ -444,7 +444,7 @@ class Dataset:
             h.set_decoder(decoder or "auto")          # the engine checks the name (PluginNotFoundError) and picks for "auto"
             if dev != "cpu" and not _lib.gpu_available():
                 raise NoGPUError(f"device `{dev}`: this machine has no GPU the engine can use", hint="decode with device=\"cpu\" "
-                                 "(a CPU decoder plugin such as plugins/dav1d decodes there)")
+                                 "(a decoder plugin does it: plugins/dav1d, or plugins/videotoolbox on a Mac)")
             if dev == "cpu" or _lib.METAL:            # a Mac's GPU converts the pictures too; only the host can hand them on (F-253)
                 hh, ww = h.frame_size(cam, rows[0][0])
                 _check_host_budget(len(rows), 3 * hh * ww, ww, hh)
