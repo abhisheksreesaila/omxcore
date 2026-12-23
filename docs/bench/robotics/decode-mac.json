@@ -1,7 +1,7 @@
 {
  "area": "decode",
  "quick": false,
- "started": "2026-12-23 03:54:26",
+ "started": "2026-12-23 06:59:08",
  "hardware": {
   "cpu": "Apple M4",
   "cores": 10,
@@ -25,20 +25,20 @@
   "lerobot": "not importable: ModuleNotFoundError"
  },
  "engine": {
-  "commit": "b342dd6c",
+  "commit": "d5e7927c",
   "engine_sources_dirty": false,
-  "lib": "~/f214/build/libomxcore_robot.dylib",
-  "lib_sha1": "7a74785456d8"
+  "lib": "~/omxcore-test/f214/build/libomxcore_robot.dylib",
+  "lib_sha1": "fcea1de2537b"
  },
  "state_before": {
-  "time": "2026-12-23 03:54:26",
+  "time": "2026-12-23 06:59:08",
   "gpu": 0,
   "gpu_util_mem_temp_sm_power": "load not readable on a Mac",
   "gpu_compute_processes": [],
   "loadavg": [
-   1.92,
-   3.01,
-   2.77
+   1.34,
+   2.0,
+   2.58
   ],
   "top_cpu": []
  },
@@ -52,22 +52,26 @@
    "files": 35,
    "results": {
     "engine_device": {
-     "first_call_ms": 3065.71,
+     "first_call_ms": 1413.46,
      "time": {
-      "median_ms": 2386.4531,
-      "min_ms": 2354.2056,
-      "max_ms": 2403.0552,
-      "iqr_ms": 32.8081,
-      "runs": 5,
+      "median_ms": 678.7183,
+      "min_ms": 625.3161,
+      "max_ms": 683.8927,
+      "iqr_ms": 31.6174,
+      "runs": 9,
       "all_ms": [
-       2354.2056,
-       2383.2983,
-       2386.4531,
-       2400.0649,
-       2403.0552
+       625.3161,
+       632.5803,
+       668.2654,
+       676.8582,
+       678.7183,
+       680.1216,
+       681.2278,
+       682.8527,
+       683.8927
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_libero/engine_device.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/sparse_libero/engine_device.npy",
      "shape": [
       6453,
       3,
@@ -76,29 +80,33 @@
      ],
      "setup": "Dataset opened once (frames_device), decoders kept",
      "tool": "engine_device",
-     "worker_wall_s": 17.69,
+     "worker_wall_s": 8.31,
      "check": {
       "equal": true,
       "why": "reference"
      }
     },
     "engine_host": {
-     "first_call_ms": 2922.38,
+     "first_call_ms": 619.98,
      "time": {
-      "median_ms": 2860.7432,
-      "min_ms": 2833.3226,
-      "max_ms": 2882.4372,
-      "iqr_ms": 30.6186,
-      "runs": 5,
+      "median_ms": 530.1892,
+      "min_ms": 528.2548,
+      "max_ms": 538.7824,
+      "iqr_ms": 5.8274,
+      "runs": 9,
       "all_ms": [
-       2833.3226,
-       2857.8885,
-       2860.7432,
-       2870.0111,
-       2882.4372
+       528.2548,
+       528.5952,
+       529.2459,
+       529.573,
+       530.1892,
+       531.8336,
+       533.1185,
+       536.3773,
+       538.7824
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_libero/engine_host.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/sparse_libero/engine_host.npy",
      "shape": [
       6453,
       3,
@@ -107,7 +115,7 @@
      ],
      "setup": "Dataset opened once (frames_at -> host), decoders kept",
      "tool": "engine_host",
-     "worker_wall_s": 20.65,
+     "worker_wall_s": 6.14,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -118,22 +126,26 @@
      }
     },
     "pyav": {
-     "first_call_ms": 2024.44,
+     "first_call_ms": 2005.75,
      "time": {
-      "median_ms": 1983.9963,
-      "min_ms": 1973.3085,
-      "max_ms": 2082.6723,
-      "iqr_ms": 63.2874,
-      "runs": 5,
+      "median_ms": 2027.3429,
+      "min_ms": 1967.5865,
+      "max_ms": 2248.3782,
+      "iqr_ms": 122.515,
+      "runs": 9,
       "all_ms": [
-       1973.3085,
-       1974.6666,
-       1983.9963,
-       1991.8775,
-       2082.6723
+       1967.5865,
+       1972.6561,
+       1997.0972,
+       2012.2807,
+       2027.3429,
+       2055.9266,
+       2080.8115,
+       2133.9718,
+       2248.3782
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_libero/pyav.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/sparse_libero/pyav.npy",
      "shape": [
       6453,
       3,
@@ -142,7 +154,7 @@
      ],
      "setup": "PyAV 18.0.0 libdav1d, containers kept open, 12 files in parallel threads x 1 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
      "tool": "pyav",
-     "worker_wall_s": 15.75,
+     "worker_wall_s": 24.52,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -162,22 +174,26 @@
    "files": 10,
    "results": {
     "engine_device": {
-     "first_call_ms": 256.06,
+     "first_call_ms": 218.15,
      "time": {
-      "median_ms": 107.574,
-      "min_ms": 107.3569,
-      "max_ms": 108.0175,
-      "iqr_ms": 0.4568,
-      "runs": 5,
+      "median_ms": 59.1612,
+      "min_ms": 53.8425,
+      "max_ms": 62.6202,
+      "iqr_ms": 6.3184,
+      "runs": 9,
       "all_ms": [
-       107.3569,
-       107.451,
-       107.574,
-       107.7039,
-       108.0175
+       53.8425,
+       53.9792,
+       57.5531,
+       58.5914,
+       59.1612,
+       60.044,
+       61.7768,
+       62.3924,
+       62.6202
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/dense_libero/engine_device.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/dense_libero/engine_device.npy",
      "shape": [
       600,
       3,
@@ -186,29 +202,33 @@
      ],
      "setup": "Dataset opened once (frames_device), decoders kept",
      "tool": "engine_device",
-     "worker_wall_s": 1.13,
+     "worker_wall_s": 1.03,
      "check": {
       "equal": true,
       "why": "reference"
      }
     },
     "engine_host": {
-     "first_call_ms": 259.51,
+     "first_call_ms": 124.2,
      "time": {
-      "median_ms": 153.6236,
-      "min_ms": 153.0634,
-      "max_ms": 154.1235,
-      "iqr_ms": 0.8242,
-      "runs": 5,
+      "median_ms": 33.6493,
+      "min_ms": 33.4079,
+      "max_ms": 33.8496,
+      "iqr_ms": 0.2353,
+      "runs": 9,
       "all_ms": [
-       153.0634,
-       153.4863,
-       153.6236,
-       154.0745,
-       154.1235
+       33.4079,
+       33.4194,
+       33.5657,
+       33.6389,
+       33.6493,
+       33.7185,
+       33.7253,
+       33.7304,
+       33.8496
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/dense_libero/engine_host.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/dense_libero/engine_host.npy",
      "shape": [
       600,
       3,
@@ -217,7 +237,7 @@
      ],
      "setup": "Dataset opened once (frames_at -> host), decoders kept",
      "tool": "engine_host",
-     "worker_wall_s": 1.39,
+     "worker_wall_s": 0.63,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -228,22 +248,26 @@
      }
     },
     "pyav": {
-     "first_call_ms": 82.81,
+     "first_call_ms": 84.19,
      "time": {
-      "median_ms": 78.0221,
-      "min_ms": 76.9075,
-      "max_ms": 79.2024,
-      "iqr_ms": 1.2661,
-      "runs": 5,
+      "median_ms": 84.2919,
+      "min_ms": 80.6528,
+      "max_ms": 91.7125,
+      "iqr_ms": 5.0234,
+      "runs": 9,
       "all_ms": [
-       76.9075,
-       77.8219,
-       78.0221,
-       78.0593,
-       79.2024
+       80.6528,
+       81.789,
+       82.6052,
+       83.6642,
+       84.2919,
+       85.9232,
+       86.0827,
+       88.3582,
+       91.7125
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/dense_libero/pyav.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/dense_libero/pyav.npy",
      "shape": [
       600,
       3,
@@ -252,7 +276,7 @@
      ],
      "setup": "PyAV 18.0.0 libdav1d, containers kept open, 10 files in parallel threads x 1 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
      "tool": "pyav",
-     "worker_wall_s": 2.13,
+     "worker_wall_s": 2.48,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -272,22 +296,26 @@
    "files": 37,
    "results": {
     "engine_device": {
-     "first_call_ms": 261.64,
+     "first_call_ms": 135.99,
      "time": {
-      "median_ms": 177.6176,
-      "min_ms": 168.314,
-      "max_ms": 178.2049,
-      "iqr_ms": 5.5813,
-      "runs": 5,
+      "median_ms": 30.9065,
+      "min_ms": 30.0214,
+      "max_ms": 32.4103,
+      "iqr_ms": 0.8323,
+      "runs": 9,
       "all_ms": [
-       168.314,
-       176.4452,
-       177.6176,
-       177.7169,
-       178.2049
+       30.0214,
+       30.3679,
+       30.8382,
+       30.8419,
+       30.9065,
+       31.1148,
+       31.1629,
+       31.7077,
+       32.4103
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/manyfiles_libero/engine_device.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/manyfiles_libero/engine_device.npy",
      "shape": [
       148,
       3,
@@ -296,29 +324,33 @@
      ],
      "setup": "Dataset opened once (frames_device), decoders kept",
      "tool": "engine_device",
-     "worker_wall_s": 1.49,
+     "worker_wall_s": 0.61,
      "check": {
       "equal": true,
       "why": "reference"
      }
     },
     "engine_host": {
-     "first_call_ms": 252.84,
+     "first_call_ms": 107.5,
      "time": {
-      "median_ms": 192.4231,
-      "min_ms": 187.5665,
-      "max_ms": 195.9383,
-      "iqr_ms": 5.4316,
-      "runs": 5,
+      "median_ms": 13.7287,
+      "min_ms": 13.6119,
+      "max_ms": 13.845,
+      "iqr_ms": 0.0782,
+      "runs": 9,
       "all_ms": [
-       187.5665,
-       190.9578,
-       192.4231,
-       193.4492,
-       195.9383
+       13.6119,
+       13.6616,
+       13.7024,
+       13.7279,
+       13.7287,
+       13.7519,
+       13.7602,
+       13.7603,
+       13.845
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/manyfiles_libero/engine_host.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/manyfiles_libero/engine_host.npy",
      "shape": [
       148,
       3,
@@ -327,7 +359,7 @@
      ],
      "setup": "Dataset opened once (frames_at -> host), decoders kept",
      "tool": "engine_host",
-     "worker_wall_s": 1.56,
+     "worker_wall_s": 0.4,
      "check": {
       "equal": true,
       "frames_checked": 148,
@@ -338,22 +370,26 @@
      }
     },
     "pyav": {
-     "first_call_ms": 55.53,
+     "first_call_ms": 56.14,
      "time": {
-      "median_ms": 41.1698,
-      "min_ms": 40.2793,
-      "max_ms": 41.892,
-      "iqr_ms": 1.0229,
-      "runs": 5,
+      "median_ms": 44.9729,
+      "min_ms": 40.4825,
+      "max_ms": 46.4615,
+      "iqr_ms": 5.5812,
+      "runs": 9,
       "all_ms": [
-       40.2793,
-       41.1582,
-       41.1698,
-       41.5913,
-       41.892
+       40.4825,
+       40.5319,
+       41.0373,
+       42.0163,
+       44.9729,
+       45.4957,
+       46.2839,
+       46.4477,
+       46.4615
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/manyfiles_libero/pyav.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/manyfiles_libero/pyav.npy",
      "shape": [
       148,
       3,
@@ -362,7 +398,7 @@
      ],
      "setup": "PyAV 18.0.0 libdav1d, containers kept open, 12 files in parallel threads x 1 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
      "tool": "pyav",
-     "worker_wall_s": 0.97,
+     "worker_wall_s": 1.18,
      "check": {
       "equal": true,
       "frames_checked": 148,
@@ -382,22 +418,26 @@
    "files": 1,
    "results": {
     "engine_device": {
-     "first_call_ms": 1898.05,
+     "first_call_ms": 783.37,
      "time": {
-      "median_ms": 991.1297,
-      "min_ms": 753.6313,
-      "max_ms": 1071.0667,
-      "iqr_ms": 178.8946,
-      "runs": 5,
+      "median_ms": 269.0381,
+      "min_ms": 264.7295,
+      "max_ms": 282.6096,
+      "iqr_ms": 14.5625,
+      "runs": 9,
       "all_ms": [
-       753.6313,
-       954.5445,
-       991.1297,
-       994.8982,
-       1071.0667
+       264.7295,
+       266.6982,
+       267.2814,
+       268.8867,
+       269.0381,
+       270.6193,
+       281.3963,
+       281.7083,
+       282.6096
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_so100/engine_device.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/sparse_so100/engine_device.npy",
      "shape": [
       1329,
       3,
@@ -406,29 +446,33 @@
      ],
      "setup": "Dataset opened once (frames_device), decoders kept",
      "tool": "engine_device",
-     "worker_wall_s": 8.04,
+     "worker_wall_s": 3.79,
      "check": {
       "equal": true,
       "why": "reference"
      }
     },
     "engine_host": {
-     "first_call_ms": 1259.78,
+     "first_call_ms": 289.92,
      "time": {
-      "median_ms": 1476.9334,
-      "min_ms": 1194.0647,
-      "max_ms": 1490.2509,
-      "iqr_ms": 279.5053,
-      "runs": 5,
+      "median_ms": 217.2656,
+      "min_ms": 213.6568,
+      "max_ms": 222.5627,
+      "iqr_ms": 2.5495,
+      "runs": 9,
       "all_ms": [
-       1194.0647,
-       1226.4838,
-       1476.9334,
-       1489.3081,
-       1490.2509
+       213.6568,
+       215.0065,
+       216.0281,
+       217.1592,
+       217.2656,
+       217.7746,
+       217.7754,
+       218.358,
+       222.5627
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_so100/engine_host.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/sparse_so100/engine_host.npy",
      "shape": [
       1329,
       3,
@@ -437,7 +481,7 @@
      ],
      "setup": "Dataset opened once (frames_at -> host), decoders kept",
      "tool": "engine_host",
-     "worker_wall_s": 9.89,
+     "worker_wall_s": 2.72,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -448,22 +492,26 @@
      }
     },
     "pyav": {
-     "first_call_ms": 11666.14,
+     "first_call_ms": 11634.89,
      "time": {
-      "median_ms": 11650.2743,
-      "min_ms": 11623.8169,
-      "max_ms": 12026.2936,
-      "iqr_ms": 309.852,
-      "runs": 5,
+      "median_ms": 11659.523,
+      "min_ms": 11620.0134,
+      "max_ms": 11821.484,
+      "iqr_ms": 129.027,
+      "runs": 9,
       "all_ms": [
-       11623.8169,
-       11631.3839,
-       11650.2743,
-       11848.6112,
-       12026.2936
+       11620.0134,
+       11622.7476,
+       11625.0726,
+       11654.7174,
+       11659.523,
+       11684.1643,
+       11712.3403,
+       11793.534,
+       11821.484
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_so100/pyav.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/sparse_so100/pyav.npy",
      "shape": [
       1329,
       3,
@@ -472,7 +520,7 @@
      ],
      "setup": "PyAV 18.0.0 libdav1d, containers kept open, 1 files in parallel threads x 10 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
      "tool": "pyav",
-     "worker_wall_s": 88.72,
+     "worker_wall_s": 135.02,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -492,22 +540,26 @@
    "files": 1,
    "results": {
     "engine_device": {
-     "first_call_ms": 582.71,
+     "first_call_ms": 577.05,
      "time": {
-      "median_ms": 200.9105,
-      "min_ms": 198.6402,
-      "max_ms": 205.6272,
-      "iqr_ms": 4.4074,
-      "runs": 5,
+      "median_ms": 159.6581,
+      "min_ms": 140.9012,
+      "max_ms": 166.5018,
+      "iqr_ms": 18.5925,
+      "runs": 9,
       "all_ms": [
-       198.6402,
-       199.3706,
-       200.9105,
-       201.1985,
-       205.6272
+       140.9012,
+       141.8502,
+       152.7803,
+       156.9991,
+       159.6581,
+       160.6748,
+       165.663,
+       166.1524,
+       166.5018
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/dense_so100/engine_device.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/dense_so100/engine_device.npy",
      "shape": [
       900,
       3,
@@ -516,29 +568,33 @@
      ],
      "setup": "Dataset opened once (frames_device), decoders kept",
      "tool": "engine_device",
-     "worker_wall_s": 2.16,
+     "worker_wall_s": 2.46,
      "check": {
       "equal": true,
       "why": "reference"
      }
     },
     "engine_host": {
-     "first_call_ms": 576.72,
+     "first_call_ms": 162.71,
      "time": {
-      "median_ms": 524.7097,
-      "min_ms": 509.4222,
-      "max_ms": 532.0898,
-      "iqr_ms": 19.5395,
-      "runs": 5,
+      "median_ms": 83.0062,
+      "min_ms": 82.4202,
+      "max_ms": 83.8607,
+      "iqr_ms": 0.5994,
+      "runs": 9,
       "all_ms": [
-       509.4222,
-       511.1712,
-       524.7097,
-       527.5825,
-       532.0898
+       82.4202,
+       82.6424,
+       82.6571,
+       82.9359,
+       83.0062,
+       83.1251,
+       83.1912,
+       83.3069,
+       83.8607
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/dense_so100/engine_host.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/dense_so100/engine_host.npy",
      "shape": [
       900,
       3,
@@ -547,7 +603,7 @@
      ],
      "setup": "Dataset opened once (frames_at -> host), decoders kept",
      "tool": "engine_host",
-     "worker_wall_s": 4.04,
+     "worker_wall_s": 1.23,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -558,22 +614,26 @@
      }
     },
     "pyav": {
-     "first_call_ms": 621.4,
+     "first_call_ms": 610.8,
      "time": {
-      "median_ms": 638.1904,
-      "min_ms": 621.9909,
-      "max_ms": 680.4814,
-      "iqr_ms": 53.1825,
-      "runs": 5,
+      "median_ms": 616.796,
+      "min_ms": 612.704,
+      "max_ms": 648.5177,
+      "iqr_ms": 32.0394,
+      "runs": 9,
       "all_ms": [
-       621.9909,
-       627.5486,
-       638.1904,
-       675.4231,
-       680.4814
+       612.704,
+       612.9232,
+       613.132,
+       615.1312,
+       616.796,
+       617.151,
+       644.893,
+       645.241,
+       648.5177
       ]
      },
-     "answer": "~/home/.cache/f232-bench/answers/decode/dense_so100/pyav.npy",
+     "answer": "~/omxcore-test/home/.cache/f232-bench/answers/decode/dense_so100/pyav.npy",
      "shape": [
       900,
       3,
@@ -582,7 +642,7 @@
      ],
      "setup": "PyAV 18.0.0 libdav1d, containers kept open, 1 files in parallel threads x 10 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
      "tool": "pyav",
-     "worker_wall_s": 11.22,
+     "worker_wall_s": 13.41,
      "check": {
       "equal": true,
       "frames_checked": 400,
@@ -595,23 +655,16 @@
    }
   }
  ],
- "ceiling": {
-  "lerobot/libero": {
-   "error": "build/nvdec_ceiling is not built (scripts/mojo_build.sh mojo/tools/nvdec_ceiling.mojo build/nvdec_ceiling)"
-  },
-  "lerobot/svla_so100_pickplace": {
-   "error": "build/nvdec_ceiling is not built (scripts/mojo_build.sh mojo/tools/nvdec_ceiling.mojo build/nvdec_ceiling)"
-  }
- },
+ "ceiling": {},
  "state_after": {
-  "time": "2026-12-23 03:57:37",
+  "time": "2026-12-23 07:02:36",
   "gpu": 0,
   "gpu_util_mem_temp_sm_power": "load not readable on a Mac",
   "gpu_compute_processes": [],
   "loadavg": [
-   3.8,
-   3.53,
-   3.03
+   4.48,
+   4.0,
+   3.38
   ],
   "top_cpu": []
  }

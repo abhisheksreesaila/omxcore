@@ -454,7 +454,7 @@ def main():
     if sys.platform == "darwin":
         notes[:] = [n for n in notes if "ceiling" not in n and "DALI's" not in n] + [
             "the engine decodes through plugins/videotoolbox (the Mac's media engine). Its pictures arrive in host memory: engine_device "
-            "copies them to Metal and converts there, frames left on the GPU; engine_host also brings the finished frames back",
+            "copies them to Metal and converts there, frames left on the GPU; engine_host converts them on the CPU, in the threads that decode",
             "pyav is FFmpeg on the CPU: PyAV could not drive Apple's AV1 decoder, so no rival here uses the media engine"]
     C.write_report("decode", payload, rows, ["case", "work", "tool", "warm ms median (min-max)", "frames/s",
                                               "of the decoder's ceiling", "first call ms", "max MAD / why not counted"], notes, a.quick)

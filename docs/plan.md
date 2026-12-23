@@ -527,7 +527,14 @@ Needs: F-279 · Touches: mojo/omxcore/robot/video/{decoder,convert}.mojo, datase
 - [x] frames for host memory (`ds.decode` on a Mac, `omx_dataset_frames`) are converted by the decoding threads, straight into the caller's memory: nothing goes to the GPU. The CPU conversion does 16 pixels at a time (6.6 -> 2.3 ms, same bytes, every platform)
 - [x] host frames, before F-279 -> with it -> now (trial runs, frames/s): sparse LIBERO 2,256 -> 5,456 -> 11,574; dense LIBERO 3,906 -> 5,870 -> 17,854; 37 files 769 -> 3,332 -> 10,664; sparse SO-100 900 -> 1,819 -> 5,613; dense SO-100 1,715 -> 1,919 -> 10,667. Every byte equal to the GPU's
 - [x] a loader on the CPU decodes side by side as well, and `device="auto"` is the CPU on a Mac (frames/s, GPU -> CPU, shuffled): SO-100 429 -> 786 to 901, LIBERO 1,035 -> 4,292 to 5,070; resized to 224, LIBERO 1,111 -> 3,252 and SO-100 1,269 -> 1,187, the one case 7% slower
+- [x] the published race (quiet M4, engine d5e7927c, docs/bench/robotics/decode-mac.md), host frames/s against PyAV: 12,171 / 3,183, 17,831 / 7,118, 10,780 / 3,291, 6,117 / 114, 10,843 / 1,459
+- Left: a dataset's first call on small files is still slower than PyAV's (dense LIBERO 124 ms against 84, 37 files 108 against 56): F-283
 - Left: frames asked for on Metal are now slower than frames on the host (dense LIBERO 10,900 against 17,900): F-262
+
+## F-283 on a Mac, a dataset's first call opens its decoder sessions one after another [todo] (found 2026-12-23 by F-282's race)
+Needs: F-282 · Touches: mojo/omxcore/robot/video/decoder.mojo · about 3.2 ms a session, up to 16, under the lock the threads share
+- [ ] the first call's time by phase, then sessions opened by the threads that use them; `auto` still goes on to the next decoder when one cannot open
+- [ ] the first call on LIBERO no slower than PyAV's, or the reason published
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
