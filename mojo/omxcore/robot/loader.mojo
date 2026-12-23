@@ -683,7 +683,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         var d_gpu = on_gpu(d[].ctx)
         if (gpu or not d_gpu) and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
+            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
             return whole^
         var room = min(ws_budget, memory_budget(d[].ctx)) if (d_gpu and not gpu) else ws_budget
         var buf = d[].frames_within(at, room)
@@ -699,10 +699,8 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    if gpu or not on_gpu(dec.open_decoder(files[0][0], ctx)[].ctx):
-        frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
-        return out^
-    for j in range(len(files[0])):                       # NVDEC's frames, for a loader on the CPU
+    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
+    for j in range(done, len(files[0])):                 # a loader on the CPU: from the first file NVDEC decodes on, one at a time
         var ts = List[Float64]()
         var slots = List[Int]()
         for i in range(n):
@@ -1691,7 +1689,7 @@ struct Loader(Movable):
                               " memory, " + human_bytes(room) + " can be used; lower batch_size or prefetch",
                               peak_need, room, max_b, b_hint)
         plan.ws_budget = max(max_ws_bytes, 1)
-        if gpu and not own:
+        if not own:
             var pixels = 1
             for c in range(len(plan.cameras)):
                 pixels = max(pixels, plan.cam_src_h[c] * plan.cam_src_w[c])

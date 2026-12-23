@@ -326,9 +326,9 @@ struct PluginDecoder(Movable):
         self._held = List[UInt8]()
         self._drop_stage()
 
-    def use(mut self, ctx: DeviceContext):
+    def use(mut self, ctx: DeviceContext) raises:
         """Give the next frames on `ctx`: the GPU, or the CPU."""
-        if on_gpu(ctx) != on_gpu(self.ctx):
+        if on_gpu(ctx) != on_gpu(self.ctx) or (on_gpu(ctx) and ctx.id() != self.ctx.id()):
             self._drop_stage()
             self._held = List[UInt8]()
             self.ctx = ctx
@@ -796,11 +796,14 @@ struct FrameDecoder(Movable):
     def resized(self) -> Bool:
         return self._n()[].resized() if self._nv != 0 else self._p()[].resized()
 
-    def use(mut self, ctx: DeviceContext):
-        """Give the next frames on `ctx` (a plugin's decoder: NVDEC's only has the GPU)."""
+    def use(mut self, ctx: DeviceContext) raises:
+        """Give the next frames on `ctx`. NVDEC's are always on the GPU: another context is refused."""
         if self._pl != 0:
             self._p()[].use(ctx)
             self.ctx = ctx
+        elif not on_gpu(ctx):
+            raise fail(OMX_E_ARG, "this file's decoder is NVDEC, whose frames are on the GPU, and the call asks for them on the CPU",
+                       hint="ask on the GPU's context, or name a decoder plugin")
 
     def is_nvdec(self) -> Bool:
         return self._nv != 0
@@ -1053,16 +1056,21 @@ trait DecoderSource:
 
 def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String,
                                           h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0, part_rows: Int = PART_ROWS,
-                                          spare: Int = 0) raises:
+                                          spare: Int = 0) raises -> Int:
     """Decode row i's frame (file `files[0][files[1][i]]`, `at[i]` seconds in it) into slot i of `dst`, several files (or parts of one) at
     the same time where that gains something: `_nvdec_files`, `_plugin_files`. `dst` is ready when it returns. `spare`: the device
     memory a plugin's pictures may take on their way (each decoder needs room for one, whatever it says). `engines`: 0 for this
-    machine's own number of NVDEC engines, and of a plugin's sessions."""
+    machine's own number of NVDEC engines, and of a plugin's sessions. Returns how many files it did, in order: all of them, unless `ctx`
+    is the CPU and `src` opens one with NVDEC, whose frames cannot go to host memory; it stops there."""
     var done = 0
     while done < len(files[0]):
-        done = _nvdec_files(src, files, at, camera, h, w, dst, ctx, engines, part_rows, done)
+        if on_gpu(ctx):
+            done = _nvdec_files(src, files, at, camera, h, w, dst, ctx, engines, part_rows, done)
+        elif src.open_decoder(files[0][done], ctx)[].is_nvdec():
+            break
         if done < len(files[0]):
             done = _plugin_files(src, files, at, camera, h, w, dst, ctx, part_rows, spare, done, engines if engines > 0 else PLUGIN_SESSIONS)
+    return done
 
 
 def _rows_of(files: Tuple[List[String], List[Int]]) -> List[List[Int]]:

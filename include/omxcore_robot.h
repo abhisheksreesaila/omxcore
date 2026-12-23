@@ -316,7 +316,8 @@ omx_status omx_asof_windows(const omx_result *source, const omx_result *anchors,
  * the dataset's folder with links resolved (OMX_E_FORMAT; the file itself may be a link), the files readable (OMX_E_IO),
  * a decoder that can run (OMX_E_NO_GPU: neither NVDEC nor a CPU decoder plugin), dst_bytes, and the device memory the call holds at its peak (the output, plus the largest file's
  * batch when the rows span several files; sized from info.json, or the first file when it states no size) against 90% of
- * the GPU's free memory, as omx_video_frames does (OMX_E_BUDGET: ask for fewer frames a call). An episode or camera the
+ * the GPU's free memory, as omx_video_frames does (OMX_E_BUDGET: ask for fewer frames a call; a Mac and a process without a GPU decode
+ * straight into `dst` and need none). After an error `dst` holds anything. An episode or camera the
  * dataset does not have is OMX_E_ARG; an episode row that names no video file for the camera OMX_E_FORMAT. */
 omx_status omx_dataset_frames(omx_dataset *d, const char *camera, const int64_t *episodes, const double *times, int64_t n,
                               uint8_t *dst, int64_t dst_bytes);

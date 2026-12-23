@@ -724,26 +724,28 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
     var w = hw[1]
     var frame = 3 * h * w
     var room = budget if budget >= 0 else memory_budget(ctx)
-    var need = _peak_of(files, hw)
+    if dst != 0 and on_gpu(ctx):
+        raise fail(OMX_E_ARG, "frames: only a CPU context decodes into the caller's memory")
+    var need = _peak_of(files, hw) if dst == 0 else n * frame
     if need > room:
         raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +
                           " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room,
                           frames_that_fit(files, hw, room))
     if dst != 0:
         var theirs = DeviceBuffer[DType.uint8](ctx, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), n * frame, owning=False)
-        frames_side_by_side(ds, files, at, camera, h, w, theirs, ctx)
+        _ = frames_side_by_side(ds, files, at, camera, h, w, theirs, ctx)
         return theirs^
     if len(files[0]) == 1:
         var d = ds._decoder(files[0][0], ctx)
         if splits_a_file(d[], n):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            frames_side_by_side(ds, files, at, camera, h, w, whole, ctx, spare=room - n * frame)
+            _ = frames_side_by_side(ds, files, at, camera, h, w, whole, ctx, spare=room - n * frame)
             return whole^
         var buf = d[].frames_within(at, room)
         _same_size(d, files[0][0], camera, h, w)
         return buf^
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    frames_side_by_side(ds, files, at, camera, h, w, out, ctx, spare=room - n * frame)
+    _ = frames_side_by_side(ds, files, at, camera, h, w, out, ctx, spare=room - n * frame)
     return out^
 
 

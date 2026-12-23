@@ -1641,6 +1641,9 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         var budget = _ctx_budget(ctx)
         if out_handle == 0:
             ctx = host_context(ctx)
+            if not on_gpu(ctx):                                  # nothing but the caller's own memory is written: only a budget set by hand counts
+                var o = gpu_budget_override(0)
+                budget = o // 100 * GPU_USABLE_PERCENT if o >= 0 else Int.MAX
         if out_handle != 0 and not on_gpu(ctx):
             return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none (the frames decode on "
                               "the CPU)", "use omx_dataset_frames (host memory)")
@@ -1649,7 +1652,7 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         if out_handle == 0 and dst_bytes < need:
             return _set_error(OMX_E_ARG, what + ": the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed (" + String(n) +
                               " x 3 x " + String(hw[0]) + " x " + String(hw[1]) + ")")
-        var peak = _peak_of(files, hw)
+        var peak = _peak_of(files, hw) if on_gpu(ctx) else need
         if peak > budget:
             var fit = frames_that_fit(files, hw, budget)
             return _set_failure(OMX_E_BUDGET, what + ": " + String(n) + " frames of 3 x " + String(hw[0]) + " x " + String(hw[1]) + " need " +

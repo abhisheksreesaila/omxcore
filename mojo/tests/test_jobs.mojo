@@ -692,7 +692,7 @@ def test_cancel_latency() raises:
         var stopped_early = 0
         for k in range(6):
             var job = sql_job(cat, texts[qi], hashed)
-            pause(20000 + 15000 * k)
+            pause(Int(want.ms * 1000.0) * (k + 1) // 8)      # within the run, however fast the machine: 1/8 to 6/8 of it
             job.cancel()
             var t0 = perf_counter_ns()
             if job.wait() == JOB_CANCELLED:

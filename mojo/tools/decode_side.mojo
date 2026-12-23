@@ -53,7 +53,7 @@ def main() raises:
         for rep in range(5):
             var t0 = perf_counter_ns()
             var out = ctx.enqueue_create_buffer[DType.uint8](len(at) * 3 * h * w)
-            frames_side_by_side(src, fw, at, "cam", h, w, out, ctx, eng, part_rows)
+            _ = frames_side_by_side(src, fw, at, "cam", h, w, out, ctx, eng, part_rows)
             var ms = Float64(perf_counter_ns() - t0) / 1e6
             if rep == 0:
                 first = ms

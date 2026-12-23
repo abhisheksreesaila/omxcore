@@ -505,3 +505,36 @@ def test_dav1d_prints_nothing_on_a_corrupt_stream(dav1d, tmp_path):
     got = _last_json(r)
     assert r.stderr == "", r.stderr[-3000:]
     assert len(got) == len(files) and got.count("frames") < len(files), got           # some streams are refused, none print
+
+
+def test_a_cpu_loader_over_a_plugins_file_and_nvdecs(dav1d, tmp_path):
+    """One batch over an AV1 file (dav1d, on the CPU) and an H.264 one (no CPU decoder for it: NVDEC): each file's frames, as the GPU loader
+    gives them. NVDEC must not write into host memory (F-282 review)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from omxcore.robot import _lib
+    from test_f248_codecs import _encode_mp4, _lerobot_dataset
+    if not _lib.nvdec_available():
+        pytest.skip("no NVDEC on this machine")
+    root, first = _lerobot_dataset(tmp_path, "libx264", "avc1", "h264")
+    first.unlink()
+    _encode_mp4(first, "libsvtav1", n=10, w=160, h=144, fps=10, gop=10, codec_tag=None, options={"preset": "10", "crf": "20"})
+    _encode_mp4(first.with_name("file-001.mp4"), "libx264", n=10, w=160, h=144, fps=10, gop=10, codec_tag="avc1")
+    at = next((root / "meta" / "episodes").rglob("*.parquet"))
+    t, cam = pq.read_table(at), "videos/observation.images.top/"
+    for name, values in (("file_index", [0, 1]), ("from_timestamp", [0.0, 0.0]), ("to_timestamp", [1.0, 1.0])):
+        k = t.schema.get_field_index(cam + name)
+        t = t.set_column(k, cam + name, pa.array(values, type=t.schema.field(k).type))
+    pq.write_table(t, at)
+    got = _last_json(_py(f"""
+        import json, numpy as np
+        import omxcore.robot as robot
+        out = {{}}
+        with robot.open({str(root)!r}) as ds:
+            for dev in ("cpu", "gpu"):
+                with ds.loader(batch_size=20, device=dev, output="numpy", prefetch=0) as ldr:
+                    out[dev] = np.asarray(ldr.next()["frames"]).reshape(20, -1).copy()
+        d = np.abs(out["cpu"] - out["gpu"]).max(axis=1)
+        print(json.dumps({{"worst": float(d.max()), "std": float(out["cpu"].std())}}))
+        """.replace("\n        ", "\n"), env={"OMXCORE_PLUGIN_PATH": str(dav1d.parent)}))
+    assert got["worst"] < 1.1 / 255 and got["std"] > 0.01, got
