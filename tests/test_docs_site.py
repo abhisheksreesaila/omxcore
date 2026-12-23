@@ -221,7 +221,7 @@ def test_front_page_numbers_match_the_benchmarks():
     assert "faster chip on 17 of them" in text and "faster on the other five" in text and "faster on all 22" in text
     assert f"to the GPU takes {m4['sum_gpu_ms'] / 1000:.2f} seconds" in text and f"decide takes {m4['sum_auto_ms'] / 1000:.2f}" in text
     q13 = m4["queries"]["Q13"]
-    assert f"took {q13['auto']:.0f} ms when omxcore decided" in text and round(q13["cpu"], -1) == round(q13["gpu"], -1) == 220
+    assert f"took {q13['auto']:.0f} ms when omxcore decided" in text and round(q13["cpu"], -1) == round(q13["gpu"], -1) == 220 and "alone took about 220" in text
     assert .45 < (q13["auto"] - q13["gpu"]) / (m4["sum_auto_ms"] - m4["sum_gpu_ms"]) < .55, "half of the gap"
     status = (SITE / "bench" / "STATUS.md").read_text()
     h100 = next(line for line in status.splitlines() if line.startswith("| **Colab H100**"))

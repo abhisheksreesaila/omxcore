@@ -6,7 +6,7 @@
    Same paper, ink, rules and type as profile.omxlabs.tech; only the accent changes per product. */
 :root{--bg:#faf9f4;--surface:#f0efe8;--fg:#20251f;--muted:#545b54;--rule:#cfcec4;--accent:#1d7443;--night:#171d1b;--on-night:#eef0e8;--trace:#7fd3a0;--picked:#2d4639;--ring:#70756d;--serif:Newsreader,Georgia,serif;--mono:"Geist Mono",monospace;
 --spring:linear(0,.22 12%,.58 26%,.86 42%,.97 58%,1)}
-.px-core{--accent:#1f5dae}
+.px-core{--accent:#1f5dae}.px-code{--accent:#b0353d}.px-console{--accent:#96540f}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.6 Geist,Arial,sans-serif;-webkit-font-smoothing:antialiased}
@@ -89,6 +89,14 @@ footer{padding:30px 0 44px;font-size:15px;color:var(--muted)}footer .row{display
 .plot circle{transition:cx .55s var(--spring)}.plot .hot{fill:var(--surface)}.plot .bar{stroke:var(--rule)}
 .read{border-top:1px solid var(--fg);padding-top:14px;min-height:88px}.read b{display:block;font:430 25px/1.2 var(--serif);letter-spacing:-.02em}.read span{font-size:16px;color:var(--muted);font-variant-numeric:tabular-nums}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:17px}th{font-weight:500;font-size:15px;color:var(--muted);text-align:right;padding:0 0 10px 14px;vertical-align:bottom}td{padding:16px 0 16px 14px;border-top:1px solid var(--rule);text-align:right;vertical-align:baseline}th:first-child,td:first-child{text-align:left;padding-left:0}td small{display:block;color:var(--muted);font-size:15px}td:last-child{font:430 32px/1 var(--serif);letter-spacing:-.03em;color:var(--accent)}
+/* a product screen you can step through */
+.screen{margin-top:4px;border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--surface)}
+.screen img{display:block;width:100%;height:auto}.screen.fixed img{aspect-ratio:8/5;object-fit:contain;object-position:top;background:#fff}
+.tour .read{margin-top:14px}.tour .seg{width:fit-content}
+.names{font:14px/1.6 var(--mono);color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.prose figure img,.prose figure video{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--rule)}.prose figcaption{margin-top:10px;font-size:16px;line-height:1.5;color:var(--muted)}
+.prose code,.note code,.three code{font:.88em var(--mono)}
+.plain td:last-child,.plain th:last-child{font:inherit;letter-spacing:0;color:inherit}.plain th:last-child{font-weight:500;font-size:15px;color:var(--muted)}.words td{white-space:normal}.words :is(td,th):last-child{text-align:left;padding-left:24px}.best td{font-weight:570;color:var(--accent)}
 @media(max-width:820px){
 body{font-size:17px}.wrap{width:89%}
 .mast{height:auto;flex-wrap:wrap;gap:0 14px;padding:12px 0 0}.mast nav{order:3;width:100%;justify-content:space-between;border-top:1px solid var(--rule);margin-top:10px;gap:10px}
@@ -101,6 +109,7 @@ h1{font-size:clamp(40px,11.2vw,60px);margin:14px 0 18px}.lede{font-size:18.5px}.
 td:last-child{font-size:28px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .skip{position:fixed;left:12px;top:-100px;z-index:5;padding:12px 16px;background:var(--fg);color:var(--bg)}.skip:focus{top:10px}
 .clip:not(.ready) :is(.meter,.track,.jumps){display:none}
 @media(max-width:360px){.jumps{gap:2px;font-size:15px}.jumps button{padding:0 9px}.jumps .play{min-width:64px}}

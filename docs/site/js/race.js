@@ -50,15 +50,15 @@
     const q = (await r.json()).queries;
     data[k] = NAMES.map((_, i) => q["Q" + (i + 1)]);
   })).then(() => {
-    // Keys are announced by the slider itself; a tap or a change of machine is announced by the readout.
-    const say = on => read.setAttribute("aria-live", on ? "polite" : "off");
-    svg.onclick = e => { say(true); at(e); };
-    svg.onpointermove = e => { if (e.pointerType === "mouse") { say(false); at(e); } };
+    // Keys are announced by the slider itself; a tap or a change of machine goes to a live region that is always in the page.
+    const live = document.querySelector("#race-live"), say = () => { live.textContent = box.getAttribute("aria-valuetext"); };
+    svg.onclick = e => { at(e); say(); };
+    svg.onpointermove = e => { if (e.pointerType === "mouse") at(e); };
     box.onkeydown = e => {
       const to = { ArrowDown: picked + 1, ArrowRight: picked + 1, ArrowUp: picked - 1, ArrowLeft: picked - 1, Home: 0, End: N - 1 }[e.key];
-      if (to !== undefined) { e.preventDefault(); say(false); pick(to); }
+      if (to !== undefined) { e.preventDefault(); pick(to); }
     };
-    tabs.forEach(b => b.onclick = () => { say(true); machine = b.dataset.m; tabs.forEach(t => t.setAttribute("aria-pressed", String(t === b))); place(); });
+    tabs.forEach(b => b.onclick = () => { machine = b.dataset.m; tabs.forEach(t => t.setAttribute("aria-pressed", String(t === b))); place(); say(); });
     draw();
     new ResizeObserver(() => { if (box.clientWidth !== width) draw(); }).observe(box);
   }).catch(() => { box.hidden = true; document.querySelector(".race .top").hidden = true; title.textContent = "The chart couldn’t load."; detail.textContent = "The timings are linked below."; });
