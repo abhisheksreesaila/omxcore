@@ -3953,6 +3953,9 @@ def _dedupe_misses(mut pages: List[_Page], ctx: Int, total: Int):
     par_n(part, parts, min(parts, core_count()))
 
 
+comptime SMALL_GROUP_VALUES = 32_768     # F-277: a row group of fewer values is decoded on the calling thread: waking others (twice) costs more
+
+
 def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf_ids: List[Int], out_cols: List[Int],
                   widxs: List[Int], add_words: Bool, leaves: List[_Leaf], row0: Int, mut t: Table, words_only: Bool = False,
                   ext: Int = 0, ext_rel: Bool = False) raises:
@@ -4035,6 +4038,10 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
         else:
             jb.append(i)
             kb.append(-1)
+    var values = 0
+    for p in pages:
+        values += p.nvals
+    var workers = core_count() if values >= SMALL_GROUP_VALUES else 1
     var pa = Int(pages.unsafe_ptr())
     var ca = Int(ctxs.unsafe_ptr())
     var la = Int(leaves.unsafe_ptr())
@@ -4061,10 +4068,11 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
                         _decode_page(p, ctx, leaf, 0 if words_only else Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8, tbl)
             except e:
                 p.err = String(e)
-        if len(ja) == 1:
-            job_a(0)
+        if len(ja) == 1 or workers == 1:
+            for j in range(len(ja)):
+                job_a(j)
         else:
-            par_n(job_a, len(ja), min(len(ja), core_count()))
+            par_n(job_a, len(ja), min(len(ja), workers))
     _ = ja^
     for i in range(len(pages)):                         # a job per slice of every prepared page
         if pages[i].split and pages[i].err.byte_length() == 0:
@@ -4091,10 +4099,11 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
                     p.err = String(e)
                 else:
                     p.sl.err[k] = String(e)
-        if len(jb) == 1:
-            job_b(0)
+        if len(jb) == 1 or workers == 1:
+            for j in range(len(jb)):
+                job_b(j)
         else:
-            par_n(job_b, len(jb), min(len(jb), core_count()))
+            par_n(job_b, len(jb), min(len(jb), workers))
     _ = jb^
     _ = kb^
     for i in range(len(pages)):

@@ -38,6 +38,7 @@ from std.memory import Pointer, UnsafePointer
 from std.time import perf_counter_ns
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
 from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
+from ...kernels._fpenv import core_count, par_n, start_pool
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
 from ..dataset import Dataset, _LazyState, frames, frames_at      # frames / frames_at: re-exported (F-233b: the old names keep working)
@@ -286,13 +287,47 @@ def _has_col_checked(trust: FileTrust, path: String, col: String) raises -> Bool
 
 
 def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool, keep_task_min: Bool = False) raises -> Table:
+    """The rows of `files` in order. Files are read side by side, two a core at a time (F-277: a dataset can be hundreds of small ones);
+    the first file in order that cannot be read or does not fit is the one an error names, as when they were read one by one."""
     var t = Table.empty()
-    for i in range(len(files)):
-        var r = _read_checked(trust, files[i], skip_stats, keep_task_min)
-        if i == 0:
-            t = r.take_table()
+    var n = len(files)
+    var wave = 2 * core_count()
+    var at = 0
+    while at < n:
+        var k = min(wave, n - at)
+        var got = List[Optional[Table]]()
+        var errs = List[Optional[Error]]()
+        for _ in range(k):
+            got.append(None)
+            errs.append(None)
+        var gp = Int(got.unsafe_ptr())
+        var ep = Int(errs.unsafe_ptr())
+        var fp = Int(files.unsafe_ptr())
+        var tp = Int(UnsafePointer(to=trust))
+        var first = at
+
+        def read_one(i: Int) {imm}:
+            try:
+                var r = _read_checked(Pointer[FileTrust, MutUntrackedOrigin](unsafe_from_address=tp)[],
+                                      (Pointer[String, MutUntrackedOrigin](unsafe_from_address=fp) + first + i)[], skip_stats, keep_task_min)
+                (Pointer[Optional[Table], MutUntrackedOrigin](unsafe_from_address=gp) + i)[] = r.take_table()
+            except e:
+                (Pointer[Optional[Error], MutUntrackedOrigin](unsafe_from_address=ep) + i)[] = e.copy()
+
+        if k == 1:
+            read_one(0)
         else:
-            _append_rows(t, r.table, "`" + files[i] + "`")
+            start_pool()
+            par_n(read_one, k, min(k, core_count()))
+        for i in range(k):
+            if errs[i]:
+                raise errs[i].value().copy()
+            if at + i == 0:
+                t = got[i].take()
+            else:
+                _append_rows(t, got[i].value(), "`" + files[at + i] + "`")
+                got[i] = None
+        at += k
     return t^
 
 
@@ -404,13 +439,42 @@ def _append_video_columns(ds: Dataset, ep: SharedTable, mut fr: Table, pos: List
         var code_of = List[Int](capacity=ne)
         for r in range(ne):
             code_of.append(fr.add_word(file_c, path_of[r]) if path_of[r].byte_length() > 0 else -1)
+        var whole = True                                 # every row has a file: both columns are written in place, no NULL (F-277)
         for r in range(n):
-            var p = pos[r]
-            if p < 0 or code_of[p] < 0:
-                fr.cols[file_c].push(0, False)
-            else:
-                fr.cols[file_c].push(Int64(code_of[p]), True)
+            if pos[r] < 0 or code_of[pos[r]] < 0:
+                whole = False
+                break
+        if whole:
+            ref col = fr.cols[file_c]
+            var start = col.row_count()
+            var dst = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=col.begin_dense_i64(n))
+            for r in range(n):
+                dst[r] = Int64(code_of[pos[r]])
+            col.finish_dense_i64(start, n)
+        else:
+            for r in range(n):
+                var p = pos[r]
+                if p < 0 or code_of[p] < 0:
+                    fr.cols[file_c].push(0, False)
+                else:
+                    fr.cols[file_c].push(Int64(code_of[p]), True)
         var ts_c = fr.add_column(cam + ".ts", FLOAT)
+        if whole and fts_c >= 0 and tc >= 0 and len(fr.cols[fts_c].validity) == 0:
+            var from_ts = List[Float64](capacity=ne)
+            for r in range(ne):
+                if ep.is_null(tc, r):
+                    whole = False
+                from_ts.append(ep.get_float(tc, r))
+            if whole:
+                ref col = fr.cols[ts_c]
+                var start = col.row_count()
+                var dst = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=col.begin_dense_i64(n))
+                var src = fr.cols[fts_c].view()
+                for r in range(n):
+                    dst[r] = src.get_float(r) + from_ts[pos[r]]
+                _ = fr.cols[fts_c].row_count()
+                fr.cols[ts_c].finish_dense_i64(start, n)
+                continue
         for r in range(n):
             var p = pos[r]
             if p < 0 or fts_c < 0 or fr.is_null(fts_c, r) or tc < 0 or ep.is_null(tc, p):
@@ -449,11 +513,15 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
     var ft = fr.index("timestamp")
     var ne = ep.rows()
     var count = List[Int](length=ne, fill=0)
+    var last = 0
+    var row = -1
     for r in range(fr.rows()):
         if fr.cols[fe].is_null(r):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " has no episode_index (every frame is in an episode)")
         var e = Int(fr.cols[fe].get(r))
-        var row = ds._ep_index.get(e, -1)
+        if r == 0 or e != last:
+            last = e
+            row = ds._ep_index.get(e, -1)
         if row < 0:
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " names episode " + String(e) + ", which its episodes table does not list")
         count[row] += 1
@@ -546,8 +614,18 @@ def _lerobot_materialize(ds_addr: Int, mode: Int) raises:
     var fti_c = fr.index("task_index")
     var n = fr.rows()
     var pos = List[Int](capacity=n)
-    for r in range(n):
-        pos.append(-1 if fr.is_null(fe_c, r) else ds._ep_index.get(Int(fr.get(fe_c, r)), -1))
+    var last = Int64(-1)
+    var last_pos = ds._ep_index.get(-1, -1)
+    ref fe_col = fr.cols[fe_c]
+    for r in range(n):                                   # (an episode's rows lie together: one lookup a run, F-277)
+        if fe_col.is_null(r):
+            pos.append(-1)
+            continue
+        var v = fe_col.get(r)
+        if v != last:
+            last = v
+            last_pos = ds._ep_index.get(Int(v), -1)
+        pos.append(last_pos)
     if lz.state[0] == 0:
         var min_task = List[Int64](length=ne, fill=Int64.MAX)
         if fti_c >= 0 and fr.kind(fti_c) == INT:
