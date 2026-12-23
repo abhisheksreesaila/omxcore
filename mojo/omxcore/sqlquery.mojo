@@ -18,10 +18,10 @@ from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VE
 from .query import OVERFLOW_MESSAGE, GPU, AUTO
 from .sql import (SqlStatement, SqlQuery, SqlExpr, SelectItem, TableRef, WinSpec, Cte, SubQuery, OrderItem, parse_query, sql_error, lower_ascii, EXPLAIN_NONE, EXPLAIN_ANALYZE,
                   SET_NONE, SET_UNION_ALL, SET_UNION, SET_INTERSECT, SET_EXCEPT, split_copy, CopyTo, CTE_AUTO, CTE_MATERIALIZED, CTE_INLINED,
-                  X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, X_PARAM, JK_INNER, JK_LEFT)
-from .bind import Catalog, SRC_TABLE, _split_and_expr, _and_chain, _has_aggregate
+                  X_SCALAR_Q, X_IN_Q, X_EXISTS_Q, X_SUBIN, X_EXISTS, X_NEG, X_NOT, X_COL, X_INT, X_NULL, X_CAST, X_TRUE, X_FALSE, X_IN, X_BIN, X_CALL, X_ISBOOL, X_PARAM, JK_INNER, JK_LEFT)
+from .bind import Catalog, SRC_TABLE, _split_and_expr, _and_chain, _has_aggregate, _is_aggregate_name
 from .subq import (SIDE_OUTER, side_of, Scope, scope_of, Flat, flatten, flat_source, clone_shell, collect, is_subquery_node, add_node, column_node, equal_node, and_node,
-                   copy_expr, hidden_tag, find_entry, Correlation, set_items, set_literal, set_typed_null, literal_node, statement_is_correlated, analyze, build_exists_source, build_value_source, group_by_keys, key_name)
+                   copy_expr, hidden_tag, find_entry, Correlation, set_items, set_literal, set_typed_null, literal_node, statement_is_correlated, analyze, build_exists_source, build_value_source, build_values_source, children_of, group_by_keys, key_name)
 from .setops import union_all
 from .planner import Planner, RulePlanner, PlannerOptions
 from .sqlexec import SqlResult, run_plain
@@ -1203,6 +1203,27 @@ def _correlated_in[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: 
     return step^
 
 
+def _aggregates_of(k: SqlStatement, e: Int, mut out: List[Int]):
+    """The aggregate calls of an expression, outermost first (none is inside another)."""
+    if k.exprs[e].kind == X_CALL and _is_aggregate_name(k.exprs[e].text):
+        out.append(e)
+        return
+    for ch in children_of(k, e):
+        _aggregates_of(k, ch, out)
+
+
+def _null_on_empty(k: SqlStatement, e: Int) -> Bool:
+    """True when the expression is surely NULL over a group with no rows: an aggregate but COUNT, or arithmetic on one. False when unsure."""
+    ref x = k.exprs[e]
+    if x.kind == X_CALL:
+        return _is_aggregate_name(x.text) and x.text != "COUNT"
+    if x.kind == X_NEG or x.kind == X_CAST:
+        return _null_on_empty(k, x.a)
+    if x.kind == X_BIN and (x.text == "+" or x.text == "-" or x.text == "*" or x.text == "/" or x.text == "//" or x.text == "%"):
+        return _null_on_empty(k, x.a) or _null_on_empty(k, x.b)
+    return False
+
+
 def _correlated_scalar[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlStatement, n: Int, conj: Int, sc: Scope, planner: P,
                                    opts: PlannerOptions) raises -> Step:
     var tag = hidden_tag(sc)
@@ -1224,14 +1245,37 @@ def _correlated_scalar[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut 
     for a in under:
         if k.exprs[a].kind == X_CALL and k.exprs[a].text == "COUNT":
             calls += 1
-    if calls > 0 and not is_count:
-        raise sql_error(line, col, "a correlated scalar subquery with COUNT inside an expression is not supported yet (an empty group is 0, not NULL)")
+    # F-287: an outer row with no inner rows still gets the expression's value over an empty group (COALESCE(SUM(x), 0) is 0). When that value may
+    # be other than NULL, D carries the aggregates alone and the expression is computed on the joined row, after a left join.
+    var lift = not is_count and (calls > 0 or not _null_on_empty(k, value))
+    var aggs = List[Int]()
+    var agg_items = List[Int]()
+    if lift:
+        _aggregates_of(k, value, aggs)
+        for a in aggs:
+            k.exprs.append(k.exprs[a].copy())
+            agg_items.append(len(k.exprs) - 1)
     var rk = _bare_keys(k, cor)
     var rkj = _joined_keys(k, cor)
-    build_value_source(k, cor, value, tag)
+    var d = run.fresh("__d", catalog)                                           # D runs when its stage comes (run_pending)
+    if lift:
+        for i in range(len(aggs)):
+            var is_cnt = k.exprs[aggs[i]].text == "COUNT"
+            k.exprs[aggs[i]] = SqlExpr(X_COL, "__v" + tag + "_" + String(i), d, -1, -1, -1, List[Int](), False, line, col)
+            if is_cnt:
+                k.exprs.append(k.exprs[aggs[i]].copy())
+                k.exprs.append(SqlExpr(X_INT, String("0"), String(), -1, -1, -1, List[Int](), False, line, col))
+                var both: List[Int] = [len(k.exprs) - 2, len(k.exprs) - 1]
+                k.exprs[aggs[i]] = SqlExpr(X_CALL, String("COALESCE"), String(), 0, -1, -1, both^, False, line, col)
+        var lifted = copy_expr(k, value, st)
+        st.exprs[n] = st.exprs[lifted].copy()
+        for i in range(len(aggs)):                                              # (the subquery's own expression is put back: nothing in D names D)
+            k.exprs[aggs[i]] = k.exprs[agg_items[i]].copy()
+        build_values_source(k, cor, agg_items, tag)
+    else:
+        build_value_source(k, cor, value, tag)
     group_by_keys(k, cor)
     run.stmts[kid] = k^
-    var d = run.fresh("__d", catalog)                                           # D runs when its stage comes (run_pending)
     var on = -1
     var okeys = List[Int]()
     for i in range(len(cor.key_in)):
@@ -1242,7 +1286,7 @@ def _correlated_scalar[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut 
     var cmp = st.exprs[conj].kind == X_BIN and (st.exprs[conj].text == "=" or st.exprs[conj].text == "<>" or st.exprs[conj].text == "<" or
                                                  st.exprs[conj].text == "<=" or st.exprs[conj].text == ">" or st.exprs[conj].text == ">=") and \
           (st.exprs[conj].a == n or st.exprs[conj].b == n)
-    var left = is_count or not cmp
+    var left = is_count or lift or not cmp
     var vnode = SqlExpr(X_COL, "__v" + tag, d, -1, -1, -1, List[Int](), False, line, col)
     if is_count:
         st.exprs.append(vnode^)
@@ -1252,12 +1296,12 @@ def _correlated_scalar[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut 
         items.append(len(st.exprs) - 2)
         items.append(len(st.exprs) - 1)
         st.exprs[n] = SqlExpr(X_CALL, String("COALESCE"), String(), 0, -1, -1, items^, False, line, col)
-    else:
+    elif not lift:
         st.exprs[n] = vnode^
     var step = Step(conj, d, on, left)
     step.pend(kid, d, rk, okeys, "correlated scalar subquery: ", " keys), a " + ("left join" if left else "join"))
     step.rk_joined = rkj^
-    if not is_count and cmp and st.exprs[conj].text == "=":
+    if not is_count and not lift and cmp and st.exprs[conj].text == "=":
         step.fix = n                                                            # (once D is known: an `=` against a numeric D.__v is written `__v + 0`, run_pending)
         step.vname = "__v" + tag
     return step^
@@ -1406,7 +1450,14 @@ def _only_reads(st: SqlStatement, sc: Scope, c: Int, e: Int) -> Bool:
 
 
 def _read_columns(st: SqlStatement, sc: Scope, e: Int) -> List[Int]:
-    """The columns of table `e` of the FROM that any expression of the statement reads (the first column when none: a stage needs one to carry its rows)."""
+    """The columns of table `e` of the FROM that any expression of the statement reads (the first column when none: a stage needs one to carry its rows).
+    A `*` in the select list reads every column, in the table's order (F-287)."""
+    for it in st.items:
+        if it.star:
+            var every = List[Int]()
+            for c in range(len(sc.cols[e])):
+                every.append(c)
+            return every^
     var skip = List[Bool](length=len(st.exprs), fill=False)
     for sub in st.subs:
         for x in sub.inner:

@@ -532,6 +532,20 @@ def build_value_source(mut k: SqlStatement, cor: Correlation, value: Int, tag: S
     k.offset = 0
 
 
+def build_values_source(mut k: SqlStatement, cor: Correlation, values: List[Int], tag: String):
+    """`build_value_source` with several values, named `__v<tag>_0`, `__v<tag>_1` and on (F-287: the aggregates of a scalar subquery's expression)."""
+    build_value_source(k, cor, values[0], tag)
+    var exprs = List[Int]()
+    var names = List[String]()
+    for i in range(len(cor.key_in)):
+        exprs.append(cor.key_in[i])
+        names.append(key_name(i, tag))
+    for i in range(len(values)):
+        exprs.append(values[i])
+        names.append("__v" + tag + "_" + String(i))
+    set_items(k, exprs, names)
+
+
 def group_by_keys(mut k: SqlStatement, cor: Correlation):
     k.group_by = List[Int]()
     for i in range(len(cor.key_in)):

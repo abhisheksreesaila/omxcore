@@ -38,7 +38,7 @@ from .plan import LogicalPlan, build_plan, executable
 from .post import run_post
 from .join import (needed_columns, live_columns, side_query, joined_query, virtual_schema, all_needed, needed_after, table_of_column, filter_query, final_query, count_query,
                    with_probe_filter, final_needed, virtual_schema_multi, star_query)
-from .joincore import JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, gather_rows_table, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
+from .joincore import check_row_id_limit, JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, gather_rows_table, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
 from .kernels.hashjoin_cpu import hj_build, JoinMap, MODE_BITS, PM_SEMI, PM_ANTI, PM_ANTI_NA, PM_NONE
 from .kargs import KernelRun
 from .winsql import plan_windows, finish_windows, point_wide_columns, fix_wide_columns, WIN_TABLE
@@ -1890,6 +1890,16 @@ def _run_metal_hashed(
         return out^
 
 
+def _bits_to_device(ctx: DeviceContext, addr: Int, nbytes: Int) raises -> DeviceBuffer[DType.uint8]:
+    """`nbytes` of a host bitmap on the device, with 8 zero bytes after them for a kernel that reads a word past the end. Only the host's own
+    bytes are read (F-287: the copy used to read the 8 extra ones too)."""
+    var buf = ctx.enqueue_create_buffer[DType.uint8](nbytes + 8)
+    ctx.enqueue_memset(buf, 0)
+    var dst = buf.create_sub_buffer[DType.uint8](0, nbytes)
+    ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr))
+    return buf^
+
+
 def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                          opts: PlannerOptions, mut g: _Gpu, col_map: List[Int] = List[Int]()) raises -> Optional[QueryResult]:
     """Wave 2B / W6.2: Runs a dense/global fused join (single inner/left/semi/anti or multi-dimension star) on the GPU
@@ -2002,9 +2012,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     if need_pvalid[j]:
                         var va = pv.validity
                         if va != 0 and ptbl.rows() > 0:
-                            var nb = (ptbl.rows() + 7) // 8 + 8
-                            var vb = ctx.enqueue_create_buffer[DType.uint8](nb)
-                            ctx.enqueue_copy(dst_buf=vb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=va))
+                            var vb = _bits_to_device(ctx, va, (ptbl.rows() + 7) // 8)
                             partner_valid[j] = Int(vb.unsafe_ptr())
                             u8_bufs.append(vb^)
 
@@ -2147,9 +2155,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                             u8_bufs.append(pob^)
                 var bm_dev = 0
                 if m.bitmap != 0 and m.span > 0:
-                    var nbm = (m.span + 7) // 8 + 8
-                    var bmb = ctx.enqueue_create_buffer[DType.uint8](nbm)
-                    ctx.enqueue_copy(dst_buf=bmb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.bitmap))
+                    var bmb = _bits_to_device(ctx, m.bitmap, 8 * ((m.span + 63) // 64))
                     bm_dev = Int(bmb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                     u8_bufs.append(bmb^)
                 var bl_dev = 0
@@ -2655,9 +2661,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                                 u8_bufs.append(pob^)
                     var bm_dev = 0
                     if m.bitmap != 0 and m.span > 0:
-                        var nbm = (m.span + 7) // 8 + 8
-                        var bmb = ctx.enqueue_create_buffer[DType.uint8](nbm)
-                        ctx.enqueue_copy(dst_buf=bmb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.bitmap))
+                        var bmb = _bits_to_device(ctx, m.bitmap, 8 * ((m.span + 63) // 64))
                         bm_dev = Int(bmb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                         u8_bufs.append(bmb^)
                     var bl_dev = 0
@@ -4234,6 +4238,8 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         if kind == 0:
             qe = _key_from_probe(catalog, qe, 0 if left_builds else 1)
         var bits = kind == 0 and len(live_columns(qe, 0 if left_builds else 1)) == 0          # F-207: no build-side column is read: unique keys are one bit each
+        if not (semi_anti):
+            check_row_id_limit(nb0, "join")                 # (a presence map holds no row numbers)
         m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, bits, keys.bk_dtype)
         if fmode == PM_ANTI_NA and not streaming:
             unmatchable_not_null(keys, m.lo, m.hi, left.table, left.key_cols[0], left.table.rows())
@@ -4243,6 +4249,8 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         if streaming and (kplan.hashed or fmode == PM_ANTI_NA):
             fusable = False                                          # (hashed tuples are verified per pair; NOT IN's unmatchable words are settled over the whole probe side)
         if m.mode == MODE_BITS and not fusable:                      # a bitmap names no build row: the pairs of an unfused join need the usual map
+            if not (semi_anti):
+                check_row_id_limit(nb0, "join")                 # (a presence map holds no row numbers)
             m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, False, keys.bk_dtype)
         if defer_probe >= 0 and not fusable and pass_no == 1:
             # the join cannot be fused after all (repeated build keys, hashed keys): read the probe side filtered, as before
@@ -4793,6 +4801,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
             if g >= 0 and need[g]:
                 no_cols = False
         var t_map = perf_counter_ns()
+        check_row_id_limit(stage_leaf.table.rows(), "join")
         var m = hj_build(keys.bk_addr, keys.bo_addr, stage_leaf.table.rows(), threads, False, no_cols, keys.bk_dtype)
         var t_end = perf_counter_ns()
         if keys.verify or kplan.hashed or not m.unique:
@@ -4852,7 +4861,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
     if streamed:
         var skip = List[Int]()
         for c in range(len(vtab)):
-            skip.append(0 if vtab[c] == 0 else 1)
+            skip.append(1 if vtab[c] == 0 else 0)                    # (the streamed probe is table 0: its range is not known, F-287)
         _prefill_ranges_n(catalog, cat2.sources[0], jq, tabs, vtab, vreal, skip)
     else:
         _prefill_ranges_n(catalog, cat2.sources[0], jq, tabs, vtab, vreal)
@@ -4906,6 +4915,7 @@ def _join_step(q: BoundQuery, cur_table: SharedTable, cur_g: List[Int], cur_pos:
         normalize_keys(right.table, left.table, right.key_cols, left.key_cols, keys, threads)
     var nb = left.table.rows() if left_builds else right.table.rows()
     var np = right.table.rows() if left_builds else left.table.rows()
+    check_row_id_limit(nb, "join")
     var m = hj_build(keys.bk_addr, keys.bo_addr, nb, threads, False, False, keys.bk_dtype)
     var build_kind = m.kind()
     var pairs = join_pairs(m, keys, np, budget_bytes // (8 * max(len(lkeep_g) + len(rkeep_g), 1)), threads)

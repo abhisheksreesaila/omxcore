@@ -566,6 +566,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     var p = Prog(code, _fp(consts_a), BP(unsafe_from_address=set_bytes_a), _lp(set_meta_a), _lp(tbl_a),
                  n_chunks, _ip(dtypes_a), _ip(0), cap, True, ovf)
     if p.n_regs > MAX_REGS:
+        ovf.free()
         return -3
     p.nl = lanes
     var A = p.n_aggs

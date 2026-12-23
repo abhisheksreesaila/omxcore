@@ -16,7 +16,7 @@ from .bind import Catalog, SqlSource, SRC_TABLE
 from .query import (Query, QueryResult, LazyJoin, Program, CPU, GPU, AUTO, A_DISTINCT, _lower, _key_from_reg0, _make_result, overflow_message)
 from .gpu import gpu_available, NO_GPU_MESSAGE
 from .job import JobCtl, STAGE_AGGREGATE
-from .joincore import JoinKeys, JoinSide, normalize_keys, join_pairs, select_rows, gather_join, JOIN_BUDGET_BYTES, commas
+from .joincore import check_row_id_limit, JoinKeys, JoinSide, normalize_keys, join_pairs, select_rows, gather_join, JOIN_BUDGET_BYTES, commas
 from .join import virtual_schema
 from .jfront import EXPAND_MAX_REP, FusedJoin, front_spec, jf_front
 from .kargs import KernelRun
@@ -125,6 +125,8 @@ def materialize_join(jn: LazyJoin, used: List[Bool], threads: Int, mut note: Str
         normalize_keys(jn.right, jn.left, jn.rkeys, jn.lkeys, keys, threads)
     var nb = jn.left.rows() if left_builds else jn.right.rows()
     var np = jn.right.rows() if left_builds else jn.left.rows()
+    if not (kind >= 2):
+        check_row_id_limit(nb, "join")                 # (a presence map holds no row numbers)
     var m = hj_build(keys.bk_addr, keys.bo_addr, nb, threads, kind >= 2, False, keys.bk_dtype)
     var out: Table
     var n_out = 0
@@ -231,6 +233,8 @@ def compute_joined(q: Query, device: Int, job: JobCtl) raises -> QueryResult:
         for v in range(0 if left_builds else jn.left.columns(), jn.left.columns() if left_builds else len(used)):
             if used[v]:
                 bits = False
+        if not (semi_anti):
+            check_row_id_limit(nb, "join")                 # (a presence map holds no row numbers)
         m = hj_build(keys.bk_addr, keys.bo_addr, nb, q._threads, semi_anti, bits, keys.bk_dtype)
         expands = kind <= 1 and not m.unique and m.maxrep <= EXPAND_MAX_REP
         if keys.verify:

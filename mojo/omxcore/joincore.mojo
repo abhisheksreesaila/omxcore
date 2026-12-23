@@ -829,6 +829,7 @@ def join_pairs(m: JoinMap, keys: JoinKeys, n_probe: Int, budget_rows: Int, threa
     var out = JoinPairs()
     if n_probe == 0:
         return out^
+    check_row_id_limit(n_probe, "join")
     if outer and keys.verify:
         raise Error("a LEFT join on keys too wide to pack into one int64 (several columns whose value ranges multiply past 2^62) is not supported yet: " +
                     "join on fewer or narrower keys, or write it as an inner join (F-155)")
@@ -867,6 +868,7 @@ def select_rows(m: JoinMap, keys: JoinKeys, n_probe: Int, fmode: Int, threads: I
     var out = JoinPairs()
     if n_probe == 0:
         return out^
+    check_row_id_limit(n_probe, "join")
     if not keys.verify:
         var info = List[Int64](length=2, fill=0)
         _ = hj_probe_select(m, keys.pk_addr, keys.po_addr, n_probe, threads, fmode, Int(info.unsafe_ptr()), keys.pk_dtype)
