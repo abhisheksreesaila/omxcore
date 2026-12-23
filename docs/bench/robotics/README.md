@@ -172,7 +172,7 @@ and it is left out). The rival is LeRobot + Polars + FAISS with one of two decod
 Decode is most of the time on every side, so this is mostly the decode result ("the rest" is the total less decode). Read it with care:
 
 - Every run opens its files and decoders afresh, except that PyNvVideoCodec's decoder object is kept, in its favour (making one takes about 2 s).
-- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work, most likely the uneven spread of the decoders over the engines (F-275). The slowest is still ahead of
+- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work, cause not known yet (F-275). The slowest is still ahead of
   the rival's fastest (2,425).
 - The stack's export opens the dataset's metadata again inside the timed stage and is our own reference exporter in Python, not a tuned tool. That
   is part of the 19 against 309 ms on LIBERO.
