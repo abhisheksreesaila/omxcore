@@ -6,7 +6,7 @@
    Same paper, ink, rules and type as profile.omxlabs.tech; only the accent changes per product. */
 :root{--bg:#faf9f4;--surface:#f0efe8;--fg:#20251f;--muted:#545b54;--rule:#cfcec4;--accent:#1d7443;--night:#171d1b;--on-night:#eef0e8;--trace:#7fd3a0;--picked:#2d4639;--ring:#70756d;--serif:Newsreader,Georgia,serif;--mono:"Geist Mono",monospace;
 --spring:linear(0,.22 12%,.58 26%,.86 42%,.97 58%,1)}
-.px-core{--accent:#1f5dae}.px-code{--accent:#b0353d}.px-console{--accent:#96540f}
+.px-core{--accent:#1f5dae}.px-code{--accent:#b0353d}.px-console{--accent:#96540f}.px-qua{--accent:#7b3fb5}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.6 Geist,Arial,sans-serif;-webkit-font-smoothing:antialiased}
@@ -93,7 +93,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font
 .screen{margin-top:4px;border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--surface)}
 .screen img{display:block;width:100%;height:auto}.screen.fixed img{aspect-ratio:8/5;object-fit:contain;object-position:top;background:#fff}
 .tour .read{margin-top:14px}.tour .seg{width:fit-content}
-.tour .seg{flex-wrap:wrap;border-radius:26px}
+.tour .seg{flex-wrap:wrap;border-radius:26px}.tour:not(.ready) .seg{display:none}
 .clipbox video{display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--rule)}.clipbox figcaption{margin-top:12px;font-size:16px;line-height:1.5;color:var(--muted);max-width:46em}
 /* before and after, drawn */
 .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5%;margin-top:54px;padding-top:26px;border-top:1px solid var(--rule)}
