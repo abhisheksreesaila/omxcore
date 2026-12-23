@@ -139,6 +139,27 @@ def _flags_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: I
     return True
 
 
+def _bits_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP, regs: FP) -> Bool:
+    """F-273: `_flags_hook` into a zeroed bitmap. A block starts at a multiple of VEC rows, so no two threads share a word."""
+    for j in range(nsel):
+        dst[j] = 0
+    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
+    var bits = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ctl[2]))
+    if use_sel:
+        for j in range(nsel):
+            var r = row0 + Int(sel[j])
+            bits[r >> 5] |= UInt32(1) << UInt32(r & 31)
+    else:
+        for j in range(nsel >> 5):
+            bits[(row0 >> 5) + j] = 0xFFFFFFFF
+        for r in range(row0 + (nsel & ~31), row0 + nsel):
+            bits[r >> 5] |= UInt32(1) << UInt32(r & 31)
+    return True
+
+
+
+comptime FILTER_ON_GPU = "ran on the GPU, over the attached DeviceTable's columns"      # a `keep_flags` query's note
+
 
 def _gpu_filter_op_ok(op: Int) -> Bool:
     return (op == OP_LOAD_CONST or op == OP_LOADI or op == OP_IADD or op == OP_ISUB or op == OP_IMUL or op == OP_AND or op == OP_OR or op == OP_NOT or
@@ -273,24 +294,28 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
     return None
 
 
-def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions) raises:
+def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions) raises -> Bool:
     """F-205: the row query's filter over a plain table (or a Frame's shared rows, unchanged rows only), one flag byte a row at `opts.keep_at`
-    (1: the row passes, a row the Frame's mask hides stays 0). No row is collected, no column is copied."""
+    (1: the row passes, a row the Frame's mask hides stays 0), or one bit with `opts.keep_bits`. No row is collected, no column is copied.
+    True when the GPU ran it."""
     if src.kind == SRC_SCAN or len(src.overlay.delta) > 0 or opts.keep_at == 0:
         raise Error("internal: flags are written for a table, or a Frame with no changed rows")
     var ch = _open_chunks(src, inp.used)
     var chunk = _load_chunk(src, ch, 0)
     var n = chunk.rows()
     if n == 0:
-        return
+        return False
     var gm = try_gpu_filter_bitmask(chunk, sp, opts, ch.mask_addr)
     if gm:
         var mask = gm.take()
         if ch.mask_addr != 0:
             and_bitmask_bytes(Int(mask.unsafe_ptr()), ch.mask_addr, n, opts.threads)
-        unpack_bitmask_to_flags(Int(mask.unsafe_ptr()), opts.keep_at, n, opts.threads)
+        if opts.keep_bits:
+            _ = external_call["memcpy", Int](opts.keep_at, Int(mask.unsafe_ptr()), 4 * len(mask))
+        else:
+            unpack_bitmask_to_flags(Int(mask.unsafe_ptr()), opts.keep_at, n, opts.threads)
         _ = mask^
-        return
+        return True
     ref p = sp.p
     var run = KernelRun(p, sp.set_bytes, sp.set_meta, chunk, ch.mask_addr)
     var ctl = run.region(4)
@@ -301,11 +326,12 @@ def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions
     cw[3] = 0
     run.control(ctl)
     opts.job.check()
-    var rc = run.keyed(_flags_hook, 1, 0, n, opts.threads)
+    var rc = run.keyed(_bits_hook, 1, 0, n, opts.threads) if opts.keep_bits else run.keyed(_flags_hook, 1, 0, n, opts.threads)
     if rc == E_OVERFLOW:
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:
         raise Error("the CPU kernel failed with code " + String(rc))
+    return False
 
 
 struct RowChunk(Movable):
@@ -1506,7 +1532,8 @@ def prepare_rows(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, dicts: DictA
 def execute_rows(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOptions, dicts: DictAccess, mut notes: List[String],
                  inp: _Inputs, var stage: RowStage, trust: Bool, fj: Optional[ArcPointer[FusedJoin]] = None, stream: Bool = False) raises -> Table:
     if q.keep_flags:
-        run_flags(src, inp, stage.sp, opts)
+        if run_flags(src, inp, stage.sp, opts):
+            notes.append(FILTER_ON_GPU)
         return Table.empty()
     if plan.top_k > 0:
         return run_topk_rows(src, q, plan, opts, dicts, notes, inp, stage.sp, stage.items, trust, fj)

@@ -28,6 +28,7 @@ from .holistic import float_key
 from .sqleval import float_bits
 from .kernels._fpenv import core_count, par_n
 from .sqlexec import SqlResult, run_sql
+from .rows import FILTER_ON_GPU
 
 comptime SCORE_COL = "__vec_score"
 comptime RANK_COL = "__vec_rank"
@@ -270,8 +271,9 @@ def _shape(st: SqlStatement, t: SharedTable, params: List[List[Float32]]) raises
 
 
 def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTable, vcol: Int, text: String, planner: P, opts: PlannerOptions,
-                                 mut notes: List[String]) raises -> Tuple[List[UInt8], Int]:
-    """The row bitmap of the rows a search may answer: WHERE (the engine's filter, F-205 flags) and a non-NULL vector (when vcol >= 0). Empty: every row."""
+                                 mut notes: List[String], device: Int = CPU) raises -> Tuple[List[UInt8], Int]:
+    """The row bitmap of the rows a search may answer: WHERE (the engine's filter, F-205 flags) and a non-NULL vector (when vcol >= 0). Empty: every row.
+    `device` GPU: on the card when the table's DeviceTable is attached and the condition is one its programs run (F-273), else the CPU."""
     var n = t.rows()
     var keep = List[UInt8]()
     var valid = t._table[].cols[vcol].validity.copy() if vcol >= 0 else List[UInt8]()
@@ -289,16 +291,22 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
         _ = lower_vector_scalars(mut_cat, fs, text)
         var q = bind_statement(mut_cat, fs^, text)
         q.keep_flags = True
-        var flags = List[UInt8](length=max(n, 1), fill=0)
         var o2 = opts.copy()
-        o2.device = CPU
-        o2.keep_at = Int(flags.unsafe_ptr())
+        o2.device = GPU if device == GPU and opts.device_table else CPU
+        var t0 = perf_counter_ns()
+        keep = _zero_words(n)
+        o2.keep_at = Int(keep.unsafe_ptr())
+        o2.keep_bits = True
         var r = run_sql(mut_cat, q, planner, o2)
+        var on_gpu = False
         for nt in r.notes:
-            notes.append("filter: " + nt)
-        var bk = _bits_from_flags(flags, n, valid)
-        _ = flags^
-        return bk^
+            on_gpu = on_gpu or nt == FILTER_ON_GPU
+        for nt in r.notes:
+            if not (nt.startswith("device: ") or nt == FILTER_ON_GPU):
+                notes.append("filter: " + nt)
+        var kept = _and_count(keep, n, valid)
+        notes.append("filter: " + (String(FILTER_ON_GPU) if on_gpu else String("ran on the CPU")) + ", " + String(Float64(perf_counter_ns() - t0) / 1e6) + " ms")
+        return (keep^, kept)
     if len(valid) > 0:
         var kept = _count_bits(valid, n)
         return (valid^, kept)
@@ -328,14 +336,13 @@ def where_mask(catalog: Catalog, table: String, where: String, opts: PlannerOpti
     _ = lower_vector_scalars(mut_cat, st, text)
     var b = bind_statement(mut_cat, st^, text)
     b.keep_flags = True
-    var flags = List[UInt8](length=n, fill=0)
+    var keep = _zero_words(n)
     var o2 = opts.copy()
     o2.device = CPU
-    o2.keep_at = Int(flags.unsafe_ptr())
+    o2.keep_at = Int(keep.unsafe_ptr())
+    o2.keep_bits = True
     _ = run_sql(mut_cat, b, RulePlanner(), o2)
-    var bk = _bits_from_flags(flags, n, List[UInt8]())
-    _ = flags^
-    return bk[0].copy()
+    return keep^
 
 
 def _count_bits(bits: List[UInt8], n: Int) -> Int:
@@ -348,34 +355,28 @@ def _count_bits(bits: List[UInt8], n: Int) -> Int:
     return c
 
 
-def _bits_from_flags(flags: List[UInt8], n: Int, valid: List[UInt8]) -> Tuple[List[UInt8], Int]:
-    """The filter's flags (a byte a row) as a row bitmap ANDed with the validity, and its count: one pass, a thread per slice of bytes."""
+def _zero_words(n: Int) -> List[UInt8]:
+    """A row bitmap of n bits, all 0, in whole 4-byte words (`PlannerOptions.keep_bits` writes words)."""
+    return List[UInt8](length=max(ceildiv(n, 32), 1) * 4, fill=0)
+
+
+def _and_count(mut keep: List[UInt8], n: Int, valid: List[UInt8]) -> Int:
+    """ANDs the validity (empty: every row has a value) into the bitmap `keep` and counts what is left, a thread per slice of bytes."""
     var nb = (n + 7) // 8
-    var keep = List[UInt8](length=max(nb, 1), fill=0)
-    var tasks = max(1, min(core_count(), nb // 8192))
+    var tasks = max(1, min(core_count(), nb // 65536))
     var cnt = List[Int](length=tasks, fill=0)
-    var f_a = Int(flags.unsafe_ptr())
     var k_a = Int(keep.unsafe_ptr())
     var v_a = Int(valid.unsafe_ptr()) if len(valid) > 0 else 0
     var c_a = Int(cnt.unsafe_ptr())
 
     def work(t: Int) {imm}:
-        var lo = nb * t // tasks
-        var hi = nb * (t + 1) // tasks
-        var fp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=f_a)
         var kp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=k_a)
         var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=v_a)
         var c = 0
-        for b in range(lo, hi):
-            var byte = UInt8(0)
-            var r0 = b * 8
-            for j in range(min(8, n - r0)):
-                if fp[r0 + j] != 0:
-                    byte |= UInt8(1) << UInt8(j)
+        for b in range(nb * t // tasks, nb * (t + 1) // tasks):
             if v_a != 0:
-                byte &= vp[b]
-            kp[b] = byte
-            c += Int(pop_count(byte))
+                kp[b] &= vp[b]
+            c += Int(pop_count(kp[b]))
         UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c_a)[t] = c
 
     if tasks == 1:
@@ -386,9 +387,7 @@ def _bits_from_flags(flags: List[UInt8], n: Int, valid: List[UInt8]) -> Tuple[Li
     for t in range(tasks):
         kept += cnt[t]
     _ = cnt^
-    if nb == 0:
-        keep = List[UInt8]()
-    return (keep^, kept)
+    return kept
 
 
 def _group_layout(t: SharedTable, c: Int) raises -> ArcPointer[GroupLayout]:
@@ -641,7 +640,8 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
     plan.append("  source: table `" + catalog.sources[si].name + "`, " + _commas(t.rows()) + " rows, VECTOR `" + t.name(sh.vcol) + "` of " +
                 String(t.dim(sh.vcol)) + " float32")
     plan.append("  unit: " + unit_text)
-    plan.append("  filter: " + (("WHERE " + st.render(st.where) + " -> a row bitmap by the engine's row filter (F-205 flags, CPU)") if st.where >= 0 else
+    plan.append("  filter: " + (("WHERE " + st.render(st.where) + " -> a row bitmap by the engine's row filter (" +
+                ("on the GPU when its programs run the condition, else the CPU" if dev[0] == GPU and opts.device_table else "CPU") + ")") if st.where >= 0 else
                 String("none")) + "; rows with a NULL vector never answer, nor rows whose score is NaN or -inf (a NaN or infinite value in the vector)")
     if dev[0] == GPU:
         plan.append("  search: GPU, VectorIndex kernels (one warp a row, exact top-k by bitonic 2,048-entry tiles); " + dev[1])
@@ -662,7 +662,7 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
         r.device = dev[0]
         r.notes.append("vector: nearest-k on the " + ("GPU" if dev[0] == GPU else "CPU"))
         return r^
-    var kk = _keep_from_where(catalog, st, t, sh.vcol, text, planner, opts, notes)
+    var kk = _keep_from_where(catalog, st, t, sh.vcol, text, planner, opts, notes, dev[0])
     var layout = Optional[ArcPointer[GroupLayout]]()
     if sh.unit != VEC_ROWS:
         layout = _group_layout(t, sh.gcol)

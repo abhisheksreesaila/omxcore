@@ -1278,7 +1278,7 @@ idx.save("pool.parquet")            # write_parquet(..., extra=["omxcore.embedde
 
 Core additions it uses: `write_parquet(..., extra=[key, value, ...])` stores any key-value metadata (also in the `ARROW:schema`
 custom metadata, where pyarrow reads it) and `ParquetResult.extra` / `.value(key)` reads it back; `where_mask(catalog, table,
-where)` (vecsql.mojo) is the row bitmap of one SQL boolean over a catalog table, by the F-205 flags path (a subquery, a second
+where)` (vecsql.mojo) is the row bitmap of one SQL boolean over a catalog table, by the engine's row filter on the CPU (a subquery, a second
 statement or a clause after the condition is refused). The C binding is `omx_index_*` (docs/c-api.md).
 
 ### Export (F-229: `robot/export.mojo`)

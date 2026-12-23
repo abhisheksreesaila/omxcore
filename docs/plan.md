@@ -2611,11 +2611,13 @@ Evidence (docs/bench/robotics/search.md, ms, k 10): 10M x 64 without a filter 13
 - [x] (L4: 0.7x to 2.0x) the index build is timed by phase and within 2x of torch's setup, answers unchanged. So far (3090, add + build, 1M x 768): about 3.1 -> 0.79 s against torch's 0.31; 3M x 64 0.54 -> 0.22 against 0.08 (copy and group means on every core, means bit for bit as before; the host copy for CPU search is most of what is left)
 - [x] answers exactly as before (test_vector, test_robot_search_native, test_f245_vectors); F-232's search area on an L4 again (docs/bench/robotics/search-gpu.md): ahead of torch in 20 of 28, within 5% in 6. NOT met in 2: 1M x 64, k = 100, 20% and 16% slower. The floor's size rule was measured on the 3090 and the L4 would switch earlier; left so, it is 0.2 ms and the cards disagree. FAISS's lead with few rows passing is its prebuilt index a filter
 
-## F-273 nearest-k in SQL: the WHERE costs more than the search [todo] (found 2026-12-22 by F-270's L4 rerun)
+## F-273 nearest-k in SQL: the WHERE costs more than the search [in review; L4 rerun waits for a machine] (found 2026-12-22 by F-270's L4 rerun)
 Needs: F-270 · Touches: mojo/omxcore/vecsql.mojo
 Evidence (L4, 10M x 64, k 10, 50% filter, docs/bench/robotics/search-gpu.md): 23.0 ms through SQL, 9.8 for the same bitmap handed to the index. `_keep_from_where` runs the filter on the CPU, a byte a row, then packs it to bits, for every query.
-- [ ] measure the parts (filter, packing, upload); then the filter runs where the vectors are when its columns are on the card, or the CPU path writes bits directly
-- [ ] answers as before; SQL within 1.5x of the native call in every filtered case of F-232's search area
+- [x] measured (3090, 10M rows, 50% kept, table attached): a zeroed byte a row 0.7 ms, the filter on the CPU 3.1, packing to bits 1.1 to 1.7, search and upload 3.4
+- [x] the filter runs on the GPU when the search does, the table is attached (`DeviceTable`) and the condition is one the GPU programs run (integers, decimals, dates, NULL tests; not floats): 5.5 -> 0.7 ms, whole query 8.3 to 9.1 -> 4.1 to 4.2. Otherwise the CPU kernel writes bits, no bytes; no measurable gain there. EXPLAIN and the notes say where it ran
+- [x] answers as before: 11 conditions on 300,011 rows against DuckDB on the CPU, the GPU and an attached table; the group units; the overflow error
+- [ ] SQL within 1.5x of the native call in every filtered case of F-232's search area, on an L4 (was 23.0 against 9.8 ms)
 
 ## F-274 a row search hides good rows of a group that has one broken vector [done 2026-12-23; review: the fix sound on every path, its docs and test findings fixed] (found 2026-12-22 by F-270's tests; old behaviour)
 Needs: none · Touches: mojo/omxcore/vector.mojo
