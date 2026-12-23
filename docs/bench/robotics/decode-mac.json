@@ -1,0 +1,618 @@
+{
+ "area": "decode",
+ "quick": false,
+ "started": "2026-12-23 03:54:26",
+ "hardware": {
+  "cpu": "Apple M4",
+  "cores": 10,
+  "ram_gb": 16.0,
+  "gpu": "Apple M4 GPU, memory shared with the CPU",
+  "kernel": "27.2.0",
+  "python": "3.12.16"
+ },
+ "versions": {
+  "numpy": "2.5.4",
+  "pyarrow": "22.0.0",
+  "torch": "not importable: ModuleNotFoundError",
+  "torchcodec": "not importable: ModuleNotFoundError",
+  "av": "18.0.0",
+  "PyNvVideoCodec": "not importable: ModuleNotFoundError",
+  "nvidia.dali": "not importable: ModuleNotFoundError",
+  "faiss": "not importable: ModuleNotFoundError",
+  "lancedb": "not importable: ModuleNotFoundError",
+  "duckdb": "1.5.6",
+  "polars": "1.34.0",
+  "lerobot": "not importable: ModuleNotFoundError"
+ },
+ "engine": {
+  "commit": "b342dd6c",
+  "engine_sources_dirty": false,
+  "lib": "~/f214/build/libomxcore_robot.dylib",
+  "lib_sha1": "7a74785456d8"
+ },
+ "state_before": {
+  "time": "2026-12-23 03:54:26",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "load not readable on a Mac",
+  "gpu_compute_processes": [],
+  "loadavg": [
+   1.92,
+   3.01,
+   2.77
+  ],
+  "top_cpu": []
+ },
+ "quiet_before": "quiet",
+ "cases": [
+  {
+   "case": "sparse_libero",
+   "dataset": "lerobot/libero",
+   "camera": "observation.images.image",
+   "frames": 6453,
+   "files": 35,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 3065.71,
+     "time": {
+      "median_ms": 2386.4531,
+      "min_ms": 2354.2056,
+      "max_ms": 2403.0552,
+      "iqr_ms": 32.8081,
+      "runs": 5,
+      "all_ms": [
+       2354.2056,
+       2383.2983,
+       2386.4531,
+       2400.0649,
+       2403.0552
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_libero/engine_device.npy",
+     "shape": [
+      6453,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 17.69,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 2922.38,
+     "time": {
+      "median_ms": 2860.7432,
+      "min_ms": 2833.3226,
+      "max_ms": 2882.4372,
+      "iqr_ms": 30.6186,
+      "runs": 5,
+      "all_ms": [
+       2833.3226,
+       2857.8885,
+       2860.7432,
+       2870.0111,
+       2882.4372
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_libero/engine_host.npy",
+     "shape": [
+      6453,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 20.65,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 2024.44,
+     "time": {
+      "median_ms": 1983.9963,
+      "min_ms": 1973.3085,
+      "max_ms": 2082.6723,
+      "iqr_ms": 63.2874,
+      "runs": 5,
+      "all_ms": [
+       1973.3085,
+       1974.6666,
+       1983.9963,
+       1991.8775,
+       2082.6723
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_libero/pyav.npy",
+     "shape": [
+      6453,
+      3,
+      256,
+      256
+     ],
+     "setup": "PyAV 18.0.0 libdav1d, containers kept open, 12 files in parallel threads x 1 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 15.75,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.266,
+      "mean_mad": 0.202,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "dense_libero",
+   "dataset": "lerobot/libero",
+   "camera": "observation.images.image",
+   "frames": 600,
+   "files": 10,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 256.06,
+     "time": {
+      "median_ms": 107.574,
+      "min_ms": 107.3569,
+      "max_ms": 108.0175,
+      "iqr_ms": 0.4568,
+      "runs": 5,
+      "all_ms": [
+       107.3569,
+       107.451,
+       107.574,
+       107.7039,
+       108.0175
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/dense_libero/engine_device.npy",
+     "shape": [
+      600,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 1.13,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 259.51,
+     "time": {
+      "median_ms": 153.6236,
+      "min_ms": 153.0634,
+      "max_ms": 154.1235,
+      "iqr_ms": 0.8242,
+      "runs": 5,
+      "all_ms": [
+       153.0634,
+       153.4863,
+       153.6236,
+       154.0745,
+       154.1235
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/dense_libero/engine_host.npy",
+     "shape": [
+      600,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 1.39,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 82.81,
+     "time": {
+      "median_ms": 78.0221,
+      "min_ms": 76.9075,
+      "max_ms": 79.2024,
+      "iqr_ms": 1.2661,
+      "runs": 5,
+      "all_ms": [
+       76.9075,
+       77.8219,
+       78.0221,
+       78.0593,
+       79.2024
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/dense_libero/pyav.npy",
+     "shape": [
+      600,
+      3,
+      256,
+      256
+     ],
+     "setup": "PyAV 18.0.0 libdav1d, containers kept open, 10 files in parallel threads x 1 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 2.13,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.258,
+      "mean_mad": 0.199,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "manyfiles_libero",
+   "dataset": "lerobot/libero",
+   "camera": "observation.images.image",
+   "frames": 148,
+   "files": 37,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 261.64,
+     "time": {
+      "median_ms": 177.6176,
+      "min_ms": 168.314,
+      "max_ms": 178.2049,
+      "iqr_ms": 5.5813,
+      "runs": 5,
+      "all_ms": [
+       168.314,
+       176.4452,
+       177.6176,
+       177.7169,
+       178.2049
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/manyfiles_libero/engine_device.npy",
+     "shape": [
+      148,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 1.49,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 252.84,
+     "time": {
+      "median_ms": 192.4231,
+      "min_ms": 187.5665,
+      "max_ms": 195.9383,
+      "iqr_ms": 5.4316,
+      "runs": 5,
+      "all_ms": [
+       187.5665,
+       190.9578,
+       192.4231,
+       193.4492,
+       195.9383
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/manyfiles_libero/engine_host.npy",
+     "shape": [
+      148,
+      3,
+      256,
+      256
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 1.56,
+     "check": {
+      "equal": true,
+      "frames_checked": 148,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 55.53,
+     "time": {
+      "median_ms": 41.1698,
+      "min_ms": 40.2793,
+      "max_ms": 41.892,
+      "iqr_ms": 1.0229,
+      "runs": 5,
+      "all_ms": [
+       40.2793,
+       41.1582,
+       41.1698,
+       41.5913,
+       41.892
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/manyfiles_libero/pyav.npy",
+     "shape": [
+      148,
+      3,
+      256,
+      256
+     ],
+     "setup": "PyAV 18.0.0 libdav1d, containers kept open, 12 files in parallel threads x 1 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 0.97,
+     "check": {
+      "equal": true,
+      "frames_checked": 148,
+      "max_mad": 0.254,
+      "mean_mad": 0.192,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "sparse_so100",
+   "dataset": "lerobot/svla_so100_pickplace",
+   "camera": "observation.images.top",
+   "frames": 1329,
+   "files": 1,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 1898.05,
+     "time": {
+      "median_ms": 991.1297,
+      "min_ms": 753.6313,
+      "max_ms": 1071.0667,
+      "iqr_ms": 178.8946,
+      "runs": 5,
+      "all_ms": [
+       753.6313,
+       954.5445,
+       991.1297,
+       994.8982,
+       1071.0667
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_so100/engine_device.npy",
+     "shape": [
+      1329,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 8.04,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 1259.78,
+     "time": {
+      "median_ms": 1476.9334,
+      "min_ms": 1194.0647,
+      "max_ms": 1490.2509,
+      "iqr_ms": 279.5053,
+      "runs": 5,
+      "all_ms": [
+       1194.0647,
+       1226.4838,
+       1476.9334,
+       1489.3081,
+       1490.2509
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_so100/engine_host.npy",
+     "shape": [
+      1329,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 9.89,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 11666.14,
+     "time": {
+      "median_ms": 11650.2743,
+      "min_ms": 11623.8169,
+      "max_ms": 12026.2936,
+      "iqr_ms": 309.852,
+      "runs": 5,
+      "all_ms": [
+       11623.8169,
+       11631.3839,
+       11650.2743,
+       11848.6112,
+       12026.2936
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/sparse_so100/pyav.npy",
+     "shape": [
+      1329,
+      3,
+      480,
+      640
+     ],
+     "setup": "PyAV 18.0.0 libdav1d, containers kept open, 1 files in parallel threads x 10 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 88.72,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.32,
+      "mean_mad": 0.276,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  },
+  {
+   "case": "dense_so100",
+   "dataset": "lerobot/svla_so100_pickplace",
+   "camera": "observation.images.top",
+   "frames": 900,
+   "files": 1,
+   "results": {
+    "engine_device": {
+     "first_call_ms": 582.71,
+     "time": {
+      "median_ms": 200.9105,
+      "min_ms": 198.6402,
+      "max_ms": 205.6272,
+      "iqr_ms": 4.4074,
+      "runs": 5,
+      "all_ms": [
+       198.6402,
+       199.3706,
+       200.9105,
+       201.1985,
+       205.6272
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/dense_so100/engine_device.npy",
+     "shape": [
+      900,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_device), decoders kept",
+     "tool": "engine_device",
+     "worker_wall_s": 2.16,
+     "check": {
+      "equal": true,
+      "why": "reference"
+     }
+    },
+    "engine_host": {
+     "first_call_ms": 576.72,
+     "time": {
+      "median_ms": 524.7097,
+      "min_ms": 509.4222,
+      "max_ms": 532.0898,
+      "iqr_ms": 19.5395,
+      "runs": 5,
+      "all_ms": [
+       509.4222,
+       511.1712,
+       524.7097,
+       527.5825,
+       532.0898
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/dense_so100/engine_host.npy",
+     "shape": [
+      900,
+      3,
+      480,
+      640
+     ],
+     "setup": "Dataset opened once (frames_at -> host), decoders kept",
+     "tool": "engine_host",
+     "worker_wall_s": 4.04,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.0,
+      "mean_mad": 0.0,
+      "frames_over": 0,
+      "why": ""
+     }
+    },
+    "pyav": {
+     "first_call_ms": 621.4,
+     "time": {
+      "median_ms": 638.1904,
+      "min_ms": 621.9909,
+      "max_ms": 680.4814,
+      "iqr_ms": 53.1825,
+      "runs": 5,
+      "all_ms": [
+       621.9909,
+       627.5486,
+       638.1904,
+       675.4231,
+       680.4814
+      ]
+     },
+     "answer": "~/home/.cache/f232-bench/answers/decode/dense_so100/pyav.npy",
+     "shape": [
+      900,
+      3,
+      480,
+      640
+     ],
+     "setup": "PyAV 18.0.0 libdav1d, containers kept open, 1 files in parallel threads x 10 decoder threads, seek to the keyframe only when behind or > 2 s ahead, rgb24 on the host",
+     "tool": "pyav",
+     "worker_wall_s": 11.22,
+     "check": {
+      "equal": true,
+      "frames_checked": 400,
+      "max_mad": 0.314,
+      "mean_mad": 0.273,
+      "frames_over": 0,
+      "why": ""
+     }
+    }
+   }
+  }
+ ],
+ "ceiling": {
+  "lerobot/libero": {
+   "error": "build/nvdec_ceiling is not built (scripts/mojo_build.sh mojo/tools/nvdec_ceiling.mojo build/nvdec_ceiling)"
+  },
+  "lerobot/svla_so100_pickplace": {
+   "error": "build/nvdec_ceiling is not built (scripts/mojo_build.sh mojo/tools/nvdec_ceiling.mojo build/nvdec_ceiling)"
+  }
+ },
+ "state_after": {
+  "time": "2026-12-23 03:57:37",
+  "gpu": 0,
+  "gpu_util_mem_temp_sm_power": "load not readable on a Mac",
+  "gpu_compute_processes": [],
+  "loadavg": [
+   3.8,
+   3.53,
+   3.03
+  ],
+  "top_cpu": []
+ }
+}
