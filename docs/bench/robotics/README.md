@@ -66,8 +66,8 @@ What changed (F-269): the L4 has four hardware decoders and the engine now feeds
 to another keyframe no longer makes the decoder wait (AV1, which both datasets are). On a card with one decoder (RTX 3090) only the second helps: sparse LIBERO 1,040 -> 840 ms (measured with mojo/tools/decode_side.mojo, no report kept). Read it with care:
 
 - The dense cases run at the card's ceiling, measured apart (32,223 LIBERO and 11,200 SO-100 pictures/s; 4% and 8% above it here: it is measured on other pictures of the file).
-- Decoding of small pictures (LIBERO) sometimes falls to about half of these speeds for a while: measured apart, in 2 of 12 fresh processes. The cause is
-  not found yet (F-275).
+- Decoding of small pictures (LIBERO) sometimes falls to about half of these speeds for a while: measured apart, in 2 of 12 fresh processes. In those
+  spells the CPU thread that makes the driver calls runs at half its speed and the card waits; sharing the calls among 2, 4 or 8 threads makes it worse, not better (F-275).
 - With frames copied to the host (`engine_host`) the engine is still ahead of the best GPU tool in four of five cases, behind DALI in dense SO-100 (2,481 against 3,024).
 - DALI's frames come back channels last, the others' channels first.
 
@@ -82,51 +82,53 @@ to another keyframe no longer makes the decoder wait (AV1, which both datasets a
 
 What changed (F-276): a batch of 32 frames from one file is now decoded in parts of 8 on the card's four decoders, where one decoder did it all.
 **LIBERO in order is unsteady**: its nine epochs, all in one process, took 406 to 854 ms (11,000 to 23,400 frames/s); shuffled, 711 to 949 ms, as before F-276.
-The slowest is still ahead of every rival's fastest. The cause is not found yet; it is not how decoders are spread over the engines, as first thought (F-275).
+The slowest is still ahead of every rival's fastest. It is not how decoders are spread over the engines, nor that one thread makes the driver calls (F-275).
 The columns before F-276 and F-269 were measured on other VMs of the same kind.
 This is the most a loader can deliver: no resize, no state or action columns, and a consumer that does nothing. It is not training speed. When shuffled over
 LIBERO's 36 files, two rivals do far worse than in the decode table: DALI (128 frames/s) and PyNvVideoCodec (1,773). Both are called the way their
 interface allows, frame by frame or batch by batch; a tuned setup might do better.
 
-**SQL, full run, 2026-12-22, one Colab L4** (a third VM of the same kind; engine 9938415).
+**SQL, full run, 2026-12-23, one Colab L4** (another VM of the same kind; engine 1e1ef62, after F-271; three runs, the tables are the first, the others agree).
 Every exact answer was checked equal. All times in ms, lower is better; ratios are the other tool's time over ours, above 1 we are faster,
 **bold is a loss of more than 5%**.
 
-**SQL** (warm median, tables in memory; DuckDB and Polars on the CPU, omxcore left to choose the device, and the report does not record its choice). Against DuckDB: ahead in all 20. Against Polars: ahead in 10, level (within 1%) in 3,
-**behind in 7** (F-271): the smallest group-bys, lookups and time windows. The heaviest ones go the other way (nearest-k, joins, best moment).
+**SQL** (warm median, tables in memory; all on the CPU: omxcore chose it too, as every table here is under the size where it takes the GPU). Against DuckDB:
+ahead in all 20. Against Polars: ahead in 17, level (within 5%) in 1, **behind in 2** (it was 7 before F-271): `episodes_per_task` on SO-100, a table of 50 rows,
+where parsing and planning the statement take as long as Polars' whole query (0.1 ms), and `per_task_aggregates` on LIBERO, by 0.1 ms.
 
 | data | query | omxcore | DuckDB | ratio | Polars | ratio |
 | --- | --- | --- | --- | --- | --- | --- |
-| SO-100 | episodes_per_task | 0.325 | 1.205 | 3.71x | 0.092 | **0.28x** |
-| SO-100 | frames_in_window | 0.793 | 1.707 | 2.15x | 0.793 | 1.00x |
-| SO-100 | second_half_by_task | 0.733 | 2.804 | 3.83x | 0.800 | 1.09x |
-| SO-100 | per_task_aggregates | 0.564 | 1.285 | 2.28x | 0.561 | 1.00x |
-| SO-100 | long_episodes | 0.436 | 1.705 | 3.91x | 0.281 | **0.65x** |
-| SO-100 | frames_join_tasks | 0.542 | 1.786 | 3.29x | 0.545 | 1.01x |
-| SO-100 | moment_lookup | 0.392 | 0.989 | 2.52x | 0.298 | **0.76x** |
-| SO-100 | nearest_action_k10 | 0.577 | 2.266 | 3.93x | 1.981 | 3.43x |
-| SO-100 | nearest_action_filtered | 0.668 | 2.055 | 3.08x | 1.345 | 2.01x |
-| SO-100 | best_moment_per_episode | 0.526 | 1.479 | 2.81x | 2.360 | 4.49x |
-| LIBERO | episodes_per_task | 0.448 | 1.669 | 3.73x | 0.740 | 1.65x |
-| LIBERO | frames_in_window | 2.674 | 4.564 | 1.71x | 2.243 | **0.84x** |
-| LIBERO | second_half_by_task | 2.245 | 7.146 | 3.18x | 4.272 | 1.90x |
-| LIBERO | per_task_aggregates | 1.889 | 2.504 | 1.33x | 1.147 | **0.61x** |
-| LIBERO | long_episodes | 0.567 | 1.802 | 3.18x | 0.308 | **0.54x** |
-| LIBERO | frames_join_tasks | 2.053 | 3.219 | 1.57x | 10.2 | 4.99x |
-| LIBERO | moment_lookup | 1.092 | 1.196 | 1.10x | 0.547 | **0.50x** |
-| LIBERO | nearest_action_k10 | 1.658 | 5.067 | 3.06x | 26.7 | 16.13x |
-| LIBERO | nearest_action_filtered | 2.256 | 4.707 | 2.09x | 15.5 | 6.86x |
-| LIBERO | best_moment_per_episode | 2.857 | 4.196 | 1.47x | 21.3 | 7.44x |
+| SO-100 | episodes_per_task | 0.196 | 1.165 | 5.94x | 0.095 | **0.48x** |
+| SO-100 | frames_in_window | 0.574 | 1.681 | 2.93x | 0.845 | 1.47x |
+| SO-100 | second_half_by_task | 0.590 | 2.862 | 4.85x | 0.849 | 1.44x |
+| SO-100 | per_task_aggregates | 0.445 | 1.332 | 2.99x | 0.574 | 1.29x |
+| SO-100 | long_episodes | 0.151 | 1.759 | 11.65x | 0.255 | 1.69x |
+| SO-100 | frames_join_tasks | 0.518 | 1.871 | 3.61x | 0.562 | 1.08x |
+| SO-100 | moment_lookup | 0.241 | 1.042 | 4.32x | 0.295 | 1.22x |
+| SO-100 | nearest_action_k10 | 0.372 | 2.374 | 6.38x | 1.996 | 5.37x |
+| SO-100 | nearest_action_filtered | 0.465 | 2.144 | 4.61x | 1.331 | 2.86x |
+| SO-100 | best_moment_per_episode | 0.348 | 1.510 | 4.34x | 2.055 | 5.91x |
+| LIBERO | episodes_per_task | 0.258 | 1.746 | 6.77x | 0.767 | 2.97x |
+| LIBERO | frames_in_window | 2.120 | 4.602 | 2.17x | 2.645 | 1.25x |
+| LIBERO | second_half_by_task | 1.518 | 7.263 | 4.78x | 4.447 | 2.93x |
+| LIBERO | per_task_aggregates | 1.264 | 2.576 | 2.04x | 1.154 | **0.91x** |
+| LIBERO | long_episodes | 0.191 | 1.878 | 9.83x | 0.284 | 1.49x |
+| LIBERO | frames_join_tasks | 1.282 | 3.374 | 2.63x | 10.8 | 8.42x |
+| LIBERO | moment_lookup | 0.525 | 1.170 | 2.23x | 0.544 | 1.04x |
+| LIBERO | nearest_action_k10 | 1.010 | 5.425 | 5.37x | 26.8 | 26.54x |
+| LIBERO | nearest_action_filtered | 1.632 | 4.794 | 2.94x | 15.8 | 9.70x |
+| LIBERO | best_moment_per_episode | 2.192 | 4.475 | 2.04x | 21.6 | 9.85x |
 
 Two things about Polars: it has no dot product for these columns, so the three vector queries, where we lead most, are written as a sum over list
 elements; and its queries are plans built before the clock, where DuckDB and omxcore parse SQL text each time and hand back an Arrow table.
 
-The `open` rows in `sql.md` do not compare like with like: DuckDB and Polars load all three tables there, omxcore reads the frames when the first query
-needs them (F-244), before its timed runs.
+**Loading the tables into memory we lost in this race**: LIBERO (377 data files) 233 ms against Polars' 111 and DuckDB's 194, SO-100 46 against 23 and 38.
+The cause was the reading of vector columns, a value at a time (F-284). It is fixed since and not raced again
+yet: on the RTX 3090 PC held to 6 cores our own time went from 121 to 57 ms on LIBERO (medians of 3 fresh processes, no report kept).
 
 **Search, raced again the same day after F-270** (engine 22f8b6e, a fourth VM of the same kind; exact top 10, one query at a time; k = 100 is in the reports).
 The first race lost 27 of 28 GPU cases to the faster of torch and FAISS. Now: **ahead of torch in 20 of 28, within 5% in 6 more, and 20% and 16% slower in 2**
-(1M x 64, k = 100, without a filter and with the 50% one); ahead of FAISS in 13 of 28; ahead of both in 8. `search-gpu.md` is this race, `search.md` the
+(1M x 64, k = 100, without a filter and with the 50% one); ahead of FAISS in 13 of 28; ahead of both in 8. `search-gpu.md` is the race after this one (2026-12-23, engine 1e1ef62, the same picture), `search.md` the
 first one, which also has LanceDB and FAISS on the CPU (not raced again).
 
 | pool, case | omxcore GPU, before | omxcore GPU | torch GPU | ratio | FAISS GPU | ratio | omxcore CPU |
@@ -155,7 +157,8 @@ first one, which also has LanceDB and FAISS on the CPU (not raced again).
 - The two losses to torch come from a size rule (from how many scores on a shortcut replaces a full sort) measured on an RTX 3090. The L4 would switch
   earlier: with the shortcut on, the same two cases were 6% and 2% slower than torch in a race an hour before (engine 6f32912; its tables are not kept here).
 - On the CPU we were ahead of FAISS in all 28 cases of the first race, 1.1 to 6.8 times. Our CPU path beats our GPU path in one case (by example, 1M x 64).
-- Asked through SQL, a filtered GPU search costs 1.4 to 4.2 times the native call (F-273): the WHERE runs on the CPU for every query.
+- Asked through SQL, a filtered GPU search took 1.4 to 4.2 times the native call then. After F-273 (`search-gpu.md`, raced again 2026-12-23): 0.7 to 1.1 times on
+  1M and 10M rows, and on the 29k pool still 2.2 to 3.6 times, 0.2 to 0.5 ms that a statement costs whatever the size.
 - Building our GPU index takes 0.7 to 2.0 times torch's setup (up to 7.2 times before). It is outside the query times.
 - LanceDB runs on the CPU, from local files already in memory. Its exact search is slower than ours everywhere. Its approximate index is faster in one pool (10M x 64 without a filter, 8.4 against
   10.1 ms) but returned 21% of the true top 10 there, looking at 32 of about 3,162 partitions: random vectors have no clusters, the worst case for such an index.
@@ -172,7 +175,7 @@ and it is left out). The rival is LeRobot + Polars + FAISS with one of two decod
 Decode is most of the time on every side, so this is mostly the decode result ("the rest" is the total less decode). Read it with care:
 
 - Every run opens its files and decoders afresh, except that PyNvVideoCodec's decoder object is kept, in its favour (making one takes about 2 s).
-- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work, cause not known yet (F-275). The slowest is still ahead of
+- Our LIBERO decode varies from 1,266 to 2,340 ms between runs of the same work (the slow spells of F-275). The slowest is still ahead of
   the rival's fastest (2,425).
 - The stack's export opens the dataset's metadata again inside the timed stage and is our own reference exporter in Python, not a tuned tool. That
   is part of the 19 against 309 ms on LIBERO.

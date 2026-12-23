@@ -38,6 +38,7 @@ from std.memory import Pointer, UnsafePointer
 from std.time import perf_counter_ns
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
 from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
+from std.math import ceildiv
 from ...kernels._fpenv import core_count, par_n, start_pool
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
@@ -188,8 +189,8 @@ def _append_rows(mut dst: Table, src: Table, what: String) raises:
                 dst.cols[c].push(Int64(remap[Int(sv.get(r))]) if valid else 0, valid)
             continue
         if s.kind == VECTOR:
-            d.vecs.extend(s.vecs.copy())
-            d.vecs64.extend(s.vecs64.copy())             # (exact values: read_parquet_exact)
+            d.vecs.extend(Span(s.vecs))
+            d.vecs64.extend(Span(s.vecs64))             # (exact values: read_parquet_exact)
         if len(s.validity) == 0 and len(d.validity) == 0:
             d.append_range_nonnull(s, 0, n)
         else:
@@ -305,6 +306,48 @@ def _wave_end(sizes: List[Int], at: Int, most: Int, budget: Int) -> Int:
         held += sizes[end]
         end += 1
     return end
+
+
+def _check_all(trust: FileTrust, files: List[String]) raises:
+    """`trust.check` for every file, side by side (~50 us each: links resolved from the disk up); the first refused in order is the one named."""
+    var n = len(files)
+    var chunks = min(core_count(), ceildiv(n, 16))
+    if chunks > 1:
+        var bad = List[Bool](length=chunks, fill=False)
+        var bp = Int(bad.unsafe_ptr())
+        var fp = Int(files.unsafe_ptr())
+        var tp = Int(UnsafePointer(to=trust))
+
+        def some(w: Int) {imm}:
+            try:
+                for i in range(n * w // chunks, n * (w + 1) // chunks):
+                    Pointer[FileTrust, MutUntrackedOrigin](unsafe_from_address=tp)[].check(
+                        (Pointer[String, MutUntrackedOrigin](unsafe_from_address=fp) + i)[])
+            except:
+                (Pointer[Bool, MutUntrackedOrigin](unsafe_from_address=bp) + w)[] = True
+
+        start_pool()
+        par_n(some, chunks, chunks)
+        var any = False
+        for w in range(chunks):
+            any = any or bad[w]
+        if not any:
+            return
+    for i in range(n):
+        trust.check(files[i])
+
+
+def _all_finite(col: Column) -> Bool:
+    """Whether a FLOAT column holds no NULL, NaN or infinity."""
+    if len(col.validity) > 0:
+        return False
+    var v = col.view()
+    var worst = Float64(0)                                   # x - x: 0 for a finite number, else NaN, which a sum keeps
+    for i in range(v.rows):
+        var x = v.get_float(i)
+        worst += x - x
+    _ = col.row_count()
+    return worst == 0.0
 
 
 def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool, keep_task_min: Bool = False) raises -> Table:
@@ -539,16 +582,20 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
     var count = List[Int](length=ne, fill=0)
     var last = 0
     var row = -1
+    var fine = _all_finite(fr.cols[ft])
+    var fev = fr.cols[fe].view()
     for r in range(fr.rows()):
-        if fr.cols[fe].is_null(r):
+        if fev.is_null(r):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " has no episode_index (every frame is in an episode)")
-        var e = Int(fr.cols[fe].get(r))
+        var e = Int(fev.get(r))
         if r == 0 or e != last:
             last = e
             row = ds._ep_index.get(e, -1)
         if row < 0:
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " names episode " + String(e) + ", which its episodes table does not list")
         count[row] += 1
+        if fine:
+            continue
         var ts = Float64(from_bits=UInt64(fr.cols[ft].get(r))) if not fr.cols[ft].is_null(r) else 0.0
         if fr.cols[ft].is_null(r) or not _finite64(ts):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(e) + ") has timestamp " +
@@ -563,7 +610,7 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
         var cam = ds.cameras[k]
         var fc = fr.index(cam + ".file")
         var tc = fr.index(cam + ".ts")
-        if fc < 0 or tc < 0:
+        if fc < 0 or tc < 0 or _all_finite(fr.cols[tc]):
             continue
         for r in range(fr.rows()):
             if fr.cols[fc].is_null(r):
@@ -640,7 +687,7 @@ def _lerobot_materialize(ds_addr: Int, mode: Int) raises:
     var pos = List[Int](capacity=n)
     var last = Int64(-1)
     var last_pos = ds._ep_index.get(-1, -1)
-    ref fe_col = fr.cols[fe_c]
+    var fe_col = fr.cols[fe_c].view()
     for r in range(n):                                   # (an episode's rows lie together: one lookup a run, F-277)
         if fe_col.is_null(r):
             pos.append(-1)
@@ -653,9 +700,10 @@ def _lerobot_materialize(ds_addr: Int, mode: Int) raises:
     if lz.state[0] == 0:
         var min_task = List[Int64](length=ne, fill=Int64.MAX)
         if fti_c >= 0 and fr.kind(fti_c) == INT:
+            var ti = fr.cols[fti_c].view()
             for r in range(n):
-                if pos[r] >= 0 and not fr.is_null(fti_c, r):
-                    var v = fr.get(fti_c, r)
+                if pos[r] >= 0 and not ti.is_null(r):
+                    var v = ti.get(r)
                     if v < min_task[pos[r]]:
                         min_task[pos[r]] = v
         var ep_ready = _with_episode_tasks(ep, min_task, lz.task_keys, lz.task_vals)
@@ -942,8 +990,7 @@ def open_lerobot(path: String) raises -> Dataset:
     if len(data_files) == 0:
         raise fail(OMX_E_FORMAT, "`" + root + "` has no data/**/*.parquet")
     ds.data_files = len(data_files)
-    for i in range(len(data_files)):
-        ds.trust.check(data_files[i])
+    _check_all(ds.trust, data_files)
     var f0 = ds.trust.open(data_files[0])
     var rp0 = ds.trust.read_path(f0, data_files[0])
     var fschema_t = Table.empty()

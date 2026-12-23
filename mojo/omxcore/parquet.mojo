@@ -1463,7 +1463,7 @@ struct _ChunkMeta(Copyable, Movable):
     var max_be: Int64
 
 
-struct _Bytes:
+struct _Bytes(Copyable, Movable):
     """A cursor over `n` bytes at `base`."""
     var base: Int
     var n: Int
@@ -2455,6 +2455,119 @@ def _exact_value(nd: _Nested, raw: Int64, row: Int) raises -> Float64:
     return Float64(v)
 
 
+def _all_levels(mut c: _Bytes, width: Int, count: Int, want: Int) raises -> Bool:
+    """Whether the next `count` levels are all `want`."""
+    var seen = 0
+    while seen < count:
+        var h = c.small()
+        var left = count - seen
+        if h & 1 == 1:
+            var take = left if (h >> 1) >= (left + 7) // 8 else (h >> 1) * 8
+            var got = List[Int64]()
+            _unpack(c, width, take, got)
+            for i in range(take):
+                if Int(got[i]) != want:
+                    return False
+            seen += take
+        else:
+            if Int(c.le((width + 7) // 8)) != want:
+                return False
+            seen += min(h >> 1, left)
+    return True
+
+
+def _dense_rows(var reps: _Bytes, var defs: _Bytes, dw: Int, nvals: Int, nd: _Nested, known: Int) -> Int:
+    """The rows' length when a page's levels say: whole rows, all as long (`known` values, 0: as the first), no NULL. 0: anything else."""
+    try:
+        if not _all_levels(defs, dw, nvals, nd.max_def):
+            return 0
+        var bits = List[UInt8](length=(nvals + 7) // 8, fill=0)         # bit i: value i goes on with its row
+        var b = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(bits.unsafe_ptr()))
+        _levels_to_bits(reps, nvals, b)
+        var dim = known
+        if dim == 0:
+            dim = 1
+            while dim < nvals and _get_bit(b, dim):
+                dim += 1
+        var ok = dim <= VECTOR_MAX_DIM and nvals % dim == 0 and nvals - _count_bits(b, nvals) == nvals // dim
+        for r in range(nvals // dim if ok else 0):
+            ok = ok and not _get_bit(b, r * dim)
+        _ = bits^
+        return dim if ok else 0
+    except:
+        return 0
+
+
+def _dense_values(var c: _Bytes, nvals: Int, encoding: Int, dict: List[Int64], nd: _Nested, dst: UnsafePointer[Float32, MutAnyOrigin]) -> Bool:
+    """A page's `nvals` floats into `dst`. False: one of them is wrong (`dst` holds anything)."""
+    try:
+        if nd.vtype == LV_F32 and encoding == ENC_PLAIN:
+            c.need(4 * nvals)
+            _ = external_call["memcpy", Int](Int(dst), c.base + c.pos, 4 * nvals)
+            return True
+        var raw = List[Int64](unsafe_uninit_length=nvals)
+        var rp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(raw.unsafe_ptr()))
+        if encoding == ENC_PLAIN:
+            c.need(8 * nvals)
+            _ = external_call["memcpy", Int](Int(rp), c.base + c.pos, 8 * nvals)
+        else:
+            _dict_into(c, nd.leaf, dict, nvals, rp)
+        var ok = True
+        if nd.vtype == LV_F32:
+            var out = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(dst))
+            for i in range(nvals):
+                out[i] = rp[i].cast[DType.int32]()
+        else:
+            for i in range(nvals):
+                var x = Float64(from_bits=UInt64(rp[i]))
+                var f = x.cast[DType.float32]()
+                ok = ok and not (f - f != 0.0 and x - x == 0.0)      # (`_list_value`: finite in, infinite out)
+                dst[i] = f
+        _ = raw^
+        return ok
+    except:
+        return False
+
+
+def _dense_page(reps: _Bytes, defs: _Bytes, c: _Bytes, dw: Int, nvals: Int, encoding: Int, dict: List[Int64], nd: _Nested,
+                mut col: Column, mut st: _VecState) raises -> Int:
+    """The common page of a VECTOR column of floats in one go (F-284): whole rows, all as long, no NULL. Returns the rows it read, or -1 with
+    nothing changed but the row before them closed: the page is something else, or wrong, and is read value by value, which names what is wrong."""
+    if nd.max_rep != 1 or nd.max_def < 1 or nd.exact or nvals < 1 or (nd.vtype != LV_F32 and nd.vtype != LV_F64):
+        return -1
+    if encoding != ENC_PLAIN and encoding != ENC_RLE_DICTIONARY and encoding != ENC_PLAIN_DICTIONARY:
+        return -1
+    var dim = _dense_rows(reps.copy(), defs.copy(), dw, nvals, nd, st.dim if st.dim > 0 else nd.dim)
+    if dim == 0:
+        return -1
+    _close_row(col, nd, st)
+    if st.dim != dim and (st.dim != 0 or st.pending_nulls > 0):
+        return -1
+    var at = len(col.vecs)
+    if at + nvals > col.vecs.capacity():
+        col.vecs.reserve(max(at + nvals, 2 * col.vecs.capacity()))
+    col.vecs.resize(unsafe_uninit_length=at + nvals)
+    if not _dense_values(c.copy(), nvals, encoding, dict, nd, UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(col.vecs.unsafe_ptr() + at))):
+        col.vecs.resize(at, 0)
+        return -1
+    st.cur.clear()                                           # the last row stays open: the next page may go on with it
+    for i in range(at + nvals - dim, at + nvals):
+        st.cur.append(col.vecs[i])
+    col.vecs.resize(at + nvals - dim, 0)
+    var n = nvals // dim
+    if n > 1:
+        st.dim = dim
+        var first = col.row_count()
+        var slots = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=col.begin_dense_i64(n - 1))
+        for i in range(n - 1):
+            slots[i] = 0
+        col.finish_dense_i64(first, n - 1)
+    st.open = True
+    st.cur_null = False
+    st.row += n
+    return n
+
+
 def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col: Column, mut st: _VecState) raises -> Int:
     """Decodes one column chunk of a list column (VECTOR, or TEXT for strings) into `col` (rows appended); returns the rows it held."""
     var pos = meta.dict_off if meta.dict_off > 0 and meta.dict_off < meta.data_off else meta.data_off
@@ -2552,15 +2665,13 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
         var reps = List[Int64]()
         var defs = List[Int64]()
         var c: _Bytes
+        var rc = _Bytes(0, 0)                                # where the levels are
+        var dc = _Bytes(0, 0)
         if v2:
             if rep_len < 0 or def_len < 0 or rep_len > csize - def_len or rep_len + def_len > usize:
                 raise Error("column `" + nd.name + "`: the levels are longer than their page (corrupt file)")
-            var rc = _Bytes(base + body_at, rep_len)
-            if nd.max_rep > 0:
-                _rle_hybrid(rc, rw, nvals, reps)
-            var dc = _Bytes(base + body_at + rep_len, def_len)
-            if nd.max_def > 0:
-                _rle_hybrid(dc, dw, nvals, defs)
+            rc = _Bytes(base + body_at, rep_len)
+            dc = _Bytes(base + body_at + rep_len, def_len)
             var lv = rep_len + def_len
             var at = _page_bytes(meta.codec if v2_compressed else UNCOMPRESSED, base + body_at + lv, csize - lv, usize - lv, owner)
             c = _Bytes(at, usize - lv)
@@ -2572,17 +2683,26 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
                     raise Error("column `" + nd.name + "`: repetition levels use encoding " + String(rep_enc) + ", not supported")
                 var ln = Int(c.le(4)) & 0xFFFFFFFF
                 c.need(ln)
-                var lc = _Bytes(c.base + c.pos, ln)
-                _rle_hybrid(lc, rw, nvals, reps)
+                rc = _Bytes(c.base + c.pos, ln)
                 c.pos += ln
             if nd.max_def > 0:
                 if def_enc != ENC_RLE:
                     raise Error("column `" + nd.name + "`: definition levels use encoding " + String(def_enc) + ", not supported")
                 var ln = Int(c.le(4)) & 0xFFFFFFFF
                 c.need(ln)
-                var lc = _Bytes(c.base + c.pos, ln)
-                _rle_hybrid(lc, dw, nvals, defs)
+                dc = _Bytes(c.base + c.pos, ln)
                 c.pos += ln
+        if not text:
+            var whole = _dense_page(rc, dc, c, dw, nvals, encoding, dict, nd, col, st)
+            if whole >= 0:
+                rows += whole
+                done += nvals
+                _ = owner^
+                continue
+        if nd.max_rep > 0:
+            _rle_hybrid(rc, rw, nvals, reps)
+        if nd.max_def > 0:
+            _rle_hybrid(dc, dw, nvals, defs)
         var present = 0
         for i in range(nvals):
             if nd.max_def == 0 or Int(defs[i]) == nd.max_def:

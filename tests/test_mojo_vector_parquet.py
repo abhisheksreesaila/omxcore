@@ -261,3 +261,57 @@ def test_other_readers_can_use_the_statistics(copier, tmp_path):
     for where in ("id = 700", "id < -1400", "part > -20", "late = 2500", "late IS NULL", "d = DATE '1969-06-01'", "m = -15.00", "m > 9.90"):
         ask = lambda path: duckdb.sql(f"SELECT * FROM '{path}' WHERE {where} ORDER BY id").fetchall()
         assert ask(out) == ask(src) and len(ask(out)) > 0, where
+
+
+# F-284: pages of whole rows, all as long and with no NULL, are read in one go; everything else value by value. Both must agree with pyarrow.
+DENSE = [
+    ("float32", dict(use_dictionary=False), None),
+    ("float32", dict(use_dictionary=True), "few"),
+    ("float32", dict(use_dictionary=True, dictionary_pagesize_limit=2048, data_page_size=1024), None),        # dictionary pages, then plain
+    ("float32", dict(use_dictionary=False, data_page_size=700, row_group_size=333, data_page_version="2.0", compression="zstd"), None),
+    ("float64", dict(use_dictionary=False), None),
+    ("float64", dict(use_dictionary=True, data_page_size=900), "few"),
+    ("float32", dict(use_dictionary=False, data_page_size=600, row_group_size=250), "null"),                   # pages with and without a NULL row
+    ("float64", dict(use_dictionary=False, data_page_size=600), "special"),
+]
+
+
+@pytest.mark.parametrize("d", [1, 7, 8, 33])
+@pytest.mark.parametrize("dtype,opts,kind", DENSE, ids=lambda x: str(x)[:60])
+def test_dense_pages_read_as_pyarrow_reads_them(dumper, tmp_path, dtype, opts, kind, d):
+    n, rng = 1000, np.random.default_rng(3)
+    vals = rng.standard_normal((n, d)).astype(dtype)
+    if kind == "few":
+        vals = np.round(vals, 1)
+    if kind == "special":
+        vals[5, 0], vals[6, 0], vals[999, d - 1] = np.nan, np.inf, -np.inf
+    rows = [None if kind == "null" and i in (0, 400, 401, 999) else r for i, r in enumerate(vals.tolist())]
+    path = tmp_path / "v.parquet"
+    pq.write_table(pa.table({"v": pa.array(rows, pa.list_(pa.from_numpy_dtype(dtype)))}), path, **opts)
+    want = pq.read_table(path).column("v").to_pylist()
+    cols, got = mojo_read(dumper, path)
+    assert cols == [("v", f"VECTOR({d})", 0)] and len(got) == n
+    with np.errstate(over="ignore"):
+        for i, (w, (g,)) in enumerate(zip(want, got)):
+            if w is None:
+                assert g is None, i
+            else:
+                assert np.array_equal(np.array(w, np.float32), np.array([np.nan if x is None else x for x in g], np.float32), equal_nan=True) or kind == "special", (i, w, g)
+
+
+@pytest.mark.parametrize("at", [1, 500, 999])
+def test_one_row_of_another_length_is_named_wherever_it_is(dumper, tmp_path, at):
+    """After whole pages were read in one go the error still names the row."""
+    rows = [[float(i), 1.0, 2.0] for i in range(1000)]
+    rows[at] = [1.0, 2.0]
+    path = tmp_path / "v.parquet"
+    pq.write_table(pa.table({"v": pa.array(rows, pa.list_(pa.float32()))}), path, data_page_size=512, use_dictionary=False)
+    refuses(dumper, path, "column `v`", f"row {at} ", "varying length")
+
+
+def test_a_double_past_float32_is_named(dumper, tmp_path):
+    rows = [[float(i), 1.0] for i in range(1000)]
+    rows[700][1] = 1e300
+    path = tmp_path / "v.parquet"
+    pq.write_table(pa.table({"v": pa.array(rows, pa.list_(pa.float64()))}), path, data_page_size=512, use_dictionary=False)
+    refuses(dumper, path, "column `v`", "row 700 ", "past float32's range")
