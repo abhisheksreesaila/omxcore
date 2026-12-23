@@ -262,6 +262,22 @@ def run():
 """,
 }
 
+for _name, _call in {"its address held in a variable": """        var p = Int(cs.unsafe_ptr())
+        ctx.enqueue_function[k](p, Int64(8), grid_dim=1)
+""", "a branch that returns in between": """        ctx.enqueue_function[k](Int(cs.unsafe_ptr()), grid_dim=1)
+        if tiles == 7:
+            return 0
+""", "a keyword argument named like it in between": """        ctx.enqueue_function[k](Int(cs.unsafe_ptr()), grid_dim=1)
+        helper(cs=1)
+"""}.items():
+    BAD["a buffer replaced after the call that reads it, " + _name + " (F-281)"] = """
+def run():
+    var cs = ctx.enqueue_create_buffer[DType.float32](8)
+    while tiles > 1:
+        var ns = ctx.enqueue_create_buffer[DType.float32](8)
+""" + _call + """        cs = ns^
+    return cs^
+"""
 BAD["a buffer replaced right after the call that reads it (F-281)"] = """
 def run():
     var cs = ctx.enqueue_create_buffer[DType.float32](8)

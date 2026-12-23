@@ -234,6 +234,7 @@ struct PluginDecoder(Movable):
     var full: Int
     var _stage: Int                 # a device buffer for `_most` uploaded pictures (GPU context), heap, 0 until needed
     var _stage_len: Int
+    var budget: Int              # what the next call may take on the device, its output included; -1: `memory_budget`
     var _batch: Int              # pictures held for one upload in this call
     var _held: List[UInt8]          # pictures taken from the plugin and not uploaded yet, each compact (GPU context)
     var _pend: List[_Pending]       # and what each becomes
@@ -269,6 +270,7 @@ struct PluginDecoder(Movable):
         self._stage = 0
         self._stage_len = 0
         self._batch = 1
+        self.budget = -1
         self._held = List[UInt8]()
         self._pend = List[_Pending]()
         self._pics = 0
@@ -377,9 +379,11 @@ struct PluginDecoder(Movable):
         var token = plugin_call_begin(self._desc)
         try:
             var out = self._frames(times)
+            self.budget = -1
             plugin_call_end(token)
             return out^
         except e:
+            self.budget = -1
             plugin_call_end(token)
             raise e^
 
@@ -393,8 +397,13 @@ struct PluginDecoder(Movable):
         var h = self.height()
         var frame = 3 * w * h
         if on_gpu(self.ctx):                                      # pictures that go up together: no more than the call or the budget has room for
-            var room = (memory_budget(self.ctx) - n * frame) // _packed(w, h)
-            self._batch = max(min(min(n, _most_held(w, h)), room), 1)
+            var spare = (self.budget if self.budget >= 0 else memory_budget(self.ctx)) - n * frame
+            self._batch = max(min(min(n, _most_held(w, h)), spare // _packed(w, h)), 1)
+            if self._stage_len > max(spare, self._batch * _packed(w, h)):      # an earlier call's, larger than this one leaves room for
+                self.ctx.synchronize()
+                _free_stage(self._stage)
+                self._stage = 0
+                self._stage_len = 0
         var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * frame)
         if n == 0:
             return out^
@@ -430,6 +439,7 @@ struct PluginDecoder(Movable):
                     self.ctx.synchronize()                        # conversions already started write into `out`, freed below
                 except:
                     pass
+            _ = out^                                              # (named here: Mojo would free it on entry to this branch, F-281)
             raise e^
         var missing = 0
         for i in range(n):
@@ -760,12 +770,16 @@ struct FrameDecoder(Movable):
         """`frames`, refusing an output past `budget` bytes before allocating it, and asking again once (with the same check) when
         the first call learns the real picture size (RESIZED_MESSAGE)."""
         self._within(len(times), budget)
+        if self._nv == 0:
+            self._p()[].budget = budget
         try:
             return self.frames(times)
         except e:
             if not self.resized():
                 raise e^
         self._within(len(times), budget)
+        if self._nv == 0:
+            self._p()[].budget = budget
         return self.frames(times)
 
     def _within(self, n: Int, budget: Int) raises:

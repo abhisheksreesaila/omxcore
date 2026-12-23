@@ -317,18 +317,29 @@ def check(path):
                     break
         flagged = set()
         for name, at, start_col, col in takes:     # F-281: a local's address handed to a call, and the local's next mention after the call
-            if name == "self" or held_in(cbody[at], start_col, col) or not any(re.search(rf"\bvar {name}\b", l) for l in cbody[:at + 1]):
+            if name == "self" or not any(re.search(rf"\bvar {name}\b", l) for l in cbody[:at + 1]):
                 continue                           # replacing it (`cs = ns^`): the old buffer's last use was the address, so it is freed
-            deep = len(cbody[at]) - len(cbody[at].lstrip())
-            for line in after_call(cbody, at, col).split("\n"):      # before the call that reads it
-                if re.match(r"\s*(return|raise)\b", line):
-                    break
+            deep = len(cbody[at]) - len(cbody[at].lstrip())      # before the call that reads it
+            later = after_call(cbody, at, col)
+            held = held_in(cbody[at], start_col, col)
+            if held:                               # the address in a variable: the last call that uses it, in this round of a loop
+                u = last_run(cbody, held, at, col)
+                if u is None:
+                    continue
+                deep = min(deep, len(cbody[u[0]]) - len(cbody[u[0]].lstrip()))
+                between = "\n".join(cbody[at + 1:u[0]])
+                if used_in(name, between):         # (the general rule below judges it)
+                    continue
+                later = after_call(cbody, *u)
+            for line in later.split("\n"):
+                shallow = len(line) - len(line.lstrip()) <= deep
+                if re.match(r"\s*(return|raise)\b", line) and shallow:
+                    break                          # (a deeper one ends a branch only: what follows is still reached)
                 if re.match(r"\s*(else|elif|except)\b", line) and len(line) - len(line.lstrip()) < deep:
                     break                          # another branch: it does not follow the call
-                m = re.search(rf"(?<![\w.]){re.escape(name)}\b", line)
-                if m:
-                    rhs = line[m.end():]
-                    if line[:m.start()].strip() == "" and re.match(r"\s*=(?!=)", rhs) and not used_in(name, rhs):
+                if used_in(name, line) or re.match(rf"\s*{re.escape(name)}\s*=(?!=)", line):
+                    m = re.match(rf"\s*{re.escape(name)}\s*=(?!=)", line)
+                    if m and not used_in(name, line[m.end():]):
                         bad.append((path, start + at + 1, name))
                         flagged.add(name)
                     break
