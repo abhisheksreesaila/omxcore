@@ -49,7 +49,8 @@ def index_parquet() -> Path:
 
 
 def engine_lib() -> Path:
-    p = Path(os.environ.get("OMXCORE_ROBOT_LIB", ROOT / "build" / "libomxcore_robot.so"))
+    name = "libomxcore_robot.dylib" if sys.platform == "darwin" else "libomxcore_robot.so"
+    p = Path(os.environ.get("OMXCORE_ROBOT_LIB", ROOT / "build" / name))
     if not p.exists():
         raise FileNotFoundError(f"{p}: run `pixi run bash scripts/build_robot_capi.sh` first")
     return p
@@ -141,7 +142,8 @@ def _short(proc_line: str) -> str:
 
 def hardware() -> dict:
     g = gpu_index()
-    return {"cpu": _run(["sh", "-c", "lscpu | grep 'Model name' | sed 's/.*: *//'"]), "cores": os.cpu_count(),
+    return {"cpu": _run(["sh", "-c", "sysctl -n machdep.cpu.brand_string" if sys.platform == "darwin" else
+                               "lscpu | grep 'Model name' | sed 's/.*: *//'"]), "cores": os.cpu_count(),
             "ram_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1),
             "gpu": _run(["nvidia-smi", f"--id={g}", "--query-gpu=name,memory.total,driver_version,pcie.link.gen.max,"
                          "pcie.link.width.max", "--format=csv,noheader"]),

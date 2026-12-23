@@ -10,8 +10,8 @@ budgets and the YUV -> RGB conversion (convert.mojo). A decoder only turns packe
     the GPU as it is shown (its pipelining, 4 pictures mapped at once, is where its speed comes from, so it keeps them);
   - a decoder plugin (the `omx_decoder` table of include/omxcore_robot.h, e.g. plugins/dav1d): the engine sends the plan's packets
     (`send`), takes every picture out after each one (`receive` until OMX_DECODER_AGAIN), ends each run with `flush` and takes
-    the pictures it still holds, and converts each wanted host picture at once: uploaded and converted by the GPU kernel when
-    the context is a GPU, converted on the CPU otherwise. The colour (matrix, range) comes from the stream's own header
+    the pictures it still holds, and converts each wanted host picture: uploaded a few at a time and converted by the GPU kernel
+    when the context is a GPU, converted at once on the CPU otherwise. The colour (matrix, range) comes from the stream's own header
     (colour.mojo), the same facts NVDEC reads, so every decoder's frames are the same bytes.
 
 Choice (`choose_decoder`): "auto" is `nvdec` when the context is a GPU, NVDEC works and the codec is one it decodes, else the first
@@ -30,7 +30,7 @@ OMX_DECODER_AGAIN forever is a call with frames missing: an error, never a hang 
 trusted: the one thing the engine cannot check (as include/omxcore_robot.h says); the bytes it reads from them are exactly the
 checked width, height and pitches cover. A failed call leaves the session closed; the next call opens a fresh one.
 """
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer, UnsafePointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -230,8 +230,11 @@ struct PluginDecoder(Movable):
     var _resized: Bool
     var bt709: Int
     var full: Int
-    var _stage: Int                 # a device buffer for one uploaded picture (GPU context), heap, 0 until needed
+    var _stage: Int                 # a device buffer for `_most` uploaded pictures (GPU context), heap, 0 until needed
     var _stage_len: Int
+    var _held: List[UInt8]          # pictures taken from the plugin and not uploaded yet, each compact (GPU context)
+    var _pend: List[_Pending]       # and what each becomes
+    var _pics: Int                  # how many are held
     var seeks: Int
     var fed: Int
     var pictures: Int               # pictures received (all, wanted or not)
@@ -262,6 +265,9 @@ struct PluginDecoder(Movable):
         self.pictures = 0
         self._stage = 0
         self._stage_len = 0
+        self._held = List[UInt8]()
+        self._pend = List[_Pending]()
+        self._pics = 0
         self._pic = 0
         if self.video.samples() == 0:
             raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
@@ -358,6 +364,8 @@ struct PluginDecoder(Movable):
             _ = self._close(self._self, self._session)
         self._opened = False
         self._session = 0
+        self._pend.clear()
+        self._pics = 0
 
     def frames(mut self, times: List[Float64]) raises -> DeviceBuffer[DType.uint8]:
         """The plugin's mutex held around the whole batch (open, send, receive, flush, and a reset's close inside it): a plugin
@@ -406,6 +414,7 @@ struct PluginDecoder(Movable):
             self._status(self._flush(self._self, self._session), "flush", 0)
             got = self._drain(want, filled, out, w, h, sent, got)
             if on_gpu(self.ctx):
+                self._upload(w, h)
                 self.ctx.synchronize()                            # the uploads and conversions are done
         except e:
             self._reset()
@@ -442,11 +451,20 @@ struct PluginDecoder(Movable):
             if k < 0:
                 continue
             var frame = 3 * w * h
+            var gpu = on_gpu(self.ctx)
+            if gpu:
+                self._hold(pic, w, h)
             while k < len(want.pts) and want.pts[k] == pts:
                 var slot = want.slot[k]
-                self._convert(pic, Int(buf.unsafe_ptr()) + slot * frame, w, h)
+                var dst = Int(buf.unsafe_ptr()) + slot * frame
+                if gpu:
+                    self._pend.append(_Pending(self._pics - 1, dst, (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12))
+                else:
+                    self._convert(pic, dst, w, h)
                 filled[slot] = True
                 k += 1
+            if gpu and self._pics == _most_held(w, h):
+                self._upload(w, h)
 
     def _check_picture(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int) raises:
         var pw = Int((pic + _PIC_W).bitcast[Int64]()[])
@@ -489,27 +507,41 @@ struct PluginDecoder(Movable):
             raise fail(OMX_E_PLUGIN, who + "returned U and V planes of different pitches (" + String(q[1]) + ", " + String(q[2]) +
                        "): refused")
 
-    def _convert(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], dst: Int, w: Int, h: Int) raises:
-        """One checked host picture to planar RGB at `dst` (on the context: device or host memory)."""
+    def _convert(self, pic: UnsafePointer[UInt8, MutAnyOrigin], dst: Int, w: Int, h: Int):
+        """One checked host picture to planar RGB at `dst`, on the CPU."""
         var p = (pic + _PIC_PLANE).bitcast[Int]()
         var q = (pic + _PIC_PITCH).bitcast[Int64]()
         var nv12 = (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12
-        var yp = Int(q[0])
-        var cp = Int(q[1])
+        yuv420_to_rgb_cpu(p[0], Int(q[0]), p[1], p[1] + 1 if nv12 else p[2], Int(q[1]), 2 if nv12 else 1, dst, w, h,
+                          self.bt709 != 0, self.full != 0)
+
+    def _hold(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int):
+        """Copy one checked picture, its rows packed, behind those held for the next upload. An upload is a round trip on some
+        platforms (Metal waits for the copy: 200 us a plane), so pictures go up together (F-253)."""
+        var p = (pic + _PIC_PLANE).bitcast[Int]()
+        var q = (pic + _PIC_PITCH).bitcast[Int64]()
+        var one = _packed(w, h)
+        if len(self._held) < one * _most_held(w, h):
+            self._held.resize(one * _most_held(w, h), 0)
+        var at = Int(self._held.unsafe_ptr()) + self._pics * one
         var ch = (h + 1) // 2
         var cw = (w + 1) // 2
-        var u = p[1]
-        var v = p[1] + 1 if nv12 else p[2]
-        var step = 2 if nv12 else 1
-        if not on_gpu(self.ctx):
-            yuv420_to_rgb_cpu(p[0], yp, u, v, cp, step, dst, w, h, self.bt709 != 0, self.full != 0)
+        _pack_rows(at, p[0], Int(q[0]), w, h)
+        if (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12:
+            _pack_rows(at + w * h, p[1], Int(q[1]), 2 * cw, ch)
+        else:
+            _pack_rows(at + w * h, p[1], Int(q[1]), cw, ch)
+            _pack_rows(at + w * h + cw * ch, p[2], Int(q[2]), cw, ch)
+        _ = len(self._held)
+        self._pics += 1
+
+    def _upload(mut self, w: Int, h: Int) raises:
+        """The held pictures to the GPU in one copy, then a conversion for each frame made of them, on the same stream: the next copy
+        into the staging buffer is ordered after them, and a copy from host memory returns once the bytes are taken."""
+        if self._pics == 0:
             return
-        # upload the bytes the picture covers (the last row only as wide as the picture), then the kernel on the same stream: the
-        # next upload into the staging buffer is ordered after it, and a copy from host memory returns once the bytes are taken
-        var y_len = yp * (h - 1) + w
-        var c_len = cp * (ch - 1) + (2 * cw if nv12 else cw)
-        var v_len = 0 if nv12 else Int(q[2]) * (ch - 1) + cw
-        var total = y_len + c_len + v_len
+        var one = _packed(w, h)
+        var total = one * _most_held(w, h)
         if total > self._stage_len:
             if self._stage != 0:
                 self.ctx.synchronize()                    # a kernel enqueued earlier may still read the old staging buffer
@@ -521,19 +553,47 @@ struct PluginDecoder(Movable):
             self._stage = Int(mem)
             self._stage_len = total
         ref stage = UnsafePointer[DeviceBuffer[DType.uint8], MutAnyOrigin](unsafe_from_address=self._stage)[]
-        self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](0, y_len),
-                              src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p[0]))
-        self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](y_len, c_len),
-                              src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p[1]))
-        if not nv12:
-            self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](y_len + c_len, v_len),
-                                  src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p[2]))
-        var base = Int(stage.unsafe_ptr())
-        var du = base + y_len
-        var dv = base + y_len + 1 if nv12 else base + y_len + c_len
-        self.ctx.enqueue_function[yuv420_to_rgb_kernel](
-            Int64(base), Int64(yp), Int64(du), Int64(dv), Int64(cp), Int64(step), Int64(dst), Int64(w), Int64(h),
-            Int64(self.bt709), Int64(self.full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
+        self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](0, self._pics * one), src_ptr=self._held.unsafe_ptr())
+        var cw = (w + 1) // 2
+        var ch = (h + 1) // 2
+        for x in self._pend:
+            var y = Int(stage.unsafe_ptr()) + x.pic * one
+            var u = y + w * h
+            self.ctx.enqueue_function[yuv420_to_rgb_kernel](
+                Int64(y), Int64(w), Int64(u), Int64(u + 1 if x.nv12 else u + cw * ch), Int64(2 * cw if x.nv12 else cw), Int64(2 if x.nv12 else 1),
+                Int64(x.dst), Int64(w), Int64(h), Int64(self.bt709), Int64(self.full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
+        self._pend.clear()
+        self._pics = 0
+
+
+@fieldwise_init
+struct _Pending(Copyable, Movable):
+    """A frame to make from a held picture."""
+    var pic: Int
+    var dst: Int            # device address
+    var nv12: Bool
+
+
+comptime _HELD_BYTES = 32 << 20     # what a plugin's decoder holds back for one upload, at most (and 16 pictures)
+
+
+def _packed(w: Int, h: Int) -> Int:
+    return w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)
+
+
+def _most_held(w: Int, h: Int) -> Int:
+    return min(max(_HELD_BYTES // _packed(w, h), 1), 16)
+
+
+def _pack_rows(dst: Int, src: Int, pitch: Int, w: Int, h: Int):
+    """`h` rows of `w` bytes, `pitch` apart at `src`, side by side at `dst`."""
+    var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst)
+    var s = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src)
+    if pitch == w:
+        unsafe_memcpy(dest=d, src=s, count=w * h)
+        return
+    for y in range(h):
+        unsafe_memcpy(dest=d + y * w, src=s + y * pitch, count=w)
 
 
 def _free_stage(addr: Int):
