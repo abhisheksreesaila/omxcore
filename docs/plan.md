@@ -2557,7 +2557,7 @@ Neon's review: the footer had no `column_orders`, so by the Parquet spec other r
 
 ## F-267 the site and README tests follow the pages of 2026-12-19 [done] (found 2026-12-22 in a full suite run)
 Needs: none · Touches: README.md, docs/site/, tests/test_site_benchmarks.py
-- [x] the deck link (front page, README) and the positioning link (README) are back: 139713a's message does not mention dropping them (the owner may still say it was meant)
+- [x] the deck link (front page, README) and the positioning link (README) stay out: 139713a dropped them on purpose (the owner, 2026-12-22); the story page still links both. Put back for a few hours before that answer; the tests now follow
 - [x] the two benchmark tests read the archived October page, which js/bench.js draws; the current page (its own script since 2026-12-11) says how busy the machines were (docs/bench/2026-11-12-night/summary.md)
 - [x] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function: rebuilt, `test_wheel_packaging.py` passes
 
