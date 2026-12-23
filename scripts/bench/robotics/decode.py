@@ -409,7 +409,7 @@ def main():
     payload = C.start_payload("decode", a.quick, a.require_quiet)
     cases = workloads(a.quick)
     payload["cases"], rows, notes = [], [], []
-    payload["ceiling"] = ceilings(cases, a.quick)
+    payload["ceiling"] = {} if sys.platform == "darwin" else ceilings(cases, a.quick)      # NVDEC's
     for w in cases:
         cfg = dict(w, quick=a.quick, repeats=a.repeats)
         res = {}
@@ -429,7 +429,7 @@ def main():
             else:
                 r["check"] = compare(ref["answer"], r["answer"])
         n = len(w["rows"])
-        top = payload["ceiling"][w["dataset"]].get("frames_s")
+        top = payload["ceiling"].get(w["dataset"], {}).get("frames_s")
         for t in tools:
             r = res[t]
             ok = r["check"]["equal"]

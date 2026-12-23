@@ -3,6 +3,7 @@
 H.264, HEVC and AV1 decoding is bit-exact, so PyAV's planes are the reference: every frame must be those planes converted with the matrix and
 range the stream states (tests/test_f248_codecs.py, `_planes_to_rgb`), whichever of the two conversions ran (the GPU's or the CPU's).
 """
+import ctypes as C
 import os
 import subprocess
 import sys
@@ -157,3 +158,63 @@ def test_a_dataset_and_its_loader_on_a_mac(lib):
                     np.from_dlpack(t)
                 assert not hasattr(t, "__cuda_array_interface__")
     assert np.abs(rows["auto"] - rows["cpu"]).max() < 1.1 / 255      # a value truncated one level apart, at most
+
+
+class _Picture(C.Structure):
+    _fields_ = [("width", C.c_int64), ("height", C.c_int64), ("on_device", C.c_int32), ("device_id", C.c_int64), ("plane", C.c_void_p * 3),
+                ("pitch", C.c_int64 * 3), ("layout", C.c_int32), ("pts", C.c_int64)]
+
+
+class _Decoder(C.Structure):
+    _fields_ = [("size", C.c_int64), ("abi", C.c_int32), ("kind", C.c_int32), ("name", C.c_char_p), ("version", C.c_char_p), ("caps", C.c_uint64),
+                ("self", C.c_void_p), ("last_error", C.CFUNCTYPE(C.c_char_p, C.c_void_p)), ("codecs", C.c_char_p),
+                ("open", C.CFUNCTYPE(C.c_int32, C.c_void_p, C.c_char_p, C.c_char_p, C.c_int64, C.c_int64, C.c_int64, C.c_int64, C.POINTER(C.c_void_p))),
+                ("send", C.CFUNCTYPE(C.c_int32, C.c_void_p, C.c_void_p, C.c_char_p, C.c_int64, C.c_int64, C.c_int32)),
+                ("receive", C.CFUNCTYPE(C.c_int32, C.c_void_p, C.c_void_p, C.POINTER(_Picture))),
+                ("flush", C.CFUNCTYPE(C.c_int32, C.c_void_p, C.c_void_p)), ("close", C.CFUNCTYPE(None, C.c_void_p, C.c_void_p))]
+
+
+def test_packets_may_run_ahead_of_the_pictures(lib, tmp_path):
+    """The plugin's own table: when no picture has come by the time 16 packets are out, the next send waits and goes through, and every
+    picture is kept. Nothing is received here until the end, so how fast the Mac decodes does not matter."""
+    import av
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx264", n=24, fps=10, gop=24, codec_tag="avc1")
+    with av.open(str(mp4)) as c:
+        st = c.streams.video[0]
+        config, w, h = bytes(st.codec_context.extradata), st.width, st.height
+        packets = [(bytes(p), p.pts, p.is_keyframe) for p in c.demux(st) if p.size]
+    so = C.CDLL(str(ROOT / "plugins/videotoolbox/build/libomx_videotoolbox.dylib"))
+    so.omx_plugin_entry.restype = C.POINTER(C.POINTER(_Decoder))
+    n = C.c_int64()
+    d = so.omx_plugin_entry(1, C.byref(n))[0].contents
+    ses = C.c_void_p()
+    assert n.value == 1 and d.open(d.self, b"avc1", config, len(config), w, h, -1, C.byref(ses)) == 0
+    for data, pts, key in packets:
+        assert d.send(d.self, ses, data, len(data), pts, int(key)) == 0, d.last_error(d.self)
+    assert d.flush(d.self, ses) == 0
+    got, pic = [], _Picture()
+    while d.receive(d.self, ses, C.byref(pic)) == 0:
+        got.append(pic.pts)
+    d.close(d.self, ses)
+    assert sorted(got) == sorted(p[1] for p in packets)
+
+
+def test_large_pictures_fill_the_session(lib, tmp_path):
+    """Packets go in faster than such pictures come out: send waits for room, and the pictures that came meanwhile are kept."""
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx264", n=48, w=2560, h=1440, fps=10, gop=48, codec_tag="avc1", bt709=True)
+    t = [0.0, 1.7, 4.7]
+    ref = _planes_to_rgb(mp4, t, True, False)
+    for _ in range(3):
+        v = lib.Video(mp4, decoder="videotoolbox")
+        assert off(v.frames(t), ref) < 1.01
+        v.close()
+
+
+def test_a_batch_on_metal_is_no_cuda_tensor(lib, tmp_path):
+    """DLPack consumers ask for the device first: they must hear Metal (8), not CUDA (2)."""
+    mp4 = _encode_mp4(tmp_path / "a.mp4", "libx264", n=4, codec_tag="avc1")
+    from omxcore.robot.pixels import Frames
+    f = Frames(lib.Video(mp4, decoder="videotoolbox").frames_device([0.0]))
+    assert f.__dlpack_device__() == (8, 0)
+    with pytest.raises(BufferError):
+        f.__dlpack__()

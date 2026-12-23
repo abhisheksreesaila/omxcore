@@ -258,7 +258,7 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
     else:
         raise fail(OMX_E_MISMATCH, "embed: the index records no embedder and already holds " + String(into.rows()) + " moments made outside; " +
                    _who(e) + "'s vectors cannot be told apart from them", hint="embed into a new index")
-    var on_device = _wants_device(e, opts.device, on_gpu(ctx))
+    var on_device = _wants_device(e, opts.device, on_gpu(ctx) and ctx.api() != "metal")      # omx_frames_view knows CUDA addresses only
     var cam = opts.camera
     if cam.byte_length() == 0:
         if len(ds.cameras) == 0:

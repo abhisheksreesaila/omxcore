@@ -642,6 +642,8 @@ class VectorIndex(_Handle):
 
 
 METAL = sys.platform == "darwin"         # the engine's GPU is Apple's there: no other library can read its device memory by address
+if METAL:
+    _DEVICES.update({"metal": DEVICE_GPU, "metal:0": DEVICE_GPU})
 _NO_HANDOFF = "GPU memory on a Mac cannot be handed to another library without a copy: use .numpy(), or .torch() for a host tensor"
 
 

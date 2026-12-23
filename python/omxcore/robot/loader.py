@@ -30,7 +30,7 @@ from .errors import ArgError, ClosedError
 if TYPE_CHECKING:
     from .dataset import Dataset, Episodes
 
-_KDL_CPU, _KDL_CUDA = 1, 2
+_KDL_CPU, _KDL_CUDA, _KDL_METAL = 1, 2, 8
 # DLDataType codes: 0 = kDLInt, 1 = kDLUInt, 2 = kDLFloat, 4 = kDLBfloat, 6 = kDLBool
 _DTYPE_SPEC: dict[int, tuple[str, tuple[int, int, int], Any, str, int]] = {
     _lib.LOADER_DTYPE_F32:  ("float32",  (2, 32, 1), np.dtype(np.float32), "<f4", 4),
@@ -235,7 +235,7 @@ class BatchTensor:
         return f"<BatchTensor {self.name!r} {self.shape} {self.dtype} on {self.device}{closed}>"
 
     def __dlpack_device__(self) -> tuple[int, int]:
-        return (_KDL_CUDA, self._owner.device_id) if self._owner.on_gpu else (_KDL_CPU, 0)
+        return (_KDL_METAL if _lib.METAL else _KDL_CUDA, self._owner.device_id) if self._owner.on_gpu else (_KDL_CPU, 0)
 
     def __dlpack__(self, *, stream: Any = None, max_version: Any = None, dl_device: Any = None, copy: bool | None = None) -> Any:
         if self._owner.on_gpu and _lib.METAL:
@@ -288,16 +288,20 @@ class BatchTensor:
         """
         h = self._owner._check_open()
         if self._dtype_code == _lib.LOADER_DTYPE_BF16:
-            u16 = np.empty(self.shape, dtype=np.uint16)
-            if self.nbytes > 0:
-                _lib._check(_lib.lib().omx_batch_tensor_copy_to_host(h, self._index, _lib._addr(u16), self.nbytes))
-            return (u16.astype(np.uint32) << 16).view(np.float32)
+            return (self._bf16_bits().astype(np.uint32) << 16).view(np.float32)
         if not self._owner.on_gpu:
             return np.from_dlpack(self)
         out = np.empty(self.shape, dtype=self._np_dtype)
         if self.nbytes > 0:
             _lib._check(_lib.lib().omx_batch_tensor_copy_to_host(h, self._index, _lib._addr(out), self.nbytes))
         return out
+
+    def _bf16_bits(self) -> np.ndarray:
+        """A host copy of a `bfloat16` tensor's bits (NumPy has no such type)."""
+        u16 = np.empty(self.shape, dtype=np.uint16)
+        if self.nbytes > 0:
+            _lib._check(_lib.lib().omx_batch_tensor_copy_to_host(self._owner._check_open(), self._index, _lib._addr(u16), self.nbytes))
+        return u16
 
     def __array__(self, dtype=None, copy=None):
         if self._owner.on_gpu and copy is False:
@@ -319,6 +323,8 @@ class BatchTensor:
         self._owner._check_open()
         import torch
         if self._owner.on_gpu and _lib.METAL:
+            if self._dtype_code == _lib.LOADER_DTYPE_BF16:
+                return torch.from_numpy(self._bf16_bits()).view(torch.bfloat16)
             return torch.from_numpy(self.numpy())
         return torch.from_dlpack(self)
 
@@ -502,6 +508,8 @@ def _parse_loader_device(device: str | None, ds_device: str) -> int:
         return _lib.LOADER_DEVICE_CPU
     if s in ("gpu", "metal", "metal:0") if _lib.METAL else s in ("gpu", "cuda", "cuda:0"):
         return _lib.LOADER_DEVICE_GPU
+    if _lib.METAL:
+        raise ArgError(f"loader device {device!r}: expected 'auto', 'cpu', 'gpu', or 'metal:0' on a Mac")
     if s.startswith("cuda:") and s[5:].isdigit() and int(s[5:]) != 0:
         from .errors import UnsupportedError
         raise UnsupportedError(f"device `{device}`: the engine runs on its first GPU only",

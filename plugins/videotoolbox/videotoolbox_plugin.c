@@ -6,7 +6,7 @@
  * VTDecompressionSession. MP4 samples and the avcC / hvcC / av1C boxes go to VideoToolbox as they are.
  *
  * Asynchronous: send hands a packet over and returns; pictures come back on VideoToolbox's thread, in decode order, and wait in a queue
- * for receive. At most IN_FLIGHT packets are out at once, so a long run cannot pile up pictures; flush waits for all of them. The engine
+ * for receive. At most IN_FLIGHT packets are out and QUEUE pictures due, so a long run cannot pile up pictures; flush waits for all of them. The engine
  * matches pictures to frames by pts alone, so no reordering is done here.
  */
 #include <CoreMedia/CoreMedia.h>
@@ -19,7 +19,9 @@
 
 #include "omxcore_robot.h"
 
-#define IN_FLIGHT 16                       /* packets out plus pictures waiting: bounds a session's memory */
+#define IN_FLIGHT 16                       /* packets out at once */
+#define QUEUE (2 * IN_FLIGHT)              /* pictures waiting plus packets out: bounds a session's memory. A caller that receives
+                                            * after every send leaves at most IN_FLIGHT, and one more send waits for the packets only */
 
 static __thread char message[512];
 
@@ -35,7 +37,7 @@ typedef struct {
     CVPixelBufferRef cur;                 /* handed out last, its planes locked, until the next receive or flush */
     pthread_mutex_t lock;                 /* guards what follows: written by VideoToolbox's thread */
     pthread_cond_t moved;
-    shown q[IN_FLIGHT];
+    shown q[QUEUE];
     int qn, qh;
     int64_t first;                        /* the pts of the keyframe the run started at */
     int out;                              /* packets handed over whose callback has not run */
@@ -68,8 +70,8 @@ static void on_picture(void *ses, void *frame, OSStatus rc, VTDecodeInfoFlags fl
          * which this run does not have. The engine never asks for one here: it starts such a frame's run a keyframe earlier. */
     } else if (rc != noErr) {
         if (!s->err) s->err = rc;
-    } else if (pic && !(flags & kVTDecodeInfo_FrameDropped) && s->qn < IN_FLIGHT) {      /* (room: packets out + queued <= IN_FLIGHT) */
-        s->q[(s->qh + s->qn++) % IN_FLIGHT] = (shown){ CVPixelBufferRetain(pic), pts.value };
+    } else if (pic && !(flags & kVTDecodeInfo_FrameDropped) && s->qn < QUEUE) {      /* (always room: send keeps packets out + queued <= QUEUE) */
+        s->q[(s->qh + s->qn++) % QUEUE] = (shown){ CVPixelBufferRetain(pic), pts.value };
     }
     s->out--;
     pthread_cond_signal(&s->moved);
@@ -138,6 +140,7 @@ static omx_status start(session *s, CFDataRef box) {
         rc = VTDecompressionSessionCreate(NULL, s->format, NULL, want, &cb, &s->vt);
         st = rc == noErr ? OMX_OK : vt_fail(rc, "this Mac cannot decode the stream");
     }
+    if (st != OMX_OK && s->format) { CFRelease(s->format); s->format = NULL; }
     CFRelease(want); CFRelease(ext); CFRelease(atoms); CFRelease(formats); CFRelease(num[0]); CFRelease(num[1]);
     return st;
 }
@@ -160,7 +163,7 @@ static void release_cur(session *s) {
 }
 
 static void drop_queue(session *s) {
-    for (; s->qn > 0; s->qn--, s->qh = (s->qh + 1) % IN_FLIGHT) CVPixelBufferRelease(s->q[s->qh].pic);
+    for (; s->qn > 0; s->qn--, s->qh = (s->qh + 1) % QUEUE) CVPixelBufferRelease(s->q[s->qh].pic);
 }
 
 static void s_close(void *self, void *ses) {
@@ -232,13 +235,13 @@ static omx_status s_send(void *self, void *ses, const uint8_t *packet, int64_t l
         if (st != OMX_OK) return st;
     }
     pthread_mutex_lock(&s->lock);
-    while (s->out > 0 && s->out + s->qn >= IN_FLIGHT) pthread_cond_wait(&s->moved, &s->lock);
-    int room = s->qn < IN_FLIGHT;
+    while (s->out >= IN_FLIGHT) pthread_cond_wait(&s->moved, &s->lock);
+    int room = s->out + s->qn < QUEUE;
     OSStatus err = s->err;
     if (room && !err) s->out++;
     pthread_mutex_unlock(&s->lock);
     if (err) return vt_fail(err, "decoding failed");
-    if (!room) return fail(OMX_E_FAILED, "pictures were not received", IN_FLIGHT);
+    if (!room) return fail(OMX_E_FAILED, "pictures were not received", QUEUE);
 
     /* the bytes are copied: the picture may be decoded after this call returns */
     CMBlockBufferRef block = NULL;
@@ -274,7 +277,7 @@ static omx_status s_receive(void *self, void *ses, omx_picture *out) {
     OSStatus err = s->err;
     if (!err && s->qn > 0) {
         got = s->q[s->qh];
-        s->qh = (s->qh + 1) % IN_FLIGHT;
+        s->qh = (s->qh + 1) % QUEUE;
         s->qn--;
     }
     pthread_mutex_unlock(&s->lock);
@@ -305,9 +308,9 @@ static omx_status s_flush(void *self, void *ses) {
     session *s = ses;
     if (!s) return fail(OMX_E_ARG, "NULL session", 0);
     release_cur(s);
-    if (s->vt) VTDecompressionSessionWaitForAsynchronousFrames(s->vt);      /* every callback has run: receive hands the rest out */
     s->eos = 1;
-    return OMX_OK;
+    OSStatus rc = s->vt ? VTDecompressionSessionWaitForAsynchronousFrames(s->vt) : noErr;      /* every callback has run: receive hands the rest out */
+    return rc == noErr ? OMX_OK : vt_fail(rc, "waiting for the last pictures failed");
 }
 
 static const omx_decoder VIDEOTOOLBOX = {

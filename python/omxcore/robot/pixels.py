@@ -24,7 +24,7 @@ import numpy as np
 from . import _lib
 from .errors import ArgError, ClosedError, UnsupportedError
 
-_KDL_CPU, _KDL_CUDA, _KDL_UINT = 1, 2, 1
+_KDL_CPU, _KDL_CUDA, _KDL_METAL, _KDL_UINT = 1, 2, 8, 1
 
 
 class _DLDevice(C.Structure):
@@ -243,7 +243,7 @@ class Frames:
 
     # --- zero-copy handoff -----------------------------------------------------------------------------------------
     def __dlpack_device__(self) -> tuple[int, int]:
-        return (_KDL_CUDA, self._device_id) if self._dev is not None else (_KDL_CPU, 0)
+        return (_KDL_METAL if _lib.METAL else _KDL_CUDA, self._device_id) if self._dev is not None else (_KDL_CPU, 0)
 
     def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
         """A DLPack capsule over the frames (no copy). The frames are complete when `decode` returns, so `stream` needs no

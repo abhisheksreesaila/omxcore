@@ -234,6 +234,7 @@ struct PluginDecoder(Movable):
     var full: Int
     var _stage: Int                 # a device buffer for `_most` uploaded pictures (GPU context), heap, 0 until needed
     var _stage_len: Int
+    var _batch: Int              # pictures held for one upload in this call
     var _held: List[UInt8]          # pictures taken from the plugin and not uploaded yet, each compact (GPU context)
     var _pend: List[_Pending]       # and what each becomes
     var _pics: Int                  # how many are held
@@ -267,6 +268,7 @@ struct PluginDecoder(Movable):
         self.pictures = 0
         self._stage = 0
         self._stage_len = 0
+        self._batch = 1
         self._held = List[UInt8]()
         self._pend = List[_Pending]()
         self._pics = 0
@@ -390,6 +392,9 @@ struct PluginDecoder(Movable):
         var w = self.width()
         var h = self.height()
         var frame = 3 * w * h
+        if on_gpu(self.ctx):                                      # pictures that go up together: no more than the call or the budget has room for
+            var room = (memory_budget(self.ctx) - n * frame) // _packed(w, h)
+            self._batch = max(min(min(n, _most_held(w, h)), room), 1)
         var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * frame)
         if n == 0:
             return out^
@@ -420,6 +425,11 @@ struct PluginDecoder(Movable):
                 self.ctx.synchronize()                            # the uploads and conversions are done
         except e:
             self._reset()
+            if on_gpu(self.ctx):
+                try:
+                    self.ctx.synchronize()                        # conversions already started write into `out`, freed below
+                except:
+                    pass
             raise e^
         var missing = 0
         for i in range(n):
@@ -465,7 +475,7 @@ struct PluginDecoder(Movable):
                     self._convert(pic, dst, w, h)
                 filled[slot] = True
                 k += 1
-            if gpu and self._pics == _most_held(w, h):
+            if gpu and self._pics == self._batch:
                 self._upload(w, h)
 
     def _check_picture(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int) raises:
@@ -523,8 +533,8 @@ struct PluginDecoder(Movable):
         var p = (pic + _PIC_PLANE).bitcast[Int]()
         var q = (pic + _PIC_PITCH).bitcast[Int64]()
         var one = _packed(w, h)
-        if len(self._held) < one * _most_held(w, h):
-            self._held.resize(one * _most_held(w, h), 0)
+        if len(self._held) < one * self._batch:
+            self._held.resize(one * self._batch, 0)
         var at = Int(self._held.unsafe_ptr()) + self._pics * one
         var ch = (h + 1) // 2
         var cw = (w + 1) // 2
@@ -543,7 +553,7 @@ struct PluginDecoder(Movable):
         if self._pics == 0:
             return
         var one = _packed(w, h)
-        var total = one * _most_held(w, h)
+        var total = one * self._batch
         if total > self._stage_len:
             if self._stage != 0:
                 self.ctx.synchronize()                    # a kernel enqueued earlier may still read the old staging buffer
