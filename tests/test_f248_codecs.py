@@ -58,9 +58,9 @@ def _encode_mp4(
     if codec_name == "libx264":
         opts.setdefault("crf", "12")
         opts.setdefault("preset", "ultrafast" if bframes == 0 else "veryfast")
-        opts["bframes"] = str(bframes)
-        opts["keyint"] = str(gop)
-        opts["min-keyint"] = str(gop)
+        opts["bf"] = str(bframes)                        # FFmpeg's names: x264's own (keyint, bframes) are ignored here, one keyframe a file
+        opts["g"] = str(gop)
+        opts["keyint_min"] = str(gop)
         if bt709 or full_range:
             params = []
             if bt709:
@@ -106,6 +106,9 @@ def _encode_mp4(
                 c.mux(pkt)
         for pkt in s.encode():
             c.mux(pkt)
+    with av.open(str(path)) as c:
+        keys = [p.pts for p in c.demux(video=0) if p.size and p.is_keyframe]
+    assert codec_name not in ("libx264", "libx265") or len(keys) >= min(n // gop, 2), f"{codec_name}: {len(keys)} keyframes in {n} frames, asked for one in {gop}"
     return path
 
 
@@ -128,6 +131,27 @@ def _pyav_frames(path: Path, times: list[float]) -> np.ndarray:
                 break
         out.append(chosen)
     return np.stack(out)  # (N, H, W, 3)
+
+
+def _planes_to_rgb(path: Path, times: list[float], bt709: bool, full_range: bool) -> np.ndarray:
+    """PyAV's decoded planes converted here, from the standard's luma coefficients (H.273): PyAV 15's own rgb24 ignores the matrix a
+    stream states (it converts everything as BT.601), PyAV 17's does not."""
+    kr, kb = (0.2126, 0.0722) if bt709 else (0.299, 0.114)
+    kg = 1 - kr - kb
+    out = []
+    with av.open(str(path)) as c:
+        s = c.streams.video[0]
+        frames = sorted(c.decode(s), key=lambda f: f.pts)
+        for t in times:
+            f = [f for f in frames if float(f.pts * s.time_base) <= t + 1e-6][-1]
+            y, u, v = (np.frombuffer(p, np.uint8).reshape(-1, p.line_size)[:p.height, :p.width].astype(np.float64) for p in f.planes)
+            u, v = (x.repeat(2, 0).repeat(2, 1)[:f.height, :f.width] - 128 for x in (u, v))
+            if not full_range:
+                y, u, v = (y - 16) * 255 / 219, u * 255 / 224, v * 255 / 224
+            r = y + 2 * (1 - kr) * v
+            b = y + 2 * (1 - kb) * u
+            out.append(np.stack([r, (y - kr * r - kb * b) / kg, b], -1).clip(0, 255))
+    return np.stack(out)
 
 
 def _mad(got_nchw: np.ndarray, ref_nhwc: np.ndarray) -> np.ndarray:
@@ -185,8 +209,10 @@ def test_h264_and_hevc_bframes_and_seeks_equal_pyav(tmp_path: Path, codec_name: 
 
 
 @pytest.mark.parametrize("codec_name,tag", [("libx264", "avc1"), ("libx265", "hvc1")])
-def test_cropped_dimensions_and_bt709_fullrange(tmp_path: Path, codec_name: str, tag: str):
-    """164x148 requires macroblock/CTU cropping (176x160 in H.264, 192x192 in HEVC); BT.709 + full-range VUI must match PyAV."""
+@pytest.mark.parametrize("bt709,full_range", [(True, True), (True, False), (False, True), (False, False)])
+def test_cropped_dimensions_and_colour(tmp_path: Path, codec_name: str, tag: str, bt709: bool, full_range: bool):
+    """164x148 requires macroblock/CTU cropping (176x160 in H.264, 192x192 in HEVC); the matrix and range the stream states (read by
+    the engine, video/h26x.mojo) decide the conversion."""
     if not _lib.nvdec_available():
         pytest.skip("NVDEC not available on this machine")
 
@@ -200,18 +226,18 @@ def test_cropped_dimensions_and_bt709_fullrange(tmp_path: Path, codec_name: str,
         gop=8,
         bframes=2,
         codec_tag=tag,
-        pix_fmt="yuvj420p",
-        bt709=True,
-        full_range=True,
+        pix_fmt="yuvj420p" if full_range else "yuv420p",
+        bt709=bt709,
+        full_range=full_range,
     )
     times = [0.0, 0.3, 0.7, 1.1, 1.5]
     with _lib.Video(mp4, decoder="nvdec") as v:
         assert (v.width, v.height) == (164, 148)
         got = v.frames(times)
-    ref = _pyav_frames(mp4, times)
+    ref = _planes_to_rgb(mp4, times, bt709, full_range)
     assert got.shape == (len(times), 3, 148, 164)
     mad = _mad(got, ref)
-    assert mad.max() <= 3.0, f"{tag} cropped BT.709 full-range MAD {mad}"
+    assert mad.max() <= 1.0, f"{tag} cropped, BT.709 {bt709}, full range {full_range}: MAD {mad}"
 
 
 def _lerobot_dataset(tmp_path: Path, codec_name: str, tag: str, info_codec: str, drop=()) -> tuple[Path, Path]:
@@ -306,6 +332,7 @@ def test_an_episodes_table_without_to_timestamp_refuses_decode(tmp_path: Path):
             ds.decode([(1, 0.2)], camera="observation.images.top", device="cuda")
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="a Mac decodes H.264 with VideoToolbox, which CUDA_VISIBLE_DEVICES does not hide")
 def test_no_gpu_h264_gives_clear_no_gpu_error(tmp_path: Path):
     mp4 = _encode_mp4(tmp_path / "cpu_refusal.mp4", "libx264", n=6, w=64, h=48, fps=10, gop=6, bframes=0, codec_tag="avc1")
     code = f"""
@@ -352,7 +379,7 @@ def _chain_moov(moov: bytes, kinds: list[bytes]) -> list[tuple[int, int]]:
         i = s + 8
         if moov[s + 4 : s + 8] == b"stsd":
             i = s + 16
-        elif moov[s + 4 : s + 8] in (b"avc1", b"avc3", b"hvc1", b"hev1"):
+        elif moov[s + 4 : s + 8] in (b"avc1", b"avc3", b"hvc1", b"hev1", b"av01"):
             i = s + 86
         while i + 8 <= s + sz:
             n = int.from_bytes(moov[i : i + 4], "big")

@@ -37,6 +37,7 @@ from ..asof import asof_windows, ASOF_NEAREST
 from .trust import FileTrust, reword, close_quietly
 from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
 from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
+from ..gpu_turn import gpu_turn_down
 from .plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
@@ -137,13 +138,14 @@ struct OwnSource(Movable):
 
     def __del__(deinit self):
         if self.reader_addr != 0:
-            var token = 0
-            try:
-                token = plugin_call_begin(self.reader_addr)
-            except:
-                token = 0
-            _ = _call_fn[_FnClose](_word_at(self.reader_addr + 104))(_word_at(self.reader_addr + 40), self.source)
-            plugin_call_end(token)
+            with gpu_turn_down():                         # a plugin's own code (F-280)
+                var token = 0
+                try:
+                    token = plugin_call_begin(self.reader_addr)
+                except:
+                    token = 0
+                _ = _call_fn[_FnClose](_word_at(self.reader_addr + 104))(_word_at(self.reader_addr + 40), self.source)
+                plugin_call_end(token)
         if self.mutex != 0:
             comptime if THREADS:
                 _ = external_call["pthread_mutex_destroy", Int32](self.mutex)
@@ -161,19 +163,20 @@ struct OwnSource(Movable):
             raise fail(OMX_E_ARG, "episode " + String(episode) + " not found")
         var cam = _c_name(camera)
         var out = List[Int64](length=2, fill=0)
-        self._lock()
-        var token = 0
-        try:
-            token = plugin_call_begin(self.reader_addr)
-            var rc = _call_fn[_FnFrameSize](_word_at(self.reader_addr + 96))(_word_at(self.reader_addr + 40), self.source,
-                                                                              Int(cam.unsafe_ptr()), Int64(episode), Int(out.unsafe_ptr()))
-            plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: frame_size(`" + camera + "`, " + String(episode) + ")")
-            plugin_call_end(token)
-            self._unlock()
-        except e:
-            plugin_call_end(token)
-            self._unlock()
-            raise e^
+        with gpu_turn_down():                             # the reader's own code, and the wait for its lock (F-280)
+            self._lock()
+            var token = 0
+            try:
+                token = plugin_call_begin(self.reader_addr)
+                var rc = _call_fn[_FnFrameSize](_word_at(self.reader_addr + 96))(_word_at(self.reader_addr + 40), self.source,
+                                                                                  Int(cam.unsafe_ptr()), Int64(episode), Int(out.unsafe_ptr()))
+                plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: frame_size(`" + camera + "`, " + String(episode) + ")")
+                plugin_call_end(token)
+                self._unlock()
+            except e:
+                plugin_call_end(token)
+                self._unlock()
+                raise e^
         _ = len(cam)
         var h = Int(out[0])
         var w = Int(out[1])
@@ -210,20 +213,21 @@ struct OwnSource(Movable):
         var eps = List[Int64](capacity=n)
         for e in episodes:
             eps.append(Int64(e))
-        self._lock()
-        var token = 0
-        try:
-            token = plugin_call_begin(self.reader_addr)
-            var rc = _call_fn[_FnDecode](_word_at(self.reader_addr + 88))(_word_at(self.reader_addr + 40), self.source,
-                                                                         Int(cam.unsafe_ptr()), Int(eps.unsafe_ptr()), Int(times.unsafe_ptr()),
-                                                                         Int64(n), dst, Int64(need))
-            plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: decode(`" + camera + "`, " + String(n) + " frames)")
-            plugin_call_end(token)
-            self._unlock()
-        except e:
-            plugin_call_end(token)
-            self._unlock()
-            raise e^
+        with gpu_turn_down():                             # the reader's own code, and the wait for its lock (F-280)
+            self._lock()
+            var token = 0
+            try:
+                token = plugin_call_begin(self.reader_addr)
+                var rc = _call_fn[_FnDecode](_word_at(self.reader_addr + 88))(_word_at(self.reader_addr + 40), self.source,
+                                                                             Int(cam.unsafe_ptr()), Int(eps.unsafe_ptr()), Int(times.unsafe_ptr()),
+                                                                             Int64(n), dst, Int64(need))
+                plugin_check(self.reader_addr, rc, "reader `" + self.reader_name + "`: decode(`" + camera + "`, " + String(n) + " frames)")
+                plugin_call_end(token)
+                self._unlock()
+            except e:
+                plugin_call_end(token)
+                self._unlock()
+                raise e^
         _ = len(cam)
         _ = len(eps)
 
@@ -589,6 +593,7 @@ struct Dataset(DecoderSource, Movable):
         self._open.limit = self.max_decoders
         var kept = self._open.find(path, part)
         if kept:
+            kept.value()[].use(ctx)
             return kept.value()
         self.check_inside(path)
         var f = self.trust.open(path)                    # checked again once open; the decoder reads that very file
@@ -703,8 +708,9 @@ def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], ca
 
 
 def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], episodes: List[Int], times: List[Float64], camera: String,
-                    ctx: DeviceContext, budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
-    """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks)."""
+                    ctx: DeviceContext, budget: Int = -1, dst: Int = 0) raises -> DeviceBuffer[DType.uint8]:
+    """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks). `dst`: on a CPU
+    context, the caller's memory to decode into (the buffer returned only points at it)."""
     var n = len(times)
     if len(episodes) != n or len(files[1]) != n:
         raise fail(OMX_E_ARG, "frames_at: " + String(len(episodes)) + " episodes and " + String(n) + " times")
@@ -718,38 +724,28 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
     var w = hw[1]
     var frame = 3 * h * w
     var room = budget if budget >= 0 else memory_budget(ctx)
-    var need = _peak_of(files, hw)
+    if dst != 0 and on_gpu(ctx):
+        raise fail(OMX_E_ARG, "frames: only a CPU context decodes into the caller's memory")
+    var need = _peak_of(files, hw) if dst == 0 else n * frame
     if need > room:
         raise budget_fail("frames: " + String(n) + " frames of 3 x " + String(h) + " x " + String(w) + " need " + human_bytes(need) +
                           " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room,
                           frames_that_fit(files, hw, room))
+    if dst != 0:
+        var theirs = DeviceBuffer[DType.uint8](ctx, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), n * frame, owning=False)
+        _ = frames_side_by_side(ds, files, at, camera, h, w, theirs, ctx)
+        return theirs^
     if len(files[0]) == 1:
         var d = ds._decoder(files[0][0], ctx)
         if splits_a_file(d[], n):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            _ = frames_side_by_side(ds, files, at, camera, h, w, whole, ctx)
+            _ = frames_side_by_side(ds, files, at, camera, h, w, whole, ctx, spare=room - n * frame)
             return whole^
         var buf = d[].frames_within(at, room)
         _same_size(d, files[0][0], camera, h, w)
         return buf^
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    var done = frames_side_by_side(ds, files, at, camera, h, w, out, ctx) if on_gpu(ctx) else 0
-    for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
-        var ts = List[Float64]()
-        var slots = List[Int]()
-        for i in range(n):
-            if files[1][i] == j:
-                ts.append(at[i])
-                slots.append(i)
-        var d = ds._decoder(files[0][j], ctx)
-        var buf = d[].frames_within(ts, room - n * frame)
-        _same_size(d, files[0][j], camera, h, w)
-        for q in range(len(slots)):
-            var dst = out.create_sub_buffer[DType.uint8](slots[q] * frame, frame)
-            var src = buf.create_sub_buffer[DType.uint8](q * frame, frame)
-            ctx.enqueue_copy(dst_buf=dst, src_buf=src)
-        ctx.synchronize()                                # (the file's buffer is freed at the end of this iteration)
-        _ = buf^
+    _ = frames_side_by_side(ds, files, at, camera, h, w, out, ctx, spare=room - n * frame)
     return out^
 
 

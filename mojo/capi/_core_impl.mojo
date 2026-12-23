@@ -9,6 +9,7 @@ device info, and 128-bit wide integer accessors.
 from std.atomic import Atomic
 from std.ffi import external_call
 from std.memory import Pointer, UnsafePointer
+from omxcore.gpu_turn import gpu_turn_down
 from omxcore.arrowc import (
     import_stream as _arrow_import,
     release_stream as _arrow_release_stream,
@@ -644,19 +645,22 @@ def _conn_register_arrow_stream_impl(c: Int, name: Int, stream: Int, pin: Int32)
     var rc = _check_conn_name(c, name, "omx_conn_register_arrow_stream", nm)
     if rc != OMX_OK:
         if stream != 0:
-            _arrow_release_stream(stream)
+            with gpu_turn_down():                         # the caller's callback (F-280)
+                _arrow_release_stream(stream)
         return rc
     if stream == 0:
         return _set_error(OMX_E_ARG, "omx_conn_register_arrow_stream: stream is NULL")
     _runtime()
     if pin != 0 and not gpu_available():
-        _arrow_release_stream(stream)
+        with gpu_turn_down():                         # the caller's callback (F-280)
+            _arrow_release_stream(stream)
         return _set_error(OMX_E_NO_GPU, "omx_conn_register_arrow_stream: pin requested, and no GPU is available")
     var why = 0
     var tbl_opt: Optional[SharedTable] = None
     try:
-        var t = _arrow_import(stream, why)
-        tbl_opt = t^.share()
+        with gpu_turn_down():                             # the caller's stream callbacks run (F-280)
+            var t = _arrow_import(stream, why)
+            tbl_opt = t^.share()
     except e:
         var code = OMX_E_FORMAT
         if why == _IMPORT_UNSUPPORTED:

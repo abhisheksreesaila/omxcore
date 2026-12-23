@@ -41,6 +41,7 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from std.os import getenv, listdir, stat, lstat
 from std.os.path import realpath, isdir, isfile, exists
+from ..gpu_turn import gpu_turn_down
 from .errors import fail, failure, OMX_E_ARG, OMX_E_IO, OMX_E_PLUGIN
 from .json import json_string
 
@@ -959,7 +960,8 @@ def plugin_call_begin(addr: Int) raises -> Int:
     if m < 0:
         raise fail(OMX_E_ARG, "plugin_call_begin: that address is no registered plugin")
     if m != 0:
-        _ = external_call["pthread_mutex_lock", Int32](m)
+        with gpu_turn_down():                      # whoever holds the plugin may be waiting for the turn on the GPU (F-280)
+            _ = external_call["pthread_mutex_lock", Int32](m)
     return m
 
 

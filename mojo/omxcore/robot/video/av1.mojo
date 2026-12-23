@@ -8,52 +8,10 @@ raises (OMX_E_FORMAT), and bytes holding no sequence header give the defaults (B
 unspecified stream).
 """
 from ..errors import fail, OMX_E_FORMAT
-from .mp4 import Mp4Video, CODEC_AV1
+from .bits import Bits, StreamColour, no_colour
 
 
-struct _Bits:
-    var p: Int          # address of the first byte
-    var n: Int          # bytes
-    var pos: Int        # bit position
-
-    def __init__(out self, p: Int, n: Int):
-        self.p = p
-        self.n = n
-        self.pos = 0
-
-    def f(mut self, bits: Int) raises -> Int:
-        var v = 0
-        for _ in range(bits):
-            var byte = self.pos >> 3
-            if byte >= self.n:
-                raise fail(OMX_E_FORMAT, "av1: the sequence header is cut short (corrupt stream)")
-            var b = Int(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.p + byte)[])
-            v = (v << 1) | ((b >> (7 - (self.pos & 7))) & 1)
-            self.pos += 1
-        return v
-
-    def uvlc(mut self) raises -> Int:
-        var zeros = 0
-        while self.f(1) == 0:
-            zeros += 1
-            if zeros >= 32:
-                raise fail(OMX_E_FORMAT, "av1: a malformed number in the sequence header (corrupt stream)")
-        return self.f(zeros) + (1 << zeros) - 1
-
-
-@fieldwise_init
-struct Av1Colour(Copyable, Movable):
-    var found: Bool         # a sequence header was read
-    var bt709: Int          # 1 when matrix_coefficients is BT.709 (1)
-    var full: Int           # color_range
-    var bit_depth: Int
-    var mono: Bool
-    var subsampled: Bool    # 4:2:0 (subsampling_x and _y)
-    var max_w: Int          # the largest picture the stream holds (max_frame_width_minus_1 + 1; 0 when no header was read)
-    var max_h: Int
-
-
-def av1_colour(addr: Int, n: Int) raises -> Av1Colour:
+def av1_colour(addr: Int, n: Int) raises -> StreamColour:
     """The colour of the first sequence header OBU in the `n` bytes at `addr` (a run of OBUs with size fields, as MP4 holds them)."""
     var i = 0
     while i < n:
@@ -82,11 +40,11 @@ def av1_colour(addr: Int, n: Int) raises -> Av1Colour:
         if typ == 1:
             return _sequence_header(addr + i, size)
         i += size
-    return Av1Colour(False, 0, 0, 8, False, True, 0, 0)
+    return no_colour()
 
 
-def _sequence_header(p: Int, n: Int) raises -> Av1Colour:
-    var r = _Bits(p, n)
+def _sequence_header(p: Int, n: Int) raises -> StreamColour:
+    var r = Bits(p, n, "av1: the sequence header")
     var profile = r.f(3)
     _ = r.f(1)                                  # still_picture
     var reduced = r.f(1)
@@ -100,7 +58,7 @@ def _sequence_header(p: Int, n: Int) raises -> Av1Colour:
             _ = r.f(32)                         # num_units_in_display_tick
             _ = r.f(32)                         # time_scale
             if r.f(1) != 0:                     # equal_picture_interval
-                _ = r.uvlc()
+                _ = r.ue()
             decoder_model = r.f(1)
             if decoder_model != 0:
                 delay_len = r.f(5) + 1
@@ -170,9 +128,9 @@ def _sequence_header(p: Int, n: Int) raises -> Av1Colour:
         tc = r.f(8)
         mc = r.f(8)
     if mono:
-        return Av1Colour(True, 1 if mc == 1 else 0, r.f(1), depth, True, True, max_w, max_h)
+        return StreamColour(True, 1 if mc == 1 else 0, r.f(1), depth, True, True, max_w, max_h)
     if cp == 1 and tc == 13 and mc == 0:        # sRGB: 4:4:4, full range
-        return Av1Colour(True, 0, 1, depth, False, False, max_w, max_h)
+        return StreamColour(True, 0, 1, depth, False, False, max_w, max_h)
     var full = r.f(1)
     var sx = 1
     var sy = 1
@@ -192,19 +150,4 @@ def _sequence_header(p: Int, n: Int) raises -> Av1Colour:
         else:
             sx = 1
             sy = 0
-    return Av1Colour(True, 1 if mc == 1 else 0, full, depth, False, sx == 1 and sy == 1, max_w, max_h)
-
-
-def stream_colour(video: Mp4Video, data: Int) raises -> Av1Colour:
-    """The colour an AV1 track states: av1C's sequence header, else the first keyframe's (`data`: the mapped file's address; the
-    sample's range was checked by open_mp4_video). Not found for another codec. NVDEC and every decoder plugin convert with it,
-    so their frames are the same bytes (NVDEC's own report missed a full-range stream's color_range: F-240 review)."""
-    var col = Av1Colour(False, 0, 0, 8, False, True, 0, 0)
-    if video.codec != CODEC_AV1:
-        return col^
-    if len(video.config) > 0:
-        col = av1_colour(Int(video.config.unsafe_ptr()), len(video.config))
-    if not col.found:
-        var k = video.key_before(0)
-        col = av1_colour(data + video.offset[k], video.size[k])
-    return col^
+    return StreamColour(True, 1 if mc == 1 else 0, full, depth, False, sx == 1 and sy == 1, max_w, max_h)

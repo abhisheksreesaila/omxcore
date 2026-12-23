@@ -24,7 +24,7 @@ import numpy as np
 from . import _lib
 from .errors import ArgError, ClosedError, UnsupportedError
 
-_KDL_CPU, _KDL_CUDA, _KDL_UINT = 1, 2, 1
+_KDL_CPU, _KDL_CUDA, _KDL_METAL, _KDL_UINT = 1, 2, 8, 1
 
 
 class _DLDevice(C.Structure):
@@ -153,8 +153,8 @@ class Frames:
 
     @property
     def device(self) -> str:
-        """`"cpu"` or `"cuda:N"`."""
-        return f"cuda:{self._device_id}" if self._dev is not None else "cpu"
+        """`"cpu"` or `"cuda:N"` (`"metal:0"` on a Mac)."""
+        return _lib.gpu_label(self._device_id) if self._dev is not None else "cpu"
 
     @property
     def on_gpu(self) -> bool:
@@ -237,11 +237,13 @@ class Frames:
         """
         self._check()
         import torch
-        return torch.from_numpy(self._host) if self._dev is None else torch.from_dlpack(self)
+        if self._dev is None or _lib.METAL:
+            return torch.from_numpy(self.numpy())
+        return torch.from_dlpack(self)
 
     # --- zero-copy handoff -----------------------------------------------------------------------------------------
     def __dlpack_device__(self) -> tuple[int, int]:
-        return (_KDL_CUDA, self._device_id) if self._dev is not None else (_KDL_CPU, 0)
+        return (_KDL_METAL if _lib.METAL else _KDL_CUDA, self._device_id) if self._dev is not None else (_KDL_CPU, 0)
 
     def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
         """A DLPack capsule over the frames (no copy). The frames are complete when `decode` returns, so `stream` needs no
@@ -249,6 +251,8 @@ class Frames:
         self._check()
         if self._dev is None:
             return self._host.__dlpack__() if copy is None else self._host.__dlpack__(copy=copy)
+        if _lib.METAL:
+            raise BufferError(_lib._NO_HANDOFF)
         if copy:
             raise BufferError("device Frames are exported without a copy only (copy=True asked)")
         if dl_device is not None and tuple(dl_device) != self.__dlpack_device__():
@@ -275,6 +279,8 @@ class Frames:
     def __cuda_array_interface__(self) -> dict:
         if self._dev is None:
             raise AttributeError("host Frames have no __cuda_array_interface__ (use __array__ / numpy())")
+        if _lib.METAL:
+            raise AttributeError(_lib._NO_HANDOFF)
         self._check()
         return self._dev.__cuda_array_interface__
 

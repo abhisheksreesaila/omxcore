@@ -421,3 +421,135 @@ def test_a_root_of_slash_is_refused(native, tmp_path):
     os.symlink("/", tmp_path / "slash")
     for p in ("/", tmp_path / "slash"):
         refused(native, p, "root folder")
+
+
+# F-277: the data files are read side by side; these pin what that must not change
+
+def many_files(snap, root, parts, change=None):
+    """The snapshot's data as `parts` files; `change[i](table)` makes file i's table, or returns bytes to write as they are."""
+    (src,) = sorted((snap / "data").rglob("*.parquet"))
+    t = pq.read_table(src)
+    out = root / "data" / "chunk-000"
+    out.mkdir(parents=True, exist_ok=True)
+    cut = [t.num_rows * i // parts for i in range(parts + 1)]
+    for i in range(parts):
+        s = t.slice(cut[i], cut[i + 1] - cut[i])
+        s = change[i](s) if change and i in change else s
+        p = out / f"file-{i:03d}.parquet"
+        p.write_bytes(s) if isinstance(s, bytes) else pq.write_table(s, p)
+    return t
+
+
+def set_col(name, f):
+    return lambda s: s.set_column(s.column_names.index(name), name, pa.array(f(s.column(name).to_pylist()), s.schema.field(name).type))
+
+
+def same_frames(native, root, t):
+    ds = native.Dataset(root)
+    try:
+        fr = ds.table("frames")
+        assert fr.num_rows == t.num_rows
+        for c in ("index", "episode_index", "frame_index", "timestamp"):
+            assert fr.column(c).to_pylist() == t.column(c).to_pylist(), c
+        for c in ("action", "observation.state"):
+            assert np.array_equal(np.asarray(fr.column(c).combine_chunks().flatten()),
+                                  np.asarray(t.column(c).combine_chunks().flatten(), np.float32)), c
+    finally:
+        ds.close()
+
+
+def test_many_files_keep_their_order(native, snap, tmp_path):
+    """More files than one wave holds, each a few rows: every row is there, in the files' order."""
+    root = make(snap, tmp_path / "many", data=False)
+    same_frames(native, root, many_files(snap, root, 2 * (os.cpu_count() or 8) + 7))
+
+
+def test_large_row_groups_in_several_files(native, snap, tmp_path):
+    """Row groups over the size that is decoded on several threads (32,768 values), while the files are read side by side."""
+    root = make(snap, tmp_path / "large", data=False)
+    t = many_files(snap, root, 3)
+    for p in (root / "data" / "chunk-000").glob("*.parquet"):
+        md = pq.ParquetFile(p).metadata.row_group(0)
+        assert max(md.column(c).num_values for c in range(md.num_columns)) >= 32_768
+    same_frames(native, root, t)
+
+
+@pytest.mark.parametrize("change, first, words", [
+    ({1: lambda s: b"not a parquet file", 3: lambda s: b"nor is this"}, 1, ()),
+    ({1: lambda s: s.drop_columns(["frame_index"]), 2: lambda s: b"not a parquet file"}, 1, ("has no column `frame_index`",)),
+    ({1: lambda s: b"not a parquet file", 2: lambda s: s.drop_columns(["frame_index"])}, 1, ()),
+])
+def test_the_first_bad_file_in_order_is_named(native, snap, tmp_path, change, first, words):
+    root = make(snap, tmp_path / "bad", data=False)
+    many_files(snap, root, 6, change)
+    for _ in range(5):                                   # whichever thread finishes first
+        ds = native.Dataset(root)
+        try:
+            with pytest.raises(native.EngineError) as e:
+                ds.table("frames")
+        finally:
+            ds.close()
+        for w in ("OMX_E_FORMAT", f"file-{first:03d}.parquet") + words:
+            assert w in str(e.value), (w, str(e.value))
+        assert not any(f"file-{i:03d}.parquet" in str(e.value) for i in range(6) if i != first), str(e.value)
+
+
+def test_a_later_data_file_linked_outside_is_refused(native, snap, tmp_path):
+    root = make(snap, tmp_path / "in", data=False)
+    many_files(snap, root, 6)
+    p = root / "data" / "chunk-000" / "file-004.parquet"
+    p.rename(tmp_path / "outside.parquet")
+    p.symlink_to(tmp_path / "outside.parquet")
+    with pytest.raises(native.EngineError) as e:
+        native.Dataset(root).table("frames")
+    assert "OMX_E_FORMAT" in str(e.value) and "file-004.parquet" in str(e.value)
+
+
+def test_the_first_of_two_links_outside_is_named_among_many_files(native, snap, tmp_path):
+    """Enough files that their paths are checked on several threads, the two bad ones on different ones (F-284)."""
+    root = make(snap, tmp_path / "in", data=False)
+    many_files(snap, root, 80)
+    for i in (37, 70):
+        p = root / "data" / "chunk-000" / f"file-{i:03d}.parquet"
+        p.rename(tmp_path / f"outside-{i}.parquet")
+        p.symlink_to(tmp_path / f"outside-{i}.parquet")
+    for _ in range(5):
+        with pytest.raises(native.EngineError) as e:
+            native.Dataset(root)
+        assert "OMX_E_FORMAT" in str(e.value) and "file-037.parquet" in str(e.value) and "file-070" not in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("name, f, words", [
+    ("episode_index", lambda v: [-1] + v[1:], "names episode -1"),
+    ("episode_index", lambda v: [None] + v[1:], "has no episode_index"),
+    ("timestamp", lambda v: v[:5] + [None] + v[6:], "has timestamp NULL"),
+    ("timestamp", lambda v: v[:5] + [float("nan")] + v[6:], "has timestamp nan"),
+    ("timestamp", lambda v: v[:5] + [float("inf")] + v[6:], "has timestamp inf"),
+    ("timestamp", lambda v: v[:5] + [float("-inf")] + v[6:], "has timestamp -inf"),
+])
+def test_a_bad_frame_row_is_refused(native, snap, tmp_path, name, f, words):
+    root = make(snap, tmp_path / "row", data=False)
+    many_files(snap, root, 2, {0: set_col(name, f)})
+    refused_frames(native, root, "frames row " + ("5" if name == "timestamp" else "0"), words)
+
+
+def edit_episodes(root, name, f):
+    (p,) = sorted((root / "meta" / "episodes").rglob("*.parquet"))
+    t = set_col(name, f)(pq.read_table(p))
+    p.unlink()                                           # a hard link to the cache's file: never written through
+    pq.write_table(t, p)
+
+
+@pytest.mark.parametrize("start, said", [(None, "NULL"), (float("nan"), "nan"), (float("inf"), "inf")])
+def test_an_episode_without_a_video_start_is_refused(native, snap, tmp_path, start, said):
+    root = make(snap, tmp_path / "start")
+    edit_episodes(root, f"videos/{TOP}/from_timestamp", lambda v: v[:3] + [start] + v[4:])
+    refused_frames(native, root, "(episode 3)", f"names a `{TOP}.file` with `{TOP}.ts` {said}")
+
+
+def test_an_episode_without_a_camera_file(native, snap, tmp_path):
+    root = make(snap, tmp_path / "file")
+    edit_episodes(root, f"videos/{TOP}/file_index", lambda v: v[:3] + [None] + v[4:])
+    fr = native.Dataset(root).table("frames")
+    ep, f, ts = (fr.column(c).to_pylist() for c in ("episode_index", TOP + ".file", TOP + ".ts"))
+    assert {(e == 3, a is None, b is None) for e, a, b in zip(ep, f, ts)} == {(False, False, False), (True, True, False)}

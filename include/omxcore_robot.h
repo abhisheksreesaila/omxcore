@@ -108,7 +108,8 @@ void       omx_vec_free(omx_vec *h);
  * dense: an id with no rows is simply never an answer. If the index records a normalised embedder
  * (omx_vec_set_embedder), a row whose squared length is off 1 by more than 2e-3 is refused (OMX_E_ARG) and nothing
  * is added. Without a normalised embedder the values are not checked: a row holding a NaN or an infinity is
- * accepted, its scores are NaN and it is never an answer (nor is a group whose mean it makes NaN). Adding rows
+ * accepted. A score of NaN or -infinity is never an answer, +infinity ranks first (as in SQL); the other rows of its
+ * group still answer, but the group has no mean and never answers by OMX_VEC_GROUP_MEAN. Adding rows
  * unbuilds the index: call omx_vec_build again before searching. */
 omx_status omx_vec_add_rows(omx_vec *h, const float *vectors, int64_t n, const int64_t *groups);
 
@@ -133,8 +134,8 @@ int32_t omx_vec_on_gpu(const omx_vec *h);   /* 1 when the last build uploaded th
  * out_q[dim]. n >= 1 group ids, each 0 .. omx_vec_groups(h) - 1. Needs omx_vec_build. */
 omx_status omx_vec_group_vector(omx_vec *h, const int64_t *groups, int64_t n, float *out_q);
 
-/* The exact top k (1 .. OMX_VEC_MAX_K), best first; ties go to the lower id, a NaN score or a group without usable
- * rows is never an answer.
+/* The exact top k (1 .. OMX_VEC_MAX_K), best first; ties go to the lower id. A score of NaN or -infinity, a group with
+ * no rows, and by OMX_VEC_GROUP_MEAN a group with a broken row are never answers.
  *   q, q_len     the query, q_len must equal the index's dim (cosine similarity when rows and q are unit length)
  *   unit         OMX_VEC_ROWS / OMX_VEC_GROUP_MAX / OMX_VEC_GROUP_MEAN (the group units need group ids)
  *   keep         optional filter bitmap (NULL: everything), Arrow layout: id i is kept when bit (i % 8) of byte
@@ -315,7 +316,8 @@ omx_status omx_asof_windows(const omx_result *source, const omx_result *anchors,
  * the dataset's folder with links resolved (OMX_E_FORMAT; the file itself may be a link), the files readable (OMX_E_IO),
  * a decoder that can run (OMX_E_NO_GPU: neither NVDEC nor a CPU decoder plugin), dst_bytes, and the device memory the call holds at its peak (the output, plus the largest file's
  * batch when the rows span several files; sized from info.json, or the first file when it states no size) against 90% of
- * the GPU's free memory, as omx_video_frames does (OMX_E_BUDGET: ask for fewer frames a call). An episode or camera the
+ * the GPU's free memory, as omx_video_frames does (OMX_E_BUDGET: ask for fewer frames a call; a Mac and a process without a GPU decode
+ * straight into `dst` and need none). After an error `dst` holds anything. An episode or camera the
  * dataset does not have is OMX_E_ARG; an episode row that names no video file for the camera OMX_E_FORMAT. */
 omx_status omx_dataset_frames(omx_dataset *d, const char *camera, const int64_t *episodes, const double *times, int64_t n,
                               uint8_t *dst, int64_t dst_bytes);
@@ -769,7 +771,7 @@ omx_status omx_plugin_call_end(void *token);
 typedef struct omx_loader omx_loader;
 typedef struct omx_batch  omx_batch;
 
-#define OMX_LOADER_DEVICE_AUTO 0   /* 0 so memset(&opts, 0, sizeof(opts)) selects GPU when usable, else CPU */
+#define OMX_LOADER_DEVICE_AUTO 0   /* 0 so memset(&opts, 0, sizeof(opts)) selects the GPU when usable (the CPU on a Mac: faster there), else the CPU */
 #define OMX_LOADER_DEVICE_CPU  1
 #define OMX_LOADER_DEVICE_GPU  2
 

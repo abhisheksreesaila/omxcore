@@ -25,7 +25,9 @@ LAYERS = {
     "video/decoder": 3.5,             # F-240: the one decode path, over nvdec or a decoder plugin
     "video/nvdec": 3,
     "video/plan": 2.5,                # the plan every decoder runs (over mp4's sample table)
-    "video/mp4": 2, "video/convert": 2, "video/av1": 2.25,   # av1 parses the sequence header out of mp4's sample entry (F-240)
+    "video/colour": 2.4,              # the colour a stream states (F-240, F-253): AV1 sequence headers, H.264 / HEVC parameter sets
+    "video/av1": 2.25, "video/h26x": 2.25, "video/bits": 1.5,
+    "video/mp4": 2, "video/convert": 2,
     "plugins": 1,
     "json": 0, "trust": 0,
     "errors": -1,                     # below everything: every robot module raises through it

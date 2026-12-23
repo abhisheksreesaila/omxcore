@@ -41,6 +41,14 @@ def run(probe, sql, path, params=(), device="cpu", expect_error=False):
     return out
 
 
+def run_any(probe, sql, path, q, device):
+    """The rows, or the error's message."""
+    try:
+        return run(probe, sql, path, [q], device)["rows"]
+    except AssertionError as e:
+        return str(e)
+
+
 def values(out):
     rows = []
     for r in out["rows"]:
@@ -277,3 +285,85 @@ def test_a_second_per_group_query_answers_the_same(probe, pool, device):
     p = subprocess.run(cmd + ["--repeat", "3", sql, f"t={pool['path']}"], capture_output=True)
     again = json.loads(p.stdout.decode("utf-8"))
     assert values(again) == values(once)
+
+
+# ---- F-273: the WHERE of a nearest-k query runs on the GPU when its table is attached there -----------------------------------------
+
+BIG = 300_011                                            # past the GPU filter's 262,144 rows, and not a whole number of bitmap words
+
+
+@pytest.fixture(scope="module")
+def big(tmp_path_factory):
+    import datetime
+    from decimal import Decimal
+    rng = np.random.default_rng(5)
+    vecs = rng.integers(-9, 10, size=(BIG, 4)).astype(np.float32)
+    n10 = rng.random(BIG) < 0.1
+    day0 = datetime.date(2020, 1, 1)
+    t = pa.table({
+        "id": pa.array(np.arange(BIG), pa.int64()),
+        "g": pa.array(np.arange(BIG) // 50, pa.int64()),
+        "i": pa.array(rng.integers(-50, 50, BIG), pa.int64(), mask=n10),
+        "huge": pa.array(rng.integers(3 * 10**9, 4 * 10**9, BIG), pa.int64()),
+        "m": pa.array([Decimal(int(x)) / 100 for x in rng.integers(-5000, 5000, BIG)], pa.decimal128(9, 2)),
+        "day": pa.array([day0 + datetime.timedelta(days=int(x)) for x in rng.integers(0, 900, BIG)], pa.date32()),
+        "word": pa.array(np.array(["aloha", "koch", "so100", "Koch"])[rng.integers(0, 4, BIG)], mask=n10),
+        "f": pa.array(rng.random(BIG)),
+        "v": pa.array([None if r % 101 == 3 else x for r, x in enumerate(vecs.tolist())], pa.list_(pa.float32()))})
+    path = tmp_path_factory.mktemp("vecbig") / "big.parquet"
+    pq.write_table(t, path)
+    con = oracle_connection()
+    con.execute(f"CREATE TABLE t AS SELECT * FROM read_parquet('{path}')")
+    return dict(path=path, con=con)
+
+
+BIG_WHERE = [                                            # (condition, runs on the GPU: None when it does not matter)
+    ("i = 7", True), ("i < 0 AND m >= 1.25", True), ("i IS NULL OR id >= 299990", True), ("i IS NOT NULL AND NOT (i % 3 = 0)", True),
+    ("day BETWEEN DATE '2020-03-01' AND DATE '2020-03-09'", True), ("word = 'koch'", None), ("word IN ('aloha', 'so100') AND i > 45", None),
+    ("f < 0.001", False), ("id = 300010", True), ("id < 0", True), ("id >= 0", True)]
+
+
+@pytest.mark.parametrize("where,on_gpu", BIG_WHERE)
+def test_a_where_on_the_gpu_keeps_the_rows_duckdb_keeps(probe, big, where, on_gpu):  # noqa: F811
+    q = np.array([3, -1, 2, 5], dtype=np.float32)
+    want = [list(r) for r in big["con"].execute(
+        f"SELECT id, list_dot_product(v, $1::FLOAT[]) AS s FROM t WHERE ({where}) AND v IS NOT NULL ORDER BY s DESC, id LIMIT 300", [q.tolist()]).fetchall()]
+    kept = big["con"].execute(f"SELECT count(*) FROM t WHERE ({where}) AND v IS NOT NULL").fetchone()[0]
+    for device in DEVICES:
+        out = run(probe, f"SELECT id, dot(v, ?) AS s FROM t WHERE {where} ORDER BY s DESC LIMIT 300", big["path"], [q], device)
+        same_rows(values(out), want)
+        assert any(f"{kept:,} of {BIG:,} rows searchable" in n for n in out["notes"]), out["notes"]
+        ran = [n for n in out["notes"] if n.startswith("filter: ran on the ")]
+        assert len(ran) == 1 and not any(n.startswith("filter: device") for n in out["notes"]), out["notes"]
+        if device != "attach":
+            assert "on the CPU" in ran[0]
+        elif on_gpu is not None:
+            assert ("on the GPU" in ran[0]) == on_gpu, ran
+
+
+@pytest.mark.skipif(not HAS_GPU, reason="needs a GPU")
+def test_a_where_on_the_gpu_in_the_group_units_and_past_int64(probe, big):  # noqa: F811
+    q = np.array([3, -1, 2, 5], dtype=np.float32)
+    for sql in ("SELECT g, max(dot(v, ?)) AS s FROM t WHERE i = 7 GROUP BY g ORDER BY s DESC LIMIT 40",
+                "SELECT g, dot(mean_by(v, g), ?) AS s FROM t WHERE i > 20 ORDER BY s DESC LIMIT 40"):
+        cpu, gpu = (run(probe, sql, big["path"], [q], d) for d in ("cpu", "attach"))
+        assert any("filter: ran on the GPU" in n for n in gpu["notes"])
+        same_rows(values(gpu), values(cpu))
+    sql = "SELECT id FROM t WHERE huge * huge > 5 ORDER BY dot(v, ?) DESC LIMIT 3"
+    cpu, gpu = (run(probe, sql, big["path"], [q], d, expect_error=True)["error"] for d in ("cpu", "attach"))
+    assert cpu == gpu, "a value past 64 bits is the same error on both"
+    for first in ("id < 0", "id = 5", "i = 7", "id >= 0 AND i > 48"):          # only rows an earlier AND ruled out overflow: the CPU has the last word
+        sql = f"SELECT id FROM t WHERE {first} AND huge * id * 10000 > 5 ORDER BY dot(v, ?) DESC LIMIT 3"
+        cpu, gpu = (run_any(probe, sql, big["path"], q, d) for d in ("cpu", "attach"))
+        assert cpu == gpu, first
+
+
+@pytest.mark.skipif(not HAS_GPU, reason="needs a GPU")
+def test_explain_says_where_the_filter_runs(probe, big, pool):  # noqa: F811
+    """On the GPU only for a table that is attached and large enough; the run's note agrees."""
+    may = "on the GPU when its programs run the condition"
+    for data, cond, device, gpu in ((big, "i = 7", "attach", True), (big, "i = 7", "gpu", False), (big, "i = 7", "cpu", False), (pool, "w = 7", "attach", False)):
+        q = [np.ones(4 if data is big else D, dtype=np.float32)]
+        sql = f"SELECT id FROM t WHERE {cond} ORDER BY dot(v, ?) DESC LIMIT 3"
+        assert (may in run(probe, "EXPLAIN " + sql, data["path"], q, device)["explain"]) == gpu, (cond, device)
+        assert any("filter: ran on the GPU" in n for n in run(probe, sql, data["path"], q, device)["notes"]) == gpu, (cond, device)

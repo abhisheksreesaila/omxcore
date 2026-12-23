@@ -1,6 +1,6 @@
 # Image path for model serving: is it worth building?
 
-Status: draft (written by Claude 2026-12-22 because F-259 crossed the 15% line in one cell; waits for the owner)
+Status: draft (written by Claude 2026-12-22 because F-259 crossed the 15% line in one cell; step 1 approved by the owner 2026-12-22, steps 2 and 3 are not)
 
 ## What F-259 found (docs/bench/serving/2026-12-22-vlm-ttft.md)
 - Decode + resize is 17.4% of time to first token for 12-megapixel pictures with one request at a time; 0.6% to 6.3% in the other eight cells (medians). The p95 at 8 clients is 27.8% for those pictures.
@@ -18,6 +18,6 @@ Saves at least half of the measured decode + resize time at p95 against MAX's ow
 ## Con
 Steps 1 and 2 may end with "nothing to build". That is the likely outcome for ordinary pictures.
 
-## Open for the owner
-1. A100 or H100 for step 1: yes or no?
-2. Does any product here serve phone-size photos to a model? If not, this can stop at step 1.
+## The owner's answers (2026-12-22)
+1. A100 for step 1: yes. Running as colab-lab job 15, the same harness and settings as the L4 run.
+2. Products here will send phone-size photos to a model: yes. So the phone-size rows decide, and step 2 follows if they are 15% or more under load.

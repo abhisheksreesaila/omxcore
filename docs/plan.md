@@ -437,7 +437,7 @@ Engine, likely real:
 - [ ] mojo `test_jobs`: "the cancels reached running jobs (2)": a cancel race that 48 cores expose
 Tests that assume the home machine:
 - [ ] test_mx_robot `test_ctrl_c_mid_decode_leaves_nothing`: the decode finishes before the signal on a fast GPU; `test_malformed_npy_vectors_are_refused_never_crash` (4): the refusal message differs (read the run's xml)
-- [ ] first, rerun the suites at current main: this list is from 4ef251f, before omxcore 1.0 (`tests/test_f056_step3c.py`, once listed here, no longer exists)
+- [ ] first, rerun the suites at current main (the owner said yes to a G4 on 2026-12-22; colab-lab job 16, with the dataset in place and the card's smallest decode sizes printed): this list is from 4ef251f, before omxcore 1.0 (`tests/test_f056_step3c.py`, once listed here, no longer exists)
 - [ ] test_robot_arrow_import `test_null_vector_rows_count_their_zeros_against_the_budget` (2): `LLVM ERROR: pthread_create failed` with 8 pytest workers x 48 cores: the runtime's thread count per process, or skip under a thread cap
 - [ ] test_robot_embed (12) and robot.Dataset.embed's docstring: they need the lerobot/svla_so100_pickplace snapshot and the `meancolor` test plugin installed; they fail on setup instead of skipping when either is missing
 
@@ -484,13 +484,61 @@ Brief: docs/briefs/robotics-gpu-v2.md · Needs: F-191, F-231 · Touches: mojo/cl
 - [ ] `mx serve [--mcp | --socket PATH]` keeps `Catalog`, `ViewCache`, `DeviceTable`, `MomentIndex`, and open `Dataset` decoder pools resident in process & GPU memory across JSON-RPC / MCP tool calls (`sql`, `explain`, `schema`, `robot_describe`, `robot_search`, `robot_decode`, `evict`)
 - [ ] bounded by `--gpu-budget` with LRU eviction of resident `DeviceTable`s; zero Python dependencies; repeat GPU SQL and vector searches skip the ~200 ms cold context + upload cost
 
-## F-253 Apple `VideoToolbox` hardware decoder plugin (`plugins/videotoolbox/`) [todo]
-Brief: docs/briefs/robotics-gpu-v2.md; docs/briefs/data-plane-proofs.md item 4a (approved 2026-12-21) · Needs: F-240 · Touches: new plugins/videotoolbox/ · Runs on the M4 over SSH (the pixi `robotics` env is linux-64 only: the Mac needs its own)
-- [ ] the codecs the M4's hardware decodes are checked on the machine (VTIsHardwareDecodeSupported), not assumed; pictures go back as host planes under today's contract
-- [ ] `ds.decode` and the loader use it on the M4; F-232's decode cases rerun on the M4, the host hand-off stated beside the numbers
-- [ ] first slice, before the plugin (touches mojo/omxcore/robot/video/convert.mojo, decoder.mojo): the YUV to RGB kernels write on Metal. They build pointers from integers with no address space, which Metal treats as thread-private and drops silently (docs/lessons.md 2026-10-25); a test on the M4 with known planes proves the bytes arrive, NVIDIA results unchanged
-- [ ] same slice: H.264 / HEVC colour (matrix, range) reaches a plugin's conversion. `stream_colour` (av1.mojo) reads AV1 only, so a full-range or BT.709 H.264 file would convert with the defaults
-- [ ] C / Objective-C `omx_decoder` plugin over `VTDecompressionSession` (AV1, H.264, HEVC) for macOS arm64: within 3/255 of NVDEC on all three codecs, and of `dav1d` on AV1 (it decodes nothing else)
+## F-253 Apple `VideoToolbox` hardware decoder plugin (`plugins/videotoolbox/`) [done 2026-12-23, Neon PASS]
+Brief: docs/briefs/robotics-gpu-v2.md; docs/briefs/data-plane-proofs.md item 4a (approved 2026-12-21) · Needs: F-240 · Touches: new plugins/videotoolbox/, mojo/omxcore/robot/video/ · Run on the M4 over SSH
+- [x] the codecs the M4's hardware decodes are checked on the machine (macOS 27.2: H.264, HEVC and AV1 yes, VP9 no); pictures go back as host planes under today's contract
+- [x] first slice: the YUV to RGB kernels write on Metal. Before: 9,189 of 9,216 bytes wrong; now equal to the CPU (`mojo/tests/test_convert_kernels.mojo`); NVIDIA's frames unchanged
+- [x] same slice: H.264 / HEVC colour (matrix, range) reaches a plugin's conversion (`video/h26x.mojo`, `video/colour.mojo`), checked in four matrix and range combinations
+- [x] the plugin over `VTDecompressionSession`: 96 SO-100 AV1 frames differ from NVDEC's in 0 of 88,473,600 bytes; H.264 and HEVC equal the standard's formula (`tests/test_videotoolbox.py`, 20 tests on the M4)
+- [x] `ds.decode` and the loader use it on the M4 (host frames from `decode`; the loader converts and resizes on `metal:0`)
+- [x] F-232's decode cases on the M4, the host hand-off stated: docs/bench/robotics/decode-mac.md. Ahead of PyAV on SO-100 (sparse about 8 to 12 times), behind it on all three LIBERO cases: F-279
+- [x] Neon's review (2026-12-23, NEEDS WORK), findings fixed: 16 packets out before the first picture made `send` fail (test on the plugin's own table, failing before); `.torch()` of a bfloat16 batch keeps its type; DLPack says Metal, not CUDA; the upload buffer is no larger than the call or the budget allows; a failed call waits for conversions already started; a failing flush is reported; a leak on a retried open. Found while fixing: an embedder on a Mac was offered Metal addresses in a field documented as CUDA's; it gets host frames now. Second round: the upload buffer keeps to the caller's own budget, not only the engine's, and shrinks when a later call has less room. Left as is: a file that starts with undecodable leading pictures says "frames were not produced", not the decoder's own error
+- found on the way: a Mac library built without `--target-accelerator metal:N` holds an empty Metal library and says nothing (Mojo 1.1): vector search and video failed at the first call. `scripts/gpu_target.sh` now sets it and `scripts/check_capi_symbols.py` refuses such a build. CI already passed the flag and no Mac wheel was published, so only local builds had it. F-248's H.264 tests held one keyframe a file, so they never tested a seek; fixed.
+
+## F-280 on a Mac, GPU calls from two threads crash or return wrong bytes [done 2026-12-23; Neon: one last callback path, fixed] (found 2026-12-23 while measuring F-279)
+Needs: F-253 · Touches: mojo/omxcore/gpu_turn.mojo, robot/loader.mojo, mojo/capi/libomxcore.mojo, docs/c-api.md
+Evidence (M4, macOS 27.2): two `omx_video` handles decoding on two threads end in a segfault inside Metal, every time. A Mojo program without our engine does it too (scripts/repro/metal_threads.mojo: upload, download, compare, each thread with its own `DeviceContext()`): with 4 threads 12, 255 and 826 of about 16,000 round trips came back wrong without an error, one more run crashed; with one lock around them 0. The same program on an RTX 3090: 0. So MAX's Metal device cannot be shared by threads, while docs/c-api.md promises that different handles work from different threads. The loader has a thread of its own, so a loader beside `ds.decode` is enough.
+- [x] a test first (tests/test_gpu_threads.py): videos, vector searches, a loader and `decode` from four threads, every answer equal to the one-thread answer. On the M4 all three mixes crashed before, all pass now
+- [x] one lock for the process, macOS only: C API calls that may touch the GPU take it (an SQL query with device CPU does not), and the loader's thread while it makes a batch. GPU calls therefore take turns on a Mac
+- [x] one-thread speed on the M4: the decode race's ten rows within 5% of before or faster (sparse SO-100 varies by 40% between its own runs: 991 ms before, 1,289 and 928 after)
+- [x] the small program kept for new Mojo versions, the rule in docs/c-api.md. Not covered: Mojo code that calls the engine from threads of its own (`with gpu_turn():` is there for it). Not reported to Modular: needs the owner's yes
+- [x] Neon's review (2026-12-23, NEEDS WORK), findings fixed: five calls that also reach the GPU were not covered; the lock was held while a plugin's callback ran and while waiting for a plugin's lock, which can hang (two tests, both hung on the M4 before): it is now put down there (`gpu_turn_down`), so callbacks may wait for other threads; a small leak on a failing batch
+
+## F-281 GPU vector search from several threads can return wrong rows, on NVIDIA too [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-280's test; old: since GPU search was built, F-225, so released versions have it)
+Touches: mojo/omxcore/vector.mojo, scripts/check_list_lifetimes.py
+Evidence (RTX 3090): two indexes searched on two threads beside a loader and a decoder: 4 of 5 processes got a wrong top 10 within seconds, no error (index 2 answered with index 1's best score). One thread: never seen, 860,000 searches.
+Cause: the top-k's rounds replace their buffers (`kernel(cs.unsafe_ptr()); cs = ns^`). Mojo frees a value at its last use, here while the arguments are built: before the kernel is queued. One thread gets away with it; with two, the other is handed the memory and queues its writes first.
+- [x] the buffers live until the kernel is queued: 0 of 60 processes wrong, the failing mix among them
+- [x] the lifetime check (scripts/check_list_lifetimes.py) knows this shape; it found no other place in the engine
+- [x] Neon's review (2026-12-23, NEEDS WORK), findings fixed: the check missed three variants (address in a variable, a branch that returns in between, a keyword argument of the same name); two buffers freed on entry to an `except` branch, before the wait for the GPU in it (decoder.mojo, gpu.mojo `_res_stage`). The check does not see that last shape: name the buffer after the wait (`_ = out^`)
+
+## F-279 on a Mac, small pictures decode slower than on its CPU [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-253's race)
+Needs: F-253 · Touches: plugins/videotoolbox/, mojo/omxcore/robot/video/decoder.mojo · LIBERO (256 x 256) on the M4, engine on the GPU against PyAV on the CPU: about 5,700 against 7,600 frames/s dense, 2,700 against 3,200 sparse, 830 against 3,300 on 37 files of 4 frames each
+- [x] where a call's time goes, measured before anything is changed (M4, 2026-12-23). One session at a time is the limit: the plugin alone gives 10,752 LIBERO pictures/s with 1 session, 16,789 with 2, 20,683 with 4, 24,038 with 8 (SO-100: 5,416, 9,538, 12,960, 15,505). Opening a session takes 3.2 ms (closing 0.4), so 37 files cost about 130 ms before a picture, three times PyAV's whole call; with every session already open the 37 files take 64 ms, PyAV 41
+- [x] several plugin sessions side by side, each fed by its own thread, one design with F-275 (several threads for NVDEC's driver calls); on a Mac only the decoding runs beside each other, the Metal work stays one at a time (F-280); frames equal to today's. Built as threads that each take the next file (or part of one of at least 64 rows, 8 in a loader) and decode it whole; no thread of the pool, whose workers must not wait for the Mac's GPU turn. NVDEC keeps its one thread until the L4's measurement (F-275)
+- [x] a session is taken over by the next file of the same codec and size instead of opened again (`VTDecompressionSessionCanAcceptFormatDescription`; NVDEC does it since F-263)
+- [x] at least PyAV's speed on the three cases, or the reason it cannot be, published
+- [x] the loader is no slower (M4, numpy out, 8 sessions against 1, same bytes): SO-100 in order 427 against 422 frames/s, shuffled 429 / 371; LIBERO in order 1,558 / 1,426, shuffled 1,074 / 750. Decoding is not its limit in order: the float frames are
+- Left: dense SO-100 gives 5,900 of the media engine's 15,500 pictures/s: the uploads take turns on Metal, about 2.7 ms for 16 pictures. See F-282
+
+## F-282 on a Mac, copying pictures to and from the GPU takes longer than decoding them [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-279)
+Needs: F-279 · Touches: mojo/omxcore/robot/video/{decoder,convert}.mojo, dataset.mojo, loader.mojo, mojo/capi/libomxcore.mojo
+- [x] measured first (M4, 2026-12-23, 16 pictures of 640 x 480): copy up 0.47 ms, conversions on the GPU 1.47, finished frames back down 5.3; the same conversions on one CPU thread 6.6
+- [x] frames for host memory (`ds.decode` on a Mac, `omx_dataset_frames`) are converted by the decoding threads, straight into the caller's memory: nothing goes to the GPU. The CPU conversion does 16 pixels at a time (6.6 -> 2.3 ms, same bytes, every platform)
+- [x] host frames, before F-279 -> with it -> now (trial runs, frames/s): sparse LIBERO 2,256 -> 5,456 -> 11,574; dense LIBERO 3,906 -> 5,870 -> 17,854; 37 files 769 -> 3,332 -> 10,664; sparse SO-100 900 -> 1,819 -> 5,613; dense SO-100 1,715 -> 1,919 -> 10,667. Every byte equal to the GPU's
+- [x] a loader on the CPU decodes side by side as well, and `device="auto"` is the CPU on a Mac (frames/s, GPU -> CPU, shuffled): SO-100 429 -> 786 to 901, LIBERO 1,035 -> 4,292 to 5,070; resized to 224, LIBERO 1,111 -> 3,252 and SO-100 1,269 -> 1,187, the one case 7% slower
+- [x] the CPU loader also splits a batch of one file (Neon's finding: it never got a loader's part size). M4, frames/s, this morning's GPU loader -> now, same bytes: SO-100 in order 422 -> 1,675, shuffled 371 -> 1,436; LIBERO in order 1,426 -> 6,178, shuffled 750 -> 4,482
+- [x] frames for the CPU never go to an NVDEC session: a CPU loader's batch over an AV1 file (dav1d) and an H.264 one (NVDEC only) passed NVDEC a host address (Neon; found before it was released)
+- [x] the published race (quiet M4, engine d5e7927c, docs/bench/robotics/decode-mac.md), host frames/s against PyAV: 12,171 / 3,183, 17,831 / 7,118, 10,780 / 3,291, 6,117 / 114, 10,843 / 1,459
+- Left: a process's first call on small files is still slower than PyAV's: F-283
+- Left: frames asked for on Metal are now slower than frames on the host (dense LIBERO 10,900 against 17,900): F-262
+
+## F-283 on a Mac, a process's first decode call is slower than PyAV's on small files [done 2026-12-23, Neon PASS] (found 2026-12-23 by F-282's race)
+Needs: F-282 · Touches: mojo/omxcore/robot/video/decoder.mojo, mojo/capi/libomxcore.mojo
+- [x] measured by phase (M4). The first guess, sessions opened one after another, was wrong: a session opens in 0.5 ms and 16 at once take 6.5 ms against 7.7. The time was a Metal device context (15 to 27 ms) made for frames that never go to the GPU, and Apple's own start-up, 37 ms inside a process's first `VTDecompressionSessionCreate`
+- [x] frames for host memory create no Metal context. Making it found a crash: `return DeviceContext(...) if c else f()` in Mojo returns a freed context (docs/lessons.md)
+- [x] first call, before -> now, against PyAV (published, engine 44383cb0): dense LIBERO 124 -> 109 ms (84), 37 files 108 -> 96 (59); the other three cases were already faster than PyAV's. Every later call is faster than PyAV in all five cases
+- [x] the reason it stays behind, published: the 37 ms are Apple's, once per process; a software decoder has no such start
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.
@@ -2557,7 +2605,7 @@ Neon's review: the footer had no `column_orders`, so by the Parquet spec other r
 
 ## F-267 the site and README tests follow the pages of 2026-12-19 [done] (found 2026-12-22 in a full suite run)
 Needs: none · Touches: README.md, docs/site/, tests/test_site_benchmarks.py
-- [x] the deck link (front page, README) and the positioning link (README) are back: 139713a's message does not mention dropping them (the owner may still say it was meant)
+- [x] the deck link (front page, README) and the positioning link (README) stay out: 139713a dropped them on purpose (the owner, 2026-12-22); the story page still links both. Put back for a few hours before that answer; the tests now follow
 - [x] the two benchmark tests read the archived October page, which js/bench.js draws; the current page (its own script since 2026-12-11) says how busy the machines were (docs/bench/2026-11-12-night/summary.md)
 - [x] dist/omxcore-1.0.0 (2026-12-16) lacks the newest C function: rebuilt, `test_wheel_packaging.py` passes
 
@@ -2584,17 +2632,22 @@ Evidence (docs/bench/robotics/decode.md): the L4 decodes 32,228 LIBERO pictures/
 - [x] the loader area on an L4 with this engine (docs/bench/robotics/loader.md): ahead in 4 of 4, LIBERO shuffled 4,459 -> 10,409 frames/s, no case slower
 - [x] review PASS of the final code and texts (Neon, 2026-12-23; its wording notes taken)
 
-## F-275 decoders sometimes land on half of the card's engines [todo] (found 2026-12-23 by F-269's L4 runs)
-Needs: F-269 · Touches: mojo/omxcore/robot/video/decoder.mojo, dataset.mojo
-Evidence (L4, mojo/tools/decode_side.mojo): dense LIBERO takes 17 ms, or 34, what two of four engines give, and stays so while the decoders live. 2 of 12 fresh processes had it, 0 of 12 openings one after another in one process; in the first sweep, with other numbers of sessions opened and closed in between, most of the LIBERO runs (many files) did and none of the 12 SO-100 runs (one file). The whole-flow race's LIBERO decode: 1,266 to 2,340 ms. The driver places a session and its interface has no choice of engine. Not the reopening itself, as first thought.
-- [ ] find what decides it (load on the card at that moment, order and timing of creation), then either avoid it or notice an uneven spread and make the slow decoders again
-- [ ] 20 fresh processes within 15% of each other
+## F-275 the L4 decodes many small pictures at half speed in some spells [done 2026-12-23: a finding, no engine change] (found 2026-12-23 by F-269's L4 runs; first title: decoders land on half of the engines)
+Needs: F-269 · Touches: mojo/omxcore/robot/video/decoder.mojo, nvdec.mojo, dataset.mojo
+Evidence: dense LIBERO takes 17 ms or 34 (decode_side; 2 of 12 fresh processes); the loader's LIBERO epochs 406 to 854 ms within one process, shuffled 711 to 949; the whole-flow race's LIBERO decode 1,266 to 2,340 ms. SO-100 (pictures 4.7x larger) and the one-engine 3090 stay steady.
+First explanation refuted (2026-12-23, L4, mojo/tools/nvdec_spread.mojo, 6 processes a setting): decoders are not tied to an engine. Which pairs slow each other down changes from minute to minute with the same decoders. 8 LIBERO decoders together take 2.3x one alone (2.0 is perfect), 16 take 4.8x at best, and in slow spells 12.5x to 18x. Per picture that is 23 us at best and 60 to 90 us in a slow spell. SO-100 needs about 59 us a picture anyway, which would hide such a cost.
+- [x] what a picture waits for (2026-12-23, L4, 12 vCPUs, every driver call timed beside the clocks; 8 processes): not the clocks, which stay at their maximum (2,040 MHz compute, 1,770 video) in slow spells too. The card waits for us: one CPU thread makes every driver call, and at 22 us a picture 19 to 20 are those calls (decode 8, map 6, launch 4, wait 1.4). In a slow spell (2 of the 4 processes with 16 decoders; none of the 4 with 8) each call takes about twice as long, the time between calls grows as well, and the card is about 35% busy instead of over 90%. Why that thread runs slower then is not known (a shared host is one guess)
+- [x] driver calls from several threads, measured first in the probe (2026-12-23, L4, 12 vCPUs, mojo/tools/nvdec_threads.mojo, 6 processes x 25 rounds): **worse, so not built**. us a picture, median and 90th percentile, with 1 / 2 / 4 / 8 threads: 8 decoders 22 (29) / 22 (41) / 24 (33) / 31 (33); 16 decoders 24 (29) / 23 (45) / 32 (38) / 31 (33). One thread is the steadiest: 7 to 9% of its rounds over 30 us, against 31 to 63%. The driver seems to take turns among threads anyway
+- NOT met: 20 fresh processes within 15%, and F-276's 23,166 frames/s median. Slow spells of the CPU thread remain, cause unknown (a shared host is a guess that only a machine of one's own can test). Published in docs/bench/robotics/README.md
 
-## F-276 the loader decodes several batches at once [todo] (found 2026-12-23 by F-269's loader race)
-Needs: F-269 · Touches: mojo/omxcore/robot/loader.mojo
-Evidence (docs/bench/robotics/loader.md, L4): a batch of 32 from one file runs on one of four engines: LIBERO in order 11,583 frames/s where the card decodes 32,223 pictures, SO-100 3,911 of 11,200. The loader already works up to 3 batches ahead, one after another.
-- [ ] the batches ahead are decoded together, within `gpu_budget`; same batches, same order, same memory rule
-- [ ] the loader area on an L4: LIBERO and SO-100 in order at least twice today's, none slower; a one-engine card no slower
+## F-276 the loader uses all of the card's decoders [done 2026-12-23, Neon PASS; one speed target missed, published] (found 2026-12-23 by F-269's loader race)
+Needs: F-269 · Touches: mojo/omxcore/robot/loader.mojo, dataset.mojo, video/decoder.mojo
+Evidence (L4, engine 92afa1a): a batch of 32 from one file runs on one of four engines: LIBERO in order 11,583 frames/s where the card decodes 32,223 pictures, SO-100 3,911 of 11,200. The loader already works up to 3 batches ahead, one after another.
+- [x] built differently from the first title (several batches at once): one batch is split into parts of 8 rows over the engines; same batches, same order, the budget counts the extra decoders; cameras share them. Part size swept on an L4: 8 as fast as 4, larger slower
+- [x] an epoch over many files no longer reopens them: 36 files x 4 parts passed the limit of 128 open files, now 512. First guess refuted: keeping 4, 8, 12 or 16 decoders made no real difference
+- [x] SO-100 in order at least double on an L4: 3,911 -> 8,974 frames/s; none slower (LIBERO shuffled 10,409 -> 11,518, SO-100 shuffled 2,324 -> 5,586)
+- [ ] LIBERO in order at least double on an L4: NOT met, 11,583 -> 14,621 (1.3x). Its nine epochs in one process took 406 to 854 ms; the best is double, the median is not. The probe (loader_probe, same card and hour, 3 processes) held 409 to 425 ms. See F-275
+- [x] a one-engine card no slower: RTX 3090, loader_probe, 92afa1a against 16bdf85, 3 processes each, turn about: all four cases within 1%, every epoch steady
 
 ## F-270 GPU vector search at least as fast as torch, and filters that save time [done 2026-12-22, review PASS] (found 2026-12-22 by F-232's full search race on an L4)
 Needs: F-225 · Touches: mojo/omxcore/vector.mojo, vecsql.mojo
@@ -2606,24 +2659,60 @@ Evidence (docs/bench/robotics/search.md, ms, k 10): 10M x 64 without a filter 13
 - [x] (L4: 0.7x to 2.0x) the index build is timed by phase and within 2x of torch's setup, answers unchanged. So far (3090, add + build, 1M x 768): about 3.1 -> 0.79 s against torch's 0.31; 3M x 64 0.54 -> 0.22 against 0.08 (copy and group means on every core, means bit for bit as before; the host copy for CPU search is most of what is left)
 - [x] answers exactly as before (test_vector, test_robot_search_native, test_f245_vectors); F-232's search area on an L4 again (docs/bench/robotics/search-gpu.md): ahead of torch in 20 of 28, within 5% in 6. NOT met in 2: 1M x 64, k = 100, 20% and 16% slower. The floor's size rule was measured on the 3090 and the L4 would switch earlier; left so, it is 0.2 ms and the cards disagree. FAISS's lead with few rows passing is its prebuilt index a filter
 
-## F-273 nearest-k in SQL: the WHERE costs more than the search [todo] (found 2026-12-22 by F-270's L4 rerun)
-Needs: F-270 · Touches: mojo/omxcore/vecsql.mojo
+## F-273 nearest-k in SQL: the WHERE costs more than the search [done 2026-12-23, Neon PASS; the 1.5x target met from 1M rows, not on 30k] (found 2026-12-22 by F-270's L4 rerun)
+Needs: F-270 · Touches: mojo/omxcore/{vecsql,rows,planner}.mojo
 Evidence (L4, 10M x 64, k 10, 50% filter, docs/bench/robotics/search-gpu.md): 23.0 ms through SQL, 9.8 for the same bitmap handed to the index. `_keep_from_where` runs the filter on the CPU, a byte a row, then packs it to bits, for every query.
-- [ ] measure the parts (filter, packing, upload); then the filter runs where the vectors are when its columns are on the card, or the CPU path writes bits directly
-- [ ] answers as before; SQL within 1.5x of the native call in every filtered case of F-232's search area
+- [x] measured (3090, 10M rows, 50% kept, table attached): a zeroed byte a row 0.7 ms, the filter on the CPU 3.1, packing to bits 1.1 to 1.7, search and upload 3.4
+- [x] the filter runs on the GPU when the search does, the table is attached (`DeviceTable`) with 262,144 rows or more, and the condition is one the GPU programs run (integers, decimals, dates, NULL tests; not floats): 5.5 -> 0.7 ms, whole query 8.3 to 9.1 -> 4.1 to 4.2. Otherwise the CPU kernel writes bits, no bytes; no measurable gain there. EXPLAIN and the notes say where it ran
+- [x] answers as before: 11 conditions on 300,011 rows against DuckDB on the CPU, the GPU and an attached table; the group units; the overflow error
+- [x] Neon's review: after an overflow on the GPU the CPU filters again and has the last word (both gave the same error in every query tried); a cancelled job stops before the filter; EXPLAIN looks at the table actually attached
+- [x] SQL against the native call on an L4 (2026-12-23, search-gpu.md): 0.71 to 1.12 times in the 12 filtered cases on 1M and 10M rows (23.0 -> 7.9 ms in the one that started this). NOT met in the 4 on the 30k pool: 2.2 to 3.6 times, 0.23 to 0.54 ms, what parsing, planning and filtering cost at any size. Published, not chased
 
-## F-274 a row search hides good rows of a group that has one broken vector [todo] (found 2026-12-22 by F-270's tests; old behaviour)
+## F-274 a row search hides good rows of a group that has one broken vector [done 2026-12-23; review: the fix sound on every path, its docs and test findings fixed] (found 2026-12-22 by F-270's tests; old behaviour)
 Needs: none · Touches: mojo/omxcore/vector.mojo
 A NaN or infinite value in one row makes its group's mean unusable, and `VectorIndex.search` then leaves out every row of that group in a ROW search too (`present` is applied to rows); SQL over the same table does not. By group mean it is right; by row, only the NaN row should go.
-- [ ] rows and best-row-per-group searches answer with the good rows, CPU and GPU, equal to SQL; by group mean unchanged
+- [x] rows and best-row-per-group searches answer with the good rows, CPU and GPU, equal to SQL; by group mean unchanged
+Fixed 2026-12-23: the "has a usable mean" bitmap now filters searches by group mean only. Kept on purpose: a score of +infinity ranks first, as SQL documents; the C header and docs/c-api.md said such a row never answers and are corrected.
 
-## F-271 small SQL queries against Polars [todo] (found 2026-12-22 by F-232's full SQL race on a Colab L4 VM)
-Needs: none · Touches: to be found by the first check
+## F-271 small SQL queries against Polars [done 2026-12-23, Neon's findings fixed] (found 2026-12-22 by F-232's full SQL race on a Colab L4 VM)
+Needs: none · Touches: mojo/omxcore/{kernels/_fpenv,sql,frame}.mojo, mojo/tests/test_small_sorts.mojo
 Evidence (docs/bench/robotics/sql.md, ms): behind Polars in 7 of 20, all under 3 ms: SO-100 episodes_per_task 0.32 against 0.09, long_episodes 0.44 / 0.28, moment_lookup 0.39 / 0.30; LIBERO frames_in_window 2.67 / 2.24, per_task_aggregates 1.89 / 1.15, long_episodes 0.57 / 0.31, moment_lookup 1.09 / 0.55. Ahead of DuckDB in all 20.
-- [ ] the harness records the device the engine picked (it ran on AUTO) and what `open` loads
-- [ ] first measure how much is fixed cost per statement (parse, plan, result handover) and how much is the scan; Polars' side is expressions with no SQL to parse, say how much that explains
-- [ ] the fix is general, not for these queries (the random SQL suite no slower)
-- [ ] rerun: no case behind Polars by more than 10%, or the rest explained
+- [x] the harness records the device the engine picked (it ran on AUTO; the CPU in every case: the scans and aggregates because the tables are under the 1,000,000 rows where AUTO takes the GPU, the two joins because a join runs on the CPU at any size) and what `open` loads: ours left the frames on disk, the others loaded them; now it counts that load too, which is a loss (F-277)
+- [x] first measure how much is fixed cost per statement (3090 PC, 12 cores): 50 to 70 us, of which parsing about 10; Polars' side has no SQL to parse, that is all it explains. The rest was three costs of ours, each in every query:
+  - `par` started its tasks without a worker count, so Mojo woke 24 workers for a pool of 12: 240 us a call instead of 40, for two tasks too. `SELECT count(*)` on 273,465 rows took 372 us on 24 threads and 154 on one
+  - `lower_ascii` built a new string a character at a time for every column name compared: about a quarter of long_episodes
+  - ordering 20 rows went through a radix sort with 65,536 counters a pass: another quarter
+- [x] the fix is general (same PC, CPU, SF1, medians of 3 interleaved rounds): 50 random queries 14% faster on geometric mean (sum 369 -> 357 ms), TPC-H's 22 8% (270 -> 253 ms). None slower by more than 10% once repeated; the worst, r27, about 3% on its median, with a better best case
+- [x] here, ms before -> after (Polars): SO-100 episodes_per_task 0.147 -> 0.094 (0.051), long_episodes 0.205 -> 0.074 (0.117), moment_lookup 0.165 -> 0.104 (0.129); LIBERO frames_in_window 1.08 -> 0.90 (1.36), per_task_aggregates 0.76 -> 0.54 (0.81), long_episodes 0.26 -> 0.11 (0.13), moment_lookup 0.45 -> 0.22 (0.19). Still behind on two: episodes_per_task on 50 rows, where the statement's fixed cost is as large as Polars' whole query, and moment_lookup by about 0.03 ms
+- [x] rerun on an L4 (2026-12-23, sql.md, three runs): behind Polars in 2 of 20, was 7: SO-100 episodes_per_task 0.196 against 0.095 ms (50 rows: a statement's fixed cost) and LIBERO per_task_aggregates by 9%. Ahead of DuckDB in all 20
+
+## F-277 loading a LeRobot dataset of many files into memory [done 2026-12-23, Neon's findings fixed; the L4 showed the rest: F-284] (found 2026-12-23 by F-271: the race's `open` rows did not count our load of the frames)
+Needs: none · Touches: mojo/omxcore/robot/readers/lerobot.mojo, mojo/omxcore/parquet.mojo
+Evidence (3090 PC): LIBERO, 377 data files, 273,465 rows: `omx_dataset_open` 21 ms, 362 with the first query on `frames`. Polars loads the three tables in 97 ms, DuckDB in 112. `_read_all` reads one file after another.
+- [x] the files are read side by side, two a core at a time; the first file in order names the error, every file still goes through the trust check
+- [x] an episode is looked up once a run of rows, the video columns are written in place, a row group under 32,768 values is decoded without waking other threads
+- [x] LIBERO loaded at least as fast as Polars on the same machine: 362 -> 91 ms (3090 PC). SO-100 (one file) 20 -> 16
+- [x] files read side by side hold at most 512 MiB on disk together (Neon: 24 large ones at once would all be in memory)
+- [x] tests: more files than a wave, row groups over 32,768 values, two bad files in one wave (the first is named), a link outside, episode -1, NULL episode, timestamp, video start and camera file
+- [x] sql.md's `open` rows from the harness that counts the whole load (L4, 6 cores): LIBERO 233 ms against Polars 111 and DuckDB 194, SO-100 46 / 23 / 38. A loss: F-284
+
+## F-278 vector elements in SQL: no rows with the vector in the first column, a crash beside a vector aggregate [done; Neon PASS] (found 2026-12-23 while checking F-277's tables; both old, since F-245)
+Needs: none · Touches: mojo/omxcore/vecsql.mojo, tests/test_f245_vectors.py
+Evidence: `SELECT action[1] FROM frames` gave 0 rows and no error on every LeRobot dataset whose first column is `action` or `observation.state` (LIBERO, SO-100): a table's row count is its first column's, and the working copy kept VECTOR columns empty. `SELECT avg(v) FROM t WHERE v[1] > 0` ended the process: the elements were read from that copy, which has no vectors.
+- [x] the copy keeps a VECTOR column's rows and NULL flags; seven queries give the same answers with the vector first as with it last, and a table of only a vector answers
+- [x] a statement with a vector aggregate reads `v[i]`, `length(v)` ... from the real table before any copy is made; WHERE, GROUP BY and a second aggregate beside `avg(v)` checked against numpy
+- [x] both datasets read back whole through SQL: 19,631 and 273,465 rows
+- note: an element used as a subscript (`v[length(v)]`) is refused, with an unclear message
+
+## F-284 vector columns were read a value at a time [done 2026-12-23, Neon PASS; the L4's own number comes with the next job there] (found 2026-12-23 by F-277's L4 rerun)
+Needs: F-277 · Touches: mojo/omxcore/parquet.mojo, mojo/omxcore/robot/readers/lerobot.mojo
+Evidence: loading LIBERO on an L4 233 ms, Polars 111. The same at home held to 6 cores: 121 against 58. 230 of 250 ms of CPU were the two vector columns, 55 ns a value.
+- [x] a page of whole rows, all as long and with no NULL, float32 or float64, is read in one go; any other page value by value, as before, which also names every error. All 377 files on one thread 230 -> 35 ms. Any Parquet file with an embedding column gains, not only robot data
+- [x] opening checks the data files' paths side by side (19 of its 20 ms), and the frames' checks scan first and go row by row only when something is wrong; no check dropped
+- [x] LIBERO loaded, fresh processes, medians of 3: on 12 cores 54 ms (Polars 98, DuckDB 115), on 6 cores 57 (59, 174); SO-100 12.5 (26, 24) and 11.5 (16.5, 22)
+- [x] tests against pyarrow: 32 shapes (dictionary, plain, both in one column, page versions, float64, NaN and infinities, NULL rows between whole pages), and the row an error names in the middle of a file
+- [x] `open_lerobot` itself refuses data files without a `timestamp` (Neon: only `open_dataset` did, so a direct Mojo caller read past the columns; `mx` was never exposed)
+- [ ] on an L4 again with the next job there
 
 ## F-272 the search race on 100 hours of real robot data [todo] (split from F-232, 2026-12-22)
 Needs: F-270 · Touches: scripts/bench/robotics/search.py, the pool builder · today's real pool is 8.3 hours (29,124 moments); every larger pool is random vectors
@@ -2638,9 +2727,9 @@ Brief: docs/briefs/data-plane-proofs.md item 3 · Needs: F-258 (or a card other 
 - [ ] stop line: if omxcore trails Sirius by more than 25% (geometric mean), the write-up says the kernels are the problem
 - [ ] a section in docs/bench/STATUS.md beside the DuckDB one; the README headline adds GPU engines only for what was measured
 
-## F-262 decoder frames that stay on the device, on Apple [todo]
-Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: include/omxcore_robot.h (decoder section), mojo/omxcore/robot/video/decoder.mojo, plugins/videotoolbox/, docs/c-api.md
-- [ ] the `omx_decoder` contract reads pictures a plugin leaves in device memory (`on_device = 1`, refused today); NVDEC and dav1d unchanged (their tests pass as before)
-- [ ] the VideoToolbox plugin hands IOSurface-backed frames to the Metal kernels; whether a host copy remains (the SQL Metal path and MAX's DeviceContext are separate today) is measured and written down as a finding
-- [ ] 4b timed against 4a (F-253's host hand-off) on the same files
-- [ ] stop line: if Apple needs a copy NVIDIA does not, that is published, not hidden
+## F-262 decoder frames that stay on the device, on Apple [done 2026-12-23: a finding, no engine code; the stop line]
+Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: docs/c-api.md, scripts/repro/metal_memory/
+- [x] the finding: **Apple needs a copy NVIDIA does not.** MAX refuses a Metal buffer it did not make (`Invalid source buffer`, given our own shared MTLBuffer by its GPU address), and `map_to_host` is a copy both ways: 5.3 ms for 14.7 MB, against 1.5 ms for a plain copy up (M4; repro in scripts/repro/metal_memory). A buffer of MAX's own has no address the CPU can write to
+- [x] 4b against 4a on the same files (docs/bench/robotics/decode-mac.md, frames/s, frames on the GPU / in host memory): 9,521 / 12,226, 10,238 / 18,017, 4,766 / 10,876, 4,935 / 6,131, 5,508 / 10,693. So on a Mac host memory is the fast way, and it is a loader's default there
+- Not built, on purpose: reading `on_device = 1` pictures in the decoder contract. Nothing could use it: on Apple MAX refuses the buffer, and NVDEC is built in. Built when a plugin needs it
+- Not built: finished frames converted on the CPU and copied up whole. One copy of 16 SO-100 frames is 1.5 ms against about 2.9 for today's GPU path, so at best 1.7x, only for a program that wants its frames on Metal, and still slower than host frames

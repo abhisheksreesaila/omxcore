@@ -28,6 +28,7 @@ from .holistic import float_key
 from .sqleval import float_bits
 from .kernels._fpenv import core_count, par_n
 from .sqlexec import SqlResult, run_sql
+from .rows import FILTER_ON_GPU, gpu_filter_table
 
 comptime SCORE_COL = "__vec_score"
 comptime RANK_COL = "__vec_rank"
@@ -270,8 +271,9 @@ def _shape(st: SqlStatement, t: SharedTable, params: List[List[Float32]]) raises
 
 
 def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTable, vcol: Int, text: String, planner: P, opts: PlannerOptions,
-                                 mut notes: List[String]) raises -> Tuple[List[UInt8], Int]:
-    """The row bitmap of the rows a search may answer: WHERE (the engine's filter, F-205 flags) and a non-NULL vector (when vcol >= 0). Empty: every row."""
+                                 mut notes: List[String], device: Int = CPU) raises -> Tuple[List[UInt8], Int]:
+    """The row bitmap of the rows a search may answer: WHERE (the engine's filter, F-205 flags) and a non-NULL vector (when vcol >= 0). Empty: every row.
+    `device` GPU: on the card when the table's DeviceTable is attached and the condition is one its programs run (F-273), else the CPU."""
     var n = t.rows()
     var keep = List[UInt8]()
     var valid = t._table[].cols[vcol].validity.copy() if vcol >= 0 else List[UInt8]()
@@ -289,16 +291,22 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
         _ = lower_vector_scalars(mut_cat, fs, text)
         var q = bind_statement(mut_cat, fs^, text)
         q.keep_flags = True
-        var flags = List[UInt8](length=max(n, 1), fill=0)
         var o2 = opts.copy()
-        o2.device = CPU
-        o2.keep_at = Int(flags.unsafe_ptr())
+        o2.device = GPU if device == GPU and gpu_filter_table(t, opts) else CPU
+        var t0 = perf_counter_ns()
+        keep = _zero_words(n)
+        o2.keep_at = Int(keep.unsafe_ptr())
+        o2.keep_bits = True
         var r = run_sql(mut_cat, q, planner, o2)
+        var on_gpu = False
         for nt in r.notes:
-            notes.append("filter: " + nt)
-        var bk = _bits_from_flags(flags, n, valid)
-        _ = flags^
-        return bk^
+            on_gpu = on_gpu or nt == FILTER_ON_GPU
+        for nt in r.notes:
+            if not (nt.startswith("device: ") or nt == FILTER_ON_GPU):
+                notes.append("filter: " + nt)
+        var kept = _and_count(keep, n, valid)
+        notes.append("filter: " + (String(FILTER_ON_GPU) if on_gpu else String("ran on the CPU")) + ", " + String(Float64(perf_counter_ns() - t0) / 1e6) + " ms")
+        return (keep^, kept)
     if len(valid) > 0:
         var kept = _count_bits(valid, n)
         return (valid^, kept)
@@ -307,8 +315,7 @@ def _keep_from_where[P: Planner](catalog: Catalog, st: SqlStatement, t: SharedTa
 
 def where_mask(catalog: Catalog, table: String, where: String, opts: PlannerOptions = PlannerOptions()) raises -> List[UInt8]:
     """F-237: the rows of catalog table `table` where the SQL boolean `where` holds, as a row bitmap (Arrow layout: bit i of byte
-    i // 8; a NULL condition is false), by the engine's own filter (F-205's flags: one byte a row, no row copied), the same path a
-    nearest-k query's WHERE takes."""
+    i // 8; a NULL condition is false), by the engine's own filter on the CPU (no row copied)."""
     var text = "SELECT 1 AS __k FROM \"" + table.replace("\"", "\"\"") + "\" WHERE " + where
     var q = parse_query(text)
     if len(q.stmts) != 1:
@@ -328,14 +335,13 @@ def where_mask(catalog: Catalog, table: String, where: String, opts: PlannerOpti
     _ = lower_vector_scalars(mut_cat, st, text)
     var b = bind_statement(mut_cat, st^, text)
     b.keep_flags = True
-    var flags = List[UInt8](length=n, fill=0)
+    var keep = _zero_words(n)
     var o2 = opts.copy()
     o2.device = CPU
-    o2.keep_at = Int(flags.unsafe_ptr())
+    o2.keep_at = Int(keep.unsafe_ptr())
+    o2.keep_bits = True
     _ = run_sql(mut_cat, b, RulePlanner(), o2)
-    var bk = _bits_from_flags(flags, n, List[UInt8]())
-    _ = flags^
-    return bk[0].copy()
+    return keep^
 
 
 def _count_bits(bits: List[UInt8], n: Int) -> Int:
@@ -348,34 +354,28 @@ def _count_bits(bits: List[UInt8], n: Int) -> Int:
     return c
 
 
-def _bits_from_flags(flags: List[UInt8], n: Int, valid: List[UInt8]) -> Tuple[List[UInt8], Int]:
-    """The filter's flags (a byte a row) as a row bitmap ANDed with the validity, and its count: one pass, a thread per slice of bytes."""
+def _zero_words(n: Int) -> List[UInt8]:
+    """A row bitmap of n bits, all 0, in whole 4-byte words (`PlannerOptions.keep_bits` writes words)."""
+    return List[UInt8](length=max(ceildiv(n, 32), 1) * 4, fill=0)
+
+
+def _and_count(mut keep: List[UInt8], n: Int, valid: List[UInt8]) -> Int:
+    """ANDs the validity (empty: every row has a value) into the bitmap `keep` and counts what is left, a thread per slice of bytes."""
     var nb = (n + 7) // 8
-    var keep = List[UInt8](length=max(nb, 1), fill=0)
-    var tasks = max(1, min(core_count(), nb // 8192))
+    var tasks = max(1, min(core_count(), nb // 65536))
     var cnt = List[Int](length=tasks, fill=0)
-    var f_a = Int(flags.unsafe_ptr())
     var k_a = Int(keep.unsafe_ptr())
     var v_a = Int(valid.unsafe_ptr()) if len(valid) > 0 else 0
     var c_a = Int(cnt.unsafe_ptr())
 
     def work(t: Int) {imm}:
-        var lo = nb * t // tasks
-        var hi = nb * (t + 1) // tasks
-        var fp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=f_a)
         var kp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=k_a)
         var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=v_a)
         var c = 0
-        for b in range(lo, hi):
-            var byte = UInt8(0)
-            var r0 = b * 8
-            for j in range(min(8, n - r0)):
-                if fp[r0 + j] != 0:
-                    byte |= UInt8(1) << UInt8(j)
+        for b in range(nb * t // tasks, nb * (t + 1) // tasks):
             if v_a != 0:
-                byte &= vp[b]
-            kp[b] = byte
-            c += Int(pop_count(byte))
+                kp[b] &= vp[b]
+            c += Int(pop_count(kp[b]))
         UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c_a)[t] = c
 
     if tasks == 1:
@@ -386,9 +386,7 @@ def _bits_from_flags(flags: List[UInt8], n: Int, valid: List[UInt8]) -> Tuple[Li
     for t in range(tasks):
         kept += cnt[t]
     _ = cnt^
-    if nb == 0:
-        keep = List[UInt8]()
-    return (keep^, kept)
+    return kept
 
 
 def _group_layout(t: SharedTable, c: Int) raises -> ArcPointer[GroupLayout]:
@@ -641,7 +639,8 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
     plan.append("  source: table `" + catalog.sources[si].name + "`, " + _commas(t.rows()) + " rows, VECTOR `" + t.name(sh.vcol) + "` of " +
                 String(t.dim(sh.vcol)) + " float32")
     plan.append("  unit: " + unit_text)
-    plan.append("  filter: " + (("WHERE " + st.render(st.where) + " -> a row bitmap by the engine's row filter (F-205 flags, CPU)") if st.where >= 0 else
+    plan.append("  filter: " + (("WHERE " + st.render(st.where) + " -> a row bitmap by the engine's row filter (" +
+                ("on the GPU when its programs run the condition, else the CPU" if dev[0] == GPU and gpu_filter_table(t, opts) else "CPU") + ")") if st.where >= 0 else
                 String("none")) + "; rows with a NULL vector never answer, nor rows whose score is NaN or -inf (a NaN or infinite value in the vector)")
     if dev[0] == GPU:
         plan.append("  search: GPU, VectorIndex kernels (one warp a row, exact top-k by bitonic 2,048-entry tiles); " + dev[1])
@@ -662,7 +661,7 @@ def run_nearest[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: St
         r.device = dev[0]
         r.notes.append("vector: nearest-k on the " + ("GPU" if dev[0] == GPU else "CPU"))
         return r^
-    var kk = _keep_from_where(catalog, st, t, sh.vcol, text, planner, opts, notes)
+    var kk = _keep_from_where(catalog, st, t, sh.vcol, text, planner, opts, notes, dev[0])
     var layout = Optional[ArcPointer[GroupLayout]]()
     if sh.unit != VEC_ROWS:
         layout = _group_layout(t, sh.gcol)
@@ -753,13 +752,16 @@ def _parse_const_idx(st: SqlStatement, e: Int) -> Tuple[Bool, Bool, Int]:
 
 
 def _shadow_without_vecs(t: SharedTable) raises -> Table:
-    """Clones `t`'s non-VECTOR columns (sharing TEXT dictionaries) and keeps VECTOR columns as empty-`vecs` placeholders so `run_sql`
+    """Clones `t`'s non-VECTOR columns (sharing TEXT dictionaries) and keeps VECTOR columns without their `vecs` so `run_sql`
     never touches `vecs` while `bind_statement` still enforces `vector_refusal` on bare `v`."""
     var out = Table()
     for c in range(t.columns()):
         ref sc = t._table[].cols[c]
         if sc.kind == VECTOR:
-            _ = out.add_vector_column(sc.name, sc.dim)
+            var vc = out.add_vector_column(sc.name, sc.dim)      # its rows and NULL flags stay: a table's row count is its first column's
+            out.cols[vc].copy_values_from(sc)
+            out.cols[vc].validity = sc.validity.copy()
+            out.cols[vc].nulls = sc.nulls
         else:
             var oc = out.add_column(sc.name, sc.kind, scale=sc.scale)
             ref dc = out.cols[oc]
@@ -1292,6 +1294,12 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         er.notes.append("vector: element-wise aggregate on CPU")
         return er^
 
+    # `v[i]`, `length(v)`, ... of the rows (F-278): read from the real table before any copy without its vectors is made. `base` is `t` with
+    # those as columns; the aggregates themselves read `t`.
+    var cat0 = catalog.copy()
+    _ = lower_vector_scalars(cat0, st, text)
+    var base = cat0.sources[cat0.find(st.table)].table
+
     # Preserve unaliased SelectItem names before rewriting expressions.
     for k in range(len(st.items)):
         if not st.items[k].star and not st.items[k].has_alias:
@@ -1364,7 +1372,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
 
     # Filter rows via WHERE.
     var notes = List[String]()
-    var kk = _keep_from_where(catalog, st, t, -1, text, planner, opts, notes)
+    var kk = _keep_from_where(cat0, st, base, -1, text, planner, opts, notes)
     var keep = kk[0].copy()
     var n = t.rows()
     var has_keep = len(keep) > 0
@@ -1385,10 +1393,10 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         if rep >= 0:
             rep_to_gid[rep] = 0
     elif len(st.group_by) == 1 and st.exprs[st.group_by[0]].kind == X_COL:
-        var gcol = _resolve_col_single(st, t, st.group_by[0])
-        if t.kind(gcol) == VECTOR:
+        var gcol = _resolve_col_single(st, base, st.group_by[0])
+        if base.kind(gcol) == VECTOR:
             raise _err(st, st.group_by[0], "GROUP BY a VECTOR column is not supported")
-        var lay_arc = _group_layout(t, gcol)
+        var lay_arc = _group_layout(base, gcol)
         ref lay = lay_arc[]
         for g in range(lay.n_groups):
             var grows = List[Int]()
@@ -1406,7 +1414,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
     else:
         # Multi-column or expression GROUP BY: evaluate group keys on kept rows via the SQL engine.
         var gcat = Catalog()
-        var gsh = _shadow_without_vecs(t)
+        var gsh = _shadow_without_vecs(base)
         var gseq = 0
         var rid_nm = _unused_col_name(gsh, gseq, "__vrid_")
         var rid_c = gsh.add_column(rid_nm, INT)
@@ -1424,7 +1432,6 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         ks.items.append(SelectItem(len(ks.exprs) - 1, rid_nm, True, st.table_line, st.table_col))
         for gi in range(len(st.group_by)):
             ks.items.append(SelectItem(st.group_by[gi], "__gk_" + String(gi), True, st.table_line, st.table_col))
-        _ = lower_vector_scalars(gcat, ks, text)
         var kb = bind_statement(gcat, ks^, text)
         var ko = opts.copy()
         ko.device = CPU
@@ -1472,7 +1479,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         res_vecs.append(v_flat^)
 
     # Build the shadow table for the outer SQL execution: `__vrow_id` (`0 .. n-1`) plus one column per `agg(v)[const_int]`.
-    var sh_tbl = _shadow_without_vecs(t)
+    var sh_tbl = _shadow_without_vecs(base)
     var seq = 0
     var row_id_col_name = _unused_col_name(sh_tbl, seq, "__vrow_")
     var rc_idx = sh_tbl.add_column(row_id_col_name, INT)
@@ -1526,7 +1533,6 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
 
     var cat2 = catalog.copy()
     cat2.add_table(catalog.sources[si].name, sh_tbl^.share())
-    _ = lower_vector_scalars(cat2, st, text)
     var bq = bind_statement(cat2, st^, text)
     var o2 = opts.copy()
     o2.device = CPU

@@ -92,10 +92,13 @@ interface when it is native.
   are yours, sized as the header says. A handle is yours until its `omx_*_free`, called once; `omx_*_free(NULL)` does
   nothing.
 - **Threads.** A handle is not locked: use each handle from one thread at a time. Different handles can be used
-  from different threads at once (the C test searches two indexes from two threads). The last error is per thread.
+  from different threads at once (the C test searches two indexes from two threads). The last error is per thread. On a Mac
+  the calls that may use the GPU take turns, because Metal through MAX cannot be shared by threads (F-280). Your
+  callbacks (an embedder, a reader, an Arrow stream) run outside a turn, so they may call the engine or wait for a thread that does.
 - **Integers** are `int64_t` (counts, ids, k, flags); statuses are `int32_t`.
-- **Values** are not checked in an index without a normalised embedder: a row holding NaN or infinity is accepted, its
-  scores are NaN and it is never an answer. With `omx_vec_set_embedder(..., normalized = 1)` every row must have unit
+- **Values** are not checked in an index without a normalised embedder: a row holding NaN or infinity is accepted.
+  A row whose score is NaN or -infinity is never an answer; one that scores +infinity ranks first, as in SQL. Other rows of
+  its group still answer, but the group has no mean and never answers by `OMX_VEC_GROUP_MEAN`. With `omx_vec_set_embedder(..., normalized = 1)` every row must have unit
   length (a NaN row fails that). Record the embedder on the empty index: after rows it is `OMX_E_STATE`.
 - **Unloading.** The per-thread last error is freed by a destructor inside the library: do not `dlclose` it while a
   thread that called it is alive.
@@ -783,7 +786,10 @@ A decoder plugin is codec-level: packets in, 8-bit YUV 4:2:0 pictures out (`omx_
 "How the engine drives a decoder" has the rules). The engine keeps the MP4 file, the seek plan, batching, budgets and the
 YUV -> RGB conversion, so every decoder's frames are the same bytes. `nvdec` is built in; `plugins/dav1d` (AV1 on the CPU,
 `bash plugins/dav1d/build.sh`) is the example plugin, and with it a machine without a GPU decodes (host frames only: the
-`_device` calls are `OMX_E_NO_GPU` there).
+`_device` calls are `OMX_E_NO_GPU` there). `plugins/videotoolbox` (macOS, `bash plugins/videotoolbox/build.sh`) decodes H.264,
+HEVC and AV1 on a Mac's media engine; its pictures go to the GPU through host memory (F-253).
+On a Mac ask for frames in host memory: they are faster than frames on the GPU (M4, 24% to 128% more frames a second),
+because MAX cannot read a Metal buffer it did not make, so frames for the GPU always cost a copy there (F-262).
 
 ```
 omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a GPU, else the first CPU plugin for the codec
@@ -791,7 +797,7 @@ omx_dataset_set_decoder(d, "dav1d");            /* "auto" (default): NVDEC on a 
 omx_dataset_frames(d, cam, eps, ts, n, dst, dst_bytes);
 omx_video *v;
 omx_video_open_with("file.mp4", "auto", &v);    /* omx_video_open stays NVDEC only */
-puts(omx_video_decoder(v));                     /* "nvdec" or "dav1d" */
+puts(omx_video_decoder(v));                     /* "nvdec", "dav1d", "videotoolbox" */
 ```
 
 A plugin's statuses, picture layout, sizes and pitches (U and V of one pitch) are checked, a decoder that yields pictures for

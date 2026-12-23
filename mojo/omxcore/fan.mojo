@@ -55,6 +55,21 @@ def _fan_entry[T: ParTask](arg: Int) abi("C") -> Int:
     return 0
 
 
+def start_thread(entry: def(Int) thin abi("C") -> Int, arg: Int, mut tid: Int) -> Int:
+    """A thread running `entry(arg)` with a stack of FAN_STACK_BYTES; 0, or errno. Join it with `pthread_join(tid, 0)`."""
+    var attr = unsafe_alloc[UInt8](256)
+    for i in range(256):
+        attr[i] = 0
+    _ = external_call["pthread_attr_init", c_int](attr)
+    _ = external_call["pthread_attr_setstacksize", c_int](attr, Int(FAN_STACK_BYTES))
+    var id = Int(0)
+    var rc = external_call["pthread_create", c_int](Pointer(to=id), attr, entry, arg)
+    _ = external_call["pthread_attr_destroy", c_int](attr)
+    attr.free()
+    tid = id
+    return Int(rc)
+
+
 def _cores() -> Int:
     """The cores of a build with pthreads and no pool: sysconf(_SC_NPROCESSORS_ONLN)."""
     comptime if CompilationTarget.is_linux():
@@ -94,6 +109,18 @@ def run_tasks[T: ParTask](task: T, n: Int, threads: Int = 0):
         for i in range(n):
             task.run(i)
     else:
+        run_threads(task, n, threads)
+
+
+def run_threads[T: ParTask](task: T, n: Int, threads: Int = 0):
+    """`run_tasks` on threads of its own (the caller's and new ones) in every build that has threads: for tasks that wait, on a lock or on
+    another device. In the pool they would keep its workers from whoever holds that lock and needs the pool to go on."""
+    if n <= 0:
+        return
+    comptime if SERIAL and not THREADS:
+        for i in range(n):
+            task.run(i)
+    else:
         var workers = max(1, min(n, min(FAN_MAX_THREADS, _cores()) if threads <= 0 else threads))
         if workers == 1:
             for i in range(n):
@@ -103,22 +130,12 @@ def run_tasks[T: ParTask](task: T, n: Int, threads: Int = 0):
         counter[0] = 0
         var fan = unsafe_alloc[_Fan[T]](1)
         fan.unsafe_write(_Fan[T](task.copy(), Int(counter), n))
-        var attr = unsafe_alloc[UInt8](256)
-        for i in range(256):
-            attr[i] = 0
-        _ = external_call["pthread_attr_init", c_int](attr)
-        _ = external_call["pthread_attr_setstacksize", c_int](attr, Int(FAN_STACK_BYTES))
         var tids = unsafe_alloc[Int](workers)
         var started = 0
         for _ in range(workers - 1):                  # the calling thread is the last worker
-            var tid = Int(0)
-            var rc = external_call["pthread_create", c_int](Pointer(to=tid), attr, _fan_entry[T], Int(fan))
-            if rc != 0:
+            if start_thread(_fan_entry[T], Int(fan), tids[started]) != 0:
                 break                                 # no more threads to be had: the rest of the work falls to the ones running
-            tids[started] = tid
             started += 1
-        _ = external_call["pthread_attr_destroy", c_int](attr)
-        attr.free()
         _fan_loop[T](Pointer[_Fan[T], MutUntrackedOrigin](unsafe_from_address=Int(fan)))
         for k in range(started):
             _ = external_call["pthread_join", c_int](tids[k], Int(0))

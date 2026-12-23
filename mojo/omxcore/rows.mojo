@@ -24,7 +24,7 @@ from .frame import text_ranks, _radix_order
 from .job import JobCtl, STAGE_AGGREGATE, STAGE_FINISH, STAGE_SORT, STAGE_WRITE      # F-175
 from .sortspill import SpillSort, run_row_cap, sort_budget_bytes      # F-167
 from .parquet import ParquetWriter, WRITE_BUDGET
-from .query import Program, CPU, MAGIC, SRC_WORDS, CTL_REG, OVERFLOW_MESSAGE, overflow_message, _compact_registers, DT_I64, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_F2I
+from .query import Program, CPU, MAGIC, SRC_WORDS, CTL_REG, overflow_message, _compact_registers, DT_I64, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT, OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_F2I
 from .gpu import DeviceTable, HAS_GPU, gpu_available
 from .kernels.pipeline_gpu import run_filter_mask_gpu, int_word_program_ok, APPLE_GPU, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS
 from .kernels._fpenv import core_count
@@ -139,6 +139,27 @@ def _flags_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: I
     return True
 
 
+def _bits_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP, regs: FP) -> Bool:
+    """F-273: `_flags_hook` into a zeroed bitmap. A block starts at a multiple of VEC rows, so no two threads share a word."""
+    for j in range(nsel):
+        dst[j] = 0
+    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
+    var bits = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ctl[2]))
+    if use_sel:
+        for j in range(nsel):
+            var r = row0 + Int(sel[j])
+            bits[r >> 5] |= UInt32(1) << UInt32(r & 31)
+    else:
+        for j in range(nsel >> 5):
+            bits[(row0 >> 5) + j] = 0xFFFFFFFF
+        for r in range(row0 + (nsel & ~31), row0 + nsel):
+            bits[r >> 5] |= UInt32(1) << UInt32(r & 31)
+    return True
+
+
+
+comptime FILTER_ON_GPU = "ran on the GPU, over the attached DeviceTable's columns"      # a `keep_flags` query's note
+
 
 def _gpu_filter_op_ok(op: Int) -> Bool:
     return (op == OP_LOAD_CONST or op == OP_LOADI or op == OP_IADD or op == OP_ISUB or op == OP_IMUL or op == OP_AND or op == OP_OR or op == OP_NOT or
@@ -155,12 +176,23 @@ def _find_dt_rows(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceTable]
     return None
 
 
+comptime GPU_FILTER_MIN_ROWS = 262_144
+
+
+def gpu_filter_table(t: SharedTable, opts: PlannerOptions) -> Optional[DeviceTable]:
+    """The attached copy of `t` on the device that a GPU filter would read; None when there is none, or `t` is too small for one."""
+    if t.rows() < GPU_FILTER_MIN_ROWS:
+        return None
+    var dt = _find_dt_rows(t, opts)
+    return dt if dt and dt.value().has_device_buffers() else None
+
+
 def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOptions, mask_addr: Int = 0) raises -> Optional[List[UInt32]]:
     """Wave 2C: Evaluates `sp.p.pred` on a GPU-resident table in 1 pass, returning a packed UInt32 bitmask
     (1 bit per row, exact input row order), or None to fall back to CPU."""
     comptime if HAS_GPU:
         var n = chunk.rows()
-        if opts.device == CPU or n < 262_144:
+        if opts.device == CPU or n < GPU_FILTER_MIN_ROWS:
             return None
         ref p = sp.p
         if p.has_float or p.repro or p.pred_reg < 0 or len(p.pred) == 0:
@@ -171,8 +203,8 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
         for i in range(len(p.pred) // 5):
             if not _gpu_filter_op_ok(Int(p.pred[i * 5])):
                 return None
-        var dt_opt = _find_dt_rows(chunk, opts)
-        if not dt_opt or not dt_opt.value().has_device_buffers():
+        var dt_opt = gpu_filter_table(chunk, opts)
+        if not dt_opt:
             return None
         if not gpu_available():
             return None
@@ -261,36 +293,36 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
             _ = d_omask^, d_code^, d_consts^, d_cols^, d_dt^, d_sb^, d_sm^, d_mask^, d_ovf^
             _ = code^, consts^, cols^, dtypes^
             if ovf[0] != 0:
-                if mask_addr != 0:
-                    return None
-                raise Error(overflow_message(p.conv_text()))
+                return None                      # the CPU runs it again and has the last word: its rows, or its error (F-273)
             return mask^
-        except e:
-            var msg = String(e)
-            if msg == OVERFLOW_MESSAGE or msg.startswith("a value could not be converted"):
-                raise e^
+        except:
             return None
     return None
 
 
-def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions) raises:
+def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions) raises -> Bool:
     """F-205: the row query's filter over a plain table (or a Frame's shared rows, unchanged rows only), one flag byte a row at `opts.keep_at`
-    (1: the row passes, a row the Frame's mask hides stays 0). No row is collected, no column is copied."""
+    (1: the row passes, a row the Frame's mask hides stays 0), or one bit with `opts.keep_bits`. No row is collected, no column is copied.
+    True when the GPU ran it."""
     if src.kind == SRC_SCAN or len(src.overlay.delta) > 0 or opts.keep_at == 0:
         raise Error("internal: flags are written for a table, or a Frame with no changed rows")
     var ch = _open_chunks(src, inp.used)
     var chunk = _load_chunk(src, ch, 0)
     var n = chunk.rows()
     if n == 0:
-        return
+        return False
+    opts.job.check()
     var gm = try_gpu_filter_bitmask(chunk, sp, opts, ch.mask_addr)
     if gm:
         var mask = gm.take()
         if ch.mask_addr != 0:
             and_bitmask_bytes(Int(mask.unsafe_ptr()), ch.mask_addr, n, opts.threads)
-        unpack_bitmask_to_flags(Int(mask.unsafe_ptr()), opts.keep_at, n, opts.threads)
+        if opts.keep_bits:
+            _ = external_call["memcpy", Int](opts.keep_at, Int(mask.unsafe_ptr()), 4 * len(mask))
+        else:
+            unpack_bitmask_to_flags(Int(mask.unsafe_ptr()), opts.keep_at, n, opts.threads)
         _ = mask^
-        return
+        return True
     ref p = sp.p
     var run = KernelRun(p, sp.set_bytes, sp.set_meta, chunk, ch.mask_addr)
     var ctl = run.region(4)
@@ -301,11 +333,12 @@ def run_flags(src: SqlSource, inp: _Inputs, sp: SqlProgram, opts: PlannerOptions
     cw[3] = 0
     run.control(ctl)
     opts.job.check()
-    var rc = run.keyed(_flags_hook, 1, 0, n, opts.threads)
+    var rc = run.keyed(_bits_hook, 1, 0, n, opts.threads) if opts.keep_bits else run.keyed(_flags_hook, 1, 0, n, opts.threads)
     if rc == E_OVERFLOW:
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:
         raise Error("the CPU kernel failed with code " + String(rc))
+    return False
 
 
 struct RowChunk(Movable):
@@ -1506,7 +1539,8 @@ def prepare_rows(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, dicts: DictA
 def execute_rows(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOptions, dicts: DictAccess, mut notes: List[String],
                  inp: _Inputs, var stage: RowStage, trust: Bool, fj: Optional[ArcPointer[FusedJoin]] = None, stream: Bool = False) raises -> Table:
     if q.keep_flags:
-        run_flags(src, inp, stage.sp, opts)
+        if run_flags(src, inp, stage.sp, opts):
+            notes.append(FILTER_ON_GPU)
         return Table.empty()
     if plan.top_k > 0:
         return run_topk_rows(src, q, plan, opts, dicts, notes, inp, stage.sp, stage.items, trust, fj)

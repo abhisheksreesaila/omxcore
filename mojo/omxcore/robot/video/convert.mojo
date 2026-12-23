@@ -10,6 +10,8 @@
 The YUV->RGB paths spell out one formula (`_rgb`), and the RGB transform paths share `_rgb_transform_pixel` + `_f32_to_bf16_bits`
 (IEEE-754 RNE `float32 -> bfloat16`; unresized `(px / 255 - mean) / std` is bit-identical to PyTorch, and bilinear resize is within 1 ULP)."""
 from max.gpu import thread_idx, block_idx
+from std.memory import UnsafePointer
+from std.sys import is_apple_gpu
 
 comptime _BLOCK = 256
 comptime DTYPE_F32 = 0
@@ -17,10 +19,14 @@ comptime DTYPE_BF16 = 1
 
 # ---- the conversion kernel ------------------------------------------------------------------------------------------
 
-comptime _BP = Pointer[UInt8, MutUntrackedOrigin]
-comptime _U16P = Pointer[UInt16, MutUntrackedOrigin]
-comptime _I32P = Pointer[Int32, MutUntrackedOrigin]
-comptime _F32P = Pointer[Float32, MutUntrackedOrigin]
+# Memory reached through an address passed as an integer: on an Apple GPU such a pointer must be in the device address space, or its
+# writes vanish without an error (kernels/pipeline_gpu.mojo, F-253); elsewhere, the CPU included, the plain pointer as before.
+comptime _KAS = AddressSpace.GLOBAL if is_apple_gpu() else AddressSpace.GENERIC
+comptime _BP = Pointer[UInt8, MutUntrackedOrigin, address_space=_KAS]
+comptime _HP = UnsafePointer[UInt8, MutUntrackedOrigin]          # host memory
+comptime _U16P = Pointer[UInt16, MutUntrackedOrigin, address_space=_KAS]
+comptime _I32P = Pointer[Int32, MutUntrackedOrigin, address_space=_KAS]
+comptime _F32P = Pointer[Float32, MutUntrackedOrigin, address_space=_KAS]
 
 
 def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int64, w_i: Int64, h_i: Int64,
@@ -73,11 +79,12 @@ def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int
 
 
 @always_inline
-def _rgb(yy: Float32, u: Float32, v: Float32, bt709: Bool, full: Bool) -> Tuple[UInt8, UInt8, UInt8]:
-    """One pixel: luma and centred chroma (u - 128, v - 128) to RGB, truncated (as `nv12_to_rgb_kernel` writes it)."""
-    var r: Float32
-    var g: Float32
-    var b: Float32
+def _rgb[n: Int](yy: SIMD[DType.float32, n], u: SIMD[DType.float32, n], v: SIMD[DType.float32, n], bt709: Bool,
+               full: Bool) -> Tuple[SIMD[DType.uint8, n], SIMD[DType.uint8, n], SIMD[DType.uint8, n]]:
+    """A pixel in each lane: luma and centred chroma (u - 128, v - 128) to RGB, truncated (as `nv12_to_rgb_kernel` writes it)."""
+    var r: SIMD[DType.float32, n]
+    var g: SIMD[DType.float32, n]
+    var b: SIMD[DType.float32, n]
     if full:
         if bt709:
             r = yy + 1.5748 * v
@@ -97,7 +104,7 @@ def _rgb(yy: Float32, u: Float32, v: Float32, bt709: Bool, full: Bool) -> Tuple[
             r = l + 1.596027 * v
             g = l - 0.391762 * u - 0.812968 * v
             b = l + 2.017232 * u
-    return (UInt8(min(max(r, 0.0), 255.0)), UInt8(min(max(g, 0.0), 255.0)), UInt8(min(max(b, 0.0), 255.0)))
+    return (min(max(r, 0.0), 255.0).cast[DType.uint8](), min(max(g, 0.0), 255.0).cast[DType.uint8](), min(max(b, 0.0), 255.0).cast[DType.uint8]())
 
 
 def yuv420_to_rgb_kernel(y_i: Int64, y_pitch_i: Int64, u_i: Int64, v_i: Int64, c_pitch_i: Int64, c_step_i: Int64, dst_i: Int64,
@@ -115,7 +122,7 @@ def yuv420_to_rgb_kernel(y_i: Int64, y_pitch_i: Int64, u_i: Int64, v_i: Int64, c
     var c = (y >> 1) * Int(c_pitch_i) + (x >> 1) * Int(c_step_i)
     var u = Float32(_BP(unsafe_from_address=Int(u_i) + c)[]) - 128.0
     var v = Float32(_BP(unsafe_from_address=Int(v_i) + c)[]) - 128.0
-    var px = _rgb(yy, u, v, bt709_i != 0, full_i != 0)
+    var px = _rgb[1](yy, u, v, bt709_i != 0, full_i != 0)
     var plane = w * h
     var dst = Int(dst_i)
     _BP(unsafe_from_address=dst + i)[] = px[0]
@@ -126,20 +133,59 @@ def yuv420_to_rgb_kernel(y_i: Int64, y_pitch_i: Int64, u_i: Int64, v_i: Int64, c
 def yuv420_to_rgb_cpu(y_addr: Int, y_pitch: Int, u_addr: Int, v_addr: Int, c_pitch: Int, c_step: Int, dst: Int, w: Int, h: Int,
                       bt709: Bool, full: Bool):
     """`yuv420_to_rgb_kernel` on the CPU, row by row (host addresses)."""
+    if full:
+        if bt709:
+            _rgb_rows[True, True](y_addr, y_pitch, u_addr, v_addr, c_pitch, c_step, dst, w, h)
+        else:
+            _rgb_rows[False, True](y_addr, y_pitch, u_addr, v_addr, c_pitch, c_step, dst, w, h)
+    elif bt709:
+        _rgb_rows[True, False](y_addr, y_pitch, u_addr, v_addr, c_pitch, c_step, dst, w, h)
+    else:
+        _rgb_rows[False, False](y_addr, y_pitch, u_addr, v_addr, c_pitch, c_step, dst, w, h)
+
+
+comptime _PX = 16                     # pixels converted at once
+
+
+def _rgb_rows[bt709: Bool, full: Bool](y_addr: Int, y_pitch: Int, u_addr: Int, v_addr: Int, c_pitch: Int, c_step: Int, dst: Int, w: Int, h: Int):
+    """_PX pixels at a time, then the rest of the row one by one: the same arithmetic lane by lane, so the same bytes."""
+    comptime C = _PX // 2
     var plane = w * h
     for y in range(h):
-        var yrow = y_addr + y * y_pitch
-        var crow = (y >> 1) * c_pitch
-        var o = dst + y * w
-        for x in range(w):
-            var yy = Float32(_BP(unsafe_from_address=yrow + x)[])
-            var c = crow + (x >> 1) * c_step
-            var u = Float32(_BP(unsafe_from_address=u_addr + c)[]) - 128.0
-            var v = Float32(_BP(unsafe_from_address=v_addr + c)[]) - 128.0
-            var px = _rgb(yy, u, v, bt709, full)
-            _BP(unsafe_from_address=o + x)[] = px[0]
-            _BP(unsafe_from_address=o + plane + x)[] = px[1]
-            _BP(unsafe_from_address=o + 2 * plane + x)[] = px[2]
+        var yrow = _HP(unsafe_from_address=y_addr + y * y_pitch)
+        var urow = _HP(unsafe_from_address=u_addr + (y >> 1) * c_pitch)
+        var vrow = _HP(unsafe_from_address=v_addr + (y >> 1) * c_pitch)
+        var o = _HP(unsafe_from_address=dst + y * w)
+        var x = 0
+        while x + _PX <= w:
+            var yy = yrow.load[width=_PX](x).cast[DType.float32]()
+            var u: SIMD[DType.uint8, C]
+            var v: SIMD[DType.uint8, C]
+            if c_step == 2 and vrow == urow + 1:                   # NV12
+                var both = urow.load[width=_PX](x).deinterleave()
+                u = both[0]
+                v = both[1]
+            elif c_step == 1:
+                u = urow.load[width=C](x >> 1)
+                v = vrow.load[width=C](x >> 1)
+            else:
+                u = SIMD[DType.uint8, C]()
+                v = SIMD[DType.uint8, C]()
+                for k in range(C):
+                    u[k] = urow[((x >> 1) + k) * c_step]
+                    v[k] = vrow[((x >> 1) + k) * c_step]
+            var px = _rgb[_PX](yy, u.interleave(u).cast[DType.float32]() - 128.0, v.interleave(v).cast[DType.float32]() - 128.0, bt709, full)
+            o.store(x, px[0])
+            o.store(plane + x, px[1])
+            o.store(2 * plane + x, px[2])
+            x += _PX
+        while x < w:
+            var c = (x >> 1) * c_step
+            var px = _rgb[1](yrow[x].cast[DType.float32](), urow[c].cast[DType.float32]() - 128.0, vrow[c].cast[DType.float32]() - 128.0, bt709, full)
+            o[x] = px[0]
+            o[plane + x] = px[1]
+            o[2 * plane + x] = px[2]
+            x += 1
 
 
 # ---- F-251: fused RGB crop + bilinear resize + normalize (uint8 -> float32 / bfloat16 CHW) --------------------------

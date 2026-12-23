@@ -64,7 +64,8 @@ def ieee_denormals():
 
 
 def par[F: def(Int) -> None](f: F, n: Int):
-    """parallelize(f, n) with denormals kept."""
+    """parallelize(f, n) with denormals kept, on at most `core_count()` workers. Without a worker count Mojo wakes one per
+    logical CPU, more than its pool has threads: a call then cost 240 us instead of 40, for two tasks too (F-271)."""
 
     comptime if SERIAL:
         for i in range(n):
@@ -74,7 +75,7 @@ def par[F: def(Int) -> None](f: F, n: Int):
             ieee_denormals()
             f(i)
 
-        parallelize(task, n)
+        parallelize(task, n, max(1, min(n, core_count())))
 
 
 def par_n[F: def(Int) -> None](f: F, n: Int, nthreads: Int):

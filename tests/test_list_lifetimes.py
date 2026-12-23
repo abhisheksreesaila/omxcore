@@ -20,6 +20,18 @@ def test_the_repos_mojo_code_passes():
 
 
 BAD = {
+    "a context returned out of a conditional expression": """
+def host() raises -> DeviceContext:
+    return DeviceContext(api="cpu") if MAC else engine_context()
+""",
+    "a context with a call among its arguments": """
+def run() raises:
+    ctx = DeviceContext(device_id=Int(id)) if gpu else other()
+""",
+    "a context assigned out of one": """
+def run() raises:
+    ctx = pick() if auto else DeviceContext()
+""",
     "a list whose address goes into a call and is never named again": """
 def run() -> Int:
     var xs = List[Int64](length=4, fill=0)
@@ -262,7 +274,53 @@ def run():
 """,
 }
 
+for _name, _call in {"its address held in a variable": """        var p = Int(cs.unsafe_ptr())
+        ctx.enqueue_function[k](p, Int64(8), grid_dim=1)
+""", "its address held in a variable, its length read before the call": """        var p = Int(cs.unsafe_ptr())
+        var n = len(cs)
+        ctx.enqueue_function[k](p, Int64(n), grid_dim=1)
+""", "a branch that returns in between": """        ctx.enqueue_function[k](Int(cs.unsafe_ptr()), grid_dim=1)
+        if tiles == 7:
+            return 0
+""", "a keyword argument named like it in between": """        ctx.enqueue_function[k](Int(cs.unsafe_ptr()), grid_dim=1)
+        helper(cs=1)
+"""}.items():
+    BAD["a buffer replaced after the call that reads it, " + _name + " (F-281)"] = """
+def run():
+    var cs = ctx.enqueue_create_buffer[DType.float32](8)
+    while tiles > 1:
+        var ns = ctx.enqueue_create_buffer[DType.float32](8)
+""" + _call + """        cs = ns^
+    return cs^
+"""
+BAD["a buffer replaced right after the call that reads it (F-281)"] = """
+def run():
+    var cs = ctx.enqueue_create_buffer[DType.float32](8)
+    while tiles > 1:
+        var ns = ctx.enqueue_create_buffer[DType.float32](8)
+        ctx.enqueue_function[k](Int64(Int(cs.unsafe_ptr())),
+            Int64(Int(ns.unsafe_ptr())), grid_dim=1)
+        cs = ns^
+    return cs^
+"""
 GOOD = {
+    "a context out of an if statement": """
+def host() raises -> DeviceContext:
+    if MAC:
+        return DeviceContext(api="cpu")
+    return engine_context()
+""",
+    "a buffer kept until the call that reads it is made, then replaced (F-281)": """
+def run():
+    var cs = ctx.enqueue_create_buffer[DType.float32](8)
+    while tiles > 1:
+        var ns = ctx.enqueue_create_buffer[DType.float32](8)
+        ctx.enqueue_function[k](Int64(Int(cs.unsafe_ptr())),
+            Int64(Int(ns.unsafe_ptr())), grid_dim=1)
+        _ = cs^
+        cs = ns^
+    return cs^
+""",
     "kept alive by `_ = xs^`": """
 def run() -> Int:
     var xs = List[Int64](length=4, fill=0)
@@ -392,7 +450,7 @@ def test_the_check_catches(tmp_path, name):
     f = tmp_path / "bad.mojo"
     f.write_text(BAD[name])
     r = check(f)
-    assert r.returncode == 1 and "is not used afterwards" in r.stdout, (name, r.stdout)
+    assert r.returncode == 1 and ("is not used afterwards" in r.stdout or "is already freed" in r.stdout), (name, r.stdout)
 
 
 @pytest.mark.parametrize("name", list(GOOD))

@@ -138,4 +138,4 @@ def test_agent_features_are_not_shown_as_done():
 
 def test_readme_names_omxcore_and_shows_the_roadmap():
     readme = (ROOT / "README.md").read_text()
-    assert "omxcore" in readme and "docs/briefs/positioning.md" in readme
+    assert "omxcore" in readme

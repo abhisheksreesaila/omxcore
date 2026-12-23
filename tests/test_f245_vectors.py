@@ -316,6 +316,38 @@ def test_sql_group_mean_matches_vector_index_and_reference(probe, vec_pool, robo
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_one_broken_row_leaves_its_groups_other_rows_in_the_index_as_in_sql(probe, vec_pool, robot_mod, tmp_path, device, bad):
+    """F-274: a broken value took every row of its group out of a row search; SQL over the same table kept them."""
+    vecs = vec_pool["vecs"].copy()
+    group = np.asarray(vec_pool["episode"], dtype=np.int64)
+    q = np.array([1, -2, 3, 0, -1, 2, 1, -1, 0, 2, -3, 1], dtype=np.float32)
+    best = int(np.argmax(vecs @ q))
+    broken = next(r for r in range(N) if group[r] == group[best] and r != best)
+    vecs[broken, 0] = bad
+    path = tmp_path / "broken.parquet"
+    pq.write_table(pa.table({"rid": pa.array(range(N), pa.int64()), "episode": group, "v": pa.array(list(vecs), pa.list_(pa.float32(), D))}), path)
+    sql = _decode_rows(_run_probe(probe, "SELECT rid, dot(v, ?) AS s FROM t ORDER BY s DESC LIMIT 20", path, params=[q], device=device))
+    vi = robot_mod.VectorIndex(D)
+    vi.add_rows(vecs, groups=group)
+    vi.build(gpu=(device != "cpu"))
+    at = "cpu" if device == "cpu" else "gpu"
+    ids, scores = vi.search(q, k=20, device=at)
+    by = {u: vi.search(q, k=512, unit=u, device=at) for u in ("group_max", "group_mean")}
+    vi.close()
+    assert ids.tolist() == [r[0] for r in sql]
+    np.testing.assert_array_equal(scores, np.array([r[1] for r in sql], dtype=np.float32))
+    assert best in ids.tolist()[:2]
+    for unit, expr in (("group_max", "max(dot(v, ?))"), ("group_mean", "dot(mean_by(v, episode), ?)")):
+        tail = "GROUP BY episode " if unit == "group_max" else ""
+        want = _decode_rows(_run_probe(probe, f"SELECT episode, {expr} AS s FROM t {tail}ORDER BY s DESC LIMIT 512", path, params=[q], device=device))
+        got = sorted(zip(by[unit][1].tolist(), by[unit][0].tolist()), reverse=True)              # equal scores: the two number groups differently
+        assert got == sorted(((float(np.float32(s)), e) for e, s in want), reverse=True), unit
+        assert (group[best] in by[unit][0].tolist()) == (unit == "group_max"), "one broken row takes the group's mean, not its good rows"
+        assert len(got) == len(set(group.tolist())) - (unit == "group_mean")
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_sql_by_example_scalar_vector_subquery(probe, vec_pool, robot_mod, device):
     """Search-by-example in pure SQL: `(SELECT group_vector(v, episode) FROM t WHERE episode IN (1, 4))` equals
     `VectorIndex.group_vector([1, 4])`."""
@@ -376,6 +408,46 @@ def test_vector_elements_and_row_reductions_match_duckdb(probe, vec_pool, robot_
         {"id": 5, "e1": None, "elast": None, "d": None},
         {"id": 280, "e1": None, "elast": None, "d": None},
     ]
+
+
+def test_a_vector_in_the_first_column_answers_the_same(vec_pool, robot_mod):
+    """A table's row count is its first column's: with the VECTOR first (LeRobot's `action`), v[i] returned no rows and no error."""
+    t = vec_pool["table"]
+    queries = (
+        "SELECT id, v[1] AS a, v[-1] AS b FROM t ORDER BY id",
+        "SELECT id, length(v) AS l, list_sum(v) AS s FROM t WHERE v[2] > 0 ORDER BY id",
+        "SELECT id, v[1 + id % 3] AS a FROM t ORDER BY id",
+        "SELECT episode, avg(v[1]) AS a, max(v[2]) AS b FROM t GROUP BY episode ORDER BY episode",
+        "SELECT episode, avg(v)[1] AS a, count(*) AS n FROM t WHERE v[1] > 0 GROUP BY episode ORDER BY episode",
+        "SELECT a.id, a.v[1] AS x, b.v[2] AS y FROM t a JOIN t b ON a.id = b.id ORDER BY a.id",
+        "SELECT count(*) AS n, min(v[3]) AS m FROM t",
+    )
+    first = t.select(["v"] + [c for c in t.column_names if c != "v"])
+    last = t.select([c for c in t.column_names if c != "v"] + ["v"])
+    for q in queries:
+        want = robot_mod.sql(q, tables={"t": last}).to_pylist()
+        assert len(want) > 0, q
+        assert robot_mod.sql(q, tables={"t": first}).to_pylist() == want, q
+    only = robot_mod.sql("SELECT v[1] AS a FROM t", tables={"t": t.select(["v"])}).to_pylist()
+    assert only == [{"a": None if r in vec_pool["null"] else float(vec_pool["vecs"][r, 0])} for r in range(N)]
+
+
+def test_a_vector_aggregate_beside_vector_elements(vec_pool, robot_mod):
+    """`avg(v)` in one query with `v[i]` in WHERE, GROUP BY or another aggregate: it read the elements from a copy without vectors and crashed."""
+    ids = [r for r in range(N) if r not in vec_pool["null"]]
+    vecs, ep = vec_pool["vecs"], vec_pool["episode"]
+    sql = lambda q: robot_mod.sql(q, tables={"t": vec_pool["table"]}).to_pylist()  # noqa: E731
+    kept = [r for r in ids if vecs[r, 0] > 0]
+    np.testing.assert_allclose(sql("SELECT avg(v) AS a FROM t WHERE v[1] > 0")[0]["a"], vecs[kept].astype(np.float64).mean(axis=0), rtol=0, atol=1e-6)
+    got = sql("SELECT avg(v) AS a, avg(v[1]) AS b, max(length(v)) AS l FROM t")[0]
+    np.testing.assert_allclose(got["a"][0], got["b"], rtol=0, atol=1e-6)
+    assert got["l"] == D
+    rows = sql("SELECT episode, avg(v)[1] AS a, count(*) AS n FROM t WHERE v[1] > 0 GROUP BY episode ORDER BY episode")
+    want = {int(e): [r for r in kept if ep[r] == e] for e in ep[kept]}
+    assert [(r["episode"], r["n"]) for r in rows] == [(e, len(want[e])) for e in sorted(want)]
+    np.testing.assert_allclose([r["a"] for r in rows], [vecs[want[e], 0].astype(np.float64).mean() for e in sorted(want)], rtol=0, atol=1e-6)
+    each = sql("SELECT v[1] AS x, avg(v)[1] AS a FROM t WHERE v[1] IS NOT NULL GROUP BY v[1] ORDER BY x")
+    assert len(each) == len({float(x) for x in vecs[ids, 0]}) and all(abs(r["x"] - r["a"]) < 1e-6 for r in each)
 
 
 def test_vector_aggregates_grouped_and_ungrouped(probe, vec_pool, robot_mod):

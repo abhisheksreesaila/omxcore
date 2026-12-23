@@ -32,12 +32,14 @@ snapshot, in its own repo's blob store; the file that was opened is checked agai
 that resolves to `/` is refused.
 
 """
-from std.os import listdir
+from std.os import listdir, stat
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.memory import Pointer, UnsafePointer
 from std.time import perf_counter_ns
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
 from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
+from std.math import ceildiv
+from ...kernels._fpenv import core_count, par_n, start_pool
 from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
 from ..trust import FileTrust, reword, close_quietly
 from ..dataset import Dataset, _LazyState, frames, frames_at      # frames / frames_at: re-exported (F-233b: the old names keep working)
@@ -187,8 +189,8 @@ def _append_rows(mut dst: Table, src: Table, what: String) raises:
                 dst.cols[c].push(Int64(remap[Int(sv.get(r))]) if valid else 0, valid)
             continue
         if s.kind == VECTOR:
-            d.vecs.extend(s.vecs.copy())
-            d.vecs64.extend(s.vecs64.copy())             # (exact values: read_parquet_exact)
+            d.vecs.extend(Span(s.vecs))
+            d.vecs64.extend(Span(s.vecs64))             # (exact values: read_parquet_exact)
         if len(s.validity) == 0 and len(d.validity) == 0:
             d.append_range_nonnull(s, 0, n)
         else:
@@ -285,14 +287,114 @@ def _has_col_checked(trust: FileTrust, path: String, col: String) raises -> Bool
         raise reword(e, rp, path)
 
 
+comptime WAVE_BYTES = 512 << 20      # files read side by side hold at most this much on disk together: their tables are all in memory at once
+
+
+def _file_bytes(path: String) -> Int:
+    """The size of `path`; 0 when it cannot be asked (reading it says why)."""
+    try:
+        return Int(stat(path).st_size)
+    except:
+        return 0
+
+
+def _wave_end(sizes: List[Int], at: Int, most: Int, budget: Int) -> Int:
+    """Where the wave that starts at file `at` ends: at least one file, at most `most`, and no more than `budget` bytes together."""
+    var end = at + 1
+    var held = sizes[at]
+    while end < len(sizes) and end - at < most and held + sizes[end] <= budget:
+        held += sizes[end]
+        end += 1
+    return end
+
+
+def _check_all(trust: FileTrust, files: List[String]) raises:
+    """`trust.check` for every file, side by side (~50 us each: links resolved from the disk up); the first refused in order is the one named."""
+    var n = len(files)
+    var chunks = min(core_count(), ceildiv(n, 16))
+    if chunks > 1:
+        var bad = List[Bool](length=chunks, fill=False)
+        var bp = Int(bad.unsafe_ptr())
+        var fp = Int(files.unsafe_ptr())
+        var tp = Int(UnsafePointer(to=trust))
+
+        def some(w: Int) {imm}:
+            try:
+                for i in range(n * w // chunks, n * (w + 1) // chunks):
+                    Pointer[FileTrust, MutUntrackedOrigin](unsafe_from_address=tp)[].check(
+                        (Pointer[String, MutUntrackedOrigin](unsafe_from_address=fp) + i)[])
+            except:
+                (Pointer[Bool, MutUntrackedOrigin](unsafe_from_address=bp) + w)[] = True
+
+        start_pool()
+        par_n(some, chunks, chunks)
+        var any = False
+        for w in range(chunks):
+            any = any or bad[w]
+        if not any:
+            return
+    for i in range(n):
+        trust.check(files[i])
+
+
+def _all_finite(col: Column) -> Bool:
+    """Whether a FLOAT column holds no NULL, NaN or infinity."""
+    if len(col.validity) > 0:
+        return False
+    var v = col.view()
+    var worst = Float64(0)                                   # x - x: 0 for a finite number, else NaN, which a sum keeps
+    for i in range(v.rows):
+        var x = v.get_float(i)
+        worst += x - x
+    _ = col.row_count()
+    return worst == 0.0
+
+
 def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool, keep_task_min: Bool = False) raises -> Table:
+    """The rows of `files` in order. Files are read side by side, two a core at a time and
+    `WAVE_BYTES` together at most (F-277: a dataset can be hundreds of small ones);
+    the first file in order that cannot be read or does not fit is the one an error names, as when they were read one by one."""
     var t = Table.empty()
-    for i in range(len(files)):
-        var r = _read_checked(trust, files[i], skip_stats, keep_task_min)
-        if i == 0:
-            t = r.take_table()
+    var n = len(files)
+    var sizes = List[Int](capacity=n)
+    for i in range(n):
+        sizes.append(_file_bytes(files[i]))
+    var at = 0
+    while at < n:
+        var k = _wave_end(sizes, at, 2 * core_count(), WAVE_BYTES) - at
+        var got = List[Optional[Table]]()
+        var errs = List[Optional[Error]]()
+        for _ in range(k):
+            got.append(None)
+            errs.append(None)
+        var gp = Int(got.unsafe_ptr())
+        var ep = Int(errs.unsafe_ptr())
+        var fp = Int(files.unsafe_ptr())
+        var tp = Int(UnsafePointer(to=trust))
+        var first = at
+
+        def read_one(i: Int) {imm}:
+            try:
+                var r = _read_checked(Pointer[FileTrust, MutUntrackedOrigin](unsafe_from_address=tp)[],
+                                      (Pointer[String, MutUntrackedOrigin](unsafe_from_address=fp) + first + i)[], skip_stats, keep_task_min)
+                (Pointer[Optional[Table], MutUntrackedOrigin](unsafe_from_address=gp) + i)[] = r.take_table()
+            except e:
+                (Pointer[Optional[Error], MutUntrackedOrigin](unsafe_from_address=ep) + i)[] = e.copy()
+
+        if k == 1:
+            read_one(0)
         else:
-            _append_rows(t, r.table, "`" + files[i] + "`")
+            start_pool()
+            par_n(read_one, k, min(k, core_count()))
+        for i in range(k):
+            if errs[i]:
+                raise errs[i].value().copy()
+            if at + i == 0:
+                t = got[i].take()
+            else:
+                _append_rows(t, got[i].value(), "`" + files[at + i] + "`")
+                got[i] = None
+        at += k
     return t^
 
 
@@ -404,13 +506,42 @@ def _append_video_columns(ds: Dataset, ep: SharedTable, mut fr: Table, pos: List
         var code_of = List[Int](capacity=ne)
         for r in range(ne):
             code_of.append(fr.add_word(file_c, path_of[r]) if path_of[r].byte_length() > 0 else -1)
+        var whole = True                                 # every row has a file: both columns are written in place, no NULL (F-277)
         for r in range(n):
-            var p = pos[r]
-            if p < 0 or code_of[p] < 0:
-                fr.cols[file_c].push(0, False)
-            else:
-                fr.cols[file_c].push(Int64(code_of[p]), True)
+            if pos[r] < 0 or code_of[pos[r]] < 0:
+                whole = False
+                break
+        if whole:
+            ref col = fr.cols[file_c]
+            var start = col.row_count()
+            var dst = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=col.begin_dense_i64(n))
+            for r in range(n):
+                dst[r] = Int64(code_of[pos[r]])
+            col.finish_dense_i64(start, n)
+        else:
+            for r in range(n):
+                var p = pos[r]
+                if p < 0 or code_of[p] < 0:
+                    fr.cols[file_c].push(0, False)
+                else:
+                    fr.cols[file_c].push(Int64(code_of[p]), True)
         var ts_c = fr.add_column(cam + ".ts", FLOAT)
+        if whole and fts_c >= 0 and tc >= 0 and len(fr.cols[fts_c].validity) == 0:
+            var from_ts = List[Float64](capacity=ne)
+            for r in range(ne):
+                if ep.is_null(tc, r):
+                    whole = False
+                from_ts.append(ep.get_float(tc, r))
+            if whole:
+                ref col = fr.cols[ts_c]
+                var start = col.row_count()
+                var dst = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=col.begin_dense_i64(n))
+                var src = fr.cols[fts_c].view()
+                for r in range(n):
+                    dst[r] = src.get_float(r) + from_ts[pos[r]]
+                _ = fr.cols[fts_c].row_count()
+                fr.cols[ts_c].finish_dense_i64(start, n)
+                continue
         for r in range(n):
             var p = pos[r]
             if p < 0 or fts_c < 0 or fr.is_null(fts_c, r) or tc < 0 or ep.is_null(tc, p):
@@ -449,14 +580,22 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
     var ft = fr.index("timestamp")
     var ne = ep.rows()
     var count = List[Int](length=ne, fill=0)
+    var last = 0
+    var row = -1
+    var fine = _all_finite(fr.cols[ft])                   # (the open refuses a dataset without one)
+    var fev = fr.cols[fe].view()
     for r in range(fr.rows()):
-        if fr.cols[fe].is_null(r):
+        if fev.is_null(r):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " has no episode_index (every frame is in an episode)")
-        var e = Int(fr.cols[fe].get(r))
-        var row = ds._ep_index.get(e, -1)
+        var e = Int(fev.get(r))
+        if r == 0 or e != last:
+            last = e
+            row = ds._ep_index.get(e, -1)
         if row < 0:
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " names episode " + String(e) + ", which its episodes table does not list")
         count[row] += 1
+        if fine:
+            continue
         var ts = Float64(from_bits=UInt64(fr.cols[ft].get(r))) if not fr.cols[ft].is_null(r) else 0.0
         if fr.cols[ft].is_null(r) or not _finite64(ts):
             raise fail(OMX_E_FORMAT, who + "frames row " + String(r) + " (episode " + String(e) + ") has timestamp " +
@@ -471,7 +610,7 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
         var cam = ds.cameras[k]
         var fc = fr.index(cam + ".file")
         var tc = fr.index(cam + ".ts")
-        if fc < 0 or tc < 0:
+        if fc < 0 or tc < 0 or _all_finite(fr.cols[tc]):
             continue
         for r in range(fr.rows()):
             if fr.cols[fc].is_null(r):
@@ -546,14 +685,25 @@ def _lerobot_materialize(ds_addr: Int, mode: Int) raises:
     var fti_c = fr.index("task_index")
     var n = fr.rows()
     var pos = List[Int](capacity=n)
-    for r in range(n):
-        pos.append(-1 if fr.is_null(fe_c, r) else ds._ep_index.get(Int(fr.get(fe_c, r)), -1))
+    var last = Int64(-1)
+    var last_pos = ds._ep_index.get(-1, -1)
+    var fe_col = fr.cols[fe_c].view()
+    for r in range(n):                                   # (an episode's rows lie together: one lookup a run, F-277)
+        if fe_col.is_null(r):
+            pos.append(-1)
+            continue
+        var v = fe_col.get(r)
+        if v != last:
+            last = v
+            last_pos = ds._ep_index.get(Int(v), -1)
+        pos.append(last_pos)
     if lz.state[0] == 0:
         var min_task = List[Int64](length=ne, fill=Int64.MAX)
         if fti_c >= 0 and fr.kind(fti_c) == INT:
+            var ti = fr.cols[fti_c].view()
             for r in range(n):
-                if pos[r] >= 0 and not fr.is_null(fti_c, r):
-                    var v = fr.get(fti_c, r)
+                if pos[r] >= 0 and not ti.is_null(r):
+                    var v = ti.get(r)
                     if v < min_task[pos[r]]:
                         min_task[pos[r]] = v
         var ep_ready = _with_episode_tasks(ep, min_task, lz.task_keys, lz.task_vals)
@@ -840,8 +990,7 @@ def open_lerobot(path: String) raises -> Dataset:
     if len(data_files) == 0:
         raise fail(OMX_E_FORMAT, "`" + root + "` has no data/**/*.parquet")
     ds.data_files = len(data_files)
-    for i in range(len(data_files)):
-        ds.trust.check(data_files[i])
+    _check_all(ds.trust, data_files)
     var f0 = ds.trust.open(data_files[0])
     var rp0 = ds.trust.read_path(f0, data_files[0])
     var fschema_t = Table.empty()
@@ -858,6 +1007,9 @@ def open_lerobot(path: String) raises -> Dataset:
     var fe_c = fschema_t.index("episode_index")
     if fe_c < 0 or fschema_t.kind(fe_c) != INT:
         raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no episode_index (INT)")
+    var ts_c = fschema_t.index("timestamp")
+    if ts_c < 0 or fschema_t.kind(ts_c) != FLOAT:
+        raise fail(OMX_E_FORMAT, "`" + root + "`: the data files have no timestamp (FLOAT: seconds from the episode's start)")
     for k in range(len(ds.cameras)):
         var cam = ds.cameras[k]
         _ = fschema_t.add_column(cam + ".file", TEXT)

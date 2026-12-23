@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import platform
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -68,6 +69,20 @@ def _ver_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(p) for p in v.split("."))
 
 
+def metal_functions(data: bytes) -> list[int]:
+    """How many kernels each Metal library inside `data` holds (a metallib: "MTLB", its size at byte 16, at 24 where its function list
+    starts, which begins with their count)."""
+    counts = []
+    i = data.find(b"MTLB")
+    while i >= 0:
+        if i + 32 <= len(data):
+            size, functions = struct.unpack_from("<QQ", data, i + 16)
+            if 32 <= functions and functions + 4 <= size <= len(data) - i:
+                counts.append(struct.unpack_from("<I", data, i + functions)[0])
+        i = data.find(b"MTLB", i + 4)
+    return counts
+
+
 def check_macho(lib: Path, max_minos: str = "15.0") -> list[str]:
     errors: list[str] = []
     otool_l = subprocess.check_output(["otool", "-l", str(lib)], text=True)
@@ -81,7 +96,11 @@ def check_macho(lib: Path, max_minos: str = "15.0") -> list[str]:
         if _ver_tuple(minos_s) > _ver_tuple(max_minos):
             errors.append(f"Mach-O minos {minos_s} exceeds floor {max_minos}")
 
-    # 2. Heuristic guard against Mojo 1.1.0 macOS arm64 duplicate LLVM switch.table bug (2026-12-16 lesson):
+    # 2. The Metal kernels are really there (F-253: a build without --target-accelerator wrote a Metal library of 0 functions)
+    if 0 in metal_functions(lib.read_bytes()):
+        errors.append("a Metal library inside holds no kernels: build with --target-accelerator (scripts/gpu_target.sh)")
+
+    # 3. Heuristic guard against Mojo 1.1.0 macOS arm64 duplicate LLVM switch.table bug (2026-12-16 lesson):
     #    no adrp into __DATA_CONST.__const (which holds ASLR pointer tables) followed shortly by ldrb/ldrh/ldrsb/ldrsh.
     dc_pages: set[int] = set()
     for blk in otool_l.split("Section\n")[1:]:

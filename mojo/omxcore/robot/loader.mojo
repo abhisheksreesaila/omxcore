@@ -24,6 +24,8 @@ from ..sql import SqlQuery, parse_query, query_files, SET_NONE, EXPLAIN_NONE, lo
 from ..sqlquery import sql
 from ..vecsql import where_mask
 from ..job import SERIAL, THREADS
+from ..gpu_turn import gpu_turn
+from ..fan import start_thread
 from ..kernels._fpenv import start_pool
 from ..gpu import gpu_available, human_bytes
 from ..asof import ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
@@ -31,7 +33,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, engine_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, engine_context, host_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -195,6 +197,11 @@ struct _DecoderPool(DecoderSource, Movable):
     var part_rows: Int           # the fewest rows of a batch worth a decoder of their own (LOADER_PART_ROWS)
     var decoder: String
     var _open: OpenDecoders
+    var _spare: Int              # bytes for decoders in the memory of the loader's own device (`share_out`),
+    var _gpu: Int                # and in the GPU's, for a CPU loader that opened a file with NVDEC; -1: it has not
+    var _call: Int               # the frames of one call, in bytes: NVDEC puts them in the GPU's memory
+    var _pixels: Int
+    var _cams: Int
 
     def __init__(out self, ds: Dataset, decoder_choice: String):
         self.repo = ds.repo
@@ -212,14 +219,26 @@ struct _DecoderPool(DecoderSource, Movable):
         self.part_rows = PART_ROWS
         self.decoder = decoder_choice if decoder_choice.byte_length() > 0 else ds.decoder
         self._open = OpenDecoders(self.max_decoders)
+        self._spare = Int.MAX
+        self._gpu = -1
+        self._call = 0
+        self._pixels = 1
+        self._cams = 1
 
-    def share_out(mut self, cameras: Int, batches: Int, spare: Int, frame_pixels: Int):
+    def share_out(mut self, cameras: Int, batches: Int, spare: Int, frame_pixels: Int, call_bytes: Int):
         """Before the first batch: the decoders fit the `spare` bytes of the budget (one a camera is always kept), and each camera gets an
         equal part of them, so that two cameras do not take each other's at every batch. A batch is split only when others follow."""
-        var n = max(cameras, 1)
-        self._open.limit = max(min(self.max_decoders, max(spare, 0) // decoder_bytes(frame_pixels)), min(n, self.max_decoders))
-        self.share = max(self._open.limit // n, 1)
+        self._cams = max(cameras, 1)
+        self._spare = max(spare, 0)
+        self._pixels = frame_pixels
+        self._call = call_bytes
+        self._fit()
         self.part_rows = LOADER_PART_ROWS if batches > 1 else PART_ROWS
+
+    def _fit(mut self):
+        var room = self._spare if self._gpu < 0 else min(self._spare, max(self._gpu - self._call, 0))
+        self._open.limit = max(min(self.max_decoders, room // decoder_bytes(self._pixels)), min(self._cams, self.max_decoders))
+        self.share = max(self._open.limit // self._cams, 1)
 
     def camera_index(self, camera: String) raises -> Int:
         for i in range(len(self.cameras)):
@@ -279,6 +298,9 @@ struct _DecoderPool(DecoderSource, Movable):
         var rp = self.trust.read_path(f, path)
         try:
             var dec = self._new_decoder(rp, ctx)
+            if self._gpu < 0 and dec.is_nvdec() and not on_gpu(ctx):      # asked only now: a CPU loader that never gets here leaves the GPU alone
+                self._gpu = memory_budget(dec.ctx)
+                self._fit()
             close_quietly(f)
             return self._open.keep(path, dec^, part)
         except e:
@@ -679,9 +701,9 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
     if len(files[0]) == 1:
         var d = dec.open_decoder(files[0][0], ctx)
         var d_gpu = on_gpu(d[].ctx)
-        if gpu and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
+        if (gpu or not d_gpu) and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows)
+            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
             return whole^
         var room = min(ws_budget, memory_budget(d[].ctx)) if (d_gpu and not gpu) else ws_budget
         var buf = d[].frames_within(at, room)
@@ -697,8 +719,8 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows) if gpu else 0
-    for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
+    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
+    for j in range(done, len(files[0])):                 # a loader on the CPU: from the first file NVDEC decodes on, one at a time
         var ts = List[Float64]()
         var slots = List[Int]()
         for i in range(n):
@@ -706,34 +728,18 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
                 ts.append(at[i])
                 slots.append(i)
         var d = dec.open_decoder(files[0][j], ctx)
-        var d_gpu = on_gpu(d[].ctx)
-        var sub_room = max(ws_budget - n * frame, len(ts) * frame)
-        if d_gpu and not gpu:
-            sub_room = min(sub_room, memory_budget(d[].ctx))
-        var buf = d[].frames_within(ts, sub_room)
+        var buf = d[].frames_within(ts, min(max(ws_budget - n * frame, len(ts) * frame), memory_budget(d[].ctx)))
         if d[].height() != src_h or d[].width() != src_w:
             raise dec.size_error(files[0][j], cam_name, d[].width(), d[].height(), src_w, src_h)
-        if gpu:
-            for q in range(len(slots)):
-                var dst_sub = out.create_sub_buffer[DType.uint8](slots[q] * frame, frame)
-                var src_sub = buf.create_sub_buffer[DType.uint8](q * frame, frame)
-                ctx.enqueue_copy(dst_buf=dst_sub, src_buf=src_sub)
-            ctx.synchronize()
-        elif d_gpu:
-            var stage = List[UInt8](length=len(slots) * frame, fill=0)
-            d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(stage.unsafe_ptr())),
-                                 src_buf=buf.create_sub_buffer[DType.uint8](0, len(slots) * frame))
-            d[].ctx.synchronize()
-            var out_base = Int(out.unsafe_ptr())
-            var stage_base = Int(stage.unsafe_ptr())
-            for q in range(len(slots)):
-                _ = external_call["memcpy", Int](out_base + slots[q] * frame, stage_base + q * frame, frame)
-            _ = stage^
-        else:
-            var out_base = Int(out.unsafe_ptr())
-            var src_base = Int(buf.unsafe_ptr())
-            for q in range(len(slots)):
-                _ = external_call["memcpy", Int](out_base + slots[q] * frame, src_base + q * frame, frame)
+        var stage = List[UInt8](length=len(slots) * frame, fill=0)
+        d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(stage.unsafe_ptr())),
+                             src_buf=buf.create_sub_buffer[DType.uint8](0, len(slots) * frame))
+        d[].ctx.synchronize()
+        var out_base = Int(out.unsafe_ptr())
+        var stage_base = Int(stage.unsafe_ptr())
+        for q in range(len(slots)):
+            _ = external_call["memcpy", Int](out_base + slots[q] * frame, stage_base + q * frame, frame)
+        _ = stage^
         _ = buf^
     return out^
 
@@ -988,7 +994,8 @@ def _free_batch_ptr(addr: Int):
     if addr == 0:
         return
     var p = _BatchP(unsafe_from_address=addr)
-    _ = p.take_pointee()
+    with gpu_turn():
+        _ = p.take_pointee()
     p.free()
 
 
@@ -1096,10 +1103,11 @@ def _loader_worker_entry(arg: Int) abi("C") -> Int:
             var b_ptr = 0
             var err_msg = String()
             try:
-                var batch = _produce_batch(st[].plan, st[].dec, st[].ctx, batch_anchors)
-                var mem = unsafe_alloc[LoaderBatch](1)
-                mem.unsafe_write(batch^)
-                b_ptr = Int(mem)
+                with gpu_turn(on_gpu(st[].ctx)):
+                    var batch = _produce_batch(st[].plan, st[].dec, st[].ctx, batch_anchors)
+                    var mem = unsafe_alloc[LoaderBatch](1)
+                    mem.unsafe_write(batch^)
+                    b_ptr = Int(mem)
             except e:
                 err_msg = String(e)
             _ = batch_anchors^
@@ -1324,8 +1332,8 @@ def _make_loader_context(device: Int) raises -> DeviceContext:
         return DeviceContext()
     if device == DEVICE_CPU:
         return DeviceContext(api="cpu")
-    if device == DEVICE_AUTO:
-        return engine_context()
+    if device == DEVICE_AUTO:                          # a Mac decodes into host memory, and its CPU makes the batch faster than two copies to
+        return host_context()                           # and from Metal take (M4: 2 to 4 times, F-282)
     raise fail(OMX_E_ARG, "loader: device must be AUTO (-1), CPU (0), or GPU (1), not " + String(device))
 
 
@@ -1605,6 +1613,7 @@ struct Loader(Movable):
             active_eps.append(ep_order[0])
 
         var max_ws_bytes = 0
+        var call_bytes = 0
         var elem_bytes = 2 if plan.dtype == LOADER_DTYPE_BF16 else 4
         var cam_out_bytes_per_anchor = 0
 
@@ -1667,6 +1676,7 @@ struct Loader(Movable):
             var ws = mult * u_max * 3 * sh * sw + u_max * 4
             if ws > max_ws_bytes:
                 max_ws_bytes = ws
+            call_bytes = max(call_bytes, u_max * 3 * sh * sw)
 
         # Enforce GPU / host memory budget before allocating ring buffers or spawning worker thread
         var eff_prefetch = opts.prefetch
@@ -1701,11 +1711,11 @@ struct Loader(Movable):
                               " memory, " + human_bytes(room) + " can be used; lower batch_size or prefetch",
                               peak_need, room, max_b, b_hint)
         plan.ws_budget = max(max_ws_bytes, 1)
-        if gpu and not own:
+        if not own:
             var pixels = 1
             for c in range(len(plan.cameras)):
                 pixels = max(pixels, plan.cam_src_h[c] * plan.cam_src_w[c])
-            dec.share_out(len(plan.cameras), plan.batch_count(), room - peak_need, pixels)
+            dec.share_out(len(plan.cameras), plan.batch_count(), room - peak_need, pixels, call_bytes)
 
         self._gpu = gpu
         self._anchor_count = len(plan.anchors)
@@ -1729,10 +1739,8 @@ struct Loader(Movable):
                 var rmem = unsafe_alloc[_PrefetchRing](1)
                 rmem.unsafe_write(_PrefetchRing(cap, plan^, dec^, ctx, 0))
                 self._ring = Int(rmem)
-                var tid_slot = List[Int](length=1, fill=0)
-                var rc = external_call["pthread_create", c_int](Int(tid_slot.unsafe_ptr()), 0, _loader_worker_entry, self._ring)
-                var spawned_tid = tid_slot[0]
-                _ = tid_slot^
+                var spawned_tid = 0
+                var rc = start_thread(_loader_worker_entry, self._ring, spawned_tid)
                 if rc != 0:
                     _ = rmem.take_pointee()
                     rmem.free()
@@ -1748,20 +1756,26 @@ struct Loader(Movable):
         self._dec = dec^
         self._ctx = ctx
 
-    def __del__(deinit self):
+    def stop(mut self):
+        """Ends the loader's thread, when there is one, and waits for it: not to be called while holding a `gpu_turn`."""
         comptime if THREADS:
-            if not self._sync_mode and self._ring != 0:
+            if not self._sync_mode and self._ring != 0 and not self._joined:
                 var st = _RingP(unsafe_from_address=self._ring)
-                if not self._joined:
-                    _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
-                    st[].stop = True
-                    _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
-                    _ = external_call["pthread_mutex_unlock", c_int](st[].mutex)
-                    _ = external_call["pthread_join", c_int](self._tid, 0)
-                    self._joined = True
+                _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
+                st[].stop = True
+                _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
+                _ = external_call["pthread_mutex_unlock", c_int](st[].mutex)
+                _ = external_call["pthread_join", c_int](self._tid, 0)
+                self._joined = True
+
+    def __del__(deinit self):
+        self.stop()
+        if not self._sync_mode and self._ring != 0:
+            var st = _RingP(unsafe_from_address=self._ring)
+            with gpu_turn():
                 _ = st.take_pointee()
-                st.free()
-                self._ring = 0
+            st.free()
+            self._ring = 0
 
     def anchor_count(self) -> Int:
         return self._anchor_count
@@ -1839,11 +1853,14 @@ struct Loader(Movable):
             batch_anchors.append(self._perm[k])
         self._cons_cursor += 1
         try:
-            var batch = _produce_batch(self._plan, self._dec, self._ctx, batch_anchors)
+            var at = 0
+            with gpu_turn(on_gpu(self._ctx)):
+                var batch = _produce_batch(self._plan, self._dec, self._ctx, batch_anchors)
+                var mem = unsafe_alloc[LoaderBatch](1)
+                mem.unsafe_write(batch^)
+                at = Int(mem)
             _ = batch_anchors^
-            var mem = unsafe_alloc[LoaderBatch](1)
-            mem.unsafe_write(batch^)
-            return Int(mem)
+            return at
         except e:
             _ = batch_anchors^
             self._sticky_err = String(e)

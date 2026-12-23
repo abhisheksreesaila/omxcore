@@ -67,6 +67,7 @@ struct PlannerOptions(Copyable, Movable):
     var device: Int                          # CPU, GPU or AUTO (query.mojo's)
     var gpu_min_rows: Int                    # AUTO's row threshold (AUTO_GPU_MIN_ROWS; a test lowers it instead of building a big table)
     var keep_at: Int                         # F-205: the address of the caller's n flag bytes, which a `keep_flags` row query fills (0: none)
+    var keep_bits: Bool                      # F-273: `keep_at` is a zeroed bitmap instead (bit i % 32 of UInt32 word i // 32, whole words)
     var device_table: Optional[DeviceTable]  # the table's copy already on the device (as `Query.on_device`); None: the table is uploaded for this query
     var device_tables: List[DeviceTable]     # additional resident device tables (multi-table GPU queries)
     var join_est_rows: Int                   # F-217: the multi-way planner's estimate of its last join's rows out, for that join's aggregate (-1: none)
@@ -84,6 +85,7 @@ struct PlannerOptions(Copyable, Movable):
         self.device_tables = List[DeviceTable]()
         self.join_est_rows = -1
         self.keep_at = 0
+        self.keep_bits = False
         self.job = JobCtl()
         self.written_order = False
         self.join_order = List[Int]()

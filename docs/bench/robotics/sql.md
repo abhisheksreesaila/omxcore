@@ -1,82 +1,84 @@
 # F-232 sql
 
-Run 2026-12-22 19:00:47 on NVIDIA L4, 23034 MiB, 580.82.07, 3, 16; engine 99384156 (lib 313958fe92f2).
+Run 2026-12-23 18:32:33 on NVIDIA L4, 23034 MiB, 580.82.07, 3, 16; engine 1e1ef625 (lib 8b50ffe74420).
 
-Machine before: load [1.56, 3.82, 2.88], GPU 0, 0, 23034, 39, 210, 12.65, GPU processes []; quiet: quiet.
-Machine after: load [1.59, 3.65, 2.84], GPU 0, 0, 23034, 39, 210, 12.85.
+Machine before: load [0.72, 2.6, 2.49], GPU 0, 0, 23034, 40, 210, 16.56, GPU processes []; quiet: quiet.
+Machine after: load [1.64, 2.67, 2.51], GPU 0, 0, 23034, 39, 210, 16.51.
 
 Versions: numpy 2.2.6, pyarrow 26.0.1, torch 2.15.0+cu132, torchcodec 0.17.0+cu130, av 15.1.0, PyNvVideoCodec 3.0.0, nvidia.dali 2.4.0, faiss 1.14.1, lancedb 0.41.0, duckdb 1.5.6, polars 1.34.0, lerobot 0.7.0, torch.cuda 13.2
 
 | dataset | query | tool | ms median (min-max) | check |
 |---|---|---|---|---|
-| lerobot/svla_so100_pickplace | (open: load into memory) | engine | 12.5 | - |
-| lerobot/svla_so100_pickplace | (open: load into memory) | duckdb | 38.7 | - |
-| lerobot/svla_so100_pickplace | (open: load into memory) | polars | 22.8 | - |
-| lerobot/svla_so100_pickplace | episodes_per_task | engine | 0.325 (0.307-0.364) | equal |
-| lerobot/svla_so100_pickplace | episodes_per_task | duckdb | 1.205 (1.124-1.509) | reference |
-| lerobot/svla_so100_pickplace | episodes_per_task | polars | 0.092 (0.073-0.203) | equal |
-| lerobot/svla_so100_pickplace | frames_in_window | engine | 0.793 (0.760-0.827) | equal |
-| lerobot/svla_so100_pickplace | frames_in_window | duckdb | 1.707 (1.636-2.156) | reference |
-| lerobot/svla_so100_pickplace | frames_in_window | polars | 0.793 (0.684-1.033) | equal |
-| lerobot/svla_so100_pickplace | second_half_by_task | engine | 0.733 (0.715-0.772) | equal |
-| lerobot/svla_so100_pickplace | second_half_by_task | duckdb | 2.804 (2.677-3.639) | reference |
-| lerobot/svla_so100_pickplace | second_half_by_task | polars | 0.800 (0.664-1.093) | equal |
-| lerobot/svla_so100_pickplace | per_task_aggregates | engine | 0.564 (0.545-0.587) | equal |
-| lerobot/svla_so100_pickplace | per_task_aggregates | duckdb | 1.285 (1.242-1.405) | reference |
-| lerobot/svla_so100_pickplace | per_task_aggregates | polars | 0.561 (0.475-0.710) | equal |
-| lerobot/svla_so100_pickplace | long_episodes | engine | 0.436 (0.414-0.471) | equal |
-| lerobot/svla_so100_pickplace | long_episodes | duckdb | 1.705 (1.569-1.816) | reference |
-| lerobot/svla_so100_pickplace | long_episodes | polars | 0.281 (0.216-0.838) | equal |
-| lerobot/svla_so100_pickplace | frames_join_tasks | engine | 0.542 (0.524-0.563) | equal |
-| lerobot/svla_so100_pickplace | frames_join_tasks | duckdb | 1.786 (1.741-1.881) | reference |
-| lerobot/svla_so100_pickplace | frames_join_tasks | polars | 0.545 (0.457-0.728) | equal |
-| lerobot/svla_so100_pickplace | moment_lookup | engine | 0.392 (0.369-0.413) | equal |
-| lerobot/svla_so100_pickplace | moment_lookup | duckdb | 0.989 (0.952-1.046) | reference |
-| lerobot/svla_so100_pickplace | moment_lookup | polars | 0.298 (0.257-0.359) | equal |
-| lerobot/svla_so100_pickplace | nearest_action_k10 | engine | 0.577 (0.555-0.600) | equal |
-| lerobot/svla_so100_pickplace | nearest_action_k10 | duckdb | 2.266 (2.121-2.646) | reference |
-| lerobot/svla_so100_pickplace | nearest_action_k10 | polars | 1.981 (1.932-2.080) | equal |
-| lerobot/svla_so100_pickplace | nearest_action_filtered | engine | 0.668 (0.652-0.706) | equal |
-| lerobot/svla_so100_pickplace | nearest_action_filtered | duckdb | 2.055 (1.951-2.364) | reference |
-| lerobot/svla_so100_pickplace | nearest_action_filtered | polars | 1.345 (1.276-1.515) | equal |
-| lerobot/svla_so100_pickplace | best_moment_per_episode | engine | 0.526 (0.505-0.546) | equal |
-| lerobot/svla_so100_pickplace | best_moment_per_episode | duckdb | 1.479 (1.407-1.821) | reference |
-| lerobot/svla_so100_pickplace | best_moment_per_episode | polars | 2.360 (1.983-3.017) | equal |
-| lerobot/libero | (open: load into memory) | engine | 30.6 | - |
-| lerobot/libero | (open: load into memory) | duckdb | 191.8 | - |
-| lerobot/libero | (open: load into memory) | polars | 102.7 | - |
-| lerobot/libero | episodes_per_task | engine | 0.448 (0.429-0.522) | equal |
-| lerobot/libero | episodes_per_task | duckdb | 1.669 (1.490-2.403) | reference |
-| lerobot/libero | episodes_per_task | polars | 0.740 (0.616-0.921) | equal |
-| lerobot/libero | frames_in_window | engine | 2.674 (2.415-2.819) | equal |
-| lerobot/libero | frames_in_window | duckdb | 4.564 (4.447-5.465) | reference |
-| lerobot/libero | frames_in_window | polars | 2.243 (2.095-3.066) | equal |
-| lerobot/libero | second_half_by_task | engine | 2.245 (2.217-2.469) | equal |
-| lerobot/libero | second_half_by_task | duckdb | 7.146 (6.688-8.430) | reference |
-| lerobot/libero | second_half_by_task | polars | 4.272 (3.829-6.358) | equal |
-| lerobot/libero | per_task_aggregates | engine | 1.889 (1.784-1.956) | equal |
-| lerobot/libero | per_task_aggregates | duckdb | 2.504 (2.342-3.161) | reference |
-| lerobot/libero | per_task_aggregates | polars | 1.147 (1.103-1.285) | equal |
-| lerobot/libero | long_episodes | engine | 0.567 (0.534-0.655) | equal |
-| lerobot/libero | long_episodes | duckdb | 1.802 (1.675-2.265) | reference |
-| lerobot/libero | long_episodes | polars | 0.308 (0.247-0.368) | equal |
-| lerobot/libero | frames_join_tasks | engine | 2.053 (1.735-2.517) | equal |
-| lerobot/libero | frames_join_tasks | duckdb | 3.219 (3.004-3.908) | reference |
-| lerobot/libero | frames_join_tasks | polars | 10.239 (9.534-15.114) | equal |
-| lerobot/libero | moment_lookup | engine | 1.092 (0.856-1.340) | equal |
-| lerobot/libero | moment_lookup | duckdb | 1.196 (1.147-1.329) | reference |
-| lerobot/libero | moment_lookup | polars | 0.547 (0.473-0.591) | equal |
-| lerobot/libero | nearest_action_k10 | engine | 1.658 (1.256-1.781) | equal |
-| lerobot/libero | nearest_action_k10 | duckdb | 5.067 (4.815-5.855) | reference |
-| lerobot/libero | nearest_action_k10 | polars | 26.749 (25.611-27.759) | equal |
-| lerobot/libero | nearest_action_filtered | engine | 2.256 (2.174-2.470) | equal |
-| lerobot/libero | nearest_action_filtered | duckdb | 4.707 (4.582-6.462) | reference |
-| lerobot/libero | nearest_action_filtered | polars | 15.468 (14.964-17.060) | equal |
-| lerobot/libero | best_moment_per_episode | engine | 2.857 (2.826-2.984) | equal |
-| lerobot/libero | best_moment_per_episode | duckdb | 4.196 (4.113-6.637) | reference |
-| lerobot/libero | best_moment_per_episode | polars | 21.252 (20.437-22.431) | equal |
+| lerobot/svla_so100_pickplace | (open: load into memory) | engine | 46.1 | - |
+| lerobot/svla_so100_pickplace | (open: load into memory) | duckdb | 38.4 | - |
+| lerobot/svla_so100_pickplace | (open: load into memory) | polars | 23.2 | - |
+| lerobot/svla_so100_pickplace | episodes_per_task | engine | 0.196 (0.182-0.220) | equal |
+| lerobot/svla_so100_pickplace | episodes_per_task | duckdb | 1.165 (1.057-1.595) | reference |
+| lerobot/svla_so100_pickplace | episodes_per_task | polars | 0.095 (0.087-0.123) | equal |
+| lerobot/svla_so100_pickplace | frames_in_window | engine | 0.574 (0.554-0.599) | equal |
+| lerobot/svla_so100_pickplace | frames_in_window | duckdb | 1.681 (1.596-1.737) | reference |
+| lerobot/svla_so100_pickplace | frames_in_window | polars | 0.845 (0.707-0.991) | equal |
+| lerobot/svla_so100_pickplace | second_half_by_task | engine | 0.590 (0.574-0.623) | equal |
+| lerobot/svla_so100_pickplace | second_half_by_task | duckdb | 2.862 (2.650-3.005) | reference |
+| lerobot/svla_so100_pickplace | second_half_by_task | polars | 0.849 (0.706-0.972) | equal |
+| lerobot/svla_so100_pickplace | per_task_aggregates | engine | 0.445 (0.428-0.481) | equal |
+| lerobot/svla_so100_pickplace | per_task_aggregates | duckdb | 1.332 (1.247-1.470) | reference |
+| lerobot/svla_so100_pickplace | per_task_aggregates | polars | 0.574 (0.512-0.644) | equal |
+| lerobot/svla_so100_pickplace | long_episodes | engine | 0.151 (0.141-0.171) | equal |
+| lerobot/svla_so100_pickplace | long_episodes | duckdb | 1.759 (1.647-1.866) | reference |
+| lerobot/svla_so100_pickplace | long_episodes | polars | 0.255 (0.207-0.318) | equal |
+| lerobot/svla_so100_pickplace | frames_join_tasks | engine | 0.518 (0.501-0.548) | equal |
+| lerobot/svla_so100_pickplace | frames_join_tasks | duckdb | 1.871 (1.751-2.313) | reference |
+| lerobot/svla_so100_pickplace | frames_join_tasks | polars | 0.562 (0.489-0.707) | equal |
+| lerobot/svla_so100_pickplace | moment_lookup | engine | 0.241 (0.228-0.287) | equal |
+| lerobot/svla_so100_pickplace | moment_lookup | duckdb | 1.042 (0.969-1.089) | reference |
+| lerobot/svla_so100_pickplace | moment_lookup | polars | 0.295 (0.241-0.360) | equal |
+| lerobot/svla_so100_pickplace | nearest_action_k10 | engine | 0.372 (0.358-0.408) | equal |
+| lerobot/svla_so100_pickplace | nearest_action_k10 | duckdb | 2.374 (2.195-2.860) | reference |
+| lerobot/svla_so100_pickplace | nearest_action_k10 | polars | 1.996 (1.934-2.097) | equal |
+| lerobot/svla_so100_pickplace | nearest_action_filtered | engine | 0.465 (0.444-0.486) | equal |
+| lerobot/svla_so100_pickplace | nearest_action_filtered | duckdb | 2.144 (2.011-2.378) | reference |
+| lerobot/svla_so100_pickplace | nearest_action_filtered | polars | 1.331 (1.296-1.393) | equal |
+| lerobot/svla_so100_pickplace | best_moment_per_episode | engine | 0.348 (0.332-0.386) | equal |
+| lerobot/svla_so100_pickplace | best_moment_per_episode | duckdb | 1.510 (1.420-1.897) | reference |
+| lerobot/svla_so100_pickplace | best_moment_per_episode | polars | 2.055 (1.945-2.262) | equal |
+| lerobot/libero | (open: load into memory) | engine | 232.7 | - |
+| lerobot/libero | (open: load into memory) | duckdb | 193.7 | - |
+| lerobot/libero | (open: load into memory) | polars | 111.1 | - |
+| lerobot/libero | episodes_per_task | engine | 0.258 (0.238-0.295) | equal |
+| lerobot/libero | episodes_per_task | duckdb | 1.746 (1.482-2.145) | reference |
+| lerobot/libero | episodes_per_task | polars | 0.767 (0.645-1.034) | equal |
+| lerobot/libero | frames_in_window | engine | 2.120 (2.026-2.293) | equal |
+| lerobot/libero | frames_in_window | duckdb | 4.602 (4.441-6.645) | reference |
+| lerobot/libero | frames_in_window | polars | 2.645 (2.148-3.195) | equal |
+| lerobot/libero | second_half_by_task | engine | 1.518 (1.466-1.735) | equal |
+| lerobot/libero | second_half_by_task | duckdb | 7.263 (6.797-11.801) | reference |
+| lerobot/libero | second_half_by_task | polars | 4.447 (3.783-6.404) | equal |
+| lerobot/libero | per_task_aggregates | engine | 1.264 (1.181-1.304) | equal |
+| lerobot/libero | per_task_aggregates | duckdb | 2.576 (2.397-3.199) | reference |
+| lerobot/libero | per_task_aggregates | polars | 1.154 (1.087-1.750) | equal |
+| lerobot/libero | long_episodes | engine | 0.191 (0.178-0.214) | equal |
+| lerobot/libero | long_episodes | duckdb | 1.878 (1.734-2.728) | reference |
+| lerobot/libero | long_episodes | polars | 0.284 (0.243-0.370) | equal |
+| lerobot/libero | frames_join_tasks | engine | 1.282 (1.269-1.308) | equal |
+| lerobot/libero | frames_join_tasks | duckdb | 3.374 (3.237-4.262) | reference |
+| lerobot/libero | frames_join_tasks | polars | 10.799 (9.754-14.223) | equal |
+| lerobot/libero | moment_lookup | engine | 0.525 (0.497-0.646) | equal |
+| lerobot/libero | moment_lookup | duckdb | 1.170 (1.137-1.242) | reference |
+| lerobot/libero | moment_lookup | polars | 0.544 (0.491-0.897) | equal |
+| lerobot/libero | nearest_action_k10 | engine | 1.010 (0.978-1.080) | equal |
+| lerobot/libero | nearest_action_k10 | duckdb | 5.425 (5.066-7.995) | reference |
+| lerobot/libero | nearest_action_k10 | polars | 26.807 (25.764-29.992) | equal |
+| lerobot/libero | nearest_action_filtered | engine | 1.632 (1.535-1.843) | equal |
+| lerobot/libero | nearest_action_filtered | duckdb | 4.794 (4.625-6.307) | reference |
+| lerobot/libero | nearest_action_filtered | polars | 15.829 (15.272-18.012) | equal |
+| lerobot/libero | best_moment_per_episode | engine | 2.192 (2.112-2.514) | equal |
+| lerobot/libero | best_moment_per_episode | duckdb | 4.475 (4.214-6.791) | reference |
+| lerobot/libero | best_moment_per_episode | polars | 21.584 (21.061-22.443) | equal |
 
 Notes:
 - DuckDB's answer is the reference; ms = warm median (min-max); open = loading the three tables into memory
 - Polars' mean of the float32 `timestamp` is cast to float64 first (its float32 mean differs at the 7th digit; DuckDB and the engine accumulate in float64)
 - Polars' dot product is written as a sum of list.get(i) * q[i] in float64 (it has no array dot)
+- lerobot/svla_so100_pickplace: the engine's open alone, frames left on disk, 11.9 ms; its device (AUTO) by query: episodes_per_task, long_episodes: CPU (AUTO: the table has 50 rows, under the 1000000 AUTO runs on the GPU); frames_in_window, per_task_aggregates, moment_lookup: CPU (AUTO: the table has 19631 rows, under the 1000000 AUTO runs on the GPU); second_half_by_task, frames_join_tasks: CPU (AUTO: a join runs on the CPU); nearest_action_k10, nearest_action_filtered, best_moment_per_episode: CPU, VectorIndex's SIMD dot products and top-k; AUTO: 19,631 rows (the GPU is used from 1,000,000 rows, or with a DeviceTable attached)
+- lerobot/libero: the engine's open alone, frames left on disk, 30.4 ms; its device (AUTO) by query: episodes_per_task, long_episodes: CPU (AUTO: the table has 1693 rows, under the 1000000 AUTO runs on the GPU); frames_in_window, per_task_aggregates, moment_lookup: CPU (AUTO: the table has 273465 rows, under the 1000000 AUTO runs on the GPU); second_half_by_task, frames_join_tasks: CPU (AUTO: a join runs on the CPU); nearest_action_k10, nearest_action_filtered, best_moment_per_episode: CPU, VectorIndex's SIMD dot products and top-k; AUTO: 273,465 rows (the GPU is used from 1,000,000 rows, or with a DeviceTable attached)

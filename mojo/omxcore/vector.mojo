@@ -16,7 +16,8 @@ Units, as the Python reference `omxcore.robot.Index.search` (robot/search.py) do
 - VEC_GROUP_MEAN  every group by dot(mean of its rows, normalised, q), all its rows     (by example: an episode's vector)
 `keep` masks rows (VEC_ROWS, VEC_GROUP_MAX: a group's best is over its kept rows, so a group filter is a row mask built
 from it) or groups (VEC_GROUP_MEAN); `exclude` lists groups to leave out (the examples themselves; an id with no group
-raises). A group id with no rows, or whose rows hold a NaN or infinity, is never an answer; a NaN or -inf score is never an answer (a row
+raises). A group id with no rows is never an answer, nor by VEC_GROUP_MEAN one with a NaN or infinity in
+any row (its other rows still answer in the other two units: F-274); a NaN or -inf score is never an answer (a row
 whose vector holds NaN, or an infinity that makes its score NaN or -inf); a query vector holding NaN or an infinity raises (`check_query`). Ties go to the lower id, so the CPU, the GPU and a brute force agree exactly whenever the
 arithmetic is exact (tests use small-integer vectors for that).
 
@@ -499,7 +500,7 @@ struct VectorIndex(Movable):
     var order: List[Int32]           # rows by group, stable (rows of a group in row order)
     var offs: List[Int32]            # group g's rows are order[offs[g] .. offs[g + 1])
     var gmean: List[Float32]         # G * dim: each group's mean vector, normalised to length 1 (a zero mean stays zero)
-    var present: List[UInt8]         # groups that have rows (bitmap), empty when every id 0 .. G-1 has rows
+    var present: List[UInt8]         # groups with a usable mean (bitmap): they have rows, all finite; empty when every id 0 .. G-1 has one
     var built: Bool
     var _dev: Int                    # address of a _VecDevice, 0: CPU only
     var _staging: Int                # address of a _VecStaging when vectors were handed in from GPU memory, 0 otherwise
@@ -696,7 +697,8 @@ struct VectorIndex(Movable):
         var ids = self.rows() if unit != VEC_GROUP_MEAN else self.n_groups
         if len(keep) != 0 and len(keep) < ceildiv(ids, 8):
             raise Error("the filter bitmap covers " + String(len(keep) * 8) + " of " + String(ids) + " ids")
-        var gkeep = self.present.copy()                    # groups that can answer: those with rows, less the exclusions
+        # groups that can answer: by mean, those that have one; by row, all (a broken row's score leaves it out, not its group: F-274)
+        var gkeep = self.present.copy() if unit == VEC_GROUP_MEAN else List[UInt8]()
         if len(exclude) > 0:
             if len(gkeep) == 0:
                 gkeep = List[UInt8](length=ceildiv(self.n_groups, 8), fill=0xFF)
@@ -1091,6 +1093,8 @@ def _tiles(ctx: DeviceContext, in_s: Int, in_id: Int, stride: Int, m: Int, k: In
         var ni = ctx.enqueue_create_buffer[DType.int32](tiles * kk)
         ctx.enqueue_function[_tile_topk_kernel](Int64(Int(cs.unsafe_ptr())), Int64(Int(ci.unsafe_ptr())), Int64(1), Int64(cm), Int64(kk),
             Int64(Int(ns.unsafe_ptr())), Int64(Int(ni.unsafe_ptr())), grid_dim=tiles, block_dim=_BLOCK)
+        _ = cs^                                 # kept until the kernel is queued: freed sooner, another thread's search could be handed this
+        _ = ci^                                 # memory and write to it first (F-281)
         cs = ns^
         ci = ni^
     return (cs^, ci^)

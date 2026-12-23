@@ -21,6 +21,9 @@ before the call reads it (F-231g); F-231h: when the field's address is kept in a
 a copy of it. F-231i: an address written straight into a tuple / constructor element (`var t = (2, Int(b.unsafe_ptr()))`) is held
 by it, a list it is appended to (`ptrs.append(p)`) is a copy, the list or field replaced (`b = List(...)`, `f.acl = List()`) between a
 held address and the call that reads it frees the old buffer first, and `s.as_c_string_slice().unsafe_ptr()` is an address of `s`.
+F-281: a local
+whose next mention after the call replaces it (`kernel(Int(cs.unsafe_ptr())); cs = ns^`) is freed before the call as well; so is device memory
+(a DeviceBuffer), where one thread never notices and a second one is handed the memory while the first still queues the kernel.
 Not followed: an address taken inside a helper and returned (`var p = helper(b)`). A mention in a comment or a string does not count. Parameters, fields
 (`self.x`, `look.table`) and `ref` bindings belong to the caller and are not checked. A line that is inside a loop which uses the list
 again can say `# lifetime: ok`.
@@ -274,6 +277,14 @@ def replaced_between(cbody, name, at, end):
     return False
 
 
+# F-283: `return DeviceContext(...) if c else f()` (or `ctx = ...`): Mojo frees the context that comes out of it
+TERNARY = re.compile(r"\b(?:DeviceContext|engine_context|host_context)\((?:[^()]|\([^()]*\))*\)\s+if\b|\bif\b.+\belse\s+(?:DeviceContext|engine_context|host_context)\(")
+
+
+def ternary_contexts(path):
+    return [i + 1 for i, line in enumerate(strip(open(path).read().split("\n"))) if TERNARY.search(line)]
+
+
 def check(path):
     raw = open(path).read().split("\n")
     code = strip(raw)
@@ -281,6 +292,7 @@ def check(path):
     for start, rbody, cbody in functions(raw, code):
         last = {}
         fields = []
+        takes = []
         for i, line in enumerate(cbody):
             if "# lifetime: ok" in rbody[i]:
                 continue
@@ -291,6 +303,7 @@ def check(path):
                         fields.append((m.group(1) + m.group(2), i, m.start(), m.end()))
                     continue
                 last[root] = (i, m.start(), m.end())
+                takes.append((root, i, m.start(), m.end()))
         for field, at, start_col, col in fields:   # F-231g: a field's address handed to a call, and the field's next mention after the call
             later = after_call(cbody, at, col)     # replacing it (`f.acl = List()`, before any return): its old buffer is dead after the
             held = held_in(cbody[at], start_col, col)    # arguments are read, and was freed before fsetxattr read it. F-231h: the
@@ -310,7 +323,36 @@ def check(path):
                     if re.match(r"\s*=(?!=)", line[m.end():]) and line[:m.start()].strip() == "":
                         bad.append((path, start + at + 1, field))
                     break
+        flagged = set()
+        for name, at, start_col, col in takes:     # F-281: a local's address handed to a call, and the local's next mention after the call
+            if name == "self" or not any(re.search(rf"\bvar {name}\b", l) for l in cbody[:at + 1]):
+                continue                           # replacing it (`cs = ns^`): the old buffer's last use was the address, so it is freed
+            deep = len(cbody[at]) - len(cbody[at].lstrip())      # before the call that reads it
+            later = after_call(cbody, at, col)
+            held = held_in(cbody[at], start_col, col)
+            if held:                               # the address in a variable: the last call that uses it, in this round of a loop
+                u = last_run(cbody, held, at, col)
+                if u is None:
+                    continue
+                deep = min(deep, len(cbody[u[0]]) - len(cbody[u[0]].lstrip()))
+                if replaced_between(cbody, name, at, u[0]):      # (the general rule below reports it)
+                    continue
+                later = after_call(cbody, *u)
+            for line in later.split("\n"):
+                shallow = len(line) - len(line.lstrip()) <= deep
+                if re.match(r"\s*(return|raise)\b", line) and shallow:
+                    break                          # (a deeper one ends a branch only: what follows is still reached)
+                if re.match(r"\s*(else|elif|except)\b", line) and len(line) - len(line.lstrip()) < deep:
+                    break                          # another branch: it does not follow the call
+                if used_in(name, line) or re.match(rf"\s*{re.escape(name)}\s*=(?!=)", line):
+                    m = re.match(rf"\s*{re.escape(name)}\s*=(?!=)", line)
+                    if m and not used_in(name, line[m.end():]):
+                        bad.append((path, start + at + 1, name))
+                        flagged.add(name)
+                    break
         for name, (at, start_col, col) in last.items():
+            if name in flagged:
+                continue
             if name == "self":
                 continue
             declared = any(re.search(rf"\bvar {name}\b", l) for l in cbody[:at + 1])
@@ -339,4 +381,7 @@ if __name__ == "__main__":
     for path, line, name in problems:
         print(f"{path}:{line}: `{name}` has its address taken here and is not used afterwards: it is freed before the kernel reads it "
               f"(own it in a KernelRun, or add `_ = {name}^` after the call)")
-    sys.exit(1 if problems else 0)
+    contexts = [(f, line) for f in files for line in ternary_contexts(f)]
+    for path, line in contexts:
+        print(f"{path}:{line}: a DeviceContext out of `a if c else b` is already freed: write `if` and `else` as statements")
+    sys.exit(1 if problems or contexts else 0)

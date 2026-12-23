@@ -3,8 +3,8 @@
     pixi run -e robotics python scripts/bench/robotics/sql.py [--quick] [--tools engine,duckdb,polars]
 
 Datasets: lerobot/libero (1,693 episodes, 273,465 frames) and lerobot/svla_so100_pickplace (50 episodes, 19,631 frames).
-Each tool first loads the dataset into memory, timed as `open` (the engine: omx_dataset_open, its tables built from the
-Parquet; DuckDB: CREATE TABLE ... AS read_parquet; Polars: read_parquet into DataFrames), with the same three tables:
+Each tool first loads the dataset into memory, timed as `open` (the engine: omx_dataset_open, which leaves the frames on
+disk, plus the first query on `frames`, which loads them, so all three tables are in memory as the others' are; DuckDB: CREATE TABLE ... AS read_parquet; Polars: read_parquet into DataFrames), with the same three tables:
   episodes  the episode Parquet without `stats/...`, plus task (the text of the episode's lowest task_index), seconds
             (length / fps), robot
   frames    every column of data/**/*.parquet (observation.state and action as fixed-size float lists)
@@ -116,11 +116,23 @@ def _rows(tbl) -> list:
     return [tuple(r.values()) for r in tbl.to_pylist()]
 
 
+def _device(ds, sql, params):
+    """The device the engine picked: from the plan, or, for a join (planned as it runs), from the plan with a run."""
+    for how in ("EXPLAIN ", "EXPLAIN ANALYZE "):
+        for r in _rows(ds.sql(how + sql, params)):
+            for ln in "\n".join(str(v) for v in r).splitlines():
+                if ln.strip().startswith(("device:", "search:")):
+                    return ln.split(":", 1)[1].strip()
+    return "not in the plan"
+
+
 def tool_engine(cfg):
     native = C.import_native()
     root = Path(cfg["root"])
     t0 = time.perf_counter()
     ds = native.Dataset(root)
+    lazy = (time.perf_counter() - t0) * 1e3
+    ds.sql("SELECT count(*) FROM frames f JOIN episodes e ON f.episode_index = e.episode_index WHERE f.timestamp >= 0")      # the frames load at their first use
     opened = (time.perf_counter() - t0) * 1e3
     out = {}
     for name, eng, _, _, params, kind in queries(root):
@@ -130,7 +142,7 @@ def tool_engine(cfg):
 
         def run(eng=eng, params=params):
             ds.sql(eng, params)
-        out[name] = {"answer": ans, "time": C.timeit(run, warmup=1, repeats=cfg["repeats"], sync=None)}
+        out[name] = {"device": _device(ds, eng, params), "answer": ans, "time": C.timeit(run, warmup=1, repeats=cfg["repeats"], sync=None)}
     gaps = {}
     for name, sql in GAPS:
         try:
@@ -138,8 +150,8 @@ def tool_engine(cfg):
             gaps[name] = "works"
         except Exception as e:
             gaps[name] = str(e)[:300]
-    return {"open_ms": round(opened, 1), "queries": out, "gaps": gaps,
-            "setup": "omxcore.robot.native.Dataset(path) (C omx_dataset_open); time = Dataset.sql(sql), the answer as an Arrow table"}
+    return {"open_ms": round(opened, 1), "open_lazy_ms": round(lazy, 1), "queries": out, "gaps": gaps,
+            "setup": "omxcore.robot.native.Dataset(path) (C omx_dataset_open) and a first query that loads the frames; time = Dataset.sql(sql), the answer as an Arrow table"}
 
 
 def tool_duckdb(cfg):
@@ -278,6 +290,14 @@ def main():
              "Polars' mean of the float32 `timestamp` is cast to float64 first (its float32 mean differs at the 7th digit; "
              "DuckDB and the engine accumulate in float64)",
              "Polars' dot product is written as a sum of list.get(i) * q[i] in float64 (it has no array dot)"]
+    for d in payload["datasets"]:
+        r = d["results"].get("engine", {})
+        if "queries" in r:
+            devs = {}
+            for n, q in r["queries"].items():
+                devs.setdefault(q["device"], []).append(n)
+            notes.append(f"{d['dataset']}: the engine's open alone, frames left on disk, {r['open_lazy_ms']} ms; its device (AUTO) by query: " +
+                         "; ".join(f"{', '.join(v)}: {k}" for k, v in devs.items()))
     notes += [f"engine refuses `{dict(GAPS)[g]}`: {why}" for g, why in gaps.items() if why != "works"]
     C.write_report("sql", payload, rows, ["dataset", "query", "tool", "ms median (min-max)", "check"], notes, a.quick)
 

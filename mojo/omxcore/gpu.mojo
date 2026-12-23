@@ -1602,6 +1602,7 @@ def _res_stage(res: Int, table: SharedTable, data_used: List[Bool], valid_used: 
                 m.ctx.synchronize()
             except:
                 pass
+            _ = hosts^                                   # (named here: Mojo would free them on entry to this branch, F-281)
             raise e^
         m.ctx.synchronize()
     _ = hosts^

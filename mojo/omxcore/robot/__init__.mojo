@@ -8,7 +8,7 @@
     video/nvdec.mojo      NVIDIA's hardware decoder (NVDEC): VideoDecoder, nvdec_available
     video/decoder.mojo    the one decode path over any decoder (NVDEC or a decoder plugin): FrameDecoder, choose_decoder (F-240)
     video/plan.mojo       the decode plan every decoder runs (wanted frames, keyframe seeks)
-    video/av1.mojo        the colour an AV1 sequence header states
+    video/colour.mojo     the colour (matrix, range) a stream states: AV1 (av1.mojo), H.264 and HEVC (h26x.mojo), over bits.mojo
     video/convert.mojo    YUV 4:2:0 -> planar RGB on the GPU and the CPU (one formula)
     video/decode.mojo     the decode verb: decode_frames
     export.mojo           the LeRobot v3 writer: export, export_moments, ExportResult (F-229)

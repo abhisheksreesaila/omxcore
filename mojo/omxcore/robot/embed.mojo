@@ -30,6 +30,7 @@ from std.memory.alloc import unsafe_alloc
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ..gpu import human_bytes
+from ..gpu_turn import gpu_turn_down
 from .video.decoder import on_gpu, memory_budget, decoder_possible
 from .dataset import Dataset, frames_of_files, frames_that_fit, _peak_of
 from .index import MomentIndex, EmbedderInfo, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU, NORM_TOLERANCE
@@ -181,7 +182,7 @@ def _wants_device(e: PluginEntry, device: Int, gpu: Bool) raises -> Bool:
             raise fail(OMX_E_PLUGIN, _who(e) + " reads host frames only (no OMX_CAP_DEVICE_INPUT): device GPU cannot hand it device frames",
                        hint="leave device AUTO (or CPU) for this plugin")
         if not gpu:
-            raise fail(OMX_E_NO_GPU, "embed: device GPU (device frames) needs a GPU; this process has none (the frames decode on the CPU)",
+            raise fail(OMX_E_NO_GPU, "embed: device GPU (device frames) needs a GPU whose memory a plugin can read (NVIDIA); this process has none",
                        hint="leave device AUTO (or CPU): host frames")
         return True
     if device == DEVICE_CPU:
@@ -192,7 +193,7 @@ def _wants_device(e: PluginEntry, device: Int, gpu: Bool) raises -> Bool:
     if dev_ok and not gpu:
         if not host_ok:
             raise fail(OMX_E_NO_GPU, _who(e) + " reads device frames only (OMX_CAP_DEVICE_INPUT without OMX_CAP_HOST_INPUT) and this " +
-                       "process has no GPU (the frames decode on the CPU)", hint="run it on a machine with a GPU, or use a plugin that reads host frames")
+                       "process has no NVIDIA GPU", hint="run it on a machine with a GPU, or use a plugin that reads host frames")
         return False
     return dev_ok
 
@@ -226,13 +227,15 @@ def _call_plugin(e: PluginEntry, view: Int, rows: Int) raises:
     var self_ = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a + _OFF_SELF)[])
     var fn_addr = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a + _OFF_EMBED_FRAMES)[])
     var f = UnsafePointer(to=fn_addr).bitcast[_EmbedFn]()[]   # lifetime: ok (read at once)
-    var token = plugin_call_begin(a)                     # the registry's per-plugin guard (F-238): one thread at a time unless
-    var st = f(self_, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=view),       # OMX_CAP_THREAD_SAFE (the decoders use it too)
-               UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=rows))
+    var st: Int32
     var msg = String()
-    if st != 0:
-        msg = _plugin_message(a)                          # inside the guard: the message is the call's
-    plugin_call_end(token)
+    with gpu_turn_down():                                 # the plugin's own code runs: other threads may use a Mac's GPU meanwhile (F-280)
+        var token = plugin_call_begin(a)                 # the registry's per-plugin guard (F-238): one thread at a time unless
+        st = f(self_, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=view),       # OMX_CAP_THREAD_SAFE (the decoders use it too)
+               UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=rows))
+        if st != 0:
+            msg = _plugin_message(a)                      # inside the guard: the message is the call's
+        plugin_call_end(token)
     if st != 0:
         var name = code_name(st)
         raise fail(OMX_E_PLUGIN, _who(e) + ": embed_frames failed with " + (name if name.byte_length() > 0 else String(st)) + ": " +
@@ -258,7 +261,7 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
     else:
         raise fail(OMX_E_MISMATCH, "embed: the index records no embedder and already holds " + String(into.rows()) + " moments made outside; " +
                    _who(e) + "'s vectors cannot be told apart from them", hint="embed into a new index")
-    var on_device = _wants_device(e, opts.device, on_gpu(ctx))
+    var on_device = _wants_device(e, opts.device, on_gpu(ctx) and ctx.api() != "metal")      # omx_frames_view knows CUDA addresses only
     var cam = opts.camera
     if cam.byte_length() == 0:
         if len(ds.cameras) == 0:

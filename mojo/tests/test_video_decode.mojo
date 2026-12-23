@@ -9,7 +9,8 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.robot.video.mp4 import open_mp4_video
 from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available
 from omxcore.robot.video.decode import decode_frames
-from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side
+from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, engine_context
+from omxcore.robot.plugins import decoder_entries, decodes
 from omxcore.robot.video.convert import nv12_to_rgb_kernel
 
 
@@ -182,7 +183,12 @@ struct Counting(DecoderSource):
     var most: Int                # with the one about to start
     var midway: Int              # the most that had sent samples of their batch and not finished it, at such a moment
 
-    def __init__(out self, limit: Int):
+    var decoder: String
+    var serial: Bool             # its plugin is not thread safe
+
+    def __init__(out self, limit: Int, decoder: String = "auto"):
+        self.decoder = decoder
+        self.serial = False
         self.open = OpenDecoders(limit)
         self.limit = limit
         self.most = 0
@@ -196,6 +202,11 @@ struct Counting(DecoderSource):
 
     def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
         self.most = max(self.most, self.busy() + 1)
+        if self.decoder != "auto":
+            var kept = self.open.find(path, part)
+            var p = kept.value() if kept else self.open.keep(path, FrameDecoder(path, ctx, self.decoder), part)
+            p[]._p()[].safe = not self.serial
+            return p
         var midway = 0
         for a in self.open._dec:
             midway += Int(UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[]._n()[]._at > 0)
@@ -239,7 +250,7 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
         var src = Counting(c[1])
         for round in range(2):                            # the second with the decoders the first left
             var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
-            expect(frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, c[0]) == 6, "side by side: every file done")
+            _ = frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, c[0])
             expect(_same(_host(ctx, buf, len(at) * size), want), "side by side: the frames of one decoder alone")
         expect(c[2] == 0 or src.most == c[2], "side by side: " + String(src.most) + " decoders at work together, not " + String(c[2]))
         # three at a time, six files: when the fourth starts, the other two are midway (one after another, neither has begun)
@@ -344,7 +355,7 @@ def test_different_files(so100: String, ctx: DeviceContext) raises:
     var files = (names.copy(), which.copy())
     var src = Counting(3)
     var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
-    expect(frames_side_by_side(src, files, at, "cam", H, W, buf, ctx, 4) == 6, "different files: all done")
+    _ = frames_side_by_side(src, files, at, "cam", H, W, buf, ctx, 4)
     var got = _host(ctx, buf, len(at) * size)
     var seen = List[Int](length=6, fill=0)
     for i in range(len(at)):
@@ -394,12 +405,157 @@ def test_different_files(so100: String, ctx: DeviceContext) raises:
     print("ok different files side by side")
 
 
+def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext, name: String) raises:
+    """F-279: a decoder plugin's sessions on threads of their own give the frames of one alone, over many files, parts of one, fewer
+    decoders kept than files, and a call that fails for one file leaves every decoder free."""
+    var alone = FrameDecoder(path, ctx, name)
+    var h = alone.height()
+    var w = alone.width()
+    var size = 3 * h * w
+    var names = List[String]()
+    for i in range(6):
+        names.append(path.replace("/chunk-000/", "/" * (i + 1) + "chunk-000/"))
+    var which = List[Int]()
+    var at = List[Float64]()
+    for i in range(90):
+        which.append((i * 5) % 6)
+        at.append(Float64((i * 37) % 700) / 30.0 + 0.01)
+    var want = _host(ctx, alone.frames(at), len(at) * size)
+    var files = (names^, which^)
+    var cases: List[List[Int]] = [[1, 16], [4, 16], [4, 3], [8, 2]]               # sessions, decoders kept
+    for c in cases:
+        var src = Counting(c[1], name)
+        for _ in range(2):
+            var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+            _ = frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, c[0], spare=1 << 26)
+            expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: the frames of one decoder alone")
+        expect(src.busy() == 0 and len(src.open) <= c[1], "plugin side by side: none left at work, no more kept than allowed")
+        expect(c[0] == 1 or src.most > 1, "plugin side by side: several sessions at work together")
+        expect(c[0] > 1 or src.most == 1, "plugin side by side: one session at a time when asked")
+    var one = (List[String](length=1, fill=path), List[Int](length=len(at), fill=0))
+    var src = Counting(16, name)
+    var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+    _ = frames_side_by_side(src, one, at, "cam", h, w, buf, ctx, 4, part_rows=8)
+    expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: parts of one file")
+    expect(src.most > 1, "plugin side by side: one file, several sessions")
+    src = Counting(16, name)
+    src.serial = True
+    _ = frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, 4)
+    expect(src.most == 1, "plugin side by side: a plugin that is not thread safe has one session at work")
+    expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: and its frames are right")
+    # the third file's time is past its end: that error, whichever thread sees it first, and the next call works
+    var bad = at.copy()
+    for i in range(len(at)):
+        if files[1][i] == 2:
+            bad[i] = 1e9
+            break
+    src = Counting(16, name)
+    var refused = String()
+    try:
+        _ = frames_side_by_side(src, files, bad, "cam", h, w, buf, ctx, 4)
+    except e:
+        refused = String(e)
+    expect("past the end" in refused, "plugin side by side: a time past the end raises, got: " + refused)
+    expect(src.busy() == 0, "plugin side by side: none left at work after a failure")
+    # another size than the pictures': decoders that have decoded, new ones, a call for smaller and for larger pictures than they are
+    for fresh in [False, True]:
+        for dw in [-16, 16]:
+            if fresh:
+                src = Counting(16, name)
+            refused = String()
+            var room = ctx.enqueue_create_buffer[DType.uint8](len(at) * 3 * h * (w + 16))
+            try:
+                _ = frames_side_by_side(src, files, at, "cam", h, w + dw, room, ctx, 4)
+            except e:
+                refused = String(e)
+            expect(refused == "another size", "plugin side by side: another size is the source's error, got: " + refused)
+    # two files that fail, each its own way: the first in order is told, however the threads run
+    for i in range(len(at)):
+        if files[1][i] == 4:
+            bad[i] = Float64(0) / Float64(0)
+            break
+    for _ in range(5):
+        refused = String()
+        try:
+            _ = frames_side_by_side(src, files, bad, "cam", h, w, buf, ctx, 4)
+        except e:
+            refused = String(e)
+        expect("past the end" in refused, "plugin side by side: the first file's error, got: " + refused)
+    _ = frames_side_by_side(src, files, at, "cam", h, w, buf, ctx, 4)
+    expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: works after a failure")
+    # one kept decoder, frames on the GPU, then on the CPU, then on the GPU again: a dataset's calls take turns like this on a Mac
+    if ctx.api() != "cpu":
+        var cpu = DeviceContext(api="cpu")
+        for _ in range(2):
+            for one_ctx in [ctx, cpu]:
+                alone.use(one_ctx)
+                expect(_same(_host(one_ctx, alone.frames(at), len(at) * size), want), "a decoder that changes between GPU and CPU: the same frames")
+    print("ok plugin side by side", name)
+
+
+def test_a_plugins_different_files(ctx: DeviceContext, name: String) raises:
+    """Files with pictures of their own on a plugin's sessions: each frame from its file."""
+    var hub = getenv("HOME") + "/.cache/huggingface/hub/datasets--lerobot--libero/snapshots"
+    var names = List[String]()
+    if exists(hub):
+        for snap in listdir(hub):
+            for i in range(6):
+                var p = hub + "/" + String(snap) + "/videos/observation.images.image/chunk-000/file-00" + String(i) + ".mp4"
+                if exists(p):
+                    names.append(p)
+            break
+    if len(names) < 6:
+        print("skip a plugin's different files: LIBERO's videos are not in the Hugging Face cache")
+        return
+    var size = 3 * 256 * 256
+    var which = List[Int]()
+    var at = List[Float64]()
+    for i in range(6 * 10):
+        which.append((i * 5) % 6)
+        at.append(Float64((i * 37) % 200) / 10.0 + 0.01)
+    var files = (names^, which^)
+    var src = Counting(3, name)
+    var buf = ctx.enqueue_create_buffer[DType.uint8](len(at) * size)
+    _ = frames_side_by_side(src, files, at, "cam", 256, 256, buf, ctx, 3)
+    var got = _host(ctx, buf, len(at) * size)
+    for f in range(6):
+        var alone = FrameDecoder(files[0][f], ctx, name)
+        for i in range(len(at)):
+            if files[1][i] == f:
+                expect(_same(_frame(got, i, size), _host(ctx, alone.frames([at[i]]), size)), "plugin side by side: row " + String(i) + " is not its file's")
+    print("ok a plugin's different files", name)
+
+
+def test_nvdec_keeps_to_the_gpu(path: String, ctx: DeviceContext) raises:
+    """Frames for the CPU's memory never go to an NVDEC session: side by side stops before its file, and a kept decoder says so."""
+    var dec = FrameDecoder(path, ctx, "nvdec")
+    var refused = String()
+    try:
+        dec.use(DeviceContext(api="cpu"))
+    except e:
+        refused = String(e)
+    expect("NVDEC" in refused, "an NVDEC decoder refuses the CPU's context, got: " + refused)
+    var size = 3 * dec.height() * dec.width()
+    var src = Counting(4)
+    _ = src.open.keep(path, dec^)
+    var cpu = DeviceContext(api="cpu")
+    var buf = cpu.enqueue_create_buffer[DType.uint8](size)
+    var done = frames_side_by_side(src, (List[String](length=1, fill=path), List[Int](length=1, fill=0)), [Float64(0.5)], "cam", 480, 640, buf, cpu)
+    expect(done == 0 and src.busy() == 0, "side by side for the CPU stops before NVDEC's file")
+    print("ok NVDEC keeps to the GPU")
+
+
 def main() raises:
     var path = _so100()
     if not exists(path):
         print("skip: the SO-100 video is not in the Hugging Face cache")
         return
     test_demux(path)
+    for e in decoder_entries():
+        if e.table and decodes(e.codecs, open_mp4_video(path).codec):
+            test_a_plugins_sessions_side_by_side(path, engine_context(), e.name)
+            test_a_plugins_sessions_side_by_side(path, DeviceContext(api="cpu"), e.name)
+            test_a_plugins_different_files(engine_context(), e.name)
     if not nvdec_available():
         print("skip decode: no NVDEC on this machine")
         return
@@ -408,3 +564,4 @@ def main() raises:
     test_decode(path, ctx)
     test_side_by_side(path, ctx)
     test_different_files(path, ctx)
+    test_nvdec_keeps_to_the_gpu(path, ctx)

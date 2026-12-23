@@ -45,8 +45,7 @@ DECK = (SITE / "deck.html").read_text()
 
 
 def test_deck_is_linked_and_pinned():
-    assert 'href="deck.html"' in PAGE and 'href="deck.html"' in (SITE / "index.html").read_text()
-    assert "deck.html" in (ROOT / "README.md").read_text()
+    assert 'href="deck.html"' in PAGE, "from the story only: the front page and the README dropped it on purpose (2026-12-19)"
     cdn = re.findall(r'https://cdn\.jsdelivr\.net/npm/reveal\.js@([\d.]+)/', DECK)
     assert cdn and set(cdn) == {"5.2.1"}, "reveal.js is pinned to one version"
 

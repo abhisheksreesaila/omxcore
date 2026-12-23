@@ -21,7 +21,7 @@ from omxcore.output import (json_string, columns_json, rows_json, rows_json_one,
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 from omxcore.fdio import write_all, write_error, sync_fd, last_errno
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
-from omxcore.robot import Dataset, open_lerobot, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
+from omxcore.robot import Dataset, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
 from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
 from omxcore.robot.json import J_ARR, J_OBJ, J_STR, J_NUM
 from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
@@ -2629,7 +2629,10 @@ def cmd_robot_decode() raises:
         robot_raise(e, OMX_E_PLUGIN, a.json)
     var ctx: DeviceContext
     try:
-        ctx = DeviceContext(api="cpu") if dev == "cpu" else engine_context()    # --device auto: the GPU when there is one
+        if dev == "cpu":
+            ctx = DeviceContext(api="cpu")
+        else:
+            ctx = engine_context()                       # --device auto: the GPU when there is one
         if not ds.own_frames():
             decoder_possible(decoder, ctx)               # a decoder can run here (NVDEC on the GPU, or a CPU plugin)
     except e:
