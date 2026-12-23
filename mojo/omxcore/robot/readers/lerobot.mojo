@@ -582,7 +582,7 @@ def _check_lerobot_frames(ds: Dataset, ep: SharedTable, fr: Table) raises:
     var count = List[Int](length=ne, fill=0)
     var last = 0
     var row = -1
-    var fine = _all_finite(fr.cols[ft])
+    var fine = ft >= 0 and _all_finite(fr.cols[ft])
     var fev = fr.cols[fe].view()
     for r in range(fr.rows()):
         if fev.is_null(r):

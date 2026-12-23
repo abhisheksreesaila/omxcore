@@ -296,7 +296,7 @@ def test_dense_pages_read_as_pyarrow_reads_them(dumper, tmp_path, dtype, opts, k
             if w is None:
                 assert g is None, i
             else:
-                assert np.array_equal(np.array(w, np.float32), np.array([np.nan if x is None else x for x in g], np.float32), equal_nan=True) or kind == "special", (i, w, g)
+                assert np.array_equal(np.array(w, np.float32), np.array(g, np.float32), equal_nan=True), (i, w, g)
 
 
 @pytest.mark.parametrize("at", [1, 500, 999])

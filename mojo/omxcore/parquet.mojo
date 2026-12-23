@@ -2537,6 +2537,8 @@ def _dense_page(reps: _Bytes, defs: _Bytes, c: _Bytes, dw: Int, nvals: Int, enco
         return -1
     if encoding != ENC_PLAIN and encoding != ENC_RLE_DICTIONARY and encoding != ENC_PLAIN_DICTIONARY:
         return -1
+    if encoding == ENC_PLAIN and nvals > (c.n - c.pos) // (4 if nd.vtype == LV_F32 else 8):
+        return -1                                            # fewer bytes than the levels claim: before any room is made for them
     var dim = _dense_rows(reps.copy(), defs.copy(), dw, nvals, nd, st.dim if st.dim > 0 else nd.dim)
     if dim == 0:
         return -1

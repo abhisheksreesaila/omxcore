@@ -505,10 +505,27 @@ def test_a_later_data_file_linked_outside_is_refused(native, snap, tmp_path):
     assert "OMX_E_FORMAT" in str(e.value) and "file-004.parquet" in str(e.value)
 
 
+def test_the_first_of_two_links_outside_is_named_among_many_files(native, snap, tmp_path):
+    """Enough files that their paths are checked on several threads, the two bad ones on different ones (F-284)."""
+    root = make(snap, tmp_path / "in", data=False)
+    many_files(snap, root, 80)
+    for i in (37, 70):
+        p = root / "data" / "chunk-000" / f"file-{i:03d}.parquet"
+        p.rename(tmp_path / f"outside-{i}.parquet")
+        p.symlink_to(tmp_path / f"outside-{i}.parquet")
+    for _ in range(5):
+        with pytest.raises(native.EngineError) as e:
+            native.Dataset(root)
+        assert "OMX_E_FORMAT" in str(e.value) and "file-037.parquet" in str(e.value) and "file-070" not in str(e.value), str(e.value)
+
+
 @pytest.mark.parametrize("name, f, words", [
     ("episode_index", lambda v: [-1] + v[1:], "names episode -1"),
     ("episode_index", lambda v: [None] + v[1:], "has no episode_index"),
     ("timestamp", lambda v: v[:5] + [None] + v[6:], "has timestamp NULL"),
+    ("timestamp", lambda v: v[:5] + [float("nan")] + v[6:], "has timestamp nan"),
+    ("timestamp", lambda v: v[:5] + [float("inf")] + v[6:], "has timestamp inf"),
+    ("timestamp", lambda v: v[:5] + [float("-inf")] + v[6:], "has timestamp -inf"),
 ])
 def test_a_bad_frame_row_is_refused(native, snap, tmp_path, name, f, words):
     root = make(snap, tmp_path / "row", data=False)
@@ -523,10 +540,11 @@ def edit_episodes(root, name, f):
     pq.write_table(t, p)
 
 
-def test_an_episode_without_a_video_start_is_refused(native, snap, tmp_path):
+@pytest.mark.parametrize("start, said", [(None, "NULL"), (float("nan"), "nan"), (float("inf"), "inf")])
+def test_an_episode_without_a_video_start_is_refused(native, snap, tmp_path, start, said):
     root = make(snap, tmp_path / "start")
-    edit_episodes(root, f"videos/{TOP}/from_timestamp", lambda v: v[:3] + [None] + v[4:])
-    refused_frames(native, root, "(episode 3)", f"names a `{TOP}.file` with `{TOP}.ts` NULL")
+    edit_episodes(root, f"videos/{TOP}/from_timestamp", lambda v: v[:3] + [start] + v[4:])
+    refused_frames(native, root, "(episode 3)", f"names a `{TOP}.file` with `{TOP}.ts` {said}")
 
 
 def test_an_episode_without_a_camera_file(native, snap, tmp_path):
