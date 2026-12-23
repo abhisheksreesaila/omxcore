@@ -4,6 +4,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 import json
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -14,6 +16,7 @@ PAGES = sorted(SITE.glob("*.html"))
 # components and wear paper-skin.css. Only the slides stay dark: they are presented, not read.
 PAPER = [SITE / "index.html"]
 DOCS = [p for p in PAGES if p not in PAPER]
+SHELL = [p for p in DOCS if p.name != "deck.html"]   # the pages scripts/site_shell.py frames
 
 
 class _Page(HTMLParser):
@@ -68,13 +71,15 @@ def test_page_shell(page):
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
 def test_local_links_exist(page):
     for ref in filter(_local, _parse(page).refs):
-        target = (page.parent / ref.split("#")[0].split("?")[0]).resolve()
+        base = ROOT if ref.startswith("visualize/") else page.parent   # the visualizer is copied in at deploy (below)
+        target = (base / ref.split("#")[0].split("?")[0]).resolve()
         assert target.exists(), f"{page.name} links to missing {ref}"
 
 
 def test_nav_pages_exist():
-    js = (SITE / "site.js").read_text()
-    for href in re.findall(r'\["([\w-]+\.html)"', js):
+    listed = re.findall(r'\["([\w-]+\.html)"', (ROOT / "scripts" / "site_shell.py").read_text())
+    assert len(listed) >= 8
+    for href in listed:
         assert (SITE / href).is_file(), f"nav lists missing page {href}"
 
 
@@ -103,11 +108,11 @@ def test_csv_files_the_pages_read_have_no_quotes():
 
 
 def test_pages_workflow_publishes_the_kernel_visualizer():
-    """site.js links visualize/omxcore_pipeline.html; it lives outside docs/site and is copied in at deploy."""
+    """The footer links visualize/omxcore_pipeline.html; it lives outside docs/site and is copied in at deploy."""
     wf = (ROOT / ".github" / "workflows" / "pages.yml").read_text()
     assert "cp -r visualize _site/visualize" in wf
     assert (ROOT / "visualize" / "omxcore_pipeline.html").is_file()
-    assert "visualize/omxcore_pipeline.html" in (SITE / "site.js").read_text()
+    assert all("visualize/omxcore_pipeline.html" in p.read_text() for p in SHELL)
 
 
 OMXQUA = ["omxqua/src/fonts.css", "omxqua/src/tokens.css", "omxqua/src/components.css", "omxqua/src/omxqua.js"]
@@ -251,9 +256,30 @@ def test_paper_skin_ships_its_fonts_and_reads_well_in_both_themes():
                 assert (a + .05) / (b + .05) >= 4.5, (theme, fg, bg)
 
 
-def test_the_shell_names_the_author_and_moves_nothing_on_scroll():
+def test_the_shell_is_plain_html_on_every_page():
+    """The masthead, the pages, the author and the Modular line read without JavaScript, and are the same everywhere."""
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "site_shell.py"), "--check"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(SHELL) >= 13
+    for page in SHELL:
+        text = page.read_text()
+        for want in ('class="pmast"', 'class="ppages"', 'href="https://profile.omxlabs.tech/"', "not affiliated with or endorsed by Modular"):
+            assert text.count(want) == 1, (page.name, want)
+        assert len(re.findall(r"<footer\b", text)) == 1, f"{page.name}: one footer"
+        assert re.findall(r"<main\b[^>]*>", text)[0].count('id="main"') == 1, f"{page.name}: the skip link lands on the content"
+
+
+def test_nothing_is_hidden_until_it_is_scrolled_to():
+    for page in SHELL:
+        assert not re.search(r'class="[^"]*\b(settle|rv|rise)\b', page.read_text()), page.name
+
+
+def test_a_phone_keeps_the_masthead_links():
+    css = (SITE / "paper-skin.css").read_text()
+    assert not re.search(r"\.pmast nav \{[^}]*display: none", css)
+
+
+def test_the_docs_theme_never_reaches_the_slides():
     js = (SITE / "site.js").read_text()
-    assert 'href="https://profile.omxlabs.tech/"' in js and "not affiliated with or endorsed by Modular" in js
-    for page in DOCS:
-        if page.name != "deck.html":
-            assert not re.search(r'class="[^"]*\b(settle|rv|rise)\b', page.read_text()), f"{page.name}: content hidden until it is scrolled to"
+    assert 'PAPER && localStorage.getItem("mx-theme")' in js and "if (PAPER) localStorage.setItem" in js
+    assert "oq-paper" not in re.search(r"<html[^>]*>", (SITE / "deck.html").read_text()).group()

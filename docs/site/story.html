@@ -16,10 +16,9 @@
 <link rel="stylesheet" href="paper-skin.css">
 <link rel="stylesheet" href="site.css">
 <script src="omxqua/src/omxqua.js" defer></script>
-<script>window.SHELL_ITEMS = [{href: "#journey", label: "Journey", icon: "flag"}, {href: "#mojo", label: "Why Mojo", icon: "zap"}, {href: "#agents", label: "Agents", icon: "cpu"}, {href: "#unique", label: "Numbers", icon: "chart"}, {href: "#read", label: "Docs", icon: "book"}];</script>
 <script src="site.js"></script>
 <style>
-  /* The story on editorial paper (paper-skin.css; the masthead comes from site.js). Every colour, radius and size is an --oq-* token. */
+  /* The story on editorial paper (paper-skin.css; the masthead is written by scripts/site_shell.py). Every colour, radius and size is an --oq-* token. */
   html { scroll-behavior: smooth; }
   body { font-size: 18px; }
   .wrap { width: min(1200px, 88%); margin: 0 auto; }
@@ -82,11 +81,11 @@
   .scrollx { overflow-x: auto; }
   table.vs td:nth-child(2) { background: rgb(var(--oq-state) / .05); color: var(--oq-ink); font-weight: 500; }
   table.vs th:nth-child(2) { color: var(--oq-ink); }
-  .note { font: 13px/1.6 var(--oq-font-mono); color: var(--oq-ink-2); margin-top: 14px; }
+  .note { font: 14.5px/1.6 var(--oq-font); color: var(--oq-ink-2); margin-top: 14px; }
   .specs dt { font: 500 13px var(--oq-font-mono); color: var(--oq-ink-2); margin-top: 22px; }
   .specs dd { margin: 4px 0 0; }
 
-  footer { padding: 70px 0 0; }
+  #read { padding: 70px 0 0; }
   .links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 40px; }
 
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
@@ -104,7 +103,12 @@
 <body>
 
 <div class="screen">
-<main id="top">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="engine.html">Docs</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="index.html#try">Try it</a></header>
+<nav class="ppages" aria-label="On this page"><a href="#journey">Journey</a><a href="#mojo">Why Mojo</a><a href="#agents">Agents</a><a href="#unique">Numbers</a><a href="#read">Docs</a></nav>
+<!-- /shell:head -->
+<main id="main">
 
 <!-- 1 · calm -->
 <section class="hero">
@@ -259,7 +263,7 @@
 </main>
 
 <!-- 7 · read on -->
-<footer id="read">
+<section id="read">
   <div class="wrap">
     <div class="kick">Read on</div>
     <h2>The docs, <span class="tone2">the APIs, the code</span></h2>
@@ -271,10 +275,12 @@
       <a data-press class="card" href="auto-mode.html"><div class="in"><h3>CPU or GPU →</h3><p>How AUTO decides where each query runs, and why.</p></div><div class="src note">auto-mode.html</div></a>
       <a data-press class="card" href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/briefs/positioning.md"><div class="in"><h3>Where it's going →</h3><p>The positioning, the path, and what "replace DuckDB" requires.</p></div><div class="src note">docs/briefs/positioning.md</div></a>
     </div>
-    <p class="note" style="margin-top:40px">Built in Mojo by one founder and a team of AI agents, 2026.</p>
   </div>
-</footer>
-</div>
+</section>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
 
 </body>
 </html>

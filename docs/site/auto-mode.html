@@ -49,6 +49,12 @@ main, .grid > *, .card, .card-b { min-width: 0; }
 </head>
 <body>
 <div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="index.html#try">Try it</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html" aria-current="page">CPU or GPU</a><a href="internals.html">Internals</a><a href="how-it-got-fast.html">How it got fast</a></nav>
+<noscript><style>.status { display: none; }</style><p class="read">The charts and tables on this page are drawn by JavaScript. Their numbers are plain files in <a href="https://github.com/abhisheksreesaila/omxcore/tree/main/docs/bench">docs/bench</a>.</p></noscript>
+<!-- /shell:head -->
 <main class="main" id="main">
 
   <span class="kick">device="auto" · omxcore 0.6.0</span>
@@ -180,7 +186,10 @@ main, .grid > *, .card, .card-b { min-width: 0; }
   </div>
   <p class="sub" style="margin-top:22px">Design notes and the research behind them: <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/spec-auto-mode.md">spec-auto-mode.md</a> · text version: <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/auto-mode.md">auto-mode.md</a>.</p>
 </main>
-</div>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
 
 <script type="application/json" id="rules">
 {

@@ -42,6 +42,12 @@
 </head>
 <body>
 <div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="index.html#try">Try it</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html">CPU or GPU</a><a href="internals.html">Internals</a><a href="how-it-got-fast.html" aria-current="page">How it got fast</a></nav>
+<noscript><style>.status { display: none; }</style><p class="read">The charts and tables on this page are drawn by JavaScript. Their numbers are plain files in <a href="https://github.com/abhisheksreesaila/omxcore/tree/main/docs/bench">docs/bench</a>.</p></noscript>
+<!-- /shell:head -->
 <main class="main" id="main">
 
   <span class="kick">the optimization story</span>
@@ -60,7 +66,7 @@
       </div>
       <div class="legend" id="progress-legend"></div>
       <div class="chart chart-wrap" id="progress"><div class="status">loading benchmark files…</div></div>
-      <p style="font-size:13.5px;margin:10px 0 0" id="progress-note"></p>
+      <p style="font-size:14.5px;margin:10px 0 0" id="progress-note"></p>
       <details>
         <summary class="label">Data table</summary>
         <div id="progress-table"></div>
@@ -68,7 +74,7 @@
     </div>
     <div class="src note">bench/m1-*.csv · m2*-engine.csv · m2s-engine.csv · first_ms summed per milestone</div>
   </div>
-  <p style="font-size:13px">Polars and DuckDB are drawn from the latest run (<a href="bench/m2s-engine.csv">m2s-engine.csv</a>), the same as the progress chart in the README; omxcore is measured at each milestone. Earlier runs of DuckDB included DuckDB's own pyarrow import (see the F-044 card), which is why the reference lines are not taken from the early files.</p>
+  <p style="font-size:14.5px">Polars and DuckDB are drawn from the latest run (<a href="bench/m2s-engine.csv">m2s-engine.csv</a>), the same as the progress chart in the README; omxcore is measured at each milestone. Earlier runs of DuckDB included DuckDB's own pyarrow import (see the F-044 card), which is why the reference lines are not taken from the early files.</p>
 
   <h2>Which Mojo features the engine uses</h2>
   <div class="card"><div class="card-b" style="padding:6px 16px">
@@ -99,7 +105,7 @@
       </div>
       <div class="legend" id="pq-legend"></div>
       <div class="chart chart-wrap" id="pq"><div class="status">loading benchmark files…</div></div>
-      <p style="font-size:13.5px;margin:10px 0 0" id="pq-note"></p>
+      <p style="font-size:14.5px;margin:10px 0 0" id="pq-note"></p>
       <details>
         <summary class="label">Data table</summary>
         <div id="pq-table"></div>
@@ -107,7 +113,7 @@
     </div>
     <div class="src note">bench/m2s-engine.csv · duckdb first_ms / mx-cpu first_ms, per query</div>
   </div>
-  <p style="font-size:13px">A dot to the right of the 1x line means omxcore was faster than DuckDB on that query. "Before" is the F-043 run, "after" is the F-046 run; each run measured omxcore and DuckDB together in one session. Speed is DuckDB's time divided by omxcore's time.</p>
+  <p style="font-size:14.5px">A dot to the right of the 1x line means omxcore was faster than DuckDB on that query. "Before" is the F-043 run, "after" is the F-046 run; each run measured omxcore and DuckDB together in one session. Speed is DuckDB's time divided by omxcore's time.</p>
 
   <h2>Read these numbers honestly</h2>
   <ul>
@@ -117,7 +123,10 @@
     <li><b>SF1 queries take a few milliseconds,</b> so single SF1 figures can move by 10 to 20 percent between runs.</li>
   </ul>
 </main>
-</div>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
 
 <script id="got-fast-data" type="application/json">
 {

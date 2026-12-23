@@ -44,7 +44,7 @@ main > p.lede { font-size: 21px; line-height: 1.55; max-width: 34em; color: var(
 .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 12px; }
 .btns.cta { margin: 26px 0 44px; gap: 12px; }
 .btns .gap { width: 12px; }
-.foot-links { display: none; }   /* the footer is built in site.js */
+.foot-links { display: none; }   /* the footer is written by scripts/site_shell.py */
 
 /* "how to read this": first element on every page, after the title */
 .read { background: var(--oq-surface-1); box-shadow: var(--oq-shadow-1); padding: 14px 18px; border-radius: var(--oq-radius-card); font-size: 16px; color: var(--oq-ink-2); margin: 0 0 26px; }
@@ -55,6 +55,7 @@ main > p.lede { font-size: 21px; line-height: 1.55; max-width: 34em; color: var(
 a.card { color: inherit; transition: box-shadow var(--oq-gentle-in) var(--oq-ease-in); }
 a.card:hover { box-shadow: var(--oq-shadow-2); }
 .card-b { padding-top: 4px; }
+.oq-root .src { font-size: 14.5px; }
 .card .src { flex-wrap: wrap; overflow-wrap: anywhere; }
 .thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: top; background: var(--oq-surface-0); border-radius: var(--oq-radius-card) var(--oq-radius-card) 0 0; }
 .badge { font-family: var(--oq-font-mono); }
@@ -64,6 +65,7 @@ a.card:hover { box-shadow: var(--oq-shadow-2); }
 .tbl th, .tbl td { padding: 8px 12px; vertical-align: top; }
 .tbl th.r, .tbl td.r { font-family: var(--oq-font-mono); font-variant-numeric: tabular-nums; }
 details > summary { cursor: pointer; margin: 4px 0; min-height: var(--oq-target); display: flex; align-items: center; }
+details > div { overflow-x: auto; }   /* a table opened on a phone scrolls inside its own box */
 .chip { height: var(--oq-target); }
 .eng { min-height: var(--oq-target); }
 

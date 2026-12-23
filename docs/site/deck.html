@@ -290,7 +290,7 @@ LIMIT 3
 <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.2.1/plugin/highlight/highlight.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.2.1/plugin/notes/notes.js"></script>
 <script>
-  // light / night: site.js applies the same choice as the story and the docs (localStorage "mx-theme") and owns the toggle
+  // light / night: site.js owns the toggle; the docs' own choice (localStorage "mx-theme") does not reach the slides
   syncThemeButton(); document.getElementById("theme-btn").onclick = toggleTheme;
 
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;

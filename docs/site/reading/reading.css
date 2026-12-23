@@ -30,7 +30,7 @@ pre.decl { margin: 10px 0 18px; padding: 12px 14px; overflow-x: auto; font: 13px
 .anchor { display: block; position: relative; top: -84px; visibility: hidden; }
 .toc-list { columns: 2 320px; column-gap: 24px; margin: 10px 0 24px; }
 details.toc { break-inside: avoid; margin: 0 0 4px; }
-details.toc > summary { min-height: 32px; gap: 8px; }
+details.toc > summary { min-height: 44px; gap: 8px; }
 details.toc p { font-size: 14.5px; line-height: 1.9; margin: 2px 0 10px 16px; overflow-wrap: anywhere; max-width: none; }
 details.toc p a { margin-right: 8px; }
 

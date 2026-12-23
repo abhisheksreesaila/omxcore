@@ -38,4 +38,7 @@
 .pfoot p { margin: 12px 0 0; max-width: 56em; color: inherit; font: inherit; }
 .pskip { position: absolute; left: -999px; top: 8px; z-index: 99; padding: 12px 18px; background: var(--oq-ink); color: var(--oq-surface-0); }
 .pskip:focus { left: 8px; }
-@media (max-width: 700px) { .pmast { height: 68px; gap: 18px; } .pmast nav { display: none; } }
+/* a phone keeps every link: the product's own go on a second row, and controls are a thumb's size */
+@media (max-width: 700px) { .oq-root.oq-paper { --oq-target: 48px; }
+  .pmast { height: auto; flex-wrap: wrap; gap: 0 16px; padding-top: 10px; }
+  .pmast nav { order: 3; width: 100%; gap: 10px 22px; justify-content: space-between; margin-top: 10px; border-top: 1px solid var(--oq-line); overflow-x: auto; scrollbar-width: none; } }

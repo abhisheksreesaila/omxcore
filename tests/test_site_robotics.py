@@ -92,7 +92,7 @@ def _lines_run(text: str, part: str) -> bool:
 def test_every_page_exists_and_is_linked():
     for p in PAGES:
         assert p.is_file(), p.name
-    js = (SITE / "site.js").read_text()
+    js = (ROOT / "scripts" / "site_shell.py").read_text()
     assert '["robotics.html", "Robotics"' in js, "the nav lists the section"
     assert '"robotics.html"' in (SITE / "index.html").read_text() and (SITE / "img" / "robotics.png").is_file()
     for p in PAGES:
@@ -106,7 +106,7 @@ def test_internal_links_and_anchors_resolve(page):
         if re.match(r"^(https?:|mailto:|data:)", href):
             continue
         path, _, frag = href.partition("#")
-        target = page if not path else (page.parent / path).resolve()
+        target = page if not path else ((ROOT if path.startswith("visualize/") else page.parent) / path).resolve()   # pages.yml copies visualize/ in
         assert target.exists(), f"{page.name} links to missing {href}"
         if frag and target.suffix == ".html":
             assert frag in parse(target).ids, f"{page.name} links to {href}: no id {frag!r} there"

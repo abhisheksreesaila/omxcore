@@ -54,6 +54,11 @@
 </head>
 <body>
 <div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="index.html#try">Try it</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html">CPU or GPU</a><a href="internals.html" aria-current="page">Internals</a><a href="how-it-got-fast.html">How it got fast</a></nav>
+<!-- /shell:head -->
 <main class="main" id="main">
 
   <span class="kick">behind the scenes · for porting</span>
@@ -66,7 +71,7 @@
     <div id="stack" role="group" aria-label="Layers a query passes through"></div>
     <div class="card" id="detail" aria-live="polite"></div>
   </div>
-  <p style="font-size:13.5px;margin-top:14px">For a single-table aggregate, layers 04 to 06 are tried in that order on the CPU and the first to accept it runs all of it. Joins are materialised before that (see layer 06), and a plan that is not an aggregate goes straight to layer 06. Layer 07 is dashed because it sits beside the stack, not under it: <code>device="auto"</code> picks the device right after the optimizer, and then the stack runs on that device. The native executor is CPU only.</p>
+  <p style="font-size:14.5px;margin-top:14px">For a single-table aggregate, layers 04 to 06 are tried in that order on the CPU and the first to accept it runs all of it. Joins are materialised before that (see layer 06), and a plan that is not an aggregate goes straight to layer 06. Layer 07 is dashed because it sits beside the stack, not under it: <code>device="auto"</code> picks the device right after the optimizer, and then the stack runs on that device. The native executor is CPU only.</p>
 
   <h2 id="boundary">2. What crosses the Python ↔ Mojo boundary</h2>
   <p>One ctypes call per query into <code data-path="kernels_aot/libmxexec_cpu.so">kernels_aot/libmxexec_cpu.so</code>. Python only plans and packs; Mojo does the work. Nothing is copied on the way in, and the result is read in place on the way out.</p>
@@ -92,7 +97,7 @@
       <div class="src note">kernels_aot/executor_cpu.mojo · mx_execute</div>
     </div>
   </div>
-  <p style="font-size:13.5px;margin-top:12px">Back in Python the buffers are wrapped without copying (<code>pa.foreign_buffer</code> into a <code>pa.Table</code>), and the arena is freed by <code data-sym="kernels_aot/executor_cpu.mojo::mx_exec_free">mx_exec_free</code> when the table is garbage collected (<code data-sym="native_exec.py::_Arena">_Arena</code>). Python calls each input struct's release callback after the call. If the executor returns a negative code, <code data-sym="native_exec.py::_decline">_decline</code> records why and the next layer runs. Only the inputs follow the Arrow C Data Interface; the output is Arrow-layout buffers described by the output block, not exported structs. A port needs the same three things: arrays handed over as C structs, one plan buffer, one result arena.</p>
+  <p style="font-size:14.5px;margin-top:12px">Back in Python the buffers are wrapped without copying (<code>pa.foreign_buffer</code> into a <code>pa.Table</code>), and the arena is freed by <code data-sym="kernels_aot/executor_cpu.mojo::mx_exec_free">mx_exec_free</code> when the table is garbage collected (<code data-sym="native_exec.py::_Arena">_Arena</code>). Python calls each input struct's release callback after the call. If the executor returns a negative code, <code data-sym="native_exec.py::_decline">_decline</code> records why and the next layer runs. Only the inputs follow the Arrow C Data Interface; the output is Arrow-layout buffers described by the output block, not exported structs. A port needs the same three things: arrays handed over as C structs, one plan buffer, one result arena.</p>
 
   <h2 id="add-operator">3. Add an operator</h2>
   <p>The worked example is <code>SELECT DISTINCT</code>, which got its native call in F-032 (M2h, <code data-path="tests/test_native_distinct.py">tests/test_native_distinct.py</code>). Two later operators followed the same steps: the top-k behind a filter, <code data-sym="native_exec.py::try_filter_topk">try_filter_topk</code> calling <code data-sym="kernels_aot/executor_cpu.mojo::mx_filter_topk">mx_filter_topk</code> (F-046e), and <code data-sym="native_exec.py::try_count_distinct">try_count_distinct</code> calling <code data-sym="kernels_aot/executor_cpu.mojo::mx_count_distinct">mx_count_distinct</code> (F-046h). The rule that shapes every step: the executor never changes an answer, so the old path stays in place and the new one returns <code>None</code> for anything it is unsure about.</p>
@@ -133,7 +138,7 @@ pixi run mojo build kernels_aot/kernels_aot_gpu.mojo -I kernels_aot \
 
 <span class="c"># the tests</span>
 pixi run test                             <span class="c"># pytest on tests/, from any checkout or worktree</span></pre>
-  <p style="font-size:13.5px">The pipeline and executor libraries are built for x86-64-v3 (AVX2, FMA, BMI2) rather than the build machine's own CPU, so a wheel does not crash on an older processor. The join and group-key libraries (<code data-path="kernels_aot/joinsemi_cpu.mojo">joinsemi_cpu.mojo</code>, <code data-path="kernels_aot/groupkeys_cpu.mojo">groupkeys_cpu.mojo</code>) carry their own build command in their file header. <code data-path="scripts/release.sh">scripts/release.sh</code> runs the whole sequence for a release. Tests that need a library skip themselves if it is not built, so a missing <code>.so</code> shows up as skipped tests, not failures.</p>
+  <p style="font-size:14.5px">The pipeline and executor libraries are built for x86-64-v3 (AVX2, FMA, BMI2) rather than the build machine's own CPU, so a wheel does not crash on an older processor. The join and group-key libraries (<code data-path="kernels_aot/joinsemi_cpu.mojo">joinsemi_cpu.mojo</code>, <code data-path="kernels_aot/groupkeys_cpu.mojo">groupkeys_cpu.mojo</code>) carry their own build command in their file header. <code data-path="scripts/release.sh">scripts/release.sh</code> runs the whole sequence for a release. Tests that need a library skip themselves if it is not built, so a missing <code>.so</code> shows up as skipped tests, not failures.</p>
 
   <h2 id="switches">5. Environment switches</h2>
   <p>All are read from the environment of the Python process. The first four are the ones a port is most likely to touch.</p>
@@ -186,7 +191,10 @@ pixi run test                             <span class="c"># pytest on tests/, fr
     <tr><td><code data-env="MXFRAME_FUZZ_LARGE_SEEDS">MXFRAME_FUZZ_LARGE_SEEDS</code></td><td>Number of large random plans in that file.</td></tr>
   </table></div><div class="src">grep -rn MXFRAME_ tests/</div></div>
 </main>
-</div>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
 
 <script id="layers-data" type="application/json">
 {"layers": [

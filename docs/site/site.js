@@ -1,17 +1,6 @@
 if (location.hostname === "abhisheksreesaila.github.io") { location.replace("https://omxlabs.tech" + location.pathname + location.search + location.hash); }
-// omxcore docs site: the paper masthead and footer, the light / night choice shared by every page, tooltip, small SVG and CSV helpers.
-// Every page includes this file (in <head>) and wraps its content as <div class="screen"><main class="main">…</main></div>.
-// Pages are listed once, here. A page can set window.SHELL_ITEMS = [{href: "#journey", label: "Journey"}, …] to list its own sections instead (the story does).
-const PAGES = [
-  ["story.html", "The story"],
-  ["engine.html", "Engine"],
-  ["gpu-jit.html", "GPU JIT"],
-  ["robotics.html", "Robotics"],   // robotics-*.html light this item too
-  ["benchmarks.html", "Benchmarks"],
-  ["auto-mode.html", "CPU or GPU"],
-  ["internals.html", "Internals"],
-  ["how-it-got-fast.html", "How it got fast"],
-];
+// omxcore docs site: the light / night choice shared by every page, tooltip, small SVG and CSV helpers.
+// The masthead, the row of pages and the footer are plain HTML in each page, written by scripts/site_shell.py.
 const REPO = "https://github.com/abhisheksreesaila/omxcore";
 
 // ---------- light / night: each page opens as its data-theme says (paper for reading, night for the slides); the reader's choice is kept for every page ("mx-theme") ----------
@@ -20,12 +9,13 @@ function applyTheme(t) {
   r.classList.toggle("oq-night", t !== "light"); r.classList.toggle("oq-light", t === "light");
   r.dataset.theme = t === "light" ? "light" : "dark";
 }
-applyTheme(localStorage.getItem("mx-theme") || document.documentElement.dataset.theme);
+const PAPER = document.documentElement.classList.contains("oq-paper");   // the slides are not: they stay as made, whatever the docs wear
+applyTheme((PAPER && localStorage.getItem("mx-theme")) || document.documentElement.dataset.theme);
 
 function toggleTheme() {
   const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(t);
-  localStorage.setItem("mx-theme", t);
+  if (PAPER) localStorage.setItem("mx-theme", t);
   syncThemeButton();
   document.dispatchEvent(new Event("themechange"));
 }
@@ -37,35 +27,13 @@ function syncThemeButton() {
   btn.textContent = dark ? "Light" : "Night";
 }
 
-// ---------- the shell: the paper masthead, the pages of these docs in a row, and the footer ----------
-function shellItems() {
-  if (window.SHELL_ITEMS) return window.SHELL_ITEMS.map((it) => ({ ...it, on: false }));
-  const here = location.pathname.split("/").pop() || "index.html";
-  const inSection = (href) => href === here || here.startsWith(href.replace(/\.html$/, "-"));   // robotics-plugins.html is under robotics.html
-  return PAGES.map(([href, label]) => ({ href, label, on: inSection(href) }));
-}
-
-function renderShell() {
-  const screen = document.querySelector(".screen"), main = document.querySelector("main");
-  if (!screen || document.querySelector(".pmast")) return;
-  const sections = !!window.SHELL_ITEMS;
-  main.id ||= "main";
-  screen.insertAdjacentHTML("afterbegin",
-    `<a class="pskip" href="#${main.id}">Skip to content</a>` +
-    `<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a>` +
-    `<nav aria-label="omxcore"><a href="index.html">omxcore</a>${sections ? '<a href="engine.html">Docs</a>' : ""}<a href="${REPO}">GitHub</a></nav>` +
-    `<button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false"></button><a class="pcta" href="index.html#try">Try it</a></header>` +
-    `<nav class="ppages" aria-label="${sections ? "On this page" : "omxcore docs"}">` +
-    shellItems().map((it) => `<a href="${it.href}"${it.on ? ' aria-current="page"' : ""}>${it.label}</a>`).join("") + `</nav>`);
-  const row = screen.querySelector(".ppages"), on = row.querySelector("[aria-current]");
+function wireShell() {
+  const row = document.querySelector(".ppages"), on = row?.querySelector("[aria-current]"), btn = document.getElementById("theme-btn");
+  if (!row) return;
   if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - 20;   // on a phone the row scrolls: start at this page
+  btn.hidden = false;
   syncThemeButton();
-  document.getElementById("theme-btn").onclick = toggleTheme;
-  screen.insertAdjacentHTML("beforeend", `<div class="pfoot" role="contentinfo"><div class="row">` +
-    `<a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a>` +
-    `<a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="${REPO}/blob/main/docs/reference.md">API</a>` +   // copied in by pages.yml, and by omxlabs/tools/sync_suite.py
-    `<a href="${REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="${REPO}/blob/main/CHANGELOG.md">Changelog</a><a href="${REPO}">GitHub</a></div>` +
-    `<p>omxcore is open source under Apache-2.0. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></div>`);
+  btn.onclick = toggleTheme;
 }
 
 // colour token as a value (charts are SVG and need real colours)
@@ -123,4 +91,4 @@ function showError(el, path, err) {
 
 const fmtMs = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms");
 
-document.addEventListener("DOMContentLoaded", renderShell);
+document.addEventListener("DOMContentLoaded", wireShell);
