@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 spec = importlib.util.spec_from_file_location("f259_report", Path(__file__).resolve().parents[1] / "scripts/bench/serving/report.py")
 rep = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rep)
@@ -33,9 +35,10 @@ def test_verdict_follows_the_line():
     assert "close the branch" in rep.verdict([c(100)])                # 15% of all image work, 9% on the line
 
 
-def test_the_published_tables_come_from_the_raw_stamps():
+@pytest.mark.parametrize("raw, page", [("2026-12-22-L4", "2026-12-22-vlm-ttft.md"), ("2026-12-23-A100", "2026-12-23-vlm-ttft-a100.md")])
+def test_the_published_tables_come_from_the_raw_stamps(raw, page):
     d = Path(__file__).resolve().parents[1] / "docs/bench/serving"
-    load = lambda n: [rep.json.loads(x) for x in (d / f"2026-12-22-L4-{n}.jsonl").read_text().splitlines()]
-    text = (d / "2026-12-22-vlm-ttft.md").read_text()
+    load = lambda n: [rep.json.loads(x) for x in (d / f"{raw}-{n}.jsonl").read_text().splitlines()]
+    text = (d / page).read_text()
     for t in rep.table(rep.recompute(load("cells"), load("times"))).split("\n\n"):
         assert t in text
