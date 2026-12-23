@@ -1,5 +1,5 @@
 ---
-license: apache-2.0
+license: mit
 task_categories:
   - tabular-to-text
 tags:
