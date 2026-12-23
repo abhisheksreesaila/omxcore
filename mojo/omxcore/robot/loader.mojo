@@ -25,6 +25,7 @@ from ..sqlquery import sql
 from ..vecsql import where_mask
 from ..job import SERIAL, THREADS
 from ..gpu_turn import gpu_turn
+from ..fan import start_thread
 from ..kernels._fpenv import start_pool
 from ..gpu import gpu_available, human_bytes
 from ..asof import ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
@@ -682,7 +683,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         var d_gpu = on_gpu(d[].ctx)
         if gpu and n * frame <= ws_budget and splits_a_file(d[], n, dec.part_rows):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            _ = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows)
+            frames_side_by_side(dec, files, at, cam_name, src_h, src_w, whole, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
             return whole^
         var room = min(ws_budget, memory_budget(d[].ctx)) if (d_gpu and not gpu) else ws_budget
         var buf = d[].frames_within(at, room)
@@ -698,8 +699,10 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         return buf^
 
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    var done = frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows) if gpu else 0
-    for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
+    if gpu:
+        frames_side_by_side(dec, files, at, cam_name, src_h, src_w, out, ctx, part_rows=dec.part_rows, spare=ws_budget - n * frame)
+        return out^
+    for j in range(len(files[0])):                       # frames for the CPU: the decoder may still work on the GPU
         var ts = List[Float64]()
         var slots = List[Int]()
         for i in range(n):
@@ -709,18 +712,12 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         var d = dec.open_decoder(files[0][j], ctx)
         var d_gpu = on_gpu(d[].ctx)
         var sub_room = max(ws_budget - n * frame, len(ts) * frame)
-        if d_gpu and not gpu:
+        if d_gpu:
             sub_room = min(sub_room, memory_budget(d[].ctx))
         var buf = d[].frames_within(ts, sub_room)
         if d[].height() != src_h or d[].width() != src_w:
             raise dec.size_error(files[0][j], cam_name, d[].width(), d[].height(), src_w, src_h)
-        if gpu:
-            for q in range(len(slots)):
-                var dst_sub = out.create_sub_buffer[DType.uint8](slots[q] * frame, frame)
-                var src_sub = buf.create_sub_buffer[DType.uint8](q * frame, frame)
-                ctx.enqueue_copy(dst_buf=dst_sub, src_buf=src_sub)
-            ctx.synchronize()
-        elif d_gpu:
+        if d_gpu:
             var stage = List[UInt8](length=len(slots) * frame, fill=0)
             d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(stage.unsafe_ptr())),
                                  src_buf=buf.create_sub_buffer[DType.uint8](0, len(slots) * frame))
@@ -1732,10 +1729,8 @@ struct Loader(Movable):
                 var rmem = unsafe_alloc[_PrefetchRing](1)
                 rmem.unsafe_write(_PrefetchRing(cap, plan^, dec^, ctx, 0))
                 self._ring = Int(rmem)
-                var tid_slot = List[Int](length=1, fill=0)
-                var rc = external_call["pthread_create", c_int](Int(tid_slot.unsafe_ptr()), 0, _loader_worker_entry, self._ring)
-                var spawned_tid = tid_slot[0]
-                _ = tid_slot^
+                var spawned_tid = 0
+                var rc = start_thread(_loader_worker_entry, self._ring, spawned_tid)
                 if rc != 0:
                     _ = rmem.take_pointee()
                     rmem.free()

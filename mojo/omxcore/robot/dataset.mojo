@@ -731,29 +731,13 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
         var d = ds._decoder(files[0][0], ctx)
         if splits_a_file(d[], n):
             var whole = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            _ = frames_side_by_side(ds, files, at, camera, h, w, whole, ctx)
+            frames_side_by_side(ds, files, at, camera, h, w, whole, ctx, spare=room - n * frame)
             return whole^
         var buf = d[].frames_within(at, room)
         _same_size(d, files[0][0], camera, h, w)
         return buf^
     var out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-    var done = frames_side_by_side(ds, files, at, camera, h, w, out, ctx) if on_gpu(ctx) else 0
-    for j in range(done, len(files[0])):                 # a decoder plugin's files, one at a time
-        var ts = List[Float64]()
-        var slots = List[Int]()
-        for i in range(n):
-            if files[1][i] == j:
-                ts.append(at[i])
-                slots.append(i)
-        var d = ds._decoder(files[0][j], ctx)
-        var buf = d[].frames_within(ts, room - n * frame)
-        _same_size(d, files[0][j], camera, h, w)
-        for q in range(len(slots)):
-            var dst = out.create_sub_buffer[DType.uint8](slots[q] * frame, frame)
-            var src = buf.create_sub_buffer[DType.uint8](q * frame, frame)
-            ctx.enqueue_copy(dst_buf=dst, src_buf=src)
-        ctx.synchronize()                                # (the file's buffer is freed at the end of this iteration)
-        _ = buf^
+    frames_side_by_side(ds, files, at, camera, h, w, out, ctx, spare=room - n * frame)
     return out^
 
 

@@ -32,17 +32,20 @@ checked width, height and pitches cover. A failed call leaves the session closed
 """
 from std.memory import Pointer, UnsafePointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
+from std.ffi import external_call
 from std.math import ceildiv
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ...gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
 from ...mapped import _Mapped, file_seek
+from ...gpu_turn import gpu_turn, gpu_turn_down
+from ...fan import ParTask, run_threads
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from .nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
 from .plan import want_frames, seek_plan, first_wanted, Wanted
 from .convert import yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, _BLOCK
 from .colour import stream_colour
-from ..plugins import decoder_entries, decodes, DecoderEntry, CAP_HOST_OUTPUT, CAP_DEVICE_OUTPUT, NVDEC_CODECS, plugin_call_begin, plugin_call_end
+from ..plugins import decoder_entries, decodes, DecoderEntry, CAP_HOST_OUTPUT, CAP_DEVICE_OUTPUT, CAP_THREAD_SAFE, NVDEC_CODECS, plugin_call_begin, plugin_call_end
 from ..errors import (fail, coded, budget_fail, code_of, code_name, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                       OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN)
 
@@ -221,6 +224,8 @@ struct PluginDecoder(Movable):
     var _flush: _FnFlush
     var _close: _FnClose
     var _err: Int                   # last_error's address (0: the plugin gives no message)
+    var safe: Bool                  # OMX_CAP_THREAD_SAFE: its sessions may run at the same time, each on one thread
+    var busy: Bool                  # at work for `frames_side_by_side`: `OpenDecoders` leaves it alone
     var _session: Int
     var _opened: Bool
     var _codec: List[UInt8]         # the codec's NUL-terminated name, passed to open
@@ -255,6 +260,8 @@ struct PluginDecoder(Movable):
         self._flush = _fn[_FnFlush](_word(entry.addr + 88))
         self._close = _fn[_FnClose](_word(entry.addr + 96))
         self._err = _word(entry.addr + 48)
+        self.safe = entry.caps & CAP_THREAD_SAFE != 0
+        self.busy = False
         self._session = 0
         self._opened = False
         self._codec = List[UInt8]()
@@ -295,22 +302,34 @@ struct PluginDecoder(Movable):
         self._pic = Int(unsafe_alloc[UInt8](PICTURE_SIZE))
 
     def __del__(deinit self):
+        self.drop_session()
+        if self._pic != 0:
+            UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self._pic).free()
+
+    def drop_session(mut self):
+        """Close the plugin's session and free what a call keeps for the next one. The file stays open: the next call opens a session."""
         if self._opened:
             var token = 0
             try:
                 token = plugin_call_begin(self._desc)          # (F-238: one thread at a time in a plugin without OMX_CAP_THREAD_SAFE)
             except:
                 token = 0
-            _ = self._close(self._self, self._session)
+            self._reset()
             plugin_call_end(token)
-        if self._pic != 0:
-            UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self._pic).free()
-        if self._stage != 0 and on_gpu(self.ctx):
+        self._held = List[UInt8]()
+        self._drop_stage()
+
+    def _drop_stage(mut self):
+        if self._stage == 0:
+            return
+        with gpu_turn():
             try:
-                self.ctx.synchronize()                    # (a failed call may have left a conversion reading it)
+                self.ctx.synchronize()                    # a conversion may still read it (a failed call's, too)
             except:
                 pass
-        _free_stage(self._stage)
+            _free_stage(self._stage)
+        self._stage = 0
+        self._stage_len = 0
 
     def width(self) -> Int:
         return self._w if self._w > 0 else self.video.width
@@ -396,18 +415,48 @@ struct PluginDecoder(Movable):
         var w = self.width()
         var h = self.height()
         var frame = 3 * w * h
-        if on_gpu(self.ctx):                                      # pictures that go up together: no more than the call or the budget has room for
-            var spare = (self.budget if self.budget >= 0 else memory_budget(self.ctx)) - n * frame
-            self._batch = max(min(min(n, _most_held(w, h)), spare // _packed(w, h)), 1)
-            if self._stage_len > max(spare, self._batch * _packed(w, h)):      # an earlier call's, larger than this one leaves room for
-                self.ctx.synchronize()
-                _free_stage(self._stage)
-                self._stage = 0
-                self._stage_len = 0
+        var spare = (self.budget if self.budget >= 0 else memory_budget(self.ctx)) - n * frame if on_gpu(self.ctx) else 0
+        self._plan_batch(n, spare, w, h)
         var out = self.ctx.enqueue_create_buffer[DType.uint8](max(n, 1) * frame)
         if n == 0:
             return out^
-        var filled = List[Bool](length=n, fill=False)
+        try:
+            self.frames_to(Int(out.unsafe_ptr()), want, w, h)
+        except e:
+            _ = out^                                              # (named here: Mojo would free it on entry to this branch, F-281)
+            raise e^
+        return out^
+
+    def _plan_batch(mut self, n: Int, spare: Int, w: Int, h: Int):
+        """How many pictures go up together in a call for `n` frames: no more than the call, or `spare` bytes of device memory, have room for."""
+        if not on_gpu(self.ctx):
+            return
+        self._batch = max(min(min(n, _most_held(w, h)), spare // _packed(w, h)), 1)
+        if self._stage_len > max(spare, self._batch * _packed(w, h)):      # an earlier call's, larger than this one leaves room for
+            self._drop_stage()
+
+    def frames_beside(mut self, dst: Int, var want: Wanted, slots: List[Int], w: Int, h: Int, spare: Int) raises:
+        """The wanted pictures, `w` x `h`, into the frames at address `dst`: the i-th time's becomes frame `slots[i]`. For one of several
+        threads, each with a decoder of its own."""
+        if self._w > 0 and (self._w != w or self._h != h):
+            self._resized = True
+            raise fail(OMX_E_ARG, RESIZED_MESSAGE)
+        self._resized = False
+        for k in range(len(want.slot)):
+            want.slot[k] = slots[want.slot[k]]
+        var token = plugin_call_begin(self._desc)
+        try:
+            self._plan_batch(len(slots), spare, w, h)
+            self.frames_to(dst, want, w, h)
+        except e:
+            plugin_call_end(token)
+            raise e^
+        plugin_call_end(token)
+
+    def frames_to(mut self, dst: Int, want: Wanted, w: Int, h: Int) raises:
+        """Decode, and convert each wanted picture into frame `want.slot` of the frames at address `dst`."""
+        var n = len(want.slot)
+        var filled = List[Bool](length=n, fill=False)            # by place in `want`
         var plan = seek_plan(self.video, want.need)
         var sent = 0
         var got = 0
@@ -418,7 +467,7 @@ struct PluginDecoder(Movable):
                 if plan.seek[k]:
                     if k > 0:                                     # end the run: its held pictures may be wanted
                         self._status(self._flush(self._self, self._session), "flush", 0)
-                        got = self._drain(want, filled, out, w, h, sent, got)
+                        got = self._drain(want, filled, dst, w, h, sent, got)
                     self.seeks += 1
                 # in the mapping: open_mp4_video checked offset + size <= the file's size, and the mapping covers the file
                 var rc = self._send(self._self, self._session, self._file.data + self.video.offset[s], Int64(self.video.size[s]),
@@ -426,31 +475,30 @@ struct PluginDecoder(Movable):
                 self._status(rc, "send", 0)
                 sent += 1
                 self.fed += 1
-                got = self._drain(want, filled, out, w, h, sent, got)
+                got = self._drain(want, filled, dst, w, h, sent, got)
             self._status(self._flush(self._self, self._session), "flush", 0)
-            got = self._drain(want, filled, out, w, h, sent, got)
+            got = self._drain(want, filled, dst, w, h, sent, got)
             if on_gpu(self.ctx):
-                self._upload(w, h)
-                self.ctx.synchronize()                            # the uploads and conversions are done
+                with gpu_turn():
+                    self._upload(w, h)
+                    self.ctx.synchronize()                        # the uploads and conversions are done
         except e:
             self._reset()
             if on_gpu(self.ctx):
-                try:
-                    self.ctx.synchronize()                        # conversions already started write into `out`, freed below
-                except:
-                    pass
-            _ = out^                                              # (named here: Mojo would free it on entry to this branch, F-281)
+                with gpu_turn():
+                    try:
+                        self.ctx.synchronize()                    # conversions already started write into `dst`, which the caller frees
+                    except:
+                        pass
             raise e^
         var missing = 0
-        for i in range(n):
-            if not filled[i]:
-                missing += 1
+        for ok in filled:
+            missing += Int(not ok)
         if missing > 0:
             raise fail(OMX_E_PLUGIN, "decoder `" + self.name + "`: " + String(missing) + " of " + String(n) + " frames were not produced (" +
                        String(sent) + " packets sent, " + String(got) + " pictures received) from `" + self.video.path + "`")
-        return out^
 
-    def _drain(mut self, want: Wanted, mut filled: List[Bool], buf: DeviceBuffer[DType.uint8], w: Int, h: Int, sent: Int,
+    def _drain(mut self, want: Wanted, mut filled: List[Bool], base: Int, w: Int, h: Int, sent: Int,
                got0: Int) raises -> Int:
         """Every picture the plugin has now (receive until OMX_DECODER_AGAIN), each wanted one converted into its slots."""
         var got = got0
@@ -478,15 +526,16 @@ struct PluginDecoder(Movable):
                 self._hold(pic, w, h)
             while k < len(want.pts) and want.pts[k] == pts:
                 var slot = want.slot[k]
-                var dst = Int(buf.unsafe_ptr()) + slot * frame
+                var dst = base + slot * frame
                 if gpu:
                     self._pend.append(_Pending(self._pics - 1, dst, (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12))
                 else:
                     self._convert(pic, dst, w, h)
-                filled[slot] = True
+                filled[k] = True
                 k += 1
             if gpu and self._pics == self._batch:
-                self._upload(w, h)
+                with gpu_turn():
+                    self._upload(w, h)
 
     def _check_picture(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int) raises:
         var pw = Int((pic + _PIC_W).bitcast[Int64]()[])
@@ -734,7 +783,7 @@ struct FrameDecoder(Movable):
 
     def busy(self) -> Bool:
         """In the middle of a batch (`VideoDecoder.start`)."""
-        return self._nv != 0 and self._n()[].busy()
+        return self._n()[].busy() if self._nv != 0 else self._p()[].busy
 
     def seeks(self) -> Int:
         return self._n()[].seeks if self._nv != 0 else self._p()[].seeks
@@ -800,7 +849,7 @@ struct OpenDecoders(Movable, Sized):
     """The video files a dataset or a loader decodes from. At most `limit` have a decoder at once (`len`). One more file takes over
     the NVDEC decoder of the least recently used file with the same codec and size: creating one takes ~30 ms, so a call over more
     files than `limit` would otherwise pay that for every file (F-263). A file that gave its decoder away stays open (mapped, its
-    sample table read; no GPU memory), up to MAX_OPEN_FILES. A plugin's decoder cannot move: its file is closed with it.
+    sample table read; no GPU memory), up to MAX_OPEN_FILES. A plugin's session is closed: whether it is used again is the plugin's affair.
     A pointer it returns is good until the next `find` or `keep`."""
     var limit: Int
     var _paths: List[String]
@@ -862,9 +911,7 @@ struct OpenDecoders(Movable, Sized):
                 self._used[i] = self._tick
                 if not self._live[i]:
                     self._make_room(p[])
-                    for j in range(len(self._dec)):      # its place may have changed: a plugin's file is closed there
-                        if self._dec[j] == Int(p):
-                            self._live[j] = True
+                    self._live[i] = True
                 return p
         return None
 
@@ -902,9 +949,8 @@ struct OpenDecoders(Movable, Sized):
                 return                                   # every decoder is in the middle of a batch (`limit` is lower than those at work)
             ref o = _decoder_at(self._dec[k])[]
             if o._nv == 0:
-                self._close(k)
-                continue
-            if _same_stream(dec, o):
+                o._p()[].drop_session()
+            elif _same_stream(dec, o):
                 dec._n()[].take_decoder(o._n()[])
             else:
                 o._n()[].drop_decoder()
@@ -943,6 +989,10 @@ comptime PART_ROWS = 64                  # a file is split over several decoders
                                          # be the only one, and each decoder more takes ~30 ms to make
 comptime LOADER_PART_ROWS = 8            # the same for a loader, which uses its decoders for an epoch (F-276)
 
+comptime PLUGIN_SESSIONS = 8 if _ON_MAC else 1       # sessions of a thread-safe decoder plugin at work at once, each on a thread of its own.
+                                         # M4's media engine: 24,000 pictures a second with 8, 10,800 with 1 (F-279). Elsewhere a plugin is
+                                         # a CPU decoder with threads of its own
+
 def decoder_bytes(pixels: Int) -> Int:
     """About the device memory one NVDEC session takes for pictures of this many pixels (measured on a 3090: 10 MB at 640x480, 3 MB at
     256x256), rounded up."""
@@ -950,8 +1000,9 @@ def decoder_bytes(pixels: Int) -> Int:
 
 
 def splits_a_file(d: FrameDecoder, rows: Int, part_rows: Int = PART_ROWS) -> Bool:
-    """Can `frames_side_by_side` gain on one file: enough rows for two parts, and the built-in decoder on the GPU."""
-    return rows >= 2 * max(part_rows, 1) and d.is_nvdec() and on_gpu(d.ctx)
+    """Can `frames_side_by_side` gain on one file: enough rows for two parts, and the built-in decoder on the GPU or a plugin that is
+    given several sessions."""
+    return rows >= 2 * max(part_rows, 1) and (on_gpu(d.ctx) if d.is_nvdec() else PLUGIN_SESSIONS > 1 and d._p()[].safe)
 
 
 trait DecoderSource:
@@ -977,23 +1028,39 @@ trait DecoderSource:
 
 
 def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String,
-                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0, part_rows: Int = PART_ROWS) raises -> Int:
-    """Decode row i's frame (file `files[0][files[1][i]]`, `at[i]` seconds in it) into slot i of `dst`. On a card with several NVDEC
+                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0, part_rows: Int = PART_ROWS,
+                                          spare: Int = 0) raises:
+    """Decode row i's frame (file `files[0][files[1][i]]`, `at[i]` seconds in it) into slot i of `dst`, several files (or parts of one) at
+    the same time where that gains something: `_nvdec_files`, `_plugin_files`. `dst` is ready when it returns. `spare`: the device
+    memory a plugin's pictures may take on their way (each decoder needs room for one, whatever it says). `engines`: 0 for this
+    machine's own number of NVDEC engines, and of a plugin's sessions."""
+    var done = 0
+    while done < len(files[0]):
+        done = _nvdec_files(src, files, at, camera, h, w, dst, ctx, engines, part_rows, done)
+        if done < len(files[0]):
+            done = _plugin_files(src, files, at, camera, h, w, dst, ctx, part_rows, spare, done, engines if engines > 0 else PLUGIN_SESSIONS)
+
+
+def _rows_of(files: Tuple[List[String], List[Int]]) -> List[List[Int]]:
+    var rows = List[List[Int]](capacity=len(files[0]))
+    for _ in range(len(files[0])):
+        rows.append(List[Int]())
+    for i in range(len(files[1])):
+        rows[files[1][i]].append(i)
+    return rows^
+
+
+def _nvdec_files[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String, h: Int, w: Int,
+                                   dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int, part_rows: Int, first: Int) raises -> Int:
+    """The files from `first` on. On a card with several NVDEC
     engines, several sessions are fed a sample each in turn, and the driver spreads them over the engines (F-269): one a file, or, for
     fewer files than engines, several a file, each with its own keyframe intervals. On one engine: one file after another, as more
-    sessions gain nothing there. Returns how many files it did, in order: it stops before the first one that a decoder plugin
-    decodes. `dst` is ready when it returns; no other device memory is taken for frames. `engines`: 0 asks the card.
-    `part_rows`: the fewest rows worth a decoder of their own when a file is split."""
+    sessions gain nothing there. Returns the first file that a decoder plugin decodes (all before it are done). `engines`: 0 asks
+    the card. `part_rows`: the fewest rows worth a decoder of their own when a file is split."""
     var nf = len(files[0])
-    if nf == 0:
-        return 0
-    var rows = List[List[Int]](capacity=nf)
-    for _ in range(nf):
-        rows.append(List[Int]())
-    for i in range(len(at)):
-        rows[files[1][i]].append(i)
+    var rows = _rows_of(files)
     var work = List[_Job]()
-    var next = 0                                          # the next file, and what is left of it to start
+    var next = first                                      # the next file, and what is left of it to start
     var parts = List[List[Int]]()
     var part = 0
     var cores = engines
@@ -1006,7 +1073,7 @@ def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String],
             while True:
                 while next < stop and len(work) < max(most, 1):
                     var d = src.open_decoder(files[0][next], ctx, part)
-                    if not d[].is_nvdec() or not on_gpu(d[].ctx):
+                    if not d[].is_nvdec():
                         stop = next
                         break
                     ref nv = d[]._n()[]
@@ -1048,6 +1115,137 @@ def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String],
                     _ = _decoder_at(j.addr)[]._n()[].abandon(failed=False)
         raise e^
     return stop
+
+
+struct _Side(Movable):
+    """What the threads of `_plugin_files` share. All of it changes under `lock` only."""
+    var lock: Int                # a pthread_mutex_t
+    var next: Int                # the next file to start, its parts, and the next of those
+    var parts: List[List[Int]]
+    var part: Int
+    var stop: Int                # the first file that is not a plugin's
+    var failed: Int              # the file whose error is raised: the first in order, whichever thread is faster
+    var error: String
+
+    def __init__(out self, first: Int, files: Int):
+        self.lock = external_call["calloc", Int](16, 8)
+        _ = external_call["pthread_mutex_init", Int32](self.lock, 0)
+        self.next = first
+        self.parts = List[List[Int]]()
+        self.part = 0
+        self.stop = files
+        self.failed = files
+        self.error = String()
+
+    def __del__(deinit self):
+        _ = external_call["pthread_mutex_destroy", Int32](self.lock)
+        external_call["free", NoneType](self.lock)
+
+    def fail(mut self, file: Int, e: Error):
+        if file < self.failed:
+            self.failed = file
+            self.error = String(e)
+
+
+@fieldwise_init
+struct _PluginWork[S: DecoderSource](ParTask):
+    """One thread of `_plugin_files`: takes a file (or a part of one), decodes it, takes the next. Addresses of what the caller holds."""
+    var src: Int
+    var side: Int
+    var files: Int
+    var rows: Int
+    var at: Int
+    var camera: Int
+    var ctx: DeviceContext
+    var dst: Int
+    var w: Int
+    var h: Int
+    var most: Int                # threads
+    var part_rows: Int
+    var spare: Int               # device memory for each
+
+    def run(self, i: Int):
+        ref side = UnsafePointer[_Side, MutAnyOrigin](unsafe_from_address=self.side)[]
+        ref files = UnsafePointer[Tuple[List[String], List[Int]], MutAnyOrigin](unsafe_from_address=self.files)[]
+        try:
+            with self.ctx.push_context():
+                while self._one(side, files):
+                    pass
+        except e:
+            _ = external_call["pthread_mutex_lock", Int32](side.lock)
+            side.fail(side.next, e)
+            _ = external_call["pthread_mutex_unlock", Int32](side.lock)
+
+    def _one(self, mut side: _Side, files: Tuple[List[String], List[Int]]) -> Bool:
+        """The next part; False when none is left or a file failed."""
+        ref src = UnsafePointer[Self.S, MutAnyOrigin](unsafe_from_address=self.src)[]
+        ref rows = UnsafePointer[List[List[Int]], MutAnyOrigin](unsafe_from_address=self.rows)[]
+        ref at = UnsafePointer[List[Float64], MutAnyOrigin](unsafe_from_address=self.at)[]
+        ref camera = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=self.camera)[]
+        var addr = 0
+        var mine = List[Int]()
+        _ = external_call["pthread_mutex_lock", Int32](side.lock)
+        var file = side.next
+        if file < side.stop and side.failed == len(files[0]):
+            try:
+                with gpu_turn():                              # (the file that gives its place up may free device memory)
+                    var d = src.open_decoder(files[0][file], self.ctx, side.part)
+                    if d[].is_nvdec():
+                        side.stop = file
+                    else:
+                        ref p = d[]._p()[]
+                        if side.part == 0:
+                            side.parts = _split_rows(p.video, rows[file], at, self.most // len(files[0]), self.part_rows)
+                        mine = side.parts[side.part].copy()
+                        p.busy = True
+                        addr = Int(d)
+                        side.part += 1
+                        if side.part == len(side.parts):
+                            side.next += 1
+                            side.part = 0
+            except e:
+                side.fail(file, e)
+        _ = external_call["pthread_mutex_unlock", Int32](side.lock)
+        if addr == 0:
+            return False
+        ref d = _decoder_at(addr)[]
+        ref p = d._p()[]
+        var error = Optional[Error](None)
+        try:
+            var ts = List[Float64](capacity=len(mine))
+            for i in mine:
+                ts.append(at[i])
+            p.frames_beside(self.dst, want_frames(p.video, ts), mine, self.w, self.h, self.spare)
+        except e:
+            error = src.size_error(files[0][file], camera, d.width(), d.height(), self.w, self.h) if d.resized() else e.copy()
+        _ = external_call["pthread_mutex_lock", Int32](side.lock)
+        p.busy = False
+        if error:
+            side.fail(file, error.value())
+        _ = external_call["pthread_mutex_unlock", Int32](side.lock)
+        return True
+
+
+def _plugin_files[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String, h: Int, w: Int,
+                                    dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, part_rows: Int, spare: Int, first: Int, sessions: Int) raises -> Int:
+    """The files from `first` on, decoded by a plugin: up to `sessions` at once, each on a thread of its own when the plugin is thread
+    safe (F-279). The threads take turns on the GPU where that is needed (F-280). Returns the first file that NVDEC decodes."""
+    var nf = len(files[0])
+    var rows = _rows_of(files)
+    var most = 1
+    if src.open_decoder(files[0][first], ctx)[]._p()[].safe:       # (`_nvdec_files` stopped at it: a plugin's)
+        most = max(min(sessions, src.decoders_at_once(sessions)), 1)
+    var threads = min(most, max(nf - first, len(at) // max(part_rows, 1)))
+    var side = _Side(first, nf)
+    var base = Int(dst.unsafe_ptr())
+    var task = _PluginWork[S](Int(UnsafePointer(to=src)), Int(UnsafePointer(to=side)), Int(UnsafePointer(to=files)), Int(UnsafePointer(to=rows)),
+                              Int(UnsafePointer(to=at)), Int(UnsafePointer(to=camera)), ctx, base, w, h, most, part_rows, max(spare, 0) // max(threads, 1))
+    with gpu_turn_down():
+        run_threads(task, threads, threads)
+    _ = len(rows) + len(at) + len(files[0]) + camera.byte_length()      # what the threads read by address lives until here
+    if side.failed < nf:
+        raise Error(side.error)
+    return side.stop
 
 
 @fieldwise_init

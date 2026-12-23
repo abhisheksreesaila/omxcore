@@ -512,12 +512,19 @@ Cause: the top-k's rounds replace their buffers (`kernel(cs.unsafe_ptr()); cs = 
 - [x] the lifetime check (scripts/check_list_lifetimes.py) knows this shape; it found no other place in the engine
 - [x] Neon's review (2026-12-23, NEEDS WORK), findings fixed: the check missed three variants (address in a variable, a branch that returns in between, a keyword argument of the same name); two buffers freed on entry to an `except` branch, before the wait for the GPU in it (decoder.mojo, gpu.mojo `_res_stage`). The check does not see that last shape: name the buffer after the wait (`_ = out^`)
 
-## F-279 on a Mac, small pictures decode slower than on its CPU [todo] (found 2026-12-23 by F-253's race)
+## F-279 on a Mac, small pictures decode slower than on its CPU [in review] (found 2026-12-23 by F-253's race)
 Needs: F-253 · Touches: plugins/videotoolbox/, mojo/omxcore/robot/video/decoder.mojo · LIBERO (256 x 256) on the M4, engine on the GPU against PyAV on the CPU: about 5,700 against 7,600 frames/s dense, 2,700 against 3,200 sparse, 830 against 3,300 on 37 files of 4 frames each
 - [x] where a call's time goes, measured before anything is changed (M4, 2026-12-23). One session at a time is the limit: the plugin alone gives 10,752 LIBERO pictures/s with 1 session, 16,789 with 2, 20,683 with 4, 24,038 with 8 (SO-100: 5,416, 9,538, 12,960, 15,505). Opening a session takes 3.2 ms (closing 0.4), so 37 files cost about 130 ms before a picture, three times PyAV's whole call; with every session already open the 37 files take 64 ms, PyAV 41
-- [ ] several plugin sessions side by side, each fed by its own thread, one design with F-275 (several threads for NVDEC's driver calls); on a Mac only the decoding runs beside each other, the Metal work stays one at a time (F-280); frames equal to today's
-- [ ] a session is taken over by the next file of the same codec and size instead of opened again (`VTDecompressionSessionCanAcceptFormatDescription`; NVDEC does it since F-263)
-- [ ] at least PyAV's speed on the three cases, or the reason it cannot be, published
+- [x] several plugin sessions side by side, each fed by its own thread, one design with F-275 (several threads for NVDEC's driver calls); on a Mac only the decoding runs beside each other, the Metal work stays one at a time (F-280); frames equal to today's. Built as threads that each take the next file (or part of one of at least 64 rows, 8 in a loader) and decode it whole; no thread of the pool, whose workers must not wait for the Mac's GPU turn. NVDEC keeps its one thread until the L4's measurement (F-275)
+- [x] a session is taken over by the next file of the same codec and size instead of opened again (`VTDecompressionSessionCanAcceptFormatDescription`; NVDEC does it since F-263)
+- [x] at least PyAV's speed on the three cases, or the reason it cannot be, published
+- [x] the loader is no slower (M4, numpy out, 8 sessions against 1, same bytes): SO-100 in order 427 against 422 frames/s, shuffled 429 / 371; LIBERO in order 1,558 / 1,426, shuffled 1,074 / 750. Decoding is not its limit in order: the float frames are
+- Left: dense SO-100 gives 5,900 of the media engine's 15,500 pictures/s: the uploads take turns on Metal, about 2.7 ms for 16 pictures. See F-282
+
+## F-282 on a Mac, uploading decoded pictures takes longer than decoding them [todo] (found 2026-12-23 by F-279)
+Needs: F-279 · Touches: mojo/omxcore/robot/video/decoder.mojo · dense SO-100 (640 x 480) on the M4: 153 ms for 900 frames, about 60 of them the media engine's
+- [ ] measured first: how much of an upload's 2.7 ms is the copy, the wait for the conversions before it, and MAX's own wait
+- [ ] then the smallest change that helps (larger or fewer uploads, two staging buffers, memory both sides can read), or why none does
 
 ## F-223 Every kernel at the hardware's limit: SIMD, vectorization, compile-time parameters [paused 2026-11-13] (owner 2026-11-12: "extract every juice using SIMD, vectorization and compile time params, everything Mojo provides")
 Order agreed: the subquery gaps first (F-217..F-222), then this pass.

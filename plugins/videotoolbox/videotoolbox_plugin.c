@@ -8,6 +8,9 @@
  * Asynchronous: send hands a packet over and returns; pictures come back on VideoToolbox's thread, in decode order, and wait in a queue
  * for receive. At most IN_FLIGHT packets are out and QUEUE pictures due, so a long run cannot pile up pictures; flush waits for all of them. The engine
  * matches pictures to frames by pts alone, so no reordering is done here.
+ *
+ * Opening a VTDecompressionSession takes about 3 ms, as long as decoding 40 small pictures, so up to IDLE closed sessions are kept and one of
+ * them is taken over by the next stream it accepts (F-279).
  */
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -22,6 +25,8 @@
 #define IN_FLIGHT 16                       /* packets out at once */
 #define QUEUE (2 * IN_FLIGHT)              /* pictures waiting plus packets out: bounds a session's memory. A caller that receives
                                             * after every send leaves at most IN_FLIGHT, and one more send waits for the packets only */
+
+#define IDLE 8                             /* closed sessions kept for the next open */
 
 static __thread char message[512];
 
@@ -118,21 +123,30 @@ static const uint8_t *av1_sequence_header(const uint8_t *p, int64_t n, int64_t *
     return NULL;
 }
 
-/* The stream's format and a decompression session for it. The pictures are asked for in the two 8-bit NV12 formats, video and full range:
- * VideoToolbox then gives the samples as decoded; with only one of them it would rescale a stream of the other range. */
-static omx_status start(session *s, CFDataRef box) {
-    omx_status st = OMX_E_FAILED;
-    CFStringRef atom = s->type == kCMVideoCodecType_H264 ? CFSTR("avcC") : s->type == kCMVideoCodecType_HEVC ? CFSTR("hvcC") : CFSTR("av1C");
-    int32_t kinds[2] = { kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange };
-    CFNumberRef num[2] = { CFNumberCreate(NULL, kCFNumberSInt32Type, &kinds[0]), CFNumberCreate(NULL, kCFNumberSInt32Type, &kinds[1]) };
-    CFArrayRef formats = CFArrayCreate(NULL, (const void **)num, 2, &kCFTypeArrayCallBacks);
+/* The stream's format, from its avcC / hvcC / av1C payload. */
+static CMVideoFormatDescriptionRef describe(CMVideoCodecType type, int32_t width, int32_t height, CFDataRef box, OSStatus *rc) {
+    CFStringRef atom = type == kCMVideoCodecType_H264 ? CFSTR("avcC") : type == kCMVideoCodecType_HEVC ? CFSTR("hvcC") : CFSTR("av1C");
     CFDictionaryRef atoms = CFDictionaryCreate(NULL, (const void *[]){ atom }, (const void *[]){ box }, 1, &kCFTypeDictionaryKeyCallBacks,
                                                &kCFTypeDictionaryValueCallBacks);
     CFDictionaryRef ext = CFDictionaryCreate(NULL, (const void *[]){ kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms },
                                              (const void *[]){ atoms }, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CMVideoFormatDescriptionRef f = NULL;
+    *rc = CMVideoFormatDescriptionCreate(NULL, type, width, height, ext, &f);
+    CFRelease(ext); CFRelease(atoms);
+    return *rc == noErr ? f : NULL;
+}
+
+/* The stream's format and a decompression session for it. The pictures are asked for in the two 8-bit NV12 formats, video and full range:
+ * VideoToolbox then gives the samples as decoded; with only one of them it would rescale a stream of the other range. */
+static omx_status start(session *s, CFDataRef box) {
+    omx_status st = OMX_E_FAILED;
+    int32_t kinds[2] = { kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange };
+    CFNumberRef num[2] = { CFNumberCreate(NULL, kCFNumberSInt32Type, &kinds[0]), CFNumberCreate(NULL, kCFNumberSInt32Type, &kinds[1]) };
+    CFArrayRef formats = CFArrayCreate(NULL, (const void **)num, 2, &kCFTypeArrayCallBacks);
     CFDictionaryRef want = CFDictionaryCreate(NULL, (const void *[]){ kCVPixelBufferPixelFormatTypeKey }, (const void *[]){ formats }, 1,
                                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    OSStatus rc = CMVideoFormatDescriptionCreate(NULL, s->type, s->width, s->height, ext, &s->format);
+    OSStatus rc;
+    s->format = describe(s->type, s->width, s->height, box, &rc);
     if (rc != noErr) {
         st = vt_fail(rc, "the stream's configuration was refused");
     } else {
@@ -141,7 +155,7 @@ static omx_status start(session *s, CFDataRef box) {
         st = rc == noErr ? OMX_OK : vt_fail(rc, "this Mac cannot decode the stream");
     }
     if (st != OMX_OK && s->format) { CFRelease(s->format); s->format = NULL; }
-    CFRelease(want); CFRelease(ext); CFRelease(atoms); CFRelease(formats); CFRelease(num[0]); CFRelease(num[1]);
+    CFRelease(want); CFRelease(formats); CFRelease(num[0]); CFRelease(num[1]);
     return st;
 }
 
@@ -166,10 +180,11 @@ static void drop_queue(session *s) {
     for (; s->qn > 0; s->qn--, s->qh = (s->qh + 1) % QUEUE) CVPixelBufferRelease(s->q[s->qh].pic);
 }
 
-static void s_close(void *self, void *ses) {
-    (void)self;
-    session *s = ses;
-    if (!s) return;
+static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
+static session *idle[IDLE];                              /* oldest first; none has a packet out or a picture */
+static int idles;
+
+static void destroy(session *s) {
     stop(s);                                             /* no callback runs after this */
     release_cur(s);
     drop_queue(s);
@@ -179,33 +194,83 @@ static void s_close(void *self, void *ses) {
     free(s);
 }
 
+static void s_close(void *self, void *ses) {
+    (void)self;
+    session *s = ses;
+    if (!s) return;
+    release_cur(s);
+    if (s->vt && VTDecompressionSessionWaitForAsynchronousFrames(s->vt) == noErr && !s->err) {       /* no callback is due any more */
+        drop_queue(s);
+        session *out = NULL;
+        pthread_mutex_lock(&idle_lock);
+        if (idles == IDLE) {
+            out = idle[0];
+            memmove(idle, idle + 1, --idles * sizeof *idle);
+        }
+        idle[idles++] = s;
+        pthread_mutex_unlock(&idle_lock);
+        s = out;
+    }
+    if (s) destroy(s);
+}
+
+/* A closed session that takes this stream, set up for it, or NULL. Owns `box` then. */
+static session *take_over(CMVideoCodecType type, int32_t width, int32_t height, CFDataRef box) {
+    pthread_mutex_lock(&idle_lock);
+    int any = idles;
+    pthread_mutex_unlock(&idle_lock);
+    if (!any) return NULL;
+    OSStatus rc;
+    CMVideoFormatDescriptionRef format = describe(type, width, height, box, &rc);
+    if (!format) return NULL;                            /* (start says why) */
+    session *s = NULL;
+    pthread_mutex_lock(&idle_lock);
+    for (int i = idles - 1; i >= 0 && !s; i--) {
+        if (idle[i]->type != type || idle[i]->width != width || idle[i]->height != height ||
+            !VTDecompressionSessionCanAcceptFormatDescription(idle[i]->vt, format)) continue;
+        s = idle[i];
+        memmove(idle + i, idle + i + 1, (size_t)(--idles - i) * sizeof *idle);
+    }
+    pthread_mutex_unlock(&idle_lock);
+    if (!s) { CFRelease(format); return NULL; }
+    CFRelease(s->format);
+    if (s->box) CFRelease(s->box);
+    s->format = format;
+    s->box = box;
+    s->eos = 1;
+    return s;
+}
+
 static omx_status s_open(void *self, const char *codec, const uint8_t *config, int64_t config_len, int64_t width, int64_t height,
                          int64_t device_id, void **out) {
-    (void)device_id;
+    (void)self; (void)device_id;
     if (!out) return fail(OMX_E_ARG, "session is NULL", 0);
     *out = NULL;
     CMVideoCodecType type = codec ? codec_type(codec) : 0;
     if (!type) return fail(OMX_E_UNSUPPORTED, "decodes H.264, HEVC and AV1 only", 0);
     if (config_len < 0 || config_len > (1 << 20) || (config_len > 0 && !config)) return fail(OMX_E_ARG, "bad config length", (long)config_len);
     if (width < 1 || height < 1 || width > 16384 || height > 16384) return fail(OMX_E_ARG, "bad picture size", (long)width);
+    CFDataRef box = NULL;
+    if (type == kCMVideoCodecType_AV1) {
+        /* found out here, not at the first packet, so "auto" can go on to another decoder */
+        if (!VTIsHardwareDecodeSupported(type)) return fail(OMX_E_UNSUPPORTED, "this Mac's media engine has no AV1 decoder", 0);
+        if (config_len > 0) box = av1_box(config, config_len);
+    } else {
+        box = CFDataCreate(NULL, config, (CFIndex)config_len);
+    }
+    if (box && (*out = take_over(type, (int32_t)width, (int32_t)height, box))) return OMX_OK;
     session *s = calloc(1, sizeof *s);
-    if (!s) return fail(OMX_E_FAILED, "out of memory", 0);
+    if (!s) { if (box) CFRelease(box); return fail(OMX_E_FAILED, "out of memory", 0); }
     pthread_mutex_init(&s->lock, NULL);
     pthread_cond_init(&s->moved, NULL);
     s->type = type;
     s->width = (int32_t)width;
     s->height = (int32_t)height;
+    s->box = box;
     s->eos = 1;                                          /* the first packet starts a run */
-    if (type == kCMVideoCodecType_AV1) {
-        /* found out here, not at the first packet, so "auto" can go on to another decoder */
-        if (!VTIsHardwareDecodeSupported(type)) { s_close(self, s); return fail(OMX_E_UNSUPPORTED, "this Mac's media engine has no AV1 decoder", 0); }
-        if (config_len > 0) s->box = av1_box(config, config_len);
-    } else {
-        s->box = CFDataCreate(NULL, config, (CFIndex)config_len);
-    }
     if (s->box) {
         omx_status st = start(s, s->box);
-        if (st != OMX_OK) { s_close(self, s); return st; }
+        if (st != OMX_OK) { destroy(s); return st; }
     }
     *out = s;
     return OMX_OK;

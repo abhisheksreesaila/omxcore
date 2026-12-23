@@ -1233,6 +1233,8 @@ the dataset is closed.
 once (`decoders_open()`): one more takes over the hardware decoder of the least recently used file with the same codec and size; with none
 like that the least recently used loses its decoder and one is made (~30 ms; `decoders_made()` counts them). A file without a decoder stays
 mapped, up to 512 files (a file split over several engines counts once for each), and costs no GPU memory (F-263, `OpenDecoders`).
+On a Mac up to 8 sessions of a thread-safe decoder plugin work at the same time, each on a thread of its own, on different files or parts
+of one; only their uploads and conversions take turns (F-279, `_plugin_files`).
 `frames_at` decodes each file's rows in one batch (GOP-aware, F-226) and copies them into one output buffer in the order given (one file:
 the decoder's buffer is returned as is). The frame size (`frames_size`) is info.json's `video.height` / `video.width` of the camera (or
 its `shape`), the first file's decoder's only when info.json states neither, so before any file is opened the call's peak (`frames_peak`: the output, plus the largest file's batch when the rows span several files) must fit `gpu_budget(ctx)`
