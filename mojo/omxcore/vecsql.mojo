@@ -1279,6 +1279,11 @@ def _resolve_group_names(mut st: SqlStatement, t: SharedTable, node_to_spec: Lis
             for u in sub:
                 if (u < len(node_to_spec) and node_to_spec[u] >= 0) or (st.exprs[u].kind == X_CALL and _is_agg(st.exprs[u].text)):
                     raise _err(st, ast, "GROUP BY " + gx.text + " refers to an aggregate")
+            if st.exprs[target].kind == X_INT:           # a constant item: a bare number here would be read as another position
+                var lit = st.exprs[target].copy()
+                lit.flag = True
+                st.exprs.append(lit^)
+                target = len(st.exprs) - 1
             st.group_by[g] = target
 
 
@@ -1438,7 +1443,7 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
         ref ox = st.exprs[oi.expr]
         if ox.kind == X_INT and not ox.flag:
             for k in top_vec_item:
-                if String(k + 1) == ox.text:
+                if k + 1 == Int(parse_number(ox.text).value):
                     raise _vector_item_err(st, oi.expr, k)
         _refuse_vector_alias(st, oi.expr, top_vec_item)
 

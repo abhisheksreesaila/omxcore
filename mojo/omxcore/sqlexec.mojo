@@ -38,7 +38,7 @@ from .plan import LogicalPlan, build_plan, executable
 from .post import run_post
 from .join import (needed_columns, live_columns, side_query, joined_query, virtual_schema, all_needed, needed_after, table_of_column, filter_query, final_query, count_query,
                    with_probe_filter, final_needed, virtual_schema_multi, star_query)
-from .joincore import check_row_id_limit, JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, gather_rows_table, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
+from .joincore import check_row_id_limit, MAX_I32_ROWS, JoinKeys, JoinSide, KeyPlan, make_key_plan, column_ndv, normalize_keys, materialize_probe_pack2, unmatchable_not_null, join_pairs, select_rows, gather_join, gather_rows_table, JoinPairs, JOIN_BUDGET_BYTES, build_budget_error, count_flags, apply_build_keep, compact_side
 from .kernels.hashjoin_cpu import hj_build, JoinMap, MODE_BITS, PM_SEMI, PM_ANTI, PM_ANTI_NA, PM_NONE
 from .kargs import KernelRun
 from .winsql import plan_windows, finish_windows, point_wide_columns, fix_wide_columns, WIN_TABLE
@@ -1542,7 +1542,7 @@ def _fill_metal_join_stages(
                     po_a = po_addr_s
                     po_b = UInt64(n_rows)
         var bm_a = m.bitmap if (m.bitmap != 0 and m.span > 0) else 0
-        var bm_b = UInt64((m.span + 7) // 8 + 8) if bm_a != 0 else UInt64(0)
+        var bm_b = UInt64(8 * ((m.span + 63) // 64)) if bm_a != 0 else UInt64(0)
         var bl_a = m.bloom if m.bloom != 0 else 0
         var bl_b = UInt64((Int(m.bmask) + 1) * 8) if bl_a != 0 else UInt64(0)
         var dir_a = (m.u if m.unique else m.s) if (m.mode == 1 and m.span > 0) else 0
@@ -4238,8 +4238,7 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         if kind == 0:
             qe = _key_from_probe(catalog, qe, 0 if left_builds else 1)
         var bits = kind == 0 and len(live_columns(qe, 0 if left_builds else 1)) == 0          # F-207: no build-side column is read: unique keys are one bit each
-        if not (semi_anti):
-            check_row_id_limit(nb0, "join")                 # (a presence map holds no row numbers)
+        check_row_id_limit(nb0, "join")
         m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, bits, keys.bk_dtype)
         if fmode == PM_ANTI_NA and not streaming:
             unmatchable_not_null(keys, m.lo, m.hi, left.table, left.key_cols[0], left.table.rows())
@@ -4249,8 +4248,6 @@ def _run_join_query[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: Logical
         if streaming and (kplan.hashed or fmode == PM_ANTI_NA):
             fusable = False                                          # (hashed tuples are verified per pair; NOT IN's unmatchable words are settled over the whole probe side)
         if m.mode == MODE_BITS and not fusable:                      # a bitmap names no build row: the pairs of an unfused join need the usual map
-            if not (semi_anti):
-                check_row_id_limit(nb0, "join")                 # (a presence map holds no row numbers)
             m = hj_build(keys.bk_addr, keys.bo_addr, nb0, opts.threads, semi_anti, False, keys.bk_dtype)
         if defer_probe >= 0 and not fusable and pass_no == 1:
             # the join cannot be fused after all (repeated build keys, hashed keys): read the probe side filtered, as before
@@ -4474,7 +4471,7 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
     var keys = JoinKeys()
     normalize_keys(cur_table, leaves[t].table, lkey, rkey, keys, opts.threads)
     var n = leaves[t].table.rows()
-    if not keys.verify and cur_table.rows() > 0:
+    if not keys.verify and cur_table.rows() > 0 and cur_table.rows() < MAX_I32_ROWS:
         var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads, True, False, keys.bk_dtype)
         if n >= 65_536 and m.mode == MODE_BITS and m.span > 0 and m.distinct * 4 >= m.span * 3 and m.bitmap != 0:
             var pkv = ColumnView(keys.pk_addr, keys.pk_dtype, n, 0)
@@ -4741,7 +4738,7 @@ def _run_star[P: Planner](mut catalog: Catalog, q: BoundQuery, mut leaves: List[
                         var bkl = List[Int](); bkl.append(prev_c)
                         var pkl = List[Int](); pkl.append(lf_c)
                         normalize_keys(dim_tabs[prev_ci], star_leaves[lf].table, bkl, pkl, skeys, threads)
-                        if not skeys.verify:
+                        if not skeys.verify and dim_tabs[prev_ci].rows() < MAX_I32_ROWS:
                             var sm = hj_build(skeys.bk_addr, skeys.bo_addr, dim_tabs[prev_ci].rows(), threads, True, False, skeys.bk_dtype)
                             var spick = select_rows(sm, skeys, star_leaves[lf].table.rows(), PM_SEMI, threads)
                             if spick.n * 2 < star_leaves[lf].table.rows():

@@ -2581,6 +2581,7 @@ Both are in today's stable `a1bf8b3` too (the second one in `834ef9a` as well).
 - [x] a correlated scalar subquery whose expression is not NULL over an empty group (`COALESCE(SUM(x), 0)`, `CASE WHEN SUM(x) IS NULL ...`) dropped the rows without a match; and `COUNT` inside an expression, refused before, works
 - [x] three copies to the GPU read up to 7 bytes past their host list; the row-id limit is checked before every join kernel that needs it; one buffer leak on a failed group-by
 - [x] 30 query shapes against DuckDB: 27 equal, 3 refused by name (tests/test_f287_wrong_answers.py keeps 19 of them)
+- [x] Neon's review of the fixes (323 generated queries equal to DuckDB): a subquery inside such an expression failed, an outer column named `__v_0` clashed, the Metal join read up to 8 bytes too many, the row-id check was missing for semi joins. Fixed
 
 ## F-288 the vector, Arrow, ASOF, LeRobot and MCAP findings of the same reviews [in review] (2026-12-23)
 Needs: none · Touches: mojo/omxcore/vector.mojo, vecsql.mojo, arrowc.mojo, asof_sql.mojo, robot/dataset.mojo, robot/readers/mcap.mojo, mojo/capi/libomxcore.mojo
@@ -2592,6 +2593,7 @@ Needs: none · Touches: mojo/omxcore/vector.mojo, vecsql.mojo, arrowc.mojo, asof
 - [x] ASOF JOIN: an alias equal to the other table's name read the wrong table; a DECIMAL TOLERANCE that overflows is refused; `l.v[1] > 0` in WHERE / ON works; ORDER BY a VECTOR item is refused
 - [x] LeRobot: quoted names (`"frames"`, `"task"`) load the data as bare ones do (0 rows or NULL tasks before); the first episodes table lives as long as the dataset, for threads that hold it while the tasks are read
 - [x] MCAP: a folder whose bags disagree on a topic's type is refused (it ended the process); an asked-for `std_msgs/String` topic is in the frames; joint names without their length prefix read correctly
+- [x] Neon's review of the fixes: rows lost when GPU rows followed CPU rows after a build, `GROUP BY` a constant item read as a position, `ORDER BY 02`. Fixed
 - [x] tests: tests/test_f287_wrong_answers.py, test_capi_v1.py, test_robot_arrow_import.py
 
 ## F-289 GPU error paths free host memory without waiting for the copy that reads it [todo] (found 2026-12-23 by Neon; reasoned, not reproduced)

@@ -478,7 +478,7 @@ def hidden_tag(sc: Scope) -> String:
         var clash = False
         for e in range(sc.entries()):
             for c in sc.cols[e]:
-                if c == "__v" + tag or c == "__lo" + tag or c == "__hi" + tag:
+                if c == "__v" + tag or c.startswith("__v" + tag + "_") or c == "__lo" + tag or c == "__hi" + tag:
                     clash = True
                 for i in range(16):
                     if c == "__k" + String(i) + tag:

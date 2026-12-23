@@ -125,8 +125,7 @@ def materialize_join(jn: LazyJoin, used: List[Bool], threads: Int, mut note: Str
         normalize_keys(jn.right, jn.left, jn.rkeys, jn.lkeys, keys, threads)
     var nb = jn.left.rows() if left_builds else jn.right.rows()
     var np = jn.right.rows() if left_builds else jn.left.rows()
-    if not (kind >= 2):
-        check_row_id_limit(nb, "join")                 # (a presence map holds no row numbers)
+    check_row_id_limit(nb, "join")
     var m = hj_build(keys.bk_addr, keys.bo_addr, nb, threads, kind >= 2, False, keys.bk_dtype)
     var out: Table
     var n_out = 0
@@ -233,8 +232,7 @@ def compute_joined(q: Query, device: Int, job: JobCtl) raises -> QueryResult:
         for v in range(0 if left_builds else jn.left.columns(), jn.left.columns() if left_builds else len(used)):
             if used[v]:
                 bits = False
-        if not (semi_anti):
-            check_row_id_limit(nb, "join")                 # (a presence map holds no row numbers)
+        check_row_id_limit(nb, "join")
         m = hj_build(keys.bk_addr, keys.bo_addr, nb, q._threads, semi_anti, bits, keys.bk_dtype)
         expands = kind <= 1 and not m.unique and m.maxrep <= EXPAND_MAX_REP
         if keys.verify:

@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from capi_common import build_lib
+from test_f245_vectors import cuda_drv, robot_mod  # noqa: F401  (GPU arrays without torch)
 from test_f250_mcap import McapBuilder, encode_imu_cdr, encode_joint_state_cdr, encode_compressed_image_cdr
 
 
@@ -97,9 +98,23 @@ AGG = "FROM i WHERE i.k = o.k"
     f"o.v = (SELECT COALESCE(SUM(i.w), 40) {AGG})",
     f"o.v > (SELECT COALESCE(SUM(i.w), 0) {AGG}) AND o.v > (SELECT COALESCE(MIN(i.w), 1) {AGG})",
     f"o.v > (SELECT COALESCE(SUM(i.w), 0) {AGG} AND i.w > 150)",
+    # subqueries inside the expression: a value, EXISTS, IN, and one inside the aggregate
+    f"o.v > (SELECT COALESCE(SUM(i.w), (SELECT MIN(v) FROM o)) {AGG})",
+    f"o.v > (SELECT CASE WHEN EXISTS (SELECT 1 FROM so) THEN COALESCE(SUM(i.w), 0) ELSE 999 END {AGG})",
+    f"o.v > (SELECT CASE WHEN 1 IN (SELECT k FROM so WHERE k < 9) THEN COALESCE(SUM(i.w), 0) ELSE 999 END {AGG})",
+    f"o.v > (SELECT COALESCE(SUM(i.w + (SELECT MIN(k) FROM i)), 0) {AGG})",
 ])
 def test_a_correlated_subquery_over_an_empty_group(both, cond):
     _same(both, f"SELECT o.k, o.v FROM o WHERE {cond} ORDER BY o.k NULLS LAST")
+
+
+def test_an_outer_column_named_like_the_engine_s_own(omx):
+    mx, dk = omx.connect(), duckdb.connect()
+    for name, t in {"c": pa.table({"k": [1, 2, 999], "v": [10, 20, 40], "__v_0": [77, 88, 99]}), "i": pa.table({"k": [1, 2, 1], "w": [100, 200, 300]})}.items():
+        mx.register(name, t)
+        dk.register(name, t)
+    assert _same((mx, dk), "SELECT k, v, __v_0 FROM c WHERE v > (SELECT COALESCE(SUM(i.w), 0) FROM i WHERE i.k = c.k) ORDER BY k") == [(999, 40, 99)]
+    mx.close()
 
 
 # ---- F-288: element-wise VECTOR aggregates ---------------------------------------------------------------------------------------------
@@ -122,6 +137,15 @@ def test_vector_aggregate_groups_by_number_and_alias(con, sel, group):
     assert got["av"] == [[2.0, 3.0], [20.0, 30.0]]
 
 
+@pytest.mark.parametrize("item", ["2", "99", "'x'"])
+@pytest.mark.parametrize("group", ["1", "k"])
+def test_vector_aggregate_groups_by_a_constant_item(con, item, group):
+    con.register("t", pa.table({"g": [10, 20], "v": _vec([[1, 2], [3, 4]])}))
+    assert con.sql(f"SELECT {item} AS k, avg(v) AS av FROM t GROUP BY {group}").to_pydict() == {"k": [eval(item)], "av": [[2.0, 3.0]]}
+    with pytest.raises(Exception, match="GROUP BY"):
+        con.sql(f"SELECT {item} AS k, g, avg(v) AS av FROM t GROUP BY {group}")
+
+
 @pytest.mark.parametrize("group,says", [("3", "out of range"), ("2", "refers to an aggregate"), ("av", "refers to an aggregate")])
 def test_vector_aggregate_group_by_refusals(con, group, says):
     con.register("t", pa.table({"g": [1, 2], "v": _vec([[1, 2], [3, 4]])}))
@@ -129,7 +153,7 @@ def test_vector_aggregate_group_by_refusals(con, group, says):
         con.sql(f"SELECT g, avg(v) AS av FROM t GROUP BY {group}")
 
 
-@pytest.mark.parametrize("tail", ["ORDER BY a", "ORDER BY A DESC", "ORDER BY 2 DESC", "HAVING a > 1", "HAVING count(*) > 0 AND a IS NOT NULL"])
+@pytest.mark.parametrize("tail", ["ORDER BY a", "ORDER BY A DESC", "ORDER BY 2 DESC", "ORDER BY 02", "HAVING a > 1", "HAVING count(*) > 0 AND a IS NOT NULL"])
 def test_a_vector_aggregate_cannot_order_or_filter(con, tail):
     con.register("t", pa.table({"g": [2, 1, 2, 0], "v": _vec([[1, 2], [10, 20], [3, 4], [0, 0]])}))
     with pytest.raises(Exception, match="returns a VECTOR"):
@@ -195,7 +219,7 @@ def test_asof_filters_on_vector_elements_and_never_orders_by_a_vector(con):
     src = "SELECT l.ts, r.ts AS rts, r.rv AS v FROM l ASOF JOIN r ON l.ts >= r.ts"
     assert con.sql(src + " WHERE l.lv[1] > 0 ORDER BY l.ts").to_pydict() == {"ts": [10, 30], "rts": [5, 25], "v": [[10, 20], [30, 40]]}
     assert con.sql(src + " AND r.rv[1] > 0 ORDER BY l.ts").to_pydict()["rts"] == [5, 5, 25]
-    for key in ("v DESC", "V", "3"):
+    for key in ("v DESC", "V", "3", "03 DESC"):
         with pytest.raises(Exception, match="VECTOR"):
             con.sql(f"{src} ORDER BY {key}")
     assert con.sql(src + " ORDER BY 1 DESC").to_pydict()["ts"] == [30, 20, 10]
@@ -203,22 +227,25 @@ def test_asof_filters_on_vector_elements_and_never_orders_by_a_vector(con):
 
 # ---- F-288: Arrow, the vector index -----------------------------------------------------------------------------------------------------
 
-def test_vectors_added_from_the_cpu_after_a_gpu_build_are_kept(omx):
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("no GPU")
-    eye = np.eye(4, dtype=np.float32)
-    for gpu in (True, False):
-        vi = omx.robot.VectorIndex(4)
-        vi.add_rows(torch.tensor(eye[:2], device="cuda:0"), [0, 1])
-        vi.build(gpu=True)
-        vi.add_rows(eye[2:], [2, 3])
-        vi.build(gpu=gpu)
-        for dev in ("gpu", "cpu") if gpu else ("cpu",):
-            for want in range(4):
-                ids, score = vi.search(eye[want], k=1, unit="rows", device=dev)
-                assert ids.tolist() == [want] and abs(score[0] - 1) < 1e-6, (gpu, dev, want)
-        vi.close()
+@pytest.mark.parametrize("steps", ["gBc", "cBc", "cBg", "gBcBg", "cBcg", "gBcg", "gBcgBc", "gcg", "cgc"])
+@pytest.mark.parametrize("last", ["gpu", "cpu"])
+def test_an_index_keeps_every_row_however_they_come(robot_mod, cuda_drv, steps, last):
+    """g: two rows from GPU memory, c: two from the CPU, B: a build on the GPU in between; the last build is on `last`."""
+    rows = np.eye(16, dtype=np.float32)
+    vi, n = robot_mod.VectorIndex(16), 0
+    for s in steps:
+        if s == "B":
+            vi.build(gpu=True)
+            continue
+        part = rows[n:n + 2]
+        vi.add_rows(cuda_drv.alloc_from_host(part) if s == "g" else part, [n, n + 1])
+        n += 2
+    vi.build(gpu=last == "gpu")
+    for dev in ("gpu", "cpu") if last == "gpu" else ("cpu",):
+        for want in range(n):
+            ids, score = vi.search(rows[want], k=1, unit="rows", device=dev)
+            assert ids.tolist() == [want] and abs(score[0] - 1) < 1e-6, (dev, want)
+    vi.close()
 
 
 # ---- F-288: robot datasets --------------------------------------------------------------------------------------------------------------

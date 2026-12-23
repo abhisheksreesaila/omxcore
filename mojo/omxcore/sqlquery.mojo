@@ -25,7 +25,7 @@ from .subq import (SIDE_OUTER, side_of, Scope, scope_of, Flat, flatten, flat_sou
 from .setops import union_all
 from .planner import Planner, RulePlanner, PlannerOptions
 from .sqlexec import SqlResult, run_plain
-from .joincore import JoinKeys, normalize_keys, select_rows, gather_rows_table
+from .joincore import JoinKeys, MAX_I32_ROWS, normalize_keys, select_rows, gather_rows_table
 from .kernels.hashjoin_cpu import hj_build, PM_SEMI
 from .parquet import write_parquet, ZSTD, SNAPPY, UNCOMPRESSED, DEFAULT_ROW_GROUP
 from .viewkey import view_key
@@ -792,7 +792,7 @@ def run_pending[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: Sql
                         var bkl = List[Int](); bkl.append(oc)
                         var pkl = List[Int](); pkl.append(kc)
                         normalize_keys(catalog.sources[ci].table, catalog.sources[ti].table, bkl, pkl, rkeys, opts.threads)
-                        if not rkeys.verify:
+                        if not rkeys.verify and catalog.sources[ci].rows() < MAX_I32_ROWS:
                             var rm = hj_build(rkeys.bk_addr, rkeys.bo_addr, catalog.sources[ci].rows(), opts.threads, True, False, rkeys.bk_dtype)
                             var rpick = select_rows(rm, rkeys, catalog.sources[ti].rows(), PM_SEMI, opts.threads)
                             if rpick.n * 2 < catalog.sources[ti].rows():
@@ -1252,6 +1252,18 @@ def _correlated_scalar[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut 
     var agg_items = List[Int]()
     if lift:
         _aggregates_of(k, value, aggs)
+        # the expression leaves K, so a subquery in it (outside the aggregates, which stay) runs here and leaves its value
+        var kept = List[Bool](length=len(k.exprs), fill=False)
+        for a in aggs:
+            var inside = List[Int]()
+            collect(k, a, inside)
+            for u in inside:
+                kept[u] = True
+        for u in under:
+            if is_subquery_node(k.exprs[u].kind) and not kept[u]:
+                if _is_correlated(run, catalog, inner, k.exprs[u].items[0], planner, opts):
+                    raise sql_error(k.exprs[u].line, k.exprs[u].col, "a subquery that reads an outer column inside another subquery's select list is not supported yet")
+                _substitute(run, catalog, k, u, planner, opts)
         for a in aggs:
             k.exprs.append(k.exprs[a].copy())
             agg_items.append(len(k.exprs) - 1)

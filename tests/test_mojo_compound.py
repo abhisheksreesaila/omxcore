@@ -244,6 +244,8 @@ SUBQUERIES = {
     "scalar-correlated-count-positive": "SELECT id FROM t WHERE 2 <= (SELECT count(w) FROM u WHERE u.k = t.k AND {f})",
     "scalar-correlated-arithmetic": "SELECT id FROM t WHERE v * 2 < (SELECT 0.5 * avg(w) FROM u WHERE u.k = t.k AND {f})",
     "scalar-correlated-two-keys": "SELECT id FROM t WHERE v < (SELECT max(w) FROM u WHERE u.k = t.k AND u.s = t.s AND {f})",
+    "scalar-correlated-count-in-expression": "SELECT id FROM t WHERE v < (SELECT count(*) + coalesce(sum(w), 5) FROM u WHERE u.k = t.k AND {f})",
+    "scalar-correlated-count-plus-sum": "SELECT id FROM t WHERE v < (SELECT count(*) + sum(1) FROM u WHERE u.k = t.k AND {f})",
     "scalar-correlated-isnull": "SELECT id FROM t WHERE (SELECT max(w) FROM u WHERE u.k = t.k AND {f}) IS NULL AND id < 30",
     "scalar-correlated-beside-a-join": "SELECT a.id, b.uid FROM t a JOIN u b ON a.k = b.k WHERE a.v > (SELECT avg(w) FROM u WHERE u.k = a.k AND {f})",
     "scalar-correlated-aggregate-outside": "SELECT k, count(*) FROM t WHERE v > (SELECT avg(w) FROM u WHERE u.k = t.k AND {f}) GROUP BY k",
@@ -280,7 +282,6 @@ def test_a_scalar_subquery_with_two_columns_raises(mx, data):
     ("SELECT id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k AND u.w < t.v AND u.uid > t.id)", "more than one inequality"),
     ("SELECT id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.w + t.v = 3)", "must compare an expression of the subquery's tables with one outer column"),
     ("SELECT id FROM t WHERE EXISTS (SELECT k FROM u WHERE u.k = t.k GROUP BY k)", "with GROUP BY or HAVING is not supported yet"),
-    ("SELECT id FROM t WHERE 3 = (SELECT count(*) + sum(1) FROM u WHERE u.k = t.k)", "COUNT inside an expression"),
     ("SELECT id FROM t WHERE v < (SELECT max(w) / 0.0 FROM u)", "which has no SQL literal"),
 ])
 def test_unsupported_subquery_forms_raise_by_name(mx, data, sql, message):

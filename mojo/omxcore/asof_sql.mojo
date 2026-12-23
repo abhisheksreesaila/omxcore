@@ -733,7 +733,7 @@ def run_asof_sql[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: S
     for oi in st.order_by:
         ref ox = st.exprs[oi.expr]
         for i in vec_item_idx:
-            if (ox.kind == X_INT and not ox.flag and ox.text == String(i + 1)) or \
+            if (ox.kind == X_INT and not ox.flag and Int(parse_number(ox.text).value) == i + 1) or \
                (ox.kind == X_COL and ox.text2.byte_length() == 0 and lower_ascii(ox.text) == lower_ascii(st.items[i].alias)):
                 raise _err(st, oi.expr, "ORDER BY `" + ox.text + "`: it is a VECTOR column, which has no order (order by an element, `v[1]`)")
 

@@ -543,11 +543,14 @@ struct VectorIndex(Movable):
         self.data = _download_staging_or_dev(self._staging, self._dev, self._rows * self.dim)
 
     def _take_to_host(mut self) raises:
-        """Every row so far in `self.data`, before host rows are appended: they may be in GPU memory only, staged or already built (F-288)."""
+        """Every row so far in `self.data`, before host rows are appended: they may be in GPU memory only, staged or already built (F-288). The next build uploads again."""
         self.ensure_host_data()
         if self._staging != 0:
             _free_staging(self._staging)
             self._staging = 0
+        if self._dev != 0:                           # its rows are no longer all of them: a later GPU add would take it for every row so far
+            _free_device(self._dev)
+            self._dev = 0
 
     def add_rows(mut self, vectors: List[Float32], groups: List[Int]) raises:
         """Appends n = len(vectors) / dim rows, with a group id each (or `groups` empty when the index has none)."""
