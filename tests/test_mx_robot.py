@@ -283,7 +283,7 @@ def test_sql_errors(mx):
 
 
 def test_data_files_without_a_timestamp_are_refused(mx, tmp_path):
-    """`mx` opens a LeRobot folder without the checks the library's other callers run first (F-284 review: it read past the columns)."""
+    """`mx` says so in one line (`open_dataset`'s refusal; `open_lerobot`'s own is in mojo/tests/test_lerobot.mojo)."""
     import test_robot_dataset_paths as paths
     root = paths.make(snapshot(SO100), tmp_path / "x", data=False, videos=False)
     cut = lambda t: t.drop_columns(["timestamp"])

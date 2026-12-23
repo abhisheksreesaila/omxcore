@@ -2,11 +2,13 @@
 # the tables against info.json's totals and the reference's rules, SQL over them (GROUP BY task, a join, nearest-k over state), and frames
 # through the dataset equal to a VideoDecoder asked directly for the same file and times. Against the Python reference and DuckDB:
 # tests/test_robot_dataset_native.py. Also the JSON reader and the video_path template.
-from std.os import getenv, listdir
+from std.os import getenv, listdir, makedirs
 from std.os.path import exists
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from omxcore import Catalog, sql, sql_params, TEXT, FLOAT, INT, VECTOR, nvdec_available, VideoDecoder
+from omxcore.table import Table
+from omxcore.parquet import write_parquet
 from omxcore.robot.readers.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
 from omxcore.robot.loader import Loader, LoaderOptions
 from omxcore.robot.json import parse_json, J_OBJ, J_ARR, J_STR
@@ -328,10 +330,51 @@ def test_refusals() raises:
         expect("no meta/info.json" in String(e), "not a dataset: " + String(e))
 
 
+def test_no_timestamp() raises:
+    """Data files without a `timestamp` are refused by `open_lerobot` itself: only `open_dataset` checked, and a caller of this one read
+    column -1 (F-284 review). With one, the same folder opens and loads."""
+    for with_ts in [False, True]:
+        var root = "no_ts_" + String(Int(with_ts))
+        makedirs(root + "/meta/episodes", exist_ok=True)
+        makedirs(root + "/data", exist_ok=True)
+        with open(root + "/meta/info.json", "w") as f:
+            f.write('{"codebase_version": "v3.0", "fps": 10, "total_episodes": 1, "total_frames": 2, "features": {}}')
+        var tasks = Table.empty()
+        tasks.append(tasks.add_column("task_index", INT), 0)
+        tasks.append_text(tasks.add_column("task", TEXT), "t")
+        write_parquet(root + "/meta/tasks.parquet", tasks)
+        var ep = Table.empty()
+        ep.append(ep.add_column("episode_index", INT), 0)
+        ep.append(ep.add_column("length", INT), 2)
+        write_parquet(root + "/meta/episodes/e.parquet", ep)
+        var fr = Table.empty()
+        var e = fr.add_column("episode_index", INT)
+        var k = fr.add_column("task_index", INT)
+        var t = fr.add_column("timestamp", FLOAT) if with_ts else -1
+        for i in range(2):
+            fr.append(e, 0)
+            fr.append(k, 0)
+            if with_ts:
+                fr.append_float(t, Float64(i) / 10)
+        write_parquet(root + "/data/d.parquet", fr)
+        var said = String("opened")
+        try:
+            var ds = open_lerobot(root)
+            ds.ensure_frames()
+        except x:
+            said = String(x)
+        if with_ts:
+            expect(said == "opened", "a folder with timestamps opens: " + said)
+        else:
+            expect("no timestamp" in said, "a folder without them is refused, not: " + said)
+    print("ok no timestamp")
+
+
 def main() raises:
     test_json()
     test_template()
     test_refusals()
+    test_no_timestamp()
     test_loader_engines()
     check_dataset("svla_so100_pickplace", "so100", 50, 19631, 2)
     check_dataset("libero", "panda", 1693, 273465, 2)

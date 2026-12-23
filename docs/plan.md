@@ -2704,13 +2704,14 @@ Evidence: `SELECT action[1] FROM frames` gave 0 rows and no error on every LeRob
 - [x] both datasets read back whole through SQL: 19,631 and 273,465 rows
 - note: an element used as a subscript (`v[length(v)]`) is refused, with an unclear message
 
-## F-284 vector columns were read a value at a time [in review] (found 2026-12-23 by F-277's L4 rerun)
+## F-284 vector columns were read a value at a time [done 2026-12-23, Neon PASS; the L4's own number comes with the next job there] (found 2026-12-23 by F-277's L4 rerun)
 Needs: F-277 · Touches: mojo/omxcore/parquet.mojo, mojo/omxcore/robot/readers/lerobot.mojo
 Evidence: loading LIBERO on an L4 233 ms, Polars 111. The same at home held to 6 cores: 121 against 58. 230 of 250 ms of CPU were the two vector columns, 55 ns a value.
 - [x] a page of whole rows, all as long and with no NULL, float32 or float64, is read in one go; any other page value by value, as before, which also names every error. All 377 files on one thread 230 -> 35 ms. Any Parquet file with an embedding column gains, not only robot data
 - [x] opening checks the data files' paths side by side (19 of its 20 ms), and the frames' checks scan first and go row by row only when something is wrong; no check dropped
 - [x] LIBERO loaded, fresh processes, medians of 3: on 12 cores 54 ms (Polars 98, DuckDB 115), on 6 cores 57 (59, 174); SO-100 12.5 (26, 24) and 11.5 (16.5, 22)
 - [x] tests against pyarrow: 32 shapes (dictionary, plain, both in one column, page versions, float64, NaN and infinities, NULL rows between whole pages), and the row an error names in the middle of a file
+- [x] `open_lerobot` itself refuses data files without a `timestamp` (Neon: only `open_dataset` did, so a direct Mojo caller read past the columns; `mx` was never exposed)
 - [ ] on an L4 again with the next job there
 
 ## F-272 the search race on 100 hours of real robot data [todo] (split from F-232, 2026-12-22)
