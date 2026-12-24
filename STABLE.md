@@ -8,6 +8,64 @@ green. Anything newer on `main` may still be in review: don't vendor it.
 
 ## Current stable
 
+**`ad0a461`** (2026-12-23): **two SQL wrong-answer bugs fixed that `a1bf8b3` still has** (first rows of the table below), one C library
+and Python API over Arrow, training loader, ROS 2 bags, ASOF joins, video on the Mac's own decoder, and faster vector search. Includes everything in
+`a1bf8b3` and earlier. Read "Breaking" below before you move.
+
+```sh
+git -C <omxcore> archive ad0a461 | tar -x -C <scratch>
+cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/omxcore.mojoc
+cp build/omxcore.mojoc <app>/vendor/ && echo ad0a461 > <app>/vendor/OMXCORE_COMMIT
+pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh   # build/mx, build/libomxcore.so (libomxcore_robot.so is a link to it)
+```
+
+Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL` (no new libSystem symbols). A Mac build that uses the GPU must be given
+`--target-accelerator metal:1`; the scripts do it (`scripts/gpu_target.sh`), a bare `mojo build` does not and fails at its first kernel.
+
+### Wrong answers fixed (also in `a1bf8b3` and before)
+
+| What | Ticket |
+|---|---|
+| `SELECT *` or `t.*` with a WHERE filter and an EXISTS / NOT EXISTS / IN subquery lost or mixed up columns | F-287 |
+| a correlated subquery such as `x > (SELECT COALESCE(SUM(y), 0) ... WHERE i.k = o.k)` dropped the rows with no match | F-287 |
+| an Arrow DECIMAL(38) column with values past int64: SQL read the lower 64 bits of each value. Such a column is refused by name now, unless the query does not read it | F-288 |
+| GPU vector search from several threads could return another search's rows; a broken vector hid its group's good rows | F-281, F-274 |
+
+### Breaking, since `a1bf8b3`
+
+| Area | What changes |
+|---|---|
+| C headers | `omxcore_robot.h` includes `omxcore.h`: ship both. One library, `libomxcore` |
+| Small columns from Parquet | `read_parquet()` keeps small numbers in 1 or 4 bytes (`compact=True`), so `Column.values` is empty for them: read through `col_view` / `get`, or pass `compact=False`. In C, `omx_result_column_data` returns NULL with `OMX_E_UNSUPPORTED` for those and for 128-bit columns: use `omx_result_int64`, `omx_result_wide_int128` or Arrow. `omx_result_int64` refuses 128-bit columns |
+| LeRobot datasets | opened lazily: `ds.frames` has 0 rows until `frames_table()` or `ensure_frames()`; `Dataset.catalog()` raises; a data file without `timestamp` is refused |
+| `MomentIndex` | `save()` and `rows_of()` take `mut self` |
+| Moved or changed | `video.av1`'s `Av1Colour` / `stream_colour` are in `video/colour.mojo`; `rows.run_flags` returns `Bool` |
+| Search | a score of +inf ranks first (it ranked last) |
+
+### New since `a1bf8b3`
+
+| Area | What you get | Ticket |
+|---|---|---|
+| C and Python | connections with registered tables, Arrow in and out (a table or a stream), GPU pinning, cancel; `omxcore.connect()` in Python | V1-001 to V1-006, F-235 |
+| SQL | `ASOF JOIN`, `TIMESTAMP[ns]`, vector elements and vector aggregates; group-bys with millions of groups, row queries and small queries faster | F-249, F-245, F-203, F-255, F-271 |
+| Vector search | faster on the GPU, and filters save time | F-270 |
+| Video | H.264 and HEVC beside AV1; every NVDEC engine of the card at once; no slowdown past 16 files | F-248, F-269, F-263 |
+| Mac | VideoToolbox decoder plugin, GPU conversion | F-253, F-279, F-282, F-283 |
+| Robot data | training loader (`ds.loader`), ROS 2 `.mcap` bags, time windows | F-251, F-250, F-249 |
+| GPUs | kernels run on the A100's family, not only the 3090's | F-257 |
+
+### Known open issues
+
+- On a Mac, Mojo code that uses the GPU from several threads must hold `with gpu_turn():` around each use (the C and Python calls do it themselves): a Metal bug in Mojo, reported as modular/modular#8165.
+- RTX PRO 6000 (Blackwell): not cleared. A run on it in December had 28 failing tests (F-258).
+- A damaged picture inside a video decodes to a flat colour without an error (F-265).
+- When the GPU gives up in the middle of a query, a few error paths do not wait for a copy that already started (F-289): found by reading, never seen.
+- `median` of a DECIMAL column returns another type than DuckDB (F-208).
+
+## Previous stable
+
+**Known to give wrong answers: move to the current version.** See "Wrong answers fixed" above.
+
 **`a1bf8b3`** (2026-12-02): **robot data in the engine** (search by example, GPU video decode, LeRobot export), plus
 `mx --out` ACL/descriptor hardening (`F-231i`) and the Arrow import that copies each batch on arrival while refcounting
 held dictionary batches (`F-247c`). Includes everything in `5194d77` / `834ef9a` and earlier, and the F-204 breaking
@@ -38,10 +96,10 @@ Search by example needs only the index's vectors: no model at run time. A typed 
 -> `build/robotics/index.parquet` (1,851 episodes, 4 datasets). Reference UI: `scripts/robotics/demo_server.py` + `demo.html`.
 Numbers for slides: `docs/goals/robotics/report.md`.
 
-Decode: NVDEC on an NVIDIA GPU; elsewhere the `dav1d` decoder plugin (CPU AV1, `plugins/dav1d`). VideoToolbox on the Mac is
-not built yet, so on the M4 decode goes through dav1d.
+Decode: NVDEC on an NVIDIA GPU; elsewhere the `dav1d` decoder plugin (CPU AV1, `plugins/dav1d`). In `a1bf8b3` VideoToolbox
+on the Mac was not built yet; the current version has it (F-253).
 
-## Previous stable
+## Before that
 
 **`834ef9a`** (2026-10-29): SQL CTEs, derived tables, views, subqueries (correlated ones too), UNION / INTERSECT /
 EXCEPT and QUALIFY; GPU shared memory bounded by the device (omxcore#19). Includes everything in 5e4cdb1 and earlier.
