@@ -2566,7 +2566,7 @@ Brief: docs/briefs/data-plane-proofs.md item 1 · Needs: none · Touches: new sc
 Result 2026-12-22 (docs/bench/serving/2026-12-22-vlm-ttft.md): decode + resize 0.6% to 4.9% of time to first token for ordinary pictures; 17.4% / 6.3% / 3.1% for 12-megapixel ones at 1 / 8 / 32 clients. Draft brief: docs/briefs/device-image-path.md.
 Again on an A100, 2026-12-23 (docs/bench/serving/2026-12-23-vlm-ttft-a100.md): phone photos 31.0% / 14.2% / 7.6%, with patches 41.9% / 16.7% / 8.5%. The image-path brief's step 2 line (decode + resize + patches at 15% under load) is crossed at 8 clients: F-285.
 
-## F-286 the C call for a column's address handed out narrow values as int64 slots [in review] (found 2026-12-23 by Neon before naming a stable version)
+## F-286 the C call for a column's address handed out narrow values as int64 slots [done 2026-12-23, Neon: findings fixed] (found 2026-12-23 by Neon before naming a stable version)
 Needs: none · Touches: mojo/capi/libomxcore.mojo, include/omxcore.h, docs/c-api.md
 Evidence: `omx_result_column_data` on a result read from Parquet: a column of 0..99 is kept in 1-byte values, and its address read as int64 slots gave 506097522914230528 for the first row, and past the end further on. `omx_result_int64`, Arrow export and Python results were right. Compact columns are new since a1bf8b3, so no stable version has it.
 - [x] NULL and OMX_E_UNSUPPORTED, with the column named, for a column in 1- or 4-byte values; 8-byte columns as before; the header and docs/c-api.md say so
@@ -2574,7 +2574,7 @@ Evidence: `omx_result_column_data` on a result read from Parquet: a column of 0.
 - [x] F-256's test: a check that could not fail is gone, plugin and C sources are covered too, a flag in a comment no longer counts (Neon)
 - [x] the full Python suite on ea0d91fc: 8,049 passed, 5 failed, none the engine's: one test file changed the dataset cache path for the files after it. Fixed, those files pass together
 
-## F-287 SQL that gave wrong answers: SELECT * beside a filter and EXISTS, and correlated COALESCE over an empty group [in review] (found 2026-12-23 by Neon before naming a stable version)
+## F-287 SQL that gave wrong answers: SELECT * beside a filter and EXISTS, and correlated COALESCE over an empty group [done 2026-12-23, Neon: findings fixed] (found 2026-12-23 by Neon before naming a stable version)
 Needs: none · Touches: mojo/omxcore/sqlquery.mojo, subq.mojo, sqlexec.mojo, joincore.mojo, joinq.mojo, kernels/hashagg_cpu.mojo
 Both are in today's stable `a1bf8b3` too (the second one in `834ef9a` as well).
 - [x] `SELECT *` (or `t.*`) with a WHERE filter and an EXISTS / NOT EXISTS / IN subquery lost or mixed up columns; every column comes back in the table's order now
@@ -2583,7 +2583,7 @@ Both are in today's stable `a1bf8b3` too (the second one in `834ef9a` as well).
 - [x] 30 query shapes against DuckDB: 27 equal, 3 refused by name (tests/test_f287_wrong_answers.py keeps 19 of them)
 - [x] Neon's review of the fixes (323 generated queries equal to DuckDB): a subquery inside such an expression failed, an outer column named `__v_0` clashed, the Metal join read up to 8 bytes too many, the row-id check was missing for semi joins. Fixed
 
-## F-288 the vector, Arrow, ASOF, LeRobot and MCAP findings of the same reviews [in review] (2026-12-23)
+## F-288 the vector, Arrow, ASOF, LeRobot and MCAP findings of the same reviews [done 2026-12-23, Neon: findings fixed] (2026-12-23)
 Needs: none · Touches: mojo/omxcore/vector.mojo, vecsql.mojo, arrowc.mojo, asof_sql.mojo, robot/dataset.mojo, robot/readers/mcap.mojo, mojo/capi/libomxcore.mojo
 - [x] vectors added from the CPU to an index built on the GPU from GPU rows were lost, and the next GPU build read past its data
 - [x] `avg(v)` and the other VECTOR aggregates: `GROUP BY 1` and `GROUP BY alias` (one group for all rows), `ORDER BY` / `HAVING` naming the VECTOR item (used a row number; refused now)
