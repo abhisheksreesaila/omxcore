@@ -1,1 +1,1 @@
-pip install "omxcore[robot]" -f https://omxlabs.tech/omxcore/wheels/
+pip install "omxcore[robot]"

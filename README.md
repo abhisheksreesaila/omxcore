@@ -15,8 +15,8 @@
 ## Install
 
 ```sh
-pip install omxcore -f https://omxlabs.tech/omxcore/wheels/      # Linux x86-64, or a Mac with an M-series chip. No dependencies, no GPU needed
-pip install "omxcore[robot]" -f https://omxlabs.tech/omxcore/wheels/      # and robot datasets: LeRobot v3, ROS 2 .mcap bags, Hugging Face
+pip install omxcore              # Linux x86-64, or a Mac with an M-series chip. No dependencies, no GPU needed
+pip install "omxcore[robot]"     # and robot datasets: LeRobot v3, ROS 2 .mcap bags, Hugging Face
 ```
 
 ```python

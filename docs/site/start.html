@@ -28,9 +28,9 @@
   <span class="kick">omxcore · get started</span>
   <h1>Install it, <span class="tone2">then ask a file a question</span></h1>
 
-  <pre class="code boxed" data-src="examples/start/install.sh">pip install omxcore -f https://omxlabs.tech/omxcore/wheels/
+  <pre class="code boxed" data-src="examples/start/install.sh">pip install omxcore
 </pre>
-  <div class="read"><b>What you need</b>Python 3.10 or newer, on Linux (Ubuntu 22.04 or later, or a system as recent) or a Mac with an M-series chip and macOS 15 or later. You don’t need a graphics card. If you have an NVIDIA one from the RTX 30 series or later, or an Apple one, omxcore can use it. Nothing else is installed. The <code>-f</code> part tells pip where the files are: omxcore isn’t on PyPI yet.</div>
+  <div class="read"><b>What you need</b>Python 3.10 or newer, on Linux (Ubuntu 22.04 or later, or a system as recent) or a Mac with an M-series chip and macOS 15 or later. You don’t need a graphics card. If you have an NVIDIA one from the RTX 30 series or later, or an Apple one, omxcore can use it. Nothing else is installed.</div>
 
   <h2 id="query">Your first question</h2>
   <p>The file goes in the <code>FROM</code>, in quotes. CSV and Parquet both work.</p>
@@ -63,7 +63,7 @@ device: CPU (AUTO: the table has 5 rows, under the 1000000 AUTO runs on the GPU)
   <p>To ask several questions of the same data, keep a connection open and give the table a name: <code>conn = omxcore.connect()</code>, then <code>conn.register("orders", df)</code>. It takes a Parquet file, or a table from pyarrow, Polars or pandas.</p>
 
   <h2 id="robot">Your robot data</h2>
-  <pre class="code boxed" data-src="examples/start/install_robot.sh">pip install "omxcore[robot]" -f https://omxlabs.tech/omxcore/wheels/
+  <pre class="code boxed" data-src="examples/start/install_robot.sh">pip install "omxcore[robot]"
 </pre>
   <p><code>robot.open</code> takes a LeRobot v3 folder, a ROS 2 <code>.mcap</code> bag or a Hugging Face dataset name. It reads the data where it is and never changes it. This opens a public dataset, finds the longest episodes, looks at three frames, ranks the episodes most like number 3, and saves those as a new dataset.</p>
   <div class="card codecard"><div class="card-h"><b>first_run.py</b></div>
