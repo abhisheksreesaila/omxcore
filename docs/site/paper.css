@@ -49,7 +49,7 @@ h2{font-size:clamp(36px,4.3vw,62px)}
 details{border-block:1px solid var(--rule)}summary{cursor:pointer;min-height:54px;display:flex;align-items:center;justify-content:space-between;font-size:16px;font-weight:510;list-style:none}summary::-webkit-details-marker{display:none}
 summary:after{content:"+";font:300 26px Geist;color:var(--accent)}details[open] summary:after{content:"–"}
 details>:not(summary){margin-bottom:22px}
-pre{background:var(--night);color:var(--on-night);border-radius:10px;padding:20px 22px;font:14.5px/1.6 var(--mono);overflow-x:auto}
+pre{background:var(--night);color:var(--on-night);border-radius:10px;padding:20px 22px;font:14.5px/1.6 var(--mono);overflow-x:auto}pre.soft{white-space:pre-wrap}
 /* pull quote */
 .quote{max-width:980px;margin-inline:auto;text-align:center}
 .quote blockquote{font:italic 400 clamp(29px,3.5vw,50px)/1.18 var(--serif);letter-spacing:-.028em;text-wrap:balance}

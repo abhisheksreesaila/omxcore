@@ -73,8 +73,8 @@ Give this to Claude Code, Codex, Cursor or whichever agent you use:
 
 ```text
 Read https://omxlabs.tech/omxcore/llms.txt and install omxcore in this project.
-Open the robot dataset in ./data. Tell me which five episodes are longest,
-then export them as a new LeRobot dataset in ./longest.
+Open the robot dataset in ./data and tell me which five episodes are longest.
+Export them as a new LeRobot dataset in ./longest.
 ```
 
 ### Build it yourself
