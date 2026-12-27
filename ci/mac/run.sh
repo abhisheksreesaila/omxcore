@@ -8,7 +8,7 @@ out="$root/out"; mkdir -p "$out" "$root/build"
 cd "$root/ci/mac"
 export OMX_GPU_TARGET="${OMX_ACCEL:-metal:1}"
 . "$root/scripts/gpu_target.sh"          # the same flags as the wheel's build
-accel=("${OMX_GPU_FLAG[@]}")
+accel=("${OMX_GPU_FLAG[@]}"); [ "$OMX_GPU_TARGET" = none ] && accel=()
 { sw_vers; sysctl -n machdep.cpu.brand_string; } > "$out/macos.txt" 2>&1
 pixi run mojo --version > "$out/mojo-version.txt" 2>&1
 

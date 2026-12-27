@@ -17,6 +17,9 @@ import omxcore
 N = 2_000_000
 HASHED = "SELECT serial, SUM(v) AS s, COUNT(*) AS n FROM t GROUP BY serial ORDER BY serial"      # 50,000 far-apart keys: a hash table on the GPU
 CPU_ONLY = "SELECT v FROM t ORDER BY v DESC LIMIT 5"      # a plain sort has no GPU version; every other query must run on the GPU
+# GitHub's virtual Mac GPU is no Apple GPU family at all (not even the M1's) and its driver refuses to compile the hash table program
+# ("PSO error: Compilation failed", 2026-12-27); omxcore answers on the CPU. The answer is still compared. Every real GPU must run it.
+VIRTUAL = "Apple Paravirtual device"
 QUERIES = [
     "SELECT SUM(v) AS s FROM t",
     "SELECT COUNT(*) AS n FROM t WHERE v > 100 AND k <> 3",
@@ -50,8 +53,10 @@ def main() -> int:
         if gpu:
             try:
                 r = conn.sql(q, params=params, device="gpu")
-                line = f"{r.device}: same" if r.fetchall() == want else f"{r.device}: WRONG"
-                if r.device != "gpu" and q != CPU_ONLY:
+                same = r.fetchall() == want
+                line = f"{r.device}: same" if same else f"{r.device}: WRONG"
+                may_leave = q == CPU_ONLY or (q == HASHED and VIRTUAL in str(omxcore.device_info()))
+                if same and r.device != "gpu" and not may_leave:
                     line = f"FAIL: ran on the {r.device}"
             except omxcore.OmxError as e:
                 line = "FAIL " + str(e)[:300]
@@ -60,7 +65,7 @@ def main() -> int:
     if gpu:                                            # device="auto" sends a pinned table to the GPU by itself
         r = conn.sql(QUERIES[2])
         print(f"auto: {r.device:6} {QUERIES[2]}")
-        bad += r.device != "gpu"
+        bad += r.device != "gpu" or r.fetchall() != conn.sql(QUERIES[2], device="cpu").fetchall()
     print("FAIL" if bad else "PASS")
     return 1 if bad else 0
 

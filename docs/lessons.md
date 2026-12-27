@@ -217,3 +217,4 @@ Claude reads this at the start of each session. -->
 - 2026-12-27 · The `apple-gpu` workflow ended in `exit 0`, so it was green while its package never built. A check fails when what it checks fails; read what a green job printed before calling it a pass.
 - 2026-12-27 · `MACOSX_DEPLOYMENT_TARGET` reaches the linker, not Mojo: the wheel said macOS 15 while its code was compiled for the build machine's macOS 26 (only an `ld: warning: built for newer version` showed it). `scripts/gpu_target.sh` names the target (`--target-triple arm64-apple-macosx15.0`).
 - 2026-12-27 · A smoke check that counts "at least N ran on the GPU" lets the one special kernel fall back unseen: name the device each query must run on.
+- 2026-12-27 · A green run on GitHub's virtual Mac is not a run on an Apple GPU: the device reports no Apple GPU family and refuses programs a real chip compiles. It proves the macOS version; the M4 proves the GPU.
