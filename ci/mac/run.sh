@@ -6,7 +6,9 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/out"; mkdir -p "$out" "$root/build"
 cd "$root/ci/mac"
-accel=(--target-accelerator "${OMX_ACCEL:-metal:1}"); [ "${OMX_ACCEL:-}" = none ] && accel=()
+export OMX_GPU_TARGET="${OMX_ACCEL:-metal:1}"
+. "$root/scripts/gpu_target.sh"          # the same flags as the wheel's build
+accel=("${OMX_GPU_FLAG[@]}")
 { sw_vers; sysctl -n machdep.cpu.brand_string; } > "$out/macos.txt" 2>&1
 pixi run mojo --version > "$out/mojo-version.txt" 2>&1
 
@@ -24,6 +26,9 @@ pixi run python orders.py "$root/build/orders.csv" "${OMX_ROWS:-1000000}" > "$ou
 tail -3 "$out/ref.txt"
 
 echo "== engine"
+# the run-time GPU compiler, next to the program that opens it
+clang -O3 -fobjc-arc -shared -install_name @rpath/libomxmetal.dylib -framework Metal -framework Foundation \
+  "$root/c/omx_metal_jit.m" -o "$root/build/libomxmetal.dylib" || { echo "FAIL: libomxmetal did not build"; exit 1; }
 if pixi run mojo build --disable-warnings "${accel[@]}" -I "$root/build" engine_check.mojo -o "$root/build/engine_check" > "$out/engine-build.txt" 2>&1; then
   "$root/build/engine_check" "$root/build/orders.csv" > "$out/engine.txt" 2>&1 || echo "ENGINE EXIT: $?" >> "$out/engine.txt"
 else

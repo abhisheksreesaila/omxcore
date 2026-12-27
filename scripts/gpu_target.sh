@@ -17,4 +17,6 @@ fi
 # (2026-12-27). apple-m1 runs on every M-series chip. check_capi_symbols.py refuses a library without that compiler.
 if [ "$(uname)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
   OMX_GPU_FLAG+=(--target-cpu "${OMX_TARGET_CPU:-apple-m1}")
+  # MACOSX_DEPLOYMENT_TARGET reaches the linker only: Mojo compiles for the build machine's own macOS unless the target is named.
+  OMX_GPU_FLAG+=(--target-triple "arm64-apple-macosx${MACOSX_DEPLOYMENT_TARGET:-15.0}")
 fi

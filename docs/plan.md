@@ -80,6 +80,7 @@ Owner's go-ahead 2026-12-26: publish 1.0 if the licence allows it. It does from 
 - [x] Verified clean-room Linux wheel install & live RTX 3090 GPU query (`env -i` system `/usr/bin/python3`, SF1 Q6 `gpu` `Decimal('123141078.2283'), 114160`), `omxcore` <-> `max.driver` runtime clash check in both import orders, clean Ubuntu 22.04 Python 3.10.12 CPU-only Docker container, and `build/mx` + `build/omxcore.mojoc` release artifacts; macOS `macosx_15_0_arm64` wheel build dispatched via `publish.yml` (`target=build-only`) on `macos-15`
 - [x] 2026-12-27, Neon round 1 (NEEDS WORK, all fixed): the licence check reads every Mojo pin and every shipped copy; the wheel's licence field and the README name Modular's libraries; the reference test passes without a GPU; the limits page matches what decodes and opens today
 - [x] 2026-12-27, an agent given only `llms.txt` and the wheel did 4 of 5 robot tasks at the first try; joins, clamped times, exports and one `except` for all errors are in the guide since
+- [x] 2026-12-27, Neon review of the Mac build and the gate (NEEDS WORK, all fixed): code compiled for macOS 15 and not only stamped so; the run-time GPU compiler depends on the GPU target, not on Mojo knowing the build machine's CPU; the finished-wheel check names the device of every query and adds a grouping with 50,000 groups
 - [ ] PyPI upload gate: confirm Modular Oct 21 MAX License (MAX 26.7+ / Mojo 1.2+ stable) or written Modular confirmation before running `twine upload` / dispatching `publish.yml` with `target=pypi`
 
 ---

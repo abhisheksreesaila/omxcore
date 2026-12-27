@@ -12,6 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WANT = b"sm_80"
+MAC = "--target-cpu apple-m1 --target-triple arm64-apple-macosx15.0"
 SCRIPTS = ["scripts/build_mx.sh", "scripts/build_capi.sh", "scripts/mojo_build.sh",
            "scripts/robotics/build_vector_probe.sh"]
 SM = re.compile(rb"\bsm_\d{2,3}[af]?\b")
@@ -43,9 +44,10 @@ def test_the_built_mx_carries_sm80_ptx_only():
 
 
 def _flag(env_extra, fake_uname=None, tmp=None):
-    env = {k: v for k, v in os.environ.items() if k != "OMX_GPU_TARGET"} | env_extra
+    env = {k: v for k, v in os.environ.items() if k not in ("OMX_GPU_TARGET", "OMX_TARGET_CPU", "MACOSX_DEPLOYMENT_TARGET")} | env_extra
     if fake_uname:
-        (tmp / "uname").write_text(f"#!/bin/sh\necho {fake_uname}\n")
+        machine = "arm64" if fake_uname == "Darwin" else "x86_64"
+        (tmp / "uname").write_text(f'#!/bin/sh\n[ "$1" = -m ] && echo {machine} || echo {fake_uname}\n')
         (tmp / "uname").chmod(stat.S_IRWXU)
         env["PATH"] = f"{tmp}:{env['PATH']}"
     # as strict as the build scripts (set -euo pipefail), and the element count: an `OMX_GPU_FLAG=("")` would pass a bogus empty argument
@@ -60,12 +62,19 @@ def test_linux_builds_for_sm80(tmp_path):
 
 def test_macos_names_the_oldest_apple_gpu(tmp_path):
     """Named, not left to Mojo: detecting it wrote an empty Metal library when MACOSX_DEPLOYMENT_TARGET was 15.0 (F-253)."""
-    assert _flag({}, "Darwin", tmp_path) == "2 --target-accelerator metal:1"
+    assert _flag({}, "Darwin", tmp_path) == f"6 --target-accelerator metal:1 {MAC}"
+
+
+def test_macos_names_the_cpu_and_the_oldest_macos(tmp_path):
+    """Left to Mojo they are the build machine's: a virtual Mac's CPU left the run-time GPU compiler out, and code was compiled for
+    macOS 26 in a wheel for macOS 15 (2026-12-27)."""
+    assert _flag({"MACOSX_DEPLOYMENT_TARGET": "14.0"}, "Darwin", tmp_path).endswith("--target-triple arm64-apple-macosx14.0")
+    assert "--target-cpu apple-m4" in _flag({"OMX_TARGET_CPU": "apple-m4"}, "Darwin", tmp_path)
 
 
 def test_the_override_wins_everywhere(tmp_path):
     assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Linux", tmp_path) == "2 --target-accelerator sm_90"
-    assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Darwin", tmp_path) == "2 --target-accelerator sm_90"
+    assert _flag({"OMX_GPU_TARGET": "sm_90"}, "Darwin", tmp_path) == f"6 --target-accelerator sm_90 {MAC}"
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

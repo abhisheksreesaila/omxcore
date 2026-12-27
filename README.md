@@ -80,7 +80,7 @@ curl -fsSLO https://huggingface.co/datasets/omxlabs/omxcore-benchmarks/resolve/m
 python reproduce.py --repo omxlabs/omxcore-benchmarks --scale sf1 --verify-sha256 --out results.json
 ```
 
-SF1 checks the answers; it is too small to show the gaps in the table above (an M4 laptop and DuckDB come out about level). For those, use `--scale sf10`.
+SF1 checks the answers; it is too small to show the gaps in the table above (on an M4 laptop omxcore and DuckDB come out about level). For those, use `--scale sf10`.
 
 If any answer disagrees with DuckDB or your numbers look unexpected, [open an issue](https://github.com/abhisheksreesaila/omxcore/issues) with `results.json`.
 

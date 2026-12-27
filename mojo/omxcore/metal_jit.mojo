@@ -16,6 +16,7 @@ Zero effect on Linux/NVIDIA builds or `-D MXFRAME_NO_GPU` builds.
 """
 
 from std.sys import CompilationTarget, is_defined
+from max.gpu.host.info import default_accelerator
 from std.os import getenv
 from std.ffi import OwnedDLHandle, RTLD, _get_global, external_call
 from std.memory.alloc import unsafe_alloc
@@ -274,7 +275,7 @@ def metal_jit_unpin_buffers(handle: Int):
 
 def metal_jit_available() -> Bool:
     """True on macOS Apple Silicon when libomxmetal.dylib loads and finds a unified-memory Metal GPU."""
-    comptime if CompilationTarget.is_macos() and CompilationTarget.is_apple_silicon() and not is_defined["OMXCORE_NO_METAL_JIT"]() and not is_defined["MXFRAME_NO_GPU"]():
+    comptime if CompilationTarget.is_macos() and default_accelerator().is_apple_gpu() and not is_defined["OMXCORE_NO_METAL_JIT"]() and not is_defined["MXFRAME_NO_GPU"]():
         var st = _rt_state()
         _rt_lock(st)
         if st[0] != 0:

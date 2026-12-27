@@ -15,13 +15,16 @@ import pyarrow as pa
 import omxcore
 
 N = 2_000_000
+GROUPED = "SELECT v % 50000 AS b, SUM(k) AS s, COUNT(*) AS n FROM t GROUP BY v % 50000 ORDER BY b"      # many groups: the hashed path
+CPU_ONLY = "SELECT v FROM t ORDER BY v DESC LIMIT 5"      # a plain sort has no GPU version; every other query must run on the GPU
 QUERIES = [
     "SELECT SUM(v) AS s FROM t",
     "SELECT COUNT(*) AS n FROM t WHERE v > 100 AND k <> 3",
     "SELECT k, SUM(v) AS s, COUNT(*) AS n, MIN(v) AS lo, MAX(v) AS hi FROM t GROUP BY k ORDER BY k",
     "SELECT word, SUM(v * 2) AS s FROM t WHERE v < 1500000 GROUP BY word ORDER BY word",
     "SELECT d.name, SUM(t.v) AS s FROM t JOIN d ON t.k = d.k WHERE d.k < 5 GROUP BY d.name ORDER BY d.name",
-    "SELECT v FROM t ORDER BY v DESC LIMIT 5",
+    GROUPED,
+    CPU_ONLY,
 ]
 
 
@@ -40,22 +43,24 @@ def main() -> int:
     conn = omxcore.connect()
     for name, table in (("t", t), ("d", d), ("m", m)):
         conn.register(name, table, pin=gpu)
-    bad = ran = 0
+    bad = 0
     for q, params in [(q, None) for q in QUERIES] + [("SELECT id FROM m ORDER BY dot(v, ?) DESC LIMIT 5", [vec[42]])]:
         want = conn.sql(q, params=params, device="cpu").fetchall()
         line = "cpu"
         if gpu:
             try:
                 r = conn.sql(q, params=params, device="gpu")
-                ran += r.device == "gpu"
                 line = f"{r.device}: same" if r.fetchall() == want else f"{r.device}: WRONG"
+                if r.device != "gpu" and q != CPU_ONLY:
+                    line = f"FAIL: ran on the {r.device}"
             except omxcore.OmxError as e:
                 line = "FAIL " + str(e)[:300]
         bad += "WRONG" in line or "FAIL" in line or not want
         print(f"{line:12} {q}")
-    if gpu and ran < len(QUERIES) - 1:
-        print(f"FAIL: only {ran} queries ran on the GPU")
-        bad += 1
+    if gpu:                                            # device="auto" sends a pinned table to the GPU by itself
+        r = conn.sql(QUERIES[2])
+        print(f"auto: {r.device:6} {QUERIES[2]}")
+        bad += r.device != "gpu"
     print("FAIL" if bad else "PASS")
     return 1 if bad else 0
 

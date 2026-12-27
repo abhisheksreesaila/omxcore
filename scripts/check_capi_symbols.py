@@ -102,12 +102,14 @@ def check_macho(lib: Path, max_minos: str = "15.0") -> list[str]:
             errors.append(f"Mach-O minos {minos_s} exceeds floor {max_minos}")
 
     # 2. The Metal kernels are really there (F-253: a build without --target-accelerator wrote a Metal library of 0 functions)
-    if 0 in metal_functions(lib.read_bytes()):
+    data = lib.read_bytes()
+    kernels = metal_functions(data)
+    if not kernels or 0 in kernels:
         errors.append("a Metal library inside holds no kernels: build with --target-accelerator (scripts/gpu_target.sh)")
 
     # The run-time GPU compiler is in there too (2026-12-27: built on a virtual Mac without --target-cpu it was not, and every
     # aggregate asked for on the GPU failed)
-    if b"libomxmetal.dylib" not in lib.read_bytes():
+    if b"libomxmetal.dylib" not in data:
         errors.append("the run-time Metal compiler was left out: build with --target-cpu apple-m1 (scripts/gpu_target.sh)")
 
     # 3. Heuristic guard against Mojo 1.1.0 macOS arm64 duplicate LLVM switch.table bug (2026-12-16 lesson):
