@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""The installed omxcore wheel, on this machine's CPU and GPU: every query gives one answer on both.
+
+    python scripts/smoke_wheel.py [--need-gpu]      run it with the Python the wheel is installed in, outside the checkout
+
+A wheel can pass every static check and still fail on the GPU: on 2026-12-27 a Mac wheel built with macOS 15's Metal tools
+crashed Apple's shader compiler on macOS 27, and nothing before the first GPU query showed it. Needs pyarrow and numpy (omxcore[robot]).
+"""
+import platform
+import sys
+
+import numpy as np
+import pyarrow as pa
+
+import omxcore
+
+N = 2_000_000
+QUERIES = [
+    "SELECT SUM(v) AS s FROM t",
+    "SELECT COUNT(*) AS n FROM t WHERE v > 100 AND k <> 3",
+    "SELECT k, SUM(v) AS s, COUNT(*) AS n, MIN(v) AS lo, MAX(v) AS hi FROM t GROUP BY k ORDER BY k",
+    "SELECT word, SUM(v * 2) AS s FROM t WHERE v < 1500000 GROUP BY word ORDER BY word",
+    "SELECT d.name, SUM(t.v) AS s FROM t JOIN d ON t.k = d.k WHERE d.k < 5 GROUP BY d.name ORDER BY d.name",
+    "SELECT v FROM t ORDER BY v DESC LIMIT 5",
+]
+
+
+def main() -> int:
+    print(f"omxcore {omxcore.__version__} on {platform.platform()}: {omxcore.device_info()}")
+    rng = np.random.default_rng(7)
+    t = pa.table({"k": rng.integers(0, 7, N), "v": rng.permutation(N).astype("int64"),
+                  "word": pa.array(np.array(["cube", "box", "shirt"])[rng.integers(0, 3, N)])})
+    d = pa.table({"k": np.arange(7), "name": [f"task {i}" for i in range(7)]})
+    vec = rng.normal(size=(20_000, 16)).astype("float32")
+    m = pa.table({"id": np.arange(len(vec)), "v": pa.FixedSizeListArray.from_arrays(pa.array(vec.reshape(-1)), 16)})
+    gpu = omxcore.gpu_available()
+    if not gpu and "--need-gpu" in sys.argv:
+        print("FAIL: no GPU here")
+        return 1
+    conn = omxcore.connect()
+    for name, table in (("t", t), ("d", d), ("m", m)):
+        conn.register(name, table, pin=gpu)
+    bad = ran = 0
+    for q, params in [(q, None) for q in QUERIES] + [("SELECT id FROM m ORDER BY dot(v, ?) DESC LIMIT 5", [vec[42]])]:
+        want = conn.sql(q, params=params, device="cpu").fetchall()
+        line = "cpu"
+        if gpu:
+            try:
+                r = conn.sql(q, params=params, device="gpu")
+                ran += r.device == "gpu"
+                line = f"{r.device}: same" if r.fetchall() == want else f"{r.device}: WRONG"
+            except omxcore.OmxError as e:
+                line = "FAIL " + str(e)[:300]
+        bad += "WRONG" in line or "FAIL" in line or not want
+        print(f"{line:12} {q}")
+    if gpu and ran < len(QUERIES) - 1:
+        print(f"FAIL: only {ran} queries ran on the GPU")
+        bad += 1
+    print("FAIL" if bad else "PASS")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -60,6 +60,9 @@ def test_publish_workflow_is_manual_dispatch_only_and_uses_build_wheel():
     assert "kernels_aot" not in text
     assert "manylinux_2_35_x86_64" in text
     assert "macosx_15_0_arm64" in text
+    # nothing is uploaded before the finished Mac wheel has answered queries on a GPU, on the oldest macOS we name and a newer one
+    assert text.count("needs: [build-linux-wheel, build-macos-wheel, test-macos-wheel]") == 2
+    assert "os: [macos-15, macos-26]" in text and "scripts/smoke_wheel.py\" --need-gpu" in text
 
 
 def test_readme_links_work_on_pypi():

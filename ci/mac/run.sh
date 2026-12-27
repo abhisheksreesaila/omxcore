@@ -4,7 +4,7 @@
 # The runner's GPU is virtual: MAX needs M1's Metal family named (--target-accelerator metal:1). Its timings mean nothing.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-out="$root/out"; mkdir -p "$out"
+out="$root/out"; mkdir -p "$out" "$root/build"
 cd "$root/ci/mac"
 accel=(--target-accelerator "${OMX_ACCEL:-metal:1}"); [ "${OMX_ACCEL:-}" = none ] && accel=()
 { sw_vers; sysctl -n machdep.cpu.brand_string; } > "$out/macos.txt" 2>&1
@@ -32,4 +32,17 @@ fi
 cat "$out/engine.txt"
 cat "$out/probe.txt" "$out/package.txt" "$out/ref.txt" "$out/engine.txt" > "$out/report.txt"
 mkdir -p "$out/crashes" && cp ~/Library/Logs/DiagnosticReports/*engine_check* "$out/crashes/" 2>/dev/null
-exit 0
+# The report is written either way; the job fails unless the package built and the engine answered every query on the GPU.
+grep -q "^PACKAGE: ok" "$out/package.txt" || { echo "FAIL: the package did not build"; exit 1; }
+grep -qE "ENGINE (EXIT|BUILD: failed)" "$out/engine.txt" && { echo "FAIL: the engine check"; exit 1; }
+python3 - "$root" "$out/report.txt" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import check_apple_gpu as c                      # the same checks as the goal's: probe, device, every answer equal pyarrow's
+text = open(sys.argv[2], errors="replace").read()
+bad = 0
+for name in ("m1", "m3", "m4"):
+    ok, why = getattr(c, name)(text)
+    print("PASS" if ok else "FAIL", name, why); bad += not ok
+sys.exit(bad)
+PY

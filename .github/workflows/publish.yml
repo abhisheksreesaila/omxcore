@@ -60,9 +60,11 @@ jobs:
 
   build-macos-wheel:
     name: Build macOS wheel (macosx_15_0_arm64)
-    runs-on: macos-15
+    # Built with macOS 26's Metal tools, for macOS 15 and later (MACOSX_DEPLOYMENT_TARGET in build_capi.sh). The kernels
+    # macOS 15's own tools made crashed Apple's shader compiler on macOS 27 (2026-12-27); test-macos-wheel runs the result.
+    runs-on: macos-26
     env:
-      # GitHub's macos-15 virtual GPU is not auto-detected by Mojo; metal:1 targets M1..M4.
+      # GitHub's virtual GPU is not auto-detected by Mojo; metal:1 targets every M-series chip.
       OMX_GPU_TARGET: metal:1
 
     steps:
@@ -77,6 +79,11 @@ jobs:
 
       - name: Install dependencies
         run: pixi install
+
+      - name: Metal tools (Mojo needs them to build its GPU kernels)
+        run: |
+          xcodebuild -downloadComponent MetalToolchain > metal-toolchain.txt 2>&1 || tail -5 metal-toolchain.txt
+          xcrun metal --version
 
       - name: Build and verify macosx_15_0_arm64 wheel
         run: pixi run bash scripts/build_wheel.sh --out-dir dist
@@ -98,9 +105,32 @@ jobs:
           name: dist-macos
           path: dist/*.whl
 
+  test-macos-wheel:
+    name: Run the macOS wheel (${{ matrix.os }})
+    needs: build-macos-wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/
+      - name: Queries on the CPU and the GPU, the same answers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install "$(ls "$PWD"/dist/*.whl)[robot]"
+          cd "$RUNNER_TEMP" && clean/bin/python "$GITHUB_WORKSPACE/scripts/smoke_wheel.py" --need-gpu
+
   publish-testpypi:
     name: Publish → TestPyPI
-    needs: [build-linux-wheel, build-macos-wheel]
+    needs: [build-linux-wheel, build-macos-wheel, test-macos-wheel]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'workflow_dispatch' &&
@@ -139,7 +169,7 @@ jobs:
 
   publish-pypi:
     name: Publish → PyPI
-    needs: [build-linux-wheel, build-macos-wheel]
+    needs: [build-linux-wheel, build-macos-wheel, test-macos-wheel]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'workflow_dispatch' &&
