@@ -23,7 +23,7 @@ comptime GP = Pointer[Int64, MutUntrackedOrigin]                       # a plain
 comptime KAS = AddressSpace.GLOBAL if is_apple_gpu() else AddressSpace.GENERIC
 comptime LP = Pointer[Int64, MutUntrackedOrigin, address_space=KAS]    # as kernels_aot/pipeline_gpu.mojo makes them
 comptime N = 1024
-comptime TP = UnsafePointer[Int64, MutAnyOrigin]
+comptime TP = Pointer[Int64, MutAnyOrigin]
 
 
 def k_typed(p: TP):

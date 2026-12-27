@@ -1,4 +1,5 @@
 """A read-only mapping of part of a file (Parquet column chunks, CSV row groups): in the process only while it is held."""
+from ._libc import mmap as _libc_mmap, munmap as _libc_munmap
 from std.ffi import external_call
 from std.sys import CompilationTarget
 
@@ -21,7 +22,7 @@ struct _Mapped(Movable):
     def __init__(out self, fd: Int, offset: Int, length: Int, path: String) raises:
         var start = offset - offset % _MAP_ALIGN
         self.span = length + (offset - start)
-        self.addr = external_call["mmap", Int](Int(0), self.span, Int32(1), Int32(2), fd, start)
+        self.addr = _libc_mmap(0, self.span, 1, 2, Int(fd), start)
         self.data = 0
         if self.addr == -1:
             self.span = 0
@@ -30,7 +31,7 @@ struct _Mapped(Movable):
 
     def release(mut self):
         if self.span > 0:
-            _ = external_call["munmap", Int32](self.addr, self.span)
+            _ = _libc_munmap(self.addr, self.span)
             self.span = 0
 
     def give_back(self, offset: Int, length: Int):
@@ -45,7 +46,7 @@ struct _Mapped(Movable):
 
     def __del__(deinit self):
         if self.span > 0:
-            _ = external_call["munmap", Int32](self.addr, self.span)
+            _ = _libc_munmap(self.addr, self.span)
 
 
 def file_seek(fd: Int, offset: Int, whence: Int) raises -> Int:

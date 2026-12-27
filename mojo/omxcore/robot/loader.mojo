@@ -12,6 +12,7 @@ Streams shuffled or sequential policy training batches directly from a `Dataset`
   5. Prefetches up to `prefetch` batches ahead on a dedicated background `pthread` (`start_pool()` + isolated `DeviceContext`
      and `FrameDecoder` cache: zero shared mutable state with `Dataset`), bounded up front by `gpu_budget` (`OMX_E_BUDGET`).
 """
+from .._libc import pthread_join as _libc_pthread_join
 from ..addr import ptr_at
 from std.collections import Dict
 from std.ffi import c_int, external_call
@@ -34,7 +35,7 @@ from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from .trust import FileTrust, reword, close_quietly
 from .video.nvdec import nvdec_available
-from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, engine_context, host_context, on_gpu, memory_budget, check_decoder_name
+from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, cpu_context, engine_context, host_context, on_gpu, memory_budget, check_decoder_name
 from .video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
 from .errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
@@ -1332,7 +1333,7 @@ def _make_loader_context(device: Int) raises -> DeviceContext[]:
                        hint="pass device CPU or AUTO")
         return DeviceContext()
     if device == DEVICE_CPU:
-        return DeviceContext(api="cpu")
+        return cpu_context()
     if device == DEVICE_AUTO:                          # a Mac decodes into host memory, and its CPU makes the batch faster than two copies to
         return host_context()                           # and from Metal take (M4: 2 to 4 times, F-282)
     raise fail(OMX_E_ARG, "loader: device must be AUTO (-1), CPU (0), or GPU (1), not " + String(device))
@@ -1766,7 +1767,7 @@ struct Loader(Movable):
                 st[].stop = True
                 _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
                 _ = external_call["pthread_mutex_unlock", c_int](st[].mutex)
-                _ = external_call["pthread_join", c_int](self._tid, 0)
+                _ = _libc_pthread_join(self._tid)
                 self._joined = True
 
     def __del__(deinit self):

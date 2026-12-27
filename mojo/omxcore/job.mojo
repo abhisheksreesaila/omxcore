@@ -25,6 +25,7 @@ comes back done (or failed); `cancel()` then has nothing to stop; `-D MXFRAME_JO
 caller's thread in the serial build) with the final state and the token given at the start; it is skipped when the handle was
 dropped first.
 """
+from ._libc import pthread_create as _libc_pthread_create, pthread_join as _libc_pthread_join, pthread_detach as _libc_pthread_detach
 from .addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call, c_int
@@ -298,7 +299,7 @@ struct Job[T: Movable & Deinitable](Movable):
         """Blocks until the job's thread has ended; returns the state. After `cancel()` it waits for the work to stop at its next check."""
         comptime if THREADS:
             if self.threaded and not self.joined:
-                _ = external_call["pthread_join", c_int](self.tid, Int(0))
+                _ = _libc_pthread_join(self.tid)
                 self.joined = True
         return self.poll()
 
@@ -336,7 +337,7 @@ struct Job[T: Movable & Deinitable](Movable):
         _ = _A.compare_exchange(w + W_CANCEL, expect, CANCEL_ASKED)
         comptime if THREADS:
             if self.threaded and not self.joined:
-                _ = external_call["pthread_detach", c_int](self.tid)
+                _ = _libc_pthread_detach(self.tid)
         _release[Self.T](self.words, self.out)
 
 
@@ -360,14 +361,15 @@ def start_job_then[B: JobBody, CB: JobDone](var body: B, var cb: CB) -> Job[B.Ou
         _run_task[B, CB](task)
         return Job[B.Out](Int(words), Int(slot), 0, False)
     else:
-        var tid = Int(0)
         # a stack of our own size: Apple's threads get 512 KB, and the SQL parser and the planner recurse
         var attr = unsafe_alloc[UInt8](256)
         for i in range(256):
             attr[i] = 0
         _ = external_call["pthread_attr_init", c_int](attr)
         _ = external_call["pthread_attr_setstacksize", c_int](attr, Int(JOB_STACK_BYTES))
-        var rc = external_call["pthread_create", c_int](Pointer(to=tid), attr, _entry[B, CB], Int(task))
+        var made = _libc_pthread_create(Int(attr), _entry[B, CB], Int(task))
+        var rc = made[0]
+        var tid = made[1]
         _ = external_call["pthread_attr_destroy", c_int](attr)
         attr.unsafe_free()
         if rc != 0:                                # no thread to be had: run it here

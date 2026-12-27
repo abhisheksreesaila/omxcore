@@ -2,6 +2,7 @@
 file.mojo write() syscall failed`) and does not finish a short one, so a file the engine or `mx` must not leave cut goes through
 `write_all` (every byte written or the errno of the write that failed, EINTR retried) and `sync_fd` (fsync: an error the file system
 reports only at the end, NFS or a full thin volume)."""
+from ._libc import write as _libc_write
 from .addr import ptr_at
 from std.ffi import external_call, get_errno
 from std.memory import Pointer
@@ -60,7 +61,7 @@ def write_all(fd: Int, addr: Int, count: Int) -> Int:
     nothing is the device being full: ENOSPC). The caller keeps the bytes alive for the call."""
     var done = 0
     while done < count:
-        var n = external_call["write", Int](fd, ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + done), count - done)
+        var n = _libc_write(fd, addr + done, count - done)
         if n < 0:
             var err = last_errno()
             if err == _EINTR:

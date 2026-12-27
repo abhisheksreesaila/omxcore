@@ -10,6 +10,7 @@ Which threads:
     package uses already. No async runtime is added.
 `threads` caps the workers (0: the cores the build can use; 1: the calling thread only). The result never depends on it.
 """
+from ._libc import pthread_create as _libc_pthread_create, pthread_join as _libc_pthread_join
 from .addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call, c_int
@@ -63,12 +64,11 @@ def start_thread(entry: def(Int) thin abi("C") -> Int, arg: Int, mut tid: Int) -
         attr[i] = 0
     _ = external_call["pthread_attr_init", c_int](attr)
     _ = external_call["pthread_attr_setstacksize", c_int](attr, Int(FAN_STACK_BYTES))
-    var id = Int(0)
-    var rc = external_call["pthread_create", c_int](Pointer(to=id), attr, entry, arg)
+    var made = _libc_pthread_create(Int(attr), entry, arg)
     _ = external_call["pthread_attr_destroy", c_int](attr)
     attr.unsafe_free()
-    tid = id
-    return Int(rc)
+    tid = made[1]
+    return Int(made[0])
 
 
 def _cores() -> Int:
@@ -139,7 +139,7 @@ def run_threads[T: ParTask](task: T, n: Int, threads: Int = 0):
             started += 1
         _fan_loop[T](ptr_at[Pointer[_Fan[T], MutUntrackedOrigin]](Int(fan)))
         for k in range(started):
-            _ = external_call["pthread_join", c_int](tids[k], Int(0))
+            _ = _libc_pthread_join(tids[k])
         tids.unsafe_free()
         _ = fan.unsafe_take_pointee()
         fan.unsafe_free()

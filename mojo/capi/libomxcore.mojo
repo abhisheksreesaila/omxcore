@@ -424,7 +424,7 @@ def _omx_vec_free(h: Int):
         return
     var p = ptr_at[_VecP](h)
     _ = p.unsafe_take_pointee()
-    p.free()
+    p.unsafe_free()
 
 
 @export
@@ -459,7 +459,7 @@ def omx_vec_model_id(h: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_HANDLE, "omx_vec_model_id: NULL handle")
         return 0
     var v = ptr_at[_VecP](h)
-    return Int(v[].model.as_c_string_span().unsafe_ptr())
+    return Int(v[].model.as_c_string_span().ptr())
 
 
 @export
@@ -747,7 +747,7 @@ def _omx_video_open(path: Int, out_handle: Int) -> Int32:
         try:
             mem.unsafe_write(FrameDecoder(p, ctx, "nvdec"))
         except e:
-            mem.free()
+            mem.unsafe_free()
             return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, IO); the rest: the file
         ptr_at[_I64](out_handle)[] = Int64(Int(mem))
         return OMX_OK
@@ -766,7 +766,7 @@ def _omx_video_free(h: Int):
         return
     var p = ptr_at[_DecP](h)
     _ = p.unsafe_take_pointee()
-    p.free()
+    p.unsafe_free()
 
 
 @export
@@ -1008,7 +1008,7 @@ def _omx_frames_device_id(f: Int) -> Int:
     if f == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_frames_device_id: NULL handle"))
     try:
-        return Int(ptr_at[_FramesP](f)[].buf.context().id())
+        return Int(ptr_at[_FramesP](f)[].buf.context_unknown().id())
     except e:
         return Int(_fail(e, OMX_E_FAILED))
 
@@ -1027,7 +1027,7 @@ def _omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) -> Int32:
     if dst == 0 or dst_bytes < need:
         return _set_error(OMX_E_ARG, "omx_frames_copy_to_host: the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed")
     try:
-        var ctx = fr[].buf.context()
+        var ctx = fr[].buf.context_unknown()
         ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](dst), src_buf=fr[].buf)
         ctx.synchronize()
         return OMX_OK
@@ -1046,7 +1046,7 @@ def _omx_frames_free(f: Int):
         return
     var p = ptr_at[_FramesP](f)
     _ = p.unsafe_take_pointee()
-    p.free()
+    p.unsafe_free()
 
 
 # ---- LeRobot datasets and SQL results (F-227) ----------------------------------------------------------------------
@@ -1115,7 +1115,7 @@ struct _Dataset(Movable):
             if a != 0:
                 var c = ptr_at[_CtxP](a)
                 _ = c.unsafe_take_pointee()
-                c.free()
+                c.unsafe_free()
 
 
 comptime _CtxP = Pointer[DeviceContext[], MutAnyOrigin]
@@ -2613,7 +2613,7 @@ def _omx_video_open_with(path: Int, decoder: Int, out_handle: Int) -> Int32:
         try:
             mem.unsafe_write(FrameDecoder(p, ctx, choice))
         except e:
-            mem.free()
+            mem.unsafe_free()
             return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, PLUGIN, IO); the rest: the file
         ptr_at[_I64](out_handle)[] = Int64(Int(mem))
         return OMX_OK
@@ -3280,7 +3280,7 @@ def omx_loader_next(l: Int, out_handle: Int) abi("C") -> Int32:
             return OMX_OK
         var bp = ptr_at[_RawLoaderBatchP](raw_ptr)
         var b = bp.unsafe_take_pointee()
-        bp.free()
+        bp.unsafe_free()
         _put_box(_Batch(b^), out_handle)
         return OMX_OK
     except e:

@@ -36,7 +36,7 @@ from std.memory import Pointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
 from std.math import ceildiv
-from std.sys import CompilationTarget
+from std.sys import CompilationTarget, size_of
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ...gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
 from ...mapped import _Mapped, file_seek
@@ -76,11 +76,20 @@ comptime _FnClose = def(Int, Int) thin abi("C") -> Int32      # void in C: the r
 comptime _FnErr = def(Int) thin abi("C") -> Int
 
 
+def cpu_context() raises -> DeviceContext[]:
+    """MAX's CPU context (host memory), as the one context type the engine passes around. Since MAX 26.8 a context's type names its target, and a
+    GPU build's `DeviceContext[]` refuses `api="cpu"`; the handle is the same either way, and code here asks `on_gpu(ctx)` before it launches
+    a kernel."""
+    var cpu = DeviceContext[_].CPU(api="cpu")
+    comptime assert size_of[type_of(cpu)]() == size_of[DeviceContext[]](), "the CPU context is no longer the same handle"
+    return Pointer(to=cpu).unsafe_bitcast[DeviceContext[]]()[].copy()
+
+
 def engine_context() raises -> DeviceContext[]:
     """The context decoding runs on: the GPU when this process can use one, else MAX's CPU context (host memory)."""
     if gpu_available():
         return DeviceContext()
-    return DeviceContext(api="cpu")
+    return cpu_context()
 
 
 def host_context() raises -> DeviceContext[]:
@@ -88,7 +97,7 @@ def host_context() raises -> DeviceContext[]:
     from the GPU costs three times their conversion (F-282); elsewhere the engine's context. It does not touch the Mac's GPU, whose first
     context takes 15 to 25 ms (F-283)."""
     if _ON_MAC:                                            # (not `a if c else b`: Mojo then frees the context it returns)
-        return DeviceContext(api="cpu")
+        return cpu_context()
     return engine_context()
 
 

@@ -28,7 +28,7 @@ def tbl(n: Int) raises -> Table:
 
 def open_fd(path: String, flags: Int) raises -> Int32:
     var c = String(path)
-    var fd = external_call["openat", Int32](Int32(-100), c.as_c_string_span().unsafe_ptr(), Int32(flags), Int32(0o600))
+    var fd = external_call["openat", Int32](Int32(-100), c.as_c_string_span().ptr(), Int32(flags), Int32(0o600))
     _ = c^
     if fd < 0:
         raise Error("open " + path + " failed")

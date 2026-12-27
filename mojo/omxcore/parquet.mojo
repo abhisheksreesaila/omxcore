@@ -43,6 +43,7 @@ F-138b / F-180, the codecs: on Linux zstd and snappy are the C libraries (libzst
 neither, so every other target (and `-D MXFRAME_NO_CODECS` on Linux, to test it) uses `codec.mojo`: zstd and snappy
 written in Mojo, with no symbol from outside the package. Files are the same either way: each reads the other's.
 """
+from ._libc import read as _libc_read, unlink as _libc_unlink
 from .fdio import fd_of
 from .addr import ptr_at
 from std.atomic import Atomic
@@ -1130,7 +1131,7 @@ struct ParquetWriter(Movable):
         except:
             pass
         if self.tmp != self.path:
-            _ = external_call["unlink", Int32](self.tmp.as_c_string_span().ptr())
+            _ = _libc_unlink(self.tmp)
 
     def finish(mut self, metadata: String, extra: List[String] = List[String]()) raises:
         """Writes the footer and moves the file into place. `extra`: other key-value metadata to keep, key then value,
@@ -1150,7 +1151,7 @@ struct ParquetWriter(Movable):
         self._close()
         var dest = self.path
         if self.tmp != self.path and external_call["rename", Int32](self.tmp.as_c_string_span().ptr(), dest.as_c_string_span().ptr()) != 0:
-            _ = external_call["unlink", Int32](self.tmp.as_c_string_span().ptr())
+            _ = _libc_unlink(self.tmp)
             raise Error("could not move `" + self.tmp + "` to `" + self.path + "`")
 
 
@@ -5085,7 +5086,7 @@ def scan_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
     var file = _open_file(path)
     var fd = fd_of(file)
     var one = List[UInt8](length=1, fill=0)
-    var got = external_call["read", Int](fd, one.unsafe_ptr(), Int(1))
+    var got = _libc_read(Int(fd), Int(one.unsafe_ptr()), 1)
     _ = one^
     if got < 0:                                                       # a directory opens, but cannot be read
         raise Error("couldn't read `" + path + "`: not a regular file")

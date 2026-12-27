@@ -63,6 +63,7 @@ File format decisions:
   - Not supported yet: thousands separators, a lone `\\r` as a line end, a
     non-UTF-8 encoding. The parsed columns are held twice for a moment while the chunks are stitched together.
 """
+from ._libc import strtod as _libc_strtod, read as _libc_read, mmap as _libc_mmap, munmap as _libc_munmap
 from .fdio import fd_of
 from .addr import ptr_at
 from std.ffi import external_call
@@ -423,7 +424,7 @@ def _parse_float(p: BP, n: Int, mut out: Float64) -> Int:
         v = external_call["strtod_l", Float64](Int(buf.unsafe_ptr()), Int(0), loc)
         external_call["freelocale", NoneType](loc)
     else:
-        v = external_call["strtod", Float64](Int(buf.unsafe_ptr()), Int(0))     # (no locale object: the process locale, normally "C")
+        v = _libc_strtod(Int(buf.unsafe_ptr()))     # (no locale object: the process locale, normally "C")
     _ = name^
     _ = buf^
     if v - v != 0.0:                                    # inf: the text was past the largest float64
@@ -1075,7 +1076,7 @@ def read_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
         raise Error("couldn't open `" + path + "`: no such file, or no permission to read it")
     var fd = fd_of(file)
     var one = List[UInt8](length=1, fill=0)
-    var got = external_call["read", Int](fd, one.unsafe_ptr(), Int(1))
+    var got = _libc_read(Int(fd), Int(one.unsafe_ptr()), 1)
     _ = one^
     if got < 0:                                                       # a directory opens, but cannot be read
         file^.close()
@@ -1086,7 +1087,7 @@ def read_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
         raise Error("couldn't read `" + path + "`: not a regular file")
     var result = CsvResult()
     if size > 0:
-        var addr = external_call["mmap", Int](Int(0), size, Int32(1), Int32(2), fd, Int(0))
+        var addr = _libc_mmap(0, size, 1, 2, Int(fd), 0)
         file^.close()  # the mapping stays valid
         if addr == -1:
             raise Error("couldn't read `" + path + "`: the file could not be mapped into memory")
@@ -1097,9 +1098,9 @@ def read_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
             _check_text_encoding(ptr_at[BP](addr), size, path)
             _parse(ptr_at[BP](addr), size, delim, options, result, job)
         except e:
-            _ = external_call["munmap", Int32](addr, size)
+            _ = _libc_munmap(addr, size)
             raise Error(String(e))
-        _ = external_call["munmap", Int32](addr, size)
+        _ = _libc_munmap(addr, size)
     else:
         file^.close()
     result.seconds = Float64(perf_counter_ns() - start_ns) / 1e9

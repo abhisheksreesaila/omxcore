@@ -35,6 +35,7 @@ Calls into a plugin: a plugin without OMX_CAP_THREAD_SAFE is called by one threa
 table goes between `plugin_call_begin(addr)` and `plugin_call_end(token)`, which hold that plugin's own mutex unless it declares
 OMX_CAP_THREAD_SAFE (Python's NativePlugin does the same with a lock of its own per descriptor).
 """
+from .._libc import pthread_mutex_init as _mutex_init, pthread_mutex_lock as _mutex_lock, pthread_mutex_unlock as _mutex_unlock, pthread_mutexattr_init as _mutexattr_init, pthread_mutexattr_settype as _mutexattr_settype
 from ..addr import ptr_at
 from std.ffi import external_call, _get_global, OwnedDLHandle, RTLD
 from std.memory import Pointer
@@ -434,7 +435,7 @@ def _new_mutex() -> Int:
     """A default (non-recursive) pthread mutex kept for the process."""
     var m = external_call["calloc", Int](1, 128)          # pthread_mutex_t: 40 bytes on Linux, 64 on macOS
     if m != 0:
-        _ = external_call["pthread_mutex_init", Int32](m, 0)
+        _ = _mutex_init(m, 0)
     return m
 
 
@@ -474,12 +475,12 @@ def _registry_init() -> _OPQ:
     block[0] = Int(mem)
     var mutex = external_call["calloc", Int](1, 128)       # pthread_mutex_t: 40 bytes on Linux, 64 on macOS
     var attr = external_call["calloc", Int](1, 64)
-    _ = external_call["pthread_mutexattr_init", Int32](attr)
+    _ = _mutexattr_init(attr)
     comptime if CompilationTarget.is_macos():
-        _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(2))     # PTHREAD_MUTEX_RECURSIVE
+        _ = _mutexattr_settype(attr, 2)     # PTHREAD_MUTEX_RECURSIVE
     else:
-        _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(1))
-    _ = external_call["pthread_mutex_init", Int32](mutex, attr)
+        _ = _mutexattr_settype(attr, 1)
+    _ = _mutex_init(mutex, attr)
     block[1] = mutex
     return _OPQ(ptr_at[Pointer[NoneType, MutUntrackedOrigin]](Int(block)))
 
@@ -496,10 +497,10 @@ def _enter() raises -> _RegP:
     """Locks the registry, refuses a call made from inside a plugin library's load, and fills it on first use."""
     var b = _block()
     var mutex = ptr_at[Pointer[Int, MutUntrackedOrigin]](b + 8)[]
-    _ = external_call["pthread_mutex_lock", Int32](mutex)
+    _ = _mutex_lock(mutex)
     var r = ptr_at[_RegP](ptr_at[Pointer[Int, MutUntrackedOrigin]](b)[])
     if r[].busy:
-        _ = external_call["pthread_mutex_unlock", Int32](mutex)
+        _ = _mutex_unlock(mutex)
         raise fail(OMX_E_PLUGIN, "the plugin registry was called from inside a plugin library while it is being loaded (its "
                    "constructor or omx_plugin_entry): refused", hint="return the entries from omx_plugin_entry instead")
     if not r[].ready:
@@ -511,7 +512,7 @@ def _enter() raises -> _RegP:
 
 def _leave():
     var b = _block()
-    _ = external_call["pthread_mutex_unlock", Int32](ptr_at[Pointer[Int, MutUntrackedOrigin]](b + 8)[])
+    _ = _mutex_unlock(ptr_at[Pointer[Int, MutUntrackedOrigin]](b + 8)[])
 
 
 def _builtin(kind: Int32, name: String, version: String, caps: UInt64) -> Int:
@@ -964,14 +965,14 @@ def plugin_call_begin(addr: Int) raises -> Int:
         raise fail(OMX_E_ARG, "plugin_call_begin: that address is no registered plugin")
     if m != 0:
         with gpu_turn_down():                      # whoever holds the plugin may be waiting for the turn on the GPU (F-280)
-            _ = external_call["pthread_mutex_lock", Int32](m)
+            _ = _mutex_lock(m)
     return m
 
 
 def plugin_call_end(token: Int):
     """Ends a call begun with plugin_call_begin (releases the plugin's mutex when one was taken)."""
     if token != 0:
-        _ = external_call["pthread_mutex_unlock", Int32](token)
+        _ = _mutex_unlock(token)
 
 
 def plugin_call_token_known(token: Int) raises -> Bool:

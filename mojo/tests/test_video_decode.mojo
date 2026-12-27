@@ -10,7 +10,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.robot.video.mp4 import open_mp4_video
 from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available
 from omxcore.robot.video.decode import decode_frames
-from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, engine_context
+from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, cpu_context, engine_context
 from omxcore.robot.plugins import decoder_entries, decodes
 from omxcore.robot.video.convert import nv12_to_rgb_kernel
 
@@ -486,7 +486,7 @@ def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext[], nam
     expect(_same(_host(ctx, buf, len(at) * size), want), "plugin side by side: works after a failure")
     # one kept decoder, frames on the GPU, then on the CPU, then on the GPU again: a dataset's calls take turns like this on a Mac
     if ctx.api() != "cpu":
-        var cpu = DeviceContext(api="cpu")
+        var cpu = cpu_context()
         for _ in range(2):
             for one_ctx in [ctx, cpu]:
                 alone.use(one_ctx)
@@ -532,14 +532,14 @@ def test_nvdec_keeps_to_the_gpu(path: String, ctx: DeviceContext[]) raises:
     var dec = FrameDecoder(path, ctx, "nvdec")
     var refused = String()
     try:
-        dec.use(DeviceContext(api="cpu"))
+        dec.use(cpu_context())
     except e:
         refused = String(e)
     expect("NVDEC" in refused, "an NVDEC decoder refuses the CPU's context, got: " + refused)
     var size = 3 * dec.height() * dec.width()
     var src = Counting(4)
     _ = src.open.keep(path, dec^)
-    var cpu = DeviceContext(api="cpu")
+    var cpu = cpu_context()
     var buf = cpu.enqueue_create_buffer[DType.uint8](size)
     var done = frames_side_by_side(src, (List[String](length=1, fill=path), List[Int](length=1, fill=0)), [Float64(0.5)], "cam", 480, 640, buf, cpu)
     expect(done == 0 and src.busy() == 0, "side by side for the CPU stops before NVDEC's file")
@@ -555,7 +555,7 @@ def main() raises:
     for e in decoder_entries():
         if e.table and decodes(e.codecs, open_mp4_video(path).codec):
             test_a_plugins_sessions_side_by_side(path, engine_context(), e.name)
-            test_a_plugins_sessions_side_by_side(path, DeviceContext(api="cpu"), e.name)
+            test_a_plugins_sessions_side_by_side(path, cpu_context(), e.name)
             test_a_plugins_different_files(engine_context(), e.name)
     if not nvdec_available():
         print("skip decode: no NVDEC on this machine")

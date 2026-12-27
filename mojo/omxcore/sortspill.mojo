@@ -15,6 +15,7 @@ written the words that occurred are ranked once (`_sort_keys` over them), so a m
 Run file layout: run after run, each column by column: n values (Int64), then n NULL flags (bytes); the last column is `seq`. A block
 of a run is read with one seek and read per column. The file is removed when the sorter is dropped: on success, on an error, on a cancel.
 """
+from ._libc import read as _libc_read, write as _libc_write, unlink as _libc_unlink
 from .fdio import fd_of
 from .addr import ptr_at
 from std.ffi import external_call
@@ -98,7 +99,7 @@ def _write_all(fd: Int, addr: Int, count: Int, offset: Int, path: String) raises
         raise Error("couldn't write the sort's temporary file `" + path + "`")
     var done = 0
     while done < count:
-        var n = external_call["write", Int](fd, ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + done), count - done)
+        var n = _libc_write(fd, addr + done, count - done)
         if n <= 0:
             raise Error("couldn't write the sort's temporary file `" + path + "`: the disk may be full, or the folder not writable (PlannerOptions.spill_dir)")
         done += n
@@ -109,7 +110,7 @@ def _read_all(fd: Int, addr: Int, count: Int, offset: Int, path: String) raises:
         raise Error("couldn't read the sort's temporary file `" + path + "` back")
     var done = 0
     while done < count:
-        var n = external_call["read", Int](fd, ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + done), count - done)
+        var n = _libc_read(fd, addr + done, count - done)
         if n <= 0:
             raise Error("couldn't read the sort's temporary file `" + path + "` back (was it removed?)")
         done += n
@@ -224,12 +225,12 @@ struct SpillSort(Movable):
                         "`: no such folder, or no permission to write there (PlannerOptions.spill_dir)")
         self.fd = fd_of(self.file)
         # the open descriptor keeps the data; the name goes now, so a crash or a kill leaves nothing (where unlink fails, `__del__` tries again)
-        var gone = external_call["unlink", Int32](path.as_c_string_span().ptr()) == 0
+        var gone = _libc_unlink(path) == 0
         self.path = String() if gone else path^
 
     def __del__(deinit self):
         if self.path.byte_length() > 0:
-            _ = external_call["unlink", Int32](self.path.as_c_string_span().ptr())
+            _ = _libc_unlink(self.path)
 
     def run_count(self) -> Int:
         return len(self.runs)

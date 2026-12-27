@@ -78,7 +78,7 @@ def _key_init() -> _OPQ:
         p[4 + i] = UInt64(_static_c(code_name(Int32(-i))))
     p[_NAMES] = UInt64(_static_c("OMX_E_UNKNOWN"))
     var f = _free_message
-    var rc = external_call["pthread_key_create", Int32](Int(p), Pointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
+    var rc = external_call["pthread_key_create", Int32](Int(p), Pointer(to=f).unsafe_bitcast[Int]()[])   # lifetime: ok (copies the code address)
     p[_NAMES + 1] = UInt64(1 if rc == 0 else 0)   # no key (EAGAIN / ENOMEM): word 0 is not ours, never pass it to pthread_*specific
     return _OPQ(ptr_at[Pointer[NoneType, MutUntrackedOrigin]](Int(p)))
 
@@ -212,7 +212,7 @@ def _free_box[T: Movable & Deinitable](h: Int):
         return
     var p = ptr_at[Pointer[T, MutAnyOrigin]](h)
     _ = p.unsafe_take_pointee()
-    p.free()
+    p.unsafe_free()
 
 
 def _fail(e: Error, default: Int32, what: String = "") -> Int32:

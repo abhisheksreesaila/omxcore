@@ -369,8 +369,8 @@ def test_no_write_through_links() raises:
     put("probe_secret.json", '{"observation.images.top": {"secret": [1]}}')
     var target = realpath("probe_secret.json")
     var at = src + "/meta/stats.json"
-    _ = external_call["unlink", Int32](at.as_c_string_span().unsafe_ptr())
-    expect(external_call["symlink", Int32](target.as_c_string_span().unsafe_ptr(), at.as_c_string_span().unsafe_ptr()) == 0, "symlink")
+    _ = external_call["unlink", Int32](at.as_c_string_span().ptr())
+    expect(external_call["symlink", Int32](target.as_c_string_span().ptr(), at.as_c_string_span().ptr()) == 0, "symlink")
     refused(open_lerobot(src), [0], "probe_stats_out", "OMX_E_FORMAT")
     expect(not exists("probe_stats_out"), "nothing written")
     print("ok: no write through a link; paths refused; rollback")

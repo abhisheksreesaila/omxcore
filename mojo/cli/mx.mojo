@@ -30,7 +30,7 @@ from omxcore.robot.plugins import (plugin_find, plugin_entry, plugin_registry_js
                                    KIND_EMBEDDER, CAP_TEXT, PATH_VAR, _OFF_SELF, _OFF_EMBED_TEXT)
 from omxcore.robot.index import MomentIndex, EmbedderInfo, parse_embedder, EMBEDDER_KEY, NORM_TOLERANCE, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from omxcore.robot.video.nvdec import NO_NVDEC_MESSAGE
-from omxcore.robot.video.decoder import engine_context, on_gpu, decoder_possible
+from omxcore.robot.video.decoder import cpu_context, engine_context, on_gpu, decoder_possible
 from omxcore.robot.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
                                   OMX_E_MISMATCH, OMX_E_PLUGIN, OMX_E_FAILED, OMX_E_UNSUPPORTED)
 from std.collections.string import atof
@@ -517,7 +517,7 @@ def read_vector_file(path: String) raises -> List[Float32]:
     if n < 1 or (len(b) - start) % 4 != 0:
         raise fail(OMX_E_FORMAT, "--vector: `" + path + "` holds " + String(len(b) - start) + " bytes: not a whole number of float32 values (at least one)")
     var v = List[Float32](capacity=n)
-    var p = (b.unsafe_ptr() + start).bitcast[Float32]()
+    var p = (b.unsafe_ptr() + start).unsafe_bitcast[Float32]()
     for i in range(n):
         v.append(p[i])
     _ = b^                                         # (p points into b: keep it alive past the copy)
@@ -1049,7 +1049,7 @@ struct RobotArgs(Movable):
 def set_env(name: String, value: String) -> Bool:
     var a = String(name)
     var b = String(value)
-    var rc = external_call["setenv", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr(), Int32(1))
+    var rc = external_call["setenv", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr(), Int32(1))
     _ = a^
     _ = b^
     return rc == 0
@@ -1168,7 +1168,7 @@ def _fd_name(p: String) -> Int:
 def _readlink(path: String) -> String:
     var buf = List[UInt8](length=4097, fill=0)
     var c = String(path)
-    var n = external_call["readlink", Int](c.as_c_string_span().unsafe_ptr(), buf.unsafe_ptr(), 4096)
+    var n = external_call["readlink", Int](c.as_c_string_span().ptr(), buf.unsafe_ptr(), 4096)
     var out = String(unsafe_from_utf8=Span(buf)[:n]) if n > 0 else String()
     _ = buf^
     _ = c^
@@ -1222,7 +1222,7 @@ def check_writable(path: String) raises:
     """F-231f: an existing regular file at --out (its link followed) is replaced only when this user could write it: a mode-444 file,
     or another user's file in a folder this user can write, was replaced by rename. OMX_E_IO, nothing written."""
     var c = String(path)
-    var rc = external_call["access", Int32](c.as_c_string_span().unsafe_ptr(), Int32(2))     # W_OK
+    var rc = external_call["access", Int32](c.as_c_string_span().ptr(), Int32(2))     # W_OK
     _ = c^
     if rc != 0:
         raise fail(OMX_E_IO, "couldn't write `" + path + "`: the file is not writable (its mode, or another user's file): mx leaves it as it is",
@@ -1262,7 +1262,7 @@ def out_ready(path: String, force: Bool) raises:
         var err = 0
         for i in range(len(missing) - 1, -1, -1):      # F-231e: listed only once its mkdir made it (one that appeared meanwhile is not ours)
             var c = String(missing[i])
-            var rc = external_call["mkdir", Int32](c.as_c_string_span().unsafe_ptr(), Int(0o777))     # (Int: the stdlib declares mkdir so)
+            var rc = external_call["mkdir", Int32](c.as_c_string_span().ptr(), Int(0o777))     # (Int: the stdlib declares mkdir so)
             _ = c^
             if rc == 0:
                 _add_made(missing[i])
@@ -1300,7 +1300,7 @@ comptime _BLOCK_BYTES = _MADE_AT + _MADE_BYTES
 
 def _block() -> Int:
     """The stop block's address, read from STOP_VAR with no allocation (the signal handler calls it), 0 when there is none."""
-    var p = external_call["getenv", Int](STOP_VAR.unsafe_ptr())
+    var p = external_call["getenv", Int](STOP_VAR.ptr())
     if p == 0:
         return 0
     var b = ptr_at[Pointer[UInt8, MutAnyOrigin]](p)
@@ -1321,7 +1321,7 @@ def stop_state_init():
     rmdir a folder mx never made. A fresh zeroed block, its address in STOP_VAR (overwriting an inherited one). Called first in main."""
     for name in ["OMXCORE_MX_TMP_0", "OMXCORE_MX_TMP_1", "OMXCORE_MX_MADE"]:     # (F-231e's names: never read now, never passed on)
         _ = external_call["unsetenv", Int32](name.unsafe_ptr())
-    _ = external_call["unsetenv", Int32](STOP_VAR.unsafe_ptr())    # F-231g: first, so no path below leaves an inherited block in place
+    _ = external_call["unsetenv", Int32](STOP_VAR.ptr())    # F-231g: first, so no path below leaves an inherited block in place
     var b = external_call["calloc", Int](1, _BLOCK_BYTES)
     if b == 0:
         return
@@ -1329,7 +1329,7 @@ def stop_state_init():
     _ = external_call["umask", UInt32](um)
     _word(b, _UMASK_AT)[] = Int64(um)
     if not set_env(STOP_VAR, String(b)):                 # (no block then: nothing is listed, the handler does nothing)
-        _ = external_call["unsetenv", Int32](STOP_VAR.unsafe_ptr())
+        _ = external_call["unsetenv", Int32](STOP_VAR.ptr())
         external_call["free", NoneType](b)
 
 
@@ -1450,7 +1450,7 @@ def temp_name(path: String) -> String:
 def move_into_place(tmp: String, path: String) raises:
     var a = String(tmp)
     var b = String(path)
-    var rc = external_call["rename", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
+    var rc = external_call["rename", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr())
     _ = a^
     _ = b^
     if rc != 0:
@@ -1459,7 +1459,7 @@ def move_into_place(tmp: String, path: String) raises:
 
 def drop_temp(tmp: String):
     var a = String(tmp)
-    _ = external_call["unlink", Int32](a.as_c_string_span().unsafe_ptr())
+    _ = external_call["unlink", Int32](a.as_c_string_span().ptr())
     _ = a^
 
 
@@ -1515,7 +1515,7 @@ def guard_temp(slot: Int, path: String) raises:
 
 def install_stop_handler():
     var h: _StopFn = _on_stop
-    var addr = Pointer(to=h).bitcast[Int]()[]    # lifetime: ok (read at once)
+    var addr = Pointer(to=h).unsafe_bitcast[Int]()[]    # lifetime: ok (read at once)
     _ = external_call["signal", Int](Int32(2), addr)     # SIGINT
     _ = external_call["signal", Int](Int32(15), addr)    # SIGTERM
     _ = external_call["signal", Int](Int32(1), addr)     # SIGHUP (a closed terminal)
@@ -1556,7 +1556,7 @@ comptime _STAT_BYTES = 512
 
 def _open_w(path: String, flags: Int32) raises -> Int32:
     var c = String(path)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().unsafe_ptr(), flags, Int32(0))
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().ptr(), flags, Int32(0))
     _ = c^
     if fd < 0:
         raise fail(OMX_E_IO, write_error(path, last_errno()))
@@ -1695,7 +1695,7 @@ def fresh_out(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
 def _proc_path_opens(p: String) -> Bool:
     """Whether /proc/self/fd/N opens (no /proc in a container or chroot: F-231d)."""
     var c = String(p)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().unsafe_ptr(), _O_RDONLY_CLOEXEC, Int32(0))
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().ptr(), _O_RDONLY_CLOEXEC, Int32(0))
     _ = c^
     if fd < 0:
         return False
@@ -1715,7 +1715,7 @@ def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
             var dir = dirname(path)
             if dir.byte_length() == 0:
                 dir = "."
-            var fd = external_call["openat", Int32](_AT_FDCWD, dir.as_c_string_span().unsafe_ptr(), _O_TMPFILE_WRONLY, Int32(0o600))
+            var fd = external_call["openat", Int32](_AT_FDCWD, dir.as_c_string_span().ptr(), _O_TMPFILE_WRONLY, Int32(0o600))
             _ = dir^
             if fd >= 0:
                 var p = "/proc/self/fd/" + String(fd)
@@ -1726,7 +1726,7 @@ def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
                 _ = external_call["close", Int32](fd)    # (linkat needs that path: the temp name instead)
     var t = temp_name(path)
     var c = String(t)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().unsafe_ptr(), _O_NEW_WRONLY, Int32(0o600))
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().ptr(), _O_NEW_WRONLY, Int32(0o600))
     _ = c^
     if fd < 0:
         var err = last_errno()
@@ -1780,7 +1780,7 @@ def _swap_temp(name: String, path: String):
     drop_temp(name)
     var a = String(decoy)
     var b = String(name)
-    _ = external_call["symlink", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
+    _ = external_call["symlink", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr())
     _ = a^
     _ = b^
 
@@ -1817,7 +1817,7 @@ def _link_fd(f: FreshOut) -> Int:
         if _same_ids(ids, _file_ids(-1, f.path)):
             return 0
         var c = String(f.path)                           # (what landed at --out is the swapped link, made by this link: taken back)
-        _ = external_call["unlink", Int32](c.as_c_string_span().unsafe_ptr())
+        _ = external_call["unlink", Int32](c.as_c_string_span().ptr())
         _ = c^
         return _REPLACED
     var err = last_errno()
@@ -1827,7 +1827,7 @@ def _link_fd(f: FreshOut) -> Int:
 def _link(a: String, b: String, follow: Bool) -> Bool:
     var x = String(a)
     var y = String(b)
-    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_span().unsafe_ptr(), _AT_FDCWD, y.as_c_string_span().unsafe_ptr(),
+    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_span().ptr(), _AT_FDCWD, y.as_c_string_span().ptr(),
                                             _AT_SYMLINK_FOLLOW if follow else Int32(0))
     _ = x^
     _ = y^
@@ -1849,7 +1849,7 @@ def _xattr(path: String, name: String, mut out: List[UInt8]) -> Int:
         var nm = String(name)
         var got = -1
         for _ in range(8):                               # (it may grow between the two calls: ERANGE, asked again)
-            var n = external_call["getxattr", Int](c.as_c_string_span().unsafe_ptr(), nm.as_c_string_span().unsafe_ptr(), Int(0), Int(0))
+            var n = external_call["getxattr", Int](c.as_c_string_span().ptr(), nm.as_c_string_span().ptr(), Int(0), Int(0))
             if n < 0:
                 var err = last_errno()
                 got = 1 if err == 61 or err == 95 else -1
@@ -1858,7 +1858,7 @@ def _xattr(path: String, name: String, mut out: List[UInt8]) -> Int:
                 got = 1
                 break
             var buf = List[UInt8](length=n, fill=0)
-            var m = external_call["getxattr", Int](c.as_c_string_span().unsafe_ptr(), nm.as_c_string_span().unsafe_ptr(), Int(buf.unsafe_ptr()), n)
+            var m = external_call["getxattr", Int](c.as_c_string_span().ptr(), nm.as_c_string_span().ptr(), Int(buf.unsafe_ptr()), n)
             if m < 0:
                 var err = last_errno()
                 if err == 34:
@@ -2014,7 +2014,7 @@ def _placed(mut f: FreshOut, mode: Int):
     comptime if CompilationTarget.is_linux():
         var name = String(_ACL_XATTR)
         if len(f.acl) == 0:
-            if external_call["fremovexattr", Int32](f.fd, name.as_c_string_span().unsafe_ptr()) != 0:
+            if external_call["fremovexattr", Int32](f.fd, name.as_c_string_span().ptr()) != 0:
                 var err = last_errno()
                 if err != 61 and err != 95:              # (ENODATA: it had none; ENOTSUP: a file system without ACLs)
                     m &= ~0o077                          # (the mask then hides every named entry)
@@ -2024,10 +2024,10 @@ def _placed(mut f: FreshOut, mode: Int):
             _ = external_call["fchmod", Int32](f.fd, UInt32(m))
             var acl = f.acl.copy()                       # (a local kept alive past the call: the field, reassigned below, was freed
                                                          # before fsetxattr read it and the ACL never reached the file)
-            var rc = external_call["fsetxattr", Int32](f.fd, name.as_c_string_span().unsafe_ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
+            var rc = external_call["fsetxattr", Int32](f.fd, name.as_c_string_span().ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
             _ = acl^
             if rc != 0:                                  # (the inherited ACL is still there: removed, and no group or other bits)
-                _ = external_call["fremovexattr", Int32](f.fd, name.as_c_string_span().unsafe_ptr())
+                _ = external_call["fremovexattr", Int32](f.fd, name.as_c_string_span().ptr())
                 _ = external_call["fchmod", Int32](f.fd, UInt32(m & ~0o077))
             _ = name^
     else:
@@ -2102,7 +2102,7 @@ def commit(mut f: FreshOut) raises:
         var dir = dirname(f.path)
         var x = String(dir)
         var y = dir + ".moved"
-        _ = external_call["rename", Int32](x.as_c_string_span().unsafe_ptr(), y.as_c_string_span().unsafe_ptr())
+        _ = external_call["rename", Int32](x.as_c_string_span().ptr(), y.as_c_string_span().ptr())
         _ = x^
         _ = y^
     if not f.force:
@@ -2631,7 +2631,7 @@ def cmd_robot_decode() raises:
     var ctx: DeviceContext[]
     try:
         if dev == "cpu":
-            ctx = DeviceContext(api="cpu")
+            ctx = cpu_context()
         else:
             ctx = engine_context()                       # --device auto: the GPU when there is one
         if not ds.own_frames():
@@ -2833,7 +2833,7 @@ def embed_phrase(e: PluginEntry, phrase: String) raises -> List[Float32]:
     comptime GUARD: Float32 = 1.2345678e30
     var out = List[Float32](length=2 * dim, fill=GUARD)
     var nan_bits = UInt32(0x7FC00000)
-    var not_written = Pointer(to=nan_bits).bitcast[Float32]()[]   # lifetime: ok (read at once)
+    var not_written = Pointer(to=nan_bits).unsafe_bitcast[Float32]()[]   # lifetime: ok (read at once)
     for i in range(dim):                                 # F-231c: NaN until written (embed.mojo's rule): a row left unwritten is refused
         out[i] = not_written
     var who = "embedder plugin `" + e.name + "`: embed_text"
@@ -2841,9 +2841,9 @@ def embed_phrase(e: PluginEntry, phrase: String) raises -> List[Float32]:
     var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + _OFF_EMBED_TEXT)[])
     if fn_addr == 0:
         raise fail(OMX_E_PLUGIN, who + " is NULL")
-    var f = Pointer(to=fn_addr).bitcast[_TextFn]()[]   # lifetime: ok (read at once)
+    var f = Pointer(to=fn_addr).unsafe_bitcast[_TextFn]()[]   # lifetime: ok (read at once)
     var text = String(phrase)
-    var ptrs = List[Int](length=1, fill=Int(text.as_c_string_span().unsafe_ptr()))
+    var ptrs = List[Int](length=1, fill=Int(text.as_c_string_span().ptr()))
     var token = plugin_call_begin(e.addr)
     try:
         var st = f(self_, ptr_at[Pointer[Int, MutAnyOrigin]](Int(ptrs.unsafe_ptr())), Int64(1),

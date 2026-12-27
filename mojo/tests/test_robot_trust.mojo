@@ -27,7 +27,7 @@ def refused(e: Error, what: String) raises:
 def symlink(target: String, at: String) raises:
     var a = String(target)
     var b = String(at)
-    var rc = external_call["symlink", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
+    var rc = external_call["symlink", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr())
     _ = a^
     _ = b^
     if rc != 0:
@@ -37,7 +37,7 @@ def symlink(target: String, at: String) raises:
 def setenv(name: String, value: String):
     var a = String(name)
     var b = String(value)
-    _ = external_call["setenv", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr(), Int32(1))
+    _ = external_call["setenv", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr(), Int32(1))
     _ = a^
     _ = b^
 
@@ -53,7 +53,7 @@ def place(src: String, dst: String) raises:
     var real = realpath(src)
     var a = String(real)
     var b = String(dst)
-    var rc = external_call["link", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
+    var rc = external_call["link", Int32](a.as_c_string_span().ptr(), b.as_c_string_span().ptr())
     _ = a^
     _ = b^
     if rc != 0:
