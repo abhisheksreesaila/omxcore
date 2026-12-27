@@ -2613,6 +2613,7 @@ Touches: mojo/cli/mx.mojo. Both are variadic C functions. On arm64 macOS their l
 ## F-291 six precompiled Metal kernels crash Apple's shader compiler [todo] (found 2026-12-27 on the M4, macOS 27.2.1)
 Touches: mojo/omxcore/kernels/pipeline_gpu.mojo, mojo/omxcore/sqlexec.mojo. `makeComputePipelineState` on six of the eight `pipeline_gpu` kernels ends in `XPC_ERROR_CONNECTION_INTERRUPTED`, built with Mojo 1.1 or 1.3, for macOS 15 or 27. The run-time compiler (`metal_jit`) takes every aggregate we tried (347 query shapes, 0 failures), so no known query reaches them; without `libomxmetal.dylib` most GPU aggregates fail with that error.
 - [ ] a GPU aggregate the run-time compiler can't take goes to the CPU with a note, never to an error
+- [ ] the `apple-gpu` workflow is green again: since it reports honestly (2026-12-27) 10 of its 12 queries run on the GPU; `many-groups` (5,000 dense groups, over the run-time compiler's 4,096) and `pivot30` run on the CPU, right answers. The check asks for all 12 on the GPU and stays that way
 - [ ] then drop the six from the Mac library, or find what in them crashes the compiler and report it to Modular
 
 ## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [closed 2026-12-23: the owner closed the photo work] (step 2 of docs/briefs/device-image-path.md)
