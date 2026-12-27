@@ -68,8 +68,8 @@ def test_every_call_llms_txt_names_exists():
     assert len(seen) >= 20, seen
     for name in re.findall(r"\b([A-Z]\w+Error)\b", text):
         assert hasattr(omxcore, name) or name == "NotImplementedError", name
-    for link in re.findall(r"https://omxlabs\.tech/omxcore/(\S+)", text):
-        assert (SITE / link).is_file() or (link.rstrip("`").endswith("/") and (SITE / link.rstrip("`") / "index.html").is_file()), link
+    for link in re.findall(r"https://omxlabs\.tech/omxcore/([\w./-]*[\w/])", text):
+        assert (SITE / link).is_file() or (SITE / link / "index.html").is_file(), link
     for link in re.findall(r"https://github\.com/abhisheksreesaila/omxcore/blob/main/(\S+)", text):
         assert (ROOT / link).is_file(), link
 
