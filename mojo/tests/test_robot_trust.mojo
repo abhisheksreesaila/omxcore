@@ -124,7 +124,7 @@ def test_plain_folder() raises:
     var again = open(rp, "r")
     expect(again.read() == "inside", "reading through the read path")
     again^.close()
-    h.close()
+    h^.close()
 
 
 def test_hugging_face_layout() raises:

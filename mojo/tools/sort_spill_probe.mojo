@@ -76,7 +76,7 @@ def main() raises:
                 var digits = String()
                 var j = at - 1
                 while j >= 0 and n.as_bytes()[j] >= 48 and n.as_bytes()[j] <= 57:
-                    digits = chr(Int(n.as_bytes()[j])) + digits
+                    digits = chr(Int(n.as_bytes()[j])) + digits.copy()
                     j -= 1
                 runs = Int(digits)
     else:
@@ -89,7 +89,7 @@ def main() raises:
                 var digits = String()
                 var j = at - 1
                 while j >= 0 and n.as_bytes()[j] >= 48 and n.as_bytes()[j] <= 57:
-                    digits = chr(Int(n.as_bytes()[j])) + digits
+                    digits = chr(Int(n.as_bytes()[j])) + digits.copy()
                     j -= 1
                 runs = Int(digits)
     var t1 = perf_counter_ns()

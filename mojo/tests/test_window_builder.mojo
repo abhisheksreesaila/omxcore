@@ -23,7 +23,7 @@ def cell(t: Table, c: Int, r: Int) raises -> String:
         var neg = v < 0
         var digits = String(UInt64(v) if not neg else UInt64(0) - UInt64(v))
         while digits.byte_length() <= scale:
-            digits = "0" + digits
+            digits = "0" + digits.copy()
         var cut = digits.byte_length() - scale
         return ("-" if neg else "") + String(digits[byte=:cut]) + "." + String(digits[byte=cut:])
     return String(v)

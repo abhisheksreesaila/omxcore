@@ -846,10 +846,10 @@ def test_w63_compact_host_columns() raises:
         for i in range(64):
             if not sw.is_null(check_c, 5 + i) and vals_p[i] != sw.get(check_c, 5 + i):
                 release_array(Int(arr))
-                arr.free()
+                arr.unsafe_free()
                 fail("W6.3b Arrow export value mismatch at c=" + String(check_c) + " i=" + String(i))
     release_array(Int(arr))
-    arr.free()
+    arr.unsafe_free()
 
     # 5b. Nulls confined to ONLY first, ONLY middle, or ONLY last row group + null-free U8 Top-N front
     var p_mrg = "/tmp/omxcore_test_w63_mrg_nulls.parquet"
