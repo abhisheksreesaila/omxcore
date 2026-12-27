@@ -115,7 +115,7 @@ episode  2   0.9994
 picked
 </pre></div>
   <p class="note">The scores are all close to 1 because <code>Colours</code> only compares average colours, and this dataset is one task filmed fifty times. Put a real vision model in its place and the ranking starts to mean something.</p>
-  <p>Decoding video needs Linux and an NVIDIA card. Opening a dataset, asking SQL and exporting episodes work without one. To train, <code>ds.loader(batch_size=32)</code> gives you batches of frames, state and action.</p>
+  <p>A ROS 2 bag gives you its sensor readings; the pictures in it aren’t read yet. Decoding video needs Linux and an NVIDIA card. Opening a dataset, asking SQL and exporting episodes work without one. To train, <code>ds.loader(batch_size=32)</code> gives you batches of frames, state and action.</p>
 
   <h2 id="agent">Use it with your agent</h2>
   <p>There’s a short guide written for AI agents: <a href="llms.txt">llms.txt</a>. It lists the calls that exist, the ones that don’t, and the mistakes to avoid. Give this to Claude Code, Codex, Cursor or whichever agent you use, and change the task to your own:</p>

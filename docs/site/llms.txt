@@ -42,6 +42,7 @@ Rules:
 - DECIMAL columns come back as Python Decimal, exactly.
 - `params=` is only for vectors, one per `?` in `dot(column, ?)`: `params=[[0.1, 0.9]]`. Put ordinary values in the query text.
 - `dot()` reads one table. To join its answer to something, put it in a CTE and join outside.
+- Only the query, table name and folder are positional. Everything else goes by name: `ds.decode(3, fps=5)`, `ds.search(like=3)`.
 - Every failure is an `omxcore.OmxError`, robot ones too. It names the line, the column and usually the fix. Read it before
   changing the query.
 
@@ -67,6 +68,9 @@ To join your own table to a dataset, pass both to `omxcore.sql` (`ds.sql` takes 
     ds.export("cuts", ranges=[(3, 1.0, 4.0)])# seconds 1 to 4 of episode 3, as one new episode
     for batch in ds.loader(batch_size=32):   # training batches: cameras, state and action
         ...
+
+From a ROS 2 bag you get joint states, IMU, twist and text topics as columns (`ds.frames.column_names`), not its pictures:
+`ds.decode` and `ds.search` need a LeRobot dataset. The older `.db3` bags don't open.
 
 A time outside the episode gives its first or last frame, not an error. An exported dataset numbers its episodes from 0
 again. It keeps the source's video files whole, as hard links when it can, so its folder can look as big as the source.

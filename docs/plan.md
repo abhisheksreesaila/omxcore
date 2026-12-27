@@ -76,8 +76,10 @@ Brief: docs/briefs/omxcore-1.0.md · Needs: V1-004b, V1-005a
 Brief: docs/briefs/omxcore-1.0.md · Needs: V1-005b
 Owner's go-ahead 2026-12-26: publish 1.0 if the licence allows it. It does from Mojo 1.3.0 / MAX 26.8.0 (their package ships the 21 October 2026 MAX License; Mojo 1.2.0 still ships the August text, so the earlier note "1.2+" was wrong).
 - [x] Updated `pyproject.toml` to `name = "omxcore"`, `version = "1.0.0"`, `requires-python = ">=3.10"`, `dependencies = []`, optional extras (`arrow`, `polars`, `pandas`, `robot`, `dev`), `license = "Apache-2.0"`, `license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]`, platlib `setup.py`, `MANIFEST.in`, `pixi.toml`/`pixi.lock`, and created `THIRD_PARTY_NOTICES.md`
-- [x] Added `scripts/build_wheel.sh` + `scripts/verify_wheel.py` + `tests/test_wheel_packaging.py` and updated `.github/workflows/publish.yml` (manual `workflow_dispatch` on `ubuntu-22.04` + `macos-15` with enforced `confirm_modular_max_license` + `LicenseRef-Modular-Proprietary` check): built `dist/omxcore-1.0.0-py3-none-manylinux_2_35_x86_64.whl` (**5.29 MiB**, `auditwheel show` consistent with `manylinux_2_35_x86_64`, `twine check` PASSED, `161/161` C-ABI symbols, zero unconditional deps, raw-binary string scan PASSED, Claude Sonnet review PASS)
+- [x] Added `scripts/build_wheel.sh` + `scripts/verify_wheel.py` + `tests/test_wheel_packaging.py` and updated `.github/workflows/publish.yml` (manual `workflow_dispatch` on `ubuntu-22.04` + `macos-15` with enforced `confirm_modular_max_license` + `LicenseRef-Modular-Proprietary` check): built `dist/omxcore-1.0.0-py3-none-manylinux_2_35_x86_64.whl` (**5.29 MiB** on Mojo 1.1; 6.56 MiB on 1.3 with seven runtime libraries, and the metadata check replaced by `scripts/check_runtime_license.py`, `auditwheel show` consistent with `manylinux_2_35_x86_64`, `twine check` PASSED, `161/161` C-ABI symbols, zero unconditional deps, raw-binary string scan PASSED, Claude Sonnet review PASS)
 - [x] Verified clean-room Linux wheel install & live RTX 3090 GPU query (`env -i` system `/usr/bin/python3`, SF1 Q6 `gpu` `Decimal('123141078.2283'), 114160`), `omxcore` <-> `max.driver` runtime clash check in both import orders, clean Ubuntu 22.04 Python 3.10.12 CPU-only Docker container, and `build/mx` + `build/omxcore.mojoc` release artifacts; macOS `macosx_15_0_arm64` wheel build dispatched via `publish.yml` (`target=build-only`) on `macos-15`
+- [x] 2026-12-27, Neon round 1 (NEEDS WORK, all fixed): the licence check reads every Mojo pin and every shipped copy; the wheel's licence field and the README name Modular's libraries; the reference test passes without a GPU; the limits page matches what decodes and opens today
+- [x] 2026-12-27, an agent given only `llms.txt` and the wheel did 4 of 5 robot tasks at the first try; joins, clamped times, exports and one `except` for all errors are in the guide since
 - [ ] PyPI upload gate: confirm Modular Oct 21 MAX License (MAX 26.7+ / Mojo 1.2+ stable) or written Modular confirmation before running `twine upload` / dispatching `publish.yml` with `target=pypi`
 
 ---
@@ -2601,6 +2603,11 @@ Needs: none · Touches: mojo/omxcore/rows.mojo, sqlexec.mojo, query.mojo, gpu.mo
 - [ ] every path that gives up on the GPU after starting a copy waits (`ctx.synchronize()`) and keeps the host list alive until then: `try_gpu_filter_bitmask`, `_run_dense_fused_gpu`, `_run_hashed_gpu`, `_run_gpu_cols`, `DeviceTable(scan)`, `_stage_load` / `_stage_range`
 - [ ] low risk on NVIDIA (pageable copies are staged before the call returns), unknown on Metal: check there first
 - [ ] cuda_jit / metal_jit leak one library handle a process
+
+## F-290 `mx` on a Mac calls `openat` and `fcntl` with the last argument in the wrong place [todo] (found 2026-12-27 by Neon; reasoned, not reproduced)
+Touches: mojo/cli/mx.mojo. Both are variadic C functions. On arm64 macOS their last argument goes on the stack, and `external_call` puts it in a register, so a new output file's mode, or the lowest descriptor `fcntl` may return, can be anything. Not in the Python wheel (`libomxcore` calls neither this way).
+- [ ] the mode of a file `mx` writes on the Mac is 0600 before it is published, checked on the M4
+- [ ] both calls go through a non-variadic function (as `_libc.mojo` does elsewhere)
 
 ## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [closed 2026-12-23: the owner closed the photo work] (step 2 of docs/briefs/device-image-path.md)
 Needs: F-259 · Touches: scripts/bench/serving/ · Measure only, no engine code

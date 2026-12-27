@@ -1728,6 +1728,7 @@ def parquet_columns(path: String) raises -> List[String]:
     if n < 12:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
     var map = _Mapped(fd_of(file), 0, n, path)
+    file^.close()
     var data = ptr_at[Pointer[UInt8, MutAnyOrigin]](map.data)
     if data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
@@ -1975,6 +1976,7 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
     if n < 12:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
     var map = _Mapped(fd_of(file), 0, n, path)
+    file^.close()
     var data = ptr_at[Pointer[UInt8, MutAnyOrigin]](map.data)
     if data[0] != 0x50 or data[1] != 0x41 or data[2] != 0x52 or data[3] != 0x31 or \
        data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:

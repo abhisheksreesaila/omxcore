@@ -50,10 +50,10 @@ joined.to_polars().shape          # -> (2, 2)
 
 | Call | What it does |
 |---|---|
-| `register(name, obj, pin=False)` | Name a Parquet file, a result, or a pyarrow, Polars or pandas table. `pin=True` also keeps it on the GPU |
+| `register(name, obj, *, pin=False)` | Name a Parquet file, a result, or a pyarrow, Polars or pandas table. `pin=True` also keeps it on the GPU |
 | `pin(name)`, `unpin(name)`, `is_pinned(name)` | Move a table to the GPU, take it off, ask |
 | `unregister(name)` | Forget a table |
-| `sql(query, device="auto", params=None)` | Run a query |
+| `sql(query, *, device="auto", params=None)` | Run a query |
 | `cancel()` | Stop the running query, from another thread. Ctrl-C does it too |
 
 ## Results
@@ -130,10 +130,10 @@ ds.decode(3, fps=5).shape           # -> (70, 3, 480, 640)
 | Call | What it does |
 |---|---|
 | `sql(query)` | SQL over `episodes`, `frames` and `tasks`; a pyarrow Table |
-| `decode(episodes, times=None, fps=None, camera=None, device=None)` | Frames as uint8 `(n, 3, height, width)`. Linux and NVIDIA only |
-| `loader(batch_size=32, ...)` | Training batches of frames, state and action |
-| `embed(model, fps=1)`, `search(like=3, k=5)` | Rank episodes by example, with a model you bring |
-| `export(folder, episodes=[...])` or `ranges=[(episode, start, end)]` | A new LeRobot v3 dataset |
+| `decode(episodes, times=None, *, fps=None, camera=None, device=None)` | Frames as uint8 `(n, 3, height, width)`. Linux and NVIDIA only |
+| `loader(*, batch_size=32, ...)` | Training batches of frames, state and action |
+| `embed(model, *, fps=1)`, `search(*, like=3, k=5)` | Rank episodes by example, with a model you bring |
+| `export(folder, *, episodes=[...])` or `ranges=[(episode, start, end)]` | A new LeRobot v3 dataset |
 
 To join a table of your own to a dataset, give both to `omxcore.sql`:
 
@@ -148,7 +148,7 @@ rows = omxcore.sql("""SELECT e.episode_index, e.length, l.label
 rows.fetchall()    # -> [(3, 416, 'good'), (31, 575, 'bad')]
 ```
 
-A time outside the episode gives its first or last frame. An exported dataset numbers its episodes from 0 again, and keeps the
+From a bag you get its joint states, IMU, twist and text topics, not its pictures. A time outside the episode gives its first or last frame. An exported dataset numbers its episodes from 0 again, and keeps the
 source's video files whole (hard links when it can).
 
 Full examples in Python, C and the shell: [quick starts](https://omxlabs.tech/omxcore/robotics-quickstart.html). Writing a model, reader or

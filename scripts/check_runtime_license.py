@@ -24,29 +24,30 @@ SHA = "5ee0ef8838bb7eb212daad69e88f0230f6af822c27d25570ef1eb331d3742ac4"
 MIN_MOJO = (1, 3, 0)
 
 
-def problems(lock: str, text: bytes, shipped: bytes | None) -> list[str]:
+def problems(lock: str, text: bytes, shipped: list[bytes]) -> list[str]:
     out = []
-    pins = re.findall(r"/mojo-compiler-(\d+)\.(\d+)\.(\d+)([^/\s]*)-release\.conda", lock)
+    pins = sorted(set(re.findall(r"/mojo-compiler-([^/\s]+)\.(?:conda|tar\.bz2)", lock)))
     if not pins:
-        out.append("pixi.lock names no stable mojo-compiler release")
-    for *v, rest in set(pins):
-        if tuple(map(int, v)) < MIN_MOJO or rest:
-            out.append(f"pixi.lock pins mojo-compiler {'.'.join(v)}{rest}; its terms are not the 21 October 2026 ones (needs a stable release >= 1.3.0)")
+        out.append("pixi.lock names no mojo-compiler")
+    for pin in pins:                                  # every one, on every platform and in every environment
+        v = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-release", pin)
+        if v is None or tuple(map(int, v.groups())) < MIN_MOJO:
+            out.append(f"pixi.lock pins mojo-compiler {pin}; its terms are not the 21 October 2026 ones (needs a stable release >= 1.3.0)")
     if hashlib.sha256(text).hexdigest() != SHA:
         out.append(f"{TEXT.name} is not the MAX License text of 21 October 2026: read the new terms before publishing")
-    if shipped is not None and shipped.split() != text.split():
+    if any(s.split() != text.split() for s in shipped):
         out.append("the installed MAX release ships different licence terms: read them before publishing")
     return out
 
 
 def main() -> int:
-    shipped = None
+    shipped = []
     if len(sys.argv) == 3 and sys.argv[1] == "--env":
         found = sorted(Path(sys.argv[2]).glob("lib/python3*/site-packages/max/_artifact/MAX_LICENSE.txt"))
         if not found:
             print("FAIL: no MAX_LICENSE.txt in that environment", file=sys.stderr)
             return 1
-        shipped = found[0].read_bytes()
+        shipped = [f.read_bytes() for f in found]
     bad = problems((ROOT / "pixi.lock").read_text(), TEXT.read_bytes(), shipped)
     for b in bad:
         print(f"FAIL: {b}", file=sys.stderr)

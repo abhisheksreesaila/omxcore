@@ -94,8 +94,8 @@ videos/observation.images.top/chunk-000/file-000.mp4   many episodes per AV1 fil
   <p>Three kinds of plugin, one registry inside the engine, the same for every front end:</p>
   <div class="terms">
     <div class="card"><b>Embedders</b><p>frames (and maybe text) in, float32 rows out. <code>meancolor</code> (C), <code>embeddinggemma</code> (Python).</p></div>
-    <div class="card"><b>Decoders</b><p>compressed packets in, YUV 4:2:0 pictures out. Built in: <code>nvdec</code>. Example: <code>dav1d</code> (AV1 on the CPU, for machines without NVDEC).</p></div>
-    <div class="card"><b>Readers</b><p>a source in, the episodes / frames / tasks tables out as Arrow streams. Built in: <code>lerobot</code>. Example: <code>aloha_hdf5</code> (Python, ALOHA episode files).</p></div>
+    <div class="card"><b>Decoders</b><p>compressed packets in, YUV 4:2:0 pictures out. Built in: <code>nvdec</code> (AV1, H.264, HEVC). Examples: <code>dav1d</code> (AV1 on the CPU) and <code>videotoolbox</code> (a Mac's own decoder).</p></div>
+    <div class="card"><b>Readers</b><p>a source in, the episodes / frames / tasks tables out as Arrow streams. Built in: <code>lerobot</code> and <code>mcap</code> (ROS 2 bags, sensor topics only). Example: <code>aloha_hdf5</code> (Python, ALOHA episode files).</p></div>
     <div class="card"><b>Found the same way</b><p>native libraries from <code>OMXCORE_PLUGIN_PATH</code>, the engine's folder and a checkout's <code>plugins/*/build/</code>; Python ones from the entry point group <code>omxcore.plugins</code>. <code>mx robot plugins</code> lists them and every refusal.</p></div>
   </div>
   <p>A plugin is code in your process. The engine checks every descriptor and every row a plugin writes, which catches mistakes, not malice; what keeps you safe is which folders it scans. The <a href="robotics-plugins.html">plugin guide</a> writes one of each kind.</p>

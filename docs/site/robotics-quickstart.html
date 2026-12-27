@@ -86,7 +86,7 @@ episode  8   0.9994
 episode  2   0.9994
 picked
 </pre></div>
-  <p>The dataset is <code>lerobot/svla_so100_pickplace</code>, downloaded the first time. Put your own LeRobot v3 folder or ROS 2 <code>.mcap</code> bag in its place. Decoding frames, which the search needs too, takes Linux and an NVIDIA card. The rest works without one.</p>
+  <p>The dataset is <code>lerobot/svla_so100_pickplace</code>, downloaded the first time. Put your own LeRobot v3 folder in its place. A ROS 2 <code>.mcap</code> bag works for the SQL and the export; the pictures in it aren’t read yet. Decoding frames, which the search needs too, takes Linux and an NVIDIA card. The rest works without one.</p>
 
   <h2 id="checkout">Eleven lines, four front ends</h2>
   <p>These run from a copy of the source, because they use an example plugin that isn’t in the pip package. <code>pixi run robot-quickstart-build</code> builds the library, <code>mx</code>, the <code>meancolor</code> plugin and the C program. Python downloads the dataset; for C and <code>mx</code>, get it once with <code>huggingface-cli download --repo-type dataset lerobot/svla_so100_pickplace</code>.</p>
@@ -353,8 +353,8 @@ print(ds.sql("SELECT frame_index, timestamp FROM frames WHERE episode_index = 3 
 q = np.array([0, 0, 0, 0, 0, 1], np.float32)
 print(ds.sql('SELECT episode_index, frame_index, dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 3', q).to_pylist())
 
-<span class="c"># moments: embed one moment a second (meancolor, no model); the index is then the table `moments`. A VECTOR is read in SQL</span>
-<span class="c"># only through dot(v, ?): take the query, episode 3's moment at 2 s, from the index's pyarrow table</span>
+<span class="c"># moments: embed one moment a second (meancolor, no model); the index is then the table `moments`. dot(v, ?) ranks</span>
+<span class="c"># by a vector: take the query, episode 3's moment at 2 s, from the index's pyarrow table</span>
 m = ds.embed("meancolor", fps=1).table
 like = m.filter(pc.and_(pc.equal(m["episode"], 3), pc.equal(m["t"], 2.0)))["vector"][0].values.to_numpy()
 print(ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE episode &lt;&gt; 3 GROUP BY episode ORDER BY s DESC LIMIT 3",

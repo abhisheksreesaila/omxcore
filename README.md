@@ -95,4 +95,7 @@ line) and `pixi run test`. A build needs Mojo 1.3, which pixi installs.
 | 🔥 [Mojo API](docs/omxcore-mojo-api.md) | tables, frames, SQL, jobs and blocks, with no Python |
 | 🤖 [Robotics](examples/robot/) | `omxcore.robot` for LeRobot v3 datasets: SQL, GPU video decode, search by example, export |
 
-Build from source with [pixi](https://pixi.sh): `git clone https://github.com/abhisheksreesaila/omxcore && cd omxcore && pixi install && pixi run build-capi && pixi run test`. [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · License: [MIT](LICENSE) ([Third-Party Notices](THIRD_PARTY_NOTICES.md)).
+Build from source with [pixi](https://pixi.sh): `git clone https://github.com/abhisheksreesaila/omxcore && cd omxcore && pixi install && pixi run build-capi && pixi run test`. [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · License: [MIT](LICENSE).
+
+The wheels on PyPI also contain Modular's runtime libraries, which are not MIT: they come under the [Modular MAX License](licenses/MODULAR_MAX_LICENSE.txt)
+of 21 October 2026 ([third-party notices](THIRD_PARTY_NOTICES.md)). omxcore is independent, and not affiliated with or endorsed by Modular.

@@ -17,7 +17,7 @@ def test_pyproject_metadata_is_zero_dependency_omxcore_v1():
     assert proj["name"] == "omxcore"
     assert proj["version"] == "1.0.0"
     assert proj["dependencies"] == []
-    assert proj["license"] == "MIT"
+    assert proj["license"] == "MIT AND LicenseRef-Modular-MAX-License"      # the wheels carry Modular's libraries too
     assert set(proj["license-files"]) == {"LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"}
     opt = proj["optional-dependencies"]
     for extra in ("arrow", "polars", "pandas", "robot", "dev"):
@@ -66,12 +66,14 @@ def test_licence_gate_passes_here_and_refuses_older_or_edited_terms():
     from check_runtime_license import TEXT, problems
 
     lock, text = (ROOT / "pixi.lock").read_text(), TEXT.read_bytes()
-    assert problems(lock, text, text) == []
-    assert problems(lock.replace("mojo-compiler-1.3.0", "mojo-compiler-1.2.0"), text, None)
-    assert problems(lock.replace("mojo-compiler-1.3.0", "mojo-compiler-1.3.0.dev1"), text, None)
-    assert problems("", text, None)
-    assert problems(lock, text + b"x", None)
-    assert problems(lock, text, text.replace(b"royalty-free", b"paid"))
+    assert problems(lock, text, [text, text]) == []
+    assert problems(lock.replace("mojo-compiler-1.3.0", "mojo-compiler-1.2.0"), text, [])
+    assert problems(lock.replace("mojo-compiler-1.3.0", "mojo-compiler-1.3.0.dev1"), text, [])
+    assert problems("", text, [])
+    nightly = "\n- conda: https://conda.modular.com/max-nightly/osx-arm64/mojo-compiler-1.4.0.dev2026122705-0.conda"
+    assert problems(lock + nightly, text, [])                     # one stray pin on one platform is enough
+    assert problems(lock, text + b"x", [])
+    assert problems(lock, text, [text, text.replace(b"royalty-free", b"paid")])
     flow = (ROOT / ".github" / "workflows" / "publish.yml").read_text()
     assert flow.count("python3 scripts/check_runtime_license.py") == 2
 

@@ -76,9 +76,11 @@ def test_every_python_example_in_the_reference_runs(tmp_path, monkeypatch):
     pytest.importorskip("polars")
     monkeypatch.chdir(tmp_path)
     ns, checked = {}, 0
-    blocks = re.findall(r"^```python\n(.*?)^```$", (ROOT / "docs" / "reference.md").read_text(), re.M | re.S)
-    if so100_root() is None or not __import__("omxcore").gpu_available():
-        blocks = [b for b in blocks if "robot" not in b and "ds." not in b]
+    every = re.findall(r"^```python\n(.*?)^```$", (ROOT / "docs" / "reference.md").read_text(), re.M | re.S)
+    robot_blocks = [b for b in every if "robot" in b or "ds." in b]
+    can = so100_root() is not None and __import__("omxcore").gpu_available()     # the robot part decodes video
+    blocks = every if can else [b for b in every if b not in robot_blocks]
+    want = sum(len(re.findall(r"^\S.*?\s+# -> ", b, re.M)) for b in blocks)
     for block in blocks:
         for line in block.splitlines():
             m = re.match(r"^(\S.*?)\s+# -> (.*)$", line)
@@ -88,4 +90,4 @@ def test_every_python_example_in_the_reference_runs(tmp_path, monkeypatch):
                 block = block[block.index(line) + len(line):]
                 checked += 1
         exec(block, ns)
-    assert len(blocks) >= 4 and checked >= 6
+    assert len(every) >= 5 and len(robot_blocks) == 2 and checked == want >= 5

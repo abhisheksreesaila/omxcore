@@ -19,8 +19,8 @@ print(ds.sql("SELECT frame_index, timestamp FROM frames WHERE episode_index = 3 
 q = np.array([0, 0, 0, 0, 0, 1], np.float32)
 print(ds.sql('SELECT episode_index, frame_index, dot("observation.state", ?) AS s FROM frames ORDER BY s DESC LIMIT 3', q).to_pylist())
 
-# moments: embed one moment a second (meancolor, no model); the index is then the table `moments`. A VECTOR is read in SQL
-# only through dot(v, ?): take the query, episode 3's moment at 2 s, from the index's pyarrow table
+# moments: embed one moment a second (meancolor, no model); the index is then the table `moments`. dot(v, ?) ranks
+# by a vector: take the query, episode 3's moment at 2 s, from the index's pyarrow table
 m = ds.embed("meancolor", fps=1).table
 like = m.filter(pc.and_(pc.equal(m["episode"], 3), pc.equal(m["t"], 2.0)))["vector"][0].values.to_numpy()
 print(ds.sql("SELECT episode, max(dot(vector, ?)) AS s FROM moments WHERE episode <> 3 GROUP BY episode ORDER BY s DESC LIMIT 3",
