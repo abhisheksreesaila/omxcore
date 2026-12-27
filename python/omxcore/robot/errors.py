@@ -255,6 +255,9 @@ def as_omx(e: BaseException) -> OmxError:
     the type's name)."""
     if isinstance(e, OmxError):
         return e
+    if isinstance(e, _core.OmxError):                    # omxcore's own: the same code, message and hint
+        budget = {k: getattr(e, k) for k in ("needed", "available", "max_frames")} if isinstance(e, _core.BudgetError) else {}
+        return from_status(e.status, e.message, e.hint, **budget)
     msg = str(e) if not isinstance(e, KeyError) else (str(e.args[0]) if e.args else "")
     if isinstance(e, FileExistsError):
         return ArgError(msg)

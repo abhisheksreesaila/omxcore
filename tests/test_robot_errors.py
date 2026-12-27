@@ -47,6 +47,9 @@ def test_a_string_parameter_says_values_go_in_the_query():
     with pytest.raises(omxcore.ArgError, match="takes a vector only.*not 'good'") as e:
         robot.sql(q, "good", tables={"t": t})
     assert "query text" in e.value.hint
+    for call in (lambda: robot.sql(q, 42, tables={"t": t}), lambda: omxcore.sql(q, tables={"t": t}, params=[42])):
+        with pytest.raises(omxcore.ArgError, match="vector.*only.*not 42"):
+            call()
 
 
 # ---- the hierarchy -------------------------------------------------------------------------------------------------
@@ -106,6 +109,9 @@ def test_errors_module_is_light():
 
 def test_as_omx_maps_foreign_exceptions():
     from omxcore.robot.errors import as_omx, ArgError
+    from omxcore import _errors as core
+    e = as_omx(core.BudgetError("too big", hint="fewer", needed=9))       # omxcore's own error keeps its code and hint
+    assert (e.code, e.message, e.hint) == ("OMX_E_BUDGET", "too big", "fewer")
     assert as_omx(FileNotFoundError("gone")).code == "OMX_E_IO"
     assert as_omx(FileExistsError("/x is not empty")).code == "OMX_E_ARG"          # as C says for export's output folder
     assert as_omx(NotImplementedError("later")).code == "OMX_E_UNSUPPORTED"

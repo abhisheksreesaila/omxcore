@@ -981,7 +981,7 @@ def _prep_windows_args(deltas, by, time, columns, tolerance, direction, device):
 def _vectors(params) -> list[np.ndarray]:
     """The `?` vectors as float32. A string is a value, not a vector: say where values go instead of numpy's cast error."""
     for p in params or []:
-        if isinstance(p, (str, bytes)):
+        if isinstance(p, (str, bytes)) or np.ndim(p) == 0:
             raise ArgError(f"a `?` takes a vector only, a list of numbers for dot(column, ?), not {p!r}",
                            hint="put ordinary values in the query text")
     return [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]

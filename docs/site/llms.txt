@@ -1,7 +1,8 @@
 # omxcore
 
 > omxcore is a SQL engine for CSV and Parquet files, Arrow tables and robot datasets. It runs on the CPU, NVIDIA GPUs
-> and Apple GPUs. Python package, MIT licence. This file is for AI agents: it is short, and every call in it exists in 1.0.
+> and Apple GPUs. Python package, MIT licence (the wheels also carry
+> Modular's runtime libraries, under the Modular MAX License). This file is for AI agents: it is short, and every call in it exists in 1.0.
 
 ## Install
 
@@ -42,7 +43,7 @@ Rules:
 - DECIMAL columns come back as Python Decimal, exactly.
 - `params=` is only for vectors, one per `?` in `dot(column, ?)`: `params=[[0.1, 0.9]]`. Put ordinary values in the query text.
 - `dot()` reads one table. To join its answer to something, put it in a CTE and join outside.
-- Only the query, table name and folder are positional. Everything else goes by name: `ds.decode(3, fps=5)`, `ds.search(like=3)`.
+- Options go by name, never by position: `ds.decode(3, fps=5)`, `ds.search(like=3, k=5)`, `omxcore.sql(q, device="cpu")`.
 - Every failure is an `omxcore.OmxError`, robot ones too. It names the line, the column and usually the fix. Read it before
   changing the query.
 
