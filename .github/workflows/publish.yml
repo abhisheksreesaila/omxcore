@@ -60,8 +60,7 @@ jobs:
 
   build-macos-wheel:
     name: Build macOS wheel (macosx_15_0_arm64)
-    # Built with macOS 26's Metal tools, for macOS 15 and later (MACOSX_DEPLOYMENT_TARGET in build_capi.sh). The kernels
-    # macOS 15's own tools made crashed Apple's shader compiler on macOS 27 (2026-12-27); test-macos-wheel runs the result.
+    # For macOS 15 and later (MACOSX_DEPLOYMENT_TARGET in build_capi.sh); test-macos-wheel runs the result.
     runs-on: macos-26
     env:
       # GitHub's virtual GPU is not auto-detected by Mojo; metal:1 targets every M-series chip.

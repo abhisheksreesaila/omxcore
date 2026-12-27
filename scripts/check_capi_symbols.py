@@ -105,6 +105,11 @@ def check_macho(lib: Path, max_minos: str = "15.0") -> list[str]:
     if 0 in metal_functions(lib.read_bytes()):
         errors.append("a Metal library inside holds no kernels: build with --target-accelerator (scripts/gpu_target.sh)")
 
+    # The run-time GPU compiler is in there too (2026-12-27: built on a virtual Mac without --target-cpu it was not, and every
+    # aggregate asked for on the GPU failed)
+    if b"libomxmetal.dylib" not in lib.read_bytes():
+        errors.append("the run-time Metal compiler was left out: build with --target-cpu apple-m1 (scripts/gpu_target.sh)")
+
     # 3. Heuristic guard against Mojo 1.1.0 macOS arm64 duplicate LLVM switch.table bug (2026-12-16 lesson):
     #    no adrp into __DATA_CONST.__const (which holds ASLR pointer tables) followed shortly by ldrb/ldrh/ldrsb/ldrsh.
     dc_pages: set[int] = set()

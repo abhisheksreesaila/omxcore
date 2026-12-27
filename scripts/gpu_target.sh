@@ -12,3 +12,9 @@ elif [ "$(uname)" != "Darwin" ]; then
 else
   OMX_GPU_FLAG=(--target-accelerator metal:1)
 fi
+# On a Mac the CPU is named as well. Without it Mojo asks the build machine, a virtual Mac (GitHub's) is not one it knows, and
+# `CompilationTarget.is_apple_silicon()` is false: the whole run-time GPU compiler was left out of the wheel, without a word
+# (2026-12-27). apple-m1 runs on every M-series chip. check_capi_symbols.py refuses a library without that compiler.
+if [ "$(uname)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+  OMX_GPU_FLAG+=(--target-cpu "${OMX_TARGET_CPU:-apple-m1}")
+fi

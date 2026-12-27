@@ -2609,6 +2609,11 @@ Touches: mojo/cli/mx.mojo. Both are variadic C functions. On arm64 macOS their l
 - [ ] the mode of a file `mx` writes on the Mac is 0600 before it is published, checked on the M4
 - [ ] both calls go through a non-variadic function (as `_libc.mojo` does elsewhere)
 
+## F-291 six precompiled Metal kernels crash Apple's shader compiler [todo] (found 2026-12-27 on the M4, macOS 27.2.1)
+Touches: mojo/omxcore/kernels/pipeline_gpu.mojo, mojo/omxcore/sqlexec.mojo. `makeComputePipelineState` on six of the eight `pipeline_gpu` kernels ends in `XPC_ERROR_CONNECTION_INTERRUPTED`, built with Mojo 1.1 or 1.3, for macOS 15 or 27. The run-time compiler (`metal_jit`) takes every aggregate we tried (347 query shapes, 0 failures), so no known query reaches them; without `libomxmetal.dylib` most GPU aggregates fail with that error.
+- [ ] a GPU aggregate the run-time compiler can't take goes to the CPU with a note, never to an error
+- [ ] then drop the six from the Mac library, or find what in them crashes the compiler and report it to Modular
+
 ## F-285 more preprocessing threads in MAX's own tokenizer, for phone photos [closed 2026-12-23: the owner closed the photo work] (step 2 of docs/briefs/device-image-path.md)
 Needs: F-259 · Touches: scripts/bench/serving/ · Measure only, no engine code
 - [ ] photos arrive at their own pace, at about 50% and 80% of the server's rate, not from clients in step (Neon: in F-259's traffic the threads cannot show a gain)

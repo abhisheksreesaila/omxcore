@@ -3,8 +3,8 @@
 
     python scripts/smoke_wheel.py [--need-gpu]      run it with the Python the wheel is installed in, outside the checkout
 
-A wheel can pass every static check and still fail on the GPU: on 2026-12-27 a Mac wheel built with macOS 15's Metal tools
-crashed Apple's shader compiler on macOS 27, and nothing before the first GPU query showed it. Needs pyarrow and numpy (omxcore[robot]).
+A wheel can pass every static check and still fail on the GPU: on 2026-12-27 the Mac wheel had been
+built without the run-time GPU compiler, and nothing before the first GPU query showed it. Needs pyarrow and numpy (omxcore[robot]).
 """
 import platform
 import sys
