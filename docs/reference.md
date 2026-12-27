@@ -79,7 +79,7 @@ Also: `read_parquet(path)` reads a file into memory, `scan_parquet(path)` opens 
 |---|---|
 | `"auto"` (default) | The GPU when the table is pinned there, big enough to gain from it, and the query can run there. Otherwise the CPU, and `notes` says why |
 | `"cpu"` | Always the CPU |
-| `"gpu"` | The GPU. `NoGPUError` when there isn't one |
+| `"gpu"` | The GPU. `NoGPUError` when there isn't one. What the GPU can't run still goes to the CPU (plain sorts and float sums; on a Mac also more than 4,096 groups with keys close together): `device` and `notes` say so |
 
 `gpu_available()` says whether there is a GPU omxcore can use, and `device_info()` names it.
 [How auto decides](https://omxlabs.tech/omxcore/auto-mode.html).

@@ -34,7 +34,7 @@ Keep tables between queries with a connection:
 
 `omxcore.sql(query, tables={"t": df})` does the same for a single query.
 `device=` is "auto" (default), "cpu" or "gpu". Auto uses the GPU only for tables already pinned there and big enough to gain
-from it. "gpu" raises NoGPUError when there is none. `omxcore.gpu_available()` and `omxcore.device_info()` say what exists.
+from it. "gpu" raises NoGPUError when there is none; what the GPU can't run (plain sorts, float sums) still goes to the CPU: check `r.device`, `r.notes`. `omxcore.gpu_available()` and `omxcore.device_info()` say what exists.
 
 Rules:
 - Only SELECT and EXPLAIN SELECT. No INSERT, CREATE, COPY or DESCRIBE. To see the columns: `SELECT * FROM 'f.csv' LIMIT 5`.

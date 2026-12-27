@@ -15,7 +15,7 @@ import pyarrow as pa
 import omxcore
 
 N = 2_000_000
-GROUPED = "SELECT v % 50000 AS b, SUM(k) AS s, COUNT(*) AS n FROM t GROUP BY v % 50000 ORDER BY b"      # many groups: the hashed path
+HASHED = "SELECT serial, SUM(v) AS s, COUNT(*) AS n FROM t GROUP BY serial ORDER BY serial"      # 50,000 far-apart keys: a hash table on the GPU
 CPU_ONLY = "SELECT v FROM t ORDER BY v DESC LIMIT 5"      # a plain sort has no GPU version; every other query must run on the GPU
 QUERIES = [
     "SELECT SUM(v) AS s FROM t",
@@ -23,7 +23,7 @@ QUERIES = [
     "SELECT k, SUM(v) AS s, COUNT(*) AS n, MIN(v) AS lo, MAX(v) AS hi FROM t GROUP BY k ORDER BY k",
     "SELECT word, SUM(v * 2) AS s FROM t WHERE v < 1500000 GROUP BY word ORDER BY word",
     "SELECT d.name, SUM(t.v) AS s FROM t JOIN d ON t.k = d.k WHERE d.k < 5 GROUP BY d.name ORDER BY d.name",
-    GROUPED,
+    HASHED,
     CPU_ONLY,
 ]
 
@@ -31,7 +31,7 @@ QUERIES = [
 def main() -> int:
     print(f"omxcore {omxcore.__version__} on {platform.platform()}: {omxcore.device_info()}")
     rng = np.random.default_rng(7)
-    t = pa.table({"k": rng.integers(0, 7, N), "v": rng.permutation(N).astype("int64"),
+    t = pa.table({"k": rng.integers(0, 7, N), "v": rng.permutation(N).astype("int64"), "serial": rng.integers(0, 50_000, N) * 1_000_003_019,
                   "word": pa.array(np.array(["cube", "box", "shirt"])[rng.integers(0, 3, N)])})
     d = pa.table({"k": np.arange(7), "name": [f"task {i}" for i in range(7)]})
     vec = rng.normal(size=(20_000, 16)).astype("float32")
