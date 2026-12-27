@@ -69,6 +69,7 @@ omxcore-benchmarks/resolve/main/reproduce.py
 
 python reproduce.py --repo omxlabs/omxcore-benchmarks \
   --scale sf1 --verify-sha256 --out results.json</pre>
+<p class="note">This is the small set, 6 million rows. It’s too small to show the gaps above: on my M4 laptop omxcore and DuckDB come out about level, 0.24 and 0.23 seconds. For 60 million rows, use <code>sf10</code>, a 3.3 GB download.</p>
 <div class="links"><a href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks">Get the data</a><a href="https://github.com/abhisheksreesaila/omxcore/issues">Report a different result</a></div></div></div></section>
 
 <section class="tint" id="read"><div class="wrap"><h2>Read more</h2><div class="index small">
