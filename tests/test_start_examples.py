@@ -44,8 +44,11 @@ def test_install_lines_and_the_agent_prompt():
     """install.sh, install_robot.sh and agent_prompt.txt: the package and the extra exist, and the prompt names a page the site has."""
     import tomllib
     proj = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-    assert (START / "install.sh").read_text() == f"pip install {proj['name']}\n"
-    assert (START / "install_robot.sh").read_text() == f'pip install "{proj["name"]}[robot]"\n' and "robot" in proj["optional-dependencies"]
+    where = " -f https://omxlabs.tech/omxcore/wheels/"      # until PyPI has it: the page below, which lists this version's two files
+    wheels = (SITE / "wheels" / "index.html").read_text()
+    assert len(re.findall(rf'href="https://github\.com/\S+/v{proj["version"]}/{proj["name"]}-{proj["version"]}-py3-none-\w+\.whl#sha256=[0-9a-f]{{64}}"', wheels)) == 2
+    assert (START / "install.sh").read_text() == f"pip install {proj['name']}{where}\n"
+    assert (START / "install_robot.sh").read_text() == f'pip install "{proj["name"]}[robot]"{where}\n' and "robot" in proj["optional-dependencies"]
     url = re.search(r"https://omxlabs\.tech/omxcore/(\S+)", (START / "agent_prompt.txt").read_text()).group(1)
     assert (SITE / url).is_file()
 
@@ -66,7 +69,7 @@ def test_every_call_llms_txt_names_exists():
     for name in re.findall(r"\b([A-Z]\w+Error)\b", text):
         assert hasattr(omxcore, name) or name == "NotImplementedError", name
     for link in re.findall(r"https://omxlabs\.tech/omxcore/(\S+)", text):
-        assert (SITE / link).is_file(), link
+        assert (SITE / link).is_file() or (link.rstrip("`").endswith("/") and (SITE / link.rstrip("`") / "index.html").is_file()), link
     for link in re.findall(r"https://github\.com/abhisheksreesaila/omxcore/blob/main/(\S+)", text):
         assert (ROOT / link).is_file(), link
 

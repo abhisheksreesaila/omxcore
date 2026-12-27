@@ -81,7 +81,8 @@ Owner's go-ahead 2026-12-26: publish 1.0 if the licence allows it. It does from 
 - [x] 2026-12-27, Neon round 1 (NEEDS WORK, all fixed): the licence check reads every Mojo pin and every shipped copy; the wheel's licence field and the README name Modular's libraries; the reference test passes without a GPU; the limits page matches what decodes and opens today
 - [x] 2026-12-27, an agent given only `llms.txt` and the wheel did 4 of 5 robot tasks at the first try; joins, clamped times, exports and one `except` for all errors are in the guide since
 - [x] 2026-12-27, Neon review of the Mac build and the gate (NEEDS WORK, all fixed): code compiled for macOS 15 and not only stamped so; the run-time GPU compiler depends on the GPU target, not on Mojo knowing the build machine's CPU; the finished-wheel check names the device of every query and adds a hashed grouping (50,000 far-apart keys)
-- [ ] PyPI upload gate: confirm Modular Oct 21 MAX License (MAX 26.7+ / Mojo 1.2+ stable) or written Modular confirmation before running `twine upload` / dispatching `publish.yml` with `target=pypi`
+- [x] 2026-12-27: GitHub release v1.0.0 with the two wheels of run 52113009188 (macOS 15 and 26 checks green, the same files run on the RTX 3090 and the M4); installs with `-f https://omxlabs.tech/omxcore/wheels/`
+- [ ] PyPI: blocked, needs the owner once. The licence gate passes and the upload was tried; PyPI answered `invalid-publisher`. On pypi.org, Account > Publishing > add a pending publisher: project `omxcore`, owner `abhisheksreesaila`, repository `omxcore`, workflow `publish.yml`, environment `pypi`. Then `gh run rerun 52113009188 --failed` (the same tested files), and take the `-f ...` part off the pages (one revert)
 
 ---
 

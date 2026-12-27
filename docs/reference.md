@@ -5,8 +5,8 @@ Install, and a first run: [Get started](https://omxlabs.tech/omxcore/start.html)
 bottom; the Mojo one by `scripts/mojo_test.sh`.
 
 ```sh
-pip install omxcore              # no dependencies
-pip install "omxcore[robot]"     # robot datasets: adds numpy, pyarrow, huggingface-hub
+pip install omxcore -f https://omxlabs.tech/omxcore/wheels/              # no dependencies
+pip install "omxcore[robot]" -f https://omxlabs.tech/omxcore/wheels/     # robot datasets: adds numpy, pyarrow, huggingface-hub
 ```
 
 | Runs on | Needs | GPU |

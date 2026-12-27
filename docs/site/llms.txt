@@ -6,12 +6,17 @@
 
 ## Install
 
-    pip install omxcore              # SQL over files and tables. No dependencies.
-    pip install "omxcore[robot]"     # adds numpy, pyarrow and huggingface-hub, for robot datasets
+    pip install omxcore -f https://omxlabs.tech/omxcore/wheels/
+    pip install "omxcore[robot]" -f https://omxlabs.tech/omxcore/wheels/      # adds numpy, pyarrow, huggingface-hub
+
+The first is SQL over files and tables, with no dependencies. The second is for robot datasets. omxcore isn't on PyPI yet, so the
+`-f` address is needed.
 
 Needs Python 3.10+, on 64-bit Linux with glibc 2.35+ (Ubuntu 22.04 or newer; CPU with AVX2) or a Mac with an M-series chip
 and macOS 15+. No Windows, no Intel Mac, no Linux on ARM. A GPU is optional. On NVIDIA it needs an A100, an RTX 30-series
-card, or newer. Use the project's own tool: `uv add omxcore`, `pixi add --pypi omxcore`.
+card, or newer. With uv: `uv add omxcore --find-links https://omxlabs.tech/omxcore/wheels/`. With pixi, put
+`find-links = [{ url = "https://omxlabs.tech/omxcore/wheels/" }]` under `[pypi-options]`, and
+`libc = "2.35"` (Linux) or `macos = "15.0"` (Mac) under `[system-requirements]`; then `pixi add --pypi omxcore`.
 
 ## SQL
 

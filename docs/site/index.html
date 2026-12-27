@@ -50,7 +50,8 @@
 
 <section id="try"><div class="wrap essay"><div><p class="label">Try it</p><h2>One install, <em>then a question.</em></h2></div>
 <div class="prose"><p>It works on Linux and on Macs with an M-series chip. You don’t need a graphics card.</p>
-<pre>pip install omxcore</pre>
+<pre>pip install omxcore \
+  -f https://omxlabs.tech/omxcore/wheels/</pre>
 <pre>import omxcore
 
 r = omxcore.sql("""
@@ -62,7 +63,8 @@ print(r.fetchall(), r.device)</pre>
 <div class="links"><a class="solid" href="start.html">Get started</a><a href="start.html#robot">Use it on robot data</a><a href="start.html#agent">Use it with your agent</a></div>
 <h3>Don’t take my word for the numbers</h3>
 <p>The data and the script are public. This checks all 22 answers against DuckDB first, then times both.</p>
-<pre>pip install omxcore duckdb huggingface_hub
+<pre>pip install omxcore duckdb huggingface_hub \
+  -f https://omxlabs.tech/omxcore/wheels/
 
 curl -fsSLO https://huggingface.co/datasets/omxlabs/\
 omxcore-benchmarks/resolve/main/reproduce.py
