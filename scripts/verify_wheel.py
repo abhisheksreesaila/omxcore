@@ -198,7 +198,8 @@ def main() -> int:
             "omxcore/robot/__init__.py",
             "omxcore/robot/py.typed",
             f"omxcore/_libs/libomxcore.{ext}",
-            *(f"omxcore/_libs/{b}.{ext}" for b in RT_BASES),
+            # libAsyncRTRuntimeGlobals is named .so on macOS too (Mojo 1.3)
+            *(f"omxcore/_libs/{b}.{'so' if b == 'libAsyncRTRuntimeGlobals' else ext}" for b in RT_BASES),
         ]
         if is_macos:
             required.append("omxcore/_libs/libomxmetal.dylib")

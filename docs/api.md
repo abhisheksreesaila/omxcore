@@ -1,5 +1,7 @@
 # omxcore API notes
 
+> **This page describes 0.6.0 (`mxframe`), before the 1.0 rewrite.** For omxcore 1.0 read [reference.md](reference.md).
+
 The quick reference is the [API reference tables](reference.md#api-reference). Every example there is run by `tests/test_readme_api.py`. This page covers what the tables leave out: arguments, inspection, SQL limits, devices and the source layout.
 
 ## Building a query

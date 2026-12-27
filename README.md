@@ -42,27 +42,45 @@ python reproduce.py --repo omxlabs/omxcore-benchmarks --scale sf1 --verify-sha25
 
 If any answer disagrees with DuckDB or your numbers look unexpected, [open an issue](https://github.com/abhisheksreesaila/omxcore/issues) with `results.json`.
 
-## Try it
+## Install
 
-**CLI (zero Python):**
 ```sh
-mx sql "SELECT region, sum(revenue) AS revenue FROM 'orders.csv' GROUP BY region"
+pip install omxcore              # Linux x86-64, or a Mac with an M-series chip. No dependencies, no GPU needed
+pip install "omxcore[robot]"     # and robot datasets: LeRobot v3, ROS 2 .mcap bags, Hugging Face
 ```
 
-**Python (`omxcore 1.0`, zero mandatory dependencies):**
 ```python
-import omxcore as omx
+import omxcore
 
-with omx.connect() as conn:
-    conn.register("lineitem", "lineitem.parquet", pin=True)  # VRAM on CUDA, zero-copy unified memory on Apple Metal
-    res = conn.sql(
-        "SELECT l_returnflag, SUM(l_extendedprice * (1 - l_discount)) AS rev "
-        "FROM lineitem WHERE l_shipdate <= DATE '1998-09-02' "
-        "GROUP BY l_returnflag ORDER BY l_returnflag",
-        device="auto",
-    )
-    print(res.device, res.fetchall())   # or zero-copy: res.to_arrow(), res.to_polars(), res.to_pandas()
+r = omxcore.sql("SELECT region, SUM(revenue) AS revenue FROM 'orders.csv' GROUP BY region")
+print(r.fetchall())     # or r.to_polars(), r.to_pandas(), r.to_arrow()
+print(r.notes)          # what the query did, and why it ran on the CPU or the GPU
 ```
+
+```python
+import omxcore.robot as robot
+
+ds = robot.open("lerobot/svla_so100_pickplace")      # or a folder, or a .mcap bag
+print(ds.sql("SELECT episode_index, length FROM episodes ORDER BY length DESC LIMIT 5").to_pylist())
+ds.export("picked", episodes=[3, 5, 7])              # a new LeRobot v3 dataset
+```
+
+**[Get started](https://omxlabs.tech/omxcore/start.html)** has both with their output. [Python reference](docs/reference.md).
+
+### Use it with your agent
+
+Give this to Claude Code, Codex, Cursor or whichever agent you use:
+
+```text
+Read https://omxlabs.tech/omxcore/llms.txt and install omxcore in this project.
+Open the robot dataset in ./data. Tell me which five episodes are longest,
+then export them as a new LeRobot dataset in ./longest.
+```
+
+### Build it yourself
+
+With [pixi](https://pixi.sh): `pixi install`, then `pixi run build-capi` (the library Python loads), `pixi run build-mx` (the `mx` command
+line) and `pixi run test`. A build needs Mojo 1.3, which pixi installs.
 
 ## Read on
 

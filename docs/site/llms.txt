@@ -1,0 +1,83 @@
+# omxcore
+
+> omxcore is a SQL engine for CSV and Parquet files, Arrow tables and robot datasets. It runs on the CPU, NVIDIA GPUs
+> and Apple GPUs. Python package, MIT licence. This file is for AI agents: it is short, and every call in it exists in 1.0.
+
+## Install
+
+    pip install omxcore              # SQL over files and tables. No dependencies.
+    pip install "omxcore[robot]"     # adds numpy, pyarrow and huggingface-hub, for robot datasets
+
+Needs Python 3.10+, on 64-bit Linux with glibc 2.35+ (Ubuntu 22.04 or newer; CPU with AVX2) or a Mac with an M-series chip
+and macOS 15+. No Windows, no Intel Mac, no Linux on ARM. A GPU is optional. On NVIDIA it needs an A100, an RTX 30-series
+card, or newer. Use the project's own tool: `uv add omxcore`, `pixi add --pypi omxcore`.
+
+## SQL
+
+    import omxcore
+    r = omxcore.sql("SELECT region, SUM(revenue) AS revenue FROM 'orders.csv' GROUP BY region")
+    r.fetchall()      # list of tuples; also r.fetchone(), r.to_pydict()
+    r.to_polars()     # also r.to_pandas(), r.to_arrow(); needs that library installed
+    r.columns, r.shape
+    r.device          # "cpu" or "gpu": where it ran
+    r.notes           # text: what the query did, and in the last line why it ran on that chip
+    r.write_parquet("out.parquet")
+
+Keep tables between queries with a connection:
+
+    conn = omxcore.connect()
+    conn.register("orders", "orders.parquet")          # a Parquet path, or a pyarrow, polars or pandas table
+    conn.register("events", df, pin=True)              # pin=True also keeps it on the GPU
+    conn.register("sales", omxcore.sql("SELECT * FROM 'sales.csv'"))   # a CSV goes through a query first
+    conn.sql("SELECT COUNT(*) AS n FROM orders").fetchone()
+
+`omxcore.sql(query, tables={"t": df})` does the same for a single query.
+`device=` is "auto" (default), "cpu" or "gpu". Auto uses the GPU only for tables already pinned there and big enough to gain
+from it. "gpu" raises NoGPUError when there is none. `omxcore.gpu_available()` and `omxcore.device_info()` say what exists.
+
+Rules:
+- Only SELECT and EXPLAIN SELECT. No INSERT, CREATE, COPY or DESCRIBE. To see the columns: `SELECT * FROM 'f.csv' LIMIT 5`.
+- One quoted file path is one table. No globs and no folders.
+- Joins (also ASOF), CTEs, subqueries, window functions, CASE, HAVING and COUNT(DISTINCT x) work.
+- DECIMAL columns come back as Python Decimal, exactly.
+- `params=` is only for vectors, one per `?` in `dot(column, ?)`. Put ordinary values in the query text.
+- An error names the line, the column and usually the fix. Read it before changing the query.
+
+## Robot datasets
+
+    import omxcore.robot as robot
+    ds = robot.open("path/to/dataset")       # a LeRobot v3 folder, a ROS 2 .mcap file, or a Hugging Face id like "lerobot/svla_so100_pickplace"
+    print(ds)                                # robot, fps, number of episodes and frames, camera names
+    ds.sql("SELECT episode_index, length, seconds, task FROM episodes ORDER BY length DESC LIMIT 5").to_pylist()
+
+`ds.sql` returns a pyarrow Table. Tables: `episodes`, `frames`, `tasks`, and `moments` after `ds.embed`. See their columns with
+`ds.episodes.column_names` and `ds.frames.column_names`. Quote names that hold a dot. List columns such as
+"observation.state" are vectors: read one element with `"observation.state"[1]` (counts from 1).
+
+    ds.decode(3, [0.0, 0.5, 1.0])            # frames of episode 3 at those seconds: uint8 (n, 3, height, width)
+    ds.decode(3, fps=5, camera="observation.images.top", device="cpu").numpy()
+    ds.export("picked", episodes=[3, 5, 7])  # a new LeRobot v3 dataset; the folder must be new or empty
+    ds.export("cuts", ranges=[(3, 1.0, 4.0)])# seconds 1 to 4 of episode 3, as one new episode
+    for batch in ds.loader(batch_size=32):   # training batches: cameras, state and action
+        ...
+
+Search by example needs vectors from a model. Any object with these members works:
+
+    class MyModel:
+        kind, name, caps = "embedder", "my_model", {"host_input"}      # host_input: frames arrive as a numpy array
+        model_id, dim, normalized = "my-model@1", 768, True            # normalized: every row has length 1
+        def embed_frames(self, frames): ...   # uint8 (n, 3, h, w) -> float32 (n, dim)
+        def embed_text(self, texts): ...      # or raise NotImplementedError
+    ds.embed(MyModel(), fps=1)                # one moment a second
+    ds.search(like=3, k=5).to_pylist()        # episodes most like episode 3; also phrase="..." if embed_text works
+
+Limits: decoding video needs Linux and an NVIDIA GPU, even with device="cpu", which only says where the pixels end up. Opening, SQL and export work without
+one. The source dataset is never changed.
+
+## More
+
+- Guide with output: https://omxlabs.tech/omxcore/start.html
+- Python reference: https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md
+- C API: https://omxlabs.tech/omxcore/robotics-c-api.html
+- Limits and error codes: https://omxlabs.tech/omxcore/robotics-limits.html
+- Source and issues: https://github.com/abhisheksreesaila/omxcore

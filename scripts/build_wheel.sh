@@ -48,7 +48,7 @@ rt_names=(
   "libKGENCompilerRTShared.$ext"
   "libAsyncRTMojoBindings.$ext"
   "libMSupportGlobals.$ext"
-  "libAsyncRTRuntimeGlobals.$ext"
+  "libAsyncRTRuntimeGlobals.so"  # named .so on macOS too (Mojo 1.3)
   "libLLVMSupport.$ext"          # these three since Mojo 1.3
   "libMDriver.$ext"
   "libMDriverCompilation.$ext"
@@ -124,9 +124,10 @@ import sys
 from pathlib import Path
 
 libs_dir = Path(sys.argv[1])
-bundled = {p.name for p in libs_dir.glob("*.dylib")}
+libs = sorted([*libs_dir.glob("*.dylib"), *libs_dir.glob("*.so")])   # libAsyncRTRuntimeGlobals is a .so on macOS too
+bundled = {p.name for p in libs}
 
-for f in sorted(libs_dir.glob("*.dylib")):
+for f in libs:
     f.chmod(f.stat().st_mode | 0o700)
     bn = f.name
 

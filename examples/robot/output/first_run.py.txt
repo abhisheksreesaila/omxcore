@@ -1,0 +1,9 @@
+<Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras observation.images.top, observation.images.wrist>
+[{'episode_index': 31, 'length': 575}, {'episode_index': 41, 'length': 475}, {'episode_index': 40, 'length': 473}]
+<Frames (3, 3, 480, 640) uint8 on cuda:0>
+episode  1   0.9998
+episode  5   0.9996
+episode  6   0.9996
+episode  8   0.9994
+episode  2   0.9994
+picked

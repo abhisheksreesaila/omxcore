@@ -13,13 +13,13 @@
 </head>
 <body class="px-core">
 <a class="skip" href="#main">Skip to content</a>
-<header class="wrap mast"><a class="brand" href="https://omxlabs.tech/">omxlabs</a><nav><a href="#result">The result</a><a href="#how">How it works</a><a href="#read">Read more</a></nav><a class="solid" href="#try">Try it</a></header>
+<header class="wrap mast"><a class="brand" href="https://omxlabs.tech/">omxlabs</a><nav><a href="#result">The result</a><a href="#how">How it works</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><a class="solid" href="start.html">Get started</a></header>
 <main id="main">
 <div class="wrap hero"><div>
 <p class="label">omxcore, a SQL engine</p>
 <h1>What if the database chose <em>the right chip</em> for every question?</h1>
 <p class="lede">Your computer has two chips that can answer a question about your data: the CPU and the graphics card. omxcore can use both. Left to itself, it picks one by how big the data is and whether the graphics card already has it. It reads the CSV and Parquet files you already have.</p>
-<div class="links"><a class="solid" href="#try">Run it yourself</a><a href="https://github.com/abhisheksreesaila/omxcore">Read the source</a></div>
+<div class="links"><a class="solid" href="start.html">Get started</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div>
 <p class="by">Designed and built by <a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a> in San Francisco.</p>
 </div>
 <figure class="race"><div class="top"><div class="seg" role="group" aria-label="Computer"><button data-m="m4" aria-pressed="true">M4 laptop</button><button data-m="rtx" aria-pressed="false">RTX 3090</button></div>
@@ -48,23 +48,28 @@
 <li><h3>It avoids moving data</h3><p>On a Mac, both chips share memory, so the GPU reads the tables where they already are. On NVIDIA cards, columns are packed small before they go across.</p></li>
 <li><h3>It’s one codebase</h3><p>The CPU and GPU code both come from Mojo, with a small Objective-C layer to reach the GPU on a Mac. The whole engine is about 13 MB, with no Python inside.</p></li></ol></div></section>
 
-<section id="try"><div class="wrap essay"><div><p class="label">Try it</p><h2>Don’t take <em>my word for it.</em></h2></div>
-<div class="prose"><p>The data and the script are public. This checks all 22 answers against DuckDB first, then times both.</p>
-<pre>curl -fsSLO https://huggingface.co/datasets/omxlabs/\
+<section id="try"><div class="wrap essay"><div><p class="label">Try it</p><h2>One install, <em>then a question.</em></h2></div>
+<div class="prose"><p>It works on Linux and on Macs with an M-series chip. You don’t need a graphics card.</p>
+<pre>pip install omxcore</pre>
+<pre>import omxcore
+
+r = omxcore.sql("""
+    SELECT region, SUM(revenue) AS revenue
+    FROM 'orders.csv'
+    GROUP BY region ORDER BY revenue DESC
+""")
+print(r.fetchall(), r.device)</pre>
+<div class="links"><a class="solid" href="start.html">Get started</a><a href="start.html#robot">Use it on robot data</a><a href="start.html#agent">Use it with your agent</a></div>
+<h3>Don’t take my word for the numbers</h3>
+<p>The data and the script are public. This checks all 22 answers against DuckDB first, then times both.</p>
+<pre>pip install omxcore duckdb huggingface_hub
+
+curl -fsSLO https://huggingface.co/datasets/omxlabs/\
 omxcore-benchmarks/resolve/main/reproduce.py
 
 python reproduce.py --repo omxlabs/omxcore-benchmarks \
   --scale sf1 --verify-sha256 --out results.json</pre>
-<p>Or use it from Python on a file of your own:</p>
-<pre>import omxcore as omx
-
-with omx.connect() as conn:
-    conn.register("orders", "orders.parquet")
-    res = conn.sql("SELECT region, SUM(revenue) "
-                   "FROM orders GROUP BY region",
-                   device="auto")
-    print(res.device, res.fetchall())</pre>
-<div class="links"><a class="solid" href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks">Get the data</a><a href="https://github.com/abhisheksreesaila/omxcore/issues">Report a different result</a></div></div></div></section>
+<div class="links"><a href="https://huggingface.co/datasets/omxlabs/omxcore-benchmarks">Get the data</a><a href="https://github.com/abhisheksreesaila/omxcore/issues">Report a different result</a></div></div></div></section>
 
 <section class="tint" id="read"><div class="wrap"><h2>Read more</h2><div class="index small">
 <a href="story.html"><h3>The story</h3><p>Why I built a data engine, and why in Mojo.</p><span class="arrow">→</span></a>

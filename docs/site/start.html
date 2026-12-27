@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get started with omxcore: install, first query, robot data, agents</title>
+<meta name="description" content="Install omxcore with pip, ask a CSV file a question, open a robot dataset, and hand the whole thing to your AI agent. Every example on the page is a file that a test runs.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="start.html">Get started</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="start.html" aria-current="page">Get started</a><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html">CPU or GPU</a><a href="internals.html">Internals</a><a href="how-it-got-fast.html">How it got fast</a></nav>
+<!-- /shell:head -->
+<main class="main" id="main">
+
+  <span class="kick">omxcore · get started</span>
+  <h1>Install it, <span class="tone2">then ask a file a question</span></h1>
+
+  <pre class="code" data-src="examples/start/install.sh">pip install omxcore
+</pre>
+  <div class="read"><b>What you need</b>Python 3.10 or newer, on Linux (Ubuntu 22.04 or later, or a system as recent) or a Mac with an M-series chip and macOS 15 or later. You don’t need a graphics card. If you have an NVIDIA one from the RTX 30 series or later, or an Apple one, omxcore can use it. Nothing else is installed.</div>
+
+  <h2 id="query">Your first question</h2>
+  <p>The file goes in the <code>FROM</code>, in quotes. CSV and Parquet both work.</p>
+  <div class="card codecard"><div class="card-h"><b>first_query.py</b></div>
+    <pre class="code" data-src="examples/start/first_query.py">import omxcore
+
+open("orders.csv", "w").write("""region,qty,revenue
+West,3,12.50
+East,1,4.00
+West,5,20.25
+North,4,9.99
+East,7,30.00
+""")
+
+r = omxcore.sql("""
+    SELECT region, SUM(revenue) AS revenue
+    FROM 'orders.csv'
+    GROUP BY region ORDER BY revenue DESC
+""")
+
+print(r.fetchall())          <span class="c"># or r.to_polars(), r.to_pandas(), r.to_arrow()</span>
+print(r.device)              <span class="c"># the chip it ran on</span>
+print(r.notes.splitlines()[-1])   <span class="c"># and why</span>
+</pre>
+    <pre class="code out" data-src="examples/start/output/first_query.py.txt">[('East', Decimal('34.00')), ('West', Decimal('32.75')), ('North', Decimal('9.99'))]
+cpu
+device: CPU (AUTO: the table has 5 rows, under the 1000000 AUTO runs on the GPU)
+</pre></div>
+  <p>The last line says which chip answered and why. Five rows are too few to bother a graphics card with.</p>
+  <p>To ask several questions of the same data, keep a connection open and give the table a name: <code>conn = omxcore.connect()</code>, then <code>conn.register("orders", df)</code>. It takes a Parquet file, or a table from pyarrow, Polars or pandas.</p>
+
+  <h2 id="robot">Your robot data</h2>
+  <pre class="code" data-src="examples/start/install_robot.sh">pip install "omxcore[robot]"
+</pre>
+  <p><code>robot.open</code> takes a LeRobot v3 folder, a ROS 2 <code>.mcap</code> bag or a Hugging Face dataset name. It reads the data where it is and never changes it. This opens a public dataset, finds the longest episodes, looks at three frames, ranks the episodes most like number 3, and saves those as a new dataset.</p>
+  <div class="card codecard"><div class="card-h"><b>first_run.py</b></div>
+    <pre class="code" data-src="examples/robot/first_run.py">import sys
+
+import numpy as np
+import omxcore.robot as robot
+
+out = sys.argv[1] if len(sys.argv) &gt; 1 else "picked"         <span class="c"># where the new dataset goes</span>
+
+ds = robot.open("lerobot/svla_so100_pickplace")              <span class="c"># or a folder, or a ROS 2 .mcap bag</span>
+print(ds)
+
+longest = ds.sql("SELECT episode_index, length FROM episodes ORDER BY length DESC LIMIT 3")
+print(longest.to_pylist())
+
+print(ds.decode(3, [0.0, 0.5, 1.0]))                         <span class="c"># episode 3 at three moments</span>
+
+
+class Colours:                                               <span class="c"># your own model goes here</span>
+    kind, name, caps = "embedder", "colours", {"host_input"}
+    model_id, dim, normalized = "colours@1", 48, True
+
+    def embed_frames(self, frames):                          <span class="c"># uint8, (n, 3, height, width)</span>
+        n, c, h, w = frames.shape
+        v = frames.reshape(n, c, 4, h // 4, 4, w // 4).mean((3, 5)).reshape(n, -1)
+        v -= v.mean(1, keepdims=True)
+        return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype("float32")
+
+    def embed_text(self, texts):
+        raise NotImplementedError
+
+
+ds.embed(Colours(), fps=1)                                   <span class="c"># one moment a second</span>
+hits = ds.search(like=3, k=5)                                <span class="c"># the episodes most like episode 3</span>
+for h in hits.to_pylist():
+    print(f"episode {h['episode']:&gt;2}   {h['score']:.4f}")
+
+print(ds.export(out, episodes=hits))                         <span class="c"># a LeRobot v3 dataset, ready to train on</span>
+</pre>
+    <pre class="code out" data-src="examples/robot/output/first_run.py.txt">&lt;Dataset lerobot/svla_so100_pickplace: so100, 30 fps, 50 episodes, 19631 frames, cameras observation.images.top, observation.images.wrist&gt;
+[{'episode_index': 31, 'length': 575}, {'episode_index': 41, 'length': 475}, {'episode_index': 40, 'length': 473}]
+&lt;Frames (3, 3, 480, 640) uint8 on cuda:0&gt;
+episode  1   0.9998
+episode  5   0.9996
+episode  6   0.9996
+episode  8   0.9994
+episode  2   0.9994
+picked
+</pre></div>
+  <p class="note">The scores are all close to 1 because <code>Colours</code> only compares average colours, and this dataset is one task filmed fifty times. Put a real vision model in its place and the ranking starts to mean something.</p>
+  <p>Decoding video needs Linux and an NVIDIA card. Opening a dataset, asking SQL and exporting episodes work without one. To train, <code>ds.loader(batch_size=32)</code> gives you batches of frames, state and action.</p>
+
+  <h2 id="agent">Use it with your agent</h2>
+  <p>There’s a short guide written for AI agents: <a href="llms.txt">llms.txt</a>. It lists the calls that exist, the ones that don’t, and the mistakes to avoid. Give this to Claude Code, Codex, Cursor or whichever agent you use, and change the task to your own:</p>
+  <pre class="code" data-src="examples/start/agent_prompt.txt">Read https://omxlabs.tech/omxcore/llms.txt and install omxcore in this project.
+Open the robot dataset in ./data. Tell me which five episodes are longest,
+then export them as a new LeRobot dataset in ./longest.
+</pre>
+  <p>Two things help an agent here. A wrong query comes back with the line, the column and usually the fix. And <code>notes</code> tells it what the query really did, so it doesn’t have to guess.</p>
+
+  <h2 id="reference">Look things up</h2>
+  <p><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">Python reference</a>: every call, the SQL it understands, and its errors.</p>
+  <p><a href="robotics-quickstart.html">Robot data in Python, C and the shell</a>, with the <a href="robotics-plugins.html">plugins</a> and the <a href="robotics-limits.html">limits</a>.</p>
+  <p><a href="robotics-c-api.html">C API</a>: one header, one library, no Python.</p>
+  <p><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a>, for building it into a native app.</p>
+  <p><a href="internals.html">How a query runs</a>, if you want to change the engine itself.</p>
+  <p>Stuck, or got a wrong answer? <a href="https://github.com/abhisheksreesaila/omxcore/issues">Open an issue</a> with the query and the <code>notes</code>.</p>
+</main>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">Python API</a><a href="llms.txt">For agents</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under the MIT licence. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
+</body>
+</html>

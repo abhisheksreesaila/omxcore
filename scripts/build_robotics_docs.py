@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 HEADER = ROOT / "include" / "omxcore_robot.h"
 CORE_HEADER = ROOT / "include" / "omxcore.h"
-PAGES = sorted(SITE.glob("robotics*.html"))
+PAGES = [SITE / "start.html", *sorted(SITE.glob("robotics*.html"))]
 
 
 def read_combined_header() -> str:

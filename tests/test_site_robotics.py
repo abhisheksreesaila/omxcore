@@ -24,9 +24,17 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "docs" / "site"
 NAMES = ["robotics.html", "robotics-quickstart.html", "robotics-plugins.html", "robotics-c-api.html", "robotics-limits.html"]
 PAGES = [SITE / n for n in NAMES]
+SHOWS_CODE = [SITE / "start.html", *PAGES]            # held to the same rule: every block is a tested file, every link resolves
 
 # every file a page may show, and the test that builds or runs it (that test must name it)
 TESTED = {
+    "examples/start/install.sh": "tests/test_start_examples.py",
+    "examples/start/install_robot.sh": "tests/test_start_examples.py",
+    "examples/start/first_query.py": "tests/test_start_examples.py",
+    "examples/start/output/first_query.py.txt": "tests/test_start_examples.py",
+    "examples/start/agent_prompt.txt": "tests/test_start_examples.py",
+    "examples/robot/first_run.py": "tests/test_start_examples.py",
+    "examples/robot/output/first_run.py.txt": "tests/test_start_examples.py",
     "examples/robot/quickstart.py": "tests/test_robot_examples.py",
     "examples/robot/quickstart.c": "tests/test_robot_examples.py",
     "examples/robot/quickstart.sh": "tests/test_robot_examples.py",
@@ -100,7 +108,7 @@ def test_every_page_exists_and_is_linked():
         assert set(NAMES) - {p.name} <= links, f"{p.name} does not link {sorted(set(NAMES) - {p.name} - links)}"
 
 
-@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+@pytest.mark.parametrize("page", SHOWS_CODE, ids=lambda p: p.name)
 def test_internal_links_and_anchors_resolve(page):
     for href in parse(page).links:
         if re.match(r"^(https?:|mailto:|data:)", href):
@@ -112,7 +120,7 @@ def test_internal_links_and_anchors_resolve(page):
             assert frag in parse(target).ids, f"{page.name} links to {href}: no id {frag!r} there"
 
 
-@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+@pytest.mark.parametrize("page", SHOWS_CODE, ids=lambda p: p.name)
 def test_every_code_block_is_a_tested_file(page):
     pres = parse(page).pres
     assert pres or page.name == "robotics-limits.html", page.name

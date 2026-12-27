@@ -1,35 +1,146 @@
-# omxcore: the APIs, the latest release, install
+# omxcore 1.0: Python reference
 
-The details behind the [README](../README.md). Every Python code sample and every API-table example on this page is run
-by `tests/test_readme_api.py`; the Mojo example by `scripts/mojo_test.sh`. The story, the design choices and why
-omxcore is built for agents: [the story page](https://abhisheksreesaila.github.io/omxcore/story.html).
+Install, and a first run: [Get started](https://omxlabs.tech/omxcore/start.html). For an AI agent:
+[llms.txt](https://omxlabs.tech/omxcore/llms.txt). Every Python example on this page is run by `tests/test_start_examples.py`, top to
+bottom; the Mojo one by `scripts/mojo_test.sh`.
 
-## Two ways in
-
-| | 🐍 **Python package** (`pip install mxframe`, then `import omxcore as mx`) | 🔥 **Mojo API** (`from omxcore import ...`) |
-|---|---|---|
-| For | notebooks, pipelines, SQL | apps and agents compiled in Mojo, e.g. [omxplorer](https://github.com/abhisheksreesaila/mxapp) |
-| Python | Arrow in, Arrow out | **none**: no libpython, links on Linux and macOS (arm64) |
-| Devices | 🟦 CPU · 🟩 GPU · 🟪 auto (a cost model calibrated on your machine) | 🟦 CPU · 🟩 GPU · 🟪 AUTO (GPU when a device copy is attached, CPU fallback with its reason) |
-| Bigger than memory | 💾 streams files, spills big joins to disk (Grace hash join) | 💾 streams Parquet a row group at a time: a 1.6 GB file in 72 MB, with edits and save over it |
-| Data | Parquet, Arrow, SQL | CSV (parallel, typed, import report), Parquet (zstd / snappy), edits, undo, formulas |
-
-
-```mermaid
-flowchart LR
-  F[("📄 CSV · Parquet")]:::io --> T["🗃️ Table / SharedTable"]:::core
-  T --> E["✏️ Frame: edits · undo · merges · formulas"]:::core --> Q["⚡ Query: where · group_by · agg"]:::q
-  T --> Q
-  Q -- AUTO --> C["🟦 CPU kernel, every core"]:::cpu
-  Q -- AUTO --> G["🟩 GPU kernel, DeviceTable"]:::gpu
-  C & G --> R["📊 QueryResult"]:::out
-  classDef io fill:#0ea5e9,stroke:#0369a1,color:#fff
-  classDef core fill:#f97316,stroke:#c2410c,color:#fff
-  classDef q fill:#a855f7,stroke:#7e22ce,color:#fff
-  classDef cpu fill:#2563eb,stroke:#1e40af,color:#fff
-  classDef gpu fill:#16a34a,stroke:#166534,color:#fff
-  classDef out fill:#eab308,stroke:#a16207,color:#000
+```sh
+pip install omxcore              # no dependencies
+pip install "omxcore[robot]"     # robot datasets: adds numpy, pyarrow, huggingface-hub
 ```
+
+| Runs on | Needs | GPU |
+|---|---|---|
+| Linux, x86-64 | glibc 2.35 or newer (Ubuntu 22.04+), a CPU with AVX2 | optional: NVIDIA A100, RTX 30 series or newer |
+| macOS, M-series | macOS 15 or newer | the chip's own |
+
+Python 3.10 or newer. There is no Windows, Intel Mac or Linux on ARM package.
+
+> 0.6.0 and earlier were published as `mxframe`, with a DataFrame API (`LazyFrame`, `col`). 1.0 is a new, smaller package: SQL in, Arrow out.
+
+## SQL over a file
+
+```python
+import omxcore
+
+open("orders.csv", "w").write("region,qty,revenue\nWest,3,12.50\nEast,1,4.00\nWest,5,20.25\nNorth,4,9.99\nEast,7,30.00\n")
+r = omxcore.sql("SELECT region, SUM(qty) AS qty FROM 'orders.csv' GROUP BY region ORDER BY region")
+r.fetchall()       # -> [('East', 8), ('North', 4), ('West', 8)]
+r.columns          # -> ['region', 'qty']
+r.shape            # -> (3, 2)
+r.device           # -> 'cpu'
+```
+
+`omxcore.sql(query, *, tables=None, device="auto", params=None)` runs one query. `tables={"name": table}` names tables for that query.
+
+## A connection
+
+A connection keeps tables between queries. It is safe to use from several threads.
+
+```python
+import polars as pl
+
+conn = omxcore.connect()
+conn.register("orders", omxcore.sql("SELECT * FROM 'orders.csv'"))           # a result, a table or a Parquet path
+conn.register("regions", pl.DataFrame({"region": ["East", "West"], "head": ["Ana", "Bo"]}))
+joined = conn.sql("SELECT head, SUM(revenue) AS total FROM orders JOIN regions ON orders.region = regions.region GROUP BY head ORDER BY head")
+joined.to_pydict()["head"]        # -> ['Ana', 'Bo']
+joined.to_polars().shape          # -> (2, 2)
+```
+
+| Call | What it does |
+|---|---|
+| `register(name, obj, pin=False)` | Name a Parquet file, a result, or a pyarrow, Polars or pandas table. `pin=True` also keeps it on the GPU |
+| `pin(name)`, `unpin(name)`, `is_pinned(name)` | Move a table to the GPU, take it off, ask |
+| `unregister(name)` | Forget a table |
+| `sql(query, device="auto", params=None)` | Run a query |
+| `cancel()` | Stop the running query, from another thread. Ctrl-C does it too |
+
+## Results
+
+| Call | What you get |
+|---|---|
+| `fetchall()`, `fetchone()` | Tuples of Python values. DECIMAL is `Decimal`, exact |
+| `to_pydict()` | A dict of lists |
+| `to_arrow()`, `to_polars()`, `to_pandas()` | That library's table (it has to be installed) |
+| `write_parquet(path)` | A Parquet file |
+| `rows`, `columns`, `shape` | Its size and names |
+| `device` | `"cpu"` or `"gpu"`: where the query ran |
+| `notes` | Text: how the query ran, step by step, and on the last line why that chip |
+
+A result can be registered as a table, and any library that reads Arrow's PyCapsule interface can read it directly.
+
+Also: `read_parquet(path)` reads a file into memory, `scan_parquet(path)` opens one without reading it, and
+`write_parquet(table, path)` writes one.
+
+## CPU or GPU
+
+| `device=` | What happens |
+|---|---|
+| `"auto"` (default) | The GPU when the table is pinned there, big enough to gain from it, and the query can run there. Otherwise the CPU, and `notes` says why |
+| `"cpu"` | Always the CPU |
+| `"gpu"` | The GPU. `NoGPUError` when there isn't one |
+
+`gpu_available()` says whether there is a GPU omxcore can use, and `device_info()` names it.
+[How auto decides](https://omxlabs.tech/omxcore/auto-mode.html).
+
+## The SQL it understands
+
+`SELECT` and `EXPLAIN SELECT`: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, joins (inner, left, semi, anti, `ASOF`), subqueries,
+CTEs, window functions, `CASE`, `COALESCE`, `CAST`, `LIKE`, `COUNT(DISTINCT x)`, dates and intervals. All 22 TPC-H queries run.
+
+Not there:
+- statements that change data: `INSERT`, `CREATE`, `COPY`, `DESCRIBE`;
+- globs and folders as a table: one quoted path is one file;
+- values as parameters: `params=` is for vectors, one for each `?` in `dot(column, ?)`.
+
+## Errors
+
+Every error is an `OmxError`. SQL errors name the line and column.
+
+```python
+try:
+    omxcore.sql("SELECT nope FROM 'orders.csv'")
+except omxcore.ArgError as e:
+    message = str(e)
+message          # -> 'OMX_E_ARG: SQL error at line 1, column 8: column `nope` not found in table `orders.csv`'
+```
+
+| Error | When |
+|---|---|
+| `ArgError` | A wrong query or argument |
+| `FileError`, `FormatError` | A file is missing, or isn't what it says |
+| `NoGPUError` | `device="gpu"` without a GPU |
+| `UnsupportedError` | A type or feature the engine doesn't have |
+| `BudgetError` | It would need more memory than allowed |
+| `ClosedError`, `StateError` | A closed handle, or calls in the wrong order |
+
+## Robot datasets
+
+`omxcore.robot` opens a LeRobot v3 folder, a ROS 2 `.mcap` bag, or a Hugging Face dataset by name. It never changes the source.
+
+```python
+import omxcore.robot as robot
+
+ds = robot.open("lerobot/svla_so100_pickplace")
+ds.sql("SELECT episode_index, length FROM episodes ORDER BY length DESC LIMIT 2").to_pylist()    # -> [{'episode_index': 31, 'length': 575}, {'episode_index': 41, 'length': 475}]
+ds.decode(3, fps=5).shape           # -> (70, 3, 480, 640)
+```
+
+| Call | What it does |
+|---|---|
+| `sql(query)` | SQL over `episodes`, `frames` and `tasks`; a pyarrow Table |
+| `decode(episodes, times=None, fps=None, camera=None, device=None)` | Frames as uint8 `(n, 3, height, width)`. Linux and NVIDIA only |
+| `loader(batch_size=32, ...)` | Training batches of frames, state and action |
+| `embed(model, fps=1)`, `search(like=3, k=5)` | Rank episodes by example, with a model you bring |
+| `export(folder, episodes=[...])` or `ranges=[(episode, start, end)]` | A new LeRobot v3 dataset |
+
+Full examples in Python, C and the shell: [quick starts](https://omxlabs.tech/omxcore/robotics-quickstart.html). Writing a model, reader or
+decoder plugin: [plugins](https://omxlabs.tech/omxcore/robotics-plugins.html). [Limits and error codes](https://omxlabs.tech/omxcore/robotics-limits.html).
+
+## Mojo and C
+
+Native apps link the engine directly, with no Python. From Mojo:
 
 ```mojo
 from omxcore import read_csv, CsvOptions, Query, Frame, col, sum, count, AUTO
@@ -47,85 +158,5 @@ print(Query(f).agg(sum(col("net"))).compute().values(0)[0])     # decimals are e
 
 Runnable as [`mojo/tools/readme_example.mojo`](https://github.com/abhisheksreesaila/omxcore/blob/main/mojo/tools/readme_example.mojo) (checked by `pixi run mojo-test`). Reference: [Mojo API](https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md) · [build switches](https://github.com/abhisheksreesaila/omxcore/blob/main/mojo/README.md) · build the package with `pixi run bash scripts/build_mojo_pkg.sh` → `build/omxcore.mojoc`.
 
-## Latest release: 0.6.0
-
-> These are the release run's numbers, from an older harness. Today's standing against DuckDB (2026-11-12, both machines): [bench/STATUS.md](bench/STATUS.md). Under the current harness DuckDB is ahead on the TPC-H total and omxcore wins most random queries.
-
-The native Mojo CPU executor ([release notes](https://github.com/abhisheksreesaila/omxcore/blob/main/RELEASE_NOTES_0.6.0.md)). All 22 TPC-H queries, query time only (fresh process, data already loaded, no warm-up), every omxcore result equal to DuckDB's:
-
-| Run | omxcore | DuckDB | Polars |
-|---|---|---|---|
-| SF10 | 3.15 s | 5.08 s | 14.40 s |
-| SF1 | 0.47 s | 0.63 s | 1.31 s |
-| SF10 shuffled | 4.97 s | 5.55 s | 15.06 s |
-| SF1 shuffled | 0.61 s | 0.66 s | 1.41 s |
-
-Honestly: Q21 carries the lead. Without it DuckDB is ahead, 2.27 s to 2.41 s at SF10 and 2.79 s to 3.63 s at SF10 shuffled, and DuckDB is faster on 12 of the 22 SF10 queries, mostly join-heavy ones. On seeded random queries over the same tables (geometric mean of DuckDB's time over omxcore's), omxcore is 1.09x at SF10 (50 queries), 0.83x at SF1 (100) and 1.21x at SF1 shuffled (100). [Every query, interactively →](https://abhisheksreesaila.github.io/omxcore/benchmarks.html)
-
-## Install and run
-
-```sh
-pip install "mxframe[runtime,sql]"   # pixi: pixi add --pypi "mxframe[sql]" (MAX comes from conda)
-# 0.6.0 on PyPI imports as `mxframe`; from source (and the next release) both `omxcore` and `mxframe` work
-```
-
-```python
-import omxcore as mx
-
-lf = mx.scan_parquet("lineitem.parquet")
-out = (lf.filter(mx.col("l_quantity") < 24).groupby("l_returnflag")
-         .agg(mx.col("l_extendedprice").sum().alias("revenue"))
-         .sort("l_returnflag").compute(device="cpu"))   # a pyarrow Table
-print(out.to_pandas())
-```
-
-Nothing runs until `.compute()`; then the plan is optimized and executed in one native call. The 0.6.0 numbers above are `device="cpu"`; the default, `device="auto"`, runs the same native executor whenever it decides on the CPU, and `explain(device="auto", costs=True)` says why. On main (F-058, quiet machine) auto took 2.75 s against cpu 2.67 s on all of SF10. Extras: `runtime` (the MAX engine; pixi users get it from conda), `sql` (sqlglot), `polars`. The GPU path is validated on NVIDIA, any GPU from the A100 up (sm_80 and newer: A100, RTX 30 and 40 series, L4, H100, Blackwell; CUDA driver 12.1 or newer; Turing cards such as the T4 are not supported); its kernels ship as sm_80 PTX, which the driver compiles for the GPU it finds. omxcore caps the Mojo runtime's GPU memory pool at 25% on import (`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT`).
-
-## API reference
-
-Examples use `lf` (a `LazyFrame` over columns `id, dept, x, price, name, day`) and `lf2` (`id, region`). Every example below is run by `tests/test_readme_api.py`.
-
-**Sources and running**
-
-| Call | What it does | Example |
-|---|---|---|
-| `mx.scan_parquet(path)` | Lazy Parquet scan (file or directory) | `mx.scan_parquet("t.parquet")` |
-| `mx.LazyFrame(table)` | Wrap a `pyarrow.Table` | `mx.LazyFrame(t)` |
-| `mx.sql(query, **tables)` | SQL over named tables | `mx.sql("SELECT dept, SUM(x) AS s FROM t GROUP BY dept", t=t)` |
-| `.compute(device)` | Run: `"auto"` (default), `"cpu"`, `"gpu"` | `lf.compute(device="cpu")` |
-| `.explain()` | The optimized plan, as text | `lf.filter(col("x") > 2).explain()` |
-
-**LazyFrame**
-
-| Method | What it does | Example |
-|---|---|---|
-| `.filter(expr)` | Keep rows where `expr` is true | `lf.filter(col("x") > 10)` |
-| `.select(*cols)` | Pick or compute columns | `lf.select("id", (col("price") * 2).alias("p2"))` |
-| `.with_columns(*exprs)` | Add or replace columns | `lf.with_columns((col("x") + 1).alias("x1"))` |
-| `.groupby(*keys).agg(*aggs)` | Grouped aggregation | `lf.groupby("dept").agg(col("price").sum().alias("s"))` |
-| `.join(other, on, how)` | `how`: inner, left, semi, anti | `lf.join(lf2, on="id", how="left")` |
-| `.sort(*by, descending)` | Order rows | `lf.sort("price", descending=True)` |
-| `.limit(n)` / `.head(n)` | First n rows | `lf.sort("x").limit(2)` |
-| `.distinct(*subset)` | Unique rows | `lf.select("dept").distinct()` |
-| COUNT(DISTINCT b) per a | distinct, then count | `lf.select("dept", "x").distinct().groupby("dept").agg(col("x").count().alias("n"))` |
-| `.to_pandas()` / `.to_polars()` | Run and convert | `lf.to_pandas()` |
-
-**Expressions**
-
-| Expression | What it does | Example |
-|---|---|---|
-| `col(name)`, `lit(v)` | A column, a constant | `col("price") * lit(1.1)` |
-| `+ - * /`, `== != < <= > >=` | Arithmetic, comparison | `(col("price") - col("x")) > 0` |
-| `& \| ~` | And, or, not | `(col("x") > 2) & ~(col("dept") == "ops")` |
-| `.isin(values)` | Membership | `col("dept").isin(["eng", "hr"])` |
-| `.between(lo, hi)` | Inclusive range | `col("x").between(2, 15)` |
-| `.startswith(s)`, `.contains(s)` | String predicates | `col("name").startswith("al")` |
-| `.str_slice(offset, length)` | Substring | `col("name").str_slice(0, 2)` |
-| `.year()` | Year of a date | `col("day").year()` |
-| `when(cond, then, otherwise)` | Conditional (no `otherwise` is NULL) | `when(col("x") > 10, col("price"), 0.0)` |
-| `.sum() .mean() .min() .max() .count()` | Aggregates (in `.agg`) | `lf.groupby("dept").agg(col("x").mean().alias("m"))` |
-| `.over(*by, order_by)` | Window | `lf.select("id", col("price").sum().over("dept").alias("w"))` |
-| `.rank() .dense_rank() .lag(n) .lead(n) .cum_sum()` | Window functions | `lf.select("id", col("price").cum_sum().over("dept", order_by="id").alias("c"))` |
-| `.alias(name)` | Name the result | `lf.groupby("dept").agg(col("x").sum().alias("total"))` |
-
-SQL covers `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT`, `JOIN … ON` and `CASE WHEN`. Known limits in 0.6.0: SQL `COUNT(DISTINCT …)` isn't supported (use the DataFrame form above), and SQL `HAVING` is dropped without an error.
+C programs use [`include/omxcore.h`](https://github.com/abhisheksreesaila/omxcore/blob/main/include/omxcore.h):
+[C API](https://omxlabs.tech/omxcore/robotics-c-api.html), [guide](c-api.md).

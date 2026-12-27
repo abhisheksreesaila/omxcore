@@ -1,0 +1,3 @@
+[('East', Decimal('34.00')), ('West', Decimal('32.75')), ('North', Decimal('9.99'))]
+cpu
+device: CPU (AUTO: the table has 5 rows, under the 1000000 AUTO runs on the GPU)

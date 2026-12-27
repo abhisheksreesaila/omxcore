@@ -12,6 +12,7 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parent.parent / "docs" / "site"
 REPO = "https://github.com/abhisheksreesaila/omxcore"
 PAGES = [
+    ["start.html", "Get started"],
     ["story.html", "The story"],
     ["engine.html", "Engine"],
     ["gpu-jit.html", "GPU JIT"],
@@ -25,7 +26,7 @@ STORY = [["#journey", "Journey"], ["#mojo", "Why Mojo"], ["#agents", "Agents"], 
 
 FOOT = (f'<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a>'
         f'<a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a>'   # copied in by pages.yml, and by omxlabs/tools/sync_suite.py
-        f'<a href="{REPO}/blob/main/docs/reference.md">API</a><a href="{REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API</a>'
+        f'<a href="{REPO}/blob/main/docs/reference.md">Python API</a><a href="llms.txt">For agents</a><a href="{REPO}/blob/main/docs/omxcore-mojo-api.md">Mojo API</a>'
         f'<a href="{REPO}/blob/main/CHANGELOG.md">Changelog</a><a href="{REPO}">GitHub</a></div>'
         '<p>omxcore is open source under the MIT licence. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>')
 NOSCRIPT = ('<noscript><style>.status { display: none; }</style><p class="read">The charts and tables on this page are drawn by JavaScript. '
@@ -40,7 +41,7 @@ def head(name: str, text: str) -> str:
     note = NOSCRIPT if name != "internals.html" else '<noscript><p class="read">The layer diagram in section 1 is drawn by JavaScript. The rest of the page reads without it.</p></noscript>'
     return (f'<a class="pskip" href="#main">Skip to content</a>\n<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a>'
             f'<nav aria-label="omxcore"><a href="index.html">omxcore</a>{"<a href=" + chr(34) + "engine.html" + chr(34) + ">Docs</a>" if story else ""}<a href="{REPO}">GitHub</a></nav>'
-            '<button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="index.html#try">Try it</a></header>\n'
+            '<button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="start.html">Get started</a></header>\n'
             f'<nav class="ppages" aria-label="{"On this page" if story else "omxcore docs"}">{items}</nav>' + ("\n" + note if needs_js else ""))
 
 

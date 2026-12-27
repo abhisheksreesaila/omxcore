@@ -44,6 +44,14 @@ jobs:
       - name: Twine check
         run: pixi run twine check dist/*.whl
 
+      - name: Install the wheel in an empty environment and run the first example
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          "$RUNNER_TEMP/clean/bin/python" "$GITHUB_WORKSPACE/examples/start/first_query.py" | tee printed.txt
+          diff printed.txt "$GITHUB_WORKSPACE/examples/start/output/first_query.py.txt"
+
       - name: Upload Linux wheel artifact
         uses: actions/upload-artifact@v4
         with:
@@ -75,6 +83,14 @@ jobs:
 
       - name: Twine check
         run: pixi run twine check dist/*.whl
+
+      - name: Install the wheel in an empty environment and run the first example
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          "$RUNNER_TEMP/clean/bin/python" "$GITHUB_WORKSPACE/examples/start/first_query.py" | tee printed.txt
+          diff printed.txt "$GITHUB_WORKSPACE/examples/start/output/first_query.py.txt"
 
       - name: Upload macOS wheel artifact
         uses: actions/upload-artifact@v4

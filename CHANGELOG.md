@@ -7,6 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.0] · 2026-12-27
+
+The first release under the name omxcore: `pip install omxcore`. Everything below that was unreleased since 0.6.0 is in it.
+
+- **A new Python package.** SQL in, Arrow out, over one native library: `omxcore.sql`, `connect`, `register`, `pin`, and `omxcore.robot` for
+  LeRobot v3, ROS 2 `.mcap` and Hugging Face datasets. No required dependencies. The 0.6 DataFrame API (`LazyFrame`, `col`) is not in it; `mxframe` 0.6.0
+  stays on PyPI.
+- **Wheels** for Linux x86-64 (glibc 2.35+) and macOS 15+ on M-series chips, with Modular's runtime libraries inside under their MAX License of
+  21 October 2026 (`THIRD_PARTY_NOTICES.md`). `scripts/check_runtime_license.py` checks the licence before an upload.
+- **Built with Mojo 1.3 / MAX 26.8** (was 1.1 / 26.6). Mojo 1.3 can lose functions when it compiles a shared library in parallel pieces; ours is
+  compiled in one, and `scripts/check_capi_symbols.py` now fails on a library with a missing function.
+- **[Get started](https://omxlabs.tech/omxcore/start.html), a new [Python reference](docs/reference.md), and
+  [llms.txt](https://omxlabs.tech/omxcore/llms.txt) for AI agents.** Tests run every example in them.
+
 ### Added: robot data in the engine (robotics goal, 2026-11-13; ADR 0001, tickets F-224..F-232 in docs/plan.md)
 - **A C interface and embedder plugins (F-230, first slice).** `libomxcore_robot.so` (`pixi run bash scripts/build_robot_capi.sh`; source `mojo/capi/omxcore_robot.mojo`, header `include/omxcore_robot.h`): vector indexes (create, add rows, build, search in three units with filters and exclusions, group vectors) and GPU video decode (open, size, frames into a host buffer, or kept on the GPU for zero-copy readers) as 30 plain C functions over opaque handles, with status codes and a per-thread last-error message; no Python linked. `omxcore.robot.native` is a ctypes layer over it with the torch reference's answers. Models stay outside: the embedder plugin contract (`model_id`, `dim`, `normalized`, `embed_frames`, `embed_text`; `omxcore.robot.plugins.load_embedder`, entry point group `omxcore.embedders`), and EmbeddingGemma moved out of `omxcore.robot` into the example plugin `plugins/embeddinggemma/` (`python -m omxcore.robot embed` uses it). Guide with worked C and Python examples: `docs/c-api.md`.
 - **GPU video decode in the engine, native Mojo (F-226).** `mojo/omxcore/mp4.mojo`: an ISO BMFF demuxer (moov, stsz, stco / co64, stsc, stts, ctts, stss, elst, av1C) giving every sample's byte range, presentation time and keyframe flag; equal to PyAV's packet list on every sample of the LeRobot files tested. `mojo/omxcore/video.mojo`: NVIDIA's hardware decoder (NVDEC) called from Mojo through `libnvcuvid` / `libcuda` (dlopen, typed C function pointers, parser callbacks written in Mojo), AV1 4:2:0 8-bit; decoded pictures go through an NV12 to RGB kernel straight into a device buffer on the engine's own `DeviceContext`. MAX's context is the CUDA primary context, so NVDEC shares it (no copy, no interop), and post-processing runs on MAX's stream. No Python, ffmpeg or torch in the path. Seeks to the keyframe before each requested time and returns the frame whose display interval holds it. RTX 3090: ~2,000-2,200 frames/s at 640x480 sampling one frame every 0.5 s (torchcodec on the same workload: 1,513), 4,340 decoding every frame, ~6,000 at 256x256; per-frame mean difference to PyAV's CPU decode 0.47-0.76 / 255. Malformed or truncated files raise instead of crashing (14 crafted files in `tests/test_robot_frames_native.py`, three review rounds); limits 4,194,304 samples a track, 8192 x 8192 pictures. Linux + NVIDIA only for now; the Mac (VideoToolbox) is a later ticket. Mojo API; not yet in the C interface or SQL.
