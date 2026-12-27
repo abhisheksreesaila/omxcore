@@ -62,6 +62,11 @@ def check_no_python(lib: Path) -> list[str]:
     nm_out = subprocess.check_output(nm_cmd, text=True)
     if re.search(r"\b_?(Py[A-Z_]\w*|KGEN_CompilerRT_Python\w*)", nm_out):
         errors.append("library references Python C API / Mojo Python interop symbols")
+    # Mojo 1.3.0 can lose functions when it compiles a shared library in parallel pieces, and the link still succeeds: they are
+    # left as undefined Mojo symbols, and loading the library fails (build_capi.sh compiles with -j 1 for that).
+    lost = re.findall(r"^\s*U\s+(\S*::.*)$", nm_out, flags=re.M)
+    if lost:
+        errors.append(f"{len(lost)} Mojo functions are missing from the library: " + "; ".join(x[:90] for x in lost[:5]))
     return errors
 
 

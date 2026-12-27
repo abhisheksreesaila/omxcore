@@ -5,7 +5,7 @@ Checks:
   1. Wheel tag (`py3-none-manylinux_2_35_x86_64` or `py3-none-macosx_15_0_arm64`) and size (< 25 MiB)
   2. METADATA: Name == omxcore, Version == 1.0.0, ZERO unconditional Requires-Dist (extras only)
   3. Required files: omxcore/__init__.py, py.typed, robot/py.typed, LICENSE, THIRD_PARTY_NOTICES.md,
-     libomxcore + the 4 Modular Mojo runtime libs (+ libomxmetal.dylib on macOS)
+     libomxcore + the 7 Modular Mojo runtime libs (+ libomxmetal.dylib on macOS)
   4. Linux ELF audit: RPATH/RUNPATH == $ORIGIN on every .so, raw binary string scan for leaked
      .pixi / /home/ / /Users/ / /runner/ / conda-bld paths, zero libpython / libNVPTX deps,
      max GLIBC <= 2.35, max GLIBCXX <= 3.4.30; runs `auditwheel show` if installed and
@@ -39,6 +39,9 @@ RT_BASES = (
     "libAsyncRTMojoBindings",
     "libMSupportGlobals",
     "libAsyncRTRuntimeGlobals",
+    "libLLVMSupport",
+    "libMDriver",
+    "libMDriverCompilation",
 )
 
 
@@ -205,6 +208,10 @@ def main() -> int:
 
         if not any(n.endswith("/licenses/LICENSE") or n.endswith("/LICENSE") for n in names):
             fail("wheel missing LICENSE in dist-info")
+        for text in ("MODULAR_MAX_LICENSE.txt", "MODULAR_THIRD_PARTY_NOTICES.txt"):
+            data = next((zf.read(n) for n in names if n.endswith(f".dist-info/licenses/licenses/{text}")), None)
+            if data != (ROOT / "licenses" / text).read_bytes():
+                fail(f"wheel missing Modular's terms (licenses/{text})")
         if not any("THIRD_PARTY_NOTICES.md" in n for n in names):
             fail("wheel missing THIRD_PARTY_NOTICES.md in dist-info")
 

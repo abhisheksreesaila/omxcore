@@ -195,7 +195,7 @@ def test_callback() raises:
     slow.cancel()
     _ = slow.wait()
     expect(rec[0] == JOB_CANCELLED and rec[1] == 3, "... and with JOB_CANCELLED once the work stopped")
-    rec.free()
+    rec.unsafe_free()
 
 
 def test_drop_cancels_and_frees() raises:
@@ -216,7 +216,7 @@ def test_drop_cancels_and_frees() raises:
     expect(rec[1] == 0, "a dropped handle's callback is skipped")
     var grown = rss_kb() - before
     expect(grown < 40_000, "memory after 300 dropped jobs of 800 KB: grew " + String(grown) + " KB")
-    rec.free()
+    rec.unsafe_free()
 
 
 def test_many_at_once() raises:

@@ -21,16 +21,20 @@ a separate Mojo or CUDA toolkit:
 - `libAsyncRTMojoBindings` (`.so` / `.dylib`)
 - `libMSupportGlobals` (`.so` / `.dylib`)
 - `libAsyncRTRuntimeGlobals` (`.so` / `.dylib`)
+- `libLLVMSupport` (`.so` / `.dylib`)
+- `libMDriver` (`.so` / `.dylib`)
+- `libMDriverCompilation` (`.so` / `.dylib`)
 
-These runtime libraries are © Modular Inc. and are governed by the **Modular MAX License**
-(<https://www.modular.com/legal/max-license>).
+They come unmodified from Mojo 1.3.0 / MAX 26.8.0, apart from their library search path, which is set to the folder they
+sit in. They are © Modular Inc. and stay under the **Modular MAX License, last modified October 21, 2026**. The full text is in
+`licenses/MODULAR_MAX_LICENSE.txt`, and the notices for the open-source code inside them are in
+`licenses/MODULAR_THIRD_PARTY_NOTICES.txt`. Both files are in every wheel (`omxcore-*.dist-info/licenses/`). The MIT License
+above does not cover these libraries.
 
-> **PyPI Distribution Gate:** Public distribution of binary wheels bundling Modular runtime
-> libraries requires building with a Modular release licensed under the Modular MAX License
-> permitting object-code redistribution (Modular MAX 26.7+ / Mojo 1.2+ stable, or written
-> authorization from Modular Inc.). Wheels built with earlier `LicenseRef-Modular-Proprietary`
-> toolchains (e.g., `modular 26.6.0` / `mojo 1.1.0`) are for local verification only and must
-> not be uploaded to public PyPI.
+omxcore is an independent project. It is not a product of Modular, and Modular has not endorsed, approved or validated it.
+
+**PyPI Distribution Gate:** section 1.2 of those terms allows redistribution as part of an application. Mojo 1.1 and 1.2 shipped with older terms, so
+wheels are published only from Mojo 1.3.0 or later; `scripts/check_runtime_license.py` checks that before every upload.
 
 ## Build Provenance Note
 

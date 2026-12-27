@@ -38,5 +38,5 @@ def main() raises:
     for i in range(n):
         expect(seen[i] == 1, "sync_par: task " + String(i) + " read 5e-324 + 0.0 as zero")
     print("denormals ok:", n, "tasks, 3 launchers")
-    vals.free()
-    seen.free()
+    vals.unsafe_free()
+    seen.unsafe_free()

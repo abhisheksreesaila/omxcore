@@ -43,7 +43,7 @@ def run(col0: Int, dtype: Int, col1: Int, n: Int, k: Int64, cmp: Int) raises -> 
                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), 1, Int(dtypes.unsafe_ptr()),
                             0, 1, 0, n, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), 4, False)
     _ = code^, consts^, set_bytes^, set_meta^, tbl^, dtypes^      # Mojo frees at last use: keep them past the call
-    return (rc, out_vals.unsafe_ptr().bitcast[Int64]()[0], out_cnt[0])
+    return (rc, out_vals.unsafe_ptr().unsafe_bitcast[Int64]()[0], out_cnt[0])
 
 
 def run_body(col0: Int, col1: Int, n: Int, k0: Int64, cmp0: Int, k1: Int64, cmp1: Int) raises -> Tuple[Int, Int64, Int64]:
@@ -64,7 +64,7 @@ def run_body(col0: Int, col1: Int, n: Int, k0: Int64, cmp0: Int, k1: Int64, cmp1
                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), 1, Int(dtypes.unsafe_ptr()),
                             0, 1, 0, n, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), 4, False)
     _ = code^, consts^, set_bytes^, set_meta^, tbl^, dtypes^
-    return (rc, out_vals.unsafe_ptr().bitcast[Int64]()[0], out_cnt[0])
+    return (rc, out_vals.unsafe_ptr().unsafe_bitcast[Int64]()[0], out_cnt[0])
 
 
 def main() raises:

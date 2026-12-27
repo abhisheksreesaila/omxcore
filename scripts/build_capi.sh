@@ -67,8 +67,10 @@ else
     EXTRA_LINK_FLAGS=(-Xlinker -headerpad_max_install_names)
   fi
   # -D MXFRAME_NO_CODECS: Parquet decompression runs in Mojo (codec.mojo), so zero external libzstd/libsnappy deps
+  # -j 1: Mojo 1.3.0 compiles a shared library in parallel pieces and can lose functions between them (2026-12-27: five
+  # undefined omxcore:: symbols, and the link still succeeded). One piece loses nothing; the load below proves it.
   # Compile from $root with relative paths so build-host directories (/home/..., /Users/...) do not leak into the binary.
-  (cd "$root" && mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} ${TARGET_CPU_FLAGS[@]+"${TARGET_CPU_FLAGS[@]}"} ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} -D MXFRAME_NO_CODECS mojo/capi/libomxcore.mojo -I build --emit shared-lib -o "$tmp")
+  (cd "$root" && mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} ${TARGET_CPU_FLAGS[@]+"${TARGET_CPU_FLAGS[@]}"} ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} -D MXFRAME_NO_CODECS -j 1 mojo/capi/libomxcore.mojo -I build --emit shared-lib -o "$tmp")
   if [ "$uname_s" = "Linux" ]; then
     patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
   elif [ "$uname_s" = "Darwin" ]; then

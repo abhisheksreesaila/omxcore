@@ -18,7 +18,7 @@ def test_pyproject_metadata_is_zero_dependency_omxcore_v1():
     assert proj["version"] == "1.0.0"
     assert proj["dependencies"] == []
     assert proj["license"] == "MIT"
-    assert set(proj["license-files"]) == {"LICENSE", "THIRD_PARTY_NOTICES.md"}
+    assert set(proj["license-files"]) == {"LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"}
     opt = proj["optional-dependencies"]
     for extra in ("arrow", "polars", "pandas", "robot", "dev"):
         assert extra in opt and len(opt[extra]) > 0
@@ -41,6 +41,9 @@ def test_license_and_third_party_notices_present():
         "libAsyncRTMojoBindings",
         "libMSupportGlobals",
         "libAsyncRTRuntimeGlobals",
+        "libLLVMSupport",
+        "libMDriver",
+        "libMDriverCompilation",
     ):
         assert lib in notices
     assert "PyPI Distribution Gate" in notices
@@ -56,6 +59,21 @@ def test_publish_workflow_is_manual_dispatch_only_and_uses_build_wheel():
     assert "kernels_aot" not in text
     assert "manylinux_2_35_x86_64" in text
     assert "macosx_15_0_arm64" in text
+
+
+def test_licence_gate_passes_here_and_refuses_older_or_edited_terms():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from check_runtime_license import TEXT, problems
+
+    lock, text = (ROOT / "pixi.lock").read_text(), TEXT.read_bytes()
+    assert problems(lock, text, text) == []
+    assert problems(lock.replace("mojo-compiler-1.3.0", "mojo-compiler-1.2.0"), text, None)
+    assert problems(lock.replace("mojo-compiler-1.3.0", "mojo-compiler-1.3.0.dev1"), text, None)
+    assert problems("", text, None)
+    assert problems(lock, text + b"x", None)
+    assert problems(lock, text, text.replace(b"royalty-free", b"paid"))
+    flow = (ROOT / ".github" / "workflows" / "publish.yml").read_text()
+    assert flow.count("python3 scripts/check_runtime_license.py") == 2
 
 
 def test_verify_wheel_passes_on_built_dist_wheel():

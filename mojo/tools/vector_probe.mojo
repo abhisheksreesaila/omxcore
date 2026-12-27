@@ -11,7 +11,7 @@ def read_f32(path: String) raises -> List[Float32]:
     var b = open(path, "r").read_bytes()
     var n = len(b) // 4
     var out = List[Float32](length=n, fill=0)
-    var src = b.unsafe_ptr().bitcast[Float32]()
+    var src = b.unsafe_ptr().unsafe_bitcast[Float32]()
     for i in range(n):
         out[i] = src[i]
     _ = b^
@@ -22,7 +22,7 @@ def read_i64(path: String) raises -> List[Int]:
     var b = open(path, "r").read_bytes()
     var n = len(b) // 8
     var out = List[Int](length=n, fill=0)
-    var src = b.unsafe_ptr().bitcast[Int64]()
+    var src = b.unsafe_ptr().unsafe_bitcast[Int64]()
     for i in range(n):
         out[i] = Int(src[i])
     _ = b^

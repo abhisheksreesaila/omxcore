@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a self-contained omxcore platform wheel (`py3-none-manylinux_2_35_x86_64` on Linux,
-# `py3-none-macosx_15_0_arm64` on macOS arm64) bundling `libomxcore` + the 4 Modular Mojo runtime
+# `py3-none-macosx_15_0_arm64` on macOS arm64) bundling `libomxcore` + the 7 Modular Mojo runtime
 # libraries (plus `libomxmetal.dylib` on macOS) into `omxcore/_libs/` without polluting git.
 #
 # Usage:
@@ -43,12 +43,15 @@ if [ ! -f "$core_lib" ]; then
   exit 1
 fi
 
-# Locate the 4 Modular Mojo runtime libraries in the active conda/pixi environment.
+# Locate the 7 Modular Mojo runtime libraries in the active conda/pixi environment.
 rt_names=(
   "libKGENCompilerRTShared.$ext"
   "libAsyncRTMojoBindings.$ext"
   "libMSupportGlobals.$ext"
   "libAsyncRTRuntimeGlobals.$ext"
+  "libLLVMSupport.$ext"          # these three since Mojo 1.3
+  "libMDriver.$ext"
+  "libMDriverCompilation.$ext"
 )
 
 find_rt_dir() {
@@ -71,11 +74,14 @@ rt_dir="$(find_rt_dir)" || {
   exit 1
 }
 
+python3 "$root/scripts/check_runtime_license.py" --env "$(dirname "$rt_dir")"
+
 stage="$(mktemp -d "${TMPDIR:-/tmp}/omxcore-wheel.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
 mkdir -p "$stage/python/omxcore/_libs" "$out_dir"
 cp "$root/pyproject.toml" "$root/setup.py" "$root/README.md" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$stage/"
+cp -R "$root/licenses" "$stage/"
 [ -f "$root/CHANGELOG.md" ] && cp "$root/CHANGELOG.md" "$stage/"
 cp -R "$root/python/omxcore/." "$stage/python/omxcore/"
 find "$stage/python/omxcore" -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
