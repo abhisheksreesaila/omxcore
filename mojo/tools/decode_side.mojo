@@ -13,7 +13,7 @@ struct Src(DecoderSource):
     def __init__(out self, k: Int):
         self.o = OpenDecoders(max(k, 1))
         self.k = k
-    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+    def open_decoder(mut self, path: String, ctx: DeviceContext[], part: Int = 0) raises -> Pointer[FrameDecoder, MutAnyOrigin]:
         var d = self.o.find(path, part)
         if d:
             return d.value()

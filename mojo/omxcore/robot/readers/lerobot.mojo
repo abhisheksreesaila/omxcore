@@ -32,9 +32,10 @@ snapshot, in its own repo's blob store; the file that was opened is checked agai
 that resolves to `/` is refused.
 
 """
+from ...addr import ptr_at
 from std.os import listdir, stat
 from std.os.path import isdir, isfile, exists, islink, realpath
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.time import perf_counter_ns
 from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
 from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
@@ -97,7 +98,7 @@ def video_relpath(template: String, camera: String, chunk: Int, file: Int) raise
         var field = String(unsafe_from_utf8=t[i + 1:j])
         var name = field
         var width = 0
-        var colon = field.find(":")
+        var colon = field.find(":").or_else(-1)
         if colon >= 0:
             name = String(field[byte=:colon])
             var spec = String(field[byte=colon + 1:])
@@ -109,7 +110,8 @@ def video_relpath(template: String, camera: String, chunk: Int, file: Int) raise
         elif name == "chunk_index" or name == "file_index":
             var v = String(chunk if name == "chunk_index" else file)
             while v.byte_length() < width:
-                v = "0" + v
+                var padded = "0" + v
+                v = padded^
             out += v
         else:
             raise fail(OMX_E_FORMAT, "video_path `" + template + "`: unknown field `" + name + "`")
@@ -219,16 +221,15 @@ def episode_stats(ds: Dataset, names: List[String]) raises -> Table:
                     if h == n:
                         found = True
                 if not found:
-                    close_quietly(f)
+                    close_quietly(f^)
                     return Table.empty()
             var r = read_parquet_exact(rp, keep)
-            close_quietly(f)
+            close_quietly(f^)
             if i == 0:
                 t = r.take_table()
             else:
                 _append_rows(t, r.table, "`" + files[i] + "`")
-        except e:
-            close_quietly(f)
+        except e:                                        # (`f` closes as the error leaves the block above)
             raise reword(e, rp, files[i])
     return t^
 
@@ -253,10 +254,10 @@ def _read_checked(trust: FileTrust, path: String, skip_stats: Bool, keep_task_mi
     var rp = trust.read_path(f, path)
     try:
         var r = _read_one(rp, skip_stats, keep_task_min)
-        close_quietly(f)
+        close_quietly(f^)
         return r^
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise reword(e, rp, path)
 
 
@@ -265,10 +266,10 @@ def _read_cols_checked(trust: FileTrust, path: String, cols: List[String]) raise
     var rp = trust.read_path(f, path)
     try:
         var r = read_parquet(rp, cols)
-        close_quietly(f)
+        close_quietly(f^)
         return r^
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise reword(e, rp, path)
 
 
@@ -277,13 +278,13 @@ def _has_col_checked(trust: FileTrust, path: String, col: String) raises -> Bool
     var rp = trust.read_path(f, path)
     try:
         var cols = parquet_columns(rp)
-        close_quietly(f)
+        close_quietly(f^)
         for c in cols:
             if c == col:
                 return True
         return False
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise reword(e, rp, path)
 
 
@@ -316,15 +317,15 @@ def _check_all(trust: FileTrust, files: List[String]) raises:
         var bad = List[Bool](length=chunks, fill=False)
         var bp = Int(bad.unsafe_ptr())
         var fp = Int(files.unsafe_ptr())
-        var tp = Int(UnsafePointer(to=trust))
+        var tp = Int(Pointer(to=trust))
 
         def some(w: Int) {imm}:
             try:
                 for i in range(n * w // chunks, n * (w + 1) // chunks):
-                    Pointer[FileTrust, MutUntrackedOrigin](unsafe_from_address=tp)[].check(
-                        (Pointer[String, MutUntrackedOrigin](unsafe_from_address=fp) + i)[])
+                    ptr_at[Pointer[FileTrust, MutUntrackedOrigin]](tp)[].check(
+                        (ptr_at[Pointer[String, MutUntrackedOrigin]](fp) + i)[])
             except:
-                (Pointer[Bool, MutUntrackedOrigin](unsafe_from_address=bp) + w)[] = True
+                (ptr_at[Pointer[Bool, MutUntrackedOrigin]](bp) + w)[] = True
 
         start_pool()
         par_n(some, chunks, chunks)
@@ -370,16 +371,16 @@ def _read_all(trust: FileTrust, files: List[String], skip_stats: Bool, keep_task
         var gp = Int(got.unsafe_ptr())
         var ep = Int(errs.unsafe_ptr())
         var fp = Int(files.unsafe_ptr())
-        var tp = Int(UnsafePointer(to=trust))
+        var tp = Int(Pointer(to=trust))
         var first = at
 
         def read_one(i: Int) {imm}:
             try:
-                var r = _read_checked(Pointer[FileTrust, MutUntrackedOrigin](unsafe_from_address=tp)[],
-                                      (Pointer[String, MutUntrackedOrigin](unsafe_from_address=fp) + first + i)[], skip_stats, keep_task_min)
-                (Pointer[Optional[Table], MutUntrackedOrigin](unsafe_from_address=gp) + i)[] = r.take_table()
+                var r = _read_checked(ptr_at[Pointer[FileTrust, MutUntrackedOrigin]](tp)[],
+                                      (ptr_at[Pointer[String, MutUntrackedOrigin]](fp) + first + i)[], skip_stats, keep_task_min)
+                (ptr_at[Pointer[Optional[Table], MutUntrackedOrigin]](gp) + i)[] = r.take_table()
             except e:
-                (Pointer[Optional[Error], MutUntrackedOrigin](unsafe_from_address=ep) + i)[] = e.copy()
+                (ptr_at[Pointer[Optional[Error], MutUntrackedOrigin]](ep) + i)[] = e.copy()
 
         if k == 1:
             read_one(0)
@@ -514,7 +515,7 @@ def _append_video_columns(ds: Dataset, ep: SharedTable, mut fr: Table, pos: List
         if whole:
             ref col = fr.cols[file_c]
             var start = col.row_count()
-            var dst = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=col.begin_dense_i64(n))
+            var dst = ptr_at[Pointer[Int64, MutUntrackedOrigin]](col.begin_dense_i64(n))
             for r in range(n):
                 dst[r] = Int64(code_of[pos[r]])
             col.finish_dense_i64(start, n)
@@ -535,7 +536,7 @@ def _append_video_columns(ds: Dataset, ep: SharedTable, mut fr: Table, pos: List
             if whole:
                 ref col = fr.cols[ts_c]
                 var start = col.row_count()
-                var dst = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=col.begin_dense_i64(n))
+                var dst = ptr_at[Pointer[Float64, MutUntrackedOrigin]](col.begin_dense_i64(n))
                 var src = fr.cols[fts_c].view()
                 for r in range(n):
                     dst[r] = src.get_float(r) + from_ts[pos[r]]
@@ -654,8 +655,8 @@ def _with_episode_tasks(ep: SharedTable, min_task: List[Int64], task_keys: List[
 
 def _lerobot_materialize(ds_addr: Int, mode: Int) raises:
     """F-244: lazy loader callback invoked under Dataset._lazy[].lock. mode 0: episodes.task; mode 1: full frames (+ episodes.task)."""
-    ref ds = Pointer[Dataset, MutAnyOrigin](unsafe_from_address=ds_addr)[]
-    ref lz = Pointer[_LazyState, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=ds._lazy[])))[]
+    ref ds = ptr_at[Pointer[Dataset, MutAnyOrigin]](ds_addr)[]
+    ref lz = ptr_at[Pointer[_LazyState, MutAnyOrigin]](Int(Pointer(to=ds._lazy[])))[]
     var ep = lz.episodes
     var ne = ep.rows()
     if mode == 0:
@@ -794,7 +795,7 @@ def open_lerobot(path: String) raises -> Dataset:
         root = cut
     if not isdir(root):
         raise fail(OMX_E_IO, "`" + root + "` is not a folder (a LeRobot v3 dataset is a folder with meta/ and data/)")
-    var slash = root.rfind("/")
+    var slash = root.rfind("/").or_else(-1)
     var trust = FileTrust(root, String(root[byte=slash + 1:]) if slash >= 0 else root)   # refuses a root of `/`
     var info_path = root + "/meta/info.json"
     if not isfile(info_path):
@@ -803,7 +804,7 @@ def open_lerobot(path: String) raises -> Dataset:
     try:
         var f = trust.open(info_path)
         text = f.read()
-        f.close()
+        f^.close()
     except e:
         raise within(e, "`" + info_path + "`: ")
     var doc = JsonDoc()
@@ -1000,9 +1001,9 @@ def open_lerobot(path: String) raises -> Dataset:
             var r0 = read_parquet(rp0, compact=False)
             swap(fschema_t, r0.table)
             fschema_t = take_rows(fschema_t^.share(), List[Int]())
-        close_quietly(f0)
+        close_quietly(f0^)
     except e:
-        close_quietly(f0)
+        close_quietly(f0^)
         raise reword(e, rp0, data_files[0])
     var fe_c = fschema_t.index("episode_index")
     if fe_c < 0 or fschema_t.kind(fe_c) != INT:
@@ -1021,7 +1022,7 @@ def open_lerobot(path: String) raises -> Dataset:
     ds.frames = fschema
     ds.tasks = tasks^.share()
     var fn_lazy = _lerobot_materialize
-    var loader_addr = UnsafePointer(to=fn_lazy).bitcast[Int]()[]   # lifetime: ok (function pointer read at once)
+    var loader_addr = Pointer(to=fn_lazy).unsafe_bitcast[Int]()[]   # lifetime: ok (function pointer read at once)
     ds._set_lazy(loader_addr, ep_task_ready, fschema, data_files^, data_tpl, task_keys^, task_vals^)
     ds.open_seconds = Float64(perf_counter_ns() - t0) / 1e9
     return ds^

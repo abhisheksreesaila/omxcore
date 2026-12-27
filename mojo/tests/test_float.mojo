@@ -89,7 +89,7 @@ def test_table_float_cells() raises:
     try:
         _ = bad.add_column("w", FLOAT, scale=3)
     except e:
-        raised = String(e).find("a FLOAT's scale is 0") >= 0
+        raised = String(e).find("a FLOAT's scale is 0").or_else(-1) >= 0
     expect(raised, "a FLOAT's scale is 0 or 32")
 
 
@@ -261,13 +261,13 @@ def test_frame_floats() raises:
     try:
         f.set_text(0, 0, "abc")
     except e:
-        raised = String(e).find("column `x`: `abc` isn't a number") >= 0
+        raised = String(e).find("column `x`: `abc` isn't a number").or_else(-1) >= 0
     expect(raised, "unparseable float text is refused, naming the column")
     raised = False
     try:
         f.set_text(0, 0, "1e999")
     except e:
-        raised = String(e).find("past the largest float64") >= 0
+        raised = String(e).find("past the largest float64").or_else(-1) >= 0
     expect(raised, "a float past float64 is refused")
     expect(f.get_float(0, 2) == 15.0 and f.get_float(0, 0) == 3.5 and f.get_float(0, 3) == 0.0, "edited float cells")
     _ = f.formula("m = x * 2 + n / 4 - d")
@@ -492,7 +492,7 @@ def test_sql_floats() raises:
     expect(got == want, "group by a float, ordered: -inf first, NaN after every number, NULL last\n" + got)
     var hashed = False
     for note in r.notes:
-        hashed = hashed or note.find("group: hashed") >= 0
+        hashed = hashed or note.find("group: hashed").or_else(-1) >= 0
     expect(hashed, "a float key is grouped by hashing")
     var forced = PlannerOptions()
     forced.group = GROUP_DENSE
@@ -500,7 +500,7 @@ def test_sql_floats() raises:
     try:
         _ = sql(cat, "SELECT k, count(*) FROM t GROUP BY k", forced)
     except e:
-        raised = String(e).find("is a FLOAT: floats are grouped by hashing, never by a dense range") >= 0
+        raised = String(e).find("is a FLOAT: floats are grouped by hashing, never by a dense range").or_else(-1) >= 0
     expect(raised, "forcing dense groups on a float key is refused, with the reason")
     var c = sql(cat, "SELECT count(*), sum(v * 2 + n), avg(v), min(k), max(k), count(DISTINCT k), median(v) FROM t WHERE v >= 0.5 AND k = k")
     expect(cell(c.table, 0, 0) == "7" and cell(c.table, 1, 0) == "45.5", "v * 2 + n over the seven rows with v >= 0.5 and a key: 17.5 + 28")

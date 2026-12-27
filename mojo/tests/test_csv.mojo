@@ -16,7 +16,7 @@ def write_file(name: String, content: String) raises -> String:
     makedirs(DIR, exist_ok=True)
     var f = open(DIR + name, "w")
     f.write(content)
-    f.close()
+    f^.close()
     return DIR + name
 
 
@@ -26,7 +26,7 @@ def write_with_bom(name: String, content: String) raises -> String:
     bytes.extend(content.as_bytes())
     var f = open(DIR + name, "w")
     f.write_bytes(bytes)
-    f.close()
+    f^.close()
     return DIR + name
 
 
@@ -86,7 +86,7 @@ def test_decimals() raises:
         o2.decimal_columns.append("x")
         _ = read_csv(write_file("dec2e.csv", "x\n123456789012.123456789\n"), o2)
     except e:
-        refused = String(e).find("cannot be read as an exact DECIMAL") >= 0
+        refused = String(e).find("cannot be read as an exact DECIMAL").or_else(-1) >= 0
     expect(refused, "decimal_columns on a value that does not fit int64 raises, naming the column")
     refused = False
     try:
@@ -94,7 +94,7 @@ def test_decimals() raises:
         o3.decimal_columns.append("x")
         _ = read_csv(write_file("dec2f.csv", "x\n1e5\n"), o3)
     except e:
-        refused = String(e).find("cannot be read as an exact DECIMAL") >= 0
+        refused = String(e).find("cannot be read as an exact DECIMAL").or_else(-1) >= 0
     expect(refused, "and on a value that is not a plain number")
     var long = read("dec2b.csv", "x\n0.1234567891\n-1.5\n")
     expect(long.table.kind(0) == FLOAT and long.table.get_float(0, 0) == 0.1234567891 and long.table.get_float(0, 1) == -1.5,

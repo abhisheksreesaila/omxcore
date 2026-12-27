@@ -24,10 +24,10 @@ def main() raises:
     var scap = external_call["snappy_max_compressed_length", Int](n)
     var scomp = unsafe_alloc[UInt8](scap)
     var slen = scap
-    var rc = external_call["snappy_compress", Int32](src, n, scomp, UnsafePointer(to=slen))
+    var rc = external_call["snappy_compress", Int32](src, n, scomp, Pointer(to=slen))
     var sback = unsafe_alloc[UInt8](n)
     var blen = n
-    var rc2 = external_call["snappy_uncompress", Int32](scomp, slen, sback, UnsafePointer(to=blen))
+    var rc2 = external_call["snappy_uncompress", Int32](scomp, slen, sback, Pointer(to=blen))
     var same2 = rc == 0 and rc2 == 0 and blen == n
     for i in range(n):
         if sback[i] != src[i]:

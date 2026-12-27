@@ -14,6 +14,7 @@ dependency) and forward-compatible `sm_80` PTX (runs natively on Ampere RTX 3090
 Blackwell G4). Zero effect on macOS or `-D MXFRAME_NO_GPU` builds.
 """
 
+from .addr import ptr_at
 from std.sys import CompilationTarget, is_defined, stderr
 from std.os import getenv
 from std.ffi import OwnedDLHandle, RTLD, _get_global, external_call
@@ -83,7 +84,7 @@ comptime _FnCuLaunch = def(
 ) thin abi("C") -> Int32
 comptime _FnCuCtxSync = def() thin abi("C") -> Int32
 
-comptime _OPQ = Optional[UnsafePointer[NoneType, MutUntrackedOrigin]]
+comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
 
 # Cache entry (6 Int64s = 48 bytes):
 #   [0]=cu_ctx, [1]=hash, [2]=ptx_len, [3]=ptx_ptr (heap copy for exact match), [4]=cu_mod, [5]=cu_fn
@@ -92,7 +93,7 @@ comptime _ENTRY_WORDS = 6
 # State header (11 Int64s):
 #   [0]=init, [1]=ok, [2]=mutex_ptr, [3]=fn_ctx_cur, [4]=fn_mod_load,
 #   [5]=fn_mod_get_fn, [6]=fn_launch, [7]=fn_ctx_sync, [8]=cache_ptr, [9]=cache_len, [10]=fn_mod_unload
-comptime _StateP = UnsafePointer[Int64, MutUntrackedOrigin]
+comptime _StateP = Pointer[Int64, MutUntrackedOrigin]
 
 
 def _rt_init() -> _OPQ:
@@ -109,7 +110,7 @@ def _rt_init() -> _OPQ:
         cache[i] = 0
     st[2] = Int64(Int(mutex))
     st[8] = Int64(Int(cache))
-    return _OPQ(st.bitcast[NoneType]())
+    return _OPQ(st.unsafe_bitcast[NoneType]())
 
 
 def _rt_keep(p: _OPQ):
@@ -117,7 +118,7 @@ def _rt_keep(p: _OPQ):
 
 
 def _rt_state() -> _StateP:
-    return _get_global["omxcore.cuda_jit.rt", _rt_init, _rt_keep]().value().bitcast[Int64]()
+    return _get_global["omxcore.cuda_jit.rt", _rt_init, _rt_keep]().value().unsafe_bitcast[Int64]()
 
 
 def _lock(st: _StateP):
@@ -144,7 +145,7 @@ def cuda_jit_available() -> Bool:
         try:
             mem.unsafe_write(OwnedDLHandle("libcuda.so.1", RTLD.NOW | RTLD.LOCAL))
         except:
-            mem.free()
+            mem.unsafe_free()
             _unlock(st)
             return False
         var f_ctx = mem[].get_symbol[_FnCuCtxCur]("cuCtxGetCurrent")
@@ -984,8 +985,8 @@ def emit_ptx_agg(
 
 
 def _bytes_equal(a_ptr: Int, b_ptr: Int, n: Int) -> Bool:
-    var pa = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=a_ptr)
-    var pb = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=b_ptr)
+    var pa = ptr_at[Pointer[UInt8, ImmutAnyOrigin]](a_ptr)
+    var pb = ptr_at[Pointer[UInt8, ImmutAnyOrigin]](b_ptr)
     for i in range(n):
         if pa[i] != pb[i]:
             return False
@@ -995,7 +996,7 @@ def _bytes_equal(a_ptr: Int, b_ptr: Int, n: Int) -> Bool:
 def _get_or_compile_ptx(st: _StateP, ptx: String, entry_name: String = "omx_agg") -> Int:
     """Returns cached or newly loaded CUfunction for `(cu_ctx, ptx)`, or 0 on failure."""
     var fn_ctx_addr = Int(st[3])
-    var fn_ctx = UnsafePointer(to=fn_ctx_addr).bitcast[_FnCuCtxCur]()[]   # lifetime: ok (read here)
+    var fn_ctx = Pointer(to=fn_ctx_addr).unsafe_bitcast[_FnCuCtxCur]()[]   # lifetime: ok (read here)
     var ctx_box = List[Int64](length=1, fill=0)
     var rc_c = fn_ctx(Int(ctx_box.unsafe_ptr()))
     var cu_ctx = ctx_box[0]
@@ -1006,11 +1007,11 @@ def _get_or_compile_ptx(st: _StateP, ptx: String, entry_name: String = "omx_agg"
     var h = Int64(_fnv1a_64(ptx))
     var nbytes = ptx.byte_length()
     var ptx_mut = String(ptx)
-    var ptx_slice = ptx_mut.as_c_string_slice()
-    var ptx_addr = Int(ptx_slice.unsafe_ptr())
+    var ptx_slice = ptx_mut.as_c_string_span()
+    var ptx_addr = Int(ptx_slice.ptr())
 
     _lock(st)
-    var cache = UnsafePointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(st[8]))
+    var cache = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(st[8]))
     var clen = Int(st[9])
     for i in range(clen):
         var base = i * _ENTRY_WORDS
@@ -1032,9 +1033,9 @@ def _get_or_compile_ptx(st: _StateP, ptx: String, entry_name: String = "omx_agg"
     var fn_load_addr = Int(st[4])
     var fn_get_addr = Int(st[5])
     var fn_unload_addr = Int(st[10])
-    var fn_load = UnsafePointer(to=fn_load_addr).bitcast[_FnCuModLoad]()[]         # lifetime: ok (read here)
-    var fn_get = UnsafePointer(to=fn_get_addr).bitcast[_FnCuModGetFn]()[]          # lifetime: ok (read here)
-    var fn_unload = UnsafePointer(to=fn_unload_addr).bitcast[_FnCuModUnload]()[]   # lifetime: ok (read here)
+    var fn_load = Pointer(to=fn_load_addr).unsafe_bitcast[_FnCuModLoad]()[]         # lifetime: ok (read here)
+    var fn_get = Pointer(to=fn_get_addr).unsafe_bitcast[_FnCuModGetFn]()[]          # lifetime: ok (read here)
+    var fn_unload = Pointer(to=fn_unload_addr).unsafe_bitcast[_FnCuModUnload]()[]   # lifetime: ok (read here)
     var mod_box = List[Int64](length=1, fill=0)
     var rc_m = fn_load(Int(mod_box.unsafe_ptr()), ptx_addr)
     var cu_mod = mod_box[0]
@@ -1048,7 +1049,7 @@ def _get_or_compile_ptx(st: _StateP, ptx: String, entry_name: String = "omx_agg"
 
     var fn_name = String(entry_name)
     var fn_box = List[Int64](length=1, fill=0)
-    var rc_f = fn_get(Int(fn_box.unsafe_ptr()), Int(cu_mod), Int(fn_name.as_c_string_slice().unsafe_ptr()))
+    var rc_f = fn_get(Int(fn_box.unsafe_ptr()), Int(cu_mod), Int(fn_name.as_c_string_span().ptr()))
     var cu_fn = fn_box[0]
     _ = len(fn_box)
     _ = fn_name.byte_length()
@@ -1139,8 +1140,8 @@ def run_cuda_jit_agg(
 
     var fn_launch_addr = Int(st[6])
     var fn_sync_addr = Int(st[7])
-    var fn_launch = UnsafePointer(to=fn_launch_addr).bitcast[_FnCuLaunch]()[]    # lifetime: ok (read here)
-    var fn_sync = UnsafePointer(to=fn_sync_addr).bitcast[_FnCuCtxSync]()[]       # lifetime: ok (read here)
+    var fn_launch = Pointer(to=fn_launch_addr).unsafe_bitcast[_FnCuLaunch]()[]    # lifetime: ok (read here)
+    var fn_sync = Pointer(to=fn_sync_addr).unsafe_bitcast[_FnCuCtxSync]()[]       # lifetime: ok (read here)
 
     var rc_l = fn_launch(
         cu_fn,
@@ -1809,8 +1810,8 @@ def run_cuda_jit_join_agg(
 
     var fn_launch_addr = Int(st[6])
     var fn_sync_addr = Int(st[7])
-    var fn_launch = UnsafePointer(to=fn_launch_addr).bitcast[_FnCuLaunch]()[]    # lifetime: ok (read here)
-    var fn_sync = UnsafePointer(to=fn_sync_addr).bitcast[_FnCuCtxSync]()[]       # lifetime: ok (read here)
+    var fn_launch = Pointer(to=fn_launch_addr).unsafe_bitcast[_FnCuLaunch]()[]    # lifetime: ok (read here)
+    var fn_sync = Pointer(to=fn_sync_addr).unsafe_bitcast[_FnCuCtxSync]()[]       # lifetime: ok (read here)
 
     var rc_l = fn_launch(
         cu_fn,
@@ -2170,8 +2171,8 @@ def run_cuda_jit_hashed(
 
     var fn_launch_addr = Int(st[6])
     var fn_sync_addr = Int(st[7])
-    var fn_launch = UnsafePointer(to=fn_launch_addr).bitcast[_FnCuLaunch]()[]    # lifetime: ok (read here)
-    var fn_sync = UnsafePointer(to=fn_sync_addr).bitcast[_FnCuCtxSync]()[]       # lifetime: ok (read here)
+    var fn_launch = Pointer(to=fn_launch_addr).unsafe_bitcast[_FnCuLaunch]()[]    # lifetime: ok (read here)
+    var fn_sync = Pointer(to=fn_sync_addr).unsafe_bitcast[_FnCuCtxSync]()[]       # lifetime: ok (read here)
 
     var rc_l = fn_launch(
         cu_fn,

@@ -3,6 +3,7 @@
 # refusal, the facts as JSON, a missing library (OMX_E_IO); the call guard (a plugin without OMX_CAP_THREAD_SAFE is called by
 # one thread at a time: plugin_call_begin holds its mutex), the source-checkout test (needs a .git) and UTF-8 cleaning. Libraries (dlopen, omx_plugin_entry, OMXCORE_PLUGIN_PATH) are
 # tested from C: tests/c/test_robot_plugins.c (tests/test_robot_plugin_registry.py).
+from omxcore.addr import ptr_at
 from std.ffi import external_call
 from std.os import getenv
 from std.memory import Pointer
@@ -21,7 +22,7 @@ def expect(cond: Bool, what: String) raises:
 
 def c_str(s: String) -> Int:
     var p = external_call["calloc", Int](1, s.byte_length() + 1)
-    var d = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var d = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     var src = s.unsafe_ptr()
     for i in range(s.byte_length()):
         d[i] = src[i]
@@ -29,11 +30,11 @@ def c_str(s: String) -> Int:
 
 
 def put(a: Int, v: Int):
-    Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[] = Int64(v)
+    ptr_at[Pointer[Int64, MutUntrackedOrigin]](a)[] = Int64(v)
 
 
 def put32(a: Int, v: Int32):
-    Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=a)[] = v
+    ptr_at[Pointer[Int32, MutUntrackedOrigin]](a)[] = v
 
 
 def descriptor(size: Int, kind: Int32, name: String, version: String, caps: UInt64) -> Int:
@@ -44,7 +45,7 @@ def descriptor(size: Int, kind: Int32, name: String, version: String, caps: UInt
     put32(p + 12, kind)
     put(p + 16, c_str(name))
     put(p + 24, c_str(version) if version.byte_length() > 0 else 0)
-    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + 32)[] = caps
+    ptr_at[Pointer[UInt64, MutUntrackedOrigin]](p + 32)[] = caps
     for off in range(56, 128, 8):
         put(p + off, 4096)          # never called here: the registry only checks the slots are not NULL
     if kind == KIND_EMBEDDER:       # info.plugin / info.plugin_version are strings (F-237's fields), not function slots
@@ -65,14 +66,14 @@ def refused(addr: Int, part: String) raises:
 
 
 def json_at(p: Int) -> String:
-    return String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=p))
+    return String(unsafe_from_utf8_ptr=ptr_at[Pointer[UInt8, ImmutAnyOrigin]](p))
 
 
 def main() raises:
     # built-ins first, header-only
     expect(plugin_count(0) >= 2 and plugin_count(KIND_READER) >= 1 and plugin_count(KIND_DECODER) >= 1, "built-ins")
     var lr = plugin_find(KIND_READER, "lerobot")
-    expect(lr == plugin_at(0, 0) and Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=lr)[] == Int64(HEADER_SIZE), "lerobot first")
+    expect(lr == plugin_at(0, 0) and ptr_at[Pointer[Int64, MutUntrackedOrigin]](lr)[] == Int64(HEADER_SIZE), "lerobot first")
     expect("\"source\": \"builtin\"" in json_at(plugin_info_json(plugin_find(KIND_DECODER, "nvdec"))), "nvdec built in")
     var n0 = plugin_count(0)
 

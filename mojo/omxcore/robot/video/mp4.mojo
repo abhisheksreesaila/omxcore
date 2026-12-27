@@ -19,6 +19,8 @@ cut short inside its media data is refused when it is opened, not when the decod
 
 Checked against PyAV's packet list (pts, size, keyframe) in tests/test_robot_frames_native.py.
 """
+from ...fdio import fd_of
+from ...addr import ptr_at
 from ...mapped import file_seek
 from ..errors import fail, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 from std.collections import List
@@ -244,7 +246,7 @@ def _has(b: List[UInt8], parent: _Box, kind: String) raises -> Bool:
 # ---- the file --------------------------------------------------------------------------------------------------------
 
 def _read_at(mut f: FileHandle, offset: Int, n: Int) raises -> List[UInt8]:
-    if file_seek(f._get_raw_fd(), offset, 0) != offset:
+    if file_seek(fd_of(f), offset, 0) != offset:
         raise fail(OMX_E_FORMAT, "mp4: the file ends inside a box (truncated file)")
     var got = f.read_bytes(n)
     if len(got) != n:
@@ -260,7 +262,7 @@ def _moov_bytes(path: String, mut file_size: Int) raises -> List[UInt8]:
         f = open(path, "r")
     except:
         raise fail(OMX_E_IO, "couldn't open `" + path + "`: no such file, or no permission to read it")
-    var size = file_seek(f._get_raw_fd(), 0, 2)
+    var size = file_seek(fd_of(f), 0, 2)
     file_size = size
     var i = 0
     var seen_ftyp = False
@@ -282,12 +284,12 @@ def _moov_bytes(path: String, mut file_size: Int) raises -> List[UInt8]:
             raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: fragmented MP4 (moof) is not supported yet")
         if kind == "moov":
             var got = _read_at(f, i, n)
-            f.close()
+            f^.close()
             return got^
         if not seen_ftyp and i == 0 and kind != "ftyp":
             raise fail(OMX_E_FORMAT, "`" + path + "` is not an MP4 file (no ftyp box)")
         i += n
-    f.close()
+    f^.close()
     raise fail(OMX_E_FORMAT, "`" + path + "`: no `moov` box (not an MP4 file, or truncated)")
 
 
@@ -684,7 +686,7 @@ def sample_to_annexb(addr: Int, size: Int, nal_length_size: Int, mut out: List[U
     out.clear()
     if size <= 0:
         raise fail(OMX_E_FORMAT, "mp4: an H.264/HEVC sample is empty (corrupt file)")
-    var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr)
+    var src = ptr_at[Pointer[UInt8, MutAnyOrigin]](addr)
     var pos = 0
     while pos < size:
         if size - pos < nal_length_size:

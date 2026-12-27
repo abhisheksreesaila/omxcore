@@ -6,9 +6,10 @@ implementations: persistent `Catalog` connections with per-connection pthread lo
 (`PlannerOptions.device_tables`), lock-free query cancellation (`JobCtl`), Parquet read/write/scan,
 device info, and 128-bit wide integer accessors.
 """
+from omxcore.addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from omxcore.gpu_turn import gpu_turn_down
 from omxcore.arrowc import (
     import_stream as _arrow_import,
@@ -93,7 +94,7 @@ struct _Result(Movable):
                     external_call["free", NoneType](p)
 
 
-comptime _ResP = UnsafePointer[_Result, MutAnyOrigin]
+comptime _ResP = Pointer[_Result, MutAnyOrigin]
 
 
 def _new_result(t: SharedTable, out_handle: Int, device: Int32 = 0, var notes: String = String()):
@@ -128,7 +129,7 @@ def _map_c_device(c_dev: Int, what: String, mut out_dev: Int) -> Int32:
 def _col(r: Int, c: Int, what: String) -> Int32:
     if r == 0:
         return _set_error(OMX_E_HANDLE, what + ": NULL handle")
-    var n = _ResP(unsafe_from_address=r)[].t.columns()
+    var n = ptr_at[_ResP](r)[].t.columns()
     if c < 0 or c >= n:
         return _set_error(OMX_E_ARG, what + ": column " + String(c) + " of " + String(n))
     return OMX_OK
@@ -138,7 +139,7 @@ def _rows_fit(r: Int, c: Int, n: Int, per_row: Int, what: String) -> Int32:
     var rc = _col(r, c, what)
     if rc != OMX_OK:
         return rc
-    var rows = _ResP(unsafe_from_address=r)[].t.rows()
+    var rows = ptr_at[_ResP](r)[].t.rows()
     if n < rows * per_row:
         return _set_error(OMX_E_ARG, what + ": the buffer holds " + String(n) + " values, " + String(rows * per_row) + " needed")
     return OMX_OK
@@ -158,7 +159,7 @@ def _load_query_files(mut cat: Catalog, text: String, what: String, job: JobCtl 
             continue
         if not _readable(f):
             return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading (missing, not a regular file, or no permission)")
-        var dot = f.rfind(".")
+        var dot = f.rfind(".").or_else(-1)
         var ext = lower_ascii(String(f[byte=dot + 1:])) if dot >= 0 else String()
         if ext == "parquet" or ext == "pq":
             try:
@@ -207,14 +208,14 @@ def _result_column_is_wide_impl(r: Int, c: Int) -> Int32:
     var rc = _col(r, c, "omx_result_column_is_wide")
     if rc != OMX_OK:
         return rc
-    return 1 if _ResP(unsafe_from_address=r)[].t.is_wide(c) else 0
+    return 1 if ptr_at[_ResP](r)[].t.is_wide(c) else 0
 
 
 def _result_int64_impl(r: Int, c: Int, dst: Int, n: Int) -> Int32:
     var rc = _rows_fit(r, c, n, 1, "omx_result_int64")
     if rc != OMX_OK:
         return rc
-    ref t = _ResP(unsafe_from_address=r)[].t
+    ref t = ptr_at[_ResP](r)[].t
     var k = t.kind(c)
     if k == FLOAT or k == VECTOR:
         return _set_error(OMX_E_ARG, "omx_result_int64: column `" + t.name(c) + "` is " + String(k) + " (omx_result_float64 / omx_result_vectors)")
@@ -226,7 +227,7 @@ def _result_int64_impl(r: Int, c: Int, dst: Int, n: Int) -> Int32:
         )
     if dst == 0 and t.rows() > 0:
         return _set_error(OMX_E_ARG, "omx_result_int64: dst is NULL")
-    var o = _I64(unsafe_from_address=dst)
+    var o = ptr_at[_I64](dst)
     for i in range(t.rows()):
         o[i] = 0 if t.is_null(c, i) else t.get(c, i)
     return OMX_OK
@@ -236,14 +237,14 @@ def _result_wide_int128_impl(r: Int, c: Int, dst_lo: Int, dst_hi: Int, n: Int) -
     var rc = _rows_fit(r, c, n, 1, "omx_result_wide_int128")
     if rc != OMX_OK:
         return rc
-    ref t = _ResP(unsafe_from_address=r)[].t
+    ref t = ptr_at[_ResP](r)[].t
     var k = t.kind(c)
     if k != INT and k != DECIMAL:
         return _set_error(OMX_E_ARG, "omx_result_wide_int128: column `" + t.name(c) + "` is " + String(k) + ", not INT or DECIMAL")
     if (dst_lo == 0 or dst_hi == 0) and t.rows() > 0:
         return _set_error(OMX_E_ARG, "omx_result_wide_int128: dst_lo and dst_hi must not be NULL")
-    var o_lo = _I64(unsafe_from_address=dst_lo)
-    var o_hi = _I64(unsafe_from_address=dst_hi)
+    var o_lo = ptr_at[_I64](dst_lo)
+    var o_hi = ptr_at[_I64](dst_hi)
     for i in range(t.rows()):
         if t.is_null(c, i):
             o_lo[i] = 0
@@ -264,13 +265,13 @@ struct _Scan(Movable):
         self.scan = scan^
 
 
-comptime _ScanP = UnsafePointer[_Scan, MutAnyOrigin]
+comptime _ScanP = Pointer[_Scan, MutAnyOrigin]
 
 
 def _read_parquet_impl(path: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_read_parquet: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_read_parquet: path is NULL")
     var p = _c_text(path)
@@ -297,7 +298,7 @@ def _write_parquet_impl(r: Int, path: Int) -> Int32:
         return _set_error(OMX_E_ARG, "omx_write_parquet: path is empty")
     _runtime()
     try:
-        write_parquet(p, _ResP(unsafe_from_address=r)[].t)
+        write_parquet(p, ptr_at[_ResP](r)[].t)
         return OMX_OK
     except e:
         return _fail(e, OMX_E_IO, "omx_write_parquet")
@@ -306,7 +307,7 @@ def _write_parquet_impl(r: Int, path: Int) -> Int32:
 def _scan_parquet_impl(path: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_scan_parquet: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_scan_parquet: path is NULL")
     var p = _c_text(path)
@@ -330,13 +331,13 @@ def _scan_free_impl(s: Int):
 def _scan_rows_impl(s: Int) -> Int:
     if s == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_scan_rows: NULL handle"))
-    return _ScanP(unsafe_from_address=s)[].scan.rows()
+    return ptr_at[_ScanP](s)[].scan.rows()
 
 
 def _scan_columns_impl(s: Int) -> Int:
     if s == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_scan_columns: NULL handle"))
-    return _ScanP(unsafe_from_address=s)[].scan.schema.columns()
+    return ptr_at[_ScanP](s)[].scan.schema.columns()
 
 
 # ---- DeviceTable handle --------------------------------------------------------------------------------------------
@@ -349,20 +350,20 @@ struct _DeviceTable(Movable):
         self.dt = dt
 
 
-comptime _DevTableP = UnsafePointer[_DeviceTable, MutAnyOrigin]
+comptime _DevTableP = Pointer[_DeviceTable, MutAnyOrigin]
 
 
 def _device_table_from_result_impl(r: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_device_table_from_result: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if r == 0:
         return _set_error(OMX_E_HANDLE, "omx_device_table_from_result: NULL handle")
     _runtime()
     if not gpu_available():
         return _set_error(OMX_E_NO_GPU, "omx_device_table_from_result: no GPU is available")
     try:
-        var dt = DeviceTable(_ResP(unsafe_from_address=r)[].t)
+        var dt = DeviceTable(ptr_at[_ResP](r)[].t)
         _put_box(_DeviceTable(dt), out_handle)
         return OMX_OK
     except e:
@@ -372,14 +373,14 @@ def _device_table_from_result_impl(r: Int, out_handle: Int) -> Int32:
 def _device_table_from_scan_impl(s: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_device_table_from_scan: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if s == 0:
         return _set_error(OMX_E_HANDLE, "omx_device_table_from_scan: NULL handle")
     _runtime()
     if not gpu_available():
         return _set_error(OMX_E_NO_GPU, "omx_device_table_from_scan: no GPU is available")
     try:
-        var dt = DeviceTable(_ScanP(unsafe_from_address=s)[].scan)
+        var dt = DeviceTable(ptr_at[_ScanP](s)[].scan)
         _put_box(_DeviceTable(dt), out_handle)
         return OMX_OK
     except e:
@@ -393,19 +394,19 @@ def _device_table_free_impl(dt: Int):
 def _device_table_rows_impl(dt: Int) -> Int:
     if dt == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_device_table_rows: NULL handle"))
-    return _DevTableP(unsafe_from_address=dt)[].dt.rows()
+    return ptr_at[_DevTableP](dt)[].dt.rows()
 
 
 def _device_table_bytes_impl(dt: Int) -> Int:
     if dt == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_device_table_bytes: NULL handle"))
-    return _DevTableP(unsafe_from_address=dt)[].dt.bytes()
+    return ptr_at[_DevTableP](dt)[].dt.bytes()
 
 
 def _device_table_is_resident_impl(dt: Int) -> Int32:
     if dt == 0:
         return _set_error(OMX_E_HANDLE, "omx_device_table_is_resident: NULL handle")
-    return 1 if _DevTableP(unsafe_from_address=dt)[].dt.is_resident() else 0
+    return 1 if ptr_at[_DevTableP](dt)[].dt.is_resident() else 0
 
 
 # ---- Connection / Catalog / Pinning / Thread-Safe SQL / Cancel -----------------------------------------------------
@@ -468,7 +469,7 @@ struct _Conn(Movable):
             self.mu = 0
 
 
-comptime _ConnP = UnsafePointer[_Conn, MutAnyOrigin]
+comptime _ConnP = Pointer[_Conn, MutAnyOrigin]
 
 
 def _check_conn_name(c: Int, name: Int, what: String, mut out_name: String) -> Int32:
@@ -485,7 +486,7 @@ def _check_conn_name(c: Int, name: Int, what: String, mut out_name: String) -> I
 def _connect_impl(out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_connect: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     _runtime()
     try:
         var conn = _Conn()
@@ -506,7 +507,7 @@ def _conn_register_result_impl(c: Int, name: Int, r: Int, pin: Int32) -> Int32:
         return rc
     if r == 0:
         return _set_error(OMX_E_HANDLE, "omx_conn_register_result: NULL result handle")
-    var tbl = _ResP(unsafe_from_address=r)[].t
+    var tbl = ptr_at[_ResP](r)[].t
     var opt_dt: Optional[DeviceTable] = None
     if pin != 0:
         _runtime()
@@ -517,9 +518,9 @@ def _conn_register_result_impl(c: Int, name: Int, r: Int, pin: Int32) -> Int32:
         except e:
             return _fail(e, OMX_E_FAILED, "omx_conn_register_result")
     var key = lower_ascii(nm)
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     conn[].cat.add_table(nm, tbl)
     if opt_dt:
         conn[]._set_pin(key, opt_dt.take())
@@ -536,7 +537,7 @@ def _conn_register_scan_impl(c: Int, name: Int, s: Int, pin: Int32) -> Int32:
         return rc
     if s == 0:
         return _set_error(OMX_E_HANDLE, "omx_conn_register_scan: NULL scan handle")
-    var sc = _ScanP(unsafe_from_address=s)[].scan.copy()
+    var sc = ptr_at[_ScanP](s)[].scan.copy()
     var opt_dt: Optional[DeviceTable] = None
     if pin != 0:
         _runtime()
@@ -547,9 +548,9 @@ def _conn_register_scan_impl(c: Int, name: Int, s: Int, pin: Int32) -> Int32:
         except e:
             return _fail(e, OMX_E_FAILED, "omx_conn_register_scan")
     var key = lower_ascii(nm)
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     conn[].cat.add_scan(nm, sc)
     if opt_dt:
         conn[]._set_pin(key, opt_dt.take())
@@ -566,13 +567,13 @@ def _conn_register_device_table_impl(c: Int, name: Int, dt_h: Int) -> Int32:
         return rc
     if dt_h == 0:
         return _set_error(OMX_E_HANDLE, "omx_conn_register_device_table: NULL device table handle")
-    var dt = _DevTableP(unsafe_from_address=dt_h)[].dt
+    var dt = ptr_at[_DevTableP](dt_h)[].dt
     if not dt.is_live():
         return _set_error(OMX_E_STATE, "omx_conn_register_device_table: device table has been released")
     var key = lower_ascii(nm)
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     var sc_opt = dt.parquet_scan()
     if dt.is_scan() and Bool(sc_opt):
         conn[].cat.add_scan(nm, sc_opt.take())
@@ -625,9 +626,9 @@ def _conn_register_parquet_impl(c: Int, name: Int, path: Int, pin: Int32) -> Int
         except e:
             return _fail(e, OMX_E_FAILED, "omx_conn_register_parquet")
     var key = lower_ascii(nm)
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     if use_scan:
         conn[].cat.add_scan(nm, scan_opt.take())
     else:
@@ -678,9 +679,9 @@ def _conn_register_arrow_stream_impl(c: Int, name: Int, stream: Int, pin: Int32)
         except e:
             return _fail(e, OMX_E_FAILED, "omx_conn_register_arrow_stream")
     var key = lower_ascii(nm)
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     conn[].cat.add_table(nm, tbl)
     if opt_dt:
         conn[]._set_pin(key, opt_dt.take())
@@ -691,7 +692,7 @@ def _conn_register_arrow_stream_impl(c: Int, name: Int, stream: Int, pin: Int32)
 
 
 def _conn_unregister_locked(c: Int, nm: String) -> Int32:
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     var key = lower_ascii(nm)
     if not conn[].cat.remove(nm):
         return _set_error(OMX_E_ARG, "omx_conn_unregister: no table `" + nm + "` is registered")
@@ -704,7 +705,7 @@ def _conn_unregister_impl(c: Int, name: Int) -> Int32:
     var rc = _check_conn_name(c, name, "omx_conn_unregister", nm)
     if rc != OMX_OK:
         return rc
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
     var out = _conn_unregister_locked(c, nm)
     _mutex_unlock(mu)
@@ -712,7 +713,7 @@ def _conn_unregister_impl(c: Int, name: Int) -> Int32:
 
 
 def _conn_pin_locked(c: Int, nm: String) -> Int32:
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     var idx = conn[].cat.find(nm)
     if idx < 0:
         return _set_error(OMX_E_ARG, "omx_conn_pin: no table `" + nm + "` is registered")
@@ -741,7 +742,7 @@ def _conn_pin_impl(c: Int, name: Int) -> Int32:
     if rc != OMX_OK:
         return rc
     _runtime()
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
     var out = _conn_pin_locked(c, nm)
     _mutex_unlock(mu)
@@ -749,7 +750,7 @@ def _conn_pin_impl(c: Int, name: Int) -> Int32:
 
 
 def _conn_unpin_locked(c: Int, nm: String) -> Int32:
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     if conn[].cat.find(nm) < 0:
         return _set_error(OMX_E_ARG, "omx_conn_unpin: no table `" + nm + "` is registered")
     conn[]._drop_pin(lower_ascii(nm))
@@ -761,7 +762,7 @@ def _conn_unpin_impl(c: Int, name: Int) -> Int32:
     var rc = _check_conn_name(c, name, "omx_conn_unpin", nm)
     if rc != OMX_OK:
         return rc
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
     var out = _conn_unpin_locked(c, nm)
     _mutex_unlock(mu)
@@ -774,9 +775,9 @@ def _conn_is_pinned_impl(c: Int, name: Int) -> Int32:
     if rc != OMX_OK:
         return rc
     var key = lower_ascii(nm)
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     var pi = conn[]._find_pin(key)
     var pinned: Int32 = 1 if (pi >= 0 and conn[].pin_tables[pi].is_live()) else 0
     _mutex_unlock(mu)
@@ -784,9 +785,9 @@ def _conn_is_pinned_impl(c: Int, name: Int) -> Int32:
 
 
 def _conn_sql_locked(c: Int, text: String, ps: List[List[Float32]], eng_dev: Int, out_handle: Int, what: String) -> Int32:
-    var conn = _ConnP(unsafe_from_address=c)
+    var conn = ptr_at[_ConnP](c)
     var cw = conn[].cancel_words
-    var base = _I64(unsafe_from_address=cw)
+    var base = ptr_at[_I64](cw)
     for i in range(_JOB_WORDS):
         Atomic[Scalar[DType.int64]].store(base + i, Int64(0))
     var job = JobCtl(cw)
@@ -816,7 +817,7 @@ def _conn_sql_locked(c: Int, text: String, ps: List[List[Float32]], eng_dev: Int
 def _conn_sql_impl(c: Int, query: Int, params: Int, param_lens: Int, n_params: Int, c_dev: Int, out_handle: Int, what: String) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, what + ": out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if c == 0:
         return _set_error(OMX_E_HANDLE, what + ": NULL connection handle")
     if query == 0:
@@ -829,8 +830,8 @@ def _conn_sql_impl(c: Int, query: Int, params: Int, param_lens: Int, n_params: I
         return drc
     var ps = List[List[Float32]]()
     var at = 0
-    var lens = _I64(unsafe_from_address=param_lens)
-    var vals = _F32(unsafe_from_address=params)
+    var lens = ptr_at[_I64](param_lens)
+    var vals = ptr_at[_F32](params)
     for i in range(n_params):
         var ln = Int(lens[i])
         if ln < 1 or ln > 65536:
@@ -842,7 +843,7 @@ def _conn_sql_impl(c: Int, query: Int, params: Int, param_lens: Int, n_params: I
         ps.append(v^)
     var text = _c_text(query)
     _runtime()
-    var mu = _ConnP(unsafe_from_address=c)[].mu
+    var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
     var rc = _conn_sql_locked(c, text, ps, eng_dev, out_handle, what)
     _mutex_unlock(mu)
@@ -853,6 +854,6 @@ def _conn_cancel_impl(c: Int):
     """Lock-free atomic cancel signal for an in-flight `omx_conn_sql` / `omx_conn_sql_params` call on `c`."""
     if c == 0:
         return
-    var cw = _ConnP(unsafe_from_address=c)[].cancel_words
+    var cw = ptr_at[_ConnP](c)[].cancel_words
     if cw != 0:
-        Atomic[Scalar[DType.int64]].store(_I64(unsafe_from_address=cw) + W_CANCEL, Int64(CANCEL_ASKED))
+        Atomic[Scalar[DType.int64]].store(ptr_at[_I64](cw) + W_CANCEL, Int64(CANCEL_ASKED))

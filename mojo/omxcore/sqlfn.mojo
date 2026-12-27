@@ -271,7 +271,7 @@ def strpos_of(s: String, sub: String) -> Int:
     """The 1-based character position of the first `sub` in s, 0 when it is not there (1 for the empty string)."""
     if sub.byte_length() == 0:
         return 1
-    var i = s.find(sub)
+    var i = s.find(sub).or_else(-1)
     if i < 0:
         return 0
     return char_count(String(s[byte=0:i])) + 1
@@ -284,7 +284,7 @@ def replace_all(s: String, find: String, repl: String) -> String:
 
 
 @always_inline
-def _find_sub_simd(bp: UnsafePointer[UInt8, _], n: Int, start: Int, np: UnsafePointer[UInt8, _], m: Int) -> Int:
+def _find_sub_simd(bp: Pointer[UInt8, _], n: Int, start: Int, np: Pointer[UInt8, _], m: Int) -> Int:
     """First index i >= start with i + m <= n where bp[i..i+m) == np[0..m), or -1. 16-byte SIMD first+last byte filter."""
     var lim = n - m
     if start > lim:
@@ -297,7 +297,7 @@ def _find_sub_simd(bp: UnsafePointer[UInt8, _], n: Int, start: Int, np: UnsafePo
     var vlast = SIMD[DType.uint8, 16](last)
     var i = start
     while i + 16 <= lim + 1:
-        var eq = bp.load[width=16](i).eq(vfirst) & bp.load[width=16](i + m - 1).eq(vlast)
+        var eq = bp.unsafe_load[width=16](i).eq(vfirst) & bp.unsafe_load[width=16](i + m - 1).eq(vlast)
         if eq.reduce_or():
             for k in range(16):
                 if eq[k]:
@@ -806,7 +806,8 @@ def part_code(name: String) -> Int:
 def pad_left(v: Int, w: Int) -> String:
     var s = String(v)
     while s.byte_length() < w:
-        s = "0" + s
+        var padded = "0" + s
+        s = padded^
     return s
 
 
@@ -817,7 +818,8 @@ def decimal_text(v: Int64, scale: Int) -> String:
     if scale == 0:
         return ("-" if neg else "") + digits
     while digits.byte_length() <= scale:
-        digits = "0" + digits
+        var padded = "0" + digits
+        digits = padded^
     var cut = digits.byte_length() - scale
     return ("-" if neg else "") + String(digits[byte=:cut]) + "." + String(digits[byte=cut:])
 
@@ -898,7 +900,7 @@ struct TFn(Copyable, Movable):
         if self.func == TF_ENDS:
             return w.endswith(self.strs[0])
         if self.func == TF_CONTAINS:
-            return w.find(self.strs[0]) >= 0
+            return w.find(self.strs[0]).or_else(-1) >= 0
         return self.like.matches(w)
 
 

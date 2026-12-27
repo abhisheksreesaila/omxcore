@@ -27,9 +27,11 @@ Why it looks like this:
   no `AsyncRT_Device*` symbol. The device memory hangs off the shared state by address (`_GpuMemory`) for that reason:
   a field of that type would put its destructor, and so the GPU runtime, into every build.
 """
+from .addr import ptr_at
 from std.memory import ArcPointer
 from std.memory.alloc import unsafe_alloc
-from std.sys import is_defined, CompilationTarget, has_apple_gpu_accelerator
+from max.gpu.host.info import default_accelerator
+from std.sys import is_defined, CompilationTarget
 from std.os import getenv, stat
 from std.ffi import external_call
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
@@ -39,8 +41,8 @@ from .vgroups import GroupLayout
 from .kernels._fpenv import par_n, core_count
 from .metal_jit import metal_jit_available, metal_jit_pin_buffers, metal_jit_unpin_buffers
 
-comptime HAS_GPU = (CompilationTarget.is_linux() or (CompilationTarget.is_macos() and has_apple_gpu_accelerator())) and not is_defined["MXFRAME_NO_GPU"]()
-comptime _APPLE_GPU_BUILD = CompilationTarget.is_macos() and has_apple_gpu_accelerator() and not is_defined["MXFRAME_NO_GPU"]()
+comptime HAS_GPU = (CompilationTarget.is_linux() or (CompilationTarget.is_macos() and default_accelerator().is_apple_gpu())) and not is_defined["MXFRAME_NO_GPU"]()
+comptime _APPLE_GPU_BUILD = CompilationTarget.is_macos() and default_accelerator().is_apple_gpu() and not is_defined["MXFRAME_NO_GPU"]()
 comptime NO_GPU_MESSAGE = "no GPU on this build"
 
 
@@ -133,7 +135,7 @@ def gpu_budget_override(device_id: Int = 0) raises -> Int:
     var dflt = -1
     var mine = -1
     for part in raw.split(","):
-        var at = part.find(":")
+        var at = part.find(":").or_else(-1)
         if at >= 0:
             var id: Int
             try:
@@ -148,7 +150,7 @@ def gpu_budget_override(device_id: Int = 0) raises -> Int:
     return mine if mine >= 0 else dflt
 
 
-def gpu_free_bytes(ctx: DeviceContext, held: Int = 0) raises -> Int:
+def gpu_free_bytes(ctx: DeviceContext[], held: Int = 0) raises -> Int:
     """Free memory on the context's device, as the MAX runtime reports it, capped by the test override. A device whose
     runtime does not report memory counts as unlimited. `held` (F-196): bytes omxcore itself keeps on the device (resident
     pieces), which the runtime no longer counts as free but a query that may evict them can use."""
@@ -164,13 +166,13 @@ def gpu_free_bytes(ctx: DeviceContext, held: Int = 0) raises -> Int:
         raise Error(NO_GPU_MESSAGE)
 
 
-def gpu_budget(ctx: DeviceContext, held: Int = 0) raises -> Int:
+def gpu_budget(ctx: DeviceContext[], held: Int = 0) raises -> Int:
     """What one query may hold on the device at once: GPU_USABLE_PERCENT of `gpu_free_bytes`."""
     var free = gpu_free_bytes(ctx, held)
     return free // 100 * GPU_USABLE_PERCENT
 
 
-def gpu_capacity(ctx: DeviceContext) raises -> Int:
+def gpu_capacity(ctx: DeviceContext[]) raises -> Int:
     """What a query could take on this device if nothing else were using it: GPU_USABLE_PERCENT of the runtime's total, capped
     by the override. `gpu_budget` is what is free now; a query that does not fit even this can never run on this GPU."""
     comptime if HAS_GPU:
@@ -227,7 +229,7 @@ def _col_minmax(src_addr: Int, n: Int) -> Tuple[Int64, Int64]:
     """Exact [min, max] across all `n` int64 values of a host column (parallelized for large tables)."""
     if n <= 0:
         return (Int64(0), Int64(0))
-    var src = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+    var src = ptr_at[Pointer[Int64, MutAnyOrigin]](src_addr)
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
         var lo = src[0]
@@ -250,7 +252,7 @@ def _col_minmax(src_addr: Int, n: Int) -> Tuple[Int64, Int64]:
         var i1 = min(n, i0 + chunk)
         if i0 >= i1:
             return
-        var p = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
+        var p = ptr_at[Pointer[Int64, MutAnyOrigin]](src_addr)
         var lo = p[i0]
         var hi = lo
         for i in range(i0 + 1, i1):
@@ -259,8 +261,8 @@ def _col_minmax(src_addr: Int, n: Int) -> Tuple[Int64, Int64]:
                 lo = v
             if v > hi:
                 hi = v
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=los_a)[w] = lo
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=his_a)[w] = hi
+        ptr_at[Pointer[Int64, MutAnyOrigin]](los_a)[w] = lo
+        ptr_at[Pointer[Int64, MutAnyOrigin]](his_a)[w] = hi
 
     par_n(worker, nw, nw)
     var lo = Int64.MAX
@@ -278,8 +280,8 @@ def _col_minmax(src_addr: Int, n: Int) -> Tuple[Int64, Int64]:
 def _pack_u8(src_addr: Int, dst_addr: Int, n: Int):
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, MutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         for i in range(n):
             d[i] = UInt8(s[i])
         return
@@ -288,8 +290,8 @@ def _pack_u8(src_addr: Int, dst_addr: Int, n: Int):
     def worker(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, MutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         for i in range(i0, i1):
             d[i] = UInt8(s[i])
 
@@ -299,8 +301,8 @@ def _pack_u8(src_addr: Int, dst_addr: Int, n: Int):
 def _pack_i32(src_addr: Int, dst_addr: Int, n: Int):
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, MutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[Int32, MutAnyOrigin]](dst_addr)
         for i in range(n):
             d[i] = Int32(s[i])
         return
@@ -309,8 +311,8 @@ def _pack_i32(src_addr: Int, dst_addr: Int, n: Int):
     def worker(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, MutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[Int32, MutAnyOrigin]](dst_addr)
         for i in range(i0, i1):
             d[i] = Int32(s[i])
 
@@ -321,8 +323,8 @@ def _pack_u8_checked(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
     """W6.2: packs Int64 -> UInt8, returning False if any value lies outside [0, 255]."""
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         var bad = False
         for i in range(n):
             var v = s[i]
@@ -337,15 +339,15 @@ def _pack_u8_checked(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
     def worker(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         var bad = Int64(0)
         for i in range(i0, i1):
             var v = s[i]
             if v < 0 or v > 255:
                 bad = 1
             d[i] = UInt8(v)
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+        ptr_at[Pointer[Int64, MutAnyOrigin]](bads_a)[w] = bad
 
     par_n(worker, nw, nw)
     var ok = True
@@ -360,8 +362,8 @@ def _pack_i32_checked(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
     """W6.2: packs Int64 -> Int32, returning False if any value lies outside [-2^31, 2^31-1]."""
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[Int32, MutAnyOrigin]](dst_addr)
         var bad = False
         for i in range(n):
             var v = s[i]
@@ -376,15 +378,15 @@ def _pack_i32_checked(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
     def worker(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[Int32, MutAnyOrigin]](dst_addr)
         var bad = Int64(0)
         for i in range(i0, i1):
             var v = s[i]
             if v < -2147483648 or v > 2147483647:
                 bad = 1
             d[i] = Int32(v)
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+        ptr_at[Pointer[Int64, MutAnyOrigin]](bads_a)[w] = bad
 
     par_n(worker, nw, nw)
     var ok = True
@@ -421,7 +423,7 @@ def _concat_valid_rg(src_valid_addr: Int, nr: Int, row0: Int, mut tail_byte: UIn
         else:
             tail_byte = 0
         return full_bytes
-    var src = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=src_valid_addr)
+    var src = ptr_at[Pointer[UInt8, ImmutAnyOrigin]](src_valid_addr)
     if bit_off == 0:
         for b in range(full_bytes):
             dst.append(src[b])
@@ -458,17 +460,17 @@ def _decode_rg_batch(scan: ParquetScan, cols: List[Int], g0: Int, count: Int) ra
     var errs = List[String](length=count, fill=String())
     var out_a = Int(out.unsafe_ptr())
     var errs_a = Int(errs.unsafe_ptr())
-    var sc_a = Int(UnsafePointer(to=scan))
-    var cols_a = Int(UnsafePointer(to=cols))
+    var sc_a = Int(Pointer(to=scan))
+    var cols_a = Int(Pointer(to=cols))
 
     def worker(k: Int) {imm}:
-        ref sc = UnsafePointer[ParquetScan, ImmutAnyOrigin](unsafe_from_address=sc_a)[]
-        ref cl = UnsafePointer[List[Int], ImmutAnyOrigin](unsafe_from_address=cols_a)[]
+        ref sc = ptr_at[Pointer[ParquetScan, ImmutAnyOrigin]](sc_a)[]
+        ref cl = ptr_at[Pointer[List[Int], ImmutAnyOrigin]](cols_a)[]
         try:
             var tbl = sc.read_group(g0 + k, cl).share()
-            UnsafePointer[SharedTable, MutAnyOrigin](unsafe_from_address=out_a)[k] = tbl
+            ptr_at[Pointer[SharedTable, MutAnyOrigin]](out_a)[k] = tbl
         except e:
-            UnsafePointer[String, MutAnyOrigin](unsafe_from_address=errs_a)[k] = String(e)
+            ptr_at[Pointer[String, MutAnyOrigin]](errs_a)[k] = String(e)
 
     par_n(worker, count, min(count, max(core_count(), 1)))
     for k in range(count):
@@ -480,7 +482,7 @@ def _decode_rg_batch(scan: ParquetScan, cols: List[Int], g0: Int, count: Int) ra
 
 struct _GpuMemory(Movable):
     """What lives on the device. Built and used only inside `comptime if HAS_GPU`."""
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var data: List[DeviceBuffer[DType.int64]]
     var data_i32: List[DeviceBuffer[DType.int32]]     # Wave 4B: compact 4-byte integer columns
     var data_u8: List[DeviceBuffer[DType.uint8]]      # Wave 4B: compact 1-byte unsigned integer columns
@@ -489,7 +491,7 @@ struct _GpuMemory(Movable):
     var grp_cols: List[Int]                          # F-225 review: columns whose group layout (vgroups.mojo) is on the device ...
     var grp: List[DeviceBuffer[DType.int32]]         # ... three buffers each: ids, order, offs
 
-    def __init__(out self, var ctx: DeviceContext):
+    def __init__(out self, var ctx: DeviceContext[]):
         self.ctx = ctx^
         self.data = List[DeviceBuffer[DType.int64]]()
         self.data_i32 = List[DeviceBuffer[DType.int32]]()
@@ -505,7 +507,7 @@ struct _Resident(Movable):
     used out first when the budget is full, and the second stream that uploads the next piece while the first runs. Built
     and used only inside `comptime if HAS_GPU`. One entry is one device buffer: a piece's values of one column, or its
     validity bitmap, keyed by (first row, rows, column * 2 + 1 for a bitmap)."""
-    var ctx: DeviceContext                           # a second DeviceContext on the same device: its own stream, so copies and a kernel overlap
+    var ctx: DeviceContext[]                           # a second DeviceContext on the same device: its own stream, so copies and a kernel overlap
     var r0: List[Int]
     var rows: List[Int]
     var key: List[Int]
@@ -516,7 +518,7 @@ struct _Resident(Movable):
     var uploads: Int                                 # buffers copied up since the table was made (a test counts them)
     var stage: Int
 
-    def __init__(out self, var ctx: DeviceContext):
+    def __init__(out self, var ctx: DeviceContext[]):
         self.ctx = ctx^
         self.r0 = List[Int]()
         self.rows = List[Int]()
@@ -608,18 +610,18 @@ struct _DeviceState(Movable):
                 metal_jit_unpin_buffers(self.metal_pin)
                 self.metal_pin = 0
             if self.res != 0:
-                var r = UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=self.res)
+                var r = ptr_at[Pointer[_Resident, MutAnyOrigin]](self.res)
                 try:
                     r[].ctx.synchronize()
                 except:
                     pass
-                _ = r.take_pointee()
-                r.free()
+                _ = r.unsafe_take_pointee()
+                r.unsafe_free()
                 self.res = 0
             if self.gpu != 0:
-                var p = UnsafePointer[_GpuMemory, MutAnyOrigin](unsafe_from_address=self.gpu)
-                _ = p.take_pointee()
-                p.free()
+                var p = ptr_at[Pointer[_GpuMemory, MutAnyOrigin]](self.gpu)
+                _ = p.unsafe_take_pointee()
+                p.unsafe_free()
                 self.gpu = 0
 
     def __del__(deinit self):
@@ -641,7 +643,7 @@ struct DeviceTable(ImplicitlyCopyable):
         else:
             raise Error(NO_GPU_MESSAGE)
 
-    def __init__(out self, table: SharedTable, ctx: DeviceContext, compact: Int = -1) raises:
+    def __init__(out self, table: SharedTable, ctx: DeviceContext[], compact: Int = -1) raises:
         """Uploads `table` on the app's `DeviceContext`: the app's buffers and these share one device. F-189: a table
         that does not fit the GPU budget (`gpu_budget`) is not uploaded: the handle holds the context and no device copy
         (`is_resident()` is False, `bytes()` 0), `compute(GPU)` then uploads row ranges that fit, one after the other,
@@ -720,7 +722,7 @@ struct DeviceTable(ImplicitlyCopyable):
                     if dt == COL_DT_U8 and n > 0:
                         var buf = ctx.enqueue_create_buffer[DType.uint8](n)
                         if cv.dtype == COL_DT_U8:
-                            ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=cv.addr))
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](cv.addr))
                         else:
                             var h_u8 = List[UInt8](unsafe_uninit_length=n)
                             _pack_u8(cv.addr, Int(h_u8.unsafe_ptr()), n)
@@ -733,7 +735,7 @@ struct DeviceTable(ImplicitlyCopyable):
                     elif dt == COL_DT_I32 and n > 0:
                         var buf = ctx.enqueue_create_buffer[DType.int32](n)
                         if cv.dtype == COL_DT_I32:
-                            ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=cv.addr))
+                            ctx.enqueue_copy(dst_buf=buf, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](cv.addr))
                         else:
                             var h_i32 = List[Int32](unsafe_uninit_length=n)
                             _pack_i32(cv.addr, Int(h_i32.unsafe_ptr()), n)
@@ -747,7 +749,7 @@ struct DeviceTable(ImplicitlyCopyable):
                         var buf = ctx.enqueue_create_buffer[DType.int64](max(n, 1))
                         if n > 0:                            # an empty column has no host memory to copy from
                             if cv.elem_bytes() == 8:
-                                ctx.enqueue_copy(dst_buf=buf, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr))
+                                ctx.enqueue_copy(dst_buf=buf, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](cv.addr))
                             else:
                                 var h_i64 = cv.to_i64_list()
                                 ctx.enqueue_copy(dst_buf=buf, src_ptr=h_i64.unsafe_ptr())
@@ -806,7 +808,7 @@ struct DeviceTable(ImplicitlyCopyable):
         else:
             raise Error(NO_GPU_MESSAGE)
 
-    def __init__(out self, scan: ParquetScan, ctx: DeviceContext, compact: Int = -1) raises:
+    def __init__(out self, scan: ParquetScan, ctx: DeviceContext[], compact: Int = -1) raises:
         """W6.2: streams `scan` directly into a compact `DeviceTable` on `ctx` with upfront width selection
         (no widen-on-overflow) and bounded host staging RAM (~256-384 MiB even for 1B+ rows)."""
         comptime if HAS_GPU:
@@ -964,8 +966,8 @@ struct DeviceTable(ImplicitlyCopyable):
                                     if cv.dtype == COL_DT_U8:
                                         _ = external_call["memcpy", Int](hb_a + off, cv.addr, nr)
                                     elif cv.dtype == COL_DT_I32:
-                                        var sp = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=cv.addr)
-                                        var dp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=hb_a + off)
+                                        var sp = ptr_at[Pointer[Int32, ImmutAnyOrigin]](cv.addr)
+                                        var dp = ptr_at[Pointer[UInt8, MutAnyOrigin]](hb_a + off)
                                         for i in range(nr):
                                             var v = sp[i]
                                             if v < 0 or v > 255:
@@ -989,8 +991,8 @@ struct DeviceTable(ImplicitlyCopyable):
                                     if cv.dtype == COL_DT_I32:
                                         _ = external_call["memcpy", Int](hb_a + 4 * off, cv.addr, nr * 4)
                                     elif cv.dtype == COL_DT_U8:
-                                        var sp = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=cv.addr)
-                                        var dp = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=hb_a + 4 * off)
+                                        var sp = ptr_at[Pointer[UInt8, ImmutAnyOrigin]](cv.addr)
+                                        var dp = ptr_at[Pointer[Int32, MutAnyOrigin]](hb_a + 4 * off)
                                         for i in range(nr):
                                             dp[i] = Int32(sp[i])
                                     else:
@@ -1102,11 +1104,11 @@ struct DeviceTable(ImplicitlyCopyable):
         else:
             raise Error(NO_GPU_MESSAGE)
 
-    def context(self) raises -> DeviceContext:
+    def context(self) raises -> DeviceContext[]:
         comptime if HAS_GPU:
             if self._s[].gpu == 0:
                 raise Error("the DeviceTable was released")
-            return UnsafePointer[_GpuMemory, MutAnyOrigin](unsafe_from_address=self._s[].gpu)[].ctx.copy()
+            return ptr_at[Pointer[_GpuMemory, MutAnyOrigin]](self._s[].gpu)[].ctx.copy()
         else:
             raise Error(NO_GPU_MESSAGE)
 
@@ -1141,21 +1143,21 @@ struct DeviceTable(ImplicitlyCopyable):
         the handle was made. A query that finds its pieces still resident adds none for them."""
         comptime if HAS_GPU:
             if self._s[].res != 0:
-                return UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=self._s[].res)[].uploads
+                return ptr_at[Pointer[_Resident, MutAnyOrigin]](self._s[].res)[].uploads
         return 0
 
     def piece_buffers(self) -> Int:
         """F-196: device buffers of pieces kept between queries now."""
         comptime if HAS_GPU:
             if self._s[].res != 0:
-                return len(UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=self._s[].res)[].key)
+                return len(ptr_at[Pointer[_Resident, MutAnyOrigin]](self._s[].res)[].key)
         return 0
 
     def piece_bytes(self) -> Int:
         """F-196: device bytes of those buffers (never more than the GPU budget less the query's own buffers)."""
         comptime if HAS_GPU:
             if self._s[].res != 0:
-                return UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=self._s[].res)[].held
+                return ptr_at[Pointer[_Resident, MutAnyOrigin]](self._s[].res)[].held
         return 0
 
     def oom_free(self) -> Int:
@@ -1231,7 +1233,7 @@ struct DeviceTable(ImplicitlyCopyable):
         comptime if HAS_GPU:
             if not self.is_resident() or self._s[].gpu == 0:
                 raise Error("the DeviceTable is not resident")
-            var mem = UnsafePointer[_GpuMemory, MutAnyOrigin](unsafe_from_address=self._s[].gpu)
+            var mem = ptr_at[Pointer[_GpuMemory, MutAnyOrigin]](self._s[].gpu)
             for i in range(len(mem[].grp_cols)):
                 if mem[].grp_cols[i] == c:
                     return (Int(mem[].grp[3 * i].unsafe_ptr()), Int(mem[].grp[3 * i + 1].unsafe_ptr()), Int(mem[].grp[3 * i + 2].unsafe_ptr()))
@@ -1240,7 +1242,7 @@ struct DeviceTable(ImplicitlyCopyable):
             for j in range(3):
                 var b = mem[].ctx.enqueue_create_buffer[DType.int32](max(sizes[j], 1))
                 if sizes[j] > 0:
-                    mem[].ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=lists[j]))
+                    mem[].ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](lists[j]))
                 mem[].grp.append(b^)
             mem[].ctx.synchronize()
             mem[].grp_cols.append(c)
@@ -1258,7 +1260,7 @@ struct DeviceTable(ImplicitlyCopyable):
                 raise Error("column " + String(c) + " has no vectors on the device")
             var n = len(self._s[].table._table[].cols[c].vecs)
             out.resize(n, 0)
-            var mem = UnsafePointer[_GpuMemory, MutAnyOrigin](unsafe_from_address=self._s[].gpu)
+            var mem = ptr_at[Pointer[_GpuMemory, MutAnyOrigin]](self._s[].gpu)
             for i in range(len(mem[].vecs)):
                 if Int(mem[].vecs[i].unsafe_ptr()) == a:
                     mem[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=mem[].vecs[i])
@@ -1287,7 +1289,7 @@ struct _ScanDevice(Movable):
     that every decoded row group is copied into in turn, grown when a group is bigger than the last, never freed between
     groups (an allocation and free of the group's columns cost about as much as the copy). Built and used only inside
     `comptime if HAS_GPU`."""
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var data: List[DeviceBuffer[DType.int64]]
     var data_cap: List[Int]
     var valid: List[DeviceBuffer[DType.uint8]]
@@ -1297,7 +1299,7 @@ struct _ScanDevice(Movable):
     var host: List[List[HostBuffer[DType.int64]]]    # two sets of pinned host buffers, one per column: a decoded row group
     var host_cap: List[List[Int]]                    #   is written into one set while the other is copied to the device
 
-    def __init__(out self, var ctx: DeviceContext):
+    def __init__(out self, var ctx: DeviceContext[]):
         self.ctx = ctx^
         self.data = List[DeviceBuffer[DType.int64]]()
         self.data_cap = List[Int]()
@@ -1326,7 +1328,7 @@ def _new_context() raises -> Int:
         return 0
 
 
-def _context_on(ctx: DeviceContext) -> Int:
+def _context_on(ctx: DeviceContext[]) -> Int:
     """The same, on the caller's `DeviceContext` (F-189: a table's row ranges are staged on the app's device)."""
     comptime if HAS_GPU:
         var mem = unsafe_alloc[_ScanDevice](1)
@@ -1339,7 +1341,7 @@ def _context_on(ctx: DeviceContext) -> Int:
 def _free_context(addr: Int):
     comptime if HAS_GPU:
         if addr != 0:
-            var p = UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)
+            var p = ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)
             try:
                 p[].ctx.synchronize()                    # nothing in flight when the buffers go
             except:
@@ -1347,13 +1349,13 @@ def _free_context(addr: Int):
             p[].host = List[List[HostBuffer[DType.int64]]]()       # the buffers first, then the context they hang off
             p[].data = List[DeviceBuffer[DType.int64]]()
             p[].valid = List[DeviceBuffer[DType.uint8]]()
-            _ = p.take_pointee()
-            p.free()
+            _ = p.unsafe_take_pointee()
+            p.unsafe_free()
 
 
-def _scan_context(addr: Int) raises -> DeviceContext:
+def _scan_context(addr: Int) raises -> DeviceContext[]:
     comptime if HAS_GPU:
-        return UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)[].ctx.copy()
+        return ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)[].ctx.copy()
     else:
         raise Error(NO_GPU_MESSAGE)
 
@@ -1364,7 +1366,7 @@ def _pinned_prepare(addr: Int, which: Int, ncols: Int, rows: Int) raises -> List
     (`ParquetScan.read_group_into`) and copied to the device from there, at the bus's full speed and without a host copy."""
     var out = List[Int]()
     comptime if HAS_GPU:
-        ref m = UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)[]
+        ref m = ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)[]
         for c in range(ncols):
             if c >= len(m.host[which]):
                 m.host[which].append(m.ctx.enqueue_create_host_buffer[DType.int64](max(rows, 1)))
@@ -1382,7 +1384,7 @@ def _stage_load(addr: Int, table: SharedTable, ext: List[Int] = List[Int](), row
     growing them when the table has more rows than any before, and waits for the copies: the host columns may change after
     this returns. `_stage_data` / `_stage_valid` then give the device addresses."""
     comptime if HAS_GPU:
-        ref m = UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)[]
+        ref m = ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)[]
         var n = table.rows() if rows < 0 else rows           # (ext: the values are in the caller's buffers, the table has none)
         m.data_addr = List[Int]()
         m.valid_addr = List[Int]()
@@ -1399,12 +1401,12 @@ def _stage_load(addr: Int, table: SharedTable, ext: List[Int] = List[Int](), row
             if n > 0:
                 if len(ext) > 0:
                     var dst = m.data[c].create_sub_buffer[DType.int64](0, n)           # (a copy moves the whole buffer it is given: only n elements)
-                    m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ext[c]))
+                    m.ctx.enqueue_copy(dst_buf=dst, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](ext[c]))
                 else:
                     var dst = m.data[c].create_sub_buffer[DType.int64](0, n)
                     var cv = table.col_view(c)
                     if cv.elem_bytes() == 8:
-                        m.ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr))
+                        m.ctx.enqueue_copy(dst_buf=dst, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](cv.addr))
                     else:
                         var w = cv.to_i64_list()
                         m.ctx.enqueue_copy(dst_buf=dst, src_ptr=w.unsafe_ptr())
@@ -1432,7 +1434,7 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
     `ext`: the values are in these host buffers, not in the table (a scan's decoded row group). The bitmap goes up with 8 spare
     zero bytes after it (a kernel may read a word past the last row). `_stage_data` / `_stage_valid` give the addresses."""
     comptime if HAS_GPU:
-        ref m = UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)[]
+        ref m = ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)[]
         m.data_addr = List[Int]()
         m.valid_addr = List[Int]()
         var hosts = List[List[UInt8]]()                  # (kept to the end: the copies read them until the wait)
@@ -1449,11 +1451,11 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
                     m.data_cap[c] = rows
                 if len(ext) > 0:
                     var src = ext[c] + 8 * r0
-                    m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=src))
+                    m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](src))
                 else:
                     var cv = table.col_view(c)
                     if cv.elem_bytes() == 8:
-                        m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cv.addr + 8 * r0))
+                        m.ctx.enqueue_copy(dst_buf=m.data[c], src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](cv.addr + 8 * r0))
                     else:
                         var w = List[Int64](unsafe_uninit_length=rows)
                         cv.copy_range_to_i64(r0, rows, Int(w.unsafe_ptr()))
@@ -1483,14 +1485,14 @@ def _stage_range(addr: Int, table: SharedTable, data_used: List[Bool], valid_use
 
 def _stage_data(addr: Int, c: Int) -> Int:
     comptime if HAS_GPU:
-        return UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)[].data_addr[c]
+        return ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)[].data_addr[c]
     else:
         return 0
 
 
 def _stage_valid(addr: Int, c: Int) -> Int:
     comptime if HAS_GPU:
-        return UnsafePointer[_ScanDevice, MutAnyOrigin](unsafe_from_address=addr)[].valid_addr[c]
+        return ptr_at[Pointer[_ScanDevice, MutAnyOrigin]](addr)[].valid_addr[c]
     else:
         return 0
 
@@ -1511,14 +1513,14 @@ def _res_open(dt: DeviceTable) raises -> Int:
 def _res_begin(res: Int):
     """A new query: the pieces the last one used are no longer in use (its last two stay protected only while its own kernel runs)."""
     comptime if HAS_GPU:
-        UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=res)[].stage += 2
+        ptr_at[Pointer[_Resident, MutAnyOrigin]](res)[].stage += 2
 
 
 def _res_resident(res: Int, r0: Int, rows: Int, data_used: List[Bool], valid_used: List[Bool]) -> Int:
     """How many of the buffers a piece needs are on the device already."""
     var n = 0
     comptime if HAS_GPU:
-        ref m = UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=res)[]
+        ref m = ptr_at[Pointer[_Resident, MutAnyOrigin]](res)[]
         for c in range(len(data_used)):
             if data_used[c] and m.find(r0, rows, c * 2) >= 0:
                 n += 1
@@ -1536,7 +1538,7 @@ def _res_fill(res: Int, table: SharedTable, data_used: List[Bool], valid_used: L
     the last row). Returns the device addresses of the values and of the bitmaps (0: that column has none). `fail`: raise
     as an out-of-memory would (MXFRAME_GPU_FAIL_PIECE)."""
     comptime if HAS_GPU:
-        ref m = UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=res)[]
+        ref m = ptr_at[Pointer[_Resident, MutAnyOrigin]](res)[]
         m.stage += 1
         if fail:
             raise Error(INJECTED_OOM)
@@ -1558,7 +1560,7 @@ def _res_fill(res: Int, table: SharedTable, data_used: List[Bool], valid_used: L
                         var cv = table.col_view(c)
                         if cv.elem_bytes() == 8:
                             var src = cv.addr + 8 * r0
-                            m.ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src))
+                            m.ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](src))
                         else:
                             var host = List[UInt8](unsafe_uninit_length=size)
                             cv.copy_range_to_i64(r0, rows, Int(host.unsafe_ptr()))
@@ -1594,7 +1596,7 @@ def _res_stage(res: Int, table: SharedTable, data_used: List[Bool], valid_used: 
     var valid = List[Int](length=table.columns(), fill=0)
     var hosts = List[List[UInt8]]()                      # (kept to the end: the copies read them until the wait)
     comptime if HAS_GPU:
-        ref m = UnsafePointer[_Resident, MutAnyOrigin](unsafe_from_address=res)[]
+        ref m = ptr_at[Pointer[_Resident, MutAnyOrigin]](res)[]
         try:
             _res_fill(res, table, data_used, valid_used, r0, rows, limit, fail, data, valid, hosts)
         except e:
@@ -1617,7 +1619,7 @@ struct _ScanContext(Movable):
     def __init__(out self, want: Bool) raises:
         self.addr = _new_context() if want else 0
 
-    def __init__(out self, ctx: DeviceContext):
+    def __init__(out self, ctx: DeviceContext[]):
         self.addr = _context_on(ctx)
 
     def __del__(deinit self):

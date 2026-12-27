@@ -25,6 +25,7 @@ The GPU path: one warp a row (or a group) computes the dot products with coalesc
 then an exact top-k by bitonic sorts of 2,048-entry tiles in shared memory, tile winners merged until one tile is
 left. Over many scores only those at or above a sampled floor are sorted (F-270, `_top_hits`). k is at most 512. Without a GPU (or `-D MXFRAME_NO_GPU`) the CPU path computes the same answer.
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.math import ceildiv, sqrt
 from std.memory import stack_allocation
@@ -81,7 +82,7 @@ def _bit(mask_addr: Int, i: Int) -> Bool:
     """Bit i of an Arrow-layout bitmap at `mask_addr` (0: every bit set)."""
     if mask_addr == 0:
         return True
-    return (_U8P(unsafe_from_address=mask_addr)[i >> 3] >> UInt8(i & 7)) & 1 == 1
+    return (ptr_at[_U8P](mask_addr)[i >> 3] >> UInt8(i & 7)) & 1 == 1
 
 
 # ---- GPU kernels ---------------------------------------------------------------------------------------------------
@@ -108,16 +109,16 @@ def _scores_kernel(vecs_i: Int64, q_i: Int64, out_s_i: Int64, keep_i: Int64, gke
     var lane = t % _WARP
     if r >= n:
         return
-    var out_s = _F32P(unsafe_from_address=Int(out_s_i))
+    var out_s = ptr_at[_F32P](Int(out_s_i))
     var ok = _bit(Int(keep_i), r)
     if ok and Int(gkeep_i) != 0:
-        ok = _bit(Int(gkeep_i), Int(_I32P(unsafe_from_address=Int(group_i))[r]) if Int(group_i) != 0 else r)
+        ok = _bit(Int(gkeep_i), Int(ptr_at[_I32P](Int(group_i))[r]) if Int(group_i) != 0 else r)
     if not ok:                                   # the same for every lane of the warp
         if lane == 0:
             out_s[r] = _neg_inf()
         return
-    var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
-    var q = _F32P(unsafe_from_address=Int(q_i))
+    var v = ptr_at[_F32P](Int(vecs_i) + r * dim * 4)
+    var q = ptr_at[_F32P](Int(q_i))
     var acc = Float32(0)
     var d = lane
     while d < dim:
@@ -146,9 +147,9 @@ def _segmax_kernel(row_s_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64
     var lane = t % _WARP
     if g >= G:
         return
-    var order = _I32P(unsafe_from_address=Int(order_i))
-    var offs = _I32P(unsafe_from_address=Int(offs_i))
-    var rs = _F32P(unsafe_from_address=Int(row_s_i))
+    var order = ptr_at[_I32P](Int(order_i))
+    var offs = ptr_at[_I32P](Int(offs_i))
+    var rs = ptr_at[_F32P](Int(row_s_i))
     var best = _neg_inf()
     var j = Int(offs[g]) + lane
     while j < Int(offs[g + 1]):
@@ -156,7 +157,7 @@ def _segmax_kernel(row_s_i: Int64, order_i: Int64, offs_i: Int64, out_s_i: Int64
         j += _WARP
     var m = _warp_max(best)
     if lane == 0:
-        _F32P(unsafe_from_address=Int(out_s_i))[g] = m
+        ptr_at[_F32P](Int(out_s_i))[g] = m
 
 
 def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, stride_i: Int64, m_i: Int64, k_i: Int64, out_s_i: Int64, out_id_i: Int64):
@@ -170,8 +171,8 @@ def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, stride_i: Int64, m_i: Int64
     var base = Int(block_idx.x) * _TILE
     var ss = stack_allocation[_TILE, Float32, address_space=AddressSpace.SHARED]()
     var si = stack_allocation[_TILE, Int32, address_space=AddressSpace.SHARED]()
-    var in_s = _F32P(unsafe_from_address=Int(in_s_i))
-    var in_id = _I32P(unsafe_from_address=Int(in_id_i))
+    var in_s = ptr_at[_F32P](Int(in_s_i))
+    var in_id = ptr_at[_I32P](Int(in_id_i))
     var i = tid
     while i < _TILE:
         if base + i < m:
@@ -204,8 +205,8 @@ def _tile_topk_kernel(in_s_i: Int64, in_id_i: Int64, stride_i: Int64, m_i: Int64
             barrier()
             stride //= 2
         size *= 2
-    var out_s = _F32P(unsafe_from_address=Int(out_s_i))
-    var out_id = _I32P(unsafe_from_address=Int(out_id_i))
+    var out_s = ptr_at[_F32P](Int(out_s_i))
+    var out_id = ptr_at[_I32P](Int(out_id_i))
     var j = tid
     while j < k:
         out_s[Int(block_idx.x) * k + j] = ss[j]
@@ -219,13 +220,13 @@ def _survivors_kernel(in_s_i: Int64, m_i: Int64, floor_i: Int64, out_s_i: Int64,
     var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
     if i >= Int(m_i):
         return
-    var s = _F32P(unsafe_from_address=Int(in_s_i))[i]
-    if s < _F32P(unsafe_from_address=Int(floor_i))[0] or s == _neg_inf():
+    var s = ptr_at[_F32P](Int(in_s_i))[i]
+    if s < ptr_at[_F32P](Int(floor_i))[0] or s == _neg_inf():
         return
-    var at = Int(Atomic[Int32].fetch_add(_I32P(unsafe_from_address=Int(count_i)), Int32(1)))
+    var at = Int(Atomic[Int32].fetch_add(ptr_at[_I32P](Int(count_i)), Int32(1)))
     if at < Int(cap_i):
-        _F32P(unsafe_from_address=Int(out_s_i))[at] = s
-        _I32P(unsafe_from_address=Int(out_id_i))[at] = Int32(i)
+        ptr_at[_F32P](Int(out_s_i))[at] = s
+        ptr_at[_I32P](Int(out_id_i))[at] = Int32(i)
 
 
 comptime _ACC_DT = DType.float32 if is_apple_gpu() else DType.float64
@@ -237,7 +238,7 @@ def _copy_f32_kernel(dst_i: Int64, src_i: Int64, n_i: Int64):
     var n = Int(n_i)
     var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
     if i < n:
-        _F32P(unsafe_from_address=Int(dst_i))[i] = _F32P(unsafe_from_address=Int(src_i))[i]
+        ptr_at[_F32P](Int(dst_i))[i] = ptr_at[_F32P](Int(src_i))[i]
 
 
 def _check_vecs_kernel(vecs_i: Int64, n_i: Int64, dim_i: Int64, check_unit_i: Int64, tol_f32: Float32, out_flags_i: Int64):
@@ -251,7 +252,7 @@ def _check_vecs_kernel(vecs_i: Int64, n_i: Int64, dim_i: Int64, check_unit_i: In
     var sh = stack_allocation[_BLOCK, Scalar[_ACC_DT], address_space=AddressSpace.SHARED]()
     var acc = Scalar[_ACC_DT](0)
     if r < n:
-        var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
+        var v = ptr_at[_F32P](Int(vecs_i) + r * dim * 4)
         var d = lane
         while d < dim:
             var x = Scalar[_ACC_DT](v[d])
@@ -273,7 +274,7 @@ def _check_vecs_kernel(vecs_i: Int64, n_i: Int64, dim_i: Int64, check_unit_i: In
                 diff = -diff
             if not (diff <= Scalar[_ACC_DT](tol_f32)):
                 flag = UInt8(2)
-        _U8P(unsafe_from_address=Int(out_flags_i))[r] = flag
+        ptr_at[_U8P](Int(out_flags_i))[r] = flag
 
 
 @always_inline
@@ -301,9 +302,9 @@ def _gmean_kernel(vecs_i: Int64, order_i: Int64, offs_i: Int64, keep_i: Int64, o
     var sh = stack_allocation[_BLOCK, Scalar[_ACC_DT], address_space=AddressSpace.SHARED]()
     var sh_kept = stack_allocation[8, Int32, address_space=AddressSpace.SHARED]()
     var sh_ok = stack_allocation[8, UInt8, address_space=AddressSpace.SHARED]()
-    var order = _I32P(unsafe_from_address=Int(order_i))
-    var offs = _I32P(unsafe_from_address=Int(offs_i))
-    var vecs = _F32P(unsafe_from_address=Int(vecs_i))
+    var order = ptr_at[_I32P](Int(order_i))
+    var offs = ptr_at[_I32P](Int(offs_i))
+    var vecs = ptr_at[_F32P](Int(vecs_i))
     var j0 = Int(offs[g]) if active else 0
     var j1 = Int(offs[g + 1]) if active else 0
     var k_lane = Int32(0)
@@ -343,8 +344,8 @@ def _gmean_kernel(vecs_i: Int64, order_i: Int64, offs_i: Int64, keep_i: Int64, o
     var ok = sh_ok[warp_id]
     if active:
         if lane == 0:
-            _U8P(unsafe_from_address=Int(out_ok_i))[g] = ok
-        var out_gm = _F32P(unsafe_from_address=Int(out_gmean_i) + g * dim * 4)
+            ptr_at[_U8P](Int(out_ok_i))[g] = ok
+        var out_gm = ptr_at[_F32P](Int(out_gmean_i) + g * dim * 4)
         var d2 = lane
         while d2 < dim:
             if ok == 0 or norm == Scalar[_ACC_DT](0):
@@ -368,8 +369,8 @@ def _scores_ok_kernel(vecs_i: Int64, q_i: Int64, ok_i: Int64, out_s_i: Int64, n_
     var lane = t % _WARP
     if r >= n:
         return
-    var v = _F32P(unsafe_from_address=Int(vecs_i) + r * dim * 4)
-    var q = _F32P(unsafe_from_address=Int(q_i))
+    var v = ptr_at[_F32P](Int(vecs_i) + r * dim * 4)
+    var q = ptr_at[_F32P](Int(q_i))
     var acc = Float32(0)
     var d = lane
     while d < dim:
@@ -377,19 +378,19 @@ def _scores_ok_kernel(vecs_i: Int64, q_i: Int64, ok_i: Int64, out_s_i: Int64, n_
         d += _WARP
     var s = _warp_sum(acc)
     if lane == 0:
-        var ok = _U8P(unsafe_from_address=Int(ok_i))[r] != 0 and s == s
-        _F32P(unsafe_from_address=Int(out_s_i))[r] = s if ok else _neg_inf()
+        var ok = ptr_at[_U8P](Int(ok_i))[r] != 0 and s == s
+        ptr_at[_F32P](Int(out_s_i))[r] = s if ok else _neg_inf()
 
 
 # ---- the device side -----------------------------------------------------------------------------------------------
 
 struct _VecStaging(Movable):
     """Device-only vector buffer grown as `add_rows_device` batches arrive (no host round trip)."""
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var buf: DeviceBuffer[DType.float32]
     var cap: Int                         # capacity in float32 elements
 
-    def __init__(out self, var ctx: DeviceContext, var buf: DeviceBuffer[DType.float32], cap: Int):
+    def __init__(out self, var ctx: DeviceContext[], var buf: DeviceBuffer[DType.float32], cap: Int):
         self.ctx = ctx^
         self.buf = buf^
         self.cap = cap
@@ -400,14 +401,14 @@ struct _VecStaging(Movable):
 
 struct _VecDevice(Movable):
     """What the index keeps on the GPU. Built and used only inside `comptime if HAS_GPU`."""
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var vecs: DeviceBuffer[DType.float32]       # n * dim
     var gmean: DeviceBuffer[DType.float32]      # G * dim
     var order: DeviceBuffer[DType.int32]        # rows by group
     var offs: DeviceBuffer[DType.int32]         # G + 1
     var group: DeviceBuffer[DType.int32]        # n: each row's group
 
-    def __init__(out self, var ctx: DeviceContext, var vecs: DeviceBuffer[DType.float32], var gmean: DeviceBuffer[DType.float32],
+    def __init__(out self, var ctx: DeviceContext[], var vecs: DeviceBuffer[DType.float32], var gmean: DeviceBuffer[DType.float32],
                  var order: DeviceBuffer[DType.int32], var offs: DeviceBuffer[DType.int32], var group: DeviceBuffer[DType.int32]):
         self.ctx = ctx^
         self.vecs = vecs^
@@ -433,11 +434,11 @@ def _copy_floats(dst_a: Int, src_a: Int, count: Int):
     def work(t: Int) {imm}:
         var lo = count * t // tasks
         var hi = count * (t + 1) // tasks
-        var d = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=dst_a)
-        var s = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=src_a)
+        var d = ptr_at[Pointer[Float32, MutAnyOrigin]](dst_a)
+        var s = ptr_at[Pointer[Float32, MutAnyOrigin]](src_a)
         var i = lo
         while i + 16 <= hi:
-            d.store(i, s.load[width=16](i))
+            d.unsafe_store(i, s.unsafe_load[width=16](i))
             i += 16
         while i < hi:
             d[i] = s[i]
@@ -456,13 +457,13 @@ def _group_means(data_a: Int, dim: Int, order_a: Int, offs_a: Int, n: Int, G: In
     var tasks = max(1, min(min(core_count() * 4, G), n * dim // _HOST_TASK_FLOATS))
 
     def work(t: Int) {imm}:
-        var data = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=data_a)
-        var order = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=order_a)
-        var offs = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=offs_a)
-        var out = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=gmean_a)
-        var bad = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bad_a)
+        var data = ptr_at[Pointer[Float32, MutAnyOrigin]](data_a)
+        var order = ptr_at[Pointer[Int32, MutAnyOrigin]](order_a)
+        var offs = ptr_at[Pointer[Int32, MutAnyOrigin]](offs_a)
+        var out = ptr_at[Pointer[Float32, MutAnyOrigin]](gmean_a)
+        var bad = ptr_at[Pointer[UInt8, MutAnyOrigin]](bad_a)
         var acc = List[Float64](length=dim, fill=0)
-        var ap = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=Int(acc.unsafe_ptr()))
+        var ap = ptr_at[Pointer[Float64, MutAnyOrigin]](Int(acc.unsafe_ptr()))
         for g in range(G * t // tasks, G * (t + 1) // tasks):
             for d in range(dim):
                 ap[d] = 0
@@ -470,7 +471,7 @@ def _group_means(data_a: Int, dim: Int, order_a: Int, offs_a: Int, n: Int, G: In
                 var row = data + Int(order[j]) * dim
                 var d = 0
                 while d + 8 <= dim:
-                    ap.store(d, ap.load[width=8](d) + row.load[width=8](d).cast[DType.float64]())
+                    ap.unsafe_store(d, ap.unsafe_load[width=8](d) + row.unsafe_load[width=8](d).cast[DType.float64]())
                     d += 8
                 while d < dim:
                     ap[d] += Float64(row[d])
@@ -570,7 +571,7 @@ struct VectorIndex(Movable):
         self._rows += n
         self.built = False
 
-    def add_rows_from(mut self, vectors: UnsafePointer[Float32, ImmutAnyOrigin], n: Int, groups: List[Int]) raises:
+    def add_rows_from(mut self, vectors: Pointer[Float32, ImmutAnyOrigin], n: Int, groups: List[Int]) raises:
         """As `add_rows`, the n * dim values read from memory the caller owns (the C interface): copied once."""
         if n < 0:
             raise Error("a negative row count")
@@ -724,17 +725,17 @@ struct VectorIndex(Movable):
 
 # ---- CPU ---------------------------------------------------------------------------------------------------------
 
-comptime _FP = UnsafePointer[Float32, MutAnyOrigin]
+comptime _FP = Pointer[Float32, MutAnyOrigin]
 
 
 @always_inline
-def _dotp(data: _FP, off: Int, qp: UnsafePointer[Float32, MutAnyOrigin], dim: Int) -> Float32:
+def _dotp(data: _FP, off: Int, qp: Pointer[Float32, MutAnyOrigin], dim: Int) -> Float32:
     comptime W = 16
     var acc = SIMD[DType.float32, W](0)
     var p = data + off
     var d = 0
     while d + W <= dim:
-        acc += p.load[width=W](d) * qp.load[width=W](d)
+        acc += p.unsafe_load[width=W](d) * qp.unsafe_load[width=W](d)
         d += W
     var s = acc.reduce_add()
     while d < dim:
@@ -750,7 +751,7 @@ def _keep_bit(mask: List[UInt8], i: Int) -> Bool:
 @always_inline
 def _hbit(addr: Int, i: Int) -> Bool:
     """Bit i of a host bitmap at `addr` (0: every bit set)."""
-    return addr == 0 or (UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr)[i >> 3] >> UInt8(i & 7)) & 1 == 1
+    return addr == 0 or (ptr_at[Pointer[UInt8, MutAnyOrigin]](addr)[i >> 3] >> UInt8(i & 7)) & 1 == 1
 
 
 def check_query(q: List[Float32]) raises:
@@ -766,7 +767,7 @@ def check_query(q: List[Float32]) raises:
 
 
 @always_inline
-def _offer(sp: UnsafePointer[Float32, MutAnyOrigin], ip: UnsafePointer[Int32, MutAnyOrigin], mut cnt: Int, k: Int, s: Float32, id: Int32):
+def _offer(sp: Pointer[Float32, MutAnyOrigin], ip: Pointer[Int32, MutAnyOrigin], mut cnt: Int, k: Int, s: Float32, id: Int32):
     """Offers (s, id) to a best-first list of at most k entries at sp / ip (insertion from the back, `_before`'s order)."""
     if cnt == k and not _before(s, id, sp[k - 1], ip[k - 1]):
         return
@@ -785,8 +786,8 @@ def _top(scores: List[Float32], k: Int) -> List[Hit]:
     """The k best (score, id), ties to the lower id, -inf and NaN left out."""
     var ss = List[Float32](length=max(k, 1), fill=0)
     var si = List[Int32](length=max(k, 1), fill=0)
-    var sp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(ss.unsafe_ptr()))
-    var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(si.unsafe_ptr()))
+    var sp = ptr_at[Pointer[Float32, MutAnyOrigin]](Int(ss.unsafe_ptr()))
+    var ip = ptr_at[Pointer[Int32, MutAnyOrigin]](Int(si.unsafe_ptr()))
     var cnt = 0
     var ninf = _neg_inf()
     for i in range(len(scores)):
@@ -804,19 +805,19 @@ def _search_cpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
     if unit == VEC_GROUP_MEAN:
         if len(idx.gmean) < idx.n_groups * idx.dim and idx._dev != 0 and idx.n_groups > 0:
             var gm = _download_dev_gmean(idx._dev, idx.n_groups * idx.dim)
-            var hits = search_host(_FP(unsafe_from_address=Int(gm.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
+            var hits = search_host(ptr_at[_FP](Int(gm.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
                                    idx.order, idx.offs, idx.n_groups)
             _ = gm^
             return hits^
-        return search_host(_FP(unsafe_from_address=Int(idx.gmean.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
+        return search_host(ptr_at[_FP](Int(idx.gmean.unsafe_ptr())), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, idx.group,
                            idx.order, idx.offs, idx.n_groups)
     if len(idx.data) < idx.rows() * idx.dim and (idx._dev != 0 or idx._staging != 0) and idx.rows() > 0:
         var hd = _download_staging_or_dev(idx._staging, idx._dev, idx.rows() * idx.dim)
-        var hits = search_host(_FP(unsafe_from_address=Int(hd.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
+        var hits = search_host(ptr_at[_FP](Int(hd.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
                                idx.order, idx.offs, idx.n_groups)
         _ = hd^
         return hits^
-    return search_host(_FP(unsafe_from_address=Int(idx.data.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
+    return search_host(ptr_at[_FP](Int(idx.data.unsafe_ptr())), idx.rows(), idx.dim, q, k, unit, keep, gkeep, idx.group,
                        idx.order, idx.offs, idx.n_groups)
 
 
@@ -857,15 +858,15 @@ def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int
     def work(t: Int) {imm}:
         var lo = m * t // tasks
         var hi = m * (t + 1) // tasks
-        var sp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=bs_a + 4 * t * k)
-        var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=bi_a + 4 * t * k)
-        var dp = _FP(unsafe_from_address=data_a)
-        var qp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=q_a)
+        var sp = ptr_at[Pointer[Float32, MutAnyOrigin]](bs_a + 4 * t * k)
+        var ip = ptr_at[Pointer[Int32, MutAnyOrigin]](bi_a + 4 * t * k)
+        var dp = ptr_at[_FP](data_a)
+        var qp = ptr_at[Pointer[Float32, MutAnyOrigin]](q_a)
         var ninf = _neg_inf()
         var cnt = 0
         if unit == VEC_GROUP_MAX:
-            var od = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=order_a)
-            var of = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=offs_a)
+            var od = ptr_at[Pointer[Int32, MutAnyOrigin]](order_a)
+            var of = ptr_at[Pointer[Int32, MutAnyOrigin]](offs_a)
             for g in range(lo, hi):
                 if not _hbit(gkeep_a, g):
                     continue
@@ -879,7 +880,7 @@ def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int
                 if best != ninf:
                     _offer(sp, ip, cnt, k, best, Int32(g))
         else:
-            var gp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=group_a)
+            var gp = ptr_at[Pointer[Int, MutAnyOrigin]](group_a)
             for r in range(lo, hi):
                 if not _hbit(keep_a, r):
                     continue
@@ -894,7 +895,7 @@ def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int
                 if cnt == k and not _before(s, Int32(r), sp[k - 1], ip[k - 1]):
                     continue
                 _offer(sp, ip, cnt, k, s, Int32(r))
-        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=bc_a)[t] = cnt
+        ptr_at[Pointer[Int, MutAnyOrigin]](bc_a)[t] = cnt
 
     if tasks == 1:
         work(0)
@@ -902,8 +903,8 @@ def search_host(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int
         par_n(work, tasks, tasks)
     var ms = List[Float32](length=k, fill=0)
     var mi = List[Int32](length=k, fill=0)
-    var msp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(ms.unsafe_ptr()))
-    var mip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(mi.unsafe_ptr()))
+    var msp = ptr_at[Pointer[Float32, MutAnyOrigin]](Int(ms.unsafe_ptr()))
+    var mip = ptr_at[Pointer[Int32, MutAnyOrigin]](Int(mi.unsafe_ptr()))
     var cnt = 0
     for t in range(tasks):
         for j in range(bc[t]):
@@ -945,15 +946,15 @@ def search_host_group_mean(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int
     def work(t: Int) {imm}:
         var lo = n_groups * t // tasks
         var hi = n_groups * (t + 1) // tasks
-        var sp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=bs_a + 4 * t * k)
-        var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=bi_a + 4 * t * k)
-        var dp = _FP(unsafe_from_address=data_a)
-        var qp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=q_a)
-        var od = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=order_a)
-        var of = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=offs_a)
+        var sp = ptr_at[Pointer[Float32, MutAnyOrigin]](bs_a + 4 * t * k)
+        var ip = ptr_at[Pointer[Int32, MutAnyOrigin]](bi_a + 4 * t * k)
+        var dp = ptr_at[_FP](data_a)
+        var qp = ptr_at[Pointer[Float32, MutAnyOrigin]](q_a)
+        var od = ptr_at[Pointer[Int32, MutAnyOrigin]](order_a)
+        var of = ptr_at[Pointer[Int32, MutAnyOrigin]](offs_a)
         var acc = List[Float64](length=dim, fill=0)
         var gm = List[Float32](length=dim, fill=0)
-        var gmp = _FP(unsafe_from_address=Int(gm.unsafe_ptr()))
+        var gmp = ptr_at[_FP](Int(gm.unsafe_ptr()))
         var ninf = _neg_inf()
         var cnt = 0
         for g in range(lo, hi):
@@ -983,7 +984,7 @@ def search_host_group_mean(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int
             _offer(sp, ip, cnt, k, s, Int32(g))
         _ = acc^
         _ = gm^
-        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=bc_a)[t] = cnt
+        ptr_at[Pointer[Int, MutAnyOrigin]](bc_a)[t] = cnt
 
     if tasks == 1:
         work(0)
@@ -991,8 +992,8 @@ def search_host_group_mean(data: _FP, n: Int, dim: Int, q: List[Float32], k: Int
         par_n(work, tasks, tasks)
     var ms = List[Float32](length=k, fill=0)
     var mi = List[Int32](length=k, fill=0)
-    var msp = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(ms.unsafe_ptr()))
-    var mip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(mi.unsafe_ptr()))
+    var msp = ptr_at[Pointer[Float32, MutAnyOrigin]](Int(ms.unsafe_ptr()))
+    var mip = ptr_at[Pointer[Int32, MutAnyOrigin]](Int(mi.unsafe_ptr()))
     var cnt = 0
     for t in range(tasks):
         for j in range(bc[t]):
@@ -1061,18 +1062,18 @@ def _upload(idx: VectorIndex) raises -> Int:
 def _free_device(addr: Int):
     comptime if HAS_GPU:
         if addr != 0:
-            var p = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=addr)
+            var p = ptr_at[Pointer[_VecDevice, MutAnyOrigin]](addr)
             try:
                 p[].ctx.synchronize()
             except:
                 pass
-            _ = p.take_pointee()
-            p.free()
+            _ = p.unsafe_take_pointee()
+            p.unsafe_free()
 
 
 def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8]) raises -> List[Hit]:
     comptime if HAS_GPU:
-        var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=idx._dev)
+        var dev = ptr_at[Pointer[_VecDevice, MutAnyOrigin]](idx._dev)
         if unit == VEC_GROUP_MEAN:
             return search_device(dev[].ctx, Int(dev[].gmean.unsafe_ptr()), idx.n_groups, idx.dim, q, k, unit, keep, gkeep, 0, 0, 0, idx.n_groups)
         return search_device(dev[].ctx, Int(dev[].vecs.unsafe_ptr()), idx.rows(), idx.dim, q, k, unit, keep, gkeep, Int(dev[].group.unsafe_ptr()),
@@ -1081,7 +1082,7 @@ def _search_gpu(idx: VectorIndex, q: List[Float32], k: Int, unit: Int, keep: Lis
         raise Error(NO_GPU_MESSAGE)
 
 
-def _tiles(ctx: DeviceContext, in_s: Int, in_id: Int, stride: Int, m: Int, k: Int) raises -> Tuple[DeviceBuffer[DType.float32], DeviceBuffer[DType.int32]]:
+def _tiles(ctx: DeviceContext[], in_s: Int, in_id: Int, stride: Int, m: Int, k: Int) raises -> Tuple[DeviceBuffer[DType.float32], DeviceBuffer[DType.int32]]:
     """The k best of m entries, best first, on the device (k values, padded): tiles of 2,048 sorted in shared memory, the winners
     merged until one tile is left. The caller keeps the input alive until the device has run (or been waited for)."""
     var kk = min(k, _TILE)
@@ -1104,7 +1105,7 @@ def _tiles(ctx: DeviceContext, in_s: Int, in_id: Int, stride: Int, m: Int, k: In
     return (cs^, ci^)
 
 
-def _sorted_hits(ctx: DeviceContext, scores: Int, ids: Int, m: Int, k: Int) raises -> List[Hit]:
+def _sorted_hits(ctx: DeviceContext[], scores: Int, ids: Int, m: Int, k: Int) raises -> List[Hit]:
     """The k best of m entries by `_tiles`, on the host (`ids` 0: the id is the position); -inf and NaN never answer. Waits for the device."""
     var top = _tiles(ctx, scores, ids, 1, m, k)
     var kk = min(k, _TILE)
@@ -1123,7 +1124,7 @@ def _sorted_hits(ctx: DeviceContext, scores: Int, ids: Int, m: Int, k: Int) rais
     return out^
 
 
-def _top_hits(ctx: DeviceContext, scores: Int, m: Int, k: Int, floor_min: Int = _FLOOR_MIN) raises -> List[Hit]:
+def _top_hits(ctx: DeviceContext[], scores: Int, m: Int, k: Int, floor_min: Int = _FLOOR_MIN) raises -> List[Hit]:
     """The k best of the m scores at device address `scores` (the id is the position), best first, ties to the lower id. Waits for the
     device: everything queued before it has run when it returns.
 
@@ -1161,7 +1162,7 @@ def _top_hits(ctx: DeviceContext, scores: Int, m: Int, k: Int, floor_min: Int = 
     return _sorted_hits(ctx, scores, 0, m, k)
 
 
-def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8],
+def search_device(ctx: DeviceContext[], vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8], gkeep: List[UInt8],
                   group_a: Int, order_a: Int, offs_a: Int, n_groups: Int) raises -> List[Hit]:
     """The GPU search (F-225): `n` row-major float32 vectors at device address `vecs` on `ctx`'s device, each row's group id (int32) at
     `group_a`, the rows by group at `order_a` / `offs_a` (int32, `group_order`'s layout; VEC_GROUP_MAX only), all device memory the caller
@@ -1213,7 +1214,7 @@ def search_device(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float
         raise Error(NO_GPU_MESSAGE)
 
 
-def search_device_grouped(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8],
+def search_device_grouped(ctx: DeviceContext[], vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, unit: Int, keep: List[UInt8],
                           ids: List[Int32], order: List[Int32], offs: List[Int32], n_groups: Int) raises -> List[Hit]:
     """`search_device` over vectors already on the device (a DeviceTable's VECTOR column, F-225), with the groups given on the host (int32,
     vgroups.mojo's layout): uploaded for this search, used, and freed (an attached DeviceTable keeps them: `DeviceTable.group_buffers`).
@@ -1239,7 +1240,7 @@ def search_device_grouped(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: Li
         raise Error(NO_GPU_MESSAGE)
 
 
-def upload_vectors(ctx: DeviceContext, data: UnsafePointer[Float32, _], count: Int) raises -> DeviceBuffer[DType.float32]:
+def upload_vectors(ctx: DeviceContext[], data: Pointer[Float32, _], count: Int) raises -> DeviceBuffer[DType.float32]:
     """`count` float32 values to a new device buffer on `ctx` (synchronized: the host values may change after it returns)."""
     comptime if HAS_GPU:
         var b = ctx.enqueue_create_buffer[DType.float32](max(count, 1))
@@ -1254,13 +1255,13 @@ def upload_vectors(ctx: DeviceContext, data: UnsafePointer[Float32, _], count: I
 def _free_staging(addr: Int):
     comptime if HAS_GPU:
         if addr != 0:
-            var p = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=addr)
+            var p = ptr_at[Pointer[_VecStaging, MutAnyOrigin]](addr)
             try:
                 p[].ctx.synchronize()
             except:
                 pass
-            _ = p.take_pointee()
-            p.free()
+            _ = p.unsafe_take_pointee()
+            p.unsafe_free()
 
 
 def _download_staging_or_dev(staging_addr: Int, dev_addr: Int, count: Int) raises -> List[Float32]:
@@ -1268,14 +1269,14 @@ def _download_staging_or_dev(staging_addr: Int, dev_addr: Int, count: Int) raise
         if count <= 0:
             return List[Float32]()
         if staging_addr != 0:
-            var stg = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=staging_addr)
+            var stg = ptr_at[Pointer[_VecStaging, MutAnyOrigin]](staging_addr)
             var out = List[Float32](length=max(count, stg[].cap), fill=0)
             stg[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=stg[].buf)
             stg[].ctx.synchronize()
             out.resize(count, 0)
             return out^
         if dev_addr != 0:
-            var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=dev_addr)
+            var dev = ptr_at[Pointer[_VecDevice, MutAnyOrigin]](dev_addr)
             var cap = len(dev[].vecs)
             var out = List[Float32](length=max(count, cap), fill=0)
             dev[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=dev[].vecs)
@@ -1291,7 +1292,7 @@ def _download_dev_gmean(dev_addr: Int, count: Int) raises -> List[Float32]:
     comptime if HAS_GPU:
         if count <= 0 or dev_addr == 0:
             return List[Float32]()
-        var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=dev_addr)
+        var dev = ptr_at[Pointer[_VecDevice, MutAnyOrigin]](dev_addr)
         var cap = len(dev[].gmean)
         var out = List[Float32](length=max(count, cap), fill=0)
         dev[].ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=dev[].gmean)
@@ -1344,7 +1345,7 @@ def _stage_device_rows(mut idx: VectorIndex, device_ptr: Int, n: Int) raises:
         var add_elems = n * idx.dim
         var need = old_elems + add_elems
         if idx._staging != 0:
-            var stg = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=idx._staging)
+            var stg = ptr_at[Pointer[_VecStaging, MutAnyOrigin]](idx._staging)
             if need > stg[].cap:
                 var new_cap = max(need, stg[].cap * 2)
                 var nb = stg[].ctx.enqueue_create_buffer[DType.float32](new_cap)
@@ -1367,7 +1368,7 @@ def _stage_device_rows(mut idx: VectorIndex, device_ptr: Int, n: Int) raises:
         var buf = ctx.enqueue_create_buffer[DType.float32](cap)
         if old_elems > 0:
             if idx._dev != 0:
-                var dev = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=idx._dev)
+                var dev = ptr_at[Pointer[_VecDevice, MutAnyOrigin]](idx._dev)
                 dev[].ctx.synchronize()
                 ctx.enqueue_function[_copy_f32_kernel](
                     Int64(Int(buf.unsafe_ptr())), Int64(Int(dev[].vecs.unsafe_ptr())), Int64(old_elems),
@@ -1404,24 +1405,24 @@ def _build_from_staging(mut idx: VectorIndex) raises -> Int:
     """Builds `_VecDevice` directly from GPU-staged vectors (`idx._staging` or `idx._dev`) without copying vectors to the host."""
     comptime if HAS_GPU:
         if idx._staging != 0:
-            var p = UnsafePointer[_VecStaging, MutAnyOrigin](unsafe_from_address=idx._staging)
-            var stg = p.take_pointee()
-            p.free()
+            var p = ptr_at[Pointer[_VecStaging, MutAnyOrigin]](idx._staging)
+            var stg = p.unsafe_take_pointee()
+            p.unsafe_free()
             idx._staging = 0
             if idx._dev != 0:
                 _free_device(idx._dev)
                 idx._dev = 0
             return stg^.into_vec_device(idx)
-        var dp = UnsafePointer[_VecDevice, MutAnyOrigin](unsafe_from_address=idx._dev)
-        var old_dev = dp.take_pointee()
-        dp.free()
+        var dp = ptr_at[Pointer[_VecDevice, MutAnyOrigin]](idx._dev)
+        var old_dev = dp.unsafe_take_pointee()
+        dp.unsafe_free()
         idx._dev = 0
         return old_dev^.rebuild_vec_device(idx)
     else:
         raise Error(NO_GPU_MESSAGE)
 
 
-def _finish_build_from_vecs(var ctx: DeviceContext, var vb: DeviceBuffer[DType.float32], mut idx: VectorIndex) raises -> Int:
+def _finish_build_from_vecs(var ctx: DeviceContext[], var vb: DeviceBuffer[DType.float32], mut idx: VectorIndex) raises -> Int:
     comptime if HAS_GPU:
         var G = idx.n_groups
         var dim = idx.dim
@@ -1466,7 +1467,7 @@ def _finish_build_from_vecs(var ctx: DeviceContext, var vb: DeviceBuffer[DType.f
         raise Error(NO_GPU_MESSAGE)
 
 
-def search_device_group_mean(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
+def search_device_group_mean(ctx: DeviceContext[], vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
                              order_a: Int, offs_a: Int, n_groups: Int) raises -> List[Hit]:
     """F-245: GPU `VEC_GROUP_MEAN` over a table's raw `VECTOR` column at `vecs`, with group layout `order_a` / `offs_a` on the device."""
     check_query(q)
@@ -1504,7 +1505,7 @@ def search_device_group_mean(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q:
         raise Error(NO_GPU_MESSAGE)
 
 
-def search_device_group_mean_host_groups(ctx: DeviceContext, vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
+def search_device_group_mean_host_groups(ctx: DeviceContext[], vecs: Int, n: Int, dim: Int, q: List[Float32], k: Int, keep: List[UInt8],
                                          order: List[Int32], offs: List[Int32], n_groups: Int) raises -> List[Hit]:
     """`search_device_group_mean` when `order` / `offs` live on the host (uploaded for this search and freed)."""
     comptime if HAS_GPU:

@@ -22,9 +22,10 @@ descriptor and its open source (`own_reader`, `own_source`, closed by `__del__`)
 planar RGB in host memory (its `frame_size` first, one size a call, checked against the budget), then copies it onto `ctx`. Every call
 into the plugin holds its call lock (plugin_call_begin / end, F-238).
 """
+from ..addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call
-from std.memory import ArcPointer, Pointer, UnsafePointer
+from std.memory import ArcPointer, Pointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ..table import Table, SharedTable
@@ -41,7 +42,7 @@ from ..gpu_turn import gpu_turn_down
 from .plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
-comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
+comptime _DecP = Pointer[FrameDecoder, MutAnyOrigin]
 comptime MAX_DECODERS = 16           # video decoders a dataset keeps at once (~3 MB of GPU memory each at 256x256, more at 1080p)
 comptime MAX_OWN_FRAME_SIDE = 65536  # the largest height or width an OWN_FRAMES reader's frame_size may give
 
@@ -81,12 +82,12 @@ struct _LazyState(Movable):
 
 
 def _word_at(a: Int) -> Int:
-    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+    return Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a)[])
 
 
 def _call_fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
     var a = addr
-    return UnsafePointer(to=a).bitcast[FT]()[]   # lifetime: ok (read here, at once)
+    return Pointer(to=a).unsafe_bitcast[FT]()[]   # lifetime: ok (read here, at once)
 
 
 def _c_name(s: String) -> List[UInt8]:
@@ -352,13 +353,13 @@ struct Dataset(DecoderSource, Movable):
     def episode_tasks_ready(self) -> Bool:
         if self._lazy[].loader == 0:
             return True
-        var st = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._lazy[].state.unsafe_ptr()))
+        var st = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(self._lazy[].state.unsafe_ptr()))
         return Atomic[Scalar[DType.int64]].load(st) != 0
 
     def frames_loaded(self) -> Bool:
         if self._lazy[].loader == 0:
             return True
-        var st = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._lazy[].state.unsafe_ptr()))
+        var st = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(self._lazy[].state.unsafe_ptr()))
         return Atomic[Scalar[DType.int64]].load(st + 1) != 0
 
     def frame_count(self) -> Int:
@@ -382,7 +383,7 @@ struct Dataset(DecoderSource, Movable):
     def _materialize(self, mode: Int) raises:
         if self._lazy[].loader == 0:
             return
-        var lk = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._lazy[].lock.unsafe_ptr()))
+        var lk = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(self._lazy[].lock.unsafe_ptr()))
         while True:
             var free = Int64(0)
             if Atomic[Scalar[DType.int64]].compare_exchange(lk, free, 1):
@@ -390,11 +391,11 @@ struct Dataset(DecoderSource, Movable):
             comptime if THREADS:
                 _ = external_call["sched_yield", Int32]()
         try:
-            ref lz = Pointer[_LazyState, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=self._lazy[])))[]
-            var st = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(lz.state.unsafe_ptr()))
+            ref lz = ptr_at[Pointer[_LazyState, MutAnyOrigin]](Int(Pointer(to=self._lazy[])))[]
+            var st = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(lz.state.unsafe_ptr()))
             var slot = 0 if mode == 0 else 1
             if Atomic[Scalar[DType.int64]].load(st + slot) == 0:
-                _call_fn[_FnLazy](lz.loader)(Int(UnsafePointer(to=self)), mode)
+                _call_fn[_FnLazy](lz.loader)(Int(Pointer(to=self)), mode)
                 Atomic[Scalar[DType.int64]].store(st, 1)
                 if mode == 1:
                     Atomic[Scalar[DType.int64]].store(st + 1, 1)
@@ -541,27 +542,27 @@ struct Dataset(DecoderSource, Movable):
             which.append(k)
         return (files^, which^)
 
-    def frame_size(mut self, camera: String, episode: Int, ctx: DeviceContext) raises -> Tuple[Int, Int]:
+    def frame_size(mut self, camera: String, episode: Int, ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
         """Height and width of `camera`'s frames of `episode` (opens, and keeps, its file's decoder)."""
         if self.own_frames():
             return self.own_frame_size(camera, episode)
         var d = self._decoder(self.video_file(camera, episode), ctx)
         return (d[].height(), d[].width())
 
-    def decoder_name(mut self, camera: String, episode: Int, ctx: DeviceContext) raises -> String:
+    def decoder_name(mut self, camera: String, episode: Int, ctx: DeviceContext[]) raises -> String:
         """The decoder that decodes `camera`'s file of `episode` (opens, and keeps, it): "nvdec", "dav1d", ..."""
         if self.own_frames():
             return self.reader.copy()                    # the reader plugin decodes its own pixels
         return self._decoder(self.video_file(camera, episode), ctx)[].name.copy()
 
-    def frames_size(mut self, episodes: List[Int], camera: String, ctx: DeviceContext) raises -> Tuple[Int, Int]:
+    def frames_size(mut self, episodes: List[Int], camera: String, ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
         """Height and width of the frames `frames_at` returns for these rows: info.json's size of the camera, or (when it states none) the
         first file's decoder's. Opens nothing when info.json states it; a file of another size raises when it is decoded."""
         if self.own_frames():
             return self.own_size_of(episodes, camera)
         return self._size_of(self._files_of(episodes, camera), camera, ctx)
 
-    def _size_of(mut self, files: Tuple[List[String], List[Int]], camera: String, ctx: DeviceContext) raises -> Tuple[Int, Int]:
+    def _size_of(mut self, files: Tuple[List[String], List[Int]], camera: String, ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
         var k = self.camera_index(camera)
         if self.cam_h[k] > 0 and self.cam_w[k] > 0:
             return (self.cam_h[k], self.cam_w[k])
@@ -579,7 +580,7 @@ struct Dataset(DecoderSource, Movable):
         Hugging Face repo's blobs). A path that does not resolve passes (opening the file then says it is missing)."""
         self.trust.check(path)
 
-    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> _DecP:
+    def open_decoder(mut self, path: String, ctx: DeviceContext[], part: Int = 0) raises -> _DecP:
         return self._decoder(path, ctx, part)
 
     def nvdec_engines(mut self, d: FrameDecoder) -> Int:
@@ -592,7 +593,7 @@ struct Dataset(DecoderSource, Movable):
     def size_error(self, path: String, camera: String, have_w: Int, have_h: Int, w: Int, h: Int) -> Error:
         return _size_error(path, camera, have_w, have_h, w, h)
 
-    def _decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> _DecP:
+    def _decoder(mut self, path: String, ctx: DeviceContext[], part: Int = 0) raises -> _DecP:
         """The kept decoder of `path`, or a new one (another file gives its decoder up first when `max_decoders` have one: `OpenDecoders`)."""
         self._open.limit = self.max_decoders
         var kept = self._open.find(path, part)
@@ -604,10 +605,10 @@ struct Dataset(DecoderSource, Movable):
         var rp = self.trust.read_path(f, path)
         try:
             var dec = FrameDecoder(rp, ctx, self.decoder)
-            close_quietly(f)                             # (the decoder keeps its own mapping of the file)
+            close_quietly(f^)                             # (the decoder keeps its own mapping of the file)
             return self._open.keep(path, dec^, part)
         except e:
-            close_quietly(f)
+            close_quietly(f^)
             raise reword(e, rp, path)
 
 
@@ -655,14 +656,14 @@ def _same_size(d: _DecP, path: String, camera: String, h: Int, w: Int) raises:
         raise _size_error(path, camera, d[].width(), d[].height(), w, h)
 
 
-def frames(mut ds: Dataset, episode: Int, times: List[Float64], camera: String, ctx: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
+def frames(mut ds: Dataset, episode: Int, times: List[Float64], camera: String, ctx: DeviceContext[]) raises -> DeviceBuffer[DType.uint8]:
     """The frames of `episode` at `times` (seconds from the episode's start, clamped into it as the reference does), from `camera`'s video,
     decoded on the GPU: uint8 (N, 3, H, W) in device memory on `ctx`, in the order asked."""
     var eps = List[Int](length=len(times), fill=episode)
     return frames_at(ds, eps, times, camera, ctx)
 
 
-def frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera: String, ctx: DeviceContext,
+def frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera: String, ctx: DeviceContext[],
               budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
     """Frames for many (episode, seconds) rows, from any files: decoded per file (one kept decoder each), returned in the order given as uint8
     (N, 3, H, W) in device memory on `ctx`. What the call holds on the device at its peak (`frames_peak`: the output, plus the largest file's
@@ -677,7 +678,7 @@ def frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera
 
 
 def own_frames_from_source(own: ArcPointer[OwnSource], episodes: List[Int], times: List[Float64], camera: String,
-                           ctx: DeviceContext, budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
+                           ctx: DeviceContext[], budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
     """`own_frames_at` over a reference-counted `ArcPointer[OwnSource]` (safe across threads and after `Dataset` close)."""
     var n = len(times)
     if n == 0:
@@ -698,7 +699,7 @@ def own_frames_from_source(own: ArcPointer[OwnSource], episodes: List[Int], time
     return out^
 
 
-def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera: String, ctx: DeviceContext,
+def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], camera: String, ctx: DeviceContext[],
                   budget: Int = -1) raises -> DeviceBuffer[DType.uint8]:
     """`frames_at` for a dataset whose reader plugin decodes its own pixels (OMX_CAP_OWN_FRAMES): the plugin's decode into host
     memory, checked against the budget first (the output on `ctx`), then copied onto `ctx`."""
@@ -712,7 +713,7 @@ def own_frames_at(mut ds: Dataset, episodes: List[Int], times: List[Float64], ca
 
 
 def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], episodes: List[Int], times: List[Float64], camera: String,
-                    ctx: DeviceContext, budget: Int = -1, dst: Int = 0) raises -> DeviceBuffer[DType.uint8]:
+                    ctx: DeviceContext[], budget: Int = -1, dst: Int = 0) raises -> DeviceBuffer[DType.uint8]:
     """`frames_at` with the rows' files already found (`ds._files_of(episodes, camera)`: the C interface finds them once for its checks). `dst`: on a CPU
     context, the caller's memory to decode into (the buffer returned only points at it)."""
     var n = len(times)
@@ -736,7 +737,7 @@ def frames_of_files(mut ds: Dataset, files: Tuple[List[String], List[Int]], epis
                           " of device memory, " + human_bytes(room) + " can be used; ask for fewer frames a call", need, room,
                           frames_that_fit(files, hw, room))
     if dst != 0:
-        var theirs = DeviceBuffer[DType.uint8](ctx, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), n * frame, owning=False)
+        var theirs = DeviceBuffer[DType.uint8](ctx, ptr_at[Pointer[UInt8, MutAnyOrigin]](dst), n * frame, owning=False)
         _ = frames_side_by_side(ds, files, at, camera, h, w, theirs, ctx)
         return theirs^
     if len(files[0]) == 1:

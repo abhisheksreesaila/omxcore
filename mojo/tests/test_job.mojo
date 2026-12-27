@@ -1,5 +1,6 @@
 # F-175: the job handle itself (mojo/omxcore/job.mojo) with made-up work: state, result, error, cancel, progress, callback,
 # dropped handles, many jobs at once, and no memory left behind. The real work (queries, reads, saves) is test_jobs.mojo.
+from omxcore.addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call, c_int
 from std.memory.alloc import unsafe_alloc
@@ -23,10 +24,10 @@ struct Counter(Movable):
 
     def __init__(out self):
         self.at = Int(unsafe_alloc[Int64](1))
-        Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.at)[] = 0
+        ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.at)[] = 0
 
     def value(self) -> Int:
-        return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.at)[])
+        return Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.at)[])
 
 
 struct Steps(JobBody):
@@ -62,7 +63,7 @@ struct Steps(JobBody):
 
     def __del__(deinit self):
         if self.freed != 0:
-            _ = Atomic[Scalar[DType.int64]].fetch_add(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.freed), 1)
+            _ = Atomic[Scalar[DType.int64]].fetch_add(ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.freed), 1)
 
 
 struct Note(JobDone):
@@ -73,7 +74,7 @@ struct Note(JobDone):
         self.at = at
 
     def done(mut self, state: Int):
-        var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.at)
+        var p = ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.at)
         p[] = Int64(state)
         _ = Atomic[Scalar[DType.int64]].fetch_add(p + 1, 1)
 

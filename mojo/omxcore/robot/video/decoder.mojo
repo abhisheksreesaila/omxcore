@@ -30,7 +30,9 @@ OMX_DECODER_AGAIN forever is a call with frames missing: an error, never a hang 
 trusted: the one thing the engine cannot check (as include/omxcore_robot.h says); the bytes it reads from them are exactly the
 checked width, height and pitches cover. A failed call leaves the session closed; the next call opens a fresh one.
 """
-from std.memory import Pointer, UnsafePointer, unsafe_memcpy
+from ...fdio import fd_of
+from ...addr import ptr_at
+from std.memory import Pointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
 from std.math import ceildiv
@@ -66,22 +68,22 @@ comptime _EXTRA_PICTURES = 8        # pictures a call may yield beyond the packe
 comptime _MAX_PITCH = 1 << 20
 
 # the decoder table (omx_decoder: header 56 bytes, then codecs 56, open 64, send 72, receive 80, flush 88, close 96)
-comptime _FnOpen = def(Int, Int, Int, Int64, Int64, Int64, Int64, UnsafePointer[Int, MutAnyOrigin]) thin abi("C") -> Int32
+comptime _FnOpen = def(Int, Int, Int, Int64, Int64, Int64, Int64, Pointer[Int, MutAnyOrigin]) thin abi("C") -> Int32
 comptime _FnSend = def(Int, Int, Int, Int64, Int64, Int32) thin abi("C") -> Int32
-comptime _FnRecv = def(Int, Int, UnsafePointer[UInt8, MutAnyOrigin]) thin abi("C") -> Int32
+comptime _FnRecv = def(Int, Int, Pointer[UInt8, MutAnyOrigin]) thin abi("C") -> Int32
 comptime _FnFlush = def(Int, Int) thin abi("C") -> Int32
 comptime _FnClose = def(Int, Int) thin abi("C") -> Int32      # void in C: the register's value is never read
 comptime _FnErr = def(Int) thin abi("C") -> Int
 
 
-def engine_context() raises -> DeviceContext:
+def engine_context() raises -> DeviceContext[]:
     """The context decoding runs on: the GPU when this process can use one, else MAX's CPU context (host memory)."""
     if gpu_available():
         return DeviceContext()
     return DeviceContext(api="cpu")
 
 
-def host_context() raises -> DeviceContext:
+def host_context() raises -> DeviceContext[]:
     """Where frames that end in host memory are made: on a Mac the CPU, as its decoders give host pictures, and taking the finished frames back
     from the GPU costs three times their conversion (F-282); elsewhere the engine's context. It does not touch the Mac's GPU, whose first
     context takes 15 to 25 ms (F-283)."""
@@ -90,11 +92,11 @@ def host_context() raises -> DeviceContext:
     return engine_context()
 
 
-def on_gpu(ctx: DeviceContext) -> Bool:
+def on_gpu(ctx: DeviceContext[]) -> Bool:
     return ctx.api() != "cpu"
 
 
-def memory_budget(ctx: DeviceContext) raises -> Int:
+def memory_budget(ctx: DeviceContext[]) raises -> Int:
     """What one call's frames may hold at once on `ctx`: the engine's GPU budget (`gpu_budget`), or on the CPU context 90% of the
     host memory MAX reports free (MXFRAME_GPU_MEM_BUDGET applies to both, as tests use it)."""
     if on_gpu(ctx):
@@ -111,12 +113,12 @@ def memory_budget(ctx: DeviceContext) raises -> Int:
 
 
 def _word(a: Int) -> Int:
-    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+    return Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a)[])
 
 
 def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
     var a = addr
-    return UnsafePointer(to=a).bitcast[FT]()[]   # lifetime: ok (read here, at once)
+    return Pointer(to=a).unsafe_bitcast[FT]()[]   # lifetime: ok (read here, at once)
 
 
 def _decoder_names(es: List[DecoderEntry]) -> String:
@@ -135,7 +137,7 @@ def _host_plugins(codec: String) raises -> List[DecoderEntry]:
     return out^
 
 
-def choose_decoder(choice: String, codec: String, ctx: DeviceContext) raises -> DecoderEntry:
+def choose_decoder(choice: String, codec: String, ctx: DeviceContext[]) raises -> DecoderEntry:
     """The decoder that runs for a file of `codec` on `ctx` (the rules in the module's docstring)."""
     var es = decoder_entries()
     var want = choice if choice.byte_length() > 0 else String("auto")
@@ -174,7 +176,7 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext) raises -> 
                hint="decoder \"auto\" or \"nvdec\", or a plugin's name (`mx robot plugins` lists them; " + CPU_DECODER_HINT + ")")
 
 
-def decoder_possible(choice: String, ctx: DeviceContext) raises:
+def decoder_possible(choice: String, ctx: DeviceContext[]) raises:
     """Raises (before any file is opened) when no decoder can run for `choice` on `ctx`: "auto" with neither NVDEC (on a GPU) nor
     any registered decoder plugin that gives host pictures, or "nvdec" without NVDEC (OMX_E_NO_GPU, the hint naming plugins/dav1d);
     an unknown name (OMX_E_PLUGIN). Whether the chosen decoder takes the file's codec is known once the file is read."""
@@ -209,7 +211,7 @@ def _c_text(p: Int, limit: Int) -> String:
     """A plugin's C string for a message: at most `limit` bytes, non-printable bytes as `?` ("" for NULL)."""
     if p == 0:
         return String()
-    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     var out = List[UInt8]()
     var i = 0
     while i < limit and b[i] != 0:
@@ -222,7 +224,7 @@ def _c_text(p: Int, limit: Int) -> String:
 struct PluginDecoder(Movable):
     """One video file decoded by a decoder plugin: the sample table, the mapped file, one plugin session (opened on first use)."""
     var video: Mp4Video
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var name: String
     var _file: _Mapped
     var _desc: Int
@@ -257,7 +259,7 @@ struct PluginDecoder(Movable):
     var fed: Int
     var pictures: Int               # pictures received (all, wanted or not)
 
-    def __init__(out self, path: String, ctx: DeviceContext, entry: DecoderEntry, var video: Mp4Video) raises:
+    def __init__(out self, path: String, ctx: DeviceContext[], entry: DecoderEntry, var video: Mp4Video) raises:
         self.video = video^
         self.ctx = ctx
         self.name = entry.name.copy()
@@ -294,12 +296,12 @@ struct PluginDecoder(Movable):
         if self.video.samples() == 0:
             raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
         var f = open(path, "r")
-        var size = file_seek(f._get_raw_fd(), 0, 2)
+        var size = file_seek(fd_of(f), 0, 2)
         if size < self.video.file_size:
-            f.close()
+            f^.close()
             raise fail(OMX_E_IO, "`" + path + "` became shorter while it was opened (" + String(size) + " bytes)")
-        self._file = _Mapped(f._get_raw_fd(), 0, size, path)
-        f.close()
+        self._file = _Mapped(fd_of(f), 0, size, path)
+        f^.close()
         # the colour (and the largest picture) the stream states: av1C's sequence header, else the first keyframe's
         var col = stream_colour(self.video, self._file.data)
         if col.found and (col.bit_depth != 8 or col.mono or not col.subsampled):
@@ -313,7 +315,7 @@ struct PluginDecoder(Movable):
     def __del__(deinit self):
         self.drop_session()
         if self._pic != 0:
-            UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self._pic).free()
+            ptr_at[Pointer[UInt8, MutAnyOrigin]](self._pic).unsafe_free()
 
     def drop_session(mut self):
         """Close the plugin's session and free what a call keeps for the next one. The file stays open: the next call opens a session."""
@@ -329,7 +331,7 @@ struct PluginDecoder(Movable):
         self._held = List[UInt8]()
         self._drop_stage()
 
-    def use(mut self, ctx: DeviceContext) raises:
+    def use(mut self, ctx: DeviceContext[]) raises:
         """Give the next frames on `ctx`: the GPU, or the CPU."""
         if on_gpu(ctx) != on_gpu(self.ctx) or (on_gpu(ctx) and ctx.id() != self.ctx.id()):
             self._drop_stage()
@@ -383,7 +385,7 @@ struct PluginDecoder(Movable):
         var s = Int(0)
         var cfg = Int(self.video.config.unsafe_ptr()) if len(self.video.config) > 0 else 0
         var rc = self._open(self._self, Int(self._codec.unsafe_ptr()), cfg, Int64(len(self.video.config)), Int64(self.video.width),
-                            Int64(self.video.height), Int64(-1), UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=s))))
+                            Int64(self.video.height), Int64(-1), ptr_at[Pointer[Int, MutAnyOrigin]](Int(Pointer(to=s))))
         _ = len(self._codec)                                  # the name and config are read during the call
         self._status(rc, "open", 0)
         self._session = s
@@ -524,7 +526,7 @@ struct PluginDecoder(Movable):
                got0: Int) raises -> Int:
         """Every picture the plugin has now (receive until OMX_DECODER_AGAIN), each wanted one converted into its slots."""
         var got = got0
-        var pic = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self._pic)
+        var pic = ptr_at[Pointer[UInt8, MutAnyOrigin]](self._pic)
         while True:
             for i in range(PICTURE_SIZE):
                 pic[i] = 0
@@ -537,7 +539,7 @@ struct PluginDecoder(Movable):
             if got > sent + _EXTRA_PICTURES:
                 raise fail(OMX_E_PLUGIN, "decoder `" + self.name + "` returned " + String(got) + " pictures for " + String(sent) +
                            " packets: refused (a decoder returns one picture a packet at most, and OMX_DECODER_AGAIN when it has none)")
-            var pts = Int((pic + _PIC_PTS).bitcast[Int64]()[])
+            var pts = Int((pic + _PIC_PTS).unsafe_bitcast[Int64]()[])
             var k = first_wanted(want.pts, pts)
             self._check_picture(pic, w, h)                    # every picture, wanted or not: a size change is seen at once
             if k < 0:
@@ -550,7 +552,7 @@ struct PluginDecoder(Movable):
                 var slot = want.slot[k]
                 var dst = base + slot * frame
                 if gpu:
-                    self._pend.append(_Pending(self._pics - 1, dst, (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12))
+                    self._pend.append(_Pending(self._pics - 1, dst, (pic + _PIC_LAYOUT).unsafe_bitcast[Int32]()[] == YUV_NV12))
                 else:
                     self._convert(pic, dst, w, h)
                 filled[k] = True
@@ -559,13 +561,13 @@ struct PluginDecoder(Movable):
                 with gpu_turn():
                     self._upload(w, h)
 
-    def _check_picture(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int) raises:
-        var pw = Int((pic + _PIC_W).bitcast[Int64]()[])
-        var ph = Int((pic + _PIC_H).bitcast[Int64]()[])
+    def _check_picture(mut self, pic: Pointer[UInt8, MutAnyOrigin], w: Int, h: Int) raises:
+        var pw = Int((pic + _PIC_W).unsafe_bitcast[Int64]()[])
+        var ph = Int((pic + _PIC_H).unsafe_bitcast[Int64]()[])
         var who = "decoder `" + self.name + "` "
-        if (pic + _PIC_ON_DEVICE).bitcast[Int32]()[] != 0:
+        if (pic + _PIC_ON_DEVICE).unsafe_bitcast[Int32]()[] != 0:
             raise fail(OMX_E_PLUGIN, who + "returned a picture in device memory: the engine reads a plugin's host pictures for now")
-        var layout = (pic + _PIC_LAYOUT).bitcast[Int32]()[]
+        var layout = (pic + _PIC_LAYOUT).unsafe_bitcast[Int32]()[]
         if layout != YUV_I420 and layout != YUV_NV12:
             raise fail(OMX_E_PLUGIN, who + "returned a picture of layout " + String(layout) + " (OMX_YUV_I420 0 or OMX_YUV_NV12 1): refused")
         if pw < 1 or ph < 1 or pw > 8192 or ph > 8192 or (self._max_w > 0 and (pw > self._max_w or ph > self._max_h)):
@@ -584,8 +586,8 @@ struct PluginDecoder(Movable):
         self._w = pw
         self._h = ph
         var cw = (pw + 1) // 2
-        var p = (pic + _PIC_PLANE).bitcast[Int]()
-        var q = (pic + _PIC_PITCH).bitcast[Int64]()
+        var p = (pic + _PIC_PLANE).unsafe_bitcast[Int]()
+        var q = (pic + _PIC_PITCH).unsafe_bitcast[Int64]()
         var need_c = cw if layout == YUV_I420 else 2 * cw
         if p[0] == 0 or p[1] == 0 or (layout == YUV_I420 and p[2] == 0):
             raise fail(OMX_E_PLUGIN, who + "returned a picture with a NULL plane: refused")
@@ -599,19 +601,19 @@ struct PluginDecoder(Movable):
             raise fail(OMX_E_PLUGIN, who + "returned U and V planes of different pitches (" + String(q[1]) + ", " + String(q[2]) +
                        "): refused")
 
-    def _convert(self, pic: UnsafePointer[UInt8, MutAnyOrigin], dst: Int, w: Int, h: Int):
+    def _convert(self, pic: Pointer[UInt8, MutAnyOrigin], dst: Int, w: Int, h: Int):
         """One checked host picture to planar RGB at `dst`, on the CPU."""
-        var p = (pic + _PIC_PLANE).bitcast[Int]()
-        var q = (pic + _PIC_PITCH).bitcast[Int64]()
-        var nv12 = (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12
+        var p = (pic + _PIC_PLANE).unsafe_bitcast[Int]()
+        var q = (pic + _PIC_PITCH).unsafe_bitcast[Int64]()
+        var nv12 = (pic + _PIC_LAYOUT).unsafe_bitcast[Int32]()[] == YUV_NV12
         yuv420_to_rgb_cpu(p[0], Int(q[0]), p[1], p[1] + 1 if nv12 else p[2], Int(q[1]), 2 if nv12 else 1, dst, w, h,
                           self.bt709 != 0, self.full != 0)
 
-    def _hold(mut self, pic: UnsafePointer[UInt8, MutAnyOrigin], w: Int, h: Int):
+    def _hold(mut self, pic: Pointer[UInt8, MutAnyOrigin], w: Int, h: Int):
         """Copy one checked picture, its rows packed, behind those held for the next upload. An upload is a round trip on some
         platforms (Metal waits for the copy: 200 us a plane), so pictures go up together (F-253)."""
-        var p = (pic + _PIC_PLANE).bitcast[Int]()
-        var q = (pic + _PIC_PITCH).bitcast[Int64]()
+        var p = (pic + _PIC_PLANE).unsafe_bitcast[Int]()
+        var q = (pic + _PIC_PITCH).unsafe_bitcast[Int64]()
         var one = _packed(w, h)
         if len(self._held) < one * self._batch:
             self._held.resize(one * self._batch, 0)
@@ -619,7 +621,7 @@ struct PluginDecoder(Movable):
         var ch = (h + 1) // 2
         var cw = (w + 1) // 2
         _pack_rows(at, p[0], Int(q[0]), w, h)
-        if (pic + _PIC_LAYOUT).bitcast[Int32]()[] == YUV_NV12:
+        if (pic + _PIC_LAYOUT).unsafe_bitcast[Int32]()[] == YUV_NV12:
             _pack_rows(at + w * h, p[1], Int(q[1]), 2 * cw, ch)
         else:
             _pack_rows(at + w * h, p[1], Int(q[1]), cw, ch)
@@ -644,7 +646,7 @@ struct PluginDecoder(Movable):
             mem.unsafe_write(self.ctx.enqueue_create_buffer[DType.uint8](total))
             self._stage = Int(mem)
             self._stage_len = total
-        ref stage = UnsafePointer[DeviceBuffer[DType.uint8], MutAnyOrigin](unsafe_from_address=self._stage)[]
+        ref stage = ptr_at[Pointer[DeviceBuffer[DType.uint8], MutAnyOrigin]](self._stage)[]
         self.ctx.enqueue_copy(dst_buf=stage.create_sub_buffer[DType.uint8](0, self._pics * one), src_ptr=self._held.unsafe_ptr())
         var cw = (w + 1) // 2
         var ch = (h + 1) // 2
@@ -679,8 +681,8 @@ def _most_held(w: Int, h: Int) -> Int:
 
 def _pack_rows(dst: Int, src: Int, pitch: Int, w: Int, h: Int):
     """`h` rows of `w` bytes, `pitch` apart at `src`, side by side at `dst`."""
-    var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst)
-    var s = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src)
+    var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst)
+    var s = ptr_at[Pointer[UInt8, MutAnyOrigin]](src)
     if pitch == w:
         unsafe_memcpy(dest=d, src=s, count=w * h)
         return
@@ -691,9 +693,9 @@ def _pack_rows(dst: Int, src: Int, pitch: Int, w: Int, h: Int):
 def _free_stage(addr: Int):
     if addr == 0:
         return
-    var p = UnsafePointer[DeviceBuffer[DType.uint8], MutAnyOrigin](unsafe_from_address=addr)
-    _ = p.take_pointee()
-    p.free()
+    var p = ptr_at[Pointer[DeviceBuffer[DType.uint8], MutAnyOrigin]](addr)
+    _ = p.unsafe_take_pointee()
+    p.unsafe_free()
 
 
 
@@ -702,12 +704,12 @@ def _free_stage(addr: Int):
 struct FrameDecoder(Movable):
     """One video file opened for decoding by the chosen decoder (`name`): the built-in NVDEC session, or a decoder plugin's."""
     var name: String
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var _cname: List[UInt8]         # `name`, NUL-terminated (omx_video_decoder hands out its address)
     var _nv: Int                    # a heap VideoDecoder, or 0
     var _pl: Int                    # a heap PluginDecoder, or 0
 
-    def __init__(out self, path: String, ctx: DeviceContext, choice: String = "auto") raises:
+    def __init__(out self, path: String, ctx: DeviceContext[], choice: String = "auto") raises:
         self.ctx = ctx
         self._cname = List[UInt8]()
         self._nv = 0
@@ -729,7 +731,7 @@ struct FrameDecoder(Movable):
         try:
             mem.unsafe_write(PluginDecoder(path, ctx, e, video^))
         except err:
-            mem.free()
+            mem.unsafe_free()
             raise err^
         self._pl = Int(mem)
         if want != "auto":
@@ -749,28 +751,28 @@ struct FrameDecoder(Movable):
                 if first.byte_length() == 0:
                     first = String(err)
             i += 1
-            _ = mem.take_pointee()
+            _ = mem.unsafe_take_pointee()
             self._pl = 0
             if i >= len(cands):
-                mem.free()
+                mem.unsafe_free()
                 raise Error(first)
             try:
                 mem.unsafe_write(PluginDecoder(path, ctx, cands[i], open_mp4_video(path)))
             except err:
-                mem.free()
+                mem.unsafe_free()
                 raise err^
             self._pl = Int(mem)
             self.name = cands[i].name.copy()
 
     def __del__(deinit self):
         if self._nv != 0:
-            var p = UnsafePointer[VideoDecoder, MutAnyOrigin](unsafe_from_address=self._nv)
-            _ = p.take_pointee()
-            p.free()
+            var p = ptr_at[Pointer[VideoDecoder, MutAnyOrigin]](self._nv)
+            _ = p.unsafe_take_pointee()
+            p.unsafe_free()
         if self._pl != 0:
-            var p = UnsafePointer[PluginDecoder, MutAnyOrigin](unsafe_from_address=self._pl)
-            _ = p.take_pointee()
-            p.free()
+            var p = ptr_at[Pointer[PluginDecoder, MutAnyOrigin]](self._pl)
+            _ = p.unsafe_take_pointee()
+            p.unsafe_free()
 
     def decoders_made(self) -> Int:
         """Hardware decoders created behind this file (`VideoDecoder.decoders_made`); 0 for a plugin's decoder."""
@@ -784,11 +786,11 @@ struct FrameDecoder(Movable):
             self._cname.append(0)
         return Int(self._cname.unsafe_ptr())
 
-    def _n(self) -> UnsafePointer[VideoDecoder, MutAnyOrigin]:
-        return UnsafePointer[VideoDecoder, MutAnyOrigin](unsafe_from_address=self._nv)
+    def _n(self) -> Pointer[VideoDecoder, MutAnyOrigin]:
+        return ptr_at[Pointer[VideoDecoder, MutAnyOrigin]](self._nv)
 
-    def _p(self) -> UnsafePointer[PluginDecoder, MutAnyOrigin]:
-        return UnsafePointer[PluginDecoder, MutAnyOrigin](unsafe_from_address=self._pl)
+    def _p(self) -> Pointer[PluginDecoder, MutAnyOrigin]:
+        return ptr_at[Pointer[PluginDecoder, MutAnyOrigin]](self._pl)
 
     def width(self) -> Int:
         return self._n()[].width() if self._nv != 0 else self._p()[].width()
@@ -799,7 +801,7 @@ struct FrameDecoder(Movable):
     def resized(self) -> Bool:
         return self._n()[].resized() if self._nv != 0 else self._p()[].resized()
 
-    def use(mut self, ctx: DeviceContext) raises:
+    def use(mut self, ctx: DeviceContext[]) raises:
         """Give the next frames on `ctx`. NVDEC's are always on the GPU it was opened on: another context is refused."""
         if self._pl != 0:
             self._p()[].use(ctx)
@@ -933,7 +935,7 @@ struct OpenDecoders(Movable, Sized):
             n += _decoder_at(self._dec[i])[].decoders_made()
         return n
 
-    def find(mut self, path: String, part: Int = 0) -> Optional[UnsafePointer[FrameDecoder, MutAnyOrigin]]:
+    def find(mut self, path: String, part: Int = 0) -> Optional[Pointer[FrameDecoder, MutAnyOrigin]]:
         """The open file `path`, ready to decode."""
         self._tick += 1
         for i in range(len(self._paths)):
@@ -946,7 +948,7 @@ struct OpenDecoders(Movable, Sized):
                 return p
         return None
 
-    def keep(mut self, path: String, var dec: FrameDecoder, part: Int = 0) -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+    def keep(mut self, path: String, var dec: FrameDecoder, part: Int = 0) -> Pointer[FrameDecoder, MutAnyOrigin]:
         """Keep `dec`, just opened for `path` (which messages then name)."""
         self._make_room(dec)
         var samples = dec.samples()
@@ -1039,7 +1041,7 @@ def splits_a_file(d: FrameDecoder, rows: Int, part_rows: Int = PART_ROWS) -> Boo
 trait DecoderSource:
     """Whoever keeps the decoders: a dataset, a loader."""
 
-    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+    def open_decoder(mut self, path: String, ctx: DeviceContext[], part: Int = 0) raises -> Pointer[FrameDecoder, MutAnyOrigin]:
         """The kept decoder of `path` (the `part`-th, when several decode it at once), or a new one; the pointer is good until the next
         call, and longer while its decoder is `busy`."""
         ...
@@ -1059,7 +1061,7 @@ trait DecoderSource:
 
 
 def frames_side_by_side[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String,
-                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int = 0, part_rows: Int = PART_ROWS,
+                                          h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[], engines: Int = 0, part_rows: Int = PART_ROWS,
                                           spare: Int = 0) raises -> Int:
     """Decode row i's frame (file `files[0][files[1][i]]`, `at[i]` seconds in it) into slot i of `dst`, several files (or parts of one) at
     the same time where that gains something: `_nvdec_files`, `_plugin_files`. `dst` is ready when it returns. `spare`: the device
@@ -1087,7 +1089,7 @@ def _rows_of(files: Tuple[List[String], List[Int]]) -> List[List[Int]]:
 
 
 def _nvdec_files[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String, h: Int, w: Int,
-                                   dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, engines: Int, part_rows: Int, first: Int) raises -> Int:
+                                   dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[], engines: Int, part_rows: Int, first: Int) raises -> Int:
     """The files from `first` on. On a card with several NVDEC
     engines, several sessions are fed a sample each in turn, and the driver spreads them over the engines (F-269): one a file, or, for
     fewer files than engines, several a file, each with its own keyframe intervals. On one engine: one file after another, as more
@@ -1194,7 +1196,7 @@ struct _PluginWork[S: DecoderSource](ParTask):
     var files: Int
     var at: Int
     var camera: Int
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var dst: Int
     var w: Int
     var h: Int
@@ -1217,7 +1219,7 @@ struct _PluginWork[S: DecoderSource](ParTask):
                     self._done(t, error)
         except e:
             self._lock()
-            ref side = UnsafePointer[_Side, MutAnyOrigin](unsafe_from_address=self.side)[]
+            ref side = ptr_at[Pointer[_Side, MutAnyOrigin]](self.side)[]
             side.fail(len(side.rows) - 1, e)
             self._unlock()
 
@@ -1234,8 +1236,8 @@ struct _PluginWork[S: DecoderSource](ParTask):
         """The next part to decode, its decoder marked as at work; `addr` 0 when none is left or a file failed."""
         var t = _Part(0, 0, List[Int]())
         self._lock()
-        ref side = UnsafePointer[_Side, MutAnyOrigin](unsafe_from_address=self.side)[]
-        ref src = UnsafePointer[Self.S, MutAnyOrigin](unsafe_from_address=self.src)[]
+        ref side = ptr_at[Pointer[_Side, MutAnyOrigin]](self.side)[]
+        ref src = ptr_at[Pointer[Self.S, MutAnyOrigin]](self.src)[]
         ref files = self._files()
         t.file = side.next
         if t.file < side.stop and side.failed == len(side.rows):
@@ -1270,20 +1272,20 @@ struct _PluginWork[S: DecoderSource](ParTask):
 
     def _done(self, t: _Part, error: Optional[Error]):
         self._lock()
-        ref side = UnsafePointer[_Side, MutAnyOrigin](unsafe_from_address=self.side)[]
-        ref src = UnsafePointer[Self.S, MutAnyOrigin](unsafe_from_address=self.src)[]
+        ref side = ptr_at[Pointer[_Side, MutAnyOrigin]](self.side)[]
+        ref src = ptr_at[Pointer[Self.S, MutAnyOrigin]](self.src)[]
         ref d = _decoder_at(t.addr)[]
         d._p()[].busy = False
         if error:
-            side.fail(t.file, src.size_error(self._files()[0][t.file], UnsafePointer[String, MutAnyOrigin](unsafe_from_address=self.camera)[],
+            side.fail(t.file, src.size_error(self._files()[0][t.file], ptr_at[Pointer[String, MutAnyOrigin]](self.camera)[],
                                              d.width(), d.height(), self.w, self.h) if d.resized() else error.value().copy())
         self._unlock()
 
     def _files(self) -> ref [MutAnyOrigin] Tuple[List[String], List[Int]]:
-        return UnsafePointer[Tuple[List[String], List[Int]], MutAnyOrigin](unsafe_from_address=self.files)[]
+        return ptr_at[Pointer[Tuple[List[String], List[Int]], MutAnyOrigin]](self.files)[]
 
     def _at(self) -> ref [MutAnyOrigin] List[Float64]:
-        return UnsafePointer[List[Float64], MutAnyOrigin](unsafe_from_address=self.at)[]
+        return ptr_at[Pointer[List[Float64], MutAnyOrigin]](self.at)[]
 
 
 @fieldwise_init
@@ -1294,7 +1296,7 @@ struct _Part(Movable):
 
 
 def _plugin_files[S: DecoderSource](mut src: S, files: Tuple[List[String], List[Int]], at: List[Float64], camera: String, h: Int, w: Int,
-                                    dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, part_rows: Int, spare: Int, first: Int, sessions: Int) raises -> Int:
+                                    dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[], part_rows: Int, spare: Int, first: Int, sessions: Int) raises -> Int:
     """The files from `first` on, decoded by a plugin: up to `sessions` at once, each on a thread of its own when the plugin is thread
     safe (F-279). The threads take turns on the GPU where that is needed (F-280). Returns the first file that NVDEC decodes."""
     var nf = len(files[0])
@@ -1304,8 +1306,8 @@ def _plugin_files[S: DecoderSource](mut src: S, files: Tuple[List[String], List[
     var threads = min(most, max(nf - first, len(at) // max(part_rows, 1)))
     var side = _Side(first, _rows_of(files))
     var base = Int(dst.unsafe_ptr())
-    var task = _PluginWork[S](Int(UnsafePointer(to=src)), Int(UnsafePointer(to=side)), side.lock, Int(UnsafePointer(to=files)),
-                              Int(UnsafePointer(to=at)), Int(UnsafePointer(to=camera)), ctx, base, w, h, most, part_rows, max(spare, 0) // max(threads, 1))
+    var task = _PluginWork[S](Int(Pointer(to=src)), Int(Pointer(to=side)), side.lock, Int(Pointer(to=files)),
+                              Int(Pointer(to=at)), Int(Pointer(to=camera)), ctx, base, w, h, most, part_rows, max(spare, 0) // max(threads, 1))
     with gpu_turn_down():
         run_threads(task, threads, threads)
     _ = len(at) + len(files[0]) + camera.byte_length()      # what the threads read by address lives until here
@@ -1352,21 +1354,21 @@ def _same_stream(a: FrameDecoder, b: FrameDecoder) -> Bool:
     return a._nv != 0 and b._nv != 0 and a._n()[].same_stream(b._n()[])
 
 
-def _decoder_at(addr: Int) -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
-    return UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=addr)
+def _decoder_at(addr: Int) -> Pointer[FrameDecoder, MutAnyOrigin]:
+    return ptr_at[Pointer[FrameDecoder, MutAnyOrigin]](addr)
 
 
 def _free_decoder(addr: Int):
     var p = _decoder_at(addr)
-    _ = p.take_pointee()
-    p.free()
+    _ = p.unsafe_take_pointee()
+    p.unsafe_free()
 
 
-def _new_nvdec(path: String, ctx: DeviceContext) raises -> Int:
+def _new_nvdec(path: String, ctx: DeviceContext[]) raises -> Int:
     var mem = unsafe_alloc[VideoDecoder](1)
     try:
         mem.unsafe_write(VideoDecoder(path, ctx))
     except e:
-        mem.free()
+        mem.unsafe_free()
         raise e^
     return Int(mem)

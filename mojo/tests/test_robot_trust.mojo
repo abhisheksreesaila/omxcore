@@ -4,6 +4,7 @@
 # Then on a copy of SO-100 pick-place (hard links, so its files are inside the copy): a data file, tasks.parquet or info.json that links
 # to an outside Parquet is refused at open, and a video file that links to another dataset's MP4 is refused before a decoder opens it.
 # Everything is built in the run's own directory (mojo-test runs each test in a private one).
+from omxcore.fdio import fd_of
 from std.os import getenv, listdir, makedirs, remove
 from std.os.path import exists, isdir, realpath
 from std.ffi import external_call
@@ -26,7 +27,7 @@ def refused(e: Error, what: String) raises:
 def symlink(target: String, at: String) raises:
     var a = String(target)
     var b = String(at)
-    var rc = external_call["symlink", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr())
+    var rc = external_call["symlink", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
     _ = a^
     _ = b^
     if rc != 0:
@@ -36,7 +37,7 @@ def symlink(target: String, at: String) raises:
 def setenv(name: String, value: String):
     var a = String(name)
     var b = String(value)
-    _ = external_call["setenv", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr(), Int32(1))
+    _ = external_call["setenv", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr(), Int32(1))
     _ = a^
     _ = b^
 
@@ -44,7 +45,7 @@ def setenv(name: String, value: String):
 def write(path: String, text: String) raises:
     var f = open(path, "w")
     f.write(text)
-    f.close()
+    f^.close()
 
 
 def place(src: String, dst: String) raises:
@@ -52,16 +53,16 @@ def place(src: String, dst: String) raises:
     var real = realpath(src)
     var a = String(real)
     var b = String(dst)
-    var rc = external_call["link", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr())
+    var rc = external_call["link", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
     _ = a^
     _ = b^
     if rc != 0:
         var f = open(real, "r")
         var bytes = f.read_bytes()
-        f.close()
+        f^.close()
         var g = open(dst, "w")
         g.write_bytes(bytes)
-        g.close()
+        g^.close()
 
 
 def test_root_of_slash() raises:
@@ -108,21 +109,21 @@ def test_plain_folder() raises:
         refused(e, "open of a link to an outside file")
     var f = t.open(base + "/ds/in-link")
     expect(f.read() == "inside", "the link inside reads its file")
-    f.close()
+    f^.close()
     var via = FileTrust(base + "/ds-link", "ds")          # the root given through a link: its real path is the rule
     via.check(base + "/ds-link/a.parquet")
     expect(via.real_root == base + "/ds", "the root's real path")
     # the opened file is checked by its own path: a file opened outside (a link swapped after the check) is not allowed
     var g = open(base + "/outside.parquet", "r")
-    var opened = realpath("/proc/self/fd/" + String(g._get_raw_fd()))
+    var opened = realpath("/proc/self/fd/" + String(fd_of(g)))
     expect(opened == base + "/outside.parquet" and not t.allows(opened), "the opened outside file is refused: " + opened)
-    g.close()
+    g^.close()
     var h = t.open(base + "/ds/a.parquet")
     var rp = t.read_path(h, base + "/ds/a.parquet")
     expect(rp.startswith("/proc/self/fd/") and t.allows(realpath(rp)), "the read path is the open file: " + rp)
     var again = open(rp, "r")
     expect(again.read() == "inside", "reading through the read path")
-    again.close()
+    again^.close()
     h.close()
 
 
@@ -159,7 +160,7 @@ def test_hugging_face_layout() raises:
     t.check(snap + "/data/h.parquet")
     var f = t.open(snap + "/data/h.parquet")
     expect(f.read() == "hub store blob", "through the repo's blob")
-    f.close()
+    f^.close()
     for bad in [String("g.parquet"), String("k.parquet")]:
         try:
             t.check(snap + "/data/" + bad)

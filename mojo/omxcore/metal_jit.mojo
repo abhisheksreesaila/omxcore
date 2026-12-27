@@ -164,10 +164,10 @@ comptime _FnRunHashed = def(
     Int,      # out_cnt_buf
 ) thin abi("C") -> Int32
 
-comptime _OPQ = Optional[UnsafePointer[NoneType, MutUntrackedOrigin]]
+comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
 # State block: [0]=init, [1]=ok, [2]=avail_addr, [3]=run_agg_addr, [4]=mutex_ptr, [5]=pin_addr, [6]=unpin_addr,
 #              [7]=run_join_agg_addr, [8]=run_hashed_addr, [9]=free_buf_addr
-comptime _StateP = UnsafePointer[Int64, MutUntrackedOrigin]
+comptime _StateP = Pointer[Int64, MutUntrackedOrigin]
 
 
 def _rt_init() -> _OPQ:
@@ -180,7 +180,7 @@ def _rt_init() -> _OPQ:
     comptime if CompilationTarget.is_macos():
         _ = external_call["pthread_mutex_init", Int32](Int(mutex), 0)
     p[4] = Int64(Int(mutex))
-    return _OPQ(p.bitcast[NoneType]())
+    return _OPQ(p.unsafe_bitcast[NoneType]())
 
 
 def _rt_keep(p: _OPQ):
@@ -188,7 +188,7 @@ def _rt_keep(p: _OPQ):
 
 
 def _rt_state() -> _StateP:
-    return _get_global["omxcore.metal_jit.rt", _rt_init, _rt_keep]().value().bitcast[Int64]()
+    return _get_global["omxcore.metal_jit.rt", _rt_init, _rt_keep]().value().unsafe_bitcast[Int64]()
 
 
 def _rt_lock(st: _StateP):
@@ -206,7 +206,7 @@ def _try_open(path: String, st: _StateP) -> Bool:
     try:
         mem.unsafe_write(OwnedDLHandle(path, RTLD.NOW | RTLD.LOCAL))
     except:
-        mem.free()
+        mem.unsafe_free()
         return False
     var fa = mem[].get_symbol[_FnAvail]("omx_metal_available")
     var fr = mem[].get_symbol[_FnRunAgg]("omx_metal_run_agg")
@@ -219,7 +219,7 @@ def _try_open(path: String, st: _StateP) -> Bool:
         return False
     var a_addr = Int(fa.value())
     var r_addr = Int(fr.value())
-    var fn_a = UnsafePointer(to=a_addr).bitcast[_FnAvail]()[]   # lifetime: ok (read here)
+    var fn_a = Pointer(to=a_addr).unsafe_bitcast[_FnAvail]()[]   # lifetime: ok (read here)
     if fn_a() == 0:
         return False
     st[2] = Int64(a_addr)
@@ -240,7 +240,7 @@ def metal_jit_free_buf(ptr: Int):
     var f_addr = Int(st[9])
     if f_addr == 0:
         return
-    var fn_f = UnsafePointer(to=f_addr).bitcast[_FnFreeBuf]()[]   # lifetime: ok (read here)
+    var fn_f = Pointer(to=f_addr).unsafe_bitcast[_FnFreeBuf]()[]   # lifetime: ok (read here)
     fn_f(ptr)
 
 
@@ -252,7 +252,7 @@ def metal_jit_pin_buffers(addrs: List[UInt64], bytes: List[UInt64], aligns: List
     var p_addr = Int(st[5])
     if p_addr == 0:
         return 0
-    var fn_pin = UnsafePointer(to=p_addr).bitcast[_FnPinTable]()[]   # lifetime: ok (read here)
+    var fn_pin = Pointer(to=p_addr).unsafe_bitcast[_FnPinTable]()[]   # lifetime: ok (read here)
     var h = fn_pin(Int(addrs.unsafe_ptr()), Int(bytes.unsafe_ptr()), Int(aligns.unsafe_ptr()), Int32(len(addrs)))
     _ = len(addrs)
     _ = len(bytes)
@@ -268,7 +268,7 @@ def metal_jit_unpin_buffers(handle: Int):
     var u_addr = Int(st[6])
     if u_addr == 0:
         return
-    var fn_unpin = UnsafePointer(to=u_addr).bitcast[_FnUnpinTable]()[]   # lifetime: ok (read here)
+    var fn_unpin = Pointer(to=u_addr).unsafe_bitcast[_FnUnpinTable]()[]   # lifetime: ok (read here)
     fn_unpin(handle)
 
 
@@ -872,8 +872,8 @@ def run_metal_jit_agg(
     out_cnt = List[Int64](length=n_groups, fill=0)
     var ovf_box = List[Int64](length=1, fill=0)
 
-    var msl_c = msl.as_c_string_slice()
-    var fn_c = fn_name.as_c_string_slice()
+    var msl_c = msl.as_c_string_span()
+    var fn_c = fn_name.as_c_string_span()
 
     var dummy_u64 = List[UInt64](length=1, fill=0)
     var dummy_u8 = List[UInt8](length=1, fill=0)
@@ -887,11 +887,11 @@ def run_metal_jit_agg(
 
     var st = _rt_state()
     var r_addr = Int(st[3])
-    var fn_run = UnsafePointer(to=r_addr).bitcast[_FnRunAgg]()[]   # lifetime: ok (read here)
+    var fn_run = Pointer(to=r_addr).unsafe_bitcast[_FnRunAgg]()[]   # lifetime: ok (read here)
     var rc = Int(fn_run(
         key_hash,
-        Int(msl_c.unsafe_ptr()),
-        Int(fn_c.unsafe_ptr()),
+        Int(msl_c.ptr()),
+        Int(fn_c.ptr()),
         addrs_a,
         bytes_a,
         Int(col_aligns.unsafe_ptr()),
@@ -1500,19 +1500,19 @@ def run_metal_jit_join_agg(
 
     var ovf_box = List[Int64](length=1, fill=0)
     var fn_name = String("omx_jagg")
-    var msl_c = msl.as_c_string_slice()
-    var fn_c = fn_name.as_c_string_slice()
+    var msl_c = msl.as_c_string_span()
+    var fn_c = fn_name.as_c_string_span()
     var dummy_u64 = List[UInt64](length=1, fill=0)
     var dummy_u8 = List[UInt8](length=1, fill=0)
     var dummy_i64 = List[Int64](length=1, fill=0)
     var dummy_pin = List[Int](length=1, fill=0)
 
     var dense_use = _is_dense_mode(n_groups, n_slots) and not _metal_join_dense_tg_ok(aggs, n_groups, n_slots)
-    var fn_run = UnsafePointer(to=j_addr).bitcast[_FnRunJoinAgg]()[]   # lifetime: ok (read here)
+    var fn_run = Pointer(to=j_addr).unsafe_bitcast[_FnRunJoinAgg]()[]   # lifetime: ok (read here)
     var rc = Int(fn_run(
         key_hash,
-        Int(msl_c.unsafe_ptr()),
-        Int(fn_c.unsafe_ptr()),
+        Int(msl_c.ptr()),
+        Int(fn_c.ptr()),
         Int(col_addrs.unsafe_ptr()) if n_cols > 0 else Int(dummy_u64.unsafe_ptr()),
         Int(col_bytes.unsafe_ptr()) if n_cols > 0 else Int(dummy_u64.unsafe_ptr()),
         Int(col_aligns.unsafe_ptr()),
@@ -1779,18 +1779,18 @@ def run_metal_jit_hashed(
     var cnt_box = List[Int](length=1, fill=0)
 
     var fn_name = String("omx_hagg")
-    var msl_c = msl.as_c_string_slice()
-    var fn_c = fn_name.as_c_string_slice()
+    var msl_c = msl.as_c_string_span()
+    var fn_c = fn_name.as_c_string_span()
     var dummy_u64 = List[UInt64](length=1, fill=0)
     var dummy_u8 = List[UInt8](length=1, fill=0)
     var dummy_i64 = List[Int64](length=1, fill=0)
     var dummy_pin = List[Int](length=1, fill=0)
 
-    var fn_run = UnsafePointer(to=h_addr).bitcast[_FnRunHashed]()[]   # lifetime: ok (read here)
+    var fn_run = Pointer(to=h_addr).unsafe_bitcast[_FnRunHashed]()[]   # lifetime: ok (read here)
     var rc = Int(fn_run(
         key_hash,
-        Int(msl_c.unsafe_ptr()),
-        Int(fn_c.unsafe_ptr()),
+        Int(msl_c.ptr()),
+        Int(fn_c.ptr()),
         Int(col_addrs.unsafe_ptr()) if n_cols > 0 else Int(dummy_u64.unsafe_ptr()),
         Int(col_bytes.unsafe_ptr()) if n_cols > 0 else Int(dummy_u64.unsafe_ptr()),
         Int(col_aligns.unsafe_ptr()),

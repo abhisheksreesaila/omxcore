@@ -18,6 +18,7 @@ first); its value slot holds 0. A column with no nulls has no bitmap.
 A `Table` is built by one owner (`add_column`, `append*`), then `share()`d: a `SharedTable` is a read-only handle
 that any number of sessions copy without copying the columns.
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.collections import Dict
 from std.ffi import external_call
@@ -99,13 +100,13 @@ struct ColumnView(ImplicitlyCopyable):
         """Reads row `row` as a widened Int64 (sign-extended for Int32, zero-extended for UInt8, widened Float64 bits for Float32)."""
         var lo = self.dtype & 255
         if lo == COL_DT_U8:
-            return Int64(UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+            return Int64(ptr_at[Pointer[UInt8, ImmutAnyOrigin]](self.addr)[row])
         if lo == COL_DT_I32:
-            return Int64(UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+            return Int64(ptr_at[Pointer[Int32, ImmutAnyOrigin]](self.addr)[row])
         if lo == COL_DT_F32:
-            var f = Float64(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=self.addr)[row])
+            var f = Float64(ptr_at[Pointer[Float32, ImmutAnyOrigin]](self.addr)[row])
             return Int64(f.to_bits())
-        return UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=self.addr)[row]
+        return ptr_at[Pointer[Int64, ImmutAnyOrigin]](self.addr)[row]
 
     def get_float(self, row: Int) -> Float64:
         return Float64(from_bits=UInt64(self.get(row)))
@@ -113,7 +114,7 @@ struct ColumnView(ImplicitlyCopyable):
     def is_null(self, row: Int) -> Bool:
         if self.validity == 0:
             return False
-        var bits = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.validity)
+        var bits = ptr_at[Pointer[UInt8, ImmutAnyOrigin]](self.validity)
         return (bits[row >> 3] >> UInt8(row & 7)) & 1 == 0
 
     def copy_range_to_i64(self, start: Int, count: Int, dst_addr: Int):
@@ -122,18 +123,18 @@ struct ColumnView(ImplicitlyCopyable):
             return
         var lo = self.dtype & 255
         if lo == COL_DT_U8:
-            var src = UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=self.addr) + start
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst_addr)
+            var src = ptr_at[Pointer[UInt8, ImmutAnyOrigin]](self.addr) + start
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](dst_addr)
             for i in range(count):
                 dst[i] = Int64(src[i])
         elif lo == COL_DT_I32:
-            var src = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.addr) + start
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst_addr)
+            var src = ptr_at[Pointer[Int32, ImmutAnyOrigin]](self.addr) + start
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](dst_addr)
             for i in range(count):
                 dst[i] = Int64(src[i])
         elif lo == COL_DT_F32:
-            var src = UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=self.addr) + start
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst_addr)
+            var src = ptr_at[Pointer[Float32, ImmutAnyOrigin]](self.addr) + start
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](dst_addr)
             for i in range(count):
                 dst[i] = Int64(Float64(src[i]).to_bits())
         else:
@@ -533,7 +534,7 @@ struct Table(Movable):
         self.cols[c].vecs.extend(values.copy())
         self.cols[c].push(0, True)
 
-    def append_vectors(mut self, c: Int, data: UnsafePointer[Float32, _], count: Int) raises:
+    def append_vectors(mut self, c: Int, data: Pointer[Float32, _], count: Int) raises:
         """F-224: appends `count` rows from a raw row-major float32 buffer of count * dim(c) values (one copy into the column,
         no per-row work). The caller keeps `data` alive for the call."""
         if self.cols[c].kind != VECTOR:
@@ -589,12 +590,12 @@ struct Table(Movable):
     def vector(self, c: Int, row: Int) -> Span[Float32, origin_of(self)]:
         """F-224: row `row` of a VECTOR column, without a copy (zeros for a NULL: ask `is_null`), valid until the column next changes."""
         var d = self.cols[c].dim
-        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self.cols[c].vecs.unsafe_ptr()) + 4 * row * d)
+        var p = ptr_at[Pointer[Float32, origin_of(self)]](Int(self.cols[c].vecs.unsafe_ptr()) + 4 * row * d)
         return Span[Float32, origin_of(self)](unsafe_ptr=p, length=d)
 
     def vectors(self, c: Int) -> Span[Float32, origin_of(self)]:
         """F-224: a VECTOR column's rows * dim values, row-major, without a copy."""
-        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self.cols[c].vecs.unsafe_ptr()))
+        var p = ptr_at[Pointer[Float32, origin_of(self)]](Int(self.cols[c].vecs.unsafe_ptr()))
         return Span[Float32, origin_of(self)](unsafe_ptr=p, length=len(self.cols[c].vecs))
 
     def is_wide(self, c: Int) -> Bool:
@@ -645,12 +646,12 @@ struct Table(Movable):
         empty `values` buffer — use `col_view(c)` or `get(c, row)` for width-agnostic reads."""
         debug_assert(self.cols[c].data_dtype() == COL_DT_I64 or self.cols[c].data_dtype() == COL_DT_F64,
                      "Table.values(c) called on compact column; use col_view(c), get(c, row), or read_parquet(..., compact=False)")
-        var p = Pointer[Int64, origin_of(self)](unsafe_from_address=Int(self.cols[c].values.unsafe_ptr()))
+        var p = ptr_at[Pointer[Int64, origin_of(self)]](Int(self.cols[c].values.unsafe_ptr()))
         return Span[Int64, origin_of(self)](unsafe_ptr=p, length=len(self.cols[c].values))
 
     def dictionary(self, c: Int) -> Span[String, origin_of(self)]:
         """A TEXT column's words, by code, read-only."""
-        var p = Pointer[String, origin_of(self)](unsafe_from_address=Int(self.cols[c].dict[].words.unsafe_ptr()))
+        var p = ptr_at[Pointer[String, origin_of(self)]](Int(self.cols[c].dict[].words.unsafe_ptr()))
         return Span[String, origin_of(self)](unsafe_ptr=p, length=len(self.cols[c].dict[].words))
 
     def share_dictionary(mut self, c: Int, other: SharedTable, oc: Int):
@@ -713,12 +714,12 @@ struct SharedTable(ImplicitlyCopyable):
     def vector(self, c: Int, row: Int) -> Span[Float32, origin_of(self)]:
         """F-224: row `row` of a VECTOR column, without a copy; lives no longer than this handle."""
         var d = self._table[].cols[c].dim
-        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].vecs.unsafe_ptr()) + 4 * row * d)
+        var p = ptr_at[Pointer[Float32, origin_of(self)]](Int(self._table[].cols[c].vecs.unsafe_ptr()) + 4 * row * d)
         return Span[Float32, origin_of(self)](unsafe_ptr=p, length=d)
 
     def vectors(self, c: Int) -> Span[Float32, origin_of(self)]:
         """F-224: a VECTOR column's rows * dim values, row-major, without a copy; lives no longer than this handle."""
-        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].vecs.unsafe_ptr()))
+        var p = ptr_at[Pointer[Float32, origin_of(self)]](Int(self._table[].cols[c].vecs.unsafe_ptr()))
         return Span[Float32, origin_of(self)](unsafe_ptr=p, length=len(self._table[].cols[c].vecs))
 
     def is_wide(self, c: Int) -> Bool:
@@ -746,11 +747,11 @@ struct SharedTable(ImplicitlyCopyable):
         return self._table[].ordered_state(c)
 
     def cached_ndv(self, c: Int) -> Int:
-        var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(UnsafePointer(to=self._table[].cols[c].ndv_cache)))
+        var p = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(Pointer(to=self._table[].cols[c].ndv_cache)))
         return Int(Atomic[Scalar[DType.int64]].load(p))
 
     def cache_ndv(self, c: Int, val: Int):
-        var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(UnsafePointer(to=self._table[].cols[c].ndv_cache)))
+        var p = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(Pointer(to=self._table[].cols[c].ndv_cache)))
         Atomic[Scalar[DType.int64]].store(p, Int64(val))
 
     def col_view(self, c: Int) -> ColumnView:
@@ -769,12 +770,12 @@ struct SharedTable(ImplicitlyCopyable):
         hold an empty `values` buffer — use `col_view(c)` or `get(c, row)` (or load with `read_parquet(..., compact=False)`)."""
         debug_assert(self._table[].cols[c].data_dtype() == COL_DT_I64 or self._table[].cols[c].data_dtype() == COL_DT_F64,
                      "SharedTable.values(c) called on compact column; use col_view(c), get(c, row), or read_parquet(..., compact=False)")
-        var p = Pointer[Int64, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].values.unsafe_ptr()))
+        var p = ptr_at[Pointer[Int64, origin_of(self)]](Int(self._table[].cols[c].values.unsafe_ptr()))
         return Span[Int64, origin_of(self)](unsafe_ptr=p, length=len(self._table[].cols[c].values))
 
     def dictionary(self, c: Int) -> Span[String, origin_of(self)]:
         """A TEXT column's words, by code, read-only."""
-        var p = Pointer[String, origin_of(self)](unsafe_from_address=Int(self._table[].cols[c].dict[].words.unsafe_ptr()))
+        var p = ptr_at[Pointer[String, origin_of(self)]](Int(self._table[].cols[c].dict[].words.unsafe_ptr()))
         return Span[String, origin_of(self)](unsafe_ptr=p, length=len(self._table[].cols[c].dict[].words))
 
     def text_of(self, c: Int, code: Int) -> String:

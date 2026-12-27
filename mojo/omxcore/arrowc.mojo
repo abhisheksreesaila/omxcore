@@ -32,10 +32,11 @@ called again on a released struct it does nothing. The consumer may call release
 No module of robot/ is imported (the core sits below it, scripts/check_robot_layers.py): errors raised here are plain
 ("out of memory ..."), and the C binding codes them.
 """
+from .addr import ptr_at
 from std.ffi import external_call
 from std.os import getenv
 from std.sys import CompilationTarget, size_of
-from std.memory import Pointer, UnsafePointer, unsafe_memcpy
+from std.memory import Pointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC, F32_COLUMN, VECTOR_MAX_DIM
 
@@ -77,11 +78,11 @@ comptime _UTF8_MAX = 2147483647          # utf8's int32 offsets; more bytes of w
 
 
 def _get(p: Int, w: Int) -> Int:
-    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=p + 8 * w)[])
+    return Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](p + 8 * w)[])
 
 
 def _set(p: Int, w: Int, v: Int):
-    Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=p + 8 * w)[] = Int64(v)
+    ptr_at[Pointer[Int64, MutUntrackedOrigin]](p + 8 * w)[] = Int64(v)
 
 
 def _free(p: Int):
@@ -107,7 +108,7 @@ struct _Blocks(Movable):
     def c_string(mut self, s: String) raises -> Int:
         var n = s.byte_length()
         var q = self.alloc(n + 1)
-        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=q)
+        var dst = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](q)
         var src = s.unsafe_ptr()
         for i in range(n):
             dst[i] = src[i]
@@ -135,7 +136,7 @@ struct _Hold(Movable):
         self.dict = dict
 
 
-comptime _HoldP = UnsafePointer[_Hold, MutAnyOrigin]
+comptime _HoldP = Pointer[_Hold, MutAnyOrigin]
 
 
 def _hold(var h: _Hold) -> Int:
@@ -145,9 +146,9 @@ def _hold(var h: _Hold) -> Int:
 
 
 def _drop_hold(addr: Int):
-    var h = _HoldP(unsafe_from_address=addr)
-    _ = h.take_pointee()
-    h.free()
+    var h = ptr_at[_HoldP](addr)
+    _ = h.unsafe_take_pointee()
+    h.unsafe_free()
 
 
 # ---- release callbacks (C calls them through the structs' function pointers) -----------------------------------------------
@@ -156,7 +157,7 @@ def release_schema(s: Int):
     """`ArrowSchema.release`: the children and dictionary not released yet, then this node's hold; `release` set to NULL."""
     if s == 0 or _get(s, _S_RELEASE) == 0:
         return
-    var h = _HoldP(unsafe_from_address=_get(s, _S_PRIVATE))
+    var h = ptr_at[_HoldP](_get(s, _S_PRIVATE))
     for i in range(h[].n_kids):
         release_schema(h[].kids + SCHEMA_BYTES * i)
     if h[].dict != 0:
@@ -170,7 +171,7 @@ def release_array(a: Int):
     """`ArrowArray.release`: as release_schema (dropping the hold may drop the last reference to the engine's table)."""
     if a == 0 or _get(a, _A_RELEASE) == 0:
         return
-    var h = _HoldP(unsafe_from_address=_get(a, _A_PRIVATE))
+    var h = ptr_at[_HoldP](_get(a, _A_PRIVATE))
     for i in range(h[].n_kids):
         release_array(h[].kids + ARRAY_BYTES * i)
     if h[].dict != 0:
@@ -198,12 +199,12 @@ def mark_stream_released(st: Int):
 
 def _schema_release_fn() -> Int:
     var f = release_schema
-    return UnsafePointer(to=f).bitcast[Int]()[]    # lifetime: ok (copies out the code address)
+    return Pointer(to=f).unsafe_bitcast[Int]()[]    # lifetime: ok (copies out the code address)
 
 
 def _array_release_fn() -> Int:
     var f = release_array
-    return UnsafePointer(to=f).bitcast[Int]()[]    # lifetime: ok
+    return Pointer(to=f).unsafe_bitcast[Int]()[]    # lifetime: ok
 
 
 # ---- nodes -------------------------------------------------------------------------------------------------------------
@@ -327,7 +328,7 @@ def _nulls(t: SharedTable, c: Int, start: Int, n: Int) -> Int:
 
 
 def _bit(p: Int, i: Int):
-    var q = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p + i // 8)
+    var q = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p + i // 8)
     q[] = q[] | (UInt8(1) << UInt8(i % 8))
 
 
@@ -396,12 +397,12 @@ def _column_array(a: Int, t: SharedTable, c: Int, start: Int, n: Int) raises:
                 _bit(data, i)
     elif k == DATE:
         data = b.alloc(4 * n)
-        var o = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=data)
+        var o = ptr_at[Pointer[Int32, MutUntrackedOrigin]](data)
         for i in range(n):
             o[i] = Int32(cv.get(start + i))
     else:                                                                     # DECIMAL, a wide INT / DECIMAL: decimal128
         data = b.alloc(16 * n)
-        var o = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data)
+        var o = ptr_at[Pointer[Int64, MutUntrackedOrigin]](data)
         for i in range(n):
             o[2 * i] = cv.get(start + i)
             o[2 * i + 1] = t.get_high(c, start + i)
@@ -418,20 +419,20 @@ def _dictionary(a: Int, t: SharedTable, c: Int) raises:
     var offs = b.alloc((len(words) + 1) * (8 if large else 4))
     var data = b.alloc(total)
     var at = 0
-    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=data)
+    var dst = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](data)
     for i in range(len(words)):
         if large:
-            Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=offs + 8 * i)[] = Int64(at)
+            ptr_at[Pointer[Int64, MutUntrackedOrigin]](offs + 8 * i)[] = Int64(at)
         else:
-            Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=offs + 4 * i)[] = Int32(at)
+            ptr_at[Pointer[Int32, MutUntrackedOrigin]](offs + 4 * i)[] = Int32(at)
         var src = words[i].unsafe_ptr()
         for j in range(words[i].byte_length()):
             dst[at + j] = src[j]
         at += words[i].byte_length()
     if large:
-        Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=offs + 8 * len(words))[] = Int64(at)
+        ptr_at[Pointer[Int64, MutUntrackedOrigin]](offs + 8 * len(words))[] = Int64(at)
     else:
-        Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=offs + 4 * len(words))[] = Int32(at)
+        ptr_at[Pointer[Int32, MutUntrackedOrigin]](offs + 4 * len(words))[] = Int32(at)
     var bufs: List[Int] = [0, offs, data]
     _array(a, len(words), 0, 0, bufs, 0, False, None, b^)
 
@@ -491,11 +492,11 @@ struct _Stream(Movable):
         _free(self.err)
 
 
-comptime _StreamP = UnsafePointer[_Stream, MutAnyOrigin]
+comptime _StreamP = Pointer[_Stream, MutAnyOrigin]
 
 
 def _stream_get_schema(st: Int, dst: Int) -> Int32:
-    var s = _StreamP(unsafe_from_address=_get(st, _T_PRIVATE))
+    var s = ptr_at[_StreamP](_get(st, _T_PRIVATE))
     try:
         export_schema(s[].t, dst)
         return 0
@@ -505,7 +506,7 @@ def _stream_get_schema(st: Int, dst: Int) -> Int32:
 
 
 def _stream_get_next(st: Int, dst: Int) -> Int32:
-    var s = _StreamP(unsafe_from_address=_get(st, _T_PRIVATE))
+    var s = ptr_at[_StreamP](_get(st, _T_PRIVATE))
     var rows = s[].t.rows()
     if s[].at >= rows:
         _set(dst, _A_RELEASE, 0)        # the end of the stream: a released array
@@ -523,15 +524,15 @@ def _stream_get_next(st: Int, dst: Int) -> Int32:
 
 
 def _stream_last_error(st: Int) -> Int:
-    return _StreamP(unsafe_from_address=_get(st, _T_PRIVATE))[].err
+    return ptr_at[_StreamP](_get(st, _T_PRIVATE))[].err
 
 
 def _stream_release(st: Int):
     if st == 0 or _get(st, _T_RELEASE) == 0:
         return
-    var s = _StreamP(unsafe_from_address=_get(st, _T_PRIVATE))
-    _ = s.take_pointee()
-    s.free()
+    var s = ptr_at[_StreamP](_get(st, _T_PRIVATE))
+    _ = s.unsafe_take_pointee()
+    s.unsafe_free()
     _set(st, _T_RELEASE, 0)
     _set(st, _T_PRIVATE, 0)
 
@@ -545,11 +546,11 @@ def export_stream(t: SharedTable, chunk_rows: Int, out_stream: Int):
     var f2 = _stream_get_next
     var f3 = _stream_last_error
     var f4 = _stream_release
-    _set(out_stream, _T_GET_SCHEMA, UnsafePointer(to=f1).bitcast[Int]()[])       # lifetime: ok (copies out the code address)
-    _set(out_stream, _T_GET_NEXT, UnsafePointer(to=f2).bitcast[Int]()[])         # lifetime: ok
-    _set(out_stream, _T_GET_LAST_ERROR, UnsafePointer(to=f3).bitcast[Int]()[])   # lifetime: ok
+    _set(out_stream, _T_GET_SCHEMA, Pointer(to=f1).unsafe_bitcast[Int]()[])       # lifetime: ok (copies out the code address)
+    _set(out_stream, _T_GET_NEXT, Pointer(to=f2).unsafe_bitcast[Int]()[])         # lifetime: ok
+    _set(out_stream, _T_GET_LAST_ERROR, Pointer(to=f3).unsafe_bitcast[Int]()[])   # lifetime: ok
     _set(out_stream, _T_PRIVATE, Int(mem))
-    _set(out_stream, _T_RELEASE, UnsafePointer(to=f4).bitcast[Int]()[])          # lifetime: ok
+    _set(out_stream, _T_RELEASE, Pointer(to=f4).unsafe_bitcast[Int]()[])          # lifetime: ok
 
 
 def column_data(t: SharedTable, c: Int) -> Int:
@@ -683,7 +684,7 @@ comptime _MAX_VIEW_BUFS = 1 << 20         # cap variadic data buffers on utf8_vi
 
 def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
     var a = addr
-    return UnsafePointer(to=a).bitcast[FT]()[]      # lifetime: ok (read here, at once)
+    return Pointer(to=a).unsafe_bitcast[FT]()[]      # lifetime: ok (read here, at once)
 
 
 def import_budget() -> Int:
@@ -760,7 +761,7 @@ struct _Budget(Movable):
 
 
 def _u8(p: Int) -> Int:
-    return Int(Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)[])
+    return Int(ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)[])
 
 
 def _bit_at(p: Int, i: Int) -> Bool:
@@ -770,15 +771,15 @@ def _bit_at(p: Int, i: Int) -> Bool:
 def _int_at(p: Int, i: Int, width: Int, signed: Bool) -> Int64:
     """Element i of an integer buffer of `width` bytes a value."""
     if width == 1:
-        var v = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+        var v = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p + i)[]
         return Int64(Int8(v)) if signed else Int64(v)
     if width == 2:
-        var v = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=p + 2 * i)[]
+        var v = ptr_at[Pointer[UInt16, MutUntrackedOrigin]](p + 2 * i)[]
         return Int64(Int16(v)) if signed else Int64(v)
     if width == 4:
-        var v = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p + 4 * i)[]
+        var v = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](p + 4 * i)[]
         return Int64(Int32(v)) if signed else Int64(v)
-    return Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=p + 8 * i)[]
+    return ptr_at[Pointer[Int64, MutUntrackedOrigin]](p + 8 * i)[]
 
 
 def _utf8_ok(p: Int, n: Int) -> Bool:
@@ -787,7 +788,7 @@ def _utf8_ok(p: Int, n: Int) -> Bool:
     while i < n:
         # Fast-path 8 ASCII bytes at a time
         while i + 8 <= n:
-            var w = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+            var w = ptr_at[Pointer[UInt64, MutUntrackedOrigin]](p + i)[]
             if (w & 0x8080808080808080) != 0:
                 break
             i += 8
@@ -832,7 +833,7 @@ def _bytes_text(p: Int, n: Int) -> String:
     if n <= 0:
         return String()
     var out = List[UInt8](unsafe_uninit_length=n)
-    unsafe_memcpy(dest=out.unsafe_ptr(), src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p), count=n)
+    unsafe_memcpy(dest=out.unsafe_ptr(), src=ptr_at[Pointer[UInt8, MutAnyOrigin]](p), count=n)
     var res = String(unsafe_from_utf8=Span(out))
     _ = len(out)
     return res^
@@ -843,7 +844,7 @@ def _all_ascii(p: Int, n: Int) -> Bool:
     var i = 0
     var acc: UInt64 = 0
     while i + 8 <= n:
-        acc |= Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+        acc |= ptr_at[Pointer[UInt64, MutUntrackedOrigin]](p + i)[]
         i += 8
     if (acc & 0x8080808080808080) != 0:
         return False
@@ -858,7 +859,7 @@ def _raw_eq(a: Int, b: Int, n: Int) -> Bool:
     """Fast inline byte equality without C PLT call overhead for short strings."""
     var i = 0
     while i + 8 <= n:
-        if Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=a + i)[] != Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b + i)[]:
+        if ptr_at[Pointer[UInt64, MutUntrackedOrigin]](a + i)[] != ptr_at[Pointer[UInt64, MutUntrackedOrigin]](b + i)[]:
             return False
         i += 8
     while i < n:
@@ -873,7 +874,7 @@ def _fnv1a_raw(p: Int, n: Int) -> UInt64:
     var h: UInt64 = 0xCBF29CE484222325 ^ UInt64(n)
     var i = 0
     while i + 8 <= n:
-        var w = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + i)[]
+        var w = ptr_at[Pointer[UInt64, MutUntrackedOrigin]](p + i)[]
         h ^= w
         h ^= h >> 33
         h *= 0xFF51AFD7ED558CCD
@@ -1293,7 +1294,7 @@ def _view_data_meta(
         raise Error(what + ": utf8_view has " + String(n_data) + " data buffers but its buffer-lengths buffer is NULL")
     var total = 0
     for bi in range(n_data):
-        var blen = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=lens_buf + 8 * bi)[])
+        var blen = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](lens_buf + 8 * bi)[])
         if blen < 0 or blen > _MAX_LEN:
             why = IMPORT_MALFORMED
             raise Error(what + ": utf8_view data buffer " + String(bi) + " length " + String(blen) + " out of range")
@@ -1313,7 +1314,7 @@ def _view_data_meta(
 def _view_ok(views: Int, idx: Int, ptrs: List[Int], lens: List[Int], what: String, mut why: Int) raises:
     """Validates one 16-byte Arrow string_view entry (inline <= 12B or variadic data buffer bounds + UTF-8)."""
     var vp = views + 16 * idx
-    var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+    var vlen = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp)[])
     if vlen < 0:
         why = IMPORT_MALFORMED
         raise Error(what + ": utf8_view length " + String(vlen) + " is negative")
@@ -1325,8 +1326,8 @@ def _view_ok(views: Int, idx: Int, ptrs: List[Int], lens: List[Int], what: Strin
             why = IMPORT_MALFORMED
             raise Error(what + ": a text value is not UTF-8")
         return
-    var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
-    var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+    var bi = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 8)[])
+    var bo = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 12)[])
     if bi < 0 or bi >= len(ptrs):
         why = IMPORT_MALFORMED
         raise Error(what + ": utf8_view buffer index " + String(bi) + " out of range (have " + String(len(ptrs)) + ")")
@@ -1345,22 +1346,22 @@ def _view_ok(views: Int, idx: Int, ptrs: List[Int], lens: List[Int], what: Strin
 def _view_slice_bufs(views: Int, idx: Int, bufs: Int) -> Tuple[Int, Int]:
     """Returns (byte_ptr, byte_len) for validated utf8_view entry `idx` using the ArrowArray's buffers pointer."""
     var vp = views + 16 * idx
-    var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+    var vlen = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp)[])
     if vlen <= 12:
         return (vp + 4, vlen)
-    var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
-    var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+    var bi = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 8)[])
+    var bo = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 12)[])
     return (_get(bufs, 2 + bi) + bo, vlen)
 
 
 def _view_slice_ptrs(views: Int, idx: Int, ptrs: List[Int]) -> Tuple[Int, Int]:
     """Returns (byte_ptr, byte_len) for validated utf8_view entry `idx` using snapshotted data buffer pointers."""
     var vp = views + 16 * idx
-    var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+    var vlen = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp)[])
     if vlen <= 12:
         return (vp + 4, vlen)
-    var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
-    var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+    var bi = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 8)[])
+    var bo = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 12)[])
     return (ptrs[bi] + bo, vlen)
 
 
@@ -1535,8 +1536,8 @@ def _keep_or_release(mut specs: List[_Spec], a: Int, mut bud: _Budget) raises:
     var k = external_call["calloc", Int](1, ARRAY_BYTES + 16)
     if k == 0:
         raise Error("out of memory keeping a batch whose dictionary is held")
-    unsafe_memcpy(dest=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=k),
-                  src=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=a), count=ARRAY_BYTES)
+    unsafe_memcpy(dest=ptr_at[Pointer[UInt8, MutAnyOrigin]](k),
+                  src=ptr_at[Pointer[UInt8, MutAnyOrigin]](a), count=ARRAY_BYTES)
     _set(a, _A_RELEASE, 0)                                 # moved: ours to release now
     _set(k, _K_REFS, holders)
     _set(k, _K_COST, Int(bud.batch))
@@ -1649,15 +1650,15 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
             if valid != 0 and not _bit_at(valid, base + i):
                 continue
             var vp = views + 16 * (base + i)
-            var vlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp)[])
+            var vlen = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp)[])
             if vlen >= 0 and vlen <= 12:
                 if vlen == 0 or _all_ascii(vp + 4, vlen):
                     continue
                 _view_ok(views, base + i, vptrs, vlens, what, why)
                 continue
             if vlen > 12 and vlen <= IMPORT_MAX_WORD:
-                var bi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 8)[])
-                var bo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=vp + 12)[])
+                var bi = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 8)[])
+                var bo = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](vp + 12)[])
                 if bi >= 0 and bi < len(vptrs) and bo >= 0 and vlen <= vlens[bi] and bo <= vlens[bi] - vlen and vptrs[bi] != 0:
                     data_hits[bi] += 1
                     if data_utf8[bi] == -1 and (data_hits[bi] >= 64 or vlen * 8 >= vlens[bi]):
@@ -1708,13 +1709,13 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
                     if dvalid != 0 and not _bit_at(dvalid, d.offset + k):
                         continue
                     var dvp = dviews + 16 * (d.offset + k)
-                    var dvlen = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=dvp)[])
+                    var dvlen = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](dvp)[])
                     if dvlen >= 0 and dvlen <= 12:
                         if dvlen == 0 or _all_ascii(dvp + 4, dvlen):
                             continue
                     elif dvlen > 12 and dvlen <= IMPORT_MAX_WORD:
-                        var dbi = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=dvp + 8)[])
-                        var dbo = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=dvp + 12)[])
+                        var dbi = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](dvp + 8)[])
+                        var dbo = Int(ptr_at[Pointer[Int32, MutUntrackedOrigin]](dvp + 12)[])
                         if dbi >= 0 and dbi < len(vptrs) and dbo >= 0 and dvlen <= vlens[dbi] and dbo <= vlens[dbi] - dvlen and vptrs[dbi] != 0:
                             d_hits[dbi] += 1
                             if d_utf8[dbi] == -1 and (d_hits[dbi] >= 64 or dvlen * 8 >= vlens[dbi]):
@@ -1767,7 +1768,7 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
                     _hold_dict(sp, d, dvalid, dfirst, dlast, bud, why)
         _batch_bytes(bud, sp, n, vbytes + (base + n) * sp.width, "", " dictionary indices (with validity)", batch, why)
         if valid == 0 and sp.width == 4 and not sp.signed:
-            var p32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+            var p32 = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](idx + 4 * base)
             var lim = d.length
             for i in range(n):
                 var k = Int(p32[i])
@@ -1776,7 +1777,7 @@ def _check_column(mut sp: _Spec, a: Int, poff: Int, n: Int, rows_before: Int, ba
                     raise Error(what + ": index " + String(k) + " is outside its dictionary's " + String(d.length) + " words")
             return
         if valid == 0 and sp.width == 4 and sp.signed:
-            var p32 = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+            var p32 = ptr_at[Pointer[Int32, MutUntrackedOrigin]](idx + 4 * base)
             var lim = d.length
             for i in range(n):
                 var k = Int(p32[i])
@@ -1960,7 +1961,7 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
         var w = 8 if sp.text_wide else 4
         if valid == 0:
             var start = t.cols[c].row_count()
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](t.cols[c].begin_dense_i64(n))
             for i in range(n):
                 var lo = Int(_int_at(offs, base + i, w, True))
                 var hi = Int(_int_at(offs, base + i + 1, w, True))
@@ -1988,7 +1989,7 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
         var mc_code = List[Int32](length=mcap, fill=-1)
         if valid == 0:
             var start = t.cols[c].row_count()
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](t.cols[c].begin_dense_i64(n))
             for i in range(n):
                 var sl = _view_slice_bufs(views, base + i, bufs)
                 var code = 0
@@ -2089,9 +2090,9 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
         var dvalid = sp.h_valid
         if valid == 0 and dvalid == 0:
             var start = t.cols[c].row_count()
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](t.cols[c].begin_dense_i64(n))
             if sp.width == 4 and not sp.signed:
-                var p32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+                var p32 = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](idx + 4 * base)
                 for i in range(n):
                     var k = Int(p32[i])
                     var code = sp.remap[k]
@@ -2100,7 +2101,7 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
                         sp.remap[k] = code
                     dst[i] = Int64(code)
             elif sp.width == 4 and sp.signed:
-                var p32 = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=idx + 4 * base)
+                var p32 = ptr_at[Pointer[Int32, MutUntrackedOrigin]](idx + 4 * base)
                 for i in range(n):
                     var k = Int(p32[i])
                     var code = sp.remap[k]
@@ -2153,33 +2154,33 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
                 var at_end = len(col.vecs)
                 col.vecs.resize(unsafe_uninit_length=at_end + sp.dim)
                 unsafe_memcpy(dest=col.vecs.unsafe_ptr() + at_end,
-                              src=UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=vals + 4 * (koff + at)), count=sp.dim)
+                              src=ptr_at[Pointer[Float32, MutAnyOrigin]](vals + 4 * (koff + at)), count=sp.dim)
                 col.push(0, True)
                 continue
             for j in range(sp.dim):
                 var e = koff + at + j
                 if sp.f64:
-                    col.vecs.append(Float32(Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=vals + esize * e)[]))
+                    col.vecs.append(Float32(ptr_at[Pointer[Float64, MutUntrackedOrigin]](vals + esize * e)[]))
                 else:
-                    col.vecs.append(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=vals + esize * e)[])
+                    col.vecs.append(ptr_at[Pointer[Float32, MutUntrackedOrigin]](vals + esize * e)[])
             col.push(0, True)
         return
     var data = _get(bufs, 1)
     if valid == 0 and src != _F_DEC:
         var start = t.cols[c].row_count()
-        var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=t.cols[c].begin_dense_i64(n))
+        var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](t.cols[c].begin_dense_i64(n))
         if (src == _F_INT and sp.width == 8) or (src == _F_UINT and sp.width == 8) or src == _F_F64 or (src == _F_TS and sp.ts_mul == 1):
-            unsafe_memcpy(dest=dst, src=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=data + 8 * base), count=n)
+            unsafe_memcpy(dest=dst, src=ptr_at[Pointer[Int64, MutAnyOrigin]](data + 8 * base), count=n)
         elif src == _F_INT and sp.width == 4 or src == _F_DATE32:
-            var src32 = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=data + 4 * base)
+            var src32 = ptr_at[Pointer[Int32, MutUntrackedOrigin]](data + 4 * base)
             for i in range(n):
                 dst[i] = Int64(src32[i])
         elif src == _F_UINT and sp.width == 4:
-            var srcu32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=data + 4 * base)
+            var srcu32 = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](data + 4 * base)
             for i in range(n):
                 dst[i] = Int64(srcu32[i])
         elif src == _F_F32:
-            var srcf32 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=data + 4 * base)
+            var srcf32 = ptr_at[Pointer[Float32, MutUntrackedOrigin]](data + 4 * base)
             for i in range(n):
                 dst[i] = Int64(Float64(srcf32[i]).to_bits())
         elif src == _F_INT or src == _F_UINT:
@@ -2189,11 +2190,11 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
             for i in range(n):
                 dst[i] = Int64(1) if _bit_at(data, base + i) else Int64(0)
         elif src == _F_DATE64:
-            var src64 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 8 * base)
+            var src64 = ptr_at[Pointer[Int64, MutUntrackedOrigin]](data + 8 * base)
             for i in range(n):
                 dst[i] = src64[i] // 86400000
         elif src == _F_TS:
-            var src64 = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 8 * base)
+            var src64 = ptr_at[Pointer[Int64, MutUntrackedOrigin]](data + 8 * base)
             for i in range(n):
                 dst[i] = src64[i] * sp.ts_mul
         t.cols[c].finish_dense_i64(start, n)
@@ -2211,9 +2212,9 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
         elif src == _F_UINT:
             t.cols[c].push(_int_at(data, k, sp.width, False), True)
         elif src == _F_F64:
-            t.cols[c].push(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 8 * k)[], True)
+            t.cols[c].push(ptr_at[Pointer[Int64, MutUntrackedOrigin]](data + 8 * k)[], True)
         elif src == _F_F32:
-            var x = Float64(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=data + 4 * k)[])
+            var x = Float64(ptr_at[Pointer[Float32, MutUntrackedOrigin]](data + 4 * k)[])
             t.cols[c].push(Int64(x.to_bits()), True)
         elif src == _F_BOOL:
             t.cols[c].push(Int64(1) if _bit_at(data, k) else Int64(0), True)
@@ -2226,8 +2227,8 @@ def _copy_column(mut t: Table, mut sp: _Spec, a: Int, poff: Int, n: Int, mut bud
         elif src == _F_TS:
             t.cols[c].push(_int_at(data, k, 8, True) * sp.ts_mul, True)
         else:                                                   # _F_DEC: 16-byte little-endian integers
-            var lo = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 16 * k)[]
-            var hi = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=data + 16 * k + 8)[]
+            var lo = ptr_at[Pointer[Int64, MutUntrackedOrigin]](data + 16 * k)[]
+            var hi = ptr_at[Pointer[Int64, MutUntrackedOrigin]](data + 16 * k + 8)[]
             _push_wide(t, c, lo, hi, True)
 
 

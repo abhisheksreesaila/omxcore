@@ -2,7 +2,7 @@
 from max.gpu.host import DeviceContext, DeviceBuffer
 from .decoder import FrameDecoder, memory_budget
 
-def decode_frames(path: String, times: List[Float64], ctx: DeviceContext, decoder: String = "auto") raises -> DeviceBuffer[DType.uint8]:
+def decode_frames(path: String, times: List[Float64], ctx: DeviceContext[], decoder: String = "auto") raises -> DeviceBuffer[DType.uint8]:
     """The frame played at each time (seconds in the file) of the video at `path`, decoded by `decoder` ("auto": NVDEC on a GPU,
     else the best registered plugin; robot/video/decoder.mojo): uint8 (N, 3, H, W) on `ctx`, in the order asked, within the
     engine's memory budget."""

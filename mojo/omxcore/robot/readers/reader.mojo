@@ -30,8 +30,9 @@ neither cap and cameras in its info is refused.
 Every call into a plugin goes between plugin_call_begin / end (one thread at a time unless OMX_CAP_THREAD_SAFE, F-238), the stream's
 callbacks too (they are the plugin's code). The source is closed on every failure after open.
 """
+from ...addr import ptr_at
 from std.ffi import external_call
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.os.path import isdir, isfile
 from ...table import Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, BOOL, DATE, TIMESTAMP
 from ...arrowc import import_stream, IMPORT_MALFORMED, IMPORT_PRODUCER, IMPORT_UNSUPPORTED, STREAM_BYTES
@@ -54,12 +55,12 @@ comptime _FnClose = def(Int, Int) thin abi("C") -> Int32      # void in C: never
 
 
 def _word(a: Int) -> Int:
-    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+    return Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a)[])
 
 
 def _fn[FT: TrivialRegisterPassable](addr: Int) -> FT:
     var a = addr
-    return UnsafePointer(to=a).bitcast[FT]()[]   # lifetime: ok (read here, at once)
+    return Pointer(to=a).unsafe_bitcast[FT]()[]   # lifetime: ok (read here, at once)
 
 
 def _c(s: String) -> List[UInt8]:
@@ -134,7 +135,7 @@ def _info(e: ReaderEntry, source: Int) raises -> String:
     var out = Int(0)
     var token = plugin_call_begin(e.addr)
     try:
-        var rc = _fn[_FnInfo](_word(e.addr + 72))(_self(e.addr), source, Int(UnsafePointer(to=out)))
+        var rc = _fn[_FnInfo](_word(e.addr + 72))(_self(e.addr), source, Int(Pointer(to=out)))
         plugin_check(e.addr, rc, "reader `" + e.name + "`: info")
         plugin_call_end(token)
     except err:
@@ -147,7 +148,7 @@ def _info(e: ReaderEntry, source: Int) raises -> String:
         raise fail(OMX_E_PLUGIN, "reader `" + e.name + "`: its info JSON is longer than " + String(MAX_INFO_BYTES) + " bytes")
     var b = List[UInt8](capacity=n)
     for i in range(n):
-        b.append(Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=out + i)[])
+        b.append(ptr_at[Pointer[UInt8, MutUntrackedOrigin]](out + i)[])
     var text = String(unsafe_from_utf8=Span(b))
     if utf8_clean(text) != text:
         raise fail(OMX_E_PLUGIN, "reader `" + e.name + "`: its info JSON is not UTF-8")
@@ -458,9 +459,9 @@ def open_with_plugin(e: ReaderEntry, path: String, options_json: String) raises 
     if not isdir(root):
         if not isfile(root):
             raise fail(OMX_E_IO, "`" + root + "` is not a folder or a file this process can read")
-        var s0 = root.rfind("/")
+        var s0 = root.rfind("/").or_else(-1)
         folder = String(root[byte=:s0]) if s0 > 0 else String(".")
-    var slash = root.rfind("/")
+    var slash = root.rfind("/").or_else(-1)
     var name = String(root[byte=slash + 1:]) if slash >= 0 else root
     var trust = FileTrust(folder, name)
     var p = _c(root)
@@ -470,7 +471,7 @@ def open_with_plugin(e: ReaderEntry, path: String, options_json: String) raises 
     try:
         var rc = _fn[_FnOpen](_word(e.addr + 64))(_self(e.addr), Int(p.unsafe_ptr()),
                                                    Int(opts.unsafe_ptr()) if options_json.byte_length() > 0 else 0,
-                                                   Int(UnsafePointer(to=source)))
+                                                   Int(Pointer(to=source)))
         plugin_check(e.addr, rc, "reader `" + e.name + "`: open(`" + root + "`)")
         plugin_call_end(token)
     except err:

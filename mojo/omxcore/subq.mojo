@@ -254,7 +254,7 @@ def set_literal(mut st: SqlStatement, node: Int, t: Table, row: Int, c: Int) rai
             raise sql_error(line, col, "the subquery's value is " + String(f) + ", which has no SQL literal")
         neg = f < 0.0 or (f == 0.0 and UInt64(f.to_bits()) >> 63 != 0)
         text = float_text(-f if neg else f)
-        if text.find(".") < 0 and text.find("e") < 0:
+        if text.find(".").or_else(-1) < 0 and text.find("e").or_else(-1) < 0:
             text += ".0"
         kind = X_FLT
     elif k == TEXT:

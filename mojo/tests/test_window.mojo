@@ -179,7 +179,7 @@ def main() raises:
         csv += String(k % 3) + "," + String((k * 7) % 11) + "\n"
     var out = open("window-test.csv", "w")
     out.write(csv)
-    out.close()
+    out^.close()
     cat.add_scan("csvfile", scan_csv("window-test.csv", CsvOptions(group_rows=8)))
     r = sql(cat, "SELECT g, v, sum(v) OVER (PARTITION BY g ORDER BY v, g ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s, rank() OVER (PARTITION BY g ORDER BY v) AS r FROM csvfile "
                  "WHERE v > 5 ORDER BY g, v, s")

@@ -1,4 +1,5 @@
 """A bit reader for video headers, and what the engine takes from them (F-240, F-253): AV1 in av1.mojo, H.264 / HEVC in h26x.mojo."""
+from ...addr import ptr_at
 from ..errors import fail, OMX_E_FORMAT
 
 
@@ -21,7 +22,7 @@ struct Bits:
             var byte = self.pos >> 3
             if byte >= self.n:
                 raise fail(OMX_E_FORMAT, self.what + " is cut short (corrupt stream)")
-            var b = Int(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.p + byte)[])
+            var b = Int(ptr_at[Pointer[UInt8, MutAnyOrigin]](self.p + byte)[])
             v = (v << 1) | ((b >> (7 - (self.pos & 7))) & 1)
             self.pos += 1
         return v

@@ -109,7 +109,7 @@ def catalog_of(source: Int) raises -> Catalog:
             text += regions[i] + "," + qtys[i] + "," + prices[i] + ",2019-04-14\n"
         var out = open("sqlquery-test-orders.csv", "w")
         out.write(text)
-        out.close()
+        out^.close()
         cat.add_scan("orders", scan_csv("sqlquery-test-orders.csv", CsvOptions(group_rows=4)))
     cat.view("big_orders", "SELECT region, qty FROM orders WHERE qty >= 5")
     return cat^

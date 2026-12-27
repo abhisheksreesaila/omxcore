@@ -34,7 +34,7 @@ def write_file(name: String, content: String) raises -> String:
     makedirs(DIR, exist_ok=True)
     var f = open(DIR + name, "w")
     f.write(content)
-    f.close()
+    f^.close()
     return DIR + name
 
 
@@ -42,7 +42,7 @@ def write_bytes(name: String, content: List[UInt8]) raises -> String:
     makedirs(DIR, exist_ok=True)
     var f = open(DIR + name, "w")
     f.write_bytes(content)
-    f.close()
+    f^.close()
     return DIR + name
 
 
@@ -422,7 +422,7 @@ def test_a_file_that_changed_is_refused() raises:
     var scan = scan_csv(path, CsvOptions(group_rows=1))
     var f = open(path, "w")                                  # truncated in place under the open scan
     f.write("a,b\n1,x\n")
-    f.close()
+    f^.close()
     var msg = String()
     try:
         _ = Query(scan).agg(count(col("a"))).compute()

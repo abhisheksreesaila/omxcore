@@ -110,7 +110,7 @@ def test_the_gpu_keeps_declining_a_program_that_converts() raises:
     try:
         _ = Query(t).agg(max_of(col("v") * 1.0)).compute(GPU)
     except e:
-        raised = String(e).find("int64 range") < 0              # a refusal that names the CPU (or the missing GPU), never an overflow
+        raised = String(e).find("int64 range").or_else(-1) < 0              # a refusal that names the CPU (or the missing GPU), never an overflow
     expect(raised, "device GPU refuses a float conversion")
     var r = Query(t).agg(max_of(col("v") * 1.0)).compute(AUTO)
     expect(r.floats(0)[0] == want, "AUTO answers on the CPU: " + String(want) + ", got " + String(r.floats(0)[0]))

@@ -31,7 +31,7 @@ scripts = ["scripts/activate_shim.sh"]
 [dependencies]
 python = "3.12.*"
 pyarrow = ">=22.0.0,<23"
-modular = "26.6.*"
+modular = "26.8.*"
 matplotlib = ">=3.10.8,<4"
 duckdb = ">=1.4.3,<2"
 nbdev = ">=2.4.10,<3"

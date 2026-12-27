@@ -19,6 +19,7 @@ presence filter in single-pass per-worker slabs), and `hj_probe_block` / `hj_fil
 The serial build (no Mojo async runtime, the Apple link) runs every task in a loop on the calling thread; tasks never wait on each other.
 """
 
+from ..addr import ptr_at
 from std.memory.alloc import unsafe_alloc
 from std.memory import Pointer, unsafe_memset_zero, unsafe_memcpy
 from std.ffi import external_call
@@ -92,12 +93,12 @@ def _alloc(n: Int) -> Int:
 
 def _free(a: Int):
     if a != 0:
-        BP(unsafe_from_address=a).free()
+        ptr_at[BP](a).unsafe_free()
 
 
 @always_inline
 def _prefetch(addr: Int):
-    prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](LP(unsafe_from_address=addr))
+    prefetch[PrefetchOptions().for_read().high_locality().to_data_cache()](ptr_at[LP](addr))
 
 
 @always_inline
@@ -272,7 +273,7 @@ def _part_of(k: Int64, direct: Bool, base: Int64, pshift: Int, pbits: Int) -> In
 
 def _zero_u64_par(ptr: UP, nwords: Int, T: Int):
     if T <= 1 or nwords < 16384:
-        unsafe_memset_zero(BP(unsafe_from_address=Int(ptr)), 8 * nwords)
+        unsafe_memset_zero(ptr_at[BP](Int(ptr)), 8 * nwords)
         return
     var TZ = max(1, min(T, (nwords + 8191) // 8192))
 
@@ -280,18 +281,18 @@ def _zero_u64_par(ptr: UP, nwords: Int, T: Int):
         var w0 = _slice(nwords, t, TZ)
         var w1 = _slice(nwords, t + 1, TZ)
         if w1 > w0:
-            unsafe_memset_zero(BP(unsafe_from_address=Int(ptr + w0)), 8 * (w1 - w0))
+            unsafe_memset_zero(ptr_at[BP](Int(ptr + w0)), 8 * (w1 - w0))
 
     par_n(ztask, TZ, TZ)
 
 
 struct _KeyPtr[KT: DType](ImplicitlyCopyable):
     """W6.3b: typed read-only view over a Int64, Int32, or UInt8 join key buffer (zero-copy on compact host columns)."""
-    var p: UnsafePointer[Scalar[Self.KT], MutUntrackedOrigin]
+    var p: Pointer[Scalar[Self.KT], MutUntrackedOrigin]
 
     @always_inline
     def __init__(out self, addr: Int):
-        self.p = UnsafePointer[Scalar[Self.KT], MutUntrackedOrigin](unsafe_from_address=addr)
+        self.p = ptr_at[Pointer[Scalar[Self.KT], MutUntrackedOrigin]](addr)
 
     @always_inline
     def __getitem__(self, idx: Int) -> Int64:
@@ -307,13 +308,13 @@ def _build_bloom[KT: DType](keys: _KeyPtr[KT], oks: BP, has_ok: Bool, n: Int, nv
     while nwords < need and nwords < BLOOM_MAX_WORDS:
         nwords *= 2
     var bmask = UInt64(nwords - 1)
-    var bloom = UP(unsafe_from_address=_alloc(8 * nwords))
+    var bloom = ptr_at[UP](_alloc(8 * nwords))
     if T > 1 and nvalid >= 32768 and 8 * nwords * T <= OWN_BITMAPS_MAX:
-        var own = UP(unsafe_from_address=_alloc(8 * nwords * T))
+        var own = ptr_at[UP](_alloc(8 * nwords * T))
 
         def setown(t: Int) {imm}:
             var mine = own + t * nwords
-            unsafe_memset_zero(BP(unsafe_from_address=Int(mine)), 8 * nwords)
+            unsafe_memset_zero(ptr_at[BP](Int(mine)), 8 * nwords)
             for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
                 if has_ok and oks[i] == 0:
                     continue
@@ -344,7 +345,7 @@ def _build_bloom[KT: DType](keys: _KeyPtr[KT], oks: BP, has_ok: Bool, n: Int, nv
 
         par_n(setat, T, T)
     else:
-        unsafe_memset_zero(BP(unsafe_from_address=Int(bloom)), 8 * nwords)
+        unsafe_memset_zero(ptr_at[BP](Int(bloom)), 8 * nwords)
         for i in range(n):
             if has_ok and oks[i] == 0:
                 continue
@@ -357,13 +358,13 @@ def _build_bloom[KT: DType](keys: _KeyPtr[KT], oks: BP, has_ok: Bool, n: Int, nv
 
 
 def _fill_bitmap[KT: DType](keys: _KeyPtr[KT], oks: BP, has_ok: Bool, n: Int, lo: Int64, nwords: Int, T: Int) -> UP:
-    var bmw = UP(unsafe_from_address=_alloc(8 * nwords))
+    var bmw = ptr_at[UP](_alloc(8 * nwords))
     if T > 1 and 8 * nwords * T <= OWN_BITMAPS_MAX:
-        var own = UP(unsafe_from_address=_alloc(8 * nwords * T))
+        var own = ptr_at[UP](_alloc(8 * nwords * T))
 
         def setown(t: Int) {imm}:
             var mine = own + t * nwords
-            unsafe_memset_zero(BP(unsafe_from_address=Int(mine)), 8 * nwords)
+            unsafe_memset_zero(ptr_at[BP](Int(mine)), 8 * nwords)
             for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
                 if has_ok and oks[i] == 0:
                     continue
@@ -421,9 +422,9 @@ def _hj_build_t[KT: DType](keys_a: Int, ok_a: Int, n: Int, threads: Int, presenc
     var T = max(1, min(threads if threads > 0 else core_count(), (n + 16383) // 16384))
     var keys = _KeyPtr[KT](keys_a)
     var has_ok = ok_a != 0
-    var oks = BP(unsafe_from_address=ok_a)
+    var oks = ptr_at[BP](ok_a)
     # ── pass 0: the lowest and highest usable key and how many there are
-    var st = LP(unsafe_from_address=_alloc(8 * 3 * T))
+    var st = ptr_at[LP](_alloc(8 * 3 * T))
 
     def stats(t: Int) {imm}:
         var lo = Int64.MAX
@@ -460,7 +461,7 @@ def _hj_build_t[KT: DType](keys_a: Int, ok_a: Int, n: Int, threads: Int, presenc
         var bmw = _fill_bitmap(keys, oks, has_ok, n, lo, nwords, T)
         var distinct = 0
         if T > 1 and nwords >= 65536:
-            var pc = LP(unsafe_from_address=_alloc(8 * T))
+            var pc = ptr_at[LP](_alloc(8 * T))
 
             def count_pop(t: Int) {imm}:
                 var s = 0
@@ -495,7 +496,7 @@ def _hj_build_t[KT: DType](keys_a: Int, ok_a: Int, n: Int, threads: Int, presenc
         m.span = span
         m.unique = True
         m.presence = True
-        var marks = IP(unsafe_from_address=_alloc(4 * span))
+        var marks = ptr_at[IP](_alloc(4 * span))
         m.u = Int(marks)
         m.bytes = 4 * span
         var TS = max(1, min(T, (span + 65535) // 65536))
@@ -529,10 +530,10 @@ def _hj_build_t[KT: DType](keys_a: Int, ok_a: Int, n: Int, threads: Int, presenc
     m.mode = MODE_DIRECT if direct else MODE_HASH
     m.span = span
     m.pbits = pbits
-    var hist = LP(unsafe_from_address=_alloc(8 * T * P))
-    var poff = LP(unsafe_from_address=_alloc(8 * (P + 1)))
-    var prow = IP(unsafe_from_address=_alloc(4 * nvalid))
-    var pkey = LP(unsafe_from_address=_alloc(8 * nvalid))
+    var hist = ptr_at[LP](_alloc(8 * T * P))
+    var poff = ptr_at[LP](_alloc(8 * (P + 1)))
+    var prow = ptr_at[IP](_alloc(4 * nvalid))
+    var pkey = ptr_at[LP](_alloc(8 * nvalid))
     var base_key = lo
 
     def histo(t: Int) {imm}:
@@ -568,7 +569,7 @@ def _hj_build_t[KT: DType](keys_a: Int, ok_a: Int, n: Int, threads: Int, presenc
 
     par_n(scatter, T, T)
     _free(Int(hist))
-    var pmax = LP(unsafe_from_address=_alloc(8 * P))
+    var pmax = ptr_at[LP](_alloc(8 * P))
     var nt = max(1, min(T, P))
     if direct:
         _build_direct(m, prow, pkey, poff, pmax, P, pshift, nt, nvalid)
@@ -598,7 +599,7 @@ def _direct_filter(mut m: JoinMap, pkey: LP, poff: LP, P: Int, nt: Int):
     write one byte."""
     var lo = m.lo
     var nbytes = (m.span + 7) // 8 + 8
-    var bm = BP(unsafe_from_address=_alloc(nbytes))
+    var bm = ptr_at[BP](_alloc(nbytes))
     unsafe_memset_zero(bm, nbytes)
 
     def mark(t: Int) {imm}:
@@ -618,7 +619,7 @@ def _build_direct(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int
     var span = m.span
     var lo = m.lo
     # Optimistic single-allocation unique pass: fills U directly with prow[idx]. If any key repeats, reuses the same buffer as S for CSR.
-    var U = IP(unsafe_from_address=_alloc(4 * span))
+    var U = ptr_at[IP](_alloc(4 * span))
 
     def try_unique(t: Int) {imm}:
         var p = t
@@ -675,7 +676,7 @@ def _build_direct(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int
         most = max(most, pmax[p])
     m.maxrep = max(Int(most), 1)
     m.unique = False
-    var R = IP(unsafe_from_address=_alloc(4 * nvalid))
+    var R = ptr_at[IP](_alloc(4 * nvalid))
 
     def fill_s(t: Int) {imm}:
         var p = t
@@ -701,7 +702,7 @@ def _build_direct(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int
 
 
 def _build_hash(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int, pbits: Int, nt: Int, nvalid: Int):
-    var eoff = LP(unsafe_from_address=_alloc(8 * (P + 1)))
+    var eoff = ptr_at[LP](_alloc(8 * (P + 1)))
     var total = 0
     for p in range(P):
         var rows = Int(poff[p + 1] - poff[p])
@@ -720,21 +721,21 @@ def _build_hash(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int, 
             var cap = Int(eoff[p + 1]) - e0
             var mask = UInt64(cap - 1)
             var tab = ent + 16 * e0
-            unsafe_memset_zero(BP(unsafe_from_address=tab), 16 * cap)
+            unsafe_memset_zero(ptr_at[BP](tab), 16 * cap)
             var mx = Int32(0)
             for idx in range(Int(poff[p]), Int(poff[p + 1])):
                 var k = pkey[idx]
                 var i = Int(_mix(UInt64(k)) & mask)
                 while True:
                     var e = tab + 16 * i
-                    var cnt = IP(unsafe_from_address=e + 8)
+                    var cnt = ptr_at[IP](e + 8)
                     if cnt[0] == 0:
-                        LP(unsafe_from_address=e)[0] = k
+                        ptr_at[LP](e)[0] = k
                         cnt[0] = 1
-                        IP(unsafe_from_address=e + 12)[0] = prow[idx] # store row on first insert: eliminates second pass when keys are unique
+                        ptr_at[IP](e + 12)[0] = prow[idx] # store row on first insert: eliminates second pass when keys are unique
                         mx = max(mx, Int32(1))
                         break
-                    if LP(unsafe_from_address=e)[0] == k:
+                    if ptr_at[LP](e)[0] == k:
                         cnt[0] += 1
                         mx = max(mx, cnt[0])
                         break
@@ -754,7 +755,7 @@ def _build_hash(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int, 
         m.unique = True
         return
     m.unique = False
-    var R = IP(unsafe_from_address=_alloc(4 * nvalid))
+    var R = ptr_at[IP](_alloc(4 * nvalid))
 
     def place(t: Int) {imm}:
         var p = t
@@ -765,22 +766,22 @@ def _build_hash(mut m: JoinMap, prow: IP, pkey: LP, poff: LP, pmax: LP, P: Int, 
             var tab = ent + 16 * e0
             var run = Int32(Int(poff[p]))
             for i in range(cap):                                      # row lists laid out in slot order
-                var c = IP(unsafe_from_address=tab + 16 * i + 8)[0]
+                var c = ptr_at[IP](tab + 16 * i + 8)[0]
                 if c > 0:
-                    IP(unsafe_from_address=tab + 16 * i + 12)[0] = run
+                    ptr_at[IP](tab + 16 * i + 12)[0] = run
                     run += c
             for idx in range(Int(poff[p]), Int(poff[p + 1])):
                 var k = pkey[idx]
                 var i = Int(_mix(UInt64(k)) & mask)
-                while LP(unsafe_from_address=tab + 16 * i)[0] != k or IP(unsafe_from_address=tab + 16 * i + 8)[0] == 0:
+                while ptr_at[LP](tab + 16 * i)[0] != k or ptr_at[IP](tab + 16 * i + 8)[0] == 0:
                     i = Int(UInt64(i + 1) & mask)
-                var sp = IP(unsafe_from_address=tab + 16 * i + 12)
+                var sp = ptr_at[IP](tab + 16 * i + 12)
                 R[Int(sp[0])] = prow[idx]
                 sp[0] += 1
             for i in range(cap):                                      # the cursors walked to the ends: back to the starts
-                var c = IP(unsafe_from_address=tab + 16 * i + 8)[0]
+                var c = ptr_at[IP](tab + 16 * i + 8)[0]
                 if c > 0:
-                    IP(unsafe_from_address=tab + 16 * i + 12)[0] -= c
+                    ptr_at[IP](tab + 16 * i + 12)[0] -= c
             p += nt
 
     par_n(place, nt, nt)
@@ -800,9 +801,9 @@ def _hash_entry_h(ent: Int, eoff: LP, pbits: Int, k: Int64, h: UInt64) -> Int:
     var i = Int(h & mask)
     while True:
         var e = tab + 16 * i
-        if IP(unsafe_from_address=e + 8)[0] == 0:
+        if ptr_at[IP](e + 8)[0] == 0:
             return 0
-        if LP(unsafe_from_address=e)[0] == k:
+        if ptr_at[LP](e)[0] == k:
             return e
         i = Int(UInt64(i + 1) & mask)
 
@@ -825,17 +826,17 @@ def _prefetch_key(m_mode: Int, lo: Int64, span_u: UInt64, unique: Bool, u: Int, 
         return
     if m_mode == MODE_BITS:
         if bloom != 0:
-            if not _has_bloom(UP(unsafe_from_address=bloom), bmask, _mix(UInt64(k))):
+            if not _has_bloom(ptr_at[UP](bloom), bmask, _mix(UInt64(k))):
                 return
         _prefetch(bitmap + (Int(du) >> 3))
         return
-    if bitmap != 0 and not _has_bit(BP(unsafe_from_address=bitmap), Int(du)):
+    if bitmap != 0 and not _has_bit(ptr_at[BP](bitmap), Int(du)):
         return
     if m_mode == MODE_DIRECT:
         _prefetch((u if unique else s) + 4 * Int(du))
         return
     var h = _mix(UInt64(k))
-    if bloom != 0 and not _has_bloom(UP(unsafe_from_address=bloom), bmask, h):
+    if bloom != 0 and not _has_bloom(ptr_at[UP](bloom), bmask, h):
         return
     var p = Int(h >> UInt64(64 - pbits)) if pbits > 0 else 0
     var e0 = Int(eoff[p])
@@ -853,34 +854,34 @@ def _match(mode: Int, unique: Bool, lo: Int64, span_u: UInt64, u: Int, s: Int, e
     if du > span_u:
         return
     if mode == MODE_BITS:
-        if bloom != 0 and not _has_bloom(UP(unsafe_from_address=bloom), bmask, _mix(UInt64(k))):
+        if bloom != 0 and not _has_bloom(ptr_at[UP](bloom), bmask, _mix(UInt64(k))):
             return
-        if _has_bit(BP(unsafe_from_address=bitmap), Int(du)):
+        if _has_bit(ptr_at[BP](bitmap), Int(du)):
             count = 1
         return
-    if bitmap != 0 and not _has_bit(BP(unsafe_from_address=bitmap), Int(du)):
+    if bitmap != 0 and not _has_bit(ptr_at[BP](bitmap), Int(du)):
         return
     if mode == MODE_DIRECT:
         var d = Int(du)
         if unique:
-            var b = IP(unsafe_from_address=u)[d]
+            var b = ptr_at[IP](u)[d]
             if b >= 0:
                 start = Int(b)
                 count = 1
             return
-        var sp = IP(unsafe_from_address=s)
+        var sp = ptr_at[IP](s)
         var e = Int(sp[d])
         var b0 = Int(sp[d - 1]) if d > 0 else 0
         start = b0
         count = e - b0
         return
     var h = _mix(UInt64(k))
-    if bloom != 0 and not _has_bloom(UP(unsafe_from_address=bloom), bmask, h):
+    if bloom != 0 and not _has_bloom(ptr_at[UP](bloom), bmask, h):
         return
     var e = _hash_entry_h(ent, eoff, pbits, k, h)
     if e != 0:
-        start = Int(IP(unsafe_from_address=e + 12)[0])
-        count = 1 if unique else Int(IP(unsafe_from_address=e + 8)[0])
+        start = Int(ptr_at[IP](e + 12)[0])
+        count = 1 if unique else Int(ptr_at[IP](e + 8)[0])
 
 
 @always_inline
@@ -909,21 +910,21 @@ def _keep(fmode: Int, usable: Bool, present: Bool) -> Bool:
 
 def hj_probe_unique(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, out_a: Int, threads: Int):
     """out[i] = the build row whose key is keys[i], or -1 (a map built with unique keys)."""
-    var out = IP(unsafe_from_address=out_a)
+    var out = ptr_at[IP](out_a)
     if m.mode == MODE_EMPTY:
         for i in range(n):
             out[i] = -1
         return
     var T = max(1, min(threads if threads > 0 else core_count(), (n + 16383) // 16384))
-    var keys = LP(unsafe_from_address=keys_a)
+    var keys = ptr_at[LP](keys_a)
     var has_ok = ok_a != 0
-    var oks = BP(unsafe_from_address=ok_a)
+    var oks = ptr_at[BP](ok_a)
     var mode = m.mode
     var lo = m.lo
     var span_u = UInt64(m.hi) - UInt64(m.lo)
     var u = m.u
     var ent = m.ent
-    var eoff = LP(unsafe_from_address=m.eoff)
+    var eoff = ptr_at[LP](m.eoff)
     var pbits = m.pbits
     var bitmap = m.bitmap
     var bloom = m.bloom
@@ -932,9 +933,9 @@ def hj_probe_unique(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, out_a: Int, thre
     def work(t: Int) {imm}:
         var i = _slice(n, t, T)
         var end = _slice(n, t + 1, T)
-        var bm = BP(unsafe_from_address=bitmap)
-        var bl = UP(unsafe_from_address=bloom)
-        var up = IP(unsafe_from_address=u)
+        var bm = ptr_at[BP](bitmap)
+        var bl = ptr_at[UP](bloom)
+        var up = ptr_at[IP](u)
         var hashes = SIMD[DType.uint64, GROUP](0)
         while i < end:
             var g = min(GROUP, end - i)
@@ -1024,7 +1025,7 @@ def hj_probe_unique(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, out_a: Int, thre
                     if ((hit_mask >> UInt16(j)) & 1) != 0:
                         var e = _hash_entry_h(ent, eoff, pbits, keys[i + j], hashes[j])
                         if e != 0:
-                            r = IP(unsafe_from_address=e + 12)[0]
+                            r = ptr_at[IP](e + 12)[0]
                     out[i + j] = r
             i += g
 
@@ -1035,7 +1036,7 @@ def _free_slabs(head: LP, T: Int):
     for t in range(T):
         var s = Int(head[t])
         while s != 0:
-            var nxt = Int(LP(unsafe_from_address=s)[0])
+            var nxt = Int(ptr_at[LP](s)[0])
             _free(s)
             s = nxt
 
@@ -1054,7 +1055,7 @@ def hj_probe_pairs(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, bud
 
 
 def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, budget_rows: Int, out_a: Int, outer: Bool = False) -> Int:
-    var out = LP(unsafe_from_address=out_a)
+    var out = ptr_at[LP](out_a)
     out[0] = 0
     out[1] = 0
     out[2] = 0
@@ -1065,8 +1066,8 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
         out[0] = Int64(n)
         if n > budget_rows:
             return E_BUDGET
-        var pr = IP(unsafe_from_address=_alloc(4 * n))
-        var br = IP(unsafe_from_address=_alloc(4 * n))
+        var pr = ptr_at[IP](_alloc(4 * n))
+        var br = ptr_at[IP](_alloc(4 * n))
 
         def fill_empty(t: Int) {imm}:
             for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
@@ -1080,23 +1081,23 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
 
     var keys = _KeyPtr[KT](keys_a)
     var has_ok = ok_a != 0
-    var oks = BP(unsafe_from_address=ok_a)
+    var oks = ptr_at[BP](ok_a)
     var mode = m.mode
     var lo = m.lo
     var span_u = UInt64(m.hi) - UInt64(m.lo)
     var u = m.u
     var s = m.s
-    var r = IP(unsafe_from_address=m.r)
+    var r = ptr_at[IP](m.r)
     var ent = m.ent
-    var eoff = LP(unsafe_from_address=m.eoff)
+    var eoff = ptr_at[LP](m.eoff)
     var pbits = m.pbits
     var bitmap = m.bitmap
     var bloom = m.bloom
     var bmask = m.bmask
     var uniq = m.unique
-    var totals = LP(unsafe_from_address=_alloc(8 * (T + 1)))
-    var head = LP(unsafe_from_address=_alloc(8 * T))
-    var g_state = LP(unsafe_from_address=_alloc(16))                 # [0] atomic total emitted, [1] over_budget flag
+    var totals = ptr_at[LP](_alloc(8 * (T + 1)))
+    var head = ptr_at[LP](_alloc(8 * T))
+    var g_state = ptr_at[LP](_alloc(16))                 # [0] atomic total emitted, [1] over_budget flag
     g_state[0] = 0
     g_state[1] = 0
 
@@ -1106,21 +1107,21 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
         var tail_slab = 0
         var cur_cnt = 0
         var cur_cap = 0
-        var cur_pr = IP(unsafe_from_address=Int(head))
-        var cur_br = IP(unsafe_from_address=Int(head))
+        var cur_pr = ptr_at[IP](Int(head))
+        var cur_br = ptr_at[IP](Int(head))
         var over = False
-        var bm = BP(unsafe_from_address=bitmap)
-        var bl = UP(unsafe_from_address=bloom)
-        var up = IP(unsafe_from_address=u)
-        var sp = IP(unsafe_from_address=s)
+        var bm = ptr_at[BP](bitmap)
+        var bl = ptr_at[UP](bloom)
+        var up = ptr_at[IP](u)
+        var sp = ptr_at[IP](s)
         var hashes = SIMD[DType.uint64, GROUP](0)
 
         @always_inline
-        def ensure_slab() capturing:
+        def ensure_slab() {mut, imm g_state, imm budget_rows}:
             if cur_cnt < cur_cap:
                 return
             if tail_slab != 0:
-                LP(unsafe_from_address=tail_slab)[1] = Int64(cur_cnt)
+                ptr_at[LP](tail_slab)[1] = Int64(cur_cnt)
                 var prev = Int(_fetch_add_i64(g_state, Int64(cur_cnt)))
                 if prev + cur_cnt > budget_rows:
                     g_state[1] = 1
@@ -1131,22 +1132,22 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
                 return
             var ncap = min(max(cur_cap * 2, SLAB_INIT_CAP), SLAB_MAX_CAP)
             var nb = _alloc(24 + 8 * ncap)
-            var hdr = LP(unsafe_from_address=nb)
+            var hdr = ptr_at[LP](nb)
             hdr[0] = 0
             hdr[1] = 0
             hdr[2] = Int64(ncap)
             if tail_slab != 0:
-                LP(unsafe_from_address=tail_slab)[0] = Int64(nb)
+                ptr_at[LP](tail_slab)[0] = Int64(nb)
             else:
                 first_slab = nb
             tail_slab = nb
             cur_cnt = 0
             cur_cap = ncap
-            cur_pr = IP(unsafe_from_address=nb + 24)
-            cur_br = IP(unsafe_from_address=nb + 24 + 4 * ncap)
+            cur_pr = ptr_at[IP](nb + 24)
+            cur_br = ptr_at[IP](nb + 24 + 4 * ncap)
 
         @always_inline
-        def emit_one(prow_i: Int32, brow_i: Int32) capturing:
+        def emit_one(prow_i: Int32, brow_i: Int32) {mut, imm g_state, imm budget_rows}:
             total += 1
             if over:
                 return
@@ -1163,7 +1164,7 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
             cur_cnt += 1
 
         @always_inline
-        def emit_many(prow_i: Int32, st: Int, c: Int) capturing:
+        def emit_many(prow_i: Int32, st: Int, c: Int) {mut, imm g_state, imm budget_rows, imm r}:
             total += c
             if over:
                 return
@@ -1288,10 +1289,10 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
                             var e = _hash_entry_h(ent, eoff, pbits, keys[i + j], hashes[j])
                             if e != 0:
                                 if uniq:
-                                    emit_one(Int32(i + j), IP(unsafe_from_address=e + 12)[0])
+                                    emit_one(Int32(i + j), ptr_at[IP](e + 12)[0])
                                 else:
-                                    var st = Int(IP(unsafe_from_address=e + 12)[0])
-                                    var c = Int(IP(unsafe_from_address=e + 8)[0])
+                                    var st = Int(ptr_at[IP](e + 12)[0])
+                                    var c = Int(ptr_at[IP](e + 8)[0])
                                     emit_many(Int32(i + j), st, c)
                             elif outer:
                                 emit_one(Int32(i + j), -1)
@@ -1300,7 +1301,7 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
             i += g
 
         if tail_slab != 0:
-            LP(unsafe_from_address=tail_slab)[1] = Int64(cur_cnt)
+            ptr_at[LP](tail_slab)[1] = Int64(cur_cnt)
         head[t] = Int64(first_slab)
         totals[t] = Int64(total)
 
@@ -1324,20 +1325,20 @@ def _hj_probe_pairs_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, thr
         _free(Int(g_state))
         return 0
 
-    var pr = IP(unsafe_from_address=_alloc(4 * all))
-    var br = IP(unsafe_from_address=_alloc(4 * all))
+    var pr = ptr_at[IP](_alloc(4 * all))
+    var br = ptr_at[IP](_alloc(4 * all))
 
     def copy_slabs(t: Int) {imm}:
         var at = Int(totals[t])
         var slab = Int(head[t])
         while slab != 0:
-            var hdr = LP(unsafe_from_address=slab)
+            var hdr = ptr_at[LP](slab)
             var nxt = Int(hdr[0])
             var cnt = Int(hdr[1])
             var cap = Int(hdr[2])
             if cnt > 0:
-                unsafe_memcpy(dest=pr + at, src=IP(unsafe_from_address=slab + 24), count=cnt)
-                unsafe_memcpy(dest=br + at, src=IP(unsafe_from_address=slab + 24 + 4 * cap), count=cnt)
+                unsafe_memcpy(dest=pr + at, src=ptr_at[IP](slab + 24), count=cnt)
+                unsafe_memcpy(dest=br + at, src=ptr_at[IP](slab + 24 + 4 * cap), count=cnt)
                 at += cnt
             _free(slab)
             slab = nxt
@@ -1364,20 +1365,20 @@ def hj_probe_select(m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, fm
 
 
 def _hj_probe_select_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, threads: Int, fmode: Int, out_a: Int) -> Int:
-    var out = LP(unsafe_from_address=out_a)
+    var out = ptr_at[LP](out_a)
     out[0] = 0
     out[1] = 0
     if n <= 0 or fmode == PM_NONE:
         return 0
     var T = max(1, min(threads if threads > 0 else core_count(), (n + 16383) // 16384))
     var has_ok = ok_a != 0
-    var oks = BP(unsafe_from_address=ok_a)
+    var oks = ptr_at[BP](ok_a)
     if m.mode == MODE_EMPTY:
         if fmode == PM_SEMI:
             return 0
         if fmode == PM_ANTI or not has_ok:
             var rows_a = _alloc(4 * n)
-            var rows = IP(unsafe_from_address=rows_a)
+            var rows = ptr_at[IP](rows_a)
 
             def fill_all(t: Int) {imm}:
                 for i in range(_slice(n, t, T), _slice(n, t + 1, T)):
@@ -1395,14 +1396,14 @@ def _hj_probe_select_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, th
     var u = m.u
     var s = m.s
     var ent = m.ent
-    var eoff = LP(unsafe_from_address=m.eoff)
+    var eoff = ptr_at[LP](m.eoff)
     var pbits = m.pbits
     var bitmap = m.bitmap
     var bloom = m.bloom
     var bmask = m.bmask
     var uniq = m.unique
-    var totals = LP(unsafe_from_address=_alloc(8 * (T + 1)))
-    var head = LP(unsafe_from_address=_alloc(8 * T))
+    var totals = ptr_at[LP](_alloc(8 * (T + 1)))
+    var head = ptr_at[LP](_alloc(8 * T))
 
     def probe_pass(t: Int) {imm}:
         var total = 0
@@ -1410,32 +1411,32 @@ def _hj_probe_select_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, th
         var tail_slab = 0
         var cur_cnt = 0
         var cur_cap = 0
-        var cur_rows = IP(unsafe_from_address=Int(head))
-        var bm = BP(unsafe_from_address=bitmap)
-        var bl = UP(unsafe_from_address=bloom)
-        var up = IP(unsafe_from_address=u)
-        var sp = IP(unsafe_from_address=s)
+        var cur_rows = ptr_at[IP](Int(head))
+        var bm = ptr_at[BP](bitmap)
+        var bl = ptr_at[UP](bloom)
+        var up = ptr_at[IP](u)
+        var sp = ptr_at[IP](s)
         var hashes = SIMD[DType.uint64, GROUP](0)
 
         @always_inline
-        def emit(row_i: Int32) capturing:
+        def emit(row_i: Int32) {mut}:
             if cur_cnt == cur_cap:
                 if tail_slab != 0:
-                    LP(unsafe_from_address=tail_slab)[1] = Int64(cur_cnt)
+                    ptr_at[LP](tail_slab)[1] = Int64(cur_cnt)
                 var ncap = min(max(cur_cap * 2, SLAB_INIT_CAP), SLAB_MAX_CAP)
                 var nb = _alloc(24 + 4 * ncap)
-                var hdr = LP(unsafe_from_address=nb)
+                var hdr = ptr_at[LP](nb)
                 hdr[0] = 0
                 hdr[1] = 0
                 hdr[2] = Int64(ncap)
                 if tail_slab != 0:
-                    LP(unsafe_from_address=tail_slab)[0] = Int64(nb)
+                    ptr_at[LP](tail_slab)[0] = Int64(nb)
                 else:
                     first_slab = nb
                 tail_slab = nb
                 cur_cnt = 0
                 cur_cap = ncap
-                cur_rows = IP(unsafe_from_address=nb + 24)
+                cur_rows = ptr_at[IP](nb + 24)
             cur_rows[cur_cnt] = row_i
             cur_cnt += 1
             total += 1
@@ -1571,7 +1572,7 @@ def _hj_probe_select_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, th
                 i += g
 
         if tail_slab != 0:
-            LP(unsafe_from_address=tail_slab)[1] = Int64(cur_cnt)
+            ptr_at[LP](tail_slab)[1] = Int64(cur_cnt)
         head[t] = Int64(first_slab)
         totals[t] = Int64(total)
 
@@ -1588,17 +1589,17 @@ def _hj_probe_select_t[KT: DType](m: JoinMap, keys_a: Int, ok_a: Int, n: Int, th
         _free(Int(totals))
         return 0
     var rows_a = _alloc(4 * all)
-    var rows = IP(unsafe_from_address=rows_a)
+    var rows = ptr_at[IP](rows_a)
 
     def copy_slabs(t: Int) {imm}:
         var at = Int(totals[t])
         var slab = Int(head[t])
         while slab != 0:
-            var hdr = LP(unsafe_from_address=slab)
+            var hdr = ptr_at[LP](slab)
             var nxt = Int(hdr[0])
             var cnt = Int(hdr[1])
             if cnt > 0:
-                unsafe_memcpy(dest=rows + at, src=IP(unsafe_from_address=slab + 24), count=cnt)
+                unsafe_memcpy(dest=rows + at, src=ptr_at[IP](slab + 24), count=cnt)
                 at += cnt
             _free(slab)
             slab = nxt
@@ -1641,14 +1642,14 @@ def _hj_probe_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok: 
     var span_u = UInt64(v.hi) - UInt64(v.lo)
     var u = v.u
     var ent = v.ent
-    var eoff = LP(unsafe_from_address=v.eoff)
+    var eoff = ptr_at[LP](v.eoff)
     var pbits = v.pbits
     var bitmap = v.bitmap
     var bloom = v.bloom
     var bmask = v.bmask
-    var bm = BP(unsafe_from_address=bitmap)
-    var bl = UP(unsafe_from_address=bloom)
-    var up = IP(unsafe_from_address=u)
+    var bm = ptr_at[BP](bitmap)
+    var bl = ptr_at[UP](bloom)
+    var up = ptr_at[IP](u)
     var kept = 0
     var i = 0
 
@@ -1780,7 +1781,7 @@ def _hj_probe_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok: 
                     var s0 = sel[i + j]
                     var e = _hash_entry_h(ent, eoff, pbits, keys[i0 + Int(s0)], hashes[j])
                     if e != 0:
-                        var b = IP(unsafe_from_address=e + 12)[0]
+                        var b = ptr_at[IP](e + 12)[0]
                         sel[kept] = s0
                         if by_row:
                             prow[Int(s0)] = b
@@ -1828,8 +1829,8 @@ def _hj_filter_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok:
     var bitmap = v.bitmap
     var bloom = v.bloom
     var bmask = v.bmask
-    var bm = BP(unsafe_from_address=bitmap)
-    var bl = UP(unsafe_from_address=bloom)
+    var bm = ptr_at[BP](bitmap)
+    var bl = ptr_at[UP](bloom)
     var kept = 0
     var i = 0
 
@@ -1883,8 +1884,8 @@ def _hj_filter_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok:
         var uniq = v.unique
         var u = v.u
         var s = v.s
-        var up = IP(unsafe_from_address=u)
-        var sp = IP(unsafe_from_address=s)
+        var up = ptr_at[IP](u)
+        var sp = ptr_at[IP](s)
         while i < nsel:
             var g = min(GROUP, nsel - i)
             var hit_mask = UInt16(0)
@@ -1929,7 +1930,7 @@ def _hj_filter_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_ok:
 
     # MODE_HASH
     var ent = v.ent
-    var eoff = LP(unsafe_from_address=v.eoff)
+    var eoff = ptr_at[LP](v.eoff)
     var pbits = v.pbits
     var hashes = SIMD[DType.uint64, GROUP](0)
     while i < nsel:
@@ -2024,10 +2025,10 @@ def _hj_probe_left_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has
         return
     var lo = v.lo
     var span_u = UInt64(v.hi) - UInt64(v.lo)
-    var eoff = LP(unsafe_from_address=v.eoff)
-    var bm = BP(unsafe_from_address=v.bitmap)
-    var bl = UP(unsafe_from_address=v.bloom)
-    var up = IP(unsafe_from_address=v.u)
+    var eoff = ptr_at[LP](v.eoff)
+    var bm = ptr_at[BP](v.bitmap)
+    var bl = ptr_at[UP](v.bloom)
+    var up = ptr_at[IP](v.u)
     var i = 0
     while i < nsel:
         var g = min(GROUP, nsel - i)
@@ -2054,7 +2055,7 @@ def _hj_probe_left_block_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has
                         if v.bloom == 0 or _has_bloom(bl, v.bmask, h):
                             var e = _hash_entry_h(v.ent, eoff, v.pbits, k, h)
                             if e != 0:
-                                b = IP(unsafe_from_address=e + 12)[0]
+                                b = ptr_at[IP](e + 12)[0]
             prow[i + j] = b
         i += g
 
@@ -2076,7 +2077,7 @@ def _hj_probe_block_rep_t[KT: DType](v: MapView, keys: _KeyPtr[KT], ok: BP, has_
     """The fused form for a map whose keys repeat (F-161): for the block rows `sel[0..n)` (row = i0 + sel[j]) look the key up. A row with partners becomes an entry
     of the active list: `act[e]` its block row, `st[e]` the offset of its first build row in the map's row array (`v.r`), `cnt[e]` how many. With `left`,
     a row without a partner (or a usable key) is an entry with `cnt[e] = 0`. The entries are in `sel` order. Returns how many entries."""
-    var eoff = LP(unsafe_from_address=v.eoff)
+    var eoff = ptr_at[LP](v.eoff)
     var span_u = UInt64(v.hi) - UInt64(v.lo)
     var nact = 0
     var i = 0

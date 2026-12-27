@@ -7,6 +7,7 @@ opens them, `_load_chunk` gives chunk i and the address of its mask, `_check_foo
 in `sqlexec.mojo` (dense, hashed and holistic aggregates) and `rows.mojo` (materialized rows, top-k); both finish through the
 generic helpers at the end of this file (`_order_rows`, `_top_rows`, `_to_table`), which work on columns of values (`ValCol`).
 """
+from .addr import ptr_at
 from std.memory import ArcPointer
 from .joincore import _fill_column_owned
 from .table import Table, SharedTable, Column, ColumnKind, ColumnView, WordDict, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, COL_DT_I32, COL_DT_I64, COL_DT_U8
@@ -74,7 +75,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
     var upp = Int(ups.unsafe_ptr())
 
     def work(i: Int) {imm}:
-        var bits = BP(unsafe_from_address=cv.validity)
+        var bits = ptr_at[BP](cv.validity)
         var lo = Int64.MAX
         var hi = Int64.MIN
         var any = Int64(0)
@@ -84,7 +85,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
         if cv.validity == 0:
             var up = True
             if dt_lo == COL_DT_U8:
-                var vals = BP(unsafe_from_address=cv.addr)
+                var vals = ptr_at[BP](cv.addr)
                 var prev = Int64(vals[a]) if b > a else Int64(0)
                 for r in range(a, b):
                     var v = Int64(vals[r])
@@ -93,7 +94,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
                     up = up and v >= prev
                     prev = v
             elif dt_lo == COL_DT_I32:
-                var vals = IP(unsafe_from_address=cv.addr)
+                var vals = ptr_at[IP](cv.addr)
                 var prev = Int64(vals[a]) if b > a else Int64(0)
                 for r in range(a, b):
                     var v = Int64(vals[r])
@@ -102,7 +103,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
                     up = up and v >= prev
                     prev = v
             else:
-                var vals = LP(unsafe_from_address=cv.addr)
+                var vals = ptr_at[LP](cv.addr)
                 var prev = vals[a] if b > a else Int64(0)
                 for r in range(a, b):
                     var v = vals[r]
@@ -111,10 +112,10 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
                     up = up and v >= prev
                     prev = v
             any = Int64(1) if b > a else Int64(0)
-            LP(unsafe_from_address=upp)[i] = Int64(1) if up else Int64(0)
+            ptr_at[LP](upp)[i] = Int64(1) if up else Int64(0)
         else:
             if dt_lo == COL_DT_U8:
-                var vals = BP(unsafe_from_address=cv.addr)
+                var vals = ptr_at[BP](cv.addr)
                 for r in range(a, b):
                     if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
                         var v = Int64(vals[r])
@@ -122,7 +123,7 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
                         hi = max(hi, v)
                         any = 1
             elif dt_lo == COL_DT_I32:
-                var vals = IP(unsafe_from_address=cv.addr)
+                var vals = ptr_at[IP](cv.addr)
                 for r in range(a, b):
                     if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
                         var v = Int64(vals[r])
@@ -130,16 +131,16 @@ def _column_range_order(t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64, Boo
                         hi = max(hi, v)
                         any = 1
             else:
-                var vals = LP(unsafe_from_address=cv.addr)
+                var vals = ptr_at[LP](cv.addr)
                 for r in range(a, b):
                     if (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0:
                         var v = vals[r]
                         lo = min(lo, v)
                         hi = max(hi, v)
                         any = 1
-        LP(unsafe_from_address=lp)[i] = lo
-        LP(unsafe_from_address=hp)[i] = hi
-        LP(unsafe_from_address=sp)[i] = any
+        ptr_at[LP](lp)[i] = lo
+        ptr_at[LP](hp)[i] = hi
+        ptr_at[LP](sp)[i] = any
 
     if tasks == 1:
         work(0)
@@ -211,24 +212,24 @@ def _column_ordered(t: SharedTable, c: Int) -> Bool:
         var good = True
         var dt_lo = cv.dtype & 255
         if dt_lo == COL_DT_U8:
-            var vals = BP(unsafe_from_address=cv.addr)
+            var vals = ptr_at[BP](cv.addr)
             for r in range(a + 1, b):
                 if vals[r] < vals[r - 1]:
                     good = False
                     break
         elif dt_lo == COL_DT_I32:
-            var vals = IP(unsafe_from_address=cv.addr)
+            var vals = ptr_at[IP](cv.addr)
             for r in range(a + 1, b):
                 if vals[r] < vals[r - 1]:
                     good = False
                     break
         else:
-            var vals = LP(unsafe_from_address=cv.addr)
+            var vals = ptr_at[LP](cv.addr)
             for r in range(a + 1, b):
                 if vals[r] < vals[r - 1]:
                     good = False
                     break
-        LP(unsafe_from_address=op)[i] = Int64(1) if good else Int64(0)
+        ptr_at[LP](op)[i] = Int64(1) if good else Int64(0)
 
     par_n(work, tasks, tasks)
     for i in range(tasks):
@@ -721,10 +722,10 @@ def _to_table(q: BoundQuery, outs: List[ValCol], dicts: DictAccess) raises -> Ta
         var src_tbl = dicts.table
 
         def compact_one(k: Int) {imm}:
-            var c = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tc_addr)[k]
-            var i = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=ti_addr)[k]
-            ref dst = UnsafePointer[Column, MutAnyOrigin](unsafe_from_address=cols_addr)[c]
-            ref vc = UnsafePointer[ValCol, MutAnyOrigin](unsafe_from_address=outs_addr)[i]
+            var c = ptr_at[Pointer[Int, MutAnyOrigin]](tc_addr)[k]
+            var i = ptr_at[Pointer[Int, MutAnyOrigin]](ti_addr)[k]
+            ref dst = ptr_at[Pointer[Column, MutAnyOrigin]](cols_addr)[c]
+            ref vc = ptr_at[Pointer[ValCol, MutAnyOrigin]](outs_addr)[i]
             _compact_text_col_direct(dst, vc, src_tbl)
 
         par_n(compact_one, nt, min(core_count(), nt))
@@ -766,10 +767,10 @@ def _put_rows_owned(names: List[String], routs_it: List[Int], mut cols: List[Val
         var src_tbl = dicts.table
 
         def compact_one(k: Int) {imm}:
-            var c = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tc_addr)[k]
-            var it = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=ti_addr)[k]
-            ref dst = UnsafePointer[Column, MutAnyOrigin](unsafe_from_address=tcols_addr)[c]
-            ref vc = UnsafePointer[ValCol, MutAnyOrigin](unsafe_from_address=cols_addr)[it]
+            var c = ptr_at[Pointer[Int, MutAnyOrigin]](tc_addr)[k]
+            var it = ptr_at[Pointer[Int, MutAnyOrigin]](ti_addr)[k]
+            ref dst = ptr_at[Pointer[Column, MutAnyOrigin]](tcols_addr)[c]
+            ref vc = ptr_at[Pointer[ValCol, MutAnyOrigin]](cols_addr)[it]
             _compact_text_col_direct(dst, vc, src_tbl)
 
         par_n(compact_one, nt, min(core_count(), nt))

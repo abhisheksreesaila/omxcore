@@ -1656,7 +1656,8 @@ struct _Parser(Movable):
             ref x = self.st.exprs[a]
             if x.kind == X_INT or x.kind == X_DEC or x.kind == X_FLT:            # -5 is one literal
                 if x.text.byte_length() > 0 and x.text.as_bytes()[0] != UInt8(45):
-                    self.st.exprs[a].text = "-" + x.text
+                    var negative = "-" + x.text
+                    self.st.exprs[a].text = negative^
                     self.st.exprs[a].line = t.line
                     self.st.exprs[a].col = t.col
                     return a

@@ -1,4 +1,5 @@
 # F-153: the hash join kernel (kernels_aot/hashjoin_cpu.mojo) against a plain dictionary, on every layout it chooses.
+from omxcore.addr import ptr_at
 from std.collections import Dict
 from omxcore.kernels.hashjoin_cpu import (JoinMap, hj_build, hj_probe_unique, hj_probe_pairs, hj_probe_block, MapView, hj_release, MODE_DIRECT, MODE_HASH,
                                           MODE_EMPTY, MODE_BITS, E_BUDGET, hj_probe_select, hj_filter_block, hj_probe_left_block, PM_SEMI, PM_ANTI, PM_ANTI_NA, PM_NONE)
@@ -70,8 +71,8 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
         if probe[i] in truth:
             total += len(truth[probe[i]])
     expect(Int(out[0]) == total, name + ": pairs " + String(Int(out[0])) + " wanted " + String(total))
-    var pr = IP(unsafe_from_address=Int(out[1]))
-    var br = IP(unsafe_from_address=Int(out[2]))
+    var pr = ptr_at[IP](Int(out[1]))
+    var br = ptr_at[IP](Int(out[2]))
     var at = 0
     for i in range(np):
         if len(probe_ok) > 0 and probe_ok[i] == 0:
@@ -105,8 +106,8 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
             want_br.append(-1)
     expect(Int(oo[0]) == len(want_pr), name + ": outer pairs " + String(Int(oo[0])) + " wanted " + String(len(want_pr)))
     if len(want_pr) > 0:
-        var opr = IP(unsafe_from_address=Int(oo[1]))
-        var obr = IP(unsafe_from_address=Int(oo[2]))
+        var opr = ptr_at[IP](Int(oo[1]))
+        var obr = ptr_at[IP](Int(oo[2]))
         for k in range(len(want_pr)):
             expect(Int(opr[k]) == want_pr[k] and Int(obr[k]) == want_br[k], name + ": outer pair " + String(k))
     hj_release(Int(oo[1]))
@@ -133,7 +134,7 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
             expect(Int(so[0]) == len(want_rows), name + ": select(pres=" + String(pres) + ") mode " + String(fm) + " kept " + String(Int(so[0])) + " wanted " + String(len(want_rows)))
             expect((Int(so[1]) == 0) == (len(want_rows) == 0), name + ": select(pres=" + String(pres) + ") mode " + String(fm) + " allocates only when rows are kept")
             if len(want_rows) > 0:
-                var got = IP(unsafe_from_address=Int(so[1]))
+                var got = ptr_at[IP](Int(so[1]))
                 for k in range(len(want_rows)):
                     expect(Int(got[k]) == want_rows[k], name + ": select(pres=" + String(pres) + ") mode " + String(fm) + " row " + String(k))
             hj_release(Int(so[1]))
@@ -142,8 +143,8 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
             for i in range(0, np, 2):
                 bsel[bn] = Int32(i)
                 bn += 1
-            var bkept = hj_filter_block(MapView(mm), LP(unsafe_from_address=Int(probe.unsafe_ptr())), BP(unsafe_from_address=pok if pok != 0 else Int(probe.unsafe_ptr())),
-                                        pok != 0, 0, IP(unsafe_from_address=Int(bsel.unsafe_ptr())), bn, fm)
+            var bkept = hj_filter_block(MapView(mm), ptr_at[LP](Int(probe.unsafe_ptr())), ptr_at[BP](pok if pok != 0 else Int(probe.unsafe_ptr())),
+                                        pok != 0, 0, ptr_at[IP](Int(bsel.unsafe_ptr())), bn, fm)
             var bq = 0
             for k in range(len(want_rows)):
                 if want_rows[k] % 2 == 0:
@@ -166,8 +167,8 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
             sel[nsel] = Int32(i)
             nsel += 1
         var prow = List[Int32](length=np, fill=0)
-        var kept = hj_probe_block(MapView(m), LP(unsafe_from_address=Int(probe.unsafe_ptr())), BP(unsafe_from_address=pok if pok != 0 else Int(probe.unsafe_ptr())),
-                                  pok != 0, 0, IP(unsafe_from_address=Int(sel.unsafe_ptr())), nsel, IP(unsafe_from_address=Int(prow.unsafe_ptr())))
+        var kept = hj_probe_block(MapView(m), ptr_at[LP](Int(probe.unsafe_ptr())), ptr_at[BP](pok if pok != 0 else Int(probe.unsafe_ptr())),
+                                  pok != 0, 0, ptr_at[IP](Int(sel.unsafe_ptr())), nsel, ptr_at[IP](Int(prow.unsafe_ptr())))
         var q = 0
         for i in range(0, np, 2):
             var want = -1
@@ -184,8 +185,8 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
             sel2[nsel2] = Int32(i)
             nsel2 += 1
         var prow2 = List[Int32](length=np, fill=-5)
-        var kept2 = hj_probe_block(MapView(m), LP(unsafe_from_address=Int(probe.unsafe_ptr())), BP(unsafe_from_address=pok if pok != 0 else Int(probe.unsafe_ptr())),
-                                   pok != 0, 0, IP(unsafe_from_address=Int(sel2.unsafe_ptr())), nsel2, IP(unsafe_from_address=Int(prow2.unsafe_ptr())), True)
+        var kept2 = hj_probe_block(MapView(m), ptr_at[LP](Int(probe.unsafe_ptr())), ptr_at[BP](pok if pok != 0 else Int(probe.unsafe_ptr())),
+                                   pok != 0, 0, ptr_at[IP](Int(sel2.unsafe_ptr())), nsel2, ptr_at[IP](Int(prow2.unsafe_ptr())), True)
         expect(kept2 == kept, name + ": by-row block kept " + String(kept2))
         for t in range(kept2):
             var row = Int(sel2[t])
@@ -195,8 +196,8 @@ def check(name: String, build: List[Int64], build_ok: List[UInt8], probe: List[I
         for i in range(np):
             lsel[i] = Int32(i)
         var lrow = List[Int32](length=np, fill=7)
-        hj_probe_left_block(MapView(m), LP(unsafe_from_address=Int(probe.unsafe_ptr())), BP(unsafe_from_address=pok if pok != 0 else Int(probe.unsafe_ptr())),
-                            pok != 0, 0, IP(unsafe_from_address=Int(lsel.unsafe_ptr())), np, IP(unsafe_from_address=Int(lrow.unsafe_ptr())))
+        hj_probe_left_block(MapView(m), ptr_at[LP](Int(probe.unsafe_ptr())), ptr_at[BP](pok if pok != 0 else Int(probe.unsafe_ptr())),
+                            pok != 0, 0, ptr_at[IP](Int(lsel.unsafe_ptr())), np, ptr_at[IP](Int(lrow.unsafe_ptr())))
         expect(Int(lsel[np - 1]) == np - 1, name + ": left block leaves every row selected")
         for i in range(np):
             var want = -1
@@ -236,8 +237,8 @@ def check_bits(name: String, build: List[Int64], build_ok: List[UInt8], probe: L
         for i in range(np):
             sel[i] = Int32(i)
         var prow = List[Int32](length=np, fill=-5)
-        var kept = hj_probe_block(MapView(m), LP(unsafe_from_address=Int(probe.unsafe_ptr())), BP(unsafe_from_address=pok if pok != 0 else Int(probe.unsafe_ptr())),
-                                  pok != 0, 0, IP(unsafe_from_address=Int(sel.unsafe_ptr())), np, IP(unsafe_from_address=Int(prow.unsafe_ptr())), True)
+        var kept = hj_probe_block(MapView(m), ptr_at[LP](Int(probe.unsafe_ptr())), ptr_at[BP](pok if pok != 0 else Int(probe.unsafe_ptr())),
+                                  pok != 0, 0, ptr_at[IP](Int(sel.unsafe_ptr())), np, ptr_at[IP](Int(prow.unsafe_ptr())), True)
         expect(kept == n_present, name + ": block kept " + String(kept) + " wanted " + String(n_present))
         var q = 0
         for i in range(np):
@@ -254,8 +255,8 @@ def check_bits(name: String, build: List[Int64], build_ok: List[UInt8], probe: L
         for i in range(np):
             lsel[i] = Int32(i)
         var lrow = List[Int32](length=np, fill=7)
-        hj_probe_left_block(MapView(m), LP(unsafe_from_address=Int(probe.unsafe_ptr())), BP(unsafe_from_address=pok if pok != 0 else Int(probe.unsafe_ptr())),
-                            pok != 0, 0, IP(unsafe_from_address=Int(lsel.unsafe_ptr())), np, IP(unsafe_from_address=Int(lrow.unsafe_ptr())))
+        hj_probe_left_block(MapView(m), ptr_at[LP](Int(probe.unsafe_ptr())), ptr_at[BP](pok if pok != 0 else Int(probe.unsafe_ptr())),
+                            pok != 0, 0, ptr_at[IP](Int(lsel.unsafe_ptr())), np, ptr_at[IP](Int(lrow.unsafe_ptr())))
         expect(Int(lsel[np - 1]) == np - 1, name + ": left block leaves every row selected")
         for i in range(np):
             expect((Int(lrow[i]) >= 0) == present[i], name + ": left block row " + String(i))

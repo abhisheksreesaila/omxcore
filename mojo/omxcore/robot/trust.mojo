@@ -21,6 +21,7 @@ final location only: the link-hop rule above is checked before the open), and th
 names the very file that was checked even if the path was swapped since. Where `/proc/self/fd` does not exist (macOS) the check
 before the open is the only one (a later ticket can use fcntl F_GETPATH there).
 """
+from ..fdio import fd_of
 from std.os.path import realpath, isdir, islink, exists
 from std.os import getenv
 from std.ffi import external_call
@@ -28,14 +29,14 @@ from .errors import fail, one_line, OMX_E_IO, OMX_E_FORMAT
 
 
 def _dirname(p: String) -> String:
-    var slash = p.rfind("/")
+    var slash = p.rfind("/").or_else(-1)
     if slash > 0:
         return String(p[byte=:slash])
     return String("/")
 
 
 def _basename(p: String) -> String:
-    var slash = p.rfind("/")
+    var slash = p.rfind("/").or_else(-1)
     return String(p[byte=slash + 1:]) if slash >= 0 else p
 
 
@@ -43,7 +44,7 @@ def _readlink(path: String) -> String:
     """The target a link names (as written, maybe relative), or "" when `path` is not a link."""
     var buf = List[UInt8](length=4097, fill=0)
     var c = String(path)
-    var n = external_call["readlink", Int](c.as_c_string_slice().unsafe_ptr(), buf.unsafe_ptr(), 4096)
+    var n = external_call["readlink", Int](c.as_c_string_span().ptr(), buf.unsafe_ptr(), 4096)
     var out = String(unsafe_from_utf8=Span(buf)[:n]) if n > 0 else String()
     _ = buf^
     _ = c^
@@ -148,8 +149,7 @@ struct FileTrust(Copyable, Movable):
             except:
                 real = fd_path
             if not self.allows(real):
-                close_quietly(f)
-                self._refuse(path, real)
+                self._refuse(path, real)         # (raises; `f` closes as it goes)
         return f^
 
     def read_path(self, f: FileHandle, path: String) -> String:
@@ -179,13 +179,13 @@ def _is_hf_hub(hub: String) -> Bool:
 def _fd_path(f: FileHandle) -> String:
     if not isdir("/proc/self/fd"):
         return String()
-    return "/proc/self/fd/" + String(f._get_raw_fd())
+    return "/proc/self/fd/" + String(fd_of(f))
 
 
-def close_quietly(mut f: FileHandle):
+def close_quietly(var f: FileHandle):
     """Closes `f`, ignoring an error (a reader's file, after its read)."""
     try:
-        f.close()
+        f^.close()
     except:
         pass
 

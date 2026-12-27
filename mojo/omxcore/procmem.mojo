@@ -34,7 +34,7 @@ def peak_kb() raises -> Int:
             ru[i] = 0
         _ = external_call["getrusage", Int32](Int32(0), ru)
         var kb = Int(ru[4]) // 1024
-        ru.free()
+        ru.unsafe_free()
         return kb
 
 
@@ -51,8 +51,8 @@ def rss_kb() raises -> Int:
         var task = external_call["mach_task_self", UInt32]()
         var rc = external_call["task_info", Int32](task, Int32(20), info, count)   # MACH_TASK_BASIC_INFO
         var kb = Int(info[1]) // 1024 if rc == 0 else -1
-        info.free()
-        count.free()
+        info.unsafe_free()
+        count.unsafe_free()
         return kb
 
 

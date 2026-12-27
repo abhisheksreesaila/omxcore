@@ -12,6 +12,7 @@ Every match is found by parallel binary search (`searchsorted`) over sorted righ
   5. `asof_windows` expands observation/action `delta_timestamps` horizons (`[t - 0.2s, t - 0.1s, t]`), clamping targets to
      each episode's `[ep_min, ep_max]` range as LeRobot does and emitting `is_pad` alongside gathered columns.
 """
+from .addr import ptr_at
 from std.collections import Dict
 from std.math import ceildiv
 from std.memory.alloc import unsafe_alloc
@@ -286,13 +287,13 @@ def _extract_by_col(t: SharedTable, c: Int, mul: Int64, text_map: List[Int32], u
     def work(tid: Int) {imm}:
         var lo = n * tid // tasks
         var hi = n * (tid + 1) // tasks
-        var op = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_a)
-        var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=vm_a)
-        var mp = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=map_a)
+        var op = ptr_at[Pointer[Int64, MutAnyOrigin]](out_a)
+        var vp = ptr_at[Pointer[UInt8, MutAnyOrigin]](vm_a)
+        var mp = ptr_at[Pointer[Int32, MutAnyOrigin]](map_a)
         for i in range(lo, hi):
             if vp[i] == 0:
                 continue
-            if val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
+            if val_a != 0 and ((ptr_at[Pointer[UInt8, MutAnyOrigin]](val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
                 vp[i] = 0
                 continue
             var raw = src_cv.get(i)
@@ -543,8 +544,8 @@ def _asof_search_i64_kernel(l_time_i: Int64, l_valid_i: Int64, l_by_i: Int64, r_
     var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
     if i >= nl:
         return
-    var out = _I32P(unsafe_from_address=Int(out_idx_i))
-    if Int(l_valid_i) != 0 and _U8P(unsafe_from_address=Int(l_valid_i))[i] == 0:
+    var out = ptr_at[_I32P](Int(out_idx_i))
+    if Int(l_valid_i) != 0 and ptr_at[_U8P](Int(l_valid_i))[i] == 0:
         out[i] = Int32(-1)
         return
     var n_segs = Int(n_segs_i)
@@ -554,25 +555,25 @@ def _asof_search_i64_kernel(l_time_i: Int64, l_valid_i: Int64, l_by_i: Int64, r_
     var n_by = Int(n_by_i)
     var seg = 0
     if n_by > 0:
-        var q_keys = _I64P(unsafe_from_address=Int(l_by_i) + i * n_by * 8)
-        seg = _bsearch_segment_k(_I64P(unsafe_from_address=Int(seg_keys_i)), n_segs, n_by, q_keys)
+        var q_keys = ptr_at[_I64P](Int(l_by_i) + i * n_by * 8)
+        seg = _bsearch_segment_k(ptr_at[_I64P](Int(seg_keys_i)), n_segs, n_by, q_keys)
         if seg < 0:
             out[i] = Int32(-1)
             return
-    var offs = _I32P(unsafe_from_address=Int(seg_offs_i))
+    var offs = ptr_at[_I32P](Int(seg_offs_i))
     var seg_lo = Int(offs[seg])
     var seg_hi = Int(offs[seg + 1])
     var flags = Int(flags_i)
     var direction = flags & 3
     var strict = (flags & 4) != 0
     var has_tol = (flags & 8) != 0
-    var q = _I64P(unsafe_from_address=Int(l_time_i))[i]
-    var pos = _asof_pick_i64(_I64P(unsafe_from_address=Int(r_time_i)), seg_lo, seg_hi, q, direction, strict,
+    var q = ptr_at[_I64P](Int(l_time_i))[i]
+    var pos = _asof_pick_i64(ptr_at[_I64P](Int(r_time_i)), seg_lo, seg_hi, q, direction, strict,
                              has_tol, tol_i.cast[DType.uint64]())
     if pos < 0:
         out[i] = Int32(-1)
     elif Int(r_perm_i) != 0:
-        out[i] = _I32P(unsafe_from_address=Int(r_perm_i))[pos]
+        out[i] = ptr_at[_I32P](Int(r_perm_i))[pos]
     else:
         out[i] = Int32(pos)
 
@@ -586,8 +587,8 @@ def _asof_search_f64_kernel(l_time_i: Int64, l_valid_i: Int64, l_by_i: Int64, r_
         var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
         if i >= nl:
             return
-        var out = _I32P(unsafe_from_address=Int(out_idx_i))
-        if Int(l_valid_i) != 0 and _U8P(unsafe_from_address=Int(l_valid_i))[i] == 0:
+        var out = ptr_at[_I32P](Int(out_idx_i))
+        if Int(l_valid_i) != 0 and ptr_at[_U8P](Int(l_valid_i))[i] == 0:
             out[i] = Int32(-1)
             return
         var n_segs = Int(n_segs_i)
@@ -597,26 +598,26 @@ def _asof_search_f64_kernel(l_time_i: Int64, l_valid_i: Int64, l_by_i: Int64, r_
         var n_by = Int(n_by_i)
         var seg = 0
         if n_by > 0:
-            var q_keys = _I64P(unsafe_from_address=Int(l_by_i) + i * n_by * 8)
-            seg = _bsearch_segment_k(_I64P(unsafe_from_address=Int(seg_keys_i)), n_segs, n_by, q_keys)
+            var q_keys = ptr_at[_I64P](Int(l_by_i) + i * n_by * 8)
+            seg = _bsearch_segment_k(ptr_at[_I64P](Int(seg_keys_i)), n_segs, n_by, q_keys)
             if seg < 0:
                 out[i] = Int32(-1)
                 return
-        var offs = _I32P(unsafe_from_address=Int(seg_offs_i))
+        var offs = ptr_at[_I32P](Int(seg_offs_i))
         var seg_lo = Int(offs[seg])
         var seg_hi = Int(offs[seg + 1])
         var flags = Int(flags_i)
         var direction = flags & 3
         var strict = (flags & 4) != 0
         var has_tol = (flags & 8) != 0
-        var q = _F64P(unsafe_from_address=Int(l_time_i))[i]
+        var q = ptr_at[_F64P](Int(l_time_i))[i]
         var tol_f = Float64(from_bits=UInt64(tol_bits_i))
-        var pos = _asof_pick_f64(_F64P(unsafe_from_address=Int(r_time_i)), seg_lo, seg_hi, q, direction, strict,
+        var pos = _asof_pick_f64(ptr_at[_F64P](Int(r_time_i)), seg_lo, seg_hi, q, direction, strict,
                                  has_tol, tol_f)
         if pos < 0:
             out[i] = Int32(-1)
         elif Int(r_perm_i) != 0:
-            out[i] = _I32P(unsafe_from_address=Int(r_perm_i))[pos]
+            out[i] = ptr_at[_I32P](Int(r_perm_i))[pos]
         else:
             out[i] = Int32(pos)
 
@@ -729,13 +730,13 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
     def extract_t(tid: Int) {imm}:
         var lo = nr * tid // tasks
         var hi = nr * (tid + 1) // tasks
-        var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=rv_a)
-        var ip = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ti_a)
-        var fp = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=tf_a)
+        var vp = ptr_at[Pointer[UInt8, MutAnyOrigin]](rv_a)
+        var ip = ptr_at[Pointer[Int64, MutAnyOrigin]](ti_a)
+        var fp = ptr_at[Pointer[Float64, MutAnyOrigin]](tf_a)
         for i in range(lo, hi):
             if vp[i] == 0:
                 continue
-            if rt_val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=rt_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
+            if rt_val_a != 0 and ((ptr_at[Pointer[UInt8, MutAnyOrigin]](rt_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
                 vp[i] = 0
                 continue
             var raw = rt_cv.get(i)
@@ -748,7 +749,7 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
             elif r_mul != 1:
                 var sc = _scale_ok(raw, r_mul)
                 if not sc[0]:
-                    UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=r_ovf_a)[tid] = 1
+                    ptr_at[Pointer[UInt8, MutAnyOrigin]](r_ovf_a)[tid] = 1
                     vp[i] = 0
                     continue
                 ip[i] = sc[1]
@@ -793,16 +794,16 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
             return
         var lo = 1 + (nv - 1) * tid // otasks
         var hi = 1 + (nv - 1) * (tid + 1) // otasks
-        var vr = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=vr_a)
-        var bp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=bp_a)
-        var ip = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ti_a)
-        var fp = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=tf_a)
+        var vr = ptr_at[Pointer[Int, MutAnyOrigin]](vr_a)
+        var bp = ptr_at[Pointer[Int, MutAnyOrigin]](bp_a)
+        var ip = ptr_at[Pointer[Int64, MutAnyOrigin]](ti_a)
+        var fp = ptr_at[Pointer[Float64, MutAnyOrigin]](tf_a)
         for j in range(lo, hi):
             var r0 = vr[j - 1]
             var r1 = vr[j]
             var cmp = 0
             for b in range(n_by):
-                var col_p = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bp[b])
+                var col_p = ptr_at[Pointer[Int64, MutAnyOrigin]](bp[b])
                 var a = col_p[r0]
                 var c = col_p[r1]
                 if a < c:
@@ -812,16 +813,16 @@ def _prepare_right(lt: SharedTable, rt: SharedTable, l_by: List[Int], r_by: List
                     cmp = 1
                     break
             if cmp > 0:
-                UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bf_a)[tid] = 1
+                ptr_at[Pointer[UInt8, MutAnyOrigin]](bf_a)[tid] = 1
                 return
             if cmp == 0:
                 if is_float:
                     if fp[r0] > fp[r1]:
-                        UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bf_a)[tid] = 1
+                        ptr_at[Pointer[UInt8, MutAnyOrigin]](bf_a)[tid] = 1
                         return
                 else:
                     if ip[r0] > ip[r1]:
-                        UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bf_a)[tid] = 1
+                        ptr_at[Pointer[UInt8, MutAnyOrigin]](bf_a)[tid] = 1
                         return
 
     if otasks == 1:
@@ -997,9 +998,9 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
             var out_dev = Int64(Int(out_buf.unsafe_ptr()))
             if is_float:
                 var lt_buf = ctx.enqueue_create_buffer[DType.float64](max(nl, 1))
-                ctx.enqueue_copy(dst_buf=lt_buf, src_ptr=UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=l_time_f64_a))
+                ctx.enqueue_copy(dst_buf=lt_buf, src_ptr=ptr_at[Pointer[Float64, MutAnyOrigin]](l_time_f64_a))
                 var rt_buf = ctx.enqueue_create_buffer[DType.float64](max(nv, 1))
-                ctx.enqueue_copy(dst_buf=rt_buf, src_ptr=UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=r_time_f64_a))
+                ctx.enqueue_copy(dst_buf=rt_buf, src_ptr=ptr_at[Pointer[Float64, MutAnyOrigin]](r_time_f64_a))
                 ctx.enqueue_function[_asof_search_f64_kernel](
                     Int64(Int(lt_buf.unsafe_ptr())), lv_dev, lby_dev, Int64(Int(rt_buf.unsafe_ptr())), rp_dev,
                     so_dev, sk_dev, out_dev, Int64(nl), Int64(prep.n_segs), Int64(n_by), Int64(flags),
@@ -1010,9 +1011,9 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
                 _ = rt_buf^
             else:
                 var lt_buf = ctx.enqueue_create_buffer[DType.int64](max(nl, 1))
-                ctx.enqueue_copy(dst_buf=lt_buf, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=l_time_i64_a))
+                ctx.enqueue_copy(dst_buf=lt_buf, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](l_time_i64_a))
                 var rt_buf = ctx.enqueue_create_buffer[DType.int64](max(nv, 1))
-                ctx.enqueue_copy(dst_buf=rt_buf, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=r_time_i64_a))
+                ctx.enqueue_copy(dst_buf=rt_buf, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](r_time_i64_a))
                 ctx.enqueue_function[_asof_search_i64_kernel](
                     Int64(Int(lt_buf.unsafe_ptr())), lv_dev, lby_dev, Int64(Int(rt_buf.unsafe_ptr())), rp_dev,
                     so_dev, sk_dev, out_dev, Int64(nl), Int64(prep.n_segs), Int64(n_by), Int64(flags),
@@ -1044,20 +1045,20 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
         def cpu_work(tid: Int) {imm}:
             var lo = nl * tid // tasks
             var hi = nl * (tid + 1) // tasks
-            var out = _I32P(unsafe_from_address=out_a)
+            var out = ptr_at[_I32P](out_a)
             if n_segs <= 0:
                 for i in range(lo, hi):
                     out[i] = Int32(-1)
                 return
-            var offs = _I32P(unsafe_from_address=so_a)
+            var offs = ptr_at[_I32P](so_a)
             for i in range(lo, hi):
-                if lv_a != 0 and _U8P(unsafe_from_address=lv_a)[i] == 0:
+                if lv_a != 0 and ptr_at[_U8P](lv_a)[i] == 0:
                     out[i] = Int32(-1)
                     continue
                 var seg = 0
                 if n_by > 0:
-                    seg = _bsearch_segment_k(_I64P(unsafe_from_address=sk_a), n_segs, n_by,
-                                             _I64P(unsafe_from_address=lby_a + i * n_by * 8))
+                    seg = _bsearch_segment_k(ptr_at[_I64P](sk_a), n_segs, n_by,
+                                             ptr_at[_I64P](lby_a + i * n_by * 8))
                     if seg < 0:
                         out[i] = Int32(-1)
                         continue
@@ -1065,17 +1066,17 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
                 var seg_hi = Int(offs[seg + 1])
                 var pos: Int
                 if is_float:
-                    var qf = _F64P(unsafe_from_address=l_time_f64_a)[i]
-                    pos = _asof_pick_f64(_F64P(unsafe_from_address=r_time_f64_a), seg_lo, seg_hi, qf,
+                    var qf = ptr_at[_F64P](l_time_f64_a)[i]
+                    pos = _asof_pick_f64(ptr_at[_F64P](r_time_f64_a), seg_lo, seg_hi, qf,
                                          direction, strict, has_tol, tol_f64)
                 else:
-                    var qi = _I64P(unsafe_from_address=l_time_i64_a)[i]
-                    pos = _asof_pick_i64(_I64P(unsafe_from_address=r_time_i64_a), seg_lo, seg_hi, qi,
+                    var qi = ptr_at[_I64P](l_time_i64_a)[i]
+                    pos = _asof_pick_i64(ptr_at[_I64P](r_time_i64_a), seg_lo, seg_hi, qi,
                                          direction, strict, has_tol, tol_u64)
                 if pos < 0:
                     out[i] = Int32(-1)
                 elif rp_a != 0:
-                    out[i] = _I32P(unsafe_from_address=rp_a)[pos]
+                    out[i] = ptr_at[_I32P](rp_a)[pos]
                 else:
                     out[i] = Int32(pos)
 
@@ -1176,13 +1177,13 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
         def prep_l(tid: Int) {imm}:
             var lo = nl * tid // tasks
             var hi = nl * (tid + 1) // tasks
-            var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=lv_a)
-            var ip = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=lti_a)
-            var fp = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=ltf_a)
+            var vp = ptr_at[Pointer[UInt8, MutAnyOrigin]](lv_a)
+            var ip = ptr_at[Pointer[Int64, MutAnyOrigin]](lti_a)
+            var fp = ptr_at[Pointer[Float64, MutAnyOrigin]](ltf_a)
             for i in range(lo, hi):
                 if vp[i] == 0:
                     continue
-                if lt_val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=lt_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
+                if lt_val_a != 0 and ((ptr_at[Pointer[UInt8, MutAnyOrigin]](lt_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
                     vp[i] = 0
                     continue
                 var raw = lt_cv.get(i)
@@ -1195,7 +1196,7 @@ def asof_match(left: SharedTable, right: SharedTable, spec: AsofSpec, device: In
                 elif l_mul != 1:
                     var sc = _scale_ok(raw, l_mul)
                     if not sc[0]:
-                        UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=l_ovf_a)[tid] = 1
+                        ptr_at[Pointer[UInt8, MutAnyOrigin]](l_ovf_a)[tid] = 1
                         vp[i] = 0
                         continue
                     ip[i] = sc[1]
@@ -1278,21 +1279,21 @@ def _gather_col_indexed(src_t: SharedTable, src_c: Int, name: String, row_idx: L
         var b_hi = n_blocks * (tid + 1) // tasks
         var r_lo = b_lo * 8
         var r_hi = min(b_hi * 8, m)
-        var ip = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=idx_a)
-        var dv = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dv_a)
-        var sh = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=sh_a)
-        var dh = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dh_a)
-        var sf = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=sf_a)
-        var df = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=df_a)
-        var sd = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=sd_a)
-        var dd = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=dd_a)
-        var bmp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bm_a)
+        var ip = ptr_at[Pointer[Int32, MutAnyOrigin]](idx_a)
+        var dv = ptr_at[Pointer[Int64, MutAnyOrigin]](dv_a)
+        var sh = ptr_at[Pointer[Int64, MutAnyOrigin]](sh_a)
+        var dh = ptr_at[Pointer[Int64, MutAnyOrigin]](dh_a)
+        var sf = ptr_at[Pointer[Float32, MutAnyOrigin]](sf_a)
+        var df = ptr_at[Pointer[Float32, MutAnyOrigin]](df_a)
+        var sd = ptr_at[Pointer[Float64, MutAnyOrigin]](sd_a)
+        var dd = ptr_at[Pointer[Float64, MutAnyOrigin]](dd_a)
+        var bmp = ptr_at[Pointer[UInt8, MutAnyOrigin]](bm_a)
         var local_nulls = 0
         for o in range(r_lo, r_hi):
             var r = Int(ip[o])
             var valid = r >= 0
             if valid and src_val_a != 0:
-                valid = ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src_val_a)[r >> 3] >> UInt8(r & 7)) & 1) != 0
+                valid = ((ptr_at[Pointer[UInt8, MutAnyOrigin]](src_val_a)[r >> 3] >> UInt8(r & 7)) & 1) != 0
             if not valid:
                 bmp[o >> 3] &= ~(UInt8(1) << UInt8(o & 7))
                 local_nulls += 1
@@ -1308,7 +1309,7 @@ def _gather_col_indexed(src_t: SharedTable, src_c: Int, name: String, row_idx: L
                 if has_v64:
                     for d in range(dim):
                         dd[d_off + d] = sd[s_off + d]
-        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=nc_a)[tid] = local_nulls
+        ptr_at[Pointer[Int, MutAnyOrigin]](nc_a)[tid] = local_nulls
 
     if tasks == 1:
         gather_work(0)
@@ -1540,7 +1541,7 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
     for i in range(nl):
         if s_valid[i] == 0:
             continue
-        if st_val_a != 0 and ((UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=st_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
+        if st_val_a != 0 and ((ptr_at[Pointer[UInt8, MutAnyOrigin]](st_val_a)[i >> 3] >> UInt8(i & 7)) & 1) == 0:
             s_valid[i] = 0
             continue
         var raw = st_cv.get(i)
@@ -1591,8 +1592,8 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
         if n_by > 0:
             for b in range(n_by):
                 q_key_tmp[b] = l_by_cols[b][i]
-            seg = _bsearch_segment_k(_I64P(unsafe_from_address=Int(prep.seg_keys.unsafe_ptr())), prep.n_segs, n_by,
-                                     _I64P(unsafe_from_address=Int(q_key_tmp.unsafe_ptr())))
+            seg = _bsearch_segment_k(ptr_at[_I64P](Int(prep.seg_keys.unsafe_ptr())), prep.n_segs, n_by,
+                                     ptr_at[_I64P](Int(q_key_tmp.unsafe_ptr())))
             if seg < 0:
                 if not allow_missing:
                     raise Error("asof_windows: spine row " + String(i) + " has no matching partition in source")
@@ -1608,7 +1609,7 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
             for b in range(n_by):
                 q_by_flat[idx * n_by + b] = l_by_cols[b][i]
             if is_float:
-                var r_fp = _F64P(unsafe_from_address=r_f64_addr)
+                var r_fp = ptr_at[_F64P](r_f64_addr)
                 var ep_min = r_fp[seg_lo]
                 var ep_max = r_fp[seg_hi - 1]
                 var a_f = anchor_f64[i]
@@ -1634,7 +1635,7 @@ def asof_windows(spine: SharedTable, source: SharedTable, deltas_s: List[Float64
                         clamped_pad[idx] = 1
                 q_time_f64[idx] = cl
             else:
-                var r_ip = _I64P(unsafe_from_address=r_i64_addr)
+                var r_ip = ptr_at[_I64P](r_i64_addr)
                 var ep_min = r_ip[seg_lo]
                 var ep_max = r_ip[seg_hi - 1]
                 var a_t = anchor_i64[i]

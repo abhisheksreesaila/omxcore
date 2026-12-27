@@ -407,7 +407,7 @@ def write_csv(path: String, rows: Int) raises:
             f.write(text)
             text = String()
     f.write(text)
-    f.close()
+    f^.close()
 
 
 def test_csv_job() raises:
@@ -447,7 +447,7 @@ def test_parquet_read_job() raises:
 def file_bytes(path: String) raises -> List[UInt8]:
     var f = open(path, "r")
     var b = f.read_bytes()
-    f.close()
+    f^.close()
     return b^
 
 

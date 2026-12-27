@@ -14,6 +14,7 @@ rules, on the same `Program` type:
 - Every aggregate skips NULL: it is fed `SELECT(nul, identity, value)` and a count of the NULLs it skipped, so that
   SUM / MIN / MAX / AVG of nothing is NULL, which the finishing code reads off `rows - nulls`.
 """
+from .addr import ptr_at
 from std.collections import Dict
 from std.memory import ArcPointer
 from std.time import perf_counter_ns
@@ -282,9 +283,9 @@ def _words_bool(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
     def work(i: Int) {imm}:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
-        var bp = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=base)
-        var ep = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=extra)
-        var outp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=out_addr)
+        var bp = ptr_at[Pointer[String, MutAnyOrigin]](base)
+        var ep = ptr_at[Pointer[String, MutAnyOrigin]](extra)
+        var outp = ptr_at[Pointer[UInt8, MutAnyOrigin]](out_addr)
         for k in range(a, b):
             if k < nbase:
                 outp[k] = UInt8(1) if t.to_bool(bp[k]) else UInt8(0)
@@ -323,10 +324,10 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
     def work(i: Int) {imm}:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
-        var bp = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=base)
-        var ep = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=extra)
-        var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
-        var pp = UnsafePointer[List[String], MutAnyOrigin](unsafe_from_address=parts_addr)
+        var bp = ptr_at[Pointer[String, MutAnyOrigin]](base)
+        var ep = ptr_at[Pointer[String, MutAnyOrigin]](extra)
+        var outp = ptr_at[Pointer[Int64, MutAnyOrigin]](out_addr)
+        var pp = ptr_at[Pointer[List[String], MutAnyOrigin]](parts_addr)
         var seen = Dict[String, Int]()
         var words = List[String]()
         if fast_sub:
@@ -400,8 +401,8 @@ def _words_text(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr
     var maps_addr = Int(maps.unsafe_ptr())
 
     def remap(i: Int) {imm}:
-        var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
-        var mp = UnsafePointer[List[Int], MutAnyOrigin](unsafe_from_address=maps_addr)
+        var outp = ptr_at[Pointer[Int64, MutAnyOrigin]](out_addr)
+        var mp = ptr_at[Pointer[List[Int], MutAnyOrigin]](maps_addr)
         var mptr = mp[i].unsafe_ptr()  # lifetime: ok (owned by `maps`, kept alive past par_n)
         for k in range(n * i // tasks, n * (i + 1) // tasks):
             outp[k] = Int64(mptr[Int(outp[k])])
@@ -422,9 +423,9 @@ def _words_int(t: TFn, base: Int, nbase: Int, extra: Int, nextra: Int, out_addr:
     def work(i: Int) {imm}:
         var a = n * i // tasks
         var b = n * (i + 1) // tasks
-        var bp = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=base)
-        var ep = UnsafePointer[String, MutAnyOrigin](unsafe_from_address=extra)
-        var outp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=out_addr)
+        var bp = ptr_at[Pointer[String, MutAnyOrigin]](base)
+        var ep = ptr_at[Pointer[String, MutAnyOrigin]](extra)
+        var outp = ptr_at[Pointer[Int64, MutAnyOrigin]](out_addr)
         for k in range(a, b):
             if k < nbase:
                 outp[k] = Int64(t.to_int(bp[k]))
@@ -480,7 +481,7 @@ struct _Emitter(Movable):
     var undecided: Dict[Int, List[UInt8]]    # ... and per node whose function DuckDB does not answer by code points (reverse), the words it is not decided for
     var tsig: Dict[String, Int]          # a text function's signature (function, arguments, the dictionary it reads) -> the node that made its table (the same call written twice is answered once)
     var unions: Dict[Int, TextUnion]     # ... and per CASE / COALESCE over words, its dictionary
-    var guard: Int                   # F-156: the register that says where the expression being emitted is live (a CASE branch), -1 for everywhere
+    var guard_reg: Int               # F-156: the register that says where the expression being emitted is live (a CASE branch), -1 for everywhere
 
     def __init__(out self, var p: Program, var rx: List[BExpr], var nullable: List[Bool], var pos: List[Int],
                  var aliases: List[List[Int]], var dicts: DictAccess):
@@ -489,7 +490,7 @@ struct _Emitter(Movable):
         self.undecided = Dict[Int, List[UInt8]]()
         self.tsig = Dict[String, Int]()
         self.unions = Dict[Int, TextUnion]()
-        self.guard = -1
+        self.guard_reg = -1
         self.p = p^
         self.rx = rx^
         self.nullable = nullable^
@@ -699,7 +700,7 @@ struct _Emitter(Movable):
         var at = len(self.set_bytes)
         var off = (at + 7) // 8 * 8
         self.set_bytes.resize(off + 8 * max(len(entries), 1), 0)
-        var base = LP(unsafe_from_address=Int(self.set_bytes.unsafe_ptr()) + off)
+        var base = ptr_at[LP](Int(self.set_bytes.unsafe_ptr()) + off)
         for i in range(len(entries)):
             base[i] = entries[i]
         self.set_meta.append(Int64(off))
@@ -720,15 +721,15 @@ struct _Emitter(Movable):
         guarded by the first (an error flag fires only where the first passed) and reading nothing else of it, and the program records where the
         first part ends (`Program.pre_n`): a fused join can then run it before the probe and the rest on the rows that pass."""
         var x = self.rx[q.where].copy()
-        if not q.where_split or x.op != B_AND or self.guard >= 0:
+        if not q.where_split or x.op != B_AND or self.guard_reg >= 0:
             return self.truth(q.where)
         var a = self.truth(x.a)
         var n_pre = len(self.p.pred) // 5
-        var saved = self.guard
-        self.guard = self.guard_with(a)
+        var saved = self.guard_reg
+        self.guard_reg = self.guard_with(a)
         var b = self.truth(x.b)
-        self.free(self.guard)
-        self.guard = saved
+        self.free(self.guard_reg)
+        self.guard_reg = saved
         self.p.pre_n = n_pre
         self.p.pre_reg = a
         self.p.post_reg = b
@@ -787,7 +788,7 @@ struct _Emitter(Movable):
 
     def truth(mut self, cond: Int) raises -> Int:
         """A register that is 1.0 where the condition is true and 0.0 where it is false or unknown."""
-        if self.rx[cond].op == B_AND and self.guard < 0:
+        if self.rx[cond].op == B_AND and self.guard_reg < 0:
             var parts = List[Int]()
             self._collect_and_parts(cond, parts)
             if len(parts) >= 2:
@@ -965,10 +966,10 @@ struct _Emitter(Movable):
     def guard_with(mut self, take: Int) raises -> Int:
         """The register that says where an expression is live: the outer guard AND `take` (a fresh register; -1 for no guard)."""
         if take < 0:
-            return self.guard
+            return self.guard_reg
         var g = self.tmp()
-        if self.guard >= 0:
-            self.ins(OP_AND, g, self.guard, take)
+        if self.guard_reg >= 0:
+            self.ins(OP_AND, g, self.guard_reg, take)
         else:
             self.p.emit(OP_IMAX, g, take, take)
         return g
@@ -982,8 +983,8 @@ struct _Emitter(Movable):
             self.free(z)
         else:
             self.p.emit(OP_IMAX, t, bad, bad)
-        if self.guard >= 0:
-            self.ins(OP_AND, t, t, self.guard)
+        if self.guard_reg >= 0:
+            self.ins(OP_AND, t, t, self.guard_reg)
         self.ins(OP_FLAG, t, t)
         self.free(t)
         self.p.add_conv(why)
@@ -1324,7 +1325,7 @@ struct _Emitter(Movable):
         if text:
             self.prep_dict(e)
         var u = self.unions[e].copy() if text else TextUnion()
-        var saved = self.guard
+        var saved = self.guard_reg
         var done = -1
         var acc = V(-1, -1, False)
         for k in range(nw):
@@ -1338,10 +1339,10 @@ struct _Emitter(Movable):
                 self.ins(OP_AND, take, c, nd)
                 self.free(nd)
                 own_take = True
-            self.guard = self.guard_with(take)
+            self.guard_reg = self.guard_with(take)
             var tv = self.branch(vals[k], k, u, text, as_bool)
-            self.free(self.guard)
-            self.guard = saved
+            self.free(self.guard_reg)
+            self.guard_reg = saved
             if k == 0:
                 acc = tv.copy()
                 done = self.tmp()
@@ -1354,10 +1355,10 @@ struct _Emitter(Movable):
                 self.free(take)
         var nd3 = self.tmp()
         self.ins(OP_NOT, nd3, done)
-        self.guard = self.guard_with(nd3)
+        self.guard_reg = self.guard_with(nd3)
         var ev = self.branch(vals[nw], nw, u, text, as_bool)
-        self.free(self.guard)
-        self.guard = saved
+        self.free(self.guard_reg)
+        self.guard_reg = saved
         self.free(nd3)
         var out = self.blend(done, acc, ev)
         self.free(done)
@@ -1369,7 +1370,7 @@ struct _Emitter(Movable):
         if text:
             self.prep_dict(e)
         var u = self.unions[e].copy() if text else TextUnion()
-        var saved = self.guard
+        var saved = self.guard_reg
         var acc = self.branch(x.items[0], 0, u, text, as_bool)
         for j in range(1, len(x.items)):
             var null_mask = acc.nul
@@ -1382,10 +1383,10 @@ struct _Emitter(Movable):
                 self.free(half)
             elif acc.nul < 0:
                 break                                              # never NULL: the rest is never read
-            self.guard = self.guard_with(null_mask)
+            self.guard_reg = self.guard_with(null_mask)
             var vj = self.branch(x.items[j], j, u, text, as_bool)
-            self.free(self.guard)
-            self.guard = saved
+            self.free(self.guard_reg)
+            self.guard_reg = saved
             var res = self.tmp()
             self.ins(OP_SELECT, res, null_mask, vj.reg, acc.reg)
             var nul = -1
@@ -2631,11 +2632,11 @@ struct _Emitter(Movable):
             elif x.op == B_OR:
                 decided = self.tmp()                                  # a definite boolean: AND where it is true (itself), OR where it is false (its NOT): integer ops only (F-212)
                 self.ins(OP_NOT, decided, a.reg)
-            var saved_guard = self.guard
-            self.guard = self.guard_with(decided)
+            var saved_guard = self.guard_reg
+            self.guard_reg = self.guard_with(decided)
             var b = self.boolean(x.b)
-            self.free(self.guard)
-            self.guard = saved_guard
+            self.free(self.guard_reg)
+            self.guard_reg = saved_guard
             if decided != a.reg:
                 self.free(decided)
             if not a.unk and not b.unk:
@@ -2762,7 +2763,7 @@ struct _Emitter(Movable):
             table[h] = k
         var off = (len(self.set_bytes) + 7) // 8 * 8
         self.set_bytes.resize(off + 8 * cap, 0)
-        var base = LP(unsafe_from_address=Int(self.set_bytes.unsafe_ptr()) + off)
+        var base = ptr_at[LP](Int(self.set_bytes.unsafe_ptr()) + off)
         for i in range(cap):
             base[i] = table[i]
         self.set_meta.append(Int64(off))
@@ -2897,10 +2898,10 @@ def lower_sql(q: BoundQuery, plan: PhysicalPlan, var nullable: List[Bool], var p
         mask = e.tmp()
         e.ins(OP_ISNULL, mask, _frame_mask(e.p))
         e.ins(OP_NOT, mask, mask)
-        e.guard = mask
+        e.guard_reg = mask
     if q.where >= 0:
         pred = e.where_truth(q)                                   # unknown and false both drop the row
-    e.guard = -1
+    e.guard_reg = -1
     if masked:
         if pred >= 0:
             e.ins(OP_AND, pred, pred, mask)
@@ -3297,10 +3298,10 @@ def lower_rows(q: BoundQuery, computed: List[Int], var nullable: List[Bool], var
         mask = e.tmp()
         e.ins(OP_ISNULL, mask, _frame_mask(e.p))
         e.ins(OP_NOT, mask, mask)
-        e.guard = mask
+        e.guard_reg = mask
     if q.where >= 0:
         pred = e.where_truth(q)
-    e.guard = -1
+    e.guard_reg = -1
     if masked:
         if pred >= 0:
             e.ins(OP_AND, pred, pred, mask)

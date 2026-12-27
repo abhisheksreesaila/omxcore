@@ -57,7 +57,8 @@ from max.gpu import thread_idx, block_idx, grid_dim, barrier
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.memory import AddressSpace, external_memory
 from std.memory import Pointer, stack_allocation, bitcast
-from std.sys import has_apple_gpu_accelerator, is_defined
+from max.gpu.host.info import default_accelerator
+from std.sys import is_defined
 from std.sys.info import is_apple_gpu
 
 comptime F64 = DType.float64
@@ -67,7 +68,7 @@ comptime F64 = DType.float64
 # `-D OMXCORE_APPLE_GPU_SHAPE` gives any GPU Apple's plan (the Int64 word, the atomic-free modes, 32 KB, 64-thread
 # narrow blocks), so the Apple path is tested on an NVIDIA card too: scripts/check_apple_gpu.py's M6 runs the GPU
 # Mojo suites and the orders check with it. Never set in a release build.
-comptime APPLE_GPU = has_apple_gpu_accelerator() or is_defined["OMXCORE_APPLE_GPU_SHAPE"]()
+comptime APPLE_GPU = default_accelerator().is_apple_gpu() or is_defined["OMXCORE_APPLE_GPU_SHAPE"]()
 comptime WORD = DType.int64 if APPLE_GPU else F64
 comptime SMEM_LIMIT: Int = (32 if APPLE_GPU else 48) * 1024     # dynamic shared memory per block: Apple 32 KB, NVIDIA 48 KB
 comptime BLOCK: Int = 256
@@ -942,17 +943,17 @@ def pipeline_kernel[RPT: Int, B: Int, W: DType](
     var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
     var regs = smem
     var consts = smem + n_regs * TILE
-    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var sm_cols = (consts + MAX_CONSTS).unsafe_bitcast[Int64]()
     var wpart = consts + MAX_CONSTS + MAX_SMEM_COLS
     var accs = wpart + (NWARPS * ns if (mode == 0 or mode == 3) else 0)     # per-thread accumulators in shared memory (mode 3)
     var acc_words = (n_slots + 1) * n_groups * B if mode == 3 else ((n_slots + 1) * n_groups if (mode == 1 or mode == 4) else 0)
-    var tg = (accs + acc_words).bitcast[Int32]()      # mode 4: this tile's group id per row (-1: not counted)
+    var tg = (accs + acc_words).unsafe_bitcast[Int32]()      # mode 4: this tile's group id per row (-1: not counted)
     if mode == 4:
         acc_words += TILE // 2
     comptime if W != F64:
         if mode == 5:
             acc_words += TILE // 2
-    var sm_dts = (accs + acc_words).bitcast[Int32]()
+    var sm_dts = (accs + acc_words).unsafe_bitcast[Int32]()
     var code = sm_dts + MAX_SMEM_COLS
     var cols = _lp(cols_a)
     var dts = _ip(dtypes_a)
@@ -1488,7 +1489,7 @@ def mx_pipeline_gpu_mode(n_groups: Int, n_slots: Int, n_regs: Int, code_ints: In
 
 
 def run_pipeline_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     cols_a: Int, dtypes_a: Int, gids_a: Int, n_groups: Int, n_slots: Int,
     start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, ident_a: Int,
@@ -2119,12 +2120,12 @@ def pipeline_join_kernel[B: Int, W: DType](
     var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
     var regs = smem
     var consts = smem + n_regs * B
-    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var sm_cols = (consts + MAX_CONSTS).unsafe_bitcast[Int64]()
     var sm_stages = sm_cols + MAX_SMEM_COLS
     var wpart = consts + MAX_CONSTS + MAX_SMEM_COLS + MAX_JOIN_STAGES * JOIN_STAGE_WORDS
     var accs = wpart + (NWARPS * ns if (mode == 0 or mode == 3) else 0)
     var acc_words = (A + 1) * G * B if mode == 3 else ((A + 1) * G if mode == 1 else 0)
-    var sm_dts = (accs + acc_words).bitcast[Int32]()
+    var sm_dts = (accs + acc_words).unsafe_bitcast[Int32]()
     var sm_cstage = sm_dts + MAX_SMEM_COLS
     var code = sm_cstage + MAX_SMEM_COLS
 
@@ -2407,7 +2408,7 @@ def join_scratch_words(n_groups: Int, n_slots: Int, n_regs: Int, code_ints: Int,
 
 
 def run_pipeline_join_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     cols_a: Int, dtypes_a: Int, cstage_a: Int,
     n_stages: Int, stages_a: Int,
@@ -2481,8 +2482,8 @@ def filter_mask_kernel[B: Int, W: DType](
     var smem = external_memory[Scalar[W], address_space=SH, alignment=16]()
     var regs = smem
     var consts = smem + n_regs * B
-    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
-    var sm_dts = (sm_cols + MAX_SMEM_COLS).bitcast[Int32]()
+    var sm_cols = (consts + MAX_CONSTS).unsafe_bitcast[Int64]()
+    var sm_dts = (sm_cols + MAX_SMEM_COLS).unsafe_bitcast[Int32]()
     var code = sm_dts + MAX_SMEM_COLS
     var cols = _lp(Int(cols_a))
     var dts = _ip(Int(dts_a))
@@ -2534,7 +2535,7 @@ def filter_mask_kernel[B: Int, W: DType](
 
 
 def run_filter_mask_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     cols_a: Int, dts_a: Int, n_rows: Int,
     out_mask_a: Int, n_regs: Int, code_ints: Int, n_blocks: Int, ovf_a: Int,
@@ -2654,9 +2655,9 @@ def pipeline_hashed_kernel[B: Int](
     var smem = external_memory[Float64, address_space=SH, alignment=16]()
     var regs = smem
     var consts = smem + n_regs * B
-    var sm_cols = (consts + MAX_CONSTS).bitcast[Int64]()
+    var sm_cols = (consts + MAX_CONSTS).unsafe_bitcast[Int64]()
     var sm_stages = sm_cols + MAX_SMEM_COLS
-    var sm_dts = (sm_stages + MAX_JOIN_STAGES * JOIN_STAGE_WORDS).bitcast[Int32]()
+    var sm_dts = (sm_stages + MAX_JOIN_STAGES * JOIN_STAGE_WORDS).unsafe_bitcast[Int32]()
     var sm_cstage = sm_dts + MAX_SMEM_COLS
     var code = sm_cstage + MAX_SMEM_COLS
     var cols = _lp(Int(cols_a))
@@ -2839,7 +2840,7 @@ def gather_hashed_kernel(
 
 
 def run_pipeline_hashed_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     cols_a: Int, dts_a: Int, cstage_a: Int,
     n_stages: Int, stages_a: Int,
@@ -2882,7 +2883,7 @@ def run_pipeline_hashed_gpu(
 
 
 def run_init_hashed_vals_gpu(
-    ctx: DeviceContext, ht_vals_a: Int, ident_a: Int, ht_cap: Int, n_slots: Int,
+    ctx: DeviceContext[], ht_vals_a: Int, ident_a: Int, ht_cap: Int, n_slots: Int,
 ) raises:
     if n_slots <= 0 or ht_cap <= 0:
         return
@@ -2892,7 +2893,7 @@ def run_init_hashed_vals_gpu(
 
 
 def run_collect_hashed_slots_gpu(
-    ctx: DeviceContext, ht_state_a: Int, ht_cap: Int, occ_a: Int, ngroups_a: Int,
+    ctx: DeviceContext[], ht_state_a: Int, ht_cap: Int, occ_a: Int, ngroups_a: Int,
 ) raises:
     if ht_cap <= 0:
         return
@@ -2902,7 +2903,7 @@ def run_collect_hashed_slots_gpu(
 
 
 def run_gather_hashed_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     occ_a: Int, n_groups: Int, nkw: Int, n_slots: Int,
     ht_keys_a: Int, ht_vals_a: Int, ht_cnt_a: Int,
     out_kw_a: Int, out_vals_a: Int, out_cnt_a: Int,

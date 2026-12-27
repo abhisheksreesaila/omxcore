@@ -50,7 +50,7 @@ def file_stamp(path: String) -> String:
 
 def source_stamp(src: SqlSource, mut inputs: List[SharedTable]) -> String:
     inputs.append(src.table)
-    var out = "table#" + String(Int(UnsafePointer(to=src.table._table[]))) + " rows=" + String(src.table.rows()) + " v" + String(src.version)
+    var out = "table#" + String(Int(Pointer(to=src.table._table[]))) + " rows=" + String(src.table.rows()) + " v" + String(src.version)
     if src.framed and src.version > 0:                   # (a frame nobody edited is its table)
         out += " of frame " + src.ident
     if src.scan:

@@ -10,6 +10,7 @@ Which threads:
     package uses already. No async runtime is added.
 `threads` caps the workers (0: the cores the build can use; 1: the calling thread only). The result never depends on it.
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call, c_int
 from std.memory.alloc import unsafe_alloc
@@ -42,7 +43,7 @@ struct _Fan[T: ParTask](Movable):
 
 
 def _fan_loop[T: ParTask](fan: Pointer[_Fan[T], MutUntrackedOrigin]):
-    var counter = _P(unsafe_from_address=fan[].next)
+    var counter = ptr_at[_P](fan[].next)
     while True:
         var i = Int(_A.fetch_add(counter, 1))
         if i >= fan[].n:
@@ -51,7 +52,7 @@ def _fan_loop[T: ParTask](fan: Pointer[_Fan[T], MutUntrackedOrigin]):
 
 
 def _fan_entry[T: ParTask](arg: Int) abi("C") -> Int:
-    _fan_loop[T](Pointer[_Fan[T], MutUntrackedOrigin](unsafe_from_address=arg))
+    _fan_loop[T](ptr_at[Pointer[_Fan[T], MutUntrackedOrigin]](arg))
     return 0
 
 
@@ -65,7 +66,7 @@ def start_thread(entry: def(Int) thin abi("C") -> Int, arg: Int, mut tid: Int) -
     var id = Int(0)
     var rc = external_call["pthread_create", c_int](Pointer(to=id), attr, entry, arg)
     _ = external_call["pthread_attr_destroy", c_int](attr)
-    attr.free()
+    attr.unsafe_free()
     tid = id
     return Int(rc)
 
@@ -96,7 +97,7 @@ def run_tasks[T: ParTask](task: T, n: Int, threads: Int = 0):
         var cp = Int(counter)
 
         def work(w: Int) {imm}:
-            var next = _P(unsafe_from_address=cp)
+            var next = ptr_at[_P](cp)
             while True:
                 var i = Int(_A.fetch_add(next, 1))
                 if i >= n:
@@ -104,7 +105,7 @@ def run_tasks[T: ParTask](task: T, n: Int, threads: Int = 0):
                 task.run(i)
 
         par_n(work, workers, workers)
-        counter.free()
+        counter.unsafe_free()
     elif not THREADS:
         for i in range(n):
             task.run(i)
@@ -136,10 +137,10 @@ def run_threads[T: ParTask](task: T, n: Int, threads: Int = 0):
             if start_thread(_fan_entry[T], Int(fan), tids[started]) != 0:
                 break                                 # no more threads to be had: the rest of the work falls to the ones running
             started += 1
-        _fan_loop[T](Pointer[_Fan[T], MutUntrackedOrigin](unsafe_from_address=Int(fan)))
+        _fan_loop[T](ptr_at[Pointer[_Fan[T], MutUntrackedOrigin]](Int(fan)))
         for k in range(started):
             _ = external_call["pthread_join", c_int](tids[k], Int(0))
-        tids.free()
-        _ = fan.take_pointee()
-        fan.free()
-        counter.free()
+        tids.unsafe_free()
+        _ = fan.unsafe_take_pointee()
+        fan.unsafe_free()
+        counter.unsafe_free()

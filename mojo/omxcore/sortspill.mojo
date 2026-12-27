@@ -15,6 +15,8 @@ written the words that occurred are ranked once (`_sort_keys` over them), so a m
 Run file layout: run after run, each column by column: n values (Int64), then n NULL flags (bytes); the last column is `seq`. A block
 of a run is read with one seek and read per column. The file is removed when the sorter is dropped: on success, on an error, on a cancel.
 """
+from .fdio import fd_of
+from .addr import ptr_at
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
 from std.os import getenv, mkdir
@@ -87,7 +89,7 @@ def _spill_name(dir: String) -> String:
         base = trimmed^
     var uniq = unsafe_alloc[Int64](1)             # the process, the address of a fresh allocation and the clock: two sorts never share a file
     var name = base + "/omxcore-sort-" + String(external_call["getpid", Int32]()) + "-" + String(Int(uniq)) + "-" + String(perf_counter_ns()) + ".spill"
-    uniq.free()
+    uniq.unsafe_free()
     return name^
 
 
@@ -96,7 +98,7 @@ def _write_all(fd: Int, addr: Int, count: Int, offset: Int, path: String) raises
         raise Error("couldn't write the sort's temporary file `" + path + "`")
     var done = 0
     while done < count:
-        var n = external_call["write", Int](fd, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr + done), count - done)
+        var n = external_call["write", Int](fd, ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + done), count - done)
         if n <= 0:
             raise Error("couldn't write the sort's temporary file `" + path + "`: the disk may be full, or the folder not writable (PlannerOptions.spill_dir)")
         done += n
@@ -107,7 +109,7 @@ def _read_all(fd: Int, addr: Int, count: Int, offset: Int, path: String) raises:
         raise Error("couldn't read the sort's temporary file `" + path + "` back")
     var done = 0
     while done < count:
-        var n = external_call["read", Int](fd, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr + done), count - done)
+        var n = external_call["read", Int](fd, ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + done), count - done)
         if n <= 0:
             raise Error("couldn't read the sort's temporary file `" + path + "` back (was it removed?)")
         done += n
@@ -207,7 +209,7 @@ struct SpillSort(Movable):
         var taken = False                         # (Mojo's open has no exclusive mode: the name is unpredictable, and a name in use is refused)
         try:
             var probe = open(path, "r")
-            probe.close()
+            probe^.close()
             taken = True
         except:
             pass
@@ -215,12 +217,12 @@ struct SpillSort(Movable):
             raise Error("the sort's temporary file name `" + path + "` is already in use")
         try:
             var made = open(path, "w")
-            made.close()
+            made^.close()
             self.file = open(path, "rw")
         except:
             raise Error("couldn't write a temporary file for the sort in `" + (dir if dir.byte_length() > 0 else "the temporary folder") +
                         "`: no such folder, or no permission to write there (PlannerOptions.spill_dir)")
-        self.fd = self.file._get_raw_fd()
+        self.fd = fd_of(self.file)
         # the open descriptor keeps the data; the name goes now, so a crash or a kill leaves nothing (where unlink fails, `__del__` tries again)
         var gone = external_call["unlink", Int32](path.as_c_string_span().ptr()) == 0
         self.path = String() if gone else path^

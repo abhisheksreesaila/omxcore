@@ -16,14 +16,15 @@ A thread may take its turn again while it has it. Two rules keep it free of dead
   - nobody waits for a plugin's or a dataset's lock with the turn in hand: whoever holds that lock may be waiting for the turn. The
     loader's queue lock is taken before the turn, never after.
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import _get_global, external_call
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.sys import CompilationTarget
 
 comptime _ON = CompilationTarget.is_macos()
 comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
-comptime _I64P = UnsafePointer[Int64, MutUntrackedOrigin]
+comptime _I64P = Pointer[Int64, MutUntrackedOrigin]
 comptime _OWNER = 16                                       # words of the block: 0 .. 15 the mutex (64 bytes on macOS), the thread
 comptime _DEPTH = 17                                       # whose turn it is (0: nobody's), and how often it took it
 
@@ -31,7 +32,7 @@ comptime _DEPTH = 17                                       # whose turn it is (0
 def _init() -> _OPQ:
     var block = external_call["calloc", Int](18, 8)
     _ = external_call["pthread_mutex_init", Int32](block, 0)
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=block))
+    return _OPQ(ptr_at[Pointer[NoneType, MutUntrackedOrigin]](block))
 
 
 def _keep(p: _OPQ):
@@ -39,7 +40,7 @@ def _keep(p: _OPQ):
 
 
 def _state() -> _I64P:
-    return _I64P(unsafe_from_address=Int(_get_global["OMXCORE_GPU_TURN", _init, _keep]().value()))
+    return ptr_at[_I64P](Int(_get_global["OMXCORE_GPU_TURN", _init, _keep]().value()))
 
 
 def _me() -> Int64:

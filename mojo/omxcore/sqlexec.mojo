@@ -13,6 +13,7 @@ Chunks: a table is one chunk; a frame is its shared table with the changed rows 
 the changed and appended rows; a scan is one chunk per row group. Each chunk's partial result (sums and counts add,
 min / max combine; hashed groups merge by key) folds into one.
 """
+from .addr import ptr_at
 from std.time import perf_counter_ns
 from std.math import exp, log
 from std.bit import count_leading_zeros
@@ -399,9 +400,9 @@ def _hashed_result(run: KernelRun, res_r: Int, n_slots: Int, nkw: Int) -> Partia
     _ = dst^
     _ = src^
     for k in range(nkw):
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=kw_a[k]).free()
-    UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=vals_a).free()
-    UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=cnt_a).free()
+        ptr_at[Pointer[Int64, MutAnyOrigin]](kw_a[k]).unsafe_free()
+    ptr_at[Pointer[Int64, MutAnyOrigin]](vals_a).unsafe_free()
+    ptr_at[Pointer[Int64, MutAnyOrigin]](cnt_a).unsafe_free()
     return out^
 
 
@@ -415,7 +416,7 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
 
     def keyw(c: Int, i0: Int, sl: IP, nsel: Int, use_sel: Bool, dst: LP, rg: FP, wsp: BP) {imm} -> Bool:
         for k in range(nkw):
-            var src = LP(unsafe_from_address=Int(rg) + k * VEC * 8)
+            var src = ptr_at[LP](Int(rg) + k * VEC * 8)
             var o = dst + k * VEC
             for j in range(nsel):
                 o[j] = src[j]
@@ -428,7 +429,7 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
             fs.keys_a += col_elem_bytes(fs.keys_dt) * row0             # probe keys respect physical compact dtype (UInt8 / Int32 / Int64)
             if fs.ok_a != 0:
                 fs.ok_a += row0
-            var st_p = LP(unsafe_from_address=fs.stages_a)
+            var st_p = ptr_at[LP](fs.stages_a)
             for k in range(fs.n_stages):
                 var sk_dt = Int32(st_p[16 * k + 15])
                 st_p[16 * k + 13] += Int64(col_elem_bytes(sk_dt) * row0)
@@ -556,16 +557,16 @@ def _arm(acc: Partial, mut c: _Cond):
 @always_inline
 def _cond_value(c: _Cond, g: Int, mut is_null: Bool) -> Int128:
     """The aggregate's value for group `g` from its slots (`_arm` first); `is_null` is set when it is NULL (SUM / MIN / MAX over no value)."""
-    var rows = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c.pc)[g]
-    var nulls = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c.pn)[g] if c.pn != 0 else 0
+    var rows = ptr_at[Pointer[Int, MutAnyOrigin]](c.pc)[g]
+    var nulls = ptr_at[Pointer[Int, MutAnyOrigin]](c.pn)[g] if c.pn != 0 else 0
     if c.slot < 0:
         return Int128(rows - nulls)
     if rows - nulls == 0:
         is_null = True
         return Int128(0)
-    var v = Int128(Int64(UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c.ps)[g]))
+    var v = Int128(Int64(ptr_at[Pointer[Int, MutAnyOrigin]](c.ps)[g]))
     if c.ph != 0:
-        v += Int128(Int64(UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c.ph)[g])) << Int128(32)
+        v += Int128(Int64(ptr_at[Pointer[Int, MutAnyOrigin]](c.ph)[g])) << Int128(32)
     return v
 
 
@@ -1553,7 +1554,7 @@ def _fill_metal_join_stages(
         var ent_a = 0
         var ent_b: UInt64 = 0
         if eoff_a != 0:
-            var tot_ent = Int(LP(unsafe_from_address=m.eoff)[npart])
+            var tot_ent = Int(ptr_at[LP](m.eoff)[npart])
             if tot_ent > 0:
                 ent_a = m.ent
                 ent_b = UInt64(16 * tot_ent)
@@ -1890,13 +1891,13 @@ def _run_metal_hashed(
         return out^
 
 
-def _bits_to_device(ctx: DeviceContext, addr: Int, nbytes: Int) raises -> DeviceBuffer[DType.uint8]:
+def _bits_to_device(ctx: DeviceContext[], addr: Int, nbytes: Int) raises -> DeviceBuffer[DType.uint8]:
     """`nbytes` of a host bitmap on the device, with 8 zero bytes after them for a kernel that reads a word past the end. Only the host's own
     bytes are read (F-287: the copy used to read the 8 extra ones too)."""
     var buf = ctx.enqueue_create_buffer[DType.uint8](nbytes + 8)
     ctx.enqueue_memset(buf, 0)
     var dst = buf.create_sub_buffer[DType.uint8](0, nbytes)
-    ctx.enqueue_copy(dst_buf=dst, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr))
+    ctx.enqueue_copy(dst_buf=dst, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](addr))
     return buf^
 
 
@@ -1994,19 +1995,19 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     if need_pdata[j] and ptbl.rows() > 0:
                         if pv.dtype == COL_DT_U8:
                             var b = ctx.enqueue_create_buffer[DType.uint8](ptbl.rows())
-                            ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pv.addr))
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](pv.addr))
                             partner_data[j] = Int(b.unsafe_ptr())
                             partner_dt[j] = COL_DT_U8
                             u8_bufs.append(b^)
                         elif pv.dtype == COL_DT_I32:
                             var b = ctx.enqueue_create_buffer[DType.int32](ptbl.rows())
-                            ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=pv.addr))
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](pv.addr))
                             partner_data[j] = Int(b.unsafe_ptr())
                             partner_dt[j] = COL_DT_I32
                             i32_bufs.append(b^)
                         else:
                             var b = ctx.enqueue_create_buffer[DType.int64](ptbl.rows())
-                            ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pv.addr))
+                            ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](pv.addr))
                             partner_data[j] = Int(b.unsafe_ptr())
                             i64_bufs.append(b^)
                     if need_pvalid[j]:
@@ -2129,19 +2130,19 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     if pk_dev == 0 and pk_addr_s != 0 and probe.rows() > 0:
                         if pk_dtype_s == COL_DT_U8:
                             var pkb = ctx.enqueue_create_buffer[DType.uint8](probe.rows())
-                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](pk_addr_s))
                             pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                             pk_dt = 2
                             u8_bufs.append(pkb^)
                         elif pk_dtype_s == COL_DT_I32:
                             var pkb = ctx.enqueue_create_buffer[DType.int32](probe.rows())
-                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](pk_addr_s))
                             pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                             pk_dt = 1
                             i32_bufs.append(pkb^)
                         else:
                             var pkb = ctx.enqueue_create_buffer[DType.int64](probe.rows())
-                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                            ctx.enqueue_copy(dst_buf=pkb, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](pk_addr_s))
                             pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                             i64_bufs.append(pkb^)
                     if po_addr_s != 0 and probe.rows() > 0:
@@ -2150,7 +2151,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                             ok_is_bits = 1
                         else:
                             var pob = ctx.enqueue_create_buffer[DType.uint8](probe.rows())
-                            ctx.enqueue_copy(dst_buf=pob, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=po_addr_s))
+                            ctx.enqueue_copy(dst_buf=pob, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](po_addr_s))
                             po_dev = Int(pob.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                             u8_bufs.append(pob^)
                 var bm_dev = 0
@@ -2162,7 +2163,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 if m.bloom != 0:
                     var nbl = Int(m.bmask) + 1
                     var blb = ctx.enqueue_create_buffer[DType.uint64](nbl)
-                    ctx.enqueue_copy(dst_buf=blb, src_ptr=UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=m.bloom))
+                    ctx.enqueue_copy(dst_buf=blb, src_ptr=ptr_at[Pointer[UInt64, MutAnyOrigin]](m.bloom))
                     bl_dev = Int(blb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                     u64_bufs.append(blb^)
                 var dir_dev = 0
@@ -2170,7 +2171,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                     var src_dir = m.u if m.unique else m.s
                     if src_dir != 0:
                         var db = ctx.enqueue_create_buffer[DType.int32](m.span)
-                        ctx.enqueue_copy(dst_buf=db, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=src_dir))
+                        ctx.enqueue_copy(dst_buf=db, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](src_dir))
                         dir_dev = Int(db.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                         i32_bufs.append(db^)
                 var eoff_dev = 0
@@ -2178,19 +2179,19 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 if m.mode == 2 and m.eoff != 0 and m.ent != 0:
                     var npart = 1 << m.pbits
                     var eb = ctx.enqueue_create_buffer[DType.int64](npart + 1)
-                    ctx.enqueue_copy(dst_buf=eb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=m.eoff))
+                    ctx.enqueue_copy(dst_buf=eb, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](m.eoff))
                     eoff_dev = Int(eb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
-                    var tot_ent = Int(LP(unsafe_from_address=m.eoff)[npart])
+                    var tot_ent = Int(ptr_at[LP](m.eoff)[npart])
                     if tot_ent > 0:
                         var entb = ctx.enqueue_create_buffer[DType.uint8](16 * tot_ent)
-                        ctx.enqueue_copy(dst_buf=entb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.ent))
+                        ctx.enqueue_copy(dst_buf=entb, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](m.ent))
                         ent_dev = Int(entb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                         u8_bufs.append(entb^)
                     i64_bufs.append(eb^)
                 var csr_dev = 0
                 if not m.unique and m.r != 0 and m.nvalid > 0:
                     var rb = ctx.enqueue_create_buffer[DType.int32](m.nvalid)
-                    ctx.enqueue_copy(dst_buf=rb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=m.r))
+                    ctx.enqueue_copy(dst_buf=rb, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](m.r))
                     csr_dev = Int(rb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                     i32_bufs.append(rb^)
 
@@ -2518,19 +2519,19 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                         if need_pdata[j] and bn > 0:
                             if bv.dtype == COL_DT_U8:
                                 var b = ctx.enqueue_create_buffer[DType.uint8](bn)
-                                ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=bv.addr))
+                                ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](bv.addr))
                                 partner_data[j] = Int(b.unsafe_ptr())
                                 partner_dt_h[j] = COL_DT_U8
                                 u8_bufs.append(b^)
                             elif bv.dtype == COL_DT_I32:
                                 var b = ctx.enqueue_create_buffer[DType.int32](bn)
-                                ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=bv.addr))
+                                ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](bv.addr))
                                 partner_data[j] = Int(b.unsafe_ptr())
                                 partner_dt_h[j] = COL_DT_I32
                                 i32_bufs.append(b^)
                             else:
                                 var b = ctx.enqueue_create_buffer[DType.int64](bn)
-                                ctx.enqueue_copy(dst_buf=b, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bv.addr))
+                                ctx.enqueue_copy(dst_buf=b, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](bv.addr))
                                 partner_data[j] = Int(b.unsafe_ptr())
                                 i64_bufs.append(b^)
                         if need_pvalid[j] and bn > 0:
@@ -2538,7 +2539,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                             if va != 0:
                                 var nb = (bn + 7) // 8
                                 var vb = ctx.enqueue_create_buffer[DType.uint8](nb)
-                                ctx.enqueue_copy(dst_buf=vb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=va))
+                                ctx.enqueue_copy(dst_buf=vb, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](va))
                                 partner_valid[j] = Int(vb.unsafe_ptr())
                                 u8_bufs.append(vb^)
                 for i in range(len(p.cols)):
@@ -2635,19 +2636,19 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                         if pk_dev == 0 and pk_addr_s != 0 and chunk.rows() > 0:
                             if pk_dtype_s == COL_DT_U8:
                                 var pkb = ctx.enqueue_create_buffer[DType.uint8](chunk.rows())
-                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](pk_addr_s))
                                 pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                                 pk_dt = 2
                                 u8_bufs.append(pkb^)
                             elif pk_dtype_s == COL_DT_I32:
                                 var pkb = ctx.enqueue_create_buffer[DType.int32](chunk.rows())
-                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](pk_addr_s))
                                 pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                                 pk_dt = 1
                                 i32_bufs.append(pkb^)
                             else:
                                 var pkb = ctx.enqueue_create_buffer[DType.int64](chunk.rows())
-                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=pk_addr_s))
+                                ctx.enqueue_copy(dst_buf=pkb, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](pk_addr_s))
                                 pk_dev = Int(pkb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                                 i64_bufs.append(pkb^)
                         if po_addr_s != 0 and chunk.rows() > 0:
@@ -2656,7 +2657,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                                 ok_is_bits = 1
                             else:
                                 var pob = ctx.enqueue_create_buffer[DType.uint8](chunk.rows())
-                                ctx.enqueue_copy(dst_buf=pob, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=po_addr_s))
+                                ctx.enqueue_copy(dst_buf=pob, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](po_addr_s))
                                 po_dev = Int(pob.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                                 u8_bufs.append(pob^)
                     var bm_dev = 0
@@ -2668,7 +2669,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     if m.bloom != 0 and m.bmask >= 0:
                         var nbl = Int(m.bmask) + 1
                         var blb = ctx.enqueue_create_buffer[DType.uint64](nbl)
-                        ctx.enqueue_copy(dst_buf=blb, src_ptr=UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=m.bloom))
+                        ctx.enqueue_copy(dst_buf=blb, src_ptr=ptr_at[Pointer[UInt64, MutAnyOrigin]](m.bloom))
                         bl_dev = Int(blb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                         u64_bufs.append(blb^)
                     var dir_dev = 0
@@ -2676,7 +2677,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                         var src_dir = m.u if m.unique else m.s
                         if src_dir != 0:
                             var db = ctx.enqueue_create_buffer[DType.int32](m.span)
-                            ctx.enqueue_copy(dst_buf=db, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=src_dir))
+                            ctx.enqueue_copy(dst_buf=db, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](src_dir))
                             dir_dev = Int(db.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                             i32_bufs.append(db^)
                     var eoff_dev = 0
@@ -2684,19 +2685,19 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     if m.mode == 2 and m.eoff != 0 and m.ent != 0:
                         var npart = 1 << m.pbits
                         var eb = ctx.enqueue_create_buffer[DType.int64](npart + 1)
-                        ctx.enqueue_copy(dst_buf=eb, src_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=m.eoff))
+                        ctx.enqueue_copy(dst_buf=eb, src_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](m.eoff))
                         eoff_dev = Int(eb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
-                        var tot_ent = Int(LP(unsafe_from_address=m.eoff)[npart])
+                        var tot_ent = Int(ptr_at[LP](m.eoff)[npart])
                         if tot_ent > 0:
                             var entb = ctx.enqueue_create_buffer[DType.uint8](16 * tot_ent)
-                            ctx.enqueue_copy(dst_buf=entb, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.ent))
+                            ctx.enqueue_copy(dst_buf=entb, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](m.ent))
                             ent_dev = Int(entb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                             u8_bufs.append(entb^)
                         i64_bufs.append(eb^)
                     var csr_dev = 0
                     if not m.unique and m.r != 0 and m.nvalid > 0:
                         var rb = ctx.enqueue_create_buffer[DType.int32](m.nvalid)
-                        ctx.enqueue_copy(dst_buf=rb, src_ptr=UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=m.r))
+                        ctx.enqueue_copy(dst_buf=rb, src_ptr=ptr_at[Pointer[Int32, MutAnyOrigin]](m.r))
                         csr_dev = Int(rb.unsafe_ptr())  # lifetime: ok (moved into *_bufs, kept alive past ctx.synchronize)
                         i32_bufs.append(rb^)
                     var base_s = s * JOIN_STAGE_WORDS
@@ -2913,7 +2914,7 @@ def _run_hashed_gpu(chunk: SharedTable, sp: SqlProgram, nkw: Int, est_groups: In
                     ctx.enqueue_copy(dst_ptr=flat_kw.unsafe_ptr(), src_buf=d_okw)
                     if A > 0:
                         ctx.enqueue_copy(dst_ptr=flat_vals.unsafe_ptr(), src_buf=d_ovals)
-                    ctx.enqueue_copy(dst_ptr=UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(out.counts.unsafe_ptr())), src_buf=d_ocnt)
+                    ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[Int64, MutAnyOrigin]](Int(out.counts.unsafe_ptr())), src_buf=d_ocnt)
                     ctx.synchronize()
                     _ = d_okw^, d_ovals^, d_ocnt^
                     for k in range(nkw):
@@ -3037,17 +3038,17 @@ def _hmat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     """The group id of each selected row, found by its key words in the table of the groups pass 1 found (register 0 holds
     the address of the control block, registers 1 .. nkw the key words), then the pairs of every holistic source, as
     query.mojo's `_mat_hook` writes them."""
-    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs))[0]))
+    var ctl = ptr_at[LP](Int(ptr_at[LP](Int(regs))[0]))
     var nsrc = Int(ctl[0])
     var tail = 6 + SRC_WORDS * nsrc
     var nkw = Int(ctl[tail])
-    var table = IP(unsafe_from_address=Int(ctl[tail + 1]))
+    var table = ptr_at[IP](Int(ctl[tail + 1]))
     var mask = UInt64(ctl[tail + 2])
-    var kwp = LP(unsafe_from_address=Int(ctl[tail + 3]))
+    var kwp = ptr_at[LP](Int(ctl[tail + 3]))
     for j in range(nsel):
         var h = UInt64(0x9E3779B97F4A7C15)
         for k in range(nkw):
-            h = _mix(h ^ UInt64(LP(unsafe_from_address=Int(regs + (1 + k) * VEC))[j]))
+            h = _mix(h ^ UInt64(ptr_at[LP](Int(regs + (1 + k) * VEC))[j]))
         var pos = Int(h & mask)
         var gid = -1
         while True:
@@ -3056,7 +3057,7 @@ def _hmat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
                 break
             var same = True
             for k in range(nkw):
-                if LP(unsafe_from_address=Int(kwp[k]))[g] != LP(unsafe_from_address=Int(regs + (1 + k) * VEC))[j]:
+                if ptr_at[LP](Int(kwp[k]))[g] != ptr_at[LP](Int(regs + (1 + k) * VEC))[j]:
                     same = False
                     break
             if same:
@@ -3068,9 +3069,9 @@ def _hmat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     var base = row0 - Int(ctl[1])
     for s in range(nsrc):
         var c = ctl + (6 + SRC_WORDS * s)
-        var vals = LP(unsafe_from_address=Int(regs + Int(c[0]) * VEC))
-        var gp = IP(unsafe_from_address=Int(c[2])) + base
-        var vp = LP(unsafe_from_address=Int(c[3])) + base
+        var vals = ptr_at[LP](Int(regs + Int(c[0]) * VEC))
+        var gp = ptr_at[IP](Int(c[2])) + base
+        var vp = ptr_at[LP](Int(c[3])) + base
         var o = 0
         if c[1] < 0:
             for j in range(nsel):
@@ -3079,7 +3080,7 @@ def _hmat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
                 vp[o] = vals[j]
                 o += Int((g >= 0) & (g < groups))
         else:
-            var valid = LP(unsafe_from_address=Int(regs + Int(c[1]) * VEC))
+            var valid = ptr_at[LP](Int(regs + Int(c[1]) * VEC))
             for j in range(nsel):
                 var g = Int64(dst[j])
                 gp[o] = Int32(g)
@@ -3088,7 +3089,7 @@ def _hmat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
         if c[10] != 0:
             for q in range(o):
                 vp[q] = float_key(vp[q])
-        IP(unsafe_from_address=Int(c[4]))[base // VEC] = Int32(o)
+        ptr_at[IP](Int(c[4]))[base // VEC] = Int32(o)
     return True
 
 
@@ -3489,11 +3490,11 @@ def _key_range_keys(kind: Int, pt: SharedTable, pcols: List[Int], bt: SharedTabl
 
 def _table_range_cached(mut catalog: Catalog, t: SharedTable, c: Int) -> Tuple[Bool, Int64, Int64]:
     """Uses the catalog source's cached column range (same cache as `prepare_ranges`) when `t` is an unmodified base table; computes and caches on miss."""
-    var tid = Int(t._table.unsafe_ptr())
+    var tid = Int(t._table.ptr())
     var matched = -1
     for i in range(len(catalog.sources)):
         ref s = catalog.sources[i]
-        if s.kind == SRC_TABLE and Int(s.table._table.unsafe_ptr()) == tid and len(s.overlay.delta) == 0 and len(s.overlay.mask) == 0:
+        if s.kind == SRC_TABLE and Int(s.table._table.ptr()) == tid and len(s.overlay.delta) == 0 and len(s.overlay.mask) == 0:
             matched = i
             for k in range(len(s.range_cols)):
                 if s.range_cols[k] == c:
@@ -4475,8 +4476,8 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
         var m = hj_build(keys.bk_addr, keys.bo_addr, cur_table.rows(), opts.threads, True, False, keys.bk_dtype)
         if n >= 65_536 and m.mode == MODE_BITS and m.span > 0 and m.distinct * 4 >= m.span * 3 and m.bitmap != 0:
             var pkv = ColumnView(keys.pk_addr, keys.pk_dtype, n, 0)
-            var pop = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=keys.po_addr)
-            var bmp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=m.bitmap)
+            var pop = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](keys.po_addr)
+            var bmp = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](m.bitmap)
             var sp_u = UInt64(m.hi) - UInt64(m.lo)
             var hits = 0
             var step_s = n // 128
@@ -4498,14 +4499,14 @@ def _read_filtered_reduced[P: Planner](mut catalog: Catalog, q: BoundQuery, t: I
             var mask_a = Int(mask.unsafe_ptr())
             var nt = max(1, min(opts.threads if opts.threads > 0 else core_count(), pn // 32768))
             if nt <= 1:
-                var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=rows_a)
+                var rows = ptr_at[Pointer[Int32, MutUntrackedOrigin]](rows_a)
                 for i in range(pn):
                     var r = Int(rows[i])
                     mask[r >> 3] |= UInt8(1) << UInt8(r & 7)
             else:
                 def set_mask(w: Int) {imm}:
-                    var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=rows_a)
-                    var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=mask_a)
+                    var rows = ptr_at[Pointer[Int32, MutUntrackedOrigin]](rows_a)
+                    var mp = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](mask_a)
                     var lo_i = pn * w // nt
                     var hi_i = pn * (w + 1) // nt
                     if w > 0 and lo_i < pn:
@@ -5044,9 +5045,9 @@ def _run_multiway[P: Planner](mut catalog: Catalog, q: BoundQuery, lp: LogicalPl
         var nworkers = min(threads if threads > 0 else core_count(), n_todo)
 
         def ndv_worker(idx: Int) {imm}:
-            var ta = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tt_addr)[idx]
-            var ca = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=tc_addr)[idx]
-            ref tbl = UnsafePointer[_Leaf, MutAnyOrigin](unsafe_from_address=leaves_addr)[ta].table
+            var ta = ptr_at[Pointer[Int, MutAnyOrigin]](tt_addr)[idx]
+            var ca = ptr_at[Pointer[Int, MutAnyOrigin]](tc_addr)[idx]
+            ref tbl = ptr_at[Pointer[_Leaf, MutAnyOrigin]](leaves_addr)[ta].table
             _ = column_ndv(tbl, ca, 1)
 
         par_n(ndv_worker, n_todo, nworkers)

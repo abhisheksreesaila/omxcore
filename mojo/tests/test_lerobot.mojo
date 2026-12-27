@@ -211,7 +211,7 @@ def check_dataset(name: String, robot: String, episodes: Int, frames_n: Int, cam
         expect("no camera `nope`" in String(err), "an unknown camera raises: " + String(err))
 
 
-def _batches(mut ds: LeRobotDataset, engines: Int, ctx: DeviceContext, want_files: Int) raises -> List[UInt8]:
+def _batches(mut ds: LeRobotDataset, engines: Int, ctx: DeviceContext[], want_files: Int) raises -> List[UInt8]:
     """Three shuffled batches of two cameras, the loader told that the card has `engines`; `want_files`: how many (file, part) it may have
     opened by then, the same after the first batch as after the third."""
     var o = LoaderOptions()

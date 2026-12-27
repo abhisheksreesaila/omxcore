@@ -20,6 +20,7 @@ row through a bounded cache of decoded column chunks (`set_cache_limit`, 128 MiB
 the file with the overlay applied; `permutation` streams the column (O(rows) keys in memory); `bake` is refused (it
 would hold the file) and `save(path)` streams the edited file out, a row group at a time.
 """
+from .addr import ptr_at
 from std.collections import Dict, Set
 from std.memory import ArcPointer
 from std.time import perf_counter_ns
@@ -224,7 +225,7 @@ struct Frame(Movable):
         self.aliases = Dict[Int, Int64]()
         self.log = List[Edit]()
         self.edits = 0
-        self.ident = String(Int(UnsafePointer(to=self.cache[]))) + "@" + String(perf_counter_ns())      # (no two live frames share a cache's address, no two of one address a time)
+        self.ident = String(Int(Pointer(to=self.cache[]))) + "@" + String(perf_counter_ns())      # (no two live frames share a cache's address, no two of one address a time)
         self.formulas = List[Formula]()
         self.redo_log = List[Edit]()
         self.redo_rows = List[List[Int64]]()
@@ -403,7 +404,7 @@ struct Frame(Movable):
             self.word_codes[c][s] = len(self.words[c])
             self.words[c].append(s)
             return Int64(self._shared_words(c) + len(self.words[c]) - 1)
-        var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(s.unsafe_ptr()))
+        var p = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](Int(s.unsafe_ptr()))
         var n = s.byte_length()
         var out: Int64 = 0
         var places = 0
@@ -704,7 +705,7 @@ struct Frame(Movable):
         self._record_formulas(saved)
 
     def _parse_formula(self, text: String) raises -> Tuple[String, Expr, Int]:
-        var eq = text.find("=")
+        var eq = text.find("=").or_else(-1)
         if eq < 0:
             raise Error("a formula looks like: margin = revenue - cost")
         var name = String(String(text[byte=:eq]).strip())
@@ -1452,18 +1453,18 @@ struct _FormulaParser:
                     var ftext = String(self.text[byte=start:q])
                     self.pos = q
                     var fv = Float64(0.0)
-                    var fp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ftext.unsafe_ptr()))
+                    var fp = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](Int(ftext.unsafe_ptr()))
                     var st = _parse_float(fp, ftext.byte_length(), fv)
                     _ = ftext.byte_length()
                     if st != F_OK:
                         raise Error("`" + ftext + "` isn't a number the formula can hold")
                     return (Expr(fv), -1)
             var num = String(self.text[byte=start:self.pos])
-            var dot = num.find(".")
+            var dot = num.find(".").or_else(-1)
             var scale = 0 if dot < 0 else num.byte_length() - dot - 1
             var out: Int64 = 0
             var places = 0
-            var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(num.unsafe_ptr()))
+            var np = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](Int(num.unsafe_ptr()))
             var ok = _parse_decimal(np, num.byte_length(), scale, out, places)
             _ = num.byte_length()
             if not ok:

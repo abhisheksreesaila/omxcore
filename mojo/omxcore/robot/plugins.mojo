@@ -35,8 +35,9 @@ Calls into a plugin: a plugin without OMX_CAP_THREAD_SAFE is called by one threa
 table goes between `plugin_call_begin(addr)` and `plugin_call_end(token)`, which hold that plugin's own mutex unless it declares
 OMX_CAP_THREAD_SAFE (Python's NativePlugin does the same with a lock of its own per descriptor).
 """
+from ..addr import ptr_at
 from std.ffi import external_call, _get_global, OwnedDLHandle, RTLD
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from std.os import getenv, listdir, stat, lstat
@@ -166,15 +167,15 @@ def cap_names(caps: UInt64) -> List[String]:
 # ---- reading a descriptor ----------------------------------------------------------------------------------------
 
 def _word(a: Int) -> Int:
-    return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+    return Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a)[])
 
 
 def _half(a: Int) -> Int32:
-    return Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=a)[]
+    return ptr_at[Pointer[Int32, MutUntrackedOrigin]](a)[]
 
 
 def _uword(a: Int) -> UInt64:
-    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=a)[]
+    return ptr_at[Pointer[UInt64, MutUntrackedOrigin]](a)[]
 
 
 def _c_len(p: Int, limit: Int) -> Int:
@@ -183,7 +184,7 @@ def _c_len(p: Int, limit: Int) -> Int:
 
 
 def _copy_text(p: Int, n: Int) -> String:
-    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     var out = List[UInt8](capacity=n)
     for i in range(n):
         out.append(b[i])
@@ -197,7 +198,7 @@ def _plugin_text(p: Int, limit: Int, field: String, who: String) raises -> Strin
     var n = _c_len(p, limit)
     if n == 0 or n > limit:
         raise fail(OMX_E_PLUGIN, who + ": `" + field + "` must be 1 .. " + String(limit) + " bytes")
-    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     for i in range(n):
         if b[i] < 32 or b[i] == 127:
             raise fail(OMX_E_PLUGIN, who + ": `" + field + "` holds a control character")
@@ -211,7 +212,7 @@ def _valid_name(p: Int) -> String:
     var n = _c_len(p, MAX_NAME)
     if n == 0 or n > MAX_NAME:
         return String()
-    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     for i in range(n):
         var c = b[i]
         if not ((c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95):
@@ -224,7 +225,7 @@ def _printable(p: Int, limit: Int) -> String:
     if p == 0:
         return _own("NULL")
     var n = _c_len(p, limit)
-    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     var out = List[UInt8]()
     for i in range(min(n, limit)):
         var c = b[i]
@@ -290,7 +291,8 @@ def _check_descriptor(addr: Int, source: String, path: String) raises -> PluginE
     var kn = kind_name(kind)
     if kn.byte_length() == 0:
         raise fail(OMX_E_PLUGIN, who + ": kind " + String(kind) + " is not OMX_PLUGIN_EMBEDDER (1), OMX_PLUGIN_READER (2) or OMX_PLUGIN_DECODER (3)")
-    who = kn + " " + who
+    var named = kn + " " + who
+    who = named^
     if vname.byte_length() == 0:
         raise fail(OMX_E_PLUGIN, who + ": its name `" + _printable(_word(addr + _OFF_NAME), MAX_NAME + 8) +
                    "` is not 1 .. 64 characters of a-z, 0-9 and _")
@@ -369,7 +371,7 @@ def _c_copy(s: String) -> Int:
     var p = external_call["malloc", Int](n + 1)
     if p == 0:
         return 0
-    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var dst = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     var src = s.unsafe_ptr()
     for i in range(n):
         dst[i] = src[i]
@@ -461,7 +463,7 @@ struct Registry(Movable):
         self.report_gen = -1
 
 
-comptime _RegP = UnsafePointer[Registry, MutAnyOrigin]
+comptime _RegP = Pointer[Registry, MutAnyOrigin]
 comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
 
 
@@ -479,7 +481,7 @@ def _registry_init() -> _OPQ:
         _ = external_call["pthread_mutexattr_settype", Int32](attr, Int32(1))
     _ = external_call["pthread_mutex_init", Int32](mutex, attr)
     block[1] = mutex
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(block)))
+    return _OPQ(ptr_at[Pointer[NoneType, MutUntrackedOrigin]](Int(block)))
 
 
 def _registry_keep(p: _OPQ):
@@ -493,9 +495,9 @@ def _block() -> Int:
 def _enter() raises -> _RegP:
     """Locks the registry, refuses a call made from inside a plugin library's load, and fills it on first use."""
     var b = _block()
-    var mutex = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b + 8)[]
+    var mutex = ptr_at[Pointer[Int, MutUntrackedOrigin]](b + 8)[]
     _ = external_call["pthread_mutex_lock", Int32](mutex)
-    var r = _RegP(unsafe_from_address=Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b)[])
+    var r = ptr_at[_RegP](ptr_at[Pointer[Int, MutUntrackedOrigin]](b)[])
     if r[].busy:
         _ = external_call["pthread_mutex_unlock", Int32](mutex)
         raise fail(OMX_E_PLUGIN, "the plugin registry was called from inside a plugin library while it is being loaded (its "
@@ -509,19 +511,19 @@ def _enter() raises -> _RegP:
 
 def _leave():
     var b = _block()
-    _ = external_call["pthread_mutex_unlock", Int32](Pointer[Int, MutUntrackedOrigin](unsafe_from_address=b + 8)[])
+    _ = external_call["pthread_mutex_unlock", Int32](ptr_at[Pointer[Int, MutUntrackedOrigin]](b + 8)[])
 
 
 def _builtin(kind: Int32, name: String, version: String, caps: UInt64) -> Int:
     """A header-only descriptor in memory kept for the process."""
     var p = external_call["calloc", Int](1, HEADER_SIZE)
-    var w = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=p)
+    var w = ptr_at[Pointer[Int64, MutUntrackedOrigin]](p)
     w[] = Int64(HEADER_SIZE)
-    Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=p + _OFF_ABI)[] = PLUGIN_ABI_VERSION
-    Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=p + _OFF_KIND)[] = kind
-    Pointer[Int, MutUntrackedOrigin](unsafe_from_address=p + _OFF_NAME)[] = _c_copy(name)
-    Pointer[Int, MutUntrackedOrigin](unsafe_from_address=p + _OFF_VERSION)[] = _c_copy(version)
-    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=p + _OFF_CAPS)[] = caps
+    ptr_at[Pointer[Int32, MutUntrackedOrigin]](p + _OFF_ABI)[] = PLUGIN_ABI_VERSION
+    ptr_at[Pointer[Int32, MutUntrackedOrigin]](p + _OFF_KIND)[] = kind
+    ptr_at[Pointer[Int, MutUntrackedOrigin]](p + _OFF_NAME)[] = _c_copy(name)
+    ptr_at[Pointer[Int, MutUntrackedOrigin]](p + _OFF_VERSION)[] = _c_copy(version)
+    ptr_at[Pointer[UInt64, MutUntrackedOrigin]](p + _OFF_CAPS)[] = caps
     return p
 
 
@@ -569,7 +571,7 @@ def _add(r: _RegP, var e: PluginEntry) raises:
 
 
 def _dirname(p: String) -> String:
-    var slash = p.rfind("/")
+    var slash = p.rfind("/").or_else(-1)
     if slash > 0:
         return String(p[byte=:slash])
     return _own("/")
@@ -583,7 +585,7 @@ def _anchor():
 def _library_dir() -> String:
     """The folder of the binary this code is in (libomxcore_robot.so, or `mx`), by dladdr; "" when unknown."""
     var f = _anchor
-    var code = UnsafePointer(to=f).bitcast[Int]()[]     # lifetime: ok (the code address, read at once)
+    var code = Pointer(to=f).unsafe_bitcast[Int]()[]     # lifetime: ok (the code address, read at once)
     var info = external_call["calloc", Int](4, 8)          # Dl_info: dli_fname, dli_fbase, dli_sname, dli_saddr
     if info == 0:
         return String()
@@ -617,7 +619,8 @@ def _octal(m: Int) -> String:
     var out = String()
     var v = m
     for _ in range(4):
-        out = String(v % 8) + out
+        var longer = String(v % 8) + out
+        out = longer^
         v //= 8
     return out
 
@@ -733,7 +736,7 @@ def _scan(r: _RegP):
                 r[].generation += 1
 
 
-comptime _EntryFn = def(Int32, UnsafePointer[Int64, MutAnyOrigin]) thin abi("C") -> Int
+comptime _EntryFn = def(Int32, Pointer[Int64, MutAnyOrigin]) thin abi("C") -> Int
 
 
 def _load(r: _RegP, path: String) raises:
@@ -761,7 +764,7 @@ def _load(r: _RegP, path: String) raises:
     try:
         mem.unsafe_write(OwnedDLHandle(real, RTLD.NOW | RTLD.LOCAL))
     except e:
-        mem.free()
+        mem.unsafe_free()
         r[].busy = False
         raise fail(OMX_E_PLUGIN, "plugin library `" + real + "` could not be loaded: " + String(e))
     var sym = mem[].get_symbol[_EntryFn](ENTRY_SYMBOL)
@@ -770,9 +773,9 @@ def _load(r: _RegP, path: String) raises:
         raise fail(OMX_E_PLUGIN, "`" + real + "` is not an omxcore plugin: it exports no `" + ENTRY_SYMBOL + "` function",
                    hint="export const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count) (docs/c-api.md, Plugins)")
     var f: Int = Int(sym.value())
-    var entry = UnsafePointer(to=f).bitcast[_EntryFn]()[]  # lifetime: ok (read at once)
+    var entry = Pointer(to=f).unsafe_bitcast[_EntryFn]()[]  # lifetime: ok (read at once)
     var count: Int64 = -1
-    var arr = entry(PLUGIN_ABI_VERSION, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=count))))
+    var arr = entry(PLUGIN_ABI_VERSION, ptr_at[Pointer[Int64, MutAnyOrigin]](Int(Pointer(to=count))))
     r[].busy = False
     if count < 0 or count > Int64(MAX_ENTRIES):
         raise fail(OMX_E_PLUGIN, "`" + real + "`: " + ENTRY_SYMBOL + " wrote count " + String(count) + " (0 .. " + String(MAX_ENTRIES) +
@@ -1071,7 +1074,7 @@ def plugin_message(addr: Int) -> String:
     if f == 0:
         return String()
     var a = f
-    var p = UnsafePointer(to=a).bitcast[_FnLastError]()[](_word(addr + _OFF_SELF))   # lifetime: ok (read at once)
+    var p = Pointer(to=a).unsafe_bitcast[_FnLastError]()[](_word(addr + _OFF_SELF))   # lifetime: ok (read at once)
     if p == 0:
         return String()
     var n = external_call["strnlen", Int](p, MAX_PLUGIN_MESSAGE)

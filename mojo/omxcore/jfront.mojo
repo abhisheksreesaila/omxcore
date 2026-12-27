@@ -11,6 +11,7 @@ the numbering of the joined columns (each is a column of the probe table or of t
 value copy of it that the front closure captures; the arrays it points to live in the kernel run (`KernelRun` regions) or in `FusedJoin`,
 both alive for the whole kernel call.
 """
+from .addr import ptr_at
 from std.memory import ArcPointer
 from .table import SharedTable, Table, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .bind import SqlSource
@@ -326,8 +327,8 @@ def jf_front(fs: FrontSpec, i0: Int, n_arg: Int, sel: IP, ws: BP) -> Int:
             sel[j] = Int32(j)
     if fs.n_stages > 0:
         return _jf_star(fs, i0, n, sel, ws)
-    var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow)
-    var okp = BP(unsafe_from_address=fs.ok_a if fs.ok_a != 0 else Int(ws))
+    var prow = ptr_at[IP](Int(ws) + fs.off_prow)
+    var okp = ptr_at[BP](fs.ok_a if fs.ok_a != 0 else Int(ws))
     var kept: Int
     if fs.expand:
         return _jf_expand(fs, i0, n, sel, ws, prow, okp)
@@ -347,20 +348,20 @@ def jf_front(fs: FrontSpec, i0: Int, n_arg: Int, sel: IP, ws: BP) -> Int:
 def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
     """The partners' columns of the `kept` rows `sel[t]` (partner `prow[t]`, -1: a LEFT join's row without one) into the worker's scratch, and the
     program's column table aimed at them."""
-    var lc = LP(unsafe_from_address=Int(ws))
-    var arow = LP(unsafe_from_address=fs.tbl_a) + 2
+    var lc = ptr_at[LP](Int(ws))
+    var arow = ptr_at[LP](fs.tbl_a) + 2
     for q in range(fs.n_words):
         lc[q] = arow[q]
-    var bv = LP(unsafe_from_address=fs.bvals_a)
-    var dat = LP(unsafe_from_address=fs.data_a)
+    var bv = ptr_at[LP](fs.bvals_a)
+    var dat = ptr_at[LP](fs.data_a)
     for e in range(fs.n_data):
         var u = Int(dat[2 * e])
         var q = Int(dat[2 * e + 1])
-        var dst = LP(unsafe_from_address=Int(ws) + fs.off_vals + u * VEC * 8)
+        var dst = ptr_at[LP](Int(ws) + fs.off_vals + u * VEC * 8)
         var saddr = Int(bv[4 * u])
         var sdt = Int32(bv[4 * u + 3]) & 255
         if sdt == COL_DT_U8:
-            var src = BP(unsafe_from_address=saddr)
+            var src = ptr_at[BP](saddr)
             if fs.fmode == FM_LEFT:
                 for t in range(kept):
                     var r = Int(prow[t])
@@ -370,7 +371,7 @@ def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
                 for t in range(kept):
                     dst[Int(sel[t])] = Int64(src[Int(prow[t])])
         elif sdt == COL_DT_I32:
-            var src = IP(unsafe_from_address=saddr)
+            var src = ptr_at[IP](saddr)
             if fs.fmode == FM_LEFT:
                 for t in range(kept):
                     var r = Int(prow[t])
@@ -380,7 +381,7 @@ def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
                 for t in range(kept):
                     dst[Int(sel[t])] = Int64(src[Int(prow[t])])
         else:
-            var src = LP(unsafe_from_address=saddr)
+            var src = ptr_at[LP](saddr)
             if fs.fmode == FM_LEFT:
                 for t in range(kept):
                     var r = Int(prow[t])
@@ -390,7 +391,7 @@ def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
                 for t in range(kept):
                     dst[Int(sel[t])] = src[Int(prow[t])]
         lc[q] = Int64(Int(dst)) - Int64(i0 * 8)
-    var vd = LP(unsafe_from_address=fs.valid_a)
+    var vd = ptr_at[LP](fs.valid_a)
     for e in range(fs.n_valid):
         var u = Int(vd[2 * e])
         var slot = Int(vd[2 * e + 1])
@@ -398,10 +399,10 @@ def _gather(fs: FrontSpec, i0: Int, ws: BP, sel: IP, prow: IP, kept: Int):
         var left = fs.fmode == FM_LEFT
         if valid_bits == 0 and not left:
             continue                                                  # the build column has no NULL: the program reads it as always valid
-        var bits = BP(unsafe_from_address=Int(ws) + fs.off_bits + u * (VEC // 8))
+        var bits = ptr_at[BP](Int(ws) + fs.off_bits + u * (VEC // 8))
         for z in range(VEC // 8):
             bits[z] = 0
-        var src = BP(unsafe_from_address=valid_bits)
+        var src = ptr_at[BP](valid_bits)
         for t in range(kept):
             var r = Int(prow[t])
             if r < 0:
@@ -417,8 +418,8 @@ def _jf_expand(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP, prow: IP, okp: B
     """One round of a block over a map whose keys repeat. The first call for a block probes its rows and keeps the list of those with partners (all of
     them in a LEFT join, a row without one has no partners to put out but its NULL ones); each call puts out the next partner of every row in the list
     and drops the rows that have no more, then says in its return value (`FRONT_MORE`) whether another round remains."""
-    var stt = LP(unsafe_from_address=Int(ws) + fs.off_exp)
-    var act = IP(unsafe_from_address=Int(ws) + fs.off_exp + 64)
+    var stt = ptr_at[LP](Int(ws) + fs.off_exp)
+    var act = ptr_at[IP](Int(ws) + fs.off_exp + 64)
     var st = act + VEC
     var cnt = st + VEC
     var left = fs.fmode == FM_LEFT
@@ -427,7 +428,7 @@ def _jf_expand(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP, prow: IP, okp: B
         stt[1] = 0
     var r = Int(stt[1])
     var nact = Int(stt[2])
-    var rows = IP(unsafe_from_address=fs.rows_a)
+    var rows = ptr_at[IP](fs.rows_a)
     var nk = 0
     for e in range(nact):
         sel[e] = act[e]
@@ -453,56 +454,56 @@ def _jf_star(fs: FrontSpec, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
     partner row of each block row in its own array), then the partners' columns are gathered for the rows that survived all of them."""
     var kept = n
     for st in range(fs.n_stages):
-        var w = LP(unsafe_from_address=fs.stages_a) + 16 * st
+        var w = ptr_at[LP](fs.stages_a) + 16 * st
         var view = load_view(w)
         var keys_a = Int(w[13])
         var has_ok = w[14] != 0
         var keys_dt = Int32(w[15])
-        var okp = BP(unsafe_from_address=Int(w[14]) if has_ok else Int(ws))
-        kept = hj_probe_block_dt(view, keys_a, keys_dt, okp, has_ok, i0, sel, kept, IP(unsafe_from_address=Int(ws) + fs.off_prow + st * VEC * 4), True)
+        var okp = ptr_at[BP](Int(w[14]) if has_ok else Int(ws))
+        kept = hj_probe_block_dt(view, keys_a, keys_dt, okp, has_ok, i0, sel, kept, ptr_at[IP](Int(ws) + fs.off_prow + st * VEC * 4), True)
         if kept == 0:
             return 0
-    var lc = LP(unsafe_from_address=Int(ws))
-    var arow = LP(unsafe_from_address=fs.tbl_a) + 2
+    var lc = ptr_at[LP](Int(ws))
+    var arow = ptr_at[LP](fs.tbl_a) + 2
     for q in range(fs.n_words):
         lc[q] = arow[q]
-    var bv = LP(unsafe_from_address=fs.bvals_a)
-    var dat = LP(unsafe_from_address=fs.data_a)
+    var bv = ptr_at[LP](fs.bvals_a)
+    var dat = ptr_at[LP](fs.data_a)
     for e in range(fs.n_data):
         var u = Int(dat[2 * e])
         var q = Int(dat[2 * e + 1])
-        var dst = LP(unsafe_from_address=Int(ws) + fs.off_vals + u * VEC * 8)
+        var dst = ptr_at[LP](Int(ws) + fs.off_vals + u * VEC * 8)
         var saddr = Int(bv[4 * u])
-        var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow + Int(bv[4 * u + 2]) * VEC * 4)
+        var prow = ptr_at[IP](Int(ws) + fs.off_prow + Int(bv[4 * u + 2]) * VEC * 4)
         var sdt = Int32(bv[4 * u + 3]) & 255
         if sdt == COL_DT_U8:
-            var src = BP(unsafe_from_address=saddr)
+            var src = ptr_at[BP](saddr)
             for t in range(kept):
                 var r0 = Int(sel[t])
                 dst[r0] = Int64(src[Int(prow[r0])])
         elif sdt == COL_DT_I32:
-            var src = IP(unsafe_from_address=saddr)
+            var src = ptr_at[IP](saddr)
             for t in range(kept):
                 var r0 = Int(sel[t])
                 dst[r0] = Int64(src[Int(prow[r0])])
         else:
-            var src = LP(unsafe_from_address=saddr)
+            var src = ptr_at[LP](saddr)
             for t in range(kept):
                 var r0 = Int(sel[t])
                 dst[r0] = src[Int(prow[r0])]
         lc[q] = Int64(Int(dst)) - Int64(i0 * 8)
-    var vd = LP(unsafe_from_address=fs.valid_a)
+    var vd = ptr_at[LP](fs.valid_a)
     for e in range(fs.n_valid):
         var u = Int(vd[2 * e])
         var slot = Int(vd[2 * e + 1])
         var valid_bits = Int(bv[4 * u + 1])
         if valid_bits == 0:
             continue                                                  # the dimension's column has no NULL: the program reads it as always valid
-        var prow = IP(unsafe_from_address=Int(ws) + fs.off_prow + Int(bv[4 * u + 2]) * VEC * 4)
-        var bits = BP(unsafe_from_address=Int(ws) + fs.off_bits + u * (VEC // 8))
+        var prow = ptr_at[IP](Int(ws) + fs.off_prow + Int(bv[4 * u + 2]) * VEC * 4)
+        var bits = ptr_at[BP](Int(ws) + fs.off_bits + u * (VEC // 8))
         for z in range(VEC // 8):
             bits[z] = 0
-        var src = BP(unsafe_from_address=valid_bits)
+        var src = ptr_at[BP](valid_bits)
         for t in range(kept):
             var r0 = Int(sel[t])
             var r = Int(prow[r0])

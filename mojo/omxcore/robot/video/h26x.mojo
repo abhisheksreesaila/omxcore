@@ -3,10 +3,11 @@
 ITU-T H.264 7.3.2.1.1 (seq_parameter_set_data) and E.1.1; ITU-T H.265 7.3.2.2 (seq_parameter_set_rbsp), 7.3.3, 7.3.4, 7.3.7 and
 E.2.1. Everything before the VUI has to be walked, as each field's length depends on the ones before it. Counts are checked against
 the standards' limits and every read against the end of the set, so a hostile one raises (OMX_E_FORMAT) after a bounded walk."""
+from ...addr import ptr_at
 from ..errors import fail, OMX_E_FORMAT
 from .bits import Bits, StreamColour, no_colour
 
-comptime _BYTES = UnsafePointer[UInt8, MutAnyOrigin]
+comptime _BYTES = Pointer[UInt8, MutAnyOrigin]
 
 
 def annexb_colour(nals: List[UInt8], hevc: Bool) raises -> StreamColour:
@@ -35,7 +36,7 @@ def sample_colour(addr: Int, size: Int, nal_length_size: Int, hevc: Bool) raises
     while nal_length_size > 0 and size - i > nal_length_size:
         var n = 0
         for _ in range(nal_length_size):
-            n = (n << 8) | Int(_BYTES(unsafe_from_address=addr + i)[])
+            n = (n << 8) | Int(ptr_at[_BYTES](addr + i)[])
             i += 1
         if n > size - i:
             raise fail(OMX_E_FORMAT, "mp4: a NAL unit of " + String(n) + " bytes runs past its sample (corrupt file)")
@@ -48,10 +49,10 @@ def sample_colour(addr: Int, size: Int, nal_length_size: Int, hevc: Bool) raises
 def _is_sps(addr: Int, n: Int, hevc: Bool) -> Bool:
     if n < 3:
         return False
-    var b = Int(_BYTES(unsafe_from_address=addr)[])
+    var b = Int(ptr_at[_BYTES](addr)[])
     if not hevc:
         return b & 31 == 7
-    var layer = (b & 1) << 5 | Int(_BYTES(unsafe_from_address=addr + 1)[]) >> 3
+    var layer = (b & 1) << 5 | Int(ptr_at[_BYTES](addr + 1)[]) >> 3
     return (b >> 1) & 63 == 33 and layer == 0
 
 
@@ -60,7 +61,7 @@ def _sps_colour(addr: Int, n: Int, hevc: Bool) raises -> StreamColour:
     var raw = List[UInt8](capacity=n)
     var zeros = 0
     for i in range(2 if hevc else 1, n):
-        var b = _BYTES(unsafe_from_address=addr + i)[]
+        var b = ptr_at[_BYTES](addr + i)[]
         if zeros >= 2 and b == 3:
             zeros = 0
             continue

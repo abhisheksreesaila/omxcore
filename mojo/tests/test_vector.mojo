@@ -1,6 +1,7 @@
 # F-224 / F-225: VectorIndex.search on the CPU and the GPU equals a brute force exactly. Vectors are small integers,
 # so every dot product is exact in float32 whatever the order of the sum, and ties (equal scores) go to the lower id
 # everywhere. Skips the GPU half when there is no GPU.
+from omxcore.addr import ptr_at
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, gpu_available
 from omxcore.vector import _top_hits
 from omxcore.gpu import HAS_GPU
@@ -229,7 +230,7 @@ def means() raises:
         bad_row += 1
     data[bad_row * dim + 2] = Float32(from_bits=UInt32(0x7FC00000))
     var idx = VectorIndex(dim)
-    idx.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr())), n, groups)
+    idx.add_rows_from(ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(data.unsafe_ptr())), n, groups)
     for i in range(n * dim):
         expect(idx.data[i] == data[i] or data[i] != data[i], "value " + String(i) + " copied")
     idx.build(use_gpu=False)
@@ -340,7 +341,7 @@ def small_builds() raises:
             for _ in range(500 * dim):
                 a.append(Float32(rng.int(-50, 50)))
             var idx = VectorIndex(dim)
-            var p = UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(a.unsafe_ptr()))
+            var p = ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(a.unsafe_ptr()))
             idx.add_rows_from(p, 200, List[Int](length=200 if grouped else 0, fill=0))
             idx.add_rows_from(p + 200 * dim, 300, List[Int](length=300 if grouped else 0, fill=0))
             for i in range(500 * dim):

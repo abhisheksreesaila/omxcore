@@ -3,6 +3,7 @@ a little over a real search, printed beside it).
 
     build/vector_phases <rows> <dim> [k]
 """
+from omxcore.addr import ptr_at
 from std.math import ceildiv
 from std.sys import argv
 from std.time import perf_counter_ns
@@ -23,9 +24,9 @@ def _fill_kernel(v_i: Int64, g_i: Int64, n_i: Int64, dim_i: Int64):
         x ^= x >> 15
         x *= 2246822519
         x ^= x >> 13
-        _F32P(unsafe_from_address=Int(v_i))[t] = Float32(x & 0xFFFFFF) / Float32(16777216.0) - 0.5
+        ptr_at[_F32P](Int(v_i))[t] = Float32(x & 0xFFFFFF) / Float32(16777216.0) - 0.5
     if t < Int(n_i):
-        _I32P(unsafe_from_address=Int(g_i))[t] = Int32(t // 100)
+        ptr_at[_I32P](Int(g_i))[t] = Int32(t // 100)
 
 
 def med(var xs: List[Float64]) -> Float64:

@@ -77,7 +77,8 @@ def timestamp_text(ns: Int64, utc: Bool = False) -> String:
 def _pad(v: Int, w: Int) -> String:
     var s = String(v)
     while s.byte_length() < w:
-        s = "0" + s
+        var padded = "0" + s
+        s = padded^
     return s
 
 
@@ -88,7 +89,8 @@ def decimal_text(v: Int64, scale: Int) -> String:
     if scale == 0:
         return ("-" if neg else "") + digits
     while digits.byte_length() <= scale:
-        digits = "0" + digits
+        var padded = "0" + digits
+        digits = padded^
     var cut = digits.byte_length() - scale
     return ("-" if neg else "") + String(digits[byte=:cut]) + "." + String(digits[byte=cut:])
 

@@ -23,7 +23,7 @@ def noise(n: Int, seed: Int) -> List[UInt8]:
     return out^
 
 
-def pictures(ctx: DeviceContext, w: Int, h: Int) raises:
+def pictures(ctx: DeviceContext[], w: Int, h: Int) raises:
     var yp = w + 5
     var cw = (w + 1) // 2
     var ch = (h + 1) // 2
@@ -61,7 +61,7 @@ def pictures(ctx: DeviceContext, w: Int, h: Int) raises:
                        " full " + String(full) + ": worst " + String(worst) + ", " + String(off) + " of " + String(n) + " differ")
 
 
-def transforms(ctx: DeviceContext) raises:
+def transforms(ctx: DeviceContext[]) raises:
     var h = 13
     var w = 17
     var src = noise(3 * 3 * h * w, 5)

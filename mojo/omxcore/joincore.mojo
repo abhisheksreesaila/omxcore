@@ -14,6 +14,7 @@ call these.
   refuses past a budget before allocating.
 - `gather_join` makes the joined table from the pairs: the carried columns of each side at its rows, gathered in parallel.
 """
+from .addr import ptr_at
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
 from std.bit import pop_count, count_trailing_zeros
@@ -125,7 +126,7 @@ def _column_keys(t: SharedTable, c: Int, kind: Int, mul: Int64, translate: List[
     var vp = vals.unsafe_ptr()
     var op = ok.unsafe_ptr()
     for i in range(n):
-        if valid != 0 and (Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)[i >> 3] >> UInt8(i & 7)) & 1 == 0:
+        if valid != 0 and (ptr_at[Pointer[UInt8, MutUntrackedOrigin]](valid)[i >> 3] >> UInt8(i & 7)) & 1 == 0:
             op[i] = 0
             continue
         var v = cv.get(i)
@@ -166,7 +167,7 @@ def column_ndv(t: SharedTable, c: Int, threads: Int = 0) -> Int:
         return 0
     var cv = t.col_view(c)
     var valid = cv.validity
-    var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
+    var bits = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](valid)
     var target: Int
     var slots: Int
     if n <= 8192:
@@ -242,8 +243,8 @@ def unmatchable_not_null(mut keys: JoinKeys, lo: Int64, hi: Int64, probe: Shared
         return
     var sentinel = hi + 1 if hi < Int64.MAX else lo - 1
     var valid = _valid_bits(probe, c)
-    var po = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=keys.po_addr)
-    var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
+    var po = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](keys.po_addr)
+    var bits = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](valid)
     for i in range(n):
         if po[i] == 0 and (valid == 0 or (bits[i >> 3] >> UInt8(i & 7)) & 1 != 0):
             po[i] = 1
@@ -257,7 +258,7 @@ def _ok_bytes(t: SharedTable, c: Int, mut ok: List[UInt8]) -> Int:
     var n = t.rows()
     ok = List[UInt8](unsafe_uninit_length=n)
     var valid = _valid_bits(t, c)
-    var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
+    var bits = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](valid)
     for i in range(n):
         ok[i] = (bits[i >> 3] >> UInt8(i & 7)) & 1
     return Int(ok.unsafe_ptr())
@@ -300,19 +301,19 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
             var hi = Int64.MIN
             var dt_lo = bdt[j] & 255
             if dt_lo == COL_DT_U8:
-                var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                var src = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](bsrc[j])
                 for i in range(a, b):
                     var v = Int64(src[i])
                     lo = min(lo, v)
                     hi = max(hi, v)
             elif dt_lo == COL_DT_I32:
-                var src = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                var src = ptr_at[Pointer[Int32, MutUntrackedOrigin]](bsrc[j])
                 for i in range(a, b):
                     var v = Int64(src[i])
                     lo = min(lo, v)
                     hi = max(hi, v)
             else:
-                var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                var src = ptr_at[Pointer[Int64, MutUntrackedOrigin]](bsrc[j])
                 for i in range(a, b):
                     var v = src[i]
                     lo = min(lo, v)
@@ -355,15 +356,15 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
             var st = strides[j]
             var dt_lo = bdt[j] & 255
             if dt_lo == COL_DT_U8:
-                var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                var src = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](bsrc[j])
                 for i in range(a, b):
                     bk[i] = Int64(UInt64(bk[i]) + UInt64(Int64(src[i]) - lo) * st)
             elif dt_lo == COL_DT_I32:
-                var src = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                var src = ptr_at[Pointer[Int32, MutUntrackedOrigin]](bsrc[j])
                 for i in range(a, b):
                     bk[i] = Int64(UInt64(bk[i]) + UInt64(Int64(src[i]) - lo) * st)
             else:
-                var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=bsrc[j])
+                var src = ptr_at[Pointer[Int64, MutUntrackedOrigin]](bsrc[j])
                 for i in range(a, b):
                     bk[i] = Int64(UInt64(bk[i]) + UInt64(src[i] - lo) * st)
 
@@ -400,7 +401,7 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
             var st = strides[j]
             var dt_lo = pdt[j] & 255
             if dt_lo == COL_DT_U8:
-                var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=psrc[j])
+                var src = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](psrc[j])
                 for i in range(a, b):
                     var d = UInt64(Int64(src[i]) - lo)
                     if d >= sp:
@@ -408,7 +409,7 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
                     else:
                         pk[i] = Int64(UInt64(pk[i]) + d * st)
             elif dt_lo == COL_DT_I32:
-                var src = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=psrc[j])
+                var src = ptr_at[Pointer[Int32, MutUntrackedOrigin]](psrc[j])
                 for i in range(a, b):
                     var d = UInt64(Int64(src[i]) - lo)
                     if d >= sp:
@@ -416,7 +417,7 @@ def _pack_plain(bt: SharedTable, pt: SharedTable, bcols: List[Int], pcols: List[
                     else:
                         pk[i] = Int64(UInt64(pk[i]) + d * st)
             else:
-                var src = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=psrc[j])
+                var src = ptr_at[Pointer[Int64, MutUntrackedOrigin]](psrc[j])
                 for i in range(a, b):
                     var d = UInt64(src[i] - lo)
                     if d >= sp:
@@ -768,7 +769,7 @@ def probe_chunk_keys(plan: KeyPlan, chunk: SharedTable, pcols: List[Int], mut ke
         var pv = List[Int64](length=n, fill=0)
         var cv = chunk.col_view(pcols[j])
         var valid = cv.validity
-        var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
+        var bits = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](valid)
         for i in range(n):
             if valid != 0 and (bits[i >> 3] >> UInt8(i & 7)) & 1 == 0:
                 keys.pok[i] = 0
@@ -841,8 +842,8 @@ def join_pairs(m: JoinMap, keys: JoinKeys, n_probe: Int, budget_rows: Int, threa
     if rc != 0:
         raise Error("the hash join failed with code " + String(rc))
     var n = Int(info[0])
-    var pr = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(info[1]))
-    var br = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(info[2]))
+    var pr = ptr_at[Pointer[Int32, MutUntrackedOrigin]](Int(info[1]))
+    var br = ptr_at[Pointer[Int32, MutUntrackedOrigin]](Int(info[2]))
     if keys.verify:                                                  # hashed tuples: keep the pairs whose key columns are really equal
         var kept = 0
         for i in range(n):
@@ -877,10 +878,10 @@ def select_rows(m: JoinMap, keys: JoinKeys, n_probe: Int, fmode: Int, threads: I
         return out^
     var pairs = join_pairs(m, keys, n_probe, 1 << 40, threads)
     var mark = List[UInt8](length=n_probe, fill=0)
-    var pr = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=pairs.probe_a)
+    var pr = ptr_at[Pointer[Int32, MutUntrackedOrigin]](pairs.probe_a)
     for i in range(pairs.n):
         mark[Int(pr[i])] = 1
-    var po = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=keys.po_addr)
+    var po = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](keys.po_addr)
     var count = 0
     var keep = List[UInt8](length=n_probe, fill=0)
     for i in range(n_probe):
@@ -961,12 +962,12 @@ def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a:
     var dt_lo = src_dt & 255
 
     def work(t: Int) {imm}:
-        var rows = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=rows_a)
-        var dst = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=dst_a)
+        var rows = ptr_at[Pointer[Int32, MutUntrackedOrigin]](rows_a)
+        var dst = ptr_at[Pointer[Int64, MutUntrackedOrigin]](dst_a)
         var a = n * t // tasks
         var b = n * (t + 1) // tasks
         if dt_lo == COL_DT_U8:
-            var s = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=src)
+            var s = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](src)
             if may_be_neg:
                 for i in range(a, b):
                     var r = Int(rows[i])
@@ -975,7 +976,7 @@ def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a:
                 for i in range(a, b):
                     dst[i] = Int64(s[Int(rows[i])])
         elif dt_lo == COL_DT_I32:
-            var s = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=src)
+            var s = ptr_at[Pointer[Int32, MutUntrackedOrigin]](src)
             if may_be_neg:
                 for i in range(a, b):
                     var r = Int(rows[i])
@@ -984,7 +985,7 @@ def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a:
                 for i in range(a, b):
                     dst[i] = Int64(s[Int(rows[i])])
         else:
-            var s = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=src)
+            var s = ptr_at[Pointer[Int64, MutUntrackedOrigin]](src)
             if may_be_neg:
                 for i in range(a, b):
                     var r = Int(rows[i])
@@ -993,8 +994,8 @@ def _gather_column(src: Int, valid: Int, rows_a: Int, n: Int, dst_a: Int, nul_a:
                 for i in range(a, b):
                     dst[i] = s[Int(rows[i])]
         if nul_a != 0:
-            var nd = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=nul_a)
-            var bits = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=valid)
+            var nd = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](nul_a)
+            var bits = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](valid)
             for i in range(a, b):
                 var r = Int(rows[i])
                 if r < 0:
@@ -1070,10 +1071,10 @@ def count_flags(addr: Int, n: Int, threads: Int) -> Int:
     """How many of the n flag bytes at `addr` are 1."""
     var tasks = max(1, min(threads if threads > 0 else core_count(), n // 262144 + 1))
     var counts = List[Int](length=tasks, fill=0)
-    var cp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(counts.unsafe_ptr()))
+    var cp = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(counts.unsafe_ptr()))
 
     def count(t: Int) {imm}:
-        var fl = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr)
+        var fl = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](addr)
         var c = 0
         for i in range(n * t // tasks, n * (t + 1) // tasks):
             c += Int(fl[i])
@@ -1100,8 +1101,8 @@ def apply_build_keep(mut keys: JoinKeys, keep: List[UInt8], threads: Int):
     var kp = Int(keep.unsafe_ptr())
 
     def both(t: Int) {imm}:
-        var o = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=ok)
-        var k = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=kp)
+        var o = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](ok)
+        var k = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](kp)
         for i in range(n * t // tasks, n * (t + 1) // tasks):
             o[i] = o[i] & k[i]
 
@@ -1116,10 +1117,10 @@ def compact_side(side: JoinSide, threads: Int) raises -> JoinSide:
     var tasks = max(1, min(threads if threads > 0 else core_count(), n // 262144 + 1))
     var counts = List[Int](length=tasks + 1, fill=0)
     var kp = Int(side.keep.unsafe_ptr())
-    var cp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(counts.unsafe_ptr()))
+    var cp = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(counts.unsafe_ptr()))
 
     def count(t: Int) {imm}:
-        var fl = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=kp)
+        var fl = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](kp)
         var c = 0
         for i in range(n * t // tasks, n * (t + 1) // tasks):
             c += Int(fl[i])
@@ -1129,10 +1130,10 @@ def compact_side(side: JoinSide, threads: Int) raises -> JoinSide:
     for t in range(tasks):
         counts[t + 1] += counts[t]
     var rows = List[Int32](unsafe_uninit_length=max(m, 1))
-    var rp = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(rows.unsafe_ptr()))
+    var rp = ptr_at[Pointer[Int32, MutUntrackedOrigin]](Int(rows.unsafe_ptr()))
 
     def fill(t: Int) {imm}:
-        var fl = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=kp)
+        var fl = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](kp)
         var at = Int(cp[t])
         for i in range(n * t // tasks, n * (t + 1) // tasks):
             if fl[i] != 0:
@@ -1175,10 +1176,10 @@ def count_bitmask(mask_addr: Int, n: Int, threads: Int) -> Int:
         return 0
     var tasks = max(1, min(threads if threads > 0 else core_count(), nw // 8192 + 1))
     var counts = List[Int64](length=tasks, fill=0)
-    var cp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(counts.unsafe_ptr()))
+    var cp = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(counts.unsafe_ptr()))
 
     def work(t: Int) {imm}:
-        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var mp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](mask_addr)
         var lo = nw * t // tasks
         var hi = nw * (t + 1) // tasks
         var c = 0
@@ -1210,10 +1211,10 @@ def extract_bitmask_ids(mask_addr: Int, n: Int, threads: Int) raises -> List[Int
         return List[Int32]()
     var tasks = max(1, min(threads if threads > 0 else core_count(), nw // 8192 + 1))
     var counts = List[Int64](length=tasks + 1, fill=0)
-    var cp = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(counts.unsafe_ptr()))
+    var cp = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(counts.unsafe_ptr()))
 
     def count_w(t: Int) {imm}:
-        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var mp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](mask_addr)
         var lo = nw * t // tasks
         var hi = nw * (t + 1) // tasks
         var c = 0
@@ -1228,10 +1229,10 @@ def extract_bitmask_ids(mask_addr: Int, n: Int, threads: Int) raises -> List[Int
     if total == 0:
         return List[Int32]()
     var ids = List[Int32](unsafe_uninit_length=total)
-    var rp = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(ids.unsafe_ptr()))
+    var rp = ptr_at[Pointer[Int32, MutUntrackedOrigin]](Int(ids.unsafe_ptr()))
 
     def fill_w(t: Int) {imm}:
-        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
+        var mp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](mask_addr)
         var lo = nw * t // tasks
         var hi = nw * (t + 1) // tasks
         var at = Int(cp[t])
@@ -1256,8 +1257,8 @@ def and_bitmask_bytes(mask_u32_addr: Int, byte_mask_addr: Int, n: Int, threads: 
         var tasks = max(1, min(threads if threads > 0 else core_count(), full // 16384 + 1))
 
         def work(t: Int) {imm}:
-            var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_u32_addr)
-            var bp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=byte_mask_addr)
+            var mp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](mask_u32_addr)
+            var bp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](byte_mask_addr)
             var lo = full * t // tasks
             var hi = full * (t + 1) // tasks
             for w in range(lo, hi):
@@ -1266,8 +1267,8 @@ def and_bitmask_bytes(mask_u32_addr: Int, byte_mask_addr: Int, n: Int, threads: 
         par_n(work, tasks, tasks)
     var rem = n & 31
     if rem > 0:
-        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_u32_addr)
-        var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=byte_mask_addr)
+        var mp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](mask_u32_addr)
+        var bp = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](byte_mask_addr)
         var nbytes = (rem + 7) // 8
         var tail = UInt32(0)
         for j in range(nbytes):
@@ -1283,8 +1284,8 @@ def unpack_bitmask_to_flags(mask_addr: Int, flags_addr: Int, n: Int, threads: In
     var tasks = max(1, min(threads if threads > 0 else core_count(), nw // 8192 + 1))
 
     def work(t: Int) {imm}:
-        var mp = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=mask_addr)
-        var fp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=flags_addr)
+        var mp = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](mask_addr)
+        var fp = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](flags_addr)
         var lo = nw * t // tasks
         var hi = nw * (t + 1) // tasks
         for w in range(lo, hi):

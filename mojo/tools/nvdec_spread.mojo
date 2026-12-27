@@ -13,7 +13,7 @@ from omxcore.robot.video.plan import want_frames
 comptime SAME = 1.5                      # a pair this much slower than one alone shares an engine
 
 
-def run(mut decs: List[FrameDecoder], ids: List[Int], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext) raises -> Float64:
+def run(mut decs: List[FrameDecoder], ids: List[Int], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[]) raises -> Float64:
     var t0 = perf_counter_ns()
     var rows = List[Int]()
     for i in range(len(at)):
@@ -35,7 +35,7 @@ def run(mut decs: List[FrameDecoder], ids: List[Int], at: List[Float64], h: Int,
     return Float64(perf_counter_ns() - t0) / 1e6
 
 
-def best(mut decs: List[FrameDecoder], ids: List[Int], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext) raises -> Float64:
+def best(mut decs: List[FrameDecoder], ids: List[Int], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[]) raises -> Float64:
     var b = 1e18
     for _ in range(3):
         b = min(b, run(decs, ids, at, h, w, dst, ctx))

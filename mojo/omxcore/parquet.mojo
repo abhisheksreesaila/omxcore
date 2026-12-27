@@ -43,6 +43,8 @@ F-138b / F-180, the codecs: on Linux zstd and snappy are the C libraries (libzst
 neither, so every other target (and `-D MXFRAME_NO_CODECS` on Linux, to test it) uses `codec.mojo`: zstd and snappy
 written in Mojo, with no symbol from outside the package. Files are the same either way: each reads the other's.
 """
+from .fdio import fd_of
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.time import perf_counter_ns
 from std.memory.alloc import unsafe_alloc
@@ -203,7 +205,7 @@ def _compress(codec: Int, src: List[UInt8]) raises -> List[UInt8]:
             var cap = external_call["snappy_max_compressed_length", Int](len(src))
             var out = List[UInt8](length=max(cap, 1), fill=0)
             var n = cap
-            if external_call["snappy_compress", Int32](src.unsafe_ptr(), len(src), out.unsafe_ptr(), UnsafePointer(to=n)) != 0:
+            if external_call["snappy_compress", Int32](src.unsafe_ptr(), len(src), out.unsafe_ptr(), Pointer(to=n)) != 0:
                 raise Error("snappy compression failed")
             out.resize(n, 0)
             return out^
@@ -219,7 +221,7 @@ def _decompress(codec: Int, src: Int, n: Int, size: Int) raises -> List[UInt8]:
         if n != size:
             raise Error("an uncompressed Parquet page has two different sizes (corrupt file)")
         var out = List[UInt8](unsafe_uninit_length=max(size, 1))
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=src)
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](src)
         for i in range(size):
             out[i] = p[i]
         out.resize(size, 0)
@@ -249,11 +251,11 @@ def _decompress(codec: Int, src: Int, n: Int, size: Int) raises -> List[UInt8]:
             return out^
         if codec == SNAPPY:
             var stated = 0
-            if external_call["snappy_uncompressed_length", Int32](src, n, UnsafePointer(to=stated)) != 0 or stated != size:
+            if external_call["snappy_uncompressed_length", Int32](src, n, Pointer(to=stated)) != 0 or stated != size:
                 raise Error("a snappy page did not decompress to its stated size (corrupt file)")
             var out = List[UInt8](unsafe_uninit_length=max(size, 1))
             var got = size
-            if external_call["snappy_uncompress", Int32](src, n, out.unsafe_ptr(), UnsafePointer(to=got)) != 0 or got != size:
+            if external_call["snappy_uncompress", Int32](src, n, out.unsafe_ptr(), Pointer(to=got)) != 0 or got != size:
                 raise Error("a snappy page did not decompress to its stated size (corrupt file)")
             out.resize(size, 0)
             return out^
@@ -394,15 +396,15 @@ def _dict_page(mut file: List[UInt8], col: Column, codec: Int) raises -> Int:
     return uncompressed
 
 
-comptime _BytePtr = UnsafePointer[UInt8, MutAnyOrigin]
-comptime _WordPtr = UnsafePointer[Int64, MutAnyOrigin]
+comptime _BytePtr = Pointer[UInt8, MutAnyOrigin]
+comptime _WordPtr = Pointer[Int64, MutAnyOrigin]
 
 
 def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = False) raises -> List[UInt8]:
     """The bytes of a data page before compression: definition levels (an OPTIONAL column), then the values of the rows that are not null."""
     var n = hi - lo
     var has = len(col.validity) > 0
-    var vp = _BytePtr(unsafe_from_address=Int(col.validity.unsafe_ptr()))
+    var vp = ptr_at[_BytePtr](Int(col.validity.unsafe_ptr()))
     var cv = col.view()
     var present = n
     if has:
@@ -416,7 +418,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         _put_varint(levels, (groups << 1) | 1)
         var at = len(levels)
         levels.resize(at + groups, 0)
-        var lp = _BytePtr(unsafe_from_address=Int(levels.unsafe_ptr())) + at
+        var lp = ptr_at[_BytePtr](Int(levels.unsafe_ptr())) + at
         for g in range(groups):
             var byte = UInt8(0)
             if lo % 8 == 0 and has:                     # the validity bitmap is the levels' layout: copy the byte, mask what is past `hi`
@@ -438,7 +440,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
         _put_varint(body, (groups << 1) | 1)
         var at = len(body)
         body.resize(at + groups * w, 0)                 # 8 values of w bits are w bytes
-        var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+        var bp = ptr_at[_BytePtr](Int(body.unsafe_ptr())) + at
         var acc: UInt64 = 0
         var nbits = 0
         var o = 0
@@ -465,7 +467,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
     elif col.kind == BOOL:                              # PLAIN booleans: one bit each, least significant first
         var at = len(body)
         body.resize(at + (present + 7) // 8, 0)
-        var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+        var bp = ptr_at[_BytePtr](Int(body.unsafe_ptr())) + at
         var k = 0
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
@@ -476,7 +478,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
     elif col.kind == DATE:
         var at = len(body)
         body.resize(at + present * 4, 0)
-        var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+        var bp = ptr_at[_BytePtr](Int(body.unsafe_ptr())) + at
         var o = 0
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
@@ -484,22 +486,22 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
             var v = cv.get(row)
             if v < Int64(Int32.MIN) or v > Int64(Int32.MAX):
                 raise Error("column `" + col.name + "`: day " + String(v) + " does not fit a Parquet DATE")
-            (bp + o).bitcast[Int32]().store[alignment=1](Int32(v))
+            (bp + o).unsafe_bitcast[Int32]().unsafe_store[alignment=1](Int32(v))
             o += 4
     elif real32:                                        # F-229: a FLOAT of 32-bit floats as PLAIN float32 (exact: each value is a float32 widened)
         var at = len(body)
         body.resize(at + present * 4, 0)
-        var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+        var bp = ptr_at[_BytePtr](Int(body.unsafe_ptr())) + at
         var o = 0
         for row in range(lo, hi):
             if has and ((vp[row >> 3] >> UInt8(row & 7)) & 1) == 0:
                 continue
-            (bp + o).bitcast[Float32]().store[alignment=1](Float32(Float64(from_bits=UInt64(cv.get(row)))))
+            (bp + o).unsafe_bitcast[Float32]().unsafe_store[alignment=1](Float32(Float64(from_bits=UInt64(cv.get(row)))))
             o += 4
     else:                                               # INT, DECIMAL, FLOAT: PLAIN int64 (a FLOAT's bits are the DOUBLE's)
         var at = len(body)
         body.resize(at + present * 8, 0)
-        var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+        var bp = ptr_at[_BytePtr](Int(body.unsafe_ptr())) + at
         var o = 0
         var decimal = col.kind == DECIMAL
         for row in range(lo, hi):
@@ -509,7 +511,7 @@ def _page_body(col: Column, lo: Int, hi: Int, optional: Bool, real32: Bool = Fal
             if decimal and (v >= Int64(MAX_DECIMAL) or v <= -Int64(MAX_DECIMAL)):
                 raise Error("column `" + col.name + "`: " + String(v) + " does not fit DECIMAL(18, " +
                             String(col.scale) + ") (more than 18 digits)")
-            (bp + o).bitcast[Int64]().store[alignment=1](v)
+            (bp + o).unsafe_bitcast[Int64]().unsafe_store[alignment=1](v)
             o += 8
     return body^
 
@@ -562,7 +564,7 @@ def _vector_page_body(col: Column, lo: Int, hi: Int) raises -> List[UInt8]:
     if col.scale != 0 and len(col.vecs64) != len(col.vecs):
         raise Error("column `" + col.name + "`: " + String(len(col.vecs64)) + " exact values for " + String(len(col.vecs)) + " (append rows with append_vector64)")
     body.resize(at + present * width, 0)
-    var bp = _BytePtr(unsafe_from_address=Int(body.unsafe_ptr())) + at
+    var bp = ptr_at[_BytePtr](Int(body.unsafe_ptr())) + at
     var o = 0
     var vp = col.vecs.unsafe_ptr()
     var wp = col.vecs64.unsafe_ptr()
@@ -571,11 +573,11 @@ def _vector_page_body(col: Column, lo: Int, hi: Int) raises -> List[UInt8]:
             continue
         for d in range(col.dim):
             if col.scale == VEC_I64:
-                (bp + o).bitcast[Int64]().store[alignment=1](Int64(wp[r * col.dim + d]))
+                (bp + o).unsafe_bitcast[Int64]().unsafe_store[alignment=1](Int64(wp[r * col.dim + d]))
             elif col.scale != 0:
-                (bp + o).bitcast[Float64]().store[alignment=1](wp[r * col.dim + d])
+                (bp + o).unsafe_bitcast[Float64]().unsafe_store[alignment=1](wp[r * col.dim + d])
             else:
-                (bp + o).bitcast[Float32]().store[alignment=1](vp[r * col.dim + d])
+                (bp + o).unsafe_bitcast[Float32]().unsafe_store[alignment=1](vp[r * col.dim + d])
             o += width
     return body^
 
@@ -721,8 +723,8 @@ struct _PageTask(ParTask):
     var codec: Int
 
     def run(self, i: Int):
-        var w = _IP(unsafe_from_address=self.words)
-        var cost = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=self.cost)
+        var w = ptr_at[_IP](self.words)
+        var cost = ptr_at[Pointer[Int, MutAnyOrigin]](self.cost)
         var mine = cost[i + 1] - cost[i]
         while True:
             if _AI.load(w + _W_STOP) != 0:
@@ -735,31 +737,31 @@ struct _PageTask(ParTask):
                 break
             comptime if THREADS:                         # (a serial build never waits: its one thread makes the pages in order)
                 _ = external_call["sched_yield", Int32]()
-        var t = UnsafePointer[Table, MutAnyOrigin](unsafe_from_address=self.table)
-        var opt = UnsafePointer[Bool, MutAnyOrigin](unsafe_from_address=self.optional)
-        var job = UnsafePointer[_PageJob, MutAnyOrigin](unsafe_from_address=self.jobs) + i
-        var slot = UnsafePointer[_PageOut, MutAnyOrigin](unsafe_from_address=self.outs) + i
+        var t = ptr_at[Pointer[Table, MutAnyOrigin]](self.table)
+        var opt = ptr_at[Pointer[Bool, MutAnyOrigin]](self.optional)
+        var job = ptr_at[Pointer[_PageJob, MutAnyOrigin]](self.jobs) + i
+        var slot = ptr_at[Pointer[_PageOut, MutAnyOrigin]](self.outs) + i
         try:
             var buf = List[UInt8]()
             if job[].dict:
                 slot[].uncompressed = _dict_page(buf, t[].cols[job[].col], self.codec)
             else:
-                var lay = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=self.layouts)
+                var lay = ptr_at[Pointer[Int, MutAnyOrigin]](self.layouts)
                 slot[].uncompressed = _data_page(buf, t[].cols[job[].col], job[].lo, job[].hi, opt[job[].col], self.codec, lay[job[].col])
             slot[].bytes = buf.copy()        # (a copy holds no more than its bytes; a list grown by appends holds up to twice that, and a finished page waits for its turn in the file)
         except e:
             slot[].error = String(e)
         _ = _AI.fetch_add(w + _W_USED, Int64(len(slot[].bytes) - mine))      # (the body and the coder's scratch are gone)
-        _ = _AI.fetch_add(_IP(unsafe_from_address=self.done) + i, 1)
+        _ = _AI.fetch_add(ptr_at[_IP](self.done) + i, 1)
         self._lay_out()
 
     def _lay_out(self):
-        var w = _IP(unsafe_from_address=self.words)
-        var done = _IP(unsafe_from_address=self.done)
-        var outs = UnsafePointer[_PageOut, MutAnyOrigin](unsafe_from_address=self.outs)
-        var jobs = UnsafePointer[_PageJob, MutAnyOrigin](unsafe_from_address=self.jobs)
-        var wr = UnsafePointer[ParquetWriter, MutAnyOrigin](unsafe_from_address=self.writer)
-        var chunks = UnsafePointer[_Chunk, MutAnyOrigin](unsafe_from_address=self.chunks)
+        var w = ptr_at[_IP](self.words)
+        var done = ptr_at[_IP](self.done)
+        var outs = ptr_at[Pointer[_PageOut, MutAnyOrigin]](self.outs)
+        var jobs = ptr_at[Pointer[_PageJob, MutAnyOrigin]](self.jobs)
+        var wr = ptr_at[Pointer[ParquetWriter, MutAnyOrigin]](self.writer)
+        var chunks = ptr_at[Pointer[_Chunk, MutAnyOrigin]](self.chunks)
         while True:
             var expect = Int64(0)
             if not _AI.compare_exchange(w + _W_LOCK, expect, 1):
@@ -908,7 +910,7 @@ struct ParquetWriter(Movable):
     none. The TEXT dictionary of every group is the group table's words (each group page holds all of them)."""
     var path: String
     var tmp: String
-    var file: FileHandle
+    var file: Optional[FileHandle]       # None: written through the caller's descriptor (`dup`), or closed
     var fd: Int                          # what is written: the file's descriptor, or the descriptor `path` names (F-231g)
     var dup: Bool
     var stream: Bool                     # F-231i: the descriptor is a pipe, a socket or a device that does not seek: finish checks no end
@@ -950,7 +952,7 @@ struct ParquetWriter(Movable):
         else:
             var uniq = unsafe_alloc[Int64](1)
             self.tmp = path + "." + String(external_call["getpid", Int32]()) + "." + String(Int(uniq)) + "." + String(perf_counter_ns()) + ".tmp"
-            uniq.free()
+            uniq.unsafe_free()
         self.offset = 0
         self.schema = Table()
         for c in range(shape.columns()):
@@ -963,7 +965,7 @@ struct ParquetWriter(Movable):
         self.rows = List[Int]()
         self.total = 0
         if self.dup:
-            self.file = FileHandle()
+            self.file = None
             self.fd = named_fd                           # (the caller's: written through, never closed here; a closed one fails the first write)
             self.stream = _descriptor_ready(self.fd, path)
         else:
@@ -971,7 +973,7 @@ struct ParquetWriter(Movable):
                 self.file = open(self.tmp, "w")
             except:
                 raise Error("couldn't write `" + path + "`: no such folder, or no permission to write there")
-            self.fd = self.file._get_raw_fd()
+            self.fd = fd_of(self.file.value())
         var magic: List[UInt8] = [0x50, 0x41, 0x52, 0x31]                 # "PAR1"
         _put_bytes(self.fd, magic, path)
         self.offset = 4
@@ -1100,11 +1102,11 @@ struct ParquetWriter(Movable):
             done[j] = 0
         # every page is built and compressed on its own (F-187) and laid out in order as the window of pages in flight advances: the same bytes
         # for any thread count and any budget
-        run_tasks(_PageTask(Int(UnsafePointer(to=t)), Int(self.optional.unsafe_ptr()), Int(jobs.unsafe_ptr()), Int(outs.unsafe_ptr()),
-                            Int(cost.unsafe_ptr()), Int(done), Int(done + n), Int(UnsafePointer(to=self)), Int(chunks.unsafe_ptr()),
+        run_tasks(_PageTask(Int(Pointer(to=t)), Int(self.optional.unsafe_ptr()), Int(jobs.unsafe_ptr()), Int(outs.unsafe_ptr()),
+                            Int(cost.unsafe_ptr()), Int(done), Int(done + n), Int(Pointer(to=self)), Int(chunks.unsafe_ptr()),
                             Int(self.layouts.unsafe_ptr()), n, budget, self.codec),
                   n, workers)
-        done.free()
+        done.unsafe_free()
         for k in range(n):                                   # (the first bad page in file order raises, whatever the threads or the budget)
             if outs[k].error.byte_length() > 0:
                 raise Error(outs[k].error)
@@ -1118,7 +1120,9 @@ struct ParquetWriter(Movable):
         if self.dup:                                     # (the caller's descriptor: it syncs and closes it)
             self.fd = -1
             return
-        self.file.close()
+        if self.file:                                    # (closed once: finish, then abort after a failure, may both come here)
+            var file = self.file.take()
+            file^.close()
 
     def abort(mut self):
         try:
@@ -1475,7 +1479,7 @@ struct _Bytes(Copyable, Movable):
         self.pos = 0
 
     def at(self, i: Int) -> Int:
-        return Int(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.base)[i])
+        return Int(ptr_at[Pointer[UInt8, MutAnyOrigin]](self.base)[i])
 
     def need(self, k: Int) raises:
         if k < 0 or k > self.n - self.pos:
@@ -1722,8 +1726,8 @@ def parquet_columns(path: String) raises -> List[String]:
     var n = _file_size(file, path)
     if n < 12:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
-    var map = _Mapped(file._get_raw_fd(), 0, n, path)
-    var data = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=map.data)
+    var map = _Mapped(fd_of(file), 0, n, path)
+    var data = ptr_at[Pointer[UInt8, MutAnyOrigin]](map.data)
     if data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
     var flen = Int(data[n - 8]) | (Int(data[n - 7]) << 8) | (Int(data[n - 6]) << 16) | (Int(data[n - 5]) << 24)
@@ -1747,29 +1751,29 @@ def parquet_schema(path: String, mut into: Table, hint_names: List[String] = Lis
     var file = _open_file(path)
     var size = _file_size(file, path)
     if size < 12:
-        file.close()
+        file^.close()
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
-    var head = _Mapped(file._get_raw_fd(), 0, 4, path)
-    var tail = _Mapped(file._get_raw_fd(), size - 8, 8, path)
-    var hp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=head.data)
-    var tp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=tail.data)
+    var head = _Mapped(fd_of(file), 0, 4, path)
+    var tail = _Mapped(fd_of(file), size - 8, 8, path)
+    var hp = ptr_at[Pointer[UInt8, MutAnyOrigin]](head.data)
+    var tp = ptr_at[Pointer[UInt8, MutAnyOrigin]](tail.data)
     if hp[0] != 0x50 or hp[1] != 0x41 or hp[2] != 0x52 or hp[3] != 0x31 or \
        tp[4] != 0x50 or tp[5] != 0x41 or tp[6] != 0x52 or tp[7] != 0x31:
         head.release()
         tail.release()
-        file.close()
+        file^.close()
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
     var flen = Int(tp[0]) | (Int(tp[1]) << 8) | (Int(tp[2]) << 16) | (Int(tp[3]) << 24)
     head.release()
     tail.release()
     if flen <= 0 or flen > size - 12:
-        file.close()
+        file^.close()
         raise Error("`" + path + "`: the Parquet footer length is wrong (corrupt file)")
-    var fm = _Mapped(file._get_raw_fd(), size - 8 - flen, flen, path)
+    var fm = _Mapped(fd_of(file), size - 8 - flen, flen, path)
     var r = ThriftReader(fm.data, flen)
     var footer = _read_footer(r)
     fm.release()
-    file.close()
+    file^.close()
     var fixed_names = List[String]()
     var fixed_sizes = List[Int]()
     if footer.arrow.byte_length() > 0:
@@ -1866,8 +1870,8 @@ def _pack_host_u8(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
         return True
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         for i in range(n):
             var v = s[i]
             if v < 0 or v > 255:
@@ -1881,15 +1885,15 @@ def _pack_host_u8(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
     def work(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         var bad = Int64(0)
         for i in range(i0, i1):
             var v = s[i]
             if v < 0 or v > 255:
                 bad = 1
             d[i] = UInt8(v)
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+        ptr_at[Pointer[Int64, MutAnyOrigin]](bads_a)[w] = bad
 
     par_n(work, nw, nw)
     var ok = True
@@ -1906,8 +1910,8 @@ def _pack_host_i32(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
         return True
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[Int32, MutAnyOrigin]](dst_addr)
         for i in range(n):
             var v = s[i]
             if v < -2147483648 or v > 2147483647:
@@ -1921,15 +1925,15 @@ def _pack_host_i32(src_addr: Int, dst_addr: Int, n: Int) -> Bool:
     def work(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int64, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[Int32, MutAnyOrigin]](dst_addr)
         var bad = Int64(0)
         for i in range(i0, i1):
             var v = s[i]
             if v < -2147483648 or v > 2147483647:
                 bad = 1
             d[i] = Int32(v)
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=bads_a)[w] = bad
+        ptr_at[Pointer[Int64, MutAnyOrigin]](bads_a)[w] = bad
 
     par_n(work, nw, nw)
     var ok = True
@@ -1946,8 +1950,8 @@ def _shrink_i32_to_u8(src_addr: Int, dst_addr: Int, n: Int):
         return
     var nw = min(max(core_count(), 1), 32)
     if n < 262_144 or nw <= 1:
-        var s = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int32, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         for i in range(n):
             d[i] = UInt8(s[i])
         return
@@ -1956,8 +1960,8 @@ def _shrink_i32_to_u8(src_addr: Int, dst_addr: Int, n: Int):
     def work(w: Int) {imm}:
         var i0 = w * chunk
         var i1 = min(n, i0 + chunk)
-        var s = UnsafePointer[Int32, ImmutAnyOrigin](unsafe_from_address=src_addr)
-        var d = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst_addr)
+        var s = ptr_at[Pointer[Int32, ImmutAnyOrigin]](src_addr)
+        var d = ptr_at[Pointer[UInt8, MutAnyOrigin]](dst_addr)
         for i in range(i0, i1):
             d[i] = UInt8(s[i])
 
@@ -1969,8 +1973,8 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
     var n = _file_size(file, path)
     if n < 12:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
-    var map = _Mapped(file._get_raw_fd(), 0, n, path)
-    var data = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=map.data)
+    var map = _Mapped(fd_of(file), 0, n, path)
+    var data = ptr_at[Pointer[UInt8, MutAnyOrigin]](map.data)
     if data[0] != 0x50 or data[1] != 0x41 or data[2] != 0x52 or data[3] != 0x31 or \
        data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
@@ -2063,7 +2067,7 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
                 ext_addrs.append(Int(scratch[k].unsafe_ptr()))
             else:
                 ext_addrs.append(t.cols[outs[k]].view().addr + row0 * 8)
-        var ext_p = Int(UnsafePointer(to=ext_addrs)) if len(cols) > 0 else 0
+        var ext_p = Int(Pointer(to=ext_addrs)) if len(cols) > 0 else 0
         _decode_group(bases, ns, metas, ids, outs, widxs, True, cols, row0, t, ext=ext_p, ext_rel=True)
         _ = ext_addrs^
         var g_rows = metas[0].values if len(metas) > 0 else -1
@@ -2482,7 +2486,7 @@ def _dense_rows(var reps: _Bytes, var defs: _Bytes, dw: Int, nvals: Int, nd: _Ne
         if not _all_levels(defs, dw, nvals, nd.max_def):
             return 0
         var bits = List[UInt8](length=(nvals + 7) // 8, fill=0)         # bit i: value i goes on with its row
-        var b = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(bits.unsafe_ptr()))
+        var b = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(bits.unsafe_ptr()))
         _levels_to_bits(reps, nvals, b)
         var dim = known
         if dim == 0:
@@ -2498,7 +2502,7 @@ def _dense_rows(var reps: _Bytes, var defs: _Bytes, dw: Int, nvals: Int, nd: _Ne
         return 0
 
 
-def _dense_values(var c: _Bytes, nvals: Int, encoding: Int, dict: List[Int64], nd: _Nested, dst: UnsafePointer[Float32, MutAnyOrigin]) -> Bool:
+def _dense_values(var c: _Bytes, nvals: Int, encoding: Int, dict: List[Int64], nd: _Nested, dst: Pointer[Float32, MutAnyOrigin]) -> Bool:
     """A page's `nvals` floats into `dst`. False: one of them is wrong (`dst` holds anything)."""
     try:
         if nd.vtype == LV_F32 and encoding == ENC_PLAIN:
@@ -2506,7 +2510,7 @@ def _dense_values(var c: _Bytes, nvals: Int, encoding: Int, dict: List[Int64], n
             _ = external_call["memcpy", Int](Int(dst), c.base + c.pos, 4 * nvals)
             return True
         var raw = List[Int64](unsafe_uninit_length=nvals)
-        var rp = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(raw.unsafe_ptr()))
+        var rp = ptr_at[Pointer[Int64, MutAnyOrigin]](Int(raw.unsafe_ptr()))
         if encoding == ENC_PLAIN:
             c.need(8 * nvals)
             _ = external_call["memcpy", Int](Int(rp), c.base + c.pos, 8 * nvals)
@@ -2514,7 +2518,7 @@ def _dense_values(var c: _Bytes, nvals: Int, encoding: Int, dict: List[Int64], n
             _dict_into(c, nd.leaf, dict, nvals, rp)
         var ok = True
         if nd.vtype == LV_F32:
-            var out = UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=Int(dst))
+            var out = ptr_at[Pointer[Int32, MutAnyOrigin]](Int(dst))
             for i in range(nvals):
                 out[i] = rp[i].cast[DType.int32]()
         else:
@@ -2549,7 +2553,7 @@ def _dense_page(reps: _Bytes, defs: _Bytes, c: _Bytes, dw: Int, nvals: Int, enco
     if at + nvals > col.vecs.capacity():
         col.vecs.reserve(max(at + nvals, 2 * col.vecs.capacity()))
     col.vecs.resize(unsafe_uninit_length=at + nvals)
-    if not _dense_values(c.copy(), nvals, encoding, dict, nd, UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(col.vecs.unsafe_ptr() + at))):
+    if not _dense_values(c.copy(), nvals, encoding, dict, nd, ptr_at[Pointer[Float32, MutAnyOrigin]](Int(col.vecs.unsafe_ptr() + at))):
         col.vecs.resize(at, 0)
         return -1
     st.cur.clear()                                           # the last row stays open: the next page may go on with it
@@ -2560,7 +2564,7 @@ def _dense_page(reps: _Bytes, defs: _Bytes, c: _Bytes, dw: Int, nvals: Int, enco
     if n > 1:
         st.dim = dim
         var first = col.row_count()
-        var slots = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=col.begin_dense_i64(n - 1))
+        var slots = ptr_at[Pointer[Int64, MutAnyOrigin]](col.begin_dense_i64(n - 1))
         for i in range(n - 1):
             slots[i] = 0
         col.finish_dense_i64(first, n - 1)
@@ -3217,8 +3221,8 @@ struct _WordIndex(Movable):
         self.hashes = List[UInt64]()
         self.mask = 1023
 
-    def find(self, p: UnsafePointer[UInt8, MutAnyOrigin], n: Int, h: UInt64) -> Int:
-        var words = UnsafePointer[Column, MutAnyOrigin](unsafe_from_address=self.col)[].dict[].words.unsafe_ptr()
+    def find(self, p: Pointer[UInt8, MutAnyOrigin], n: Int, h: UInt64) -> Int:
+        var words = ptr_at[Pointer[Column, MutAnyOrigin]](self.col)[].dict[].words.unsafe_ptr()
         var i = Int(h) & self.mask
         while True:
             var code = Int(self.slots[i])
@@ -3254,11 +3258,11 @@ struct _WordIndex(Movable):
         self.slots[j] = Int32(code)
 
 
-def _hash_bytes(p: UnsafePointer[UInt8, MutAnyOrigin], n: Int) -> UInt64:
+def _hash_bytes(p: Pointer[UInt8, MutAnyOrigin], n: Int) -> UInt64:
     var h = UInt64(0x9E3779B97F4A7C15) ^ UInt64(n)
     var i = 0
     while i + 8 <= n:
-        h = (h ^ (p + i).bitcast[UInt64]().load[alignment=1]()) * UInt64(0xFF51AFD7ED558CCD)
+        h = (h ^ (p + i).unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()) * UInt64(0xFF51AFD7ED558CCD)
         h ^= h >> 32
         i += 8
     var tail: UInt64 = 0
@@ -3272,11 +3276,11 @@ def _hash_bytes(p: UnsafePointer[UInt8, MutAnyOrigin], n: Int) -> UInt64:
     return h
 
 
-def _get_bit(p: UnsafePointer[UInt8, MutAnyOrigin], i: Int) -> Bool:
+def _get_bit(p: Pointer[UInt8, MutAnyOrigin], i: Int) -> Bool:
     return (p[i >> 3] >> UInt8(i & 7)) & 1 == 1
 
 
-def _assign_bits(dst: UnsafePointer[UInt8, MutAnyOrigin], pos: Int, src: UnsafePointer[UInt8, MutAnyOrigin], nbits: Int):
+def _assign_bits(dst: Pointer[UInt8, MutAnyOrigin], pos: Int, src: Pointer[UInt8, MutAnyOrigin], nbits: Int):
     """dst bits [pos, pos + nbits) = src bits [0, nbits) (least significant bit first, both)."""
     var i = 0
     while i < nbits and (pos + i) & 7 != 0:
@@ -3303,7 +3307,7 @@ def _assign_bits(dst: UnsafePointer[UInt8, MutAnyOrigin], pos: Int, src: UnsafeP
         i += 1
 
 
-def _copy_bits(dst: UnsafePointer[UInt8, MutAnyOrigin], dpos: Int, src: UnsafePointer[UInt8, MutAnyOrigin], spos: Int, n: Int):
+def _copy_bits(dst: Pointer[UInt8, MutAnyOrigin], dpos: Int, src: Pointer[UInt8, MutAnyOrigin], spos: Int, n: Int):
     """dst bits [dpos, dpos + n) = src bits [spos, spos + n)."""
     var i = 0
     while i < n and (spos + i) & 7 != 0:
@@ -3317,7 +3321,7 @@ def _copy_bits(dst: UnsafePointer[UInt8, MutAnyOrigin], dpos: Int, src: UnsafePo
         _assign_bits(dst, dpos + i, src + ((spos + i) >> 3), n - i)
 
 
-def _set_ones(dst: UnsafePointer[UInt8, MutAnyOrigin], pos: Int, count: Int):
+def _set_ones(dst: Pointer[UInt8, MutAnyOrigin], pos: Int, count: Int):
     var i = 0
     while i < count and (pos + i) & 7 != 0:
         dst[(pos + i) >> 3] |= UInt8(1) << UInt8((pos + i) & 7)
@@ -3330,7 +3334,7 @@ def _set_ones(dst: UnsafePointer[UInt8, MutAnyOrigin], pos: Int, count: Int):
         i += 1
 
 
-def _count_bits(p: UnsafePointer[UInt8, MutAnyOrigin], nbits: Int) -> Int:
+def _count_bits(p: Pointer[UInt8, MutAnyOrigin], nbits: Int) -> Int:
     var n = 0
     var full = nbits >> 3
     for i in range(full):
@@ -3340,7 +3344,7 @@ def _count_bits(p: UnsafePointer[UInt8, MutAnyOrigin], nbits: Int) -> Int:
     return n
 
 
-def _levels_to_bits(mut c: _Bytes, count: Int, bits: UnsafePointer[UInt8, MutAnyOrigin]) raises:
+def _levels_to_bits(mut c: _Bytes, count: Int, bits: Pointer[UInt8, MutAnyOrigin]) raises:
     """`count` definition levels (RLE / bit-packed hybrid, width 1) into `bits`, already zero: bit i set = value i is
     present. A bit-packed run of 1-bit values is a run of bitmap bits; a repeated 1 sets a range."""
     var pos = 0
@@ -3352,7 +3356,7 @@ def _levels_to_bits(mut c: _Bytes, count: Int, bits: UnsafePointer[UInt8, MutAny
             var take = left if groups >= (left + 7) // 8 else groups * 8
             var nbytes = (take + 7) // 8
             c.need(nbytes)
-            _assign_bits(bits, pos, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos), take)
+            _assign_bits(bits, pos, ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos), take)
             c.pos += nbytes
             pos += take
         else:
@@ -3379,7 +3383,7 @@ def _identity(leaf: _Leaf) -> Bool:
     return not (_is_timestamp(leaf) and leaf.ts_unit != 3) and not (_is_unsigned(leaf) and leaf.logical != 5 and leaf.converted != CT_DECIMAL)
 
 
-def _note_miss(mut page: _Page, wp: UnsafePointer[UInt8, MutAnyOrigin], n: Int, h: UInt64) -> Int:
+def _note_miss(mut page: _Page, wp: Pointer[UInt8, MutAnyOrigin], n: Int, h: UInt64) -> Int:
     """A word the frozen index lacks, seen by a page decoded in parallel: one entry per distinct word of the page, in
     first-seen order. Returns the placeholder -1 - (its miss number) for the value."""
     if len(page.miss.slots) == 0:
@@ -3391,7 +3395,7 @@ def _note_miss(mut page: _Page, wp: UnsafePointer[UInt8, MutAnyOrigin], n: Int, 
         if m < 0:
             break
         if page.miss.h[m] == h and page.miss.n[m] == n:
-            var q = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=page.miss.at[m])
+            var q = ptr_at[Pointer[UInt8, MutAnyOrigin]](page.miss.at[m])
             var same = True
             for k in range(n):
                 if q[k] != wp[k]:
@@ -3418,68 +3422,68 @@ def _note_miss(mut page: _Page, wp: UnsafePointer[UInt8, MutAnyOrigin], n: Int, 
     return -1 - m
 
 
-def _plain_into(mut c: _Bytes, leaf: _Leaf, ctx: _Ctx, count: Int, dout: UnsafePointer[Int64, MutAnyOrigin], tbl: Int,
+def _plain_into(mut c: _Bytes, leaf: _Leaf, ctx: _Ctx, count: Int, dout: Pointer[Int64, MutAnyOrigin], tbl: Int,
                 store: Bool, pg: Int = 0) raises:
     """`count` PLAIN values to dout[0..count). `store` False (a dictionary build): TEXT words are added, nothing written."""
     if count < 0:
         raise Error("column `" + leaf.name + "`: a page has a negative value count (corrupt file)")
     if leaf.ptype == PT_BOOLEAN:
         c.need((count + 7) // 8)
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos)
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos)
         for i in range(count):
             dout[i] = Int64((p[i >> 3] >> UInt8(i & 7)) & 1)
         c.pos += (count + 7) // 8
     elif leaf.ptype == PT_INT32:
         if count > (c.n - c.pos) // 4:
             raise Error("a Parquet page ends early (corrupt file)")
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos).bitcast[Int32]()
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos).unsafe_bitcast[Int32]()
         if _identity(leaf):
             var i = 0
             while i + 4 <= count:
-                dout.store[width=4, alignment=1](i, (p + i).load[width=4, alignment=1]().cast[DType.int64]())
+                dout.unsafe_store[width=4, alignment=1](i, (p + i).unsafe_load[width=4, alignment=1]().cast[DType.int64]())
                 i += 4
             while i < count:
-                dout[i] = Int64((p + i).load[alignment=1]())
+                dout[i] = Int64((p + i).unsafe_load[alignment=1]())
                 i += 1
         else:
             for i in range(count):
-                dout[i] = _to_stored(leaf, Int64((p + i).load[alignment=1]()))
+                dout[i] = _to_stored(leaf, Int64((p + i).unsafe_load[alignment=1]()))
         c.pos += count * 4
     elif leaf.ptype == PT_INT64:
         if count > (c.n - c.pos) // 8:
             raise Error("a Parquet page ends early (corrupt file)")
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos).bitcast[Int64]()
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos).unsafe_bitcast[Int64]()
         if _identity(leaf):
             var i = 0
             while i + 4 <= count:
-                dout.store[width=4, alignment=1](i, (p + i).load[width=4, alignment=1]())
+                dout.unsafe_store[width=4, alignment=1](i, (p + i).unsafe_load[width=4, alignment=1]())
                 i += 4
             while i < count:
-                dout[i] = (p + i).load[alignment=1]()
+                dout[i] = (p + i).unsafe_load[alignment=1]()
                 i += 1
         else:
             for i in range(count):
-                dout[i] = _to_stored(leaf, (p + i).load[alignment=1]())
+                dout[i] = _to_stored(leaf, (p + i).unsafe_load[alignment=1]())
         c.pos += count * 8
     elif leaf.ptype == PT_DOUBLE:                         # float64 bits, stored as they are
         if count > (c.n - c.pos) // 8:
             raise Error("a Parquet page ends early (corrupt file)")
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos).bitcast[Int64]()
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos).unsafe_bitcast[Int64]()
         var i = 0
         while i + 4 <= count:
-            dout.store[width=4, alignment=1](i, (p + i).load[width=4, alignment=1]())
+            dout.unsafe_store[width=4, alignment=1](i, (p + i).unsafe_load[width=4, alignment=1]())
             i += 4
         while i < count:
-            dout[i] = (p + i).load[alignment=1]()
+            dout[i] = (p + i).unsafe_load[alignment=1]()
             i += 1
         c.pos += count * 8
     elif leaf.ptype == PT_FLOAT:                          # widened to float64 (exact), stored as its bits
         if count > (c.n - c.pos) // 4:
             raise Error("a Parquet page ends early (corrupt file)")
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos).bitcast[Float32]()
-        var q = UnsafePointer[Float64, MutAnyOrigin](unsafe_from_address=Int(dout))
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos).unsafe_bitcast[Float32]()
+        var q = ptr_at[Pointer[Float64, MutAnyOrigin]](Int(dout))
         for i in range(count):
-            q[i] = Float64((p + i).load[alignment=1]())
+            q[i] = Float64((p + i).unsafe_load[alignment=1]())
         c.pos += count * 4
     elif leaf.ptype == PT_BYTE_ARRAY:
         for i in range(count):
@@ -3487,20 +3491,20 @@ def _plain_into(mut c: _Bytes, leaf: _Leaf, ctx: _Ctx, count: Int, dout: UnsafeP
             c.need(n)
             if not _valid_utf8(c.base + c.pos, n):
                 raise Error("column `" + leaf.name + "`: a text value is not valid UTF-8")
-            var wp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos)
+            var wp = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos)
             c.pos += n
             var h = _hash_bytes(wp, n)
-            var wi = UnsafePointer[_WordIndex, MutAnyOrigin](unsafe_from_address=ctx.widx)
+            var wi = ptr_at[Pointer[_WordIndex, MutAnyOrigin]](ctx.widx)
             var code = wi[].find(wp, n, h)
             if code < 0:
                 if not ctx.add:
                     raise Error("column `" + leaf.name + "`: a word is missing from the file's dictionary (corrupt file)")
                 if pg != 0:                              # a page decoded in parallel: the index is frozen, note the miss;
-                    ref page = UnsafePointer[_Page, MutAnyOrigin](unsafe_from_address=pg)[]
+                    ref page = ptr_at[Pointer[_Page, MutAnyOrigin]](pg)[]
                     code = _note_miss(page, wp, n, h)    # its code comes later, in file order (-1 - miss number now)
                 else:
                     var s = String(unsafe_from_utf8=Span[UInt8, MutAnyOrigin](unsafe_ptr=wp, length=n))
-                    code = UnsafePointer[Table, MutAnyOrigin](unsafe_from_address=tbl)[].add_word(ctx.col, s)
+                    code = ptr_at[Pointer[Table, MutAnyOrigin]](tbl)[].add_word(ctx.col, s)
                     wi[].insert(h, code)
             if store:
                 dout[i] = Int64(code)
@@ -3511,9 +3515,9 @@ def _plain_into(mut c: _Bytes, leaf: _Leaf, ctx: _Ctx, count: Int, dout: UnsafeP
         if count > (c.n - c.pos) // w:
             raise Error("a Parquet page ends early (corrupt file)")
         if w >= 8:                                       # only the last 8 bytes survive an int64: one byte swap each
-            var q = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos + (w - 8))
+            var q = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos + (w - 8))
             for i in range(count):
-                dout[i] = byte_swap((q + i * w).bitcast[Int64]().load[alignment=1]())
+                dout[i] = byte_swap((q + i * w).unsafe_bitcast[Int64]().unsafe_load[alignment=1]())
             c.pos += count * w
         else:
             for i in range(count):
@@ -3526,7 +3530,7 @@ def _plain_into(mut c: _Bytes, leaf: _Leaf, ctx: _Ctx, count: Int, dout: UnsafeP
         raise Error("column `" + leaf.name + "`: its physical type cannot be read yet")
 
 
-def _dict_into(mut c: _Bytes, leaf: _Leaf, dict: List[Int64], count: Int, dout: UnsafePointer[Int64, MutAnyOrigin]) raises:
+def _dict_into(mut c: _Bytes, leaf: _Leaf, dict: List[Int64], count: Int, dout: Pointer[Int64, MutAnyOrigin]) raises:
     """`count` dictionary indices (a bit width, then the RLE / bit-packed hybrid) gathered through `dict` into dout."""
     var w = c.byte()
     if w > 64:
@@ -3534,8 +3538,8 @@ def _dict_into(mut c: _Bytes, leaf: _Leaf, dict: List[Int64], count: Int, dout: 
     _dict_runs(c, leaf, w, dict, count, dout, 0)
 
 
-def _bitpacked_run(mut c: _Bytes, leaf: _Leaf, w: Int, take: Int, d: UnsafePointer[Int64, MutAnyOrigin], dn: Int,
-                   dout: UnsafePointer[Int64, MutAnyOrigin]) raises:
+def _bitpacked_run(mut c: _Bytes, leaf: _Leaf, w: Int, take: Int, d: Pointer[Int64, MutAnyOrigin], dn: Int,
+                   dout: Pointer[Int64, MutAnyOrigin]) raises:
     """`take` bit-packed dictionary indices (width w) gathered through the dictionary d into dout."""
     if w == 0:
         if dn < 1:
@@ -3545,7 +3549,7 @@ def _bitpacked_run(mut c: _Bytes, leaf: _Leaf, w: Int, take: Int, d: UnsafePoint
     elif w <= 32:
         if take > ((c.n - c.pos) * 8) // w:
             raise Error("a Parquet page ends early (corrupt file)")
-        var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos)
+        var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos)
         var mask = (UInt64(1) << UInt64(w)) - 1
         var acc: UInt64 = 0
         var have = 0
@@ -3571,12 +3575,12 @@ def _bitpacked_run(mut c: _Bytes, leaf: _Leaf, w: Int, take: Int, d: UnsafePoint
             dout[i] = d[Int(idx[i])]
 
 
-def _dict_runs(mut c: _Bytes, leaf: _Leaf, w: Int, dict: List[Int64], count: Int, dout: UnsafePointer[Int64, MutAnyOrigin],
+def _dict_runs(mut c: _Bytes, leaf: _Leaf, w: Int, dict: List[Int64], count: Int, dout: Pointer[Int64, MutAnyOrigin],
                pending: Int, skip: Int = 0) raises:
     """`count` values of a dictionary-index page from the cursor, which is at a run header, or (`pending` > 0) inside a
     bit-packed run with `pending` groups of 8 values still to read (a slice that starts mid-run); the first `skip` values
     from there are read and dropped (a cut inside a run)."""
-    var d = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(dict.unsafe_ptr()))
+    var d = ptr_at[Pointer[Int64, MutAnyOrigin]](Int(dict.unsafe_ptr()))
     var dn = len(dict)
     var got = -skip                                      # negative while values are still being dropped
     var pend = pending
@@ -3589,7 +3593,7 @@ def _dict_runs(mut c: _Bytes, leaf: _Leaf, w: Int, dict: List[Int64], count: Int
             var take = left if groups >= (left + 7) // 8 else groups * 8
             if got < 0:                                  # decode, then keep only what follows the dropped values
                 var tmp = List[Int64](unsafe_uninit_length=take)
-                _bitpacked_run(c, leaf, w, take, d, dn, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(tmp.unsafe_ptr())))
+                _bitpacked_run(c, leaf, w, take, d, dn, ptr_at[Pointer[Int64, MutAnyOrigin]](Int(tmp.unsafe_ptr())))
                 for i in range(-got, min(take, count - got)):
                     dout[got + i] = tmp[i]
                 _ = tmp^
@@ -3615,7 +3619,7 @@ def _decode_dict_page(p: _Page, mut ctx: _Ctx, leaf: _Leaf, tbl: Int) raises:
     var owner = List[UInt8]()
     var c = _Bytes(_page_bytes(ctx.codec, p.addr, p.csize, p.usize, owner), p.usize)
     var d = List[Int64](unsafe_uninit_length=p.nvals)
-    _plain_into(c, leaf, ctx, p.nvals, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(d.unsafe_ptr())), tbl, True)
+    _plain_into(c, leaf, ctx, p.nvals, ptr_at[Pointer[Int64, MutAnyOrigin]](Int(d.unsafe_ptr())), tbl, True)
     ctx.dict = d^
     _ = owner^
 
@@ -3626,10 +3630,10 @@ def _open_page(mut p: _Page, ctx: _Ctx, leaf: _Leaf, mut owner: List[UInt8]) rai
     var c: _Bytes
     var present = p.nvals
     var nobits = List[UInt8](length=8, fill=0)
-    var bits_p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(nobits.unsafe_ptr()))
+    var bits_p = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(nobits.unsafe_ptr()))
     if ctx.optional:
         p.bits = List[UInt8](length=(p.nvals + 7) // 8 + 1, fill=0)
-        bits_p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr()))
+        bits_p = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr()))
     if p.v2:
         var lv = p.def_len
         if lv < 0 or lv > p.csize or lv > p.usize:
@@ -3671,15 +3675,15 @@ def _decode_page(mut p: _Page, ctx: _Ctx, leaf: _Leaf, dst: Int, tbl: Int) raise
     var c = _open_page(p, ctx, leaf, owner)
     var present = p.present
     var nobits = List[UInt8](length=8, fill=0)
-    var bits_p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr() if ctx.optional else nobits.unsafe_ptr()))
+    var bits_p = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr() if ctx.optional else nobits.unsafe_ptr()))
     var store = dst != 0
     if not store and not (p.encoding == ENC_PLAIN and leaf.ptype == PT_BYTE_ARRAY):
         # a words-only build (dst 0) only adds the words of PLAIN text; any other page would write through a null
         # pointer, so it is refused here, before a decoder can reach one
         raise Error("column `" + leaf.name + "`: only PLAIN text pages are read for their words (internal error)")
-    var dout = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst)
+    var dout = ptr_at[Pointer[Int64, MutAnyOrigin]](dst)
     if p.encoding == ENC_PLAIN:
-        _plain_into(c, leaf, ctx, present, dout, tbl, store, Int(UnsafePointer(to=p)) if p.defer else 0)
+        _plain_into(c, leaf, ctx, present, dout, tbl, store, Int(Pointer(to=p)) if p.defer else 0)
     elif p.encoding == ENC_RLE_DICTIONARY or p.encoding == ENC_PLAIN_DICTIONARY:
         _dict_into(c, leaf, ctx.dict, present, dout)
     elif p.encoding == ENC_DELTA_BINARY_PACKED and (leaf.ptype == PT_INT32 or leaf.ptype == PT_INT64):
@@ -3696,7 +3700,7 @@ def _decode_page(mut p: _Page, ctx: _Ctx, leaf: _Leaf, dst: Int, tbl: Int) raise
             raise Error("column `" + leaf.name + "` has a fixed length of " + String(w) + " bytes (corrupt file)")
         if present > (c.n - c.pos) // w:
             raise Error("a Parquet page ends early (corrupt file)")
-        var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos)
+        var src = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos)
         for i in range(present):
             var v: Int64 = -1 if src[i] >= 0x80 else 0
             for k in range(max(0, w - 8), w):                 # only the last 8 bytes survive an int64
@@ -3709,7 +3713,7 @@ def _decode_page(mut p: _Page, ctx: _Ctx, leaf: _Leaf, dst: Int, tbl: Int) raise
         var w = 4 if (leaf.ptype == PT_FLOAT or leaf.ptype == PT_INT32) else 8
         if present > (c.n - c.pos) // w:
             raise Error("a Parquet page ends early (corrupt file)")
-        var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=c.base + c.pos)
+        var src = ptr_at[Pointer[UInt8, MutAnyOrigin]](c.base + c.pos)
         for i in range(present):
             var v: UInt64 = 0
             for k in range(w):
@@ -3820,7 +3824,7 @@ def _prep_page(mut p: _Page, ctx: _Ctx, leaf: _Leaf, cut_rows: List[Int]) raises
         for r in cut_rows:
             vts.append(r)
     else:
-        var bits = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr()))
+        var bits = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr()))
         var seen = 0
         var done_rows = 0
         for r in cut_rows:
@@ -3872,7 +3876,7 @@ def _decode_slice(p: _Page, k: Int, ctx: _Ctx, leaf: _Leaf, dst: Int) raises:
     var r1 = p.sl.row[k + 1] if k + 1 < len(p.sl.row) else p.nvals
     var cnt = v1 - p.sl.v[k]
     var r0 = p.sl.row[k]
-    var dout = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=dst + r0 * 8)
+    var dout = ptr_at[Pointer[Int64, MutAnyOrigin]](dst + r0 * 8)
     var c = _Bytes(p.sl.base, p.sl.end)
     c.pos = p.sl.pos[k]
     if p.encoding == ENC_RLE_DICTIONARY or p.encoding == ENC_PLAIN_DICTIONARY:
@@ -3880,7 +3884,7 @@ def _decode_slice(p: _Page, k: Int, ctx: _Ctx, leaf: _Leaf, dst: Int) raises:
     else:
         _plain_into(c, leaf, ctx, cnt, dout, 0, True, 0)
     if r1 - r0 > cnt:
-        var bits = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr()))
+        var bits = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr()))
         var j = cnt - 1
         for row in range(r1 - r0 - 1, -1, -1):
             if _get_bit(bits, r0 + row):
@@ -3962,7 +3966,7 @@ def _walk_chunk(base: Int, n: Int, meta: _ChunkMeta, leaf: _Leaf, mut ctx: _Ctx,
                 var page = List[UInt8]()
                 var c = _Bytes(_page_bytes(meta.codec, base + body_at, csize, usize, page), usize)
                 ctx.dict = List[Int64](unsafe_uninit_length=nvals)
-                _plain_into(c, leaf, ctx, nvals, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Int(ctx.dict.unsafe_ptr())),
+                _plain_into(c, leaf, ctx, nvals, ptr_at[Pointer[Int64, MutAnyOrigin]](Int(ctx.dict.unsafe_ptr())),
                             tbl, True)
                 _ = page^
             else:                                        # a job of the first parallel round
@@ -4023,7 +4027,7 @@ def _dedupe_misses(mut pages: List[_Page], ctx: Int, total: Int):
     var pa = Int(pages.unsafe_ptr())
     var np = len(pages)
     def part(w: Int) {imm}:
-        var pg = Pointer[_Page, MutUntrackedOrigin](unsafe_from_address=pa)
+        var pg = ptr_at[Pointer[_Page, MutUntrackedOrigin]](pa)
         var size = 1024
         while size < 4 * (total // parts + 1):
             size *= 2
@@ -4044,8 +4048,8 @@ def _dedupe_misses(mut pages: List[_Page], ctx: Int, total: Int):
                     ref q = (pg + (r >> 32))[]
                     var qm = r & 0xFFFFFFFF
                     if q.miss.h[qm] == p.miss.h[m] and q.miss.n[qm] == p.miss.n[m]:
-                        var a = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=q.miss.at[qm])
-                        var b = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p.miss.at[m])
+                        var a = ptr_at[Pointer[UInt8, MutAnyOrigin]](q.miss.at[qm])
+                        var b = ptr_at[Pointer[UInt8, MutAnyOrigin]](p.miss.at[m])
                         var same = True
                         for k in range(p.miss.n[m]):
                             if a[k] != b[k]:
@@ -4089,7 +4093,7 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
     null counts."""
     if len(metas) == 0:
         return
-    var tbl = Int(UnsafePointer(to=t))
+    var tbl = Int(Pointer(to=t))
     var ctxs = List[_Ctx]()
     var pages = List[_Page]()
     var rows = -1
@@ -4125,7 +4129,7 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
     if not words_only:
         for k in range(len(out_cols)):
             if ext != 0:
-                ob[out_cols[k]] = UnsafePointer[List[Int], MutAnyOrigin](unsafe_from_address=ext)[][k]
+                ob[out_cols[k]] = ptr_at[Pointer[List[Int], MutAnyOrigin]](ext)[][k]
             else:
                 ob[out_cols[k]] = Int(t.cols[out_cols[k]].values.unsafe_ptr())
     var oba = Int(ob.unsafe_ptr())
@@ -4171,23 +4175,23 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
     if len(ja) > 0:
         var jaa = Int(ja.unsafe_ptr())
         def job_a(j: Int) {imm}:
-            ref p = (Pointer[_Page, MutUntrackedOrigin](unsafe_from_address=pa) + Pointer[Int, MutUntrackedOrigin](unsafe_from_address=jaa)[j])[]
+            ref p = (ptr_at[Pointer[_Page, MutUntrackedOrigin]](pa) + ptr_at[Pointer[Int, MutUntrackedOrigin]](jaa)[j])[]
             try:
                 if p.is_dict:
                     # (the dictionary is written into the chunk's `_Ctx`; the other jobs of this round take it as a plain
                     # parameter. With `ref ctx` parameters the write was lost: see docs/lessons.md)
-                    ref wctx = (Pointer[_Ctx, MutUntrackedOrigin](unsafe_from_address=ca) + p.ctx)[]
-                    ref wleaf = (Pointer[_Leaf, MutUntrackedOrigin](unsafe_from_address=la) + wctx.leaf)[]
+                    ref wctx = (ptr_at[Pointer[_Ctx, MutUntrackedOrigin]](ca) + p.ctx)[]
+                    ref wleaf = (ptr_at[Pointer[_Leaf, MutUntrackedOrigin]](la) + wctx.leaf)[]
                     _decode_dict_page(p, wctx, wleaf, tbl)
                 else:
-                    ref ctx = (Pointer[_Ctx, MutUntrackedOrigin](unsafe_from_address=ca) + p.ctx)[]
-                    ref leaf = (Pointer[_Leaf, MutUntrackedOrigin](unsafe_from_address=la) + ctx.leaf)[]
-                    ref col = (Pointer[Column, MutUntrackedOrigin](unsafe_from_address=cola) + ctx.col)[]
+                    ref ctx = (ptr_at[Pointer[_Ctx, MutUntrackedOrigin]](ca) + p.ctx)[]
+                    ref leaf = (ptr_at[Pointer[_Leaf, MutUntrackedOrigin]](la) + ctx.leaf)[]
+                    ref col = (ptr_at[Pointer[Column, MutUntrackedOrigin]](cola) + ctx.col)[]
                     if p.split:
                         _prep_page(p, ctx, leaf, _step_cuts(p.nvals))
                     else:
                         var p_off = (p.row - ctx.row0) if ext_rel else p.row
-                        _decode_page(p, ctx, leaf, 0 if words_only else Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8, tbl)
+                        _decode_page(p, ctx, leaf, 0 if words_only else ptr_at[Pointer[Int, MutUntrackedOrigin]](oba)[ctx.col] + p_off * 8, tbl)
             except e:
                 p.err = String(e)
         if len(ja) == 1 or workers == 1:
@@ -4205,17 +4209,17 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
         var jba = Int(jb.unsafe_ptr())
         var kba = Int(kb.unsafe_ptr())
         def job_b(j: Int) {imm}:
-            ref p = (Pointer[_Page, MutUntrackedOrigin](unsafe_from_address=pa) + Pointer[Int, MutUntrackedOrigin](unsafe_from_address=jba)[j])[]
-            var k = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=kba)[j]
-            ref ctx = (Pointer[_Ctx, MutUntrackedOrigin](unsafe_from_address=ca) + p.ctx)[]
-            ref leaf = (Pointer[_Leaf, MutUntrackedOrigin](unsafe_from_address=la) + ctx.leaf)[]
-            ref col = (Pointer[Column, MutUntrackedOrigin](unsafe_from_address=cola) + ctx.col)[]
+            ref p = (ptr_at[Pointer[_Page, MutUntrackedOrigin]](pa) + ptr_at[Pointer[Int, MutUntrackedOrigin]](jba)[j])[]
+            var k = ptr_at[Pointer[Int, MutUntrackedOrigin]](kba)[j]
+            ref ctx = (ptr_at[Pointer[_Ctx, MutUntrackedOrigin]](ca) + p.ctx)[]
+            ref leaf = (ptr_at[Pointer[_Leaf, MutUntrackedOrigin]](la) + ctx.leaf)[]
+            ref col = (ptr_at[Pointer[Column, MutUntrackedOrigin]](cola) + ctx.col)[]
             try:
                 var p_off = (p.row - ctx.row0) if ext_rel else p.row
                 if k < 0:
-                    _decode_page(p, ctx, leaf, Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8, tbl)
+                    _decode_page(p, ctx, leaf, ptr_at[Pointer[Int, MutUntrackedOrigin]](oba)[ctx.col] + p_off * 8, tbl)
                 else:
-                    _decode_slice(p, k, ctx, leaf, Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8)
+                    _decode_slice(p, k, ctx, leaf, ptr_at[Pointer[Int, MutUntrackedOrigin]](oba)[ctx.col] + p_off * 8)
             except e:
                 if k < 0:
                     p.err = String(e)
@@ -4254,7 +4258,7 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
     for i in range(len(pages)):
         if len(pages[i].miss.at) > 0:
             ref ctx = ctxs[pages[i].ctx]
-            var wi = UnsafePointer[_WordIndex, MutAnyOrigin](unsafe_from_address=ctx.widx)
+            var wi = ptr_at[Pointer[_WordIndex, MutAnyOrigin]](ctx.widx)
             var deduped = len(pages[i].miss.canon) > 0
             for m in range(len(pages[i].miss.at)):
                 var code = -1
@@ -4264,10 +4268,10 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
                         pages[i].miss.code.append(pages[r >> 32].miss.code[r & 0xFFFFFFFF])
                         continue
                 else:
-                    code = wi[].find(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pages[i].miss.at[m]),
+                    code = wi[].find(ptr_at[Pointer[UInt8, MutAnyOrigin]](pages[i].miss.at[m]),
                                      pages[i].miss.n[m], pages[i].miss.h[m])
                 if code < 0:
-                    var wp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=pages[i].miss.at[m])
+                    var wp = ptr_at[Pointer[UInt8, MutAnyOrigin]](pages[i].miss.at[m])
                     var w = String(unsafe_from_utf8=Span[UInt8, MutAnyOrigin](unsafe_ptr=wp, length=pages[i].miss.n[m]))
                     code = t.add_word(ctx.col, w)
                     wi[].insert(pages[i].miss.h[m], code)
@@ -4278,13 +4282,13 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
     if len(fixes) > 0:
         var fa = Int(fixes.unsafe_ptr())
         def fill(j: Int) {imm}:
-            var page = Pointer[_Page, MutUntrackedOrigin](unsafe_from_address=pa)
-            ref p = (page + Pointer[Int, MutUntrackedOrigin](unsafe_from_address=fa)[j])[]
-            ref ctx = (Pointer[_Ctx, MutUntrackedOrigin](unsafe_from_address=ca) + p.ctx)[]
-            ref col = (Pointer[Column, MutUntrackedOrigin](unsafe_from_address=cola) + ctx.col)[]
+            var page = ptr_at[Pointer[_Page, MutUntrackedOrigin]](pa)
+            ref p = (page + ptr_at[Pointer[Int, MutUntrackedOrigin]](fa)[j])[]
+            ref ctx = (ptr_at[Pointer[_Ctx, MutUntrackedOrigin]](ca) + p.ctx)[]
+            ref col = (ptr_at[Pointer[Column, MutUntrackedOrigin]](cola) + ctx.col)[]
             var p_off = (p.row - ctx.row0) if ext_rel else p.row
-            var dst = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=Pointer[Int, MutUntrackedOrigin](unsafe_from_address=oba)[ctx.col] + p_off * 8)
-            var codes = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(p.miss.code.unsafe_ptr()))
+            var dst = ptr_at[Pointer[Int64, MutAnyOrigin]](ptr_at[Pointer[Int, MutUntrackedOrigin]](oba)[ctx.col] + p_off * 8)
+            var codes = ptr_at[Pointer[Int, MutAnyOrigin]](Int(p.miss.code.unsafe_ptr()))
             for r in range(p.nvals):
                 var v = dst[r]
                 if v < 0:
@@ -4307,8 +4311,8 @@ def _decode_group(bases: List[Int], ns: List[Int], metas: List[_ChunkMeta], leaf
                 col.validity = List[UInt8](length=need_bytes, fill=0xFF)
             elif len(col.validity) < need_bytes:
                 col.validity.resize(need_bytes, 0xFF)
-            _assign_bits(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(col.validity.unsafe_ptr())), p.row,
-                         UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr())), p.nvals)
+            _assign_bits(ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(col.validity.unsafe_ptr())), p.row,
+                         ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr())), p.nvals)
     if ext != 0:
         for k in range(len(out_cols)):                  # keep existing validity bitmaps extended over null-free row groups
             ref col = t.cols[out_cols[k]]
@@ -4332,7 +4336,7 @@ def _open_file(path: String) raises -> FileHandle:
 
 
 def _file_size(file: FileHandle, path: String) raises -> Int:
-    var size = external_call["lseek", Int](file._get_raw_fd(), Int(0), Int32(2))
+    var size = external_call["lseek", Int](fd_of(file), Int(0), Int32(2))
     if size < 0:
         raise Error("couldn't read `" + path + "`: not a regular file")
     return size
@@ -4400,7 +4404,7 @@ struct _ScanInfo(Movable):
 
     def check_unchanged(self) raises:
         """A truncated or resized file: refuse before mapping pages that may be gone (a same-size rewrite is not seen)."""
-        if external_call["lseek", Int](self.file._get_raw_fd(), Int(0), Int32(2)) != self.size:
+        if external_call["lseek", Int](fd_of(self.file), Int(0), Int32(2)) != self.size:
             raise Error("the file changed since it was opened (`" + self.path + "`)")
 
 
@@ -4532,7 +4536,7 @@ struct ParquetScan(Copyable, Movable):
 
     def scan_identity(self) -> Int:
         """Stable identity of this scan's shared `_ScanInfo` while any handle lives."""
-        return Int(UnsafePointer(to=self._info[]))
+        return Int(Pointer(to=self._info[]))
 
     def check_unchanged(self) raises:
         """Verifies the underlying file size has not changed since open."""
@@ -4553,7 +4557,7 @@ struct ParquetScan(Copyable, Movable):
             return COL_DT_F64
         if k == VECTOR or self._info[].is_csv:
             return COL_DT_I64
-        var cp = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(self._info[].compact_dt_cache.unsafe_ptr()) + 4 * c)
+        var cp = ptr_at[Pointer[Int32, MutUntrackedOrigin]](Int(self._info[].compact_dt_cache.unsafe_ptr()) + 4 * c)
         var cached = Atomic[Scalar[DType.int32]].load(cp)
         if cached >= 0:
             return cached
@@ -4658,14 +4662,14 @@ struct ParquetScan(Copyable, Movable):
 
     def dictionary_loaded(self, c: Int) -> Bool:
         """Whether column `c`'s file-wide dictionary has been built (it is built on first use)."""
-        return Atomic[Scalar[DType.int64]].load(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._info[].loaded.unsafe_ptr())) + c) != 0
+        return Atomic[Scalar[DType.int64]].load(ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(self._info[].loaded.unsafe_ptr())) + c) != 0
 
     def ensure_words(self, c: Int) raises:
         """Builds TEXT column `c`'s file-wide dictionary (once)."""
         if self.schema.kind(c) != TEXT or self.dictionary_loaded(c):
             return
         # F-175: a background job and its caller may ask for the same dictionary at once: one builds it, the other waits for it
-        var lock = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(self._info[].build_lock.unsafe_ptr()))
+        var lock = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(self._info[].build_lock.unsafe_ptr()))
         while True:
             var free = Int64(0)
             if Atomic[Scalar[DType.int64]].compare_exchange(lock, free, 1):
@@ -4675,25 +4679,25 @@ struct ParquetScan(Copyable, Movable):
         try:
             # F-200: the state the lock guards (`dicts`, `widx`) is reached through a pointer made after the lock is taken, not through a
             # `ref` the compiler may treat as nobody else's (the F-199 lesson, as in viewcache.mojo / job.mojo)
-            ref info = Pointer[_ScanInfo, MutAnyOrigin](unsafe_from_address=Int(UnsafePointer(to=self._info[])))[]
-            if Atomic[Scalar[DType.int64]].load(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(info.loaded.unsafe_ptr())) + c) == 0:
+            ref info = ptr_at[Pointer[_ScanInfo, MutAnyOrigin]](Int(Pointer(to=self._info[])))[]
+            if Atomic[Scalar[DType.int64]].load(ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(info.loaded.unsafe_ptr())) + c) == 0:
                 info.check_unchanged()
                 info.widx[c].col = Int(info.dicts.cols.unsafe_ptr() + c)
                 if info.is_csv:
                     var want = List[Bool](length=len(info.leaves), fill=False)
                     want[c] = True
                     for g in range(len(info.groups)):
-                        var sink = csv_parse_group(info.csv, info.file._get_raw_fd(), info.path, g, want, True)
+                        var sink = csv_parse_group(info.csv, fd_of(info.file), info.path, g, want, True)
                         for w in range(len(sink.cols[c].words.starts)):
                             _ = info.dicts.add_word(c, sink.cols[c].words.word(w))
                 else:
                     for g in range(len(info.groups)):
                         var maps = List[_Mapped]()
-                        var src = _chunk_source(info.file._get_raw_fd(), info.size, info.path, info.groups[g][c], info.leaves[c], maps)
+                        var src = _chunk_source(fd_of(info.file), info.size, info.path, info.groups[g][c], info.leaves[c], maps)
                         _decode_group([src[0]], [src[1]], [info.groups[g][c].copy()], [c], [c], [Int(info.widx.unsafe_ptr() + c)], True,
                                       info.leaves, 0, info.dicts, words_only=True)
                         _ = maps^
-                Atomic[Scalar[DType.int64]].store(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(info.loaded.unsafe_ptr())) + c, 1)
+                Atomic[Scalar[DType.int64]].store(ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(info.loaded.unsafe_ptr())) + c, 1)
         except e:
             Atomic[Scalar[DType.int64]].store(lock, 0)
             raise e^
@@ -4731,7 +4735,7 @@ struct ParquetScan(Copyable, Movable):
     def read_group_into(self, g: Int, cols: List[Int], dest: List[Int]) raises -> Table:
         """`read_group`, the values written to the addresses in `dest` (one buffer of `group_rows(g)` Int64 per column
         read, the caller's, e.g. pinned memory) instead of into the table, which keeps only validity and null counts."""
-        return self._read(g, cols, Int(UnsafePointer(to=dest)))
+        return self._read(g, cols, Int(Pointer(to=dest)))
 
     def _read(self, g: Int, cols: List[Int], ext: Int) raises -> Table:
         for c in cols:
@@ -4742,7 +4746,7 @@ struct ParquetScan(Copyable, Movable):
             var want = List[Bool](length=len(info.leaves), fill=False)
             for c in cols:
                 want[c] = True
-            var sink = csv_parse_group(info.csv, info.file._get_raw_fd(), info.path, g, want, True)
+            var sink = csv_parse_group(info.csv, fd_of(info.file), info.path, g, want, True)
             return csv_table(sink, cols, self.schema, info.dicts, ext)
         var t = Table.empty()
         var maps = List[_Mapped]()
@@ -4766,7 +4770,7 @@ struct ParquetScan(Copyable, Movable):
                     bases.append(info.file_map.data)
                     ns.append(lo + cm.size)
             else:
-                var src = _chunk_source(info.file._get_raw_fd(), info.size, info.path, info.groups[g][c], info.leaves[c], maps)
+                var src = _chunk_source(fd_of(info.file), info.size, info.path, info.groups[g][c], info.leaves[c], maps)
                 bases.append(src[0])
                 ns.append(src[1])
             metas.append(info.groups[g][c].copy())
@@ -4842,7 +4846,7 @@ def _open_plan(scan: ParquetScan, g: Int, cols: List[Int]) raises -> _GroupPlan:
     for k in range(len(cols)):
         var c = cols[k]
         ref meta = info.groups[g][c]
-        var src = _chunk_source(info.file._get_raw_fd(), info.size, info.path, meta, info.leaves[c], maps)
+        var src = _chunk_source(fd_of(info.file), info.size, info.path, meta, info.leaves[c], maps)
         plan.ctxs.append(_Ctx(c, k, meta.codec, info.leaves[c].repetition == OPTIONAL,
                               Int(info.widx.unsafe_ptr() + c) if scan.schema.kind(c) == TEXT else 0, False, List[Int64](), 0, False))
         if rows < 0:
@@ -4894,7 +4898,7 @@ struct _GroupReader(Movable):
     var stop: Int                    # and the end of the range
 
     def __init__(out self, plan: _GroupPlan, r0: Int, r1: Int, block: Int):
-        self.plan = Int(UnsafePointer(to=plan))
+        self.plan = Int(Pointer(to=plan))
         self.scan = plan.scan.copy()
         self.cols = plan.cols.copy()
         self.pages = plan.pages.copy()
@@ -4915,7 +4919,7 @@ struct _GroupReader(Movable):
         var b0 = self.at
         var b1 = min(self.stop, b0 + self.block)
         ref info = self.scan._info[]
-        ref plan = UnsafePointer[_GroupPlan, MutAnyOrigin](unsafe_from_address=self.plan)[]
+        ref plan = ptr_at[Pointer[_GroupPlan, MutAnyOrigin]](self.plan)[]
         if info.is_csv:
             for k in range(len(self.cols)):
                 ref col = t.cols[k]
@@ -4926,8 +4930,8 @@ struct _GroupReader(Movable):
                 if len(src.validity) > 0:
                     col.validity.clear()
                     col.validity.resize((self.block + 7) // 8, 0xFF)
-                    var vptr = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(col.validity.unsafe_ptr()))
-                    _copy_bits(vptr, 0, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(src.validity.unsafe_ptr())), b0, b1 - b0)
+                    var vptr = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(col.validity.unsafe_ptr()))
+                    _copy_bits(vptr, 0, ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(src.validity.unsafe_ptr())), b0, b1 - b0)
                     for j in range(b0, b1):
                         if src.is_null(j):
                             nulls += 1
@@ -4943,7 +4947,7 @@ struct _GroupReader(Movable):
             if ctx.optional:
                 col.validity.clear()
                 col.validity.resize((self.block + 7) // 8, 0xFF)
-            var vptr = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(col.validity.unsafe_ptr()))
+            var vptr = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(col.validity.unsafe_ptr()))
             var base = Int(col.values.unsafe_ptr())
             var nulls = 0
             var ci = self.cur[k]
@@ -4955,7 +4959,7 @@ struct _GroupReader(Movable):
                     ci += 1
                     continue
                 if p.csize > 0 and self.page_maps[self.of_col[k][ci]].span == 0:      # first block of the page: map its bytes
-                    self.page_maps[self.of_col[k][ci]] = _Mapped(info.file._get_raw_fd(), p.foff, p.csize, info.path)
+                    self.page_maps[self.of_col[k][ci]] = _Mapped(fd_of(info.file), p.foff, p.csize, info.path)
                     p.addr = self.page_maps[self.of_col[k][ci]].data
                 if p.whole:
                     if len(p.values) == 0:               # first block of this page: decode all of it
@@ -4966,7 +4970,7 @@ struct _GroupReader(Movable):
                     for j in range(a0, a1):
                         col.values[p.row + j - b0] = p.values[j]
                     if p.nulls > 0:
-                        var bp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr()))
+                        var bp = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr()))
                         _copy_bits(vptr, p.row + a0 - b0, bp, a0, a1 - a0)
                         for j in range(a0, a1):
                             if not _get_bit(bp, j):
@@ -4997,7 +5001,7 @@ struct _GroupReader(Movable):
                 var cnt = (p.sl.v[sidx + 1] if sidx + 1 < len(p.sl.v) else p.present) - p.sl.v[sidx]
                 if r1 - r0 > cnt:
                     nulls += r1 - r0 - cnt
-                    _copy_bits(vptr, p.row + r0 - b0, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(p.bits.unsafe_ptr())),
+                    _copy_bits(vptr, p.row + r0 - b0, ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(p.bits.unsafe_ptr())),
                                r0, r1 - r0)
                     _ = len(p.bits)                      # F-231g: alive through the copy (replaced below: else freed first)
                 p.sl.next = sidx + 1
@@ -5021,13 +5025,13 @@ def scan_parquet(path: String) raises -> ParquetScan:
     memory of a query over it is one row group's columns (plus the dictionaries of the TEXT columns it reads)."""
     var file = _open_file(path)
     var size = _file_size(file, path)
-    var fd = file._get_raw_fd()
+    var fd = fd_of(file)
     if size < 12:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
     var head = _Mapped(fd, 0, 4, path)
     var tail = _Mapped(fd, size - 8, 8, path)
-    var hp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=head.data)
-    var tp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=tail.data)
+    var hp = ptr_at[Pointer[UInt8, MutAnyOrigin]](head.data)
+    var tp = ptr_at[Pointer[UInt8, MutAnyOrigin]](tail.data)
     if hp[0] != 0x50 or hp[1] != 0x41 or hp[2] != 0x52 or hp[3] != 0x31 or \
        tp[4] != 0x50 or tp[5] != 0x41 or tp[6] != 0x52 or tp[7] != 0x31:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
@@ -5056,7 +5060,7 @@ def scan_parquet(path: String) raises -> ParquetScan:
     var info = _ScanInfo(path, file^, size, cols^, groups^, rows_of^, footer.omx.copy(), dicts^)
     if size > 0:
         try:
-            info.file_map = _Mapped(info.file._get_raw_fd(), 0, size, path)
+            info.file_map = _Mapped(fd_of(info.file), 0, size, path)
         except:
             pass
     info.extra = footer.extra.copy()
@@ -5079,7 +5083,7 @@ def scan_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
     over the file that finds its row groups and fills `scan.csv_report()`, no column data kept. A query, `Catalog.add_scan`, `Frame(scan)`
     and `save` then work as on a Parquet scan, one row group (`options.group_rows` rows) at a time. `job` (F-175): see `scan_csv_job`."""
     var file = _open_file(path)
-    var fd = file._get_raw_fd()
+    var fd = fd_of(file)
     var one = List[UInt8](length=1, fill=0)
     var got = external_call["read", Int](fd, one.unsafe_ptr(), Int(1))
     _ = one^

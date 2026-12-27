@@ -23,9 +23,10 @@ What it does, the reference's pipeline (`omx_embeddinggemma.embedding.embed` bef
      dataset's `repo`).
 The model never lives here (ADR 0001): the engine calls a function table and keeps the rows.
 """
+from ..addr import ptr_at
 from std.collections import Dict
 from std.ffi import external_call
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -47,7 +48,7 @@ comptime _MESSAGE_MAX = 4096
 
 # embed_frames(void *self, const omx_frames_view *frames, float *out): out a typed pointer (docs/lessons.md: an Int out-parameter
 # hides the plugin's writes from the compiler)
-comptime _EmbedFn = def(Int, UnsafePointer[Int64, MutAnyOrigin], UnsafePointer[Float32, MutAnyOrigin]) thin abi("C") -> Int32
+comptime _EmbedFn = def(Int, Pointer[Int64, MutAnyOrigin], Pointer[Float32, MutAnyOrigin]) thin abi("C") -> Int32
 comptime _ErrFn = def(Int) thin abi("C") -> Int
 
 
@@ -108,16 +109,16 @@ def _who(e: PluginEntry) -> String:
 
 def _plugin_message(addr: Int) -> String:
     """The plugin's last_error(self), copied at once (at most 4,096 bytes, non-printable bytes as `?`); "" without one."""
-    var fn_addr = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=addr + _OFF_LAST_ERROR)[])
+    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](addr + _OFF_LAST_ERROR)[])
     if fn_addr == 0:
         return String()
-    var self_ = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=addr + _OFF_SELF)[])
-    var f = UnsafePointer(to=fn_addr).bitcast[_ErrFn]()[]   # lifetime: ok (read at once)
+    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](addr + _OFF_SELF)[])
+    var f = Pointer(to=fn_addr).unsafe_bitcast[_ErrFn]()[]   # lifetime: ok (read at once)
     var p = f(self_)
     if p == 0:
         return String()
     var n = external_call["strnlen", Int](p, _MESSAGE_MAX)
-    var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     var out = List[UInt8](capacity=n)
     for i in range(n):
         var c = b[i]
@@ -201,10 +202,10 @@ def _wants_device(e: PluginEntry, device: Int, gpu: Bool) raises -> Bool:
 def check_rows(e: PluginEntry, rows_addr: Int, n: Int, first_row: Int) raises:
     """The checks of step 5 over a batch's output buffer (n * dim floats, then n * dim guard floats)."""
     var dim = e.dim
-    var rows = UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=rows_addr)
-    var guard = UnsafePointer[UInt32, MutAnyOrigin](unsafe_from_address=rows_addr)
+    var rows = ptr_at[Pointer[Float32, MutAnyOrigin]](rows_addr)
+    var past = ptr_at[Pointer[UInt32, MutAnyOrigin]](rows_addr)
     for i in range(n * dim, 2 * n * dim):
-        if guard[i] != _GUARD_BITS:
+        if past[i] != _GUARD_BITS:
             raise fail(OMX_E_PLUGIN, _who(e) + ": embed_frames wrote past the " + String(n) + " x " + String(dim) +
                        " floats of its output (it declares dim " + String(dim) + "; its rows are wider)",
                        hint="info.dim must be the width of every row embed_frames writes")
@@ -224,15 +225,15 @@ def check_rows(e: PluginEntry, rows_addr: Int, n: Int, first_row: Int) raises:
 
 def _call_plugin(e: PluginEntry, view: Int, rows: Int) raises:
     var a = e.addr
-    var self_ = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a + _OFF_SELF)[])
-    var fn_addr = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a + _OFF_EMBED_FRAMES)[])
-    var f = UnsafePointer(to=fn_addr).bitcast[_EmbedFn]()[]   # lifetime: ok (read at once)
+    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a + _OFF_SELF)[])
+    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a + _OFF_EMBED_FRAMES)[])
+    var f = Pointer(to=fn_addr).unsafe_bitcast[_EmbedFn]()[]   # lifetime: ok (read at once)
     var st: Int32
     var msg = String()
     with gpu_turn_down():                                 # the plugin's own code runs: other threads may use a Mac's GPU meanwhile (F-280)
         var token = plugin_call_begin(a)                 # the registry's per-plugin guard (F-238): one thread at a time unless
-        st = f(self_, UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=view),       # OMX_CAP_THREAD_SAFE (the decoders use it too)
-               UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=rows))
+        st = f(self_, ptr_at[Pointer[Int64, MutAnyOrigin]](view),       # OMX_CAP_THREAD_SAFE (the decoders use it too)
+               ptr_at[Pointer[Float32, MutAnyOrigin]](rows))
         if st != 0:
             msg = _plugin_message(a)                      # inside the guard: the message is the call's
         plugin_call_end(token)
@@ -242,7 +243,7 @@ def _call_plugin(e: PluginEntry, view: Int, rows: Int) raises:
                    (msg if msg.byte_length() > 0 else String("(the plugin gives no message)")))
 
 
-def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceContext, mut into: MomentIndex) raises -> EmbedStats:
+def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceContext[], mut into: MomentIndex) raises -> EmbedStats:
     """Embeds the dataset's moments with the registered embedder descriptor `plugin` and adds them to `into` (see the module's
     docstring). `into` must record the same model (OMX_E_MISMATCH otherwise); an empty one that records none takes the plugin's."""
     var t_start = perf_counter_ns()
@@ -343,7 +344,7 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
             var nan = Float32(0.0) / Float32(0.0)
             for i in range(n * dim):
                 out[i] = nan
-            var g = out.bitcast[UInt32]()
+            var g = out.unsafe_bitcast[UInt32]()
             for i in range(n * dim, 2 * n * dim):
                 g[i] = _GUARD_BITS
             a = perf_counter_ns()
@@ -354,26 +355,26 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
                 # 5: its rows
                 check_rows(e, Int(out), n, i0)
             except err:
-                out.free()
-                host.free()
+                out.unsafe_free()
+                host.unsafe_free()
                 raise err^
             for i in range(n * dim):
                 vectors[i0 * dim + i] = out[i]
-            out.free()
-            host.free()
+            out.unsafe_free()
+            host.unsafe_free()
             _ = buf^                                      # freed after the plugin returned (it read the frames inside the call)
             i0 += n
     except err:
-        view.free()
+        view.unsafe_free()
         raise err^
-    view.free()
+    view.unsafe_free()
     # 6: the rows, all or none (the index unchanged on any error above)
     var before = into.info.copy()
     if adopt:
         into.info = info.copy()
     if n_all > 0:
         try:
-            into.add(ds, name, eps, ts, UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(vectors.unsafe_ptr())))
+            into.add(ds, name, eps, ts, ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(vectors.unsafe_ptr())))
         except err:
             into.info = before^
             raise err^
@@ -382,7 +383,7 @@ def embed_into(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceCont
                       Float64(perf_counter_ns() - t_start) / 1e9, on_device)
 
 
-def embed(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceContext) raises -> MomentIndex:
+def embed(mut ds: Dataset, plugin: Int, opts: EmbedOptions, ctx: DeviceContext[]) raises -> MomentIndex:
     """A new index of the dataset's moments embedded by the registered embedder descriptor `plugin` (it records the embedder)."""
     var e = plugin_entry(plugin, KIND_EMBEDDER)
     var idx = MomentIndex(embedder_info(e))

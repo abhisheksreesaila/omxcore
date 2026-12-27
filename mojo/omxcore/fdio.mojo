@@ -2,8 +2,18 @@
 file.mojo write() syscall failed`) and does not finish a short one, so a file the engine or `mx` must not leave cut goes through
 `write_all` (every byte written or the errno of the write that failed, EINTR retried) and `sync_fd` (fsync: an error the file system
 reports only at the end, NFS or a full thin volume)."""
+from .addr import ptr_at
 from std.ffi import external_call, get_errno
-from std.sys import CompilationTarget
+from std.memory import Pointer
+from std.sys import CompilationTarget, size_of
+
+
+def fd_of(f: FileHandle) -> Int:
+    """The descriptor `f` holds, as the number libc calls take. `f` must stay open while it is used: close it explicitly after."""
+    var raw = f._get_raw_fd()                            # (RawFileDescriptor holds one C int and gives no way to read it: Mojo 1.3)
+    comptime assert size_of[type_of(raw)]() == 4, "RawFileDescriptor is no longer one C int"
+    return Int(Pointer(to=raw).unsafe_bitcast[Int32]()[])    # lifetime: ok (copied out at once)
+
 
 comptime _EINTR = 4
 comptime _ENOSPC = 28
@@ -50,7 +60,7 @@ def write_all(fd: Int, addr: Int, count: Int) -> Int:
     nothing is the device being full: ENOSPC). The caller keeps the bytes alive for the call."""
     var done = 0
     while done < count:
-        var n = external_call["write", Int](fd, UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr + done), count - done)
+        var n = external_call["write", Int](fd, ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + done), count - done)
         if n < 0:
             var err = last_errno()
             if err == _EINTR:

@@ -86,14 +86,14 @@ def c_snappy(src: List[UInt8]) raises -> List[UInt8]:
     var cap = external_call["snappy_max_compressed_length", Int](len(src))
     var out = List[UInt8](length=cap + 1, fill=0)
     var n = cap
-    expect(external_call["snappy_compress", Int32](src.unsafe_ptr(), len(src), out.unsafe_ptr(), UnsafePointer(to=n)) == 0, "libsnappy compresses")
+    expect(external_call["snappy_compress", Int32](src.unsafe_ptr(), len(src), out.unsafe_ptr(), Pointer(to=n)) == 0, "libsnappy compresses")
     return List[UInt8](out[:n])
 
 
 def c_unsnappy(src: List[UInt8], n: Int) raises -> List[UInt8]:
     var out = List[UInt8](length=n + 1, fill=0)
     var got = n
-    var rc = external_call["snappy_uncompress", Int32](src.unsafe_ptr(), len(src), out.unsafe_ptr(), UnsafePointer(to=got))
+    var rc = external_call["snappy_uncompress", Int32](src.unsafe_ptr(), len(src), out.unsafe_ptr(), Pointer(to=got))
     expect(rc == 0 and got == n, "libsnappy decodes a page of the Mojo encoder")
     return out^
 

@@ -8,6 +8,7 @@ Bounded by bytes: when the results kept pass `budget`, the least recently used g
 copy of it (a query's working copy, a background job's) share one cache, so the table is guarded by a spin lock, held only while the lists change (never
 while a view runs). `runs` counts the views that really ran and `hits` the reads served from here: tests count those, not time.
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
@@ -83,16 +84,16 @@ struct ResultCache(Movable):
         self.lock = Int(l)
 
     def __del__(deinit self):
-        var st = Pointer[_CacheState, MutAnyOrigin](unsafe_from_address=self.state)
-        _ = st.take_pointee()
-        st.free()
-        Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.lock).free()
+        var st = ptr_at[Pointer[_CacheState, MutAnyOrigin]](self.state)
+        _ = st.unsafe_take_pointee()
+        st.unsafe_free()
+        ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.lock).unsafe_free()
 
     def _state(self) -> Pointer[_CacheState, MutAnyOrigin]:
-        return Pointer[_CacheState, MutAnyOrigin](unsafe_from_address=self.state)
+        return ptr_at[Pointer[_CacheState, MutAnyOrigin]](self.state)
 
     def acquire(self):
-        var l = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.lock)
+        var l = ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.lock)
         while True:
             var free = Int64(0)
             if Atomic[Scalar[DType.int64]].compare_exchange(l, free, 1):
@@ -101,7 +102,7 @@ struct ResultCache(Movable):
                 _ = external_call["sched_yield", Int32]()
 
     def release(self):
-        Atomic[Scalar[DType.int64]].store(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.lock), 0)
+        Atomic[Scalar[DType.int64]].store(ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.lock), 0)
 
     def runs(self) -> Int:
         """How many views really ran (a result `put` here)."""

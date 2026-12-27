@@ -12,10 +12,11 @@ Streams shuffled or sequential policy training batches directly from a `Dataset`
   5. Prefetches up to `prefetch` batches ahead on a dedicated background `pthread` (`start_pool()` + isolated `DeviceContext`
      and `FrameDecoder` cache: zero shared mutable state with `Dataset`), bounded up front by `gpu_budget` (`OMX_E_BUDGET`).
 """
+from ..addr import ptr_at
 from std.collections import Dict
 from std.ffi import c_int, external_call
 from std.math import ceildiv
-from std.memory import ArcPointer, Pointer, UnsafePointer
+from std.memory import ArcPointer, Pointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ..table import Table, SharedTable, INT, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP
@@ -50,12 +51,12 @@ comptime MAX_LOADER_PREFETCH = 16
 comptime MAX_LOADER_DELTAS = 4096
 comptime MAX_LOADER_SIDE = 16384
 
-comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
-comptime _BatchP = UnsafePointer[LoaderBatch, MutAnyOrigin]
-comptime _U8P = UnsafePointer[UInt8, MutAnyOrigin]
-comptime _I64P = UnsafePointer[Int64, MutAnyOrigin]
-comptime _F64P = UnsafePointer[Float64, MutAnyOrigin]
-comptime _F32P = UnsafePointer[Float32, MutAnyOrigin]
+comptime _DecP = Pointer[FrameDecoder, MutAnyOrigin]
+comptime _BatchP = Pointer[LoaderBatch, MutAnyOrigin]
+comptime _U8P = Pointer[UInt8, MutAnyOrigin]
+comptime _I64P = Pointer[Int64, MutAnyOrigin]
+comptime _F64P = Pointer[Float64, MutAnyOrigin]
+comptime _F32P = Pointer[Float32, MutAnyOrigin]
 
 
 struct LoaderOptions(Copyable, Movable):
@@ -289,7 +290,7 @@ struct _DecoderPool(DecoderSource, Movable):
             which.append(idx)
         return (files^, which^)
 
-    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> _DecP:
+    def open_decoder(mut self, path: String, ctx: DeviceContext[], part: Int = 0) raises -> _DecP:
         var kept = self._open.find(path, part)
         if kept:
             return kept.value()
@@ -301,10 +302,10 @@ struct _DecoderPool(DecoderSource, Movable):
             if self._gpu < 0 and dec.is_nvdec() and not on_gpu(ctx):      # asked only now: a CPU loader that never gets here leaves the GPU alone
                 self._gpu = memory_budget(dec.ctx)
                 self._fit()
-            close_quietly(f)
+            close_quietly(f^)
             return self._open.keep(path, dec^, part)
         except e:
-            close_quietly(f)
+            close_quietly(f^)
             raise reword(e, rp, path)
 
     def nvdec_engines(mut self, d: FrameDecoder) -> Int:
@@ -317,7 +318,7 @@ struct _DecoderPool(DecoderSource, Movable):
         return fail(OMX_E_FORMAT, "loader: `" + path + "` holds " + String(have_w) + "x" + String(have_h) + " pictures, expected " +
                     String(w) + "x" + String(h) + " for `" + camera + "`")
 
-    def _new_decoder(self, rp: String, ctx: DeviceContext) raises -> FrameDecoder:
+    def _new_decoder(self, rp: String, ctx: DeviceContext[]) raises -> FrameDecoder:
         try:
             return FrameDecoder(rp, ctx, self.decoder)
         except e:
@@ -673,13 +674,13 @@ struct _LoaderPlan(Movable):
         return (matched^, pads^)
 
 
-def _copy_bytes_to_ctx(ctx: DeviceContext, gpu: Bool, src_addr: Int, byte_len: Int) raises -> DeviceBuffer[DType.uint8]:
+def _copy_bytes_to_ctx(ctx: DeviceContext[], gpu: Bool, src_addr: Int, byte_len: Int) raises -> DeviceBuffer[DType.uint8]:
     var alloc_len = max(byte_len, 1)
     var buf = ctx.enqueue_create_buffer[DType.uint8](alloc_len)
     if byte_len > 0:
         if gpu:
             ctx.enqueue_copy(dst_buf=buf.create_sub_buffer[DType.uint8](0, byte_len),
-                             src_ptr=_U8P(unsafe_from_address=src_addr))
+                             src_ptr=ptr_at[_U8P](src_addr))
             ctx.synchronize()
         else:
             _ = external_call["memcpy", Int](Int(buf.unsafe_ptr()), src_addr, byte_len)
@@ -687,7 +688,7 @@ def _copy_bytes_to_ctx(ctx: DeviceContext, gpu: Bool, src_addr: Int, byte_len: I
 
 
 def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String, u_eps: List[Int], u_rel_ts: List[Float64],
-                          src_h: Int, src_w: Int, ctx: DeviceContext, ws_budget: Int) raises -> DeviceBuffer[DType.uint8]:
+                          src_h: Int, src_w: Int, ctx: DeviceContext[], ws_budget: Int) raises -> DeviceBuffer[DType.uint8]:
     var n = len(u_rel_ts)
     if n == 0:
         return ctx.enqueue_create_buffer[DType.uint8](1)
@@ -711,7 +712,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
             raise dec.size_error(files[0][0], cam_name, d[].width(), d[].height(), src_w, src_h)
         if d_gpu and not gpu:
             var host_out = ctx.enqueue_create_buffer[DType.uint8](n * frame)
-            d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host_out.unsafe_ptr())),
+            d[].ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(host_out.unsafe_ptr())),
                                  src_buf=buf.create_sub_buffer[DType.uint8](0, n * frame))
             d[].ctx.synchronize()
             _ = buf^
@@ -732,7 +733,7 @@ def _decode_unique_camera(mut dec: _DecoderPool, cam_slot: Int, cam_name: String
         if d[].height() != src_h or d[].width() != src_w:
             raise dec.size_error(files[0][j], cam_name, d[].width(), d[].height(), src_w, src_h)
         var stage = List[UInt8](length=len(slots) * frame, fill=0)
-        d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(stage.unsafe_ptr())),
+        d[].ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(stage.unsafe_ptr())),
                              src_buf=buf.create_sub_buffer[DType.uint8](0, len(slots) * frame))
         d[].ctx.synchronize()
         var out_base = Int(out.unsafe_ptr())
@@ -763,7 +764,7 @@ def _get_or_expand_horizon(
     return idx
 
 
-def _produce_batch(plan: _LoaderPlan, mut dec: _DecoderPool, ctx: DeviceContext,
+def _produce_batch(plan: _LoaderPlan, mut dec: _DecoderPool, ctx: DeviceContext[],
                    batch_anchors: List[Int32]) raises -> LoaderBatch:
     var b = len(batch_anchors)
     var gpu = on_gpu(ctx)
@@ -993,10 +994,10 @@ def _new_sync_obj() -> Int:
 def _free_batch_ptr(addr: Int):
     if addr == 0:
         return
-    var p = _BatchP(unsafe_from_address=addr)
+    var p = ptr_at[_BatchP](addr)
     with gpu_turn():
-        _ = p.take_pointee()
-    p.free()
+        _ = p.unsafe_take_pointee()
+    p.unsafe_free()
 
 
 struct _PrefetchRing(Movable):
@@ -1018,9 +1019,9 @@ struct _PrefetchRing(Movable):
     # Exclusively touched by worker thread while running:
     var plan: _LoaderPlan
     var dec: _DecoderPool
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
 
-    def __init__(out self, cap: Int, var plan: _LoaderPlan, var dec: _DecoderPool, ctx: DeviceContext, epoch: Int):
+    def __init__(out self, cap: Int, var plan: _LoaderPlan, var dec: _DecoderPool, ctx: DeviceContext[], epoch: Int):
         self.mutex = _new_sync_obj()
         self.cv_prod = _new_sync_obj()
         self.cv_cons = _new_sync_obj()
@@ -1074,14 +1075,14 @@ struct _PrefetchRing(Movable):
             external_call["free", NoneType](self.mutex)
 
 
-comptime _RingP = UnsafePointer[_PrefetchRing, MutAnyOrigin]
+comptime _RingP = Pointer[_PrefetchRing, MutAnyOrigin]
 
 
 def _loader_worker_entry(arg: Int) abi("C") -> Int:
     comptime if not SERIAL:
         start_pool()
     comptime if THREADS:
-        var st = _RingP(unsafe_from_address=arg)
+        var st = ptr_at[_RingP](arg)
         _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
         while True:
             while not st[].stop and (st[].prod_cursor >= st[].batch_count or st[].count >= st[].cap):
@@ -1324,7 +1325,7 @@ def _check_deltas(deltas: List[Float64], label: String) raises -> List[Float64]:
     return deltas.copy()
 
 
-def _make_loader_context(device: Int) raises -> DeviceContext:
+def _make_loader_context(device: Int) raises -> DeviceContext[]:
     if device == DEVICE_GPU:
         if not gpu_available():
             raise fail(OMX_E_NO_GPU, "loader: device GPU requested, and this process has no usable GPU",
@@ -1353,7 +1354,7 @@ struct Loader(Movable):
     # Synchronous state (`_sync_mode == True`):
     var _plan: _LoaderPlan
     var _dec: _DecoderPool
-    var _ctx: DeviceContext
+    var _ctx: DeviceContext[]
     var _perm: List[Int32]
 
     def __init__(out self, mut ds: Dataset, opts: LoaderOptions,
@@ -1742,8 +1743,8 @@ struct Loader(Movable):
                 var spawned_tid = 0
                 var rc = start_thread(_loader_worker_entry, self._ring, spawned_tid)
                 if rc != 0:
-                    _ = rmem.take_pointee()
-                    rmem.free()
+                    _ = rmem.unsafe_take_pointee()
+                    rmem.unsafe_free()
                     self._ring = 0
                     raise Error("loader: pthread_create failed with status " + String(rc))
                 self._tid = spawned_tid
@@ -1760,7 +1761,7 @@ struct Loader(Movable):
         """Ends the loader's thread, when there is one, and waits for it: not to be called while holding a `gpu_turn`."""
         comptime if THREADS:
             if not self._sync_mode and self._ring != 0 and not self._joined:
-                var st = _RingP(unsafe_from_address=self._ring)
+                var st = ptr_at[_RingP](self._ring)
                 _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
                 st[].stop = True
                 _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
@@ -1771,10 +1772,10 @@ struct Loader(Movable):
     def __del__(deinit self):
         self.stop()
         if not self._sync_mode and self._ring != 0:
-            var st = _RingP(unsafe_from_address=self._ring)
+            var st = ptr_at[_RingP](self._ring)
             with gpu_turn():
-                _ = st.take_pointee()
-            st.free()
+                _ = st.unsafe_take_pointee()
+            st.unsafe_free()
             self._ring = 0
 
     def anchor_count(self) -> Int:
@@ -1796,7 +1797,7 @@ struct Loader(Movable):
         self._sticky_err = String()
         comptime if THREADS:
             if not self._sync_mode and self._ring != 0:
-                var st = _RingP(unsafe_from_address=self._ring)
+                var st = ptr_at[_RingP](self._ring)
                 var new_perm = _build_perm(st[].plan.anchors, st[].plan.shuffle, st[].plan.seed, epoch)
                 _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
                 st[].drain_locked()
@@ -1814,14 +1815,14 @@ struct Loader(Movable):
         self.set_epoch(self._epoch)
 
     def next_ptr(mut self) raises -> Int:
-        """Returns heap `UnsafePointer[LoaderBatch, MutAnyOrigin]` address for the next batch, or `0` at end of epoch."""
+        """Returns heap `Pointer[LoaderBatch, MutAnyOrigin]` address for the next batch, or `0` at end of epoch."""
         if self._sticky_err.byte_length() > 0:
             raise Error(self._sticky_err)
         if self._cons_cursor >= self._batch_count:
             return 0
         comptime if THREADS:
             if not self._sync_mode and self._ring != 0:
-                var st = _RingP(unsafe_from_address=self._ring)
+                var st = ptr_at[_RingP](self._ring)
                 _ = external_call["pthread_mutex_lock", c_int](st[].mutex)
                 while st[].count == 0 and st[].sticky_err.byte_length() == 0:
                     _ = external_call["pthread_cond_wait", c_int](st[].cv_cons, st[].mutex)
@@ -1870,7 +1871,7 @@ struct Loader(Movable):
         var ptr = self.next_ptr()
         if ptr == 0:
             return None
-        var p = _BatchP(unsafe_from_address=ptr)
-        var out = p.take_pointee()
-        p.free()
+        var p = ptr_at[_BatchP](ptr)
+        var out = p.unsafe_take_pointee()
+        p.unsafe_free()
         return Optional[LoaderBatch](out^)

@@ -320,7 +320,7 @@ def test_a_csv_scan_over_the_budget() raises:
         text += "\n"
     var f = open("f189_scan.csv", "w")
     f.write(text)
-    f.close()
+    f^.close()
     var scan = scan_csv("f189_scan.csv", CsvOptions(group_rows=40_000))             # groups of 960 KB and 480 KB: the first is over the budget (Apple's plan keeps 254 KB of it for buffers)
     var g = grouped(Query(scan)).compute(GPU)
     expect(g.device == GPU, "a CSV file's groups cut into ranges: `" + g.fallback_reason + "`")
@@ -551,7 +551,7 @@ def test_a_csv_scan_with_empty_cells_in_pieces() raises:
         text += "\n"
     var f = open("f189_wide.csv", "w")
     f.write(text)
-    f.close()
+    f^.close()
     var scan = scan_csv("f189_wide.csv", CsvOptions(group_rows=40_000))
     var g = wide(Query(scan)).compute(GPU)
     expect(g.device == GPU, "csv: `" + g.fallback_reason + "`")

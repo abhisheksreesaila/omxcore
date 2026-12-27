@@ -1,5 +1,6 @@
 # F-200: a job's thread and its caller ask for the same TEXT dictionary of one scan at once (`ParquetScan.ensure_words` builds it
 # under a hand-made lock). One round is cheap; many rounds, each on a fresh scan, make a race a near certainty (F-199's lesson).
+from omxcore.addr import ptr_at
 from std.atomic import Atomic
 from std.memory.alloc import unsafe_alloc
 from omxcore import JOBS_ARE_THREADED
@@ -55,7 +56,7 @@ struct Reader(JobBody):
         self.gate = gate
 
     def run(mut self, ctl: JobCtl) raises -> Int:
-        var g = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.gate)
+        var g = ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.gate)
         while Atomic[Scalar[DType.int64]].load(g) == 0:
             pass
         return digest(self.scan)
@@ -73,7 +74,7 @@ def main() raises:
     var gate = unsafe_alloc[Int64](1)
     for round in range(600):
         gate[0] = 0
-        var g = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=Int(gate))
+        var g = ptr_at[Pointer[Int64, MutUntrackedOrigin]](Int(gate))
         var scan = scan_parquet("dict_race.parquet")
         var job = start_job(Reader(scan.copy(), Int(gate)))
         Atomic[Scalar[DType.int64]].store(g, 1)

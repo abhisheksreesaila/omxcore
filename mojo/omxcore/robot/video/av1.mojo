@@ -7,6 +7,7 @@ color_range is 1 (AV1 spec 5.5, sequence_header_obu and color_config). Every rea
 raises (OMX_E_FORMAT), and bytes holding no sequence header give the defaults (BT.601, limited range: what NVDEC reads for an
 unspecified stream).
 """
+from ...addr import ptr_at
 from ..errors import fail, OMX_E_FORMAT
 from .bits import Bits, StreamColour, no_colour
 
@@ -15,7 +16,7 @@ def av1_colour(addr: Int, n: Int) raises -> StreamColour:
     """The colour of the first sequence header OBU in the `n` bytes at `addr` (a run of OBUs with size fields, as MP4 holds them)."""
     var i = 0
     while i < n:
-        var hdr = Int(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr + i)[])
+        var hdr = Int(ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + i)[])
         var typ = (hdr >> 3) & 15
         var ext = (hdr >> 2) & 1
         var has_size = (hdr >> 1) & 1
@@ -29,7 +30,7 @@ def av1_colour(addr: Int, n: Int) raises -> StreamColour:
             while True:
                 if i >= n or shift > 56:
                     raise fail(OMX_E_FORMAT, "av1: an OBU size runs past the data (corrupt stream)")
-                var b = Int(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr + i)[])
+                var b = Int(ptr_at[Pointer[UInt8, MutAnyOrigin]](addr + i)[])
                 i += 1
                 size |= (b & 0x7F) << shift
                 shift += 7

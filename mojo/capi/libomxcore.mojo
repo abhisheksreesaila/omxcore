@@ -24,9 +24,10 @@ Arguments are checked here before the engine sees them, so each status names its
 its words; an error of the shared engine below robot/ (no prefix) gets the code the call names for it (OMX_E_FAILED past
 the checks, OMX_E_FORMAT while opening a file), and a query's errors are coded by `sql_failure`.
 """
+from omxcore.addr import ptr_at
 from std.ffi import external_call
 from std.math import ceildiv
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
@@ -134,9 +135,9 @@ def omx_last_error_hint() abi("C") -> Int:
 def omx_last_error_budget(out3: Int) abi("C") -> Int32:
     """1 when the thread's last error is a budget refusal (OMX_E_BUDGET): out3 = bytes needed, bytes usable, frames that fit;
     else 0 and out3 = -1, -1, -1. Sets no error."""
-    var h = _I64(unsafe_from_address=_record())
+    var h = ptr_at[_I64](_record())
     if out3 != 0:
-        var o = _I64(unsafe_from_address=out3)
+        var o = ptr_at[_I64](out3)
         for i in range(3):
             o[i] = h[i]
     return 1 if h[] >= 0 else 0
@@ -392,21 +393,21 @@ struct _Vec(Movable):
         self.dim = dim
 
 
-comptime _VecP = UnsafePointer[_Vec, MutAnyOrigin]
+comptime _VecP = Pointer[_Vec, MutAnyOrigin]
 
 
 @export
 def omx_vec_create(dim: Int, out_handle: Int) abi("C") -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_vec_create: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if dim < 1 or dim > 65536:
         return _set_error(OMX_E_ARG, "omx_vec_create: dim must be 1 .. 65536, not " + String(dim))
     _runtime()
     try:
         var mem = unsafe_alloc[_Vec](1)
         mem.unsafe_write(_Vec(dim))
-        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        ptr_at[_I64](out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_FAILED)
@@ -421,8 +422,8 @@ def omx_vec_free(h: Int) abi("C"):
 def _omx_vec_free(h: Int):
     if h == 0:
         return
-    var p = _VecP(unsafe_from_address=h)
-    _ = p.take_pointee()
+    var p = ptr_at[_VecP](h)
+    _ = p.unsafe_take_pointee()
     p.free()
 
 
@@ -432,7 +433,7 @@ def omx_vec_set_embedder(h: Int, model_id: Int, dim: Int, normalized: Int) abi("
     its rows have unit length (then add_rows refuses a row whose length is off by more than 1e-3)."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_set_embedder: NULL handle")
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     if model_id == 0:
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: model_id is NULL")
     if dim != v[].dim:
@@ -443,7 +444,7 @@ def omx_vec_set_embedder(h: Int, model_id: Int, dim: Int, normalized: Int) abi("
     if v[].idx.rows() > 0:
         return _set_error(OMX_E_STATE, "omx_vec_set_embedder: the index already holds " + String(v[].idx.rows()) +
                           " rows; record the embedder on an empty index, before omx_vec_add_rows")
-    var s = String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=model_id))
+    var s = String(unsafe_from_utf8_ptr=ptr_at[Pointer[UInt8, ImmutAnyOrigin]](model_id))
     if s.byte_length() == 0 or s.byte_length() > 4096:
         return _set_error(OMX_E_ARG, "omx_vec_set_embedder: model_id must be 1 .. 4096 bytes")
     v[].model = s^
@@ -457,8 +458,8 @@ def omx_vec_model_id(h: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_vec_model_id: NULL handle")
         return 0
-    var v = _VecP(unsafe_from_address=h)
-    return Int(v[].model.as_c_string_slice().unsafe_ptr())
+    var v = ptr_at[_VecP](h)
+    return Int(v[].model.as_c_string_span().unsafe_ptr())
 
 
 @export
@@ -466,21 +467,21 @@ def omx_vec_normalized(h: Int) abi("C") -> Int32:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_vec_normalized: NULL handle")
         return 0                                   # a flag getter answers 0 for NULL (the header's getter rule)
-    return 1 if _VecP(unsafe_from_address=h)[].normalized else 0
+    return 1 if ptr_at[_VecP](h)[].normalized else 0
 
 
 @export
 def omx_vec_dim(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_vec_dim: NULL handle"))
-    return _VecP(unsafe_from_address=h)[].dim
+    return ptr_at[_VecP](h)[].dim
 
 
 @export
 def omx_vec_rows(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_vec_rows: NULL handle"))
-    return _VecP(unsafe_from_address=h)[].idx.rows()
+    return ptr_at[_VecP](h)[].idx.rows()
 
 
 @export
@@ -488,7 +489,7 @@ def omx_vec_groups(h: Int) abi("C") -> Int:
     """Groups after build (max group id + 1); 0 when the index has none or is not built."""
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_vec_groups: NULL handle"))
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     return v[].idx.n_groups if v[].idx.built else 0
 
 
@@ -497,7 +498,7 @@ def omx_vec_on_gpu(h: Int) abi("C") -> Int32:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_vec_on_gpu: NULL handle")
         return 0
-    return 1 if _VecP(unsafe_from_address=h)[].idx.on_gpu() else 0
+    return 1 if ptr_at[_VecP](h)[].idx.on_gpu() else 0
 
 
 @export
@@ -510,7 +511,7 @@ def _omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) -> Int32:
     """Copy n rows of dim float32 (row-major) and, when `groups` is not NULL, n int64 group ids."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_add_rows: NULL handle")
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     var dim = v[].dim
     if n < 0 or v[].idx.rows() + n >= _MAX_ID:
         return _set_error(OMX_E_ARG, "omx_vec_add_rows: n must be 0 .. 2^31 - 1 rows in all, not " + String(n))
@@ -520,7 +521,7 @@ def _omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) -> Int32:
     if v[].idx.rows() > 0 and have != (groups != 0) and n > 0:
         return _set_error(OMX_E_ARG, "omx_vec_add_rows: every row has a group id, or none does (the index " +
                           ("has" if have else "has no") + " group ids)")
-    var src = _F32(unsafe_from_address=vectors)
+    var src = ptr_at[_F32](vectors)
     if v[].normalized:
         for r in range(n):
             var s = Float64(0)
@@ -532,7 +533,7 @@ def _omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) -> Int32:
                                   "; the embedder `" + v[].model + "` was recorded as normalised")
     var gs = List[Int]()
     if groups != 0 and n > 0:
-        var g = _I64(unsafe_from_address=groups)
+        var g = ptr_at[_I64](groups)
         gs = List[Int](length=n, fill=0)
         for r in range(n):
             if g[r] < 0 or g[r] >= Int64(_MAX_ID):
@@ -540,7 +541,7 @@ def _omx_vec_add_rows(h: Int, vectors: Int, n: Int, groups: Int) -> Int32:
             gs[r] = Int(g[r])
     try:
         # one copy, from the caller's memory straight into the index
-        v[].idx.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=vectors), n, gs)
+        v[].idx.add_rows_from(ptr_at[Pointer[Float32, ImmutAnyOrigin]](vectors), n, gs)
         return OMX_OK
     except e:
         return _fail(e, OMX_E_FAILED)
@@ -556,7 +557,7 @@ def _omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int
     """F-245: copy n rows of dim float32 directly from GPU memory (`vectors_device` on `device_id` 0) with no host round trip."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_add_rows_device: NULL handle")
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     var dim = v[].dim
     if n < 0 or v[].idx.rows() + n >= _MAX_ID:
         return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: n must be 0 .. 2^31 - 1 rows in all, not " + String(n))
@@ -568,7 +569,7 @@ def _omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int
                           ("has" if have else "has no") + " group ids)")
     var gs = List[Int]()
     if groups != 0 and n > 0:
-        var g = _I64(unsafe_from_address=groups)
+        var g = ptr_at[_I64](groups)
         gs = List[Int](length=n, fill=0)
         for r in range(n):
             if g[r] < 0 or g[r] >= Int64(_MAX_ID):
@@ -600,7 +601,7 @@ def omx_vec_build(h: Int, use_gpu: Int) abi("C") -> Int32:
 def _omx_vec_build(h: Int, use_gpu: Int) -> Int32:
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_build: NULL handle")
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     _runtime()
     try:
         v[].idx.build(use_gpu != 0)
@@ -619,12 +620,12 @@ def _omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) -> Int32:
     """The query for "like these groups": the mean of their mean vectors, normalised, into out_q[dim]."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_group_vector: NULL handle")
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     if not v[].idx.built:
         return _set_error(OMX_E_STATE, "omx_vec_group_vector: build the index after adding rows (omx_vec_build)")
     if n < 1 or groups == 0 or out_q == 0:
         return _set_error(OMX_E_ARG, "omx_vec_group_vector: needs at least one group id and an output buffer")
-    var g = _I64(unsafe_from_address=groups)
+    var g = ptr_at[_I64](groups)
     var gs = List[Int](length=n, fill=0)
     for i in range(n):
         if g[i] < 0 or g[i] >= Int64(v[].idx.n_groups):
@@ -632,7 +633,7 @@ def _omx_vec_group_vector(h: Int, groups: Int, n: Int, out_q: Int) -> Int32:
         gs[i] = Int(g[i])
     try:
         var q = v[].idx.group_vector(gs)
-        var o = _F32(unsafe_from_address=out_q)
+        var o = ptr_at[_F32](out_q)
         for d in range(len(q)):
             o[d] = q[d]
         return OMX_OK
@@ -653,9 +654,9 @@ def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, ke
     how many into *out_count (fewer than k when fewer pass the filters)."""
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_vec_search: NULL handle")
-    var v = _VecP(unsafe_from_address=h)
+    var v = ptr_at[_VecP](h)
     if out_count != 0:
-        _I64(unsafe_from_address=out_count)[] = 0
+        ptr_at[_I64](out_count)[] = 0
     if not v[].idx.built:
         return _set_error(OMX_E_STATE, "omx_vec_search: build the index after adding rows (omx_vec_build)")
     if q == 0 or out_ids == 0 or out_scores == 0 or out_count == 0:
@@ -682,7 +683,7 @@ def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, ke
             return _set_error(OMX_E_ARG, "omx_vec_search: the keep bitmap has " + String(keep_bytes) + " bytes, " +
                               String(ceildiv(ids, 8)) + " needed for " + String(ids) + " ids")
         kp = List[UInt8](length=ceildiv(ids, 8), fill=0)
-        var kb = _U8(unsafe_from_address=keep)
+        var kb = ptr_at[_U8](keep)
         for i in range(len(kp)):
             kp[i] = kb[i]
     var ex = List[Int]()
@@ -691,13 +692,13 @@ def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, ke
     if n_exclude > 0:
         if v[].idx.n_groups == 0:
             return _set_error(OMX_E_ARG, "omx_vec_search: exclude names groups, the index has none")
-        var e = _I64(unsafe_from_address=exclude)
+        var e = ptr_at[_I64](exclude)
         for i in range(n_exclude):
             if e[i] < 0 or e[i] >= Int64(v[].idx.n_groups):
                 return _set_error(OMX_E_ARG, "omx_vec_search: exclude: no group " + String(e[i]))
             ex.append(Int(e[i]))
     var qv = List[Float32](length=q_len, fill=0)
-    var qs = _F32(unsafe_from_address=q)
+    var qs = ptr_at[_F32](q)
     for i in range(q_len):
         qv[i] = qs[i]
     try:
@@ -706,12 +707,12 @@ def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, ke
         return _fail(e, OMX_E_ARG, "omx_vec_search")
     try:
         var hits = v[].idx.search(qv, k, unit, kp, ex, device)
-        var oi = _I64(unsafe_from_address=out_ids)
-        var os = _F32(unsafe_from_address=out_scores)
+        var oi = ptr_at[_I64](out_ids)
+        var os = ptr_at[_F32](out_scores)
         for i in range(len(hits)):
             oi[i] = Int64(hits[i].id)
             os[i] = hits[i].score
-        _I64(unsafe_from_address=out_count)[] = Int64(len(hits))
+        ptr_at[_I64](out_count)[] = Int64(len(hits))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_FAILED)
@@ -719,7 +720,7 @@ def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, ke
 
 # ---- video -------------------------------------------------------------------------------------------------------
 
-comptime _DecP = UnsafePointer[FrameDecoder, MutAnyOrigin]
+comptime _DecP = Pointer[FrameDecoder, MutAnyOrigin]
 
 
 @export
@@ -731,10 +732,10 @@ def omx_video_open(path: Int, out_handle: Int) abi("C") -> Int32:
 def _omx_video_open(path: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_video_open: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_video_open: path is NULL")
-    var p = String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=path))
+    var p = String(unsafe_from_utf8_ptr=ptr_at[Pointer[UInt8, ImmutAnyOrigin]](path))
     if not _readable(p):
         return _set_error(OMX_E_IO, "omx_video_open: `" + p + "` cannot be opened for reading (missing, not a regular file, or no permission)")
     if not nvdec_available():
@@ -748,7 +749,7 @@ def _omx_video_open(path: Int, out_handle: Int) -> Int32:
         except e:
             mem.free()
             return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, IO); the rest: the file
-        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        ptr_at[_I64](out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_FAILED)
@@ -763,8 +764,8 @@ def omx_video_free(h: Int) abi("C"):
 def _omx_video_free(h: Int):
     if h == 0:
         return
-    var p = _DecP(unsafe_from_address=h)
-    _ = p.take_pointee()
+    var p = ptr_at[_DecP](h)
+    _ = p.unsafe_take_pointee()
     p.free()
 
 
@@ -772,21 +773,21 @@ def _omx_video_free(h: Int):
 def omx_video_width(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_video_width: NULL handle"))
-    return _DecP(unsafe_from_address=h)[].width()
+    return ptr_at[_DecP](h)[].width()
 
 
 @export
 def omx_video_height(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_video_height: NULL handle"))
-    return _DecP(unsafe_from_address=h)[].height()
+    return ptr_at[_DecP](h)[].height()
 
 
 @export
 def omx_video_frame_count(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_video_frame_count: NULL handle"))
-    return _DecP(unsafe_from_address=h)[].samples()
+    return ptr_at[_DecP](h)[].samples()
 
 
 @export
@@ -795,7 +796,7 @@ def omx_video_duration(h: Int) abi("C") -> Float64:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_video_duration: NULL handle")
         return -1.0
-    return _DecP(unsafe_from_address=h)[].duration()
+    return ptr_at[_DecP](h)[].duration()
 
 
 def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> Int32:
@@ -803,8 +804,8 @@ def _times(h: Int, times: Int, n: Int, what: String, mut ts: List[Float64]) -> I
         return _set_error(OMX_E_HANDLE, what + ": NULL handle")
     if n < 1 or n > 1 << 20 or times == 0:
         return _set_error(OMX_E_ARG, what + ": needs 1 .. 1,048,576 times, not " + String(n))
-    var t = _F64(unsafe_from_address=times)
-    var d = _DecP(unsafe_from_address=h)
+    var t = ptr_at[_F64](times)
+    var d = ptr_at[_DecP](h)
     ts = List[Float64](length=n, fill=0)
     for i in range(n):
         ts[i] = t[i]
@@ -885,7 +886,7 @@ def _omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) -> I
         return rc
     if dst == 0:
         return _set_error(OMX_E_ARG, "omx_video_frames: dst is NULL")
-    var d = _DecP(unsafe_from_address=h)
+    var d = ptr_at[_DecP](h)
     rc = _host_size(d, n, dst_bytes)                # before decoding, at the size known now
     if rc != OMX_OK:
         return rc
@@ -898,7 +899,7 @@ def _omx_video_frames(h: Int, times: Int, n: Int, dst: Int, dst_bytes: Int) -> I
         var buf = d[].frames(ts)
         if d[].height() != h0 or d[].width() != w0:   # the same bytes a frame, another shape: never hand it out
             return _size_changed(d, h0, w0)
-        d[].ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), src_buf=buf)
+        d[].ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](dst), src_buf=buf)
         d[].ctx.synchronize()
         _ = buf^                                # the device buffer lives until the copy has finished
         return OMX_OK
@@ -921,14 +922,14 @@ struct _Frames(Movable):
         self.w = w
 
 
-comptime _FramesP = UnsafePointer[_Frames, MutAnyOrigin]
+comptime _FramesP = Pointer[_Frames, MutAnyOrigin]
 
 
 def _device_frames(d: _DecP, var buf: DeviceBuffer[DType.uint8], n: Int, out_handle: Int) raises:
     d[].ctx.synchronize()                      # the frames are complete when the call returns, on any stream
     var mem = unsafe_alloc[_Frames](1)
     mem.unsafe_write(_Frames(buf^, n, d[].height(), d[].width()))
-    _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+    ptr_at[_I64](out_handle)[] = Int64(Int(mem))
 
 
 @export
@@ -943,12 +944,12 @@ def _omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) -> Int
     caller: the call learns the real size, checks the output still fits the device, and asks once more."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_video_frames_device: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     var ts = List[Float64]()
     var rc = _times(h, times, n, "omx_video_frames_device", ts)
     if rc != OMX_OK:
         return rc
-    var d = _DecP(unsafe_from_address=h)
+    var d = ptr_at[_DecP](h)
     if not on_gpu(d[].ctx):
         return _set_error(OMX_E_NO_GPU, "omx_video_frames_device: frames in device memory need a GPU; this video decodes on the CPU "
                           "(decoder `" + d[].name + "`)", "use omx_video_frames (host memory)")
@@ -977,7 +978,7 @@ def omx_frames_device_ptr(f: Int) abi("C") -> Int:
     if f == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_frames_device_ptr: NULL handle")
         return 0
-    return Int(_FramesP(unsafe_from_address=f)[].buf.unsafe_ptr())
+    return Int(ptr_at[_FramesP](f)[].buf.unsafe_ptr())
 
 
 @export
@@ -987,8 +988,8 @@ def omx_frames_shape(f: Int, out4: Int) abi("C") -> Int32:
         return _set_error(OMX_E_HANDLE, "omx_frames_shape: NULL handle")
     if out4 == 0:
         return _set_error(OMX_E_ARG, "omx_frames_shape: out is NULL")
-    var fr = _FramesP(unsafe_from_address=f)
-    var o = _I64(unsafe_from_address=out4)
+    var fr = ptr_at[_FramesP](f)
+    var o = ptr_at[_I64](out4)
     o[0] = Int64(fr[].n)
     o[1] = 3
     o[2] = Int64(fr[].h)
@@ -1007,7 +1008,7 @@ def _omx_frames_device_id(f: Int) -> Int:
     if f == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_frames_device_id: NULL handle"))
     try:
-        return Int(_FramesP(unsafe_from_address=f)[].buf.context().id())
+        return Int(ptr_at[_FramesP](f)[].buf.context().id())
     except e:
         return Int(_fail(e, OMX_E_FAILED))
 
@@ -1021,13 +1022,13 @@ def omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) abi("C") -> Int32:
 def _omx_frames_copy_to_host(f: Int, dst: Int, dst_bytes: Int) -> Int32:
     if f == 0:
         return _set_error(OMX_E_HANDLE, "omx_frames_copy_to_host: NULL handle")
-    var fr = _FramesP(unsafe_from_address=f)
+    var fr = ptr_at[_FramesP](f)
     var need = fr[].n * 3 * fr[].h * fr[].w
     if dst == 0 or dst_bytes < need:
         return _set_error(OMX_E_ARG, "omx_frames_copy_to_host: the buffer has " + String(dst_bytes) + " bytes, " + String(need) + " needed")
     try:
         var ctx = fr[].buf.context()
-        ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), src_buf=fr[].buf)
+        ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](dst), src_buf=fr[].buf)
         ctx.synchronize()
         return OMX_OK
     except e:
@@ -1043,8 +1044,8 @@ def omx_frames_free(f: Int) abi("C"):
 def _omx_frames_free(f: Int):
     if f == 0:
         return
-    var p = _FramesP(unsafe_from_address=f)
-    _ = p.take_pointee()
+    var p = ptr_at[_FramesP](f)
+    _ = p.unsafe_take_pointee()
     p.free()
 
 
@@ -1089,10 +1090,10 @@ struct _Dataset(Movable):
     def device(mut self) raises -> _CtxP:
         if self.ctx == 0:
             var made = engine_context()                 # the GPU, or MAX's CPU context when this process has none (F-240)
-            var mem = unsafe_alloc[DeviceContext](1)
+            var mem = unsafe_alloc[DeviceContext[]](1)
             mem.unsafe_write(made^)
             self.ctx = Int(mem)
-        return _CtxP(unsafe_from_address=self.ctx)
+        return ptr_at[_CtxP](self.ctx)
 
     def host_device(mut self) raises -> _CtxP:
         """Where frames for host memory are made: `host_context`, a context of its own only on a Mac. Elsewhere it is `device()`: a second
@@ -1101,10 +1102,10 @@ struct _Dataset(Movable):
             return self.device()
         if self.host == 0:
             var made = host_context()
-            var mem = unsafe_alloc[DeviceContext](1)
+            var mem = unsafe_alloc[DeviceContext[]](1)
             mem.unsafe_write(made^)
             self.host = Int(mem)
-        return _CtxP(unsafe_from_address=self.host)
+        return ptr_at[_CtxP](self.host)
 
     def __del__(deinit self):
         for p in self.strings:
@@ -1112,20 +1113,20 @@ struct _Dataset(Movable):
                 external_call["free", NoneType](p)
         for a in [self.ctx, self.host]:
             if a != 0:
-                var c = _CtxP(unsafe_from_address=a)
-                _ = c.take_pointee()
+                var c = ptr_at[_CtxP](a)
+                _ = c.unsafe_take_pointee()
                 c.free()
 
 
-comptime _CtxP = UnsafePointer[DeviceContext, MutAnyOrigin]
-comptime _DsP = UnsafePointer[_Dataset, MutAnyOrigin]
+comptime _CtxP = Pointer[DeviceContext[], MutAnyOrigin]
+comptime _DsP = Pointer[_Dataset, MutAnyOrigin]
 
 
 @export
 def omx_dataset_open(path: Int, out_handle: Int) abi("C") -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_open: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_open: path is NULL")
     var p = _c_text(path)
@@ -1154,14 +1155,14 @@ def _omx_dataset_free(h: Int):
 def omx_dataset_episodes(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_episodes: NULL handle"))
-    return _DsP(unsafe_from_address=h)[].ds.episodes_meta().rows()
+    return ptr_at[_DsP](h)[].ds.episodes_meta().rows()
 
 
 @export
 def omx_dataset_frame_count(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_frame_count: NULL handle"))
-    return _DsP(unsafe_from_address=h)[].ds.frame_count()
+    return ptr_at[_DsP](h)[].ds.frame_count()
 
 
 @export
@@ -1169,7 +1170,7 @@ def omx_dataset_fps(h: Int) abi("C") -> Float64:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_dataset_fps: NULL handle")
         return -1.0
-    return _DsP(unsafe_from_address=h)[].ds.fps
+    return ptr_at[_DsP](h)[].ds.fps
 
 
 @export
@@ -1177,7 +1178,7 @@ def omx_dataset_robot(h: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_dataset_robot: NULL handle")
         return 0
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     return d[].c_string(0, d[].ds.robot)
 
 
@@ -1185,7 +1186,7 @@ def omx_dataset_robot(h: Int) abi("C") -> Int:
 def omx_dataset_camera_count(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_camera_count: NULL handle"))
-    return len(_DsP(unsafe_from_address=h)[].ds.cameras)
+    return len(ptr_at[_DsP](h)[].ds.cameras)
 
 
 @export
@@ -1193,7 +1194,7 @@ def omx_dataset_camera(h: Int, i: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_dataset_camera: NULL handle")
         return 0
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     if i < 0 or i >= len(d[].ds.cameras):
         _ = _set_error(OMX_E_ARG, "omx_dataset_camera: camera " + String(i) + " of " + String(len(d[].ds.cameras)))
         return 0
@@ -1205,7 +1206,7 @@ def omx_dataset_decoders_open(h: Int) abi("C") -> Int:
     """The video decoders the dataset holds open now (0 .. MAX_DECODERS)."""
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_decoders_open: NULL handle"))
-    return _DsP(unsafe_from_address=h)[].ds.decoders_open()
+    return ptr_at[_DsP](h)[].ds.decoders_open()
 
 
 @export
@@ -1213,7 +1214,7 @@ def omx_dataset_decoders_made(h: Int) abi("C") -> Int:
     """The hardware video decoders created since the dataset was opened (F-263)."""
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_dataset_decoders_made: NULL handle"))
-    return _DsP(unsafe_from_address=h)[].ds.decoders_made()
+    return ptr_at[_DsP](h)[].ds.decoders_made()
 
 
 @export
@@ -1221,12 +1222,12 @@ def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
     """One of the dataset's tables ("episodes", "frames", "tasks") as a result, shared (no copy; it outlives the dataset)."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_table: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_dataset_table: NULL handle")
     if name == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_table: name is NULL")
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     var n = _c_text(name)
     _runtime()
     try:
@@ -1246,7 +1247,7 @@ def omx_dataset_table(h: Int, name: Int, out_handle: Int) abi("C") -> Int32:
 def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params: Int, c_dev: Int, out_handle: Int, what: String) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, what + ": out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, what + ": NULL handle")
     if query == 0:
@@ -1259,8 +1260,8 @@ def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params
         return drc
     var ps = List[List[Float32]]()
     var at = 0
-    var lens = _I64(unsafe_from_address=param_lens)
-    var vals = _F32(unsafe_from_address=params)
+    var lens = ptr_at[_I64](param_lens)
+    var vals = ptr_at[_F32](params)
     for i in range(n_params):
         var ln = Int(lens[i])
         if ln < 1 or ln > 65536:
@@ -1270,7 +1271,7 @@ def _dataset_sql_impl(h: Int, query: Int, params: Int, param_lens: Int, n_params
             v.append(vals[at + k])
         at += ln
         ps.append(v^)
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     var text = _c_text(query)
     _runtime()
     var cat: Catalog
@@ -1316,7 +1317,7 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
               c_dev: Int, out_handle: Int, what: String) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, what + ": out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if query == 0:
         return _set_error(OMX_E_ARG, what + ": query is NULL")
     if n_tables < 0 or n_tables > 4096 or (n_tables > 0 and (table_names == 0 or tables == 0)):
@@ -1329,8 +1330,8 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
         return drc
     var cat = Catalog()
     if n_tables > 0:
-        var tnames = _I64(unsafe_from_address=table_names)
-        var thandles = _I64(unsafe_from_address=tables)
+        var tnames = ptr_at[_I64](table_names)
+        var thandles = ptr_at[_I64](tables)
         for i in range(n_tables):
             if thandles[i] == 0:
                 return _set_error(OMX_E_HANDLE, what + ": table " + String(i) + " handle is NULL")
@@ -1341,11 +1342,11 @@ def _sql_impl(query: Int, table_names: Int, tables: Int, n_tables: Int, params: 
                 return _set_error(OMX_E_ARG, what + ": table " + String(i) + " name is empty")
             if cat.has(nm):
                 return _set_error(OMX_E_ARG, what + ": duplicate table name `" + nm + "`")
-            cat.add_table(nm, _ResP(unsafe_from_address=Int(thandles[i]))[].t)
+            cat.add_table(nm, ptr_at[_ResP](Int(thandles[i]))[].t)
     var ps = List[List[Float32]]()
     var at = 0
-    var lens = _I64(unsafe_from_address=param_lens)
-    var vals = _F32(unsafe_from_address=params)
+    var lens = ptr_at[_I64](param_lens)
+    var vals = ptr_at[_F32](params)
     for i in range(n_params):
         var ln = Int(lens[i])
         if ln < 1 or ln > 65536:
@@ -1413,7 +1414,7 @@ def _read_c_deltas_and_cols(deltas_sec: Int, n_deltas: Int, columns: Int, n_colu
     var drc = _map_c_device(c_dev, what, eng_dev)
     if drc != OMX_OK:
         return drc
-    var dp = _F64(unsafe_from_address=deltas_sec)
+    var dp = ptr_at[_F64](deltas_sec)
     ds_out = List[Float64](capacity=n_deltas)
     for i in range(n_deltas):
         var v = dp[i]
@@ -1422,7 +1423,7 @@ def _read_c_deltas_and_cols(deltas_sec: Int, n_deltas: Int, columns: Int, n_colu
         ds_out.append(v)
     cols_out = List[String](capacity=n_columns)
     if n_columns > 0:
-        var cp = _I64(unsafe_from_address=columns)
+        var cp = ptr_at[_I64](columns)
         for i in range(n_columns):
             if cp[i] == 0:
                 return _set_error(OMX_E_ARG, what + ": column name " + String(i) + " is NULL")
@@ -1446,7 +1447,7 @@ def _omx_dataset_windows(h: Int, deltas_sec: Int, n_deltas: Int, columns: Int, n
     """F-249: episode-clamped `delta_timestamps` horizon gather over `d`'s `frames` table."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_windows: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_dataset_windows: NULL handle")
     var ds_vec = List[Float64]()
@@ -1462,10 +1463,10 @@ def _omx_dataset_windows(h: Int, deltas_sec: Int, n_deltas: Int, columns: Int, n
     var tm_nm = _c_text(time_col) if time_col != 0 else String("timestamp")
     var anc_opt: Optional[SharedTable] = None
     if anchors != 0:
-        anc_opt = _ResP(unsafe_from_address=anchors)[].t
+        anc_opt = ptr_at[_ResP](anchors)[].t
     _runtime()
     try:
-        var t = _ds_windows(_DsP(unsafe_from_address=h)[].ds, ds_vec, columns=cols_vec, anchors=anc_opt,
+        var t = _ds_windows(ptr_at[_DsP](h)[].ds, ds_vec, columns=cols_vec, anchors=anc_opt,
                             by_col=by_nm, time_col=tm_nm, direction=direction, has_tol=has_tol, tol_s=tol_s,
                             device=eng_dev)
         _new_result(t^.share(), out_handle)
@@ -1488,7 +1489,7 @@ def _omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int,
     """F-249: episode-clamped `delta_timestamps` horizon gather over arbitrary `omx_result` tables."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_asof_windows: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if source == 0:
         return _set_error(OMX_E_HANDLE, "omx_asof_windows: source is NULL")
     var ds_vec = List[Float64]()
@@ -1500,8 +1501,8 @@ def _omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int,
                                      "omx_asof_windows", ds_vec, cols_vec, has_tol, tol_s, eng_dev)
     if rc != OMX_OK:
         return rc
-    var src_t = _ResP(unsafe_from_address=source)[].t
-    var anc_t = _ResP(unsafe_from_address=anchors)[].t if anchors != 0 else src_t
+    var src_t = ptr_at[_ResP](source)[].t
+    var anc_t = ptr_at[_ResP](anchors)[].t if anchors != 0 else src_t
     var by_nm = _c_text(by_col) if by_col != 0 else String()
     var tm_nm = _c_text(time_col) if time_col != 0 else String("timestamp")
     var r_time = src_t.index(tm_nm)
@@ -1563,7 +1564,7 @@ def omx_dataset_frames_device(h: Int, camera: Int, episodes: Int, times: Int, n:
 def _omx_dataset_frames_device(h: Int, camera: Int, episodes: Int, times: Int, n: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_frames_device: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     return _dataset_frames(h, camera, episodes, times, n, 0, 0, out_handle, "omx_dataset_frames_device")
 
 
@@ -1579,7 +1580,7 @@ def _omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) -> Int
         return _set_error(OMX_E_HANDLE, "omx_dataset_frame_size: NULL handle")
     if camera == 0 or out2 == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_frame_size: camera or out is NULL")
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     var cam = _c_text(camera)
     if d[].ds.own_frames():
         return _own_frame_size(d, cam, episode, out2)     # F-241: the reader plugin's frame_size
@@ -1602,7 +1603,7 @@ def _omx_dataset_frame_size(h: Int, camera: Int, episode: Int, out2: Int) -> Int
         return _fail(e, OMX_E_NO_GPU, "omx_dataset_frame_size")
     try:
         var hw = d[].ds.frame_size(cam, episode, d[].host_device()[])
-        var o = _I64(unsafe_from_address=out2)
+        var o = ptr_at[_I64](out2)
         o[0] = Int64(hw[0])
         o[1] = Int64(hw[1])
         return OMX_OK
@@ -1621,12 +1622,12 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         return _set_error(OMX_E_ARG, what + ": needs 1 .. 1,048,576 (episode, time) rows, not " + String(n))
     if out_handle == 0 and dst == 0:
         return _set_error(OMX_E_ARG, what + ": dst is NULL")
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     var cam = _c_text(camera)
     var eps = List[Int](capacity=n)
     var ts = List[Float64](capacity=n)
-    var e_in = _I64(unsafe_from_address=episodes)
-    var t_in = _F64(unsafe_from_address=times)
+    var e_in = ptr_at[_I64](episodes)
+    var t_in = ptr_at[_F64](times)
     if d[].ds.own_frames():
         return _own_dataset_frames(d, cam, episodes, times, n, dst, dst_bytes, out_handle, what)   # F-241: the reader plugin decodes
     var files = Tuple[List[String], List[Int]](List[String](), List[Int]())
@@ -1687,9 +1688,9 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
             ctx.synchronize()
             var mem = unsafe_alloc[_Frames](1)
             mem.unsafe_write(_Frames(buf^, n, hw[0], hw[1]))
-            _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+            ptr_at[_I64](out_handle)[] = Int64(Int(mem))
             return OMX_OK
-        ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst), src_buf=buf)
+        ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](dst), src_buf=buf)
         ctx.synchronize()
         _ = buf^
         return OMX_OK
@@ -1697,7 +1698,7 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
         return _fail(e, OMX_E_FAILED)
 
 
-def _ctx_budget(ctx: DeviceContext) -> Int:
+def _ctx_budget(ctx: DeviceContext[]) -> Int:
     """As `_device_budget` for a video handle: 90% of the free memory the runtime reports (UNKNOWN_GPU_FREE when it cannot say),
     capped by MXFRAME_GPU_MEM_BUDGET."""
     var free = UNKNOWN_GPU_FREE
@@ -1726,14 +1727,14 @@ def omx_result_free(r: Int) abi("C"):
 def omx_result_rows(r: Int) abi("C") -> Int:
     if r == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_result_rows: NULL handle"))
-    return _ResP(unsafe_from_address=r)[].t.rows()
+    return ptr_at[_ResP](r)[].t.rows()
 
 
 @export
 def omx_result_columns(r: Int) abi("C") -> Int:
     if r == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_result_columns: NULL handle"))
-    return _ResP(unsafe_from_address=r)[].t.columns()
+    return ptr_at[_ResP](r)[].t.columns()
 
 
 @export
@@ -1741,7 +1742,7 @@ def omx_result_device(r: Int) abi("C") -> Int32:
     """Returns OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), or a negative status on invalid handle."""
     if r == 0:
         return _set_error(OMX_E_HANDLE, "omx_result_device: NULL handle")
-    return _ResP(unsafe_from_address=r)[].device
+    return ptr_at[_ResP](r)[].device
 
 
 @export
@@ -1749,7 +1750,7 @@ def omx_result_notes(r: Int, dst: Int, dst_bytes: Int) abi("C") -> Int:
     """Copies the result's newline-joined execution notes (UTF-8, NUL-terminated) into dst; returns bytes needed with NUL."""
     if r == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_result_notes: NULL handle"))
-    return _copy_c_buf(_ResP(unsafe_from_address=r)[].notes, dst, dst_bytes)
+    return _copy_c_buf(ptr_at[_ResP](r)[].notes, dst, dst_bytes)
 
 
 @export
@@ -1758,7 +1759,7 @@ def omx_result_column_name(r: Int, c: Int, dst: Int, dst_bytes: Int) abi("C") ->
     var rc = _col(r, c, "omx_result_column_name")
     if rc != OMX_OK:
         return Int(rc)
-    return _copy_c_buf(_ResP(unsafe_from_address=r)[].t.name(c), dst, dst_bytes)
+    return _copy_c_buf(ptr_at[_ResP](r)[].t.name(c), dst, dst_bytes)
 
 
 @export
@@ -1766,7 +1767,7 @@ def omx_result_column_kind(r: Int, c: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_column_kind")
     if rc != OMX_OK:
         return Int(rc)
-    return _ResP(unsafe_from_address=r)[].t.kind(c).value
+    return ptr_at[_ResP](r)[].t.kind(c).value
 
 
 @export
@@ -1774,7 +1775,7 @@ def omx_result_column_scale(r: Int, c: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_column_scale")
     if rc != OMX_OK:
         return Int(rc)
-    return _ResP(unsafe_from_address=r)[].t.scale(c)
+    return ptr_at[_ResP](r)[].t.scale(c)
 
 
 @export
@@ -1782,7 +1783,7 @@ def omx_result_column_dim(r: Int, c: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_column_dim")
     if rc != OMX_OK:
         return Int(rc)
-    return _ResP(unsafe_from_address=r)[].t.dim(c)
+    return ptr_at[_ResP](r)[].t.dim(c)
 
 
 @export
@@ -1799,8 +1800,8 @@ def omx_result_valid(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
         return rc
     if dst == 0 and n > 0:
         return _set_error(OMX_E_ARG, "omx_result_valid: dst is NULL")
-    ref t = _ResP(unsafe_from_address=r)[].t
-    var o = _U8(unsafe_from_address=dst)
+    ref t = ptr_at[_ResP](r)[].t
+    var o = ptr_at[_U8](dst)
     for i in range(t.rows()):
         o[i] = 0 if t.is_null(c, i) else 1
     return OMX_OK
@@ -1826,12 +1827,12 @@ def omx_result_float64(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
     var rc = _rows_fit(r, c, n, 1, "omx_result_float64")
     if rc != OMX_OK:
         return rc
-    ref t = _ResP(unsafe_from_address=r)[].t
+    ref t = ptr_at[_ResP](r)[].t
     if t.kind(c) != FLOAT:
         return _set_error(OMX_E_ARG, "omx_result_float64: column `" + t.name(c) + "` is " + String(t.kind(c)) + ", not FLOAT")
     if dst == 0 and t.rows() > 0:
         return _set_error(OMX_E_ARG, "omx_result_float64: dst is NULL")
-    var o = _F64(unsafe_from_address=dst)
+    var o = ptr_at[_F64](dst)
     for i in range(t.rows()):
         o[i] = 0.0 if t.is_null(c, i) else t.get_float(c, i)
     return OMX_OK
@@ -1843,7 +1844,7 @@ def omx_result_vectors(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
     var rc = _col(r, c, "omx_result_vectors")
     if rc != OMX_OK:
         return rc
-    ref t = _ResP(unsafe_from_address=r)[].t
+    ref t = ptr_at[_ResP](r)[].t
     if t.kind(c) != VECTOR:
         return _set_error(OMX_E_ARG, "omx_result_vectors: column `" + t.name(c) + "` is " + String(t.kind(c)) + ", not VECTOR")
     rc = _rows_fit(r, c, n, t.dim(c), "omx_result_vectors")
@@ -1852,7 +1853,7 @@ def omx_result_vectors(r: Int, c: Int, dst: Int, n: Int) abi("C") -> Int32:
     if dst == 0 and t.rows() > 0:
         return _set_error(OMX_E_ARG, "omx_result_vectors: dst is NULL")
     var src = t.vectors(c)
-    var o = _F32(unsafe_from_address=dst)
+    var o = ptr_at[_F32](dst)
     for i in range(len(src)):
         o[i] = src[i]
     return OMX_OK
@@ -1863,7 +1864,7 @@ def omx_result_word_count(r: Int, c: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_word_count")
     if rc != OMX_OK:
         return Int(rc)
-    ref t = _ResP(unsafe_from_address=r)[].t
+    ref t = ptr_at[_ResP](r)[].t
     if t.kind(c) != TEXT:
         return Int(_set_error(OMX_E_ARG, "omx_result_word_count: column `" + t.name(c) + "` is " + String(t.kind(c)) + ", not TEXT"))
     return len(t.dictionary(c))
@@ -1875,7 +1876,7 @@ def omx_result_word(r: Int, c: Int, code: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_word")
     if rc != OMX_OK:
         return 0
-    var res = _ResP(unsafe_from_address=r)
+    var res = ptr_at[_ResP](r)
     if res[].t.kind(c) != TEXT:
         _ = _set_error(OMX_E_ARG, "omx_result_word: column `" + res[].t.name(c) + "` is not TEXT")
         return 0
@@ -1918,11 +1919,11 @@ def omx_dataset_export(h: Int, episodes: Int, n: Int, out_dir: Int) abi("C") -> 
         return rc
     if episodes == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_export: episodes is NULL")
-    var e = _I64(unsafe_from_address=episodes)
+    var e = ptr_at[_I64](episodes)
     var eps = List[Int](capacity=n)
     for i in range(n):
         eps.append(Int(e[i]))
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     _runtime()
     try:
         _ = _export_episodes(d[].ds, eps, _c_text(out_dir))
@@ -1940,9 +1941,9 @@ def omx_dataset_export_moments(h: Int, episodes: Int, t0: Int, t1: Int, n: Int, 
         return rc
     if episodes == 0 or t0 == 0 or t1 == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_export_moments: episodes, t0 and t1 must not be NULL")
-    var e = _I64(unsafe_from_address=episodes)
-    var a = _F64(unsafe_from_address=t0)
-    var b = _F64(unsafe_from_address=t1)
+    var e = ptr_at[_I64](episodes)
+    var a = ptr_at[_F64](t0)
+    var b = ptr_at[_F64](t1)
     var eps = List[Int](capacity=n)
     var aa = List[Float64](capacity=n)
     var bb = List[Float64](capacity=n)
@@ -1950,7 +1951,7 @@ def omx_dataset_export_moments(h: Int, episodes: Int, t0: Int, t1: Int, n: Int, 
         eps.append(Int(e[i]))
         aa.append(a[i])
         bb.append(b[i])
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     _runtime()
     try:
         _ = _export_ranges(d[].ds, eps, aa, bb, _c_text(out_dir))
@@ -1993,7 +1994,7 @@ def _arrow_dataset_table(h: Int, name: Int, what: String, mut into: SharedTable)
         return _set_error(OMX_E_HANDLE, what + ": NULL handle")
     if name == 0:
         return _set_error(OMX_E_ARG, what + ": name is NULL")
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     var n = _c_text(name)
     _runtime()
     try:
@@ -2019,7 +2020,7 @@ def omx_result_arrow(r: Int, schema: Int, array: Int) abi("C") -> Int32:
         return _set_error(OMX_E_ARG, "omx_result_arrow: schema and array are both NULL")
     if r == 0:
         return _set_error(OMX_E_HANDLE, "omx_result_arrow: NULL handle")
-    return _arrow_table(_ResP(unsafe_from_address=r)[].t, schema, array, "omx_result_arrow")
+    return _arrow_table(ptr_at[_ResP](r)[].t, schema, array, "omx_result_arrow")
 
 
 @export
@@ -2032,7 +2033,7 @@ def omx_result_arrow_stream(r: Int, chunk_rows: Int, dst: Int) abi("C") -> Int32
         return _set_error(OMX_E_HANDLE, "omx_result_arrow_stream: NULL handle")
     if chunk_rows < 0:
         return _set_error(OMX_E_ARG, "omx_result_arrow_stream: chunk_rows is " + String(chunk_rows) + " (0: one batch, or rows a batch)")
-    _arrow_stream(_ResP(unsafe_from_address=r)[].t, chunk_rows, dst)
+    _arrow_stream(ptr_at[_ResP](r)[].t, chunk_rows, dst)
     return OMX_OK
 
 
@@ -2072,7 +2073,7 @@ def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
     var rc = _col(r, c, "omx_result_column_data")
     if rc != OMX_OK:
         return 0
-    ref t = _ResP(unsafe_from_address=r)[].t
+    ref t = ptr_at[_ResP](r)[].t
     # F-286: Parquet columns of small values are kept in 1 or 4 bytes; the caller reads int64 slots, so say no rather than hand those out
     if t.kind(c) != VECTOR and t.rows() > 0 and t.col_elem_bytes(c) != 8:
         _ = _set_error(
@@ -2127,19 +2128,19 @@ struct _Index(Movable):
                 external_call["free", NoneType](p)
 
 
-comptime _IdxP = UnsafePointer[_Index, MutAnyOrigin]
+comptime _IdxP = Pointer[_Index, MutAnyOrigin]
 
 
 def _info_from_c(info: Int, what: String, mut out: EmbedderInfo) -> Int32:
     """An omx_embedder_info (model_id, dim, normalized, plugin, plugin_version) read into `out`; a NULL or empty model_id records none."""
     if info == 0:
         return _set_error(OMX_E_ARG, what + ": info is NULL")
-    var w = _I64(unsafe_from_address=info)
+    var w = ptr_at[_I64](info)
     var model = Int(w[0])
-    var dim = Int(_I64(unsafe_from_address=info + 8)[])
-    var nz = Int(_I64(unsafe_from_address=info + 16)[])
-    var plugin = Int(_I64(unsafe_from_address=info + 24)[])
-    var pver = Int(_I64(unsafe_from_address=info + 32)[])
+    var dim = Int(ptr_at[_I64](info + 8)[])
+    var nz = Int(ptr_at[_I64](info + 16)[])
+    var plugin = Int(ptr_at[_I64](info + 24)[])
+    var pver = Int(ptr_at[_I64](info + 32)[])
     if dim < 1 or dim > 65536:
         return _set_error(OMX_E_ARG, what + ": dim must be 1 .. 65536, not " + String(dim))
     if nz != 0 and nz != 1:
@@ -2159,7 +2160,7 @@ def omx_index_create(info: Int, out_handle: Int) abi("C") -> Int32:
     """An empty index for vectors of info->dim, recording info's embedder (none when model_id is NULL or "")."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_index_create: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     var e = EmbedderInfo(1)
     var rc = _info_from_c(info, "omx_index_create", e)
     if rc != OMX_OK:
@@ -2177,7 +2178,7 @@ def omx_index_open(path: Int, out_handle: Int) abi("C") -> Int32:
     """A saved pool (Parquet: dataset, robot, episode, t, task, seconds, vector; the embedder under `omxcore.embedder`)."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_index_open: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_index_open: path is NULL")
     _runtime()
@@ -2211,7 +2212,7 @@ def _omx_index_save(h: Int, path: Int) -> Int32:
         return _set_error(OMX_E_ARG, "omx_index_save: path is NULL")
     _runtime()
     try:
-        _IdxP(unsafe_from_address=h)[].idx.save(_c_text(path))
+        ptr_at[_IdxP](h)[].idx.save(_c_text(path))
         return OMX_OK
     except err:
         return _fail(err, OMX_E_IO, "omx_index_save")
@@ -2221,7 +2222,7 @@ def _omx_index_save(h: Int, path: Int) -> Int32:
 def omx_index_rows(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_index_rows: NULL handle"))
-    return _IdxP(unsafe_from_address=h)[].idx.rows()
+    return ptr_at[_IdxP](h)[].idx.rows()
 
 
 @export
@@ -2229,14 +2230,14 @@ def omx_index_episodes(h: Int) abi("C") -> Int:
     """The episodes (dataset, episode pairs) the moments name: the ids of an episode search's `row`."""
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_index_episodes: NULL handle"))
-    return _IdxP(unsafe_from_address=h)[].idx.episodes()
+    return ptr_at[_IdxP](h)[].idx.episodes()
 
 
 @export
 def omx_index_dim(h: Int) abi("C") -> Int:
     if h == 0:
         return Int(_set_error(OMX_E_HANDLE, "omx_index_dim: NULL handle"))
-    return _IdxP(unsafe_from_address=h)[].idx.dim
+    return ptr_at[_IdxP](h)[].idx.dim
 
 
 @export
@@ -2247,16 +2248,16 @@ def omx_index_embedder(h: Int, out_info: Int) abi("C") -> Int32:
         return _set_error(OMX_E_HANDLE, "omx_index_embedder: NULL handle")
     if out_info == 0:
         return _set_error(OMX_E_ARG, "omx_index_embedder: out is NULL")
-    var x = _IdxP(unsafe_from_address=h)
+    var x = ptr_at[_IdxP](h)
     ref info = x[].idx.info
     var model = info.model_id if info.recorded else String()
     var plugin = info.plugin if info.recorded else String()
     var pver = info.plugin_version if info.recorded else String()
-    _I64(unsafe_from_address=out_info)[] = Int64(x[].c_string(0, model))
-    _I64(unsafe_from_address=out_info + 8)[] = Int64(x[].idx.dim)
-    _I64(unsafe_from_address=out_info + 16)[] = Int64(1 if (info.recorded and info.normalized) else 0)
-    _I64(unsafe_from_address=out_info + 24)[] = Int64(x[].c_string(1, plugin))
-    _I64(unsafe_from_address=out_info + 32)[] = Int64(x[].c_string(2, pver))
+    ptr_at[_I64](out_info)[] = Int64(x[].c_string(0, model))
+    ptr_at[_I64](out_info + 8)[] = Int64(x[].idx.dim)
+    ptr_at[_I64](out_info + 16)[] = Int64(1 if (info.recorded and info.normalized) else 0)
+    ptr_at[_I64](out_info + 24)[] = Int64(x[].c_string(1, plugin))
+    ptr_at[_I64](out_info + 32)[] = Int64(x[].c_string(2, pver))
     return OMX_OK
 
 
@@ -2266,7 +2267,7 @@ def omx_index_embedder_json(h: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_index_embedder_json: NULL handle")
         return 0
-    var x = _IdxP(unsafe_from_address=h)
+    var x = ptr_at[_IdxP](h)
     return x[].c_string(3, x[].idx.info.json() if x[].idx.info.recorded else String())
 
 
@@ -2282,7 +2283,7 @@ def omx_index_check_embedder(h: Int, info: Int) abi("C") -> Int32:
     if not e.recorded:
         return _set_error(OMX_E_ARG, "omx_index_check_embedder: info names no model (model_id NULL or \"\")")
     try:
-        _IdxP(unsafe_from_address=h)[].idx.check_embedder(e)
+        ptr_at[_IdxP](h)[].idx.check_embedder(e)
         return OMX_OK
     except err:
         return _fail(err, OMX_E_FAILED)
@@ -2299,15 +2300,15 @@ def _omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, 
     (dim float32, row-major; all copied)."""
     if h == 0 or d == 0:
         return _set_error(OMX_E_HANDLE, "omx_index_add: NULL handle")
-    var x = _IdxP(unsafe_from_address=h)
+    var x = ptr_at[_IdxP](h)
     if n < 0 or x[].idx.rows() + n >= _INDEX_ADD_MAX:
         return _set_error(OMX_E_ARG, "omx_index_add: n must be 0 .. 2^31 - 1 moments in all, not " + String(n))
     if n > 0 and (episodes == 0 or t == 0 or vectors == 0):
         return _set_error(OMX_E_ARG, "omx_index_add: episodes, t and vectors must not be NULL")
-    var ds = _DsP(unsafe_from_address=d)
+    var ds = ptr_at[_DsP](d)
     var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
-    var e = _I64(unsafe_from_address=episodes)
-    var tt = _F64(unsafe_from_address=t)
+    var e = ptr_at[_I64](episodes)
+    var tt = ptr_at[_F64](t)
     var eps = List[Int](capacity=n)
     var ts = List[Float64](capacity=n)
     for i in range(n):
@@ -2315,7 +2316,7 @@ def _omx_index_add(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n: Int, 
         ts.append(tt[i])
     _runtime()
     try:
-        x[].idx.add(ds[].ds, name, eps, ts, UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=vectors))
+        x[].idx.add(ds[].ds, name, eps, ts, ptr_at[Pointer[Float32, ImmutAnyOrigin]](vectors))
         return OMX_OK
     except err:
         return _fail(err, OMX_E_FAILED, "omx_index_add")
@@ -2334,7 +2335,7 @@ def _omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n
     on the GPU with no host round trip."""
     if h == 0 or d == 0:
         return _set_error(OMX_E_HANDLE, "omx_index_add_device: NULL handle")
-    var x = _IdxP(unsafe_from_address=h)
+    var x = ptr_at[_IdxP](h)
     if n < 0 or x[].idx.rows() + n >= _INDEX_ADD_MAX:
         return _set_error(OMX_E_ARG, "omx_index_add_device: n must be 0 .. 2^31 - 1 moments in all, not " + String(n))
     if n > 0 and (episodes == 0 or t == 0 or vectors_device == 0):
@@ -2344,13 +2345,13 @@ def _omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n
                           "pass host vectors to omx_index_add instead")
     if device_id != 0:
         return _set_error(OMX_E_ARG, "omx_index_add_device: device_id must be 0 (the engine's GPU context), got " + String(device_id))
-    var ds = _DsP(unsafe_from_address=d)
+    var ds = ptr_at[_DsP](d)
     var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
     var eps = List[Int](capacity=n)
     var ts = List[Float64](capacity=n)
     if n > 0:
-        var e = _I64(unsafe_from_address=episodes)
-        var tt = _F64(unsafe_from_address=t)
+        var e = ptr_at[_I64](episodes)
+        var tt = ptr_at[_F64](t)
         for i in range(n):
             eps.append(Int(e[i]))
             ts.append(tt[i])
@@ -2372,12 +2373,12 @@ def _omx_index_table(h: Int, out_handle: Int) -> Int32:
     """The moments table as a result (shared, no copy; it outlives the index)."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_index_table: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_index_table: NULL handle")
     _runtime()
     try:
-        _new_result(_IdxP(unsafe_from_address=h)[].idx.materialize_table(), out_handle)
+        _new_result(ptr_at[_IdxP](h)[].idx.materialize_table(), out_handle)
         return OMX_OK
     except err:
         return _fail(err, OMX_E_FAILED, "omx_index_table")
@@ -2393,19 +2394,19 @@ def _omx_index_search(h: Int, query: Int, out_handle: Int) -> Int32:
     """The top k as a result: dataset, episode, task, robot, score, row (+ t for OMX_UNIT_MOMENT), best first."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_index_search: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_index_search: NULL handle")
     if query == 0:
         return _set_error(OMX_E_ARG, "omx_index_search: query is NULL")
-    var w = _I64(unsafe_from_address=query)
+    var w = ptr_at[_I64](query)
     if Int(w[0]) < _QUERY_BYTES:
         return _set_error(OMX_E_ARG, "omx_index_search: query->size is " + String(w[0]) + "; set it to sizeof(omx_search_query) (" +
                           String(_QUERY_BYTES) + " or more)")
     var f = List[Int](length=14, fill=0)
     for i in range(14):
-        f[i] = Int(_I64(unsafe_from_address=query + 8 * i)[])
-    var x = _IdxP(unsafe_from_address=h)
+        f[i] = Int(ptr_at[_I64](query + 8 * i)[])
+    var x = ptr_at[_IdxP](h)
     var q = SearchQuery()
     q.kind = f[1]
     q.k = f[10]
@@ -2416,7 +2417,7 @@ def _omx_index_search(h: Int, query: Int, out_handle: Int) -> Int32:
         var dim = f[3]
         if f[2] == 0 or dim < 1 or dim > 65536:
             return _set_error(OMX_E_ARG, "omx_index_search: a vector query needs vector and dim 1 .. 65536 (dim " + String(dim) + ")")
-        var src = _F32(unsafe_from_address=f[2])
+        var src = ptr_at[_F32](f[2])
         q.vector = List[Float32](capacity=dim)
         for i in range(dim):
             q.vector.append(src[i])
@@ -2425,8 +2426,8 @@ def _omx_index_search(h: Int, query: Int, out_handle: Int) -> Int32:
         if nl < 1 or nl > _LIKE_MAX or f[5] == 0 or f[6] == 0:
             return _set_error(OMX_E_ARG, "omx_index_search: a like query needs 1 .. " + String(_LIKE_MAX) + " examples (like_datasets, " +
                               "like_episodes), not " + String(nl))
-        var names = _I64(unsafe_from_address=f[5])
-        var eps = _I64(unsafe_from_address=f[6])
+        var names = ptr_at[_I64](f[5])
+        var eps = ptr_at[_I64](f[6])
         for i in range(nl):
             if names[i] == 0:
                 return _set_error(OMX_E_ARG, "omx_index_search: like_datasets[" + String(i) + "] is NULL")
@@ -2443,7 +2444,7 @@ def _omx_index_search(h: Int, query: Int, out_handle: Int) -> Int32:
         if nb < need:
             return _set_error(OMX_E_ARG, "omx_index_search: the keep bitmap has " + String(nb) + " bytes, " + String(need) +
                               " needed for " + String(x[].idx.rows()) + " moments")
-        var kb = _U8(unsafe_from_address=f[8])
+        var kb = ptr_at[_U8](f[8])
         q.keep = List[UInt8](length=max(need, 1), fill=0)
         for i in range(need):
             q.keep[i] = kb[i]
@@ -2469,7 +2470,7 @@ def _omx_dataset_attach_index(d: Int, h: Int, dataset: Int) -> Int32:
     `moments` of d (a copy of those rows: the index may be freed after). h NULL detaches (drops the table)."""
     if d == 0:
         return _set_error(OMX_E_HANDLE, "omx_dataset_attach_index: NULL dataset")
-    var ds = _DsP(unsafe_from_address=d)
+    var ds = ptr_at[_DsP](d)
     if h == 0:
         ds[].moments = _ArrowTable().share()
         ds[].has_moments = False
@@ -2477,7 +2478,7 @@ def _omx_dataset_attach_index(d: Int, h: Int, dataset: Int) -> Int32:
     var name = _c_text(dataset) if dataset != 0 else ds[].ds.repo
     _runtime()
     try:
-        ds[].moments = _IdxP(unsafe_from_address=h)[].idx.rows_of(name)
+        ds[].moments = ptr_at[_IdxP](h)[].idx.rows_of(name)
         ds[].has_moments = True
         return OMX_OK
     except err:
@@ -2579,7 +2580,7 @@ def _omx_dataset_set_decoder(h: Int, name: Int) -> Int32:
     if name == 0:
         return _set_error(OMX_E_ARG, "omx_dataset_set_decoder: name is NULL")
     try:
-        _DsP(unsafe_from_address=h)[].ds.set_decoder(_c_text(name))
+        ptr_at[_DsP](h)[].ds.set_decoder(_c_text(name))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_PLUGIN, "omx_dataset_set_decoder")
@@ -2594,7 +2595,7 @@ def omx_video_open_with(path: Int, decoder: Int, out_handle: Int) abi("C") -> In
 def _omx_video_open_with(path: Int, decoder: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_video_open_with: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_video_open_with: path is NULL")
     var choice = String("auto") if decoder == 0 else _c_text(decoder)
@@ -2614,7 +2615,7 @@ def _omx_video_open_with(path: Int, decoder: Int, out_handle: Int) -> Int32:
         except e:
             mem.free()
             return _fail(e, OMX_E_FORMAT)             # robot code raises with its code (NO_GPU, UNSUPPORTED, PLUGIN, IO); the rest: the file
-        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        ptr_at[_I64](out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_FAILED)
@@ -2625,7 +2626,7 @@ def omx_video_decoder(h: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_video_decoder: NULL handle")
         return 0
-    return _DecP(unsafe_from_address=h)[].c_name()
+    return ptr_at[_DecP](h)[].c_name()
 # ---- the embed pipeline (F-239): its own block (omxcore/robot/embed.mojo does the work; this block checks and codes) ----
 #
 # omx_dataset_embed: sample, decode, batch, call a registered embedder's table, check its rows, add them to an omx_index (a new one
@@ -2646,35 +2647,35 @@ def _embed_options(opts: Int, mut o: _EmbedOptions) -> Int32:
     """The caller's omx_embed_options (NULL: the defaults) into `o`."""
     if opts == 0:
         return OMX_OK
-    var size = Int(_I64(unsafe_from_address=opts)[])
+    var size = Int(ptr_at[_I64](opts)[])
     if size < _EMBED_OPTIONS_BYTES:
         return _set_error(OMX_E_ARG, "omx_dataset_embed: opts->size is " + String(size) + ", not sizeof(omx_embed_options) (" +
                           String(_EMBED_OPTIONS_BYTES) + ")", "set opts.size = sizeof(omx_embed_options)")
-    var fps = _F64(unsafe_from_address=opts + 8)[]
+    var fps = ptr_at[_F64](opts + 8)[]
     o.fps = 1.0 if fps == 0.0 else fps
-    var cam = Int(_I64(unsafe_from_address=opts + 16)[])
+    var cam = Int(ptr_at[_I64](opts + 16)[])
     if cam != 0:
         o.camera = _c_text(cam)
-    var eps = Int(_I64(unsafe_from_address=opts + 24)[])
-    var n = Int(_I64(unsafe_from_address=opts + 32)[])
+    var eps = Int(ptr_at[_I64](opts + 24)[])
+    var n = Int(ptr_at[_I64](opts + 32)[])
     if eps != 0 or n != 0:
         if eps == 0 or n < 1 or n > _EMBED_EPISODES_MAX:
             return _set_error(OMX_E_ARG, "omx_dataset_embed: episodes needs 1 .. 16,777,216 entries and a non-NULL array (n_episodes " +
                               String(n) + ")", "pass episodes NULL and n_episodes 0 for every episode")
-        var e_in = _I64(unsafe_from_address=eps)
+        var e_in = ptr_at[_I64](eps)
         for i in range(n):
             o.episodes.append(Int(e_in[i]))
         o.has_episodes = True
-    o.per_task = Int(_I64(unsafe_from_address=opts + 40)[])
-    var batch = Int(_I64(unsafe_from_address=opts + 48)[])
+    o.per_task = Int(ptr_at[_I64](opts + 40)[])
+    var batch = Int(ptr_at[_I64](opts + 48)[])
     if batch != 0:
         o.batch = batch
-    var dev = Int(_I64(unsafe_from_address=opts + 56)[])  # OMX_EMBED_DEVICE_AUTO 0 (a zeroed struct), _CPU 1, _GPU 2 (D-W239b-2)
+    var dev = Int(ptr_at[_I64](opts + 56)[])  # OMX_EMBED_DEVICE_AUTO 0 (a zeroed struct), _CPU 1, _GPU 2 (D-W239b-2)
     if dev < 0 or dev > 2:
         return _set_error(OMX_E_ARG, "omx_dataset_embed: opts->device is " + String(dev) + ": OMX_EMBED_DEVICE_AUTO (0), _CPU (1, host " +
                           "frames) or _GPU (2, device frames)", "0 (AUTO) picks for the plugin; the OMX_DEVICE_* values are the vector search's")
     o.device = _DEVICE_AUTO if dev == 0 else (_DEVICE_CPU if dev == 1 else _DEVICE_GPU)
-    var name = Int(_I64(unsafe_from_address=opts + 64)[])
+    var name = Int(ptr_at[_I64](opts + 64)[])
     if name != 0:
         o.name = _c_text(name)
     return OMX_OK
@@ -2683,13 +2684,13 @@ def _embed_options(opts: Int, mut o: _EmbedOptions) -> Int32:
 def _write_stats(stats: Int, s: _EmbedStats):
     if stats == 0:
         return
-    _I64(unsafe_from_address=stats)[] = Int64(s.frames)
-    _I64(unsafe_from_address=stats + 8)[] = Int64(s.episodes)
-    _I64(unsafe_from_address=stats + 16)[] = Int64(s.batches)
-    _F64(unsafe_from_address=stats + 24)[] = s.decode_s
-    _F64(unsafe_from_address=stats + 32)[] = s.embed_s
-    _F64(unsafe_from_address=stats + 40)[] = s.wall_s
-    _I64(unsafe_from_address=stats + 48)[] = Int64(1 if s.on_device else 0)
+    ptr_at[_I64](stats)[] = Int64(s.frames)
+    ptr_at[_I64](stats + 8)[] = Int64(s.episodes)
+    ptr_at[_I64](stats + 16)[] = Int64(s.batches)
+    ptr_at[_F64](stats + 24)[] = s.decode_s
+    ptr_at[_F64](stats + 32)[] = s.embed_s
+    ptr_at[_F64](stats + 40)[] = s.wall_s
+    ptr_at[_I64](stats + 48)[] = Int64(1 if s.on_device else 0)
 
 
 @export
@@ -2709,13 +2710,13 @@ def _omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) 
         return _set_error(OMX_E_ARG, "omx_dataset_embed: into is NULL (pass the address of an omx_index *, NULL inside for a new index)")
     if stats != 0:
         for i in range(_EMBED_STATS_BYTES // 8):
-            _I64(unsafe_from_address=stats + 8 * i)[] = 0
+            ptr_at[_I64](stats + 8 * i)[] = 0
     var o = _EmbedOptions()
     var rc = _embed_options(opts, o)
     if rc != OMX_OK:
         return rc
-    var d = _DsP(unsafe_from_address=h)
-    var have = Int(_I64(unsafe_from_address=into)[])
+    var d = ptr_at[_DsP](h)
+    var have = Int(ptr_at[_I64](into)[])
     var info = EmbedderInfo(1)
     try:
         info = _embedder_info(_plugin_entry(embedder, _KIND_EMBEDDER))
@@ -2726,7 +2727,7 @@ def _omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) 
     try:
         if have == 0:
             fresh = _box(_Index(MomentIndex(info)))
-        var x = _IdxP(unsafe_from_address=have if have != 0 else fresh)
+        var x = ptr_at[_IdxP](have if have != 0 else fresh)
         ref ctx = d[].device()[]
         if o.budget < 0 and on_gpu(ctx):                  # MAX's CPU context: embed's own memory_budget (the host's)
             o.budget = _ctx_budget(ctx)
@@ -2737,7 +2738,7 @@ def _omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) 
                 x[].strings[i] = 0
         _write_stats(stats, s)
         if fresh != 0:
-            _I64(unsafe_from_address=into)[] = Int64(fresh)
+            ptr_at[_I64](into)[] = Int64(fresh)
         return OMX_OK
     except e:
         if fresh != 0:
@@ -2761,7 +2762,7 @@ from omxcore.robot.dataset import own_frames_at
 def _dataset_open_impl(who: String, path: Int, reader: Int, options_json: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, who + ": out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, who + ": path is NULL")
     var p = _c_text(path)
@@ -2797,11 +2798,11 @@ def omx_mcap_topic_table(path: Int, topic: Int, has_start: Int32, start_ns: Int6
     """F-250: read one ROS 2 topic `topic` from `.mcap` bag `path` into `*out_handle` with chunk + `MessageIndex` time pruning."""
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_mcap_topic_table: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if out_chunks_total != 0:
-        _I64(unsafe_from_address=out_chunks_total)[] = 0
+        ptr_at[_I64](out_chunks_total)[] = 0
     if out_chunks_read != 0:
-        _I64(unsafe_from_address=out_chunks_read)[] = 0
+        ptr_at[_I64](out_chunks_read)[] = 0
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_mcap_topic_table: path is NULL")
     if topic == 0:
@@ -2812,9 +2813,9 @@ def omx_mcap_topic_table(path: Int, topic: Int, has_start: Int32, start_ns: Int6
     try:
         var res = read_mcap_topic(p, t, has_start != 0, start_ns, has_end != 0, end_ns)
         if out_chunks_total != 0:
-            _I64(unsafe_from_address=out_chunks_total)[] = Int64(res[1])
+            ptr_at[_I64](out_chunks_total)[] = Int64(res[1])
         if out_chunks_read != 0:
-            _I64(unsafe_from_address=out_chunks_read)[] = Int64(res[2])
+            ptr_at[_I64](out_chunks_read)[] = Int64(res[2])
         _new_result(res[0].copy(), out_handle)
         return OMX_OK
     except e:
@@ -2827,7 +2828,7 @@ def omx_dataset_reader(h: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_dataset_reader: NULL handle")
         return 0
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     return d[].c_string(1 + len(d[].ds.cameras), d[].ds.reader)
 
 
@@ -2837,7 +2838,7 @@ def omx_dataset_info_json(h: Int) abi("C") -> Int:
     if h == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_dataset_info_json: NULL handle")
         return 0
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     return d[].c_string(2 + len(d[].ds.cameras), d[].ds.info_json)
 
 
@@ -2847,7 +2848,7 @@ def omx_result_from_arrow_stream(stream: Int, out_handle: Int) abi("C") -> Int32
     if out_handle == 0:
         _arrow_release_stream(stream)                 # the call takes the stream, also when refused
         return _set_error(OMX_E_ARG, "omx_result_from_arrow_stream: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if stream == 0:
         return _set_error(OMX_E_ARG, "omx_result_from_arrow_stream: stream is NULL")
     _runtime()
@@ -2870,7 +2871,7 @@ def omx_result_from_arrow_stream(stream: Int, out_handle: Int) abi("C") -> Int32
 def _own_frame_size(d: _DsP, cam: String, episode: Int, out2: Int) -> Int32:
     try:
         var hw = d[].ds.own_frame_size(cam, episode)
-        var o = _I64(unsafe_from_address=out2)
+        var o = ptr_at[_I64](out2)
         o[0] = Int64(hw[0])
         o[1] = Int64(hw[1])
         return OMX_OK
@@ -2883,8 +2884,8 @@ def _own_dataset_frames(d: _DsP, cam: String, episodes: Int, times: Int, n: Int,
     """The frames calls for an OWN_FRAMES reader's dataset: the plugin's decode into the caller's buffer (host), or onto the GPU."""
     var eps = List[Int](capacity=n)
     var ts = List[Float64](capacity=n)
-    var e_in = _I64(unsafe_from_address=episodes)
-    var t_in = _F64(unsafe_from_address=times)
+    var e_in = ptr_at[_I64](episodes)
+    var t_in = ptr_at[_F64](times)
     var hw = (0, 0)
     try:
         _ = d[].ds.camera_index(cam)
@@ -2923,7 +2924,7 @@ def _own_dataset_frames(d: _DsP, cam: String, episodes: Int, times: Int, n: Int,
         ctx.synchronize()
         var mem = unsafe_alloc[_Frames](1)
         mem.unsafe_write(_Frames(buf^, n, hw[0], hw[1]))
-        _I64(unsafe_from_address=out_handle)[] = Int64(Int(mem))
+        ptr_at[_I64](out_handle)[] = Int64(Int(mem))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_PLUGIN, what)
@@ -2941,11 +2942,11 @@ def omx_plugin_call_begin(p: Int, out_token: Int) abi("C") -> Int32:
     is OMX_CAP_THREAD_SAFE: nothing is held)."""
     if out_token == 0:
         return _set_error(OMX_E_ARG, "omx_plugin_call_begin: token is NULL")
-    _I64(unsafe_from_address=out_token)[] = 0
+    ptr_at[_I64](out_token)[] = 0
     if p == 0:
         return _set_error(OMX_E_HANDLE, "omx_plugin_call_begin: the plugin is NULL")
     try:
-        _I64(unsafe_from_address=out_token)[] = Int64(_plugin_call_begin(p))
+        ptr_at[_I64](out_token)[] = Int64(_plugin_call_begin(p))
         return OMX_OK
     except e:
         return _fail(e, OMX_E_ARG)                         # "plugin_call_begin: that address is no registered plugin"
@@ -3006,9 +3007,9 @@ struct _Batch(Movable):
                 external_call["free", NoneType](p)
 
 
-comptime _LoaderP = UnsafePointer[_Loader, MutAnyOrigin]
-comptime _BatchHandleP = UnsafePointer[_Batch, MutAnyOrigin]
-comptime _RawLoaderBatchP = UnsafePointer[_LoaderBatch, MutAnyOrigin]
+comptime _LoaderP = Pointer[_Loader, MutAnyOrigin]
+comptime _BatchHandleP = Pointer[_Batch, MutAnyOrigin]
+comptime _RawLoaderBatchP = Pointer[_LoaderBatch, MutAnyOrigin]
 
 
 @always_inline
@@ -3022,7 +3023,7 @@ def _read_c_deltas(arr_addr: Int, n: Int, label: String, mut out: List[Float64])
     if arr_addr == 0 or n < 1 or n > _MAX_LOADER_DELTAS:
         return _set_error(OMX_E_ARG, "omx_loader_create: " + label + " needs 1 .. " + String(_MAX_LOADER_DELTAS) +
                           " entries and a non-NULL array (got n = " + String(n) + ")")
-    var p = _F64(unsafe_from_address=arr_addr)
+    var p = ptr_at[_F64](arr_addr)
     for i in range(n):
         out.append(p[i])
     return OMX_OK
@@ -3031,87 +3032,87 @@ def _read_c_deltas(arr_addr: Int, n: Int, label: String, mut out: List[Float64])
 def _loader_options(opts: Int, mut o: _LoaderOptions) -> Int32:
     if opts == 0:
         return OMX_OK
-    var size = Int(_I64(unsafe_from_address=opts)[])
+    var size = Int(ptr_at[_I64](opts)[])
     if size < _LOADER_OPTIONS_BYTES:
         return _set_error(OMX_E_ARG, "omx_loader_create: opts->size is " + String(size) +
                           ", not sizeof(omx_loader_options) (" + String(_LOADER_OPTIONS_BYTES) + ")",
                           "set opts.size = sizeof(omx_loader_options)")
 
-    var bs = Int(_I64(unsafe_from_address=opts + 8)[])
+    var bs = Int(ptr_at[_I64](opts + 8)[])
     o.batch_size = _DEFAULT_LOADER_BATCH if bs == 0 else bs
 
-    var has_cams = Int(_I64(unsafe_from_address=opts + 16)[])
-    var cams_ptr = Int(_I64(unsafe_from_address=opts + 24)[])
-    var n_cams = Int(_I64(unsafe_from_address=opts + 32)[])
+    var has_cams = Int(ptr_at[_I64](opts + 16)[])
+    var cams_ptr = Int(ptr_at[_I64](opts + 24)[])
+    var n_cams = Int(ptr_at[_I64](opts + 32)[])
     if has_cams != 0:
         if n_cams < 0 or n_cams > _LOADER_CAMS_MAX or (n_cams > 0 and cams_ptr == 0):
             return _set_error(OMX_E_ARG, "omx_loader_create: invalid cameras array (n_cameras = " + String(n_cams) + ")")
         o.has_cameras = True
         for i in range(n_cams):
-            var cp = Int(_I64(unsafe_from_address=cams_ptr + 8 * i)[])
+            var cp = Int(ptr_at[_I64](cams_ptr + 8 * i)[])
             if cp == 0:
                 return _set_error(OMX_E_ARG, "omx_loader_create: cameras[" + String(i) + "] is NULL")
             o.cameras.append(_c_text(cp))
     elif cams_ptr != 0 or n_cams != 0:
         return _set_error(OMX_E_ARG, "omx_loader_create: set opts->has_cameras = 1 when passing cameras / n_cameras")
 
-    var cd_ptrs = Int(_I64(unsafe_from_address=opts + 40)[])
-    var cd_lens = Int(_I64(unsafe_from_address=opts + 48)[])
-    var n_cd = Int(_I64(unsafe_from_address=opts + 56)[])
+    var cd_ptrs = Int(ptr_at[_I64](opts + 40)[])
+    var cd_lens = Int(ptr_at[_I64](opts + 48)[])
+    var n_cd = Int(ptr_at[_I64](opts + 56)[])
     if cd_ptrs != 0 or cd_lens != 0 or n_cd != 0:
         if n_cd < 1 or n_cd > _LOADER_CAMS_MAX or cd_ptrs == 0 or cd_lens == 0:
             return _set_error(OMX_E_ARG, "omx_loader_create: invalid cam_deltas / cam_n_deltas (n_cam_deltas = " + String(n_cd) + ")")
         for i in range(n_cd):
-            var sub_ptr = Int(_I64(unsafe_from_address=cd_ptrs + 8 * i)[])
-            var sub_n = Int(_I64(unsafe_from_address=cd_lens + 8 * i)[])
+            var sub_ptr = Int(ptr_at[_I64](cd_ptrs + 8 * i)[])
+            var sub_n = Int(ptr_at[_I64](cd_lens + 8 * i)[])
             var sub_list = List[Float64]()
             var rc = _read_c_deltas(sub_ptr, sub_n, "cam_deltas[" + String(i) + "]", sub_list)
             if rc != OMX_OK:
                 return rc
             o.cam_deltas.append(sub_list^)
 
-    var dis_st = Int(_I64(unsafe_from_address=opts + 64)[])
+    var dis_st = Int(ptr_at[_I64](opts + 64)[])
     o.has_state = (dis_st == 0)
-    var st_col = Int(_I64(unsafe_from_address=opts + 72)[])
+    var st_col = Int(ptr_at[_I64](opts + 72)[])
     if st_col != 0:
         o.state_col = _c_text(st_col)
-    var st_d = Int(_I64(unsafe_from_address=opts + 80)[])
-    var n_st_d = Int(_I64(unsafe_from_address=opts + 88)[])
+    var st_d = Int(ptr_at[_I64](opts + 80)[])
+    var n_st_d = Int(ptr_at[_I64](opts + 88)[])
     var rc_st = _read_c_deltas(st_d, n_st_d, "state_deltas", o.state_deltas)
     if rc_st != OMX_OK:
         return rc_st
 
-    var dis_ac = Int(_I64(unsafe_from_address=opts + 96)[])
+    var dis_ac = Int(ptr_at[_I64](opts + 96)[])
     o.has_action = (dis_ac == 0)
-    var ac_col = Int(_I64(unsafe_from_address=opts + 104)[])
+    var ac_col = Int(ptr_at[_I64](opts + 104)[])
     if ac_col != 0:
         o.action_col = _c_text(ac_col)
-    var ac_d = Int(_I64(unsafe_from_address=opts + 112)[])
-    var n_ac_d = Int(_I64(unsafe_from_address=opts + 120)[])
+    var ac_d = Int(ptr_at[_I64](opts + 112)[])
+    var n_ac_d = Int(ptr_at[_I64](opts + 120)[])
     var rc_ac = _read_c_deltas(ac_d, n_ac_d, "action_deltas", o.action_deltas)
     if rc_ac != OMX_OK:
         return rc_ac
 
-    var has_crop = Int(_I64(unsafe_from_address=opts + 128)[])
+    var has_crop = Int(ptr_at[_I64](opts + 128)[])
     if has_crop != 0:
         o.has_crop = True
-        o.crop_y = Int(_I64(unsafe_from_address=opts + 136)[])
-        o.crop_x = Int(_I64(unsafe_from_address=opts + 144)[])
-        o.crop_h = Int(_I64(unsafe_from_address=opts + 152)[])
-        o.crop_w = Int(_I64(unsafe_from_address=opts + 160)[])
+        o.crop_y = Int(ptr_at[_I64](opts + 136)[])
+        o.crop_x = Int(ptr_at[_I64](opts + 144)[])
+        o.crop_h = Int(ptr_at[_I64](opts + 152)[])
+        o.crop_w = Int(ptr_at[_I64](opts + 160)[])
 
-    o.resize_h = Int(_I64(unsafe_from_address=opts + 168)[])
-    o.resize_w = Int(_I64(unsafe_from_address=opts + 176)[])
-    o.dtype = Int(_I64(unsafe_from_address=opts + 184)[])
+    o.resize_h = Int(ptr_at[_I64](opts + 168)[])
+    o.resize_w = Int(ptr_at[_I64](opts + 176)[])
+    o.dtype = Int(ptr_at[_I64](opts + 184)[])
 
-    var has_norm = Int(_I64(unsafe_from_address=opts + 192)[])
+    var has_norm = Int(ptr_at[_I64](opts + 192)[])
     if has_norm != 0:
-        var m0 = _F64(unsafe_from_address=opts + 200)[]
-        var m1 = _F64(unsafe_from_address=opts + 208)[]
-        var m2 = _F64(unsafe_from_address=opts + 216)[]
-        var s0 = _F64(unsafe_from_address=opts + 224)[]
-        var s1 = _F64(unsafe_from_address=opts + 232)[]
-        var s2 = _F64(unsafe_from_address=opts + 240)[]
+        var m0 = ptr_at[_F64](opts + 200)[]
+        var m1 = ptr_at[_F64](opts + 208)[]
+        var m2 = ptr_at[_F64](opts + 216)[]
+        var s0 = ptr_at[_F64](opts + 224)[]
+        var s1 = ptr_at[_F64](opts + 232)[]
+        var s2 = ptr_at[_F64](opts + 240)[]
         if not (_c_finite64(m0) and _c_finite64(m1) and _c_finite64(m2)
                 and _c_finite64(s0) and _c_finite64(s1) and _c_finite64(s2)):
             return _set_error(OMX_E_ARG, "omx_loader_create: mean and std values must be finite")
@@ -3122,27 +3123,27 @@ def _loader_options(opts: Int, mut o: _LoaderOptions) -> Int32:
         o.std1 = Float32(s1)
         o.std2 = Float32(s2)
 
-    var eps_ptr = Int(_I64(unsafe_from_address=opts + 248)[])
-    var n_eps = Int(_I64(unsafe_from_address=opts + 256)[])
+    var eps_ptr = Int(ptr_at[_I64](opts + 248)[])
+    var n_eps = Int(ptr_at[_I64](opts + 256)[])
     if eps_ptr != 0 or n_eps != 0:
         if eps_ptr == 0 or n_eps < 1 or n_eps > _LOADER_EPS_MAX:
             return _set_error(OMX_E_ARG, "omx_loader_create: episodes needs 1 .. " + String(_LOADER_EPS_MAX) +
                               " entries and a non-NULL array (n_episodes = " + String(n_eps) + ")",
                               "pass episodes NULL and n_episodes 0 for every episode")
-        var e_in = _I64(unsafe_from_address=eps_ptr)
+        var e_in = ptr_at[_I64](eps_ptr)
         for i in range(n_eps):
             o.episodes.append(Int(e_in[i]))
         o.has_episodes = True
 
-    var wh = Int(_I64(unsafe_from_address=opts + 264)[])
+    var wh = Int(ptr_at[_I64](opts + 264)[])
     if wh != 0:
         o.where_sql = _c_text(wh)
 
-    o.shuffle = Int(_I64(unsafe_from_address=opts + 272)[]) != 0
-    o.seed = UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=opts + 280)[]
-    o.drop_last = Int(_I64(unsafe_from_address=opts + 288)[]) != 0
+    o.shuffle = Int(ptr_at[_I64](opts + 272)[]) != 0
+    o.seed = ptr_at[Pointer[UInt64, MutAnyOrigin]](opts + 280)[]
+    o.drop_last = Int(ptr_at[_I64](opts + 288)[]) != 0
 
-    var raw_pf = Int(_I64(unsafe_from_address=opts + 296)[])
+    var raw_pf = Int(ptr_at[_I64](opts + 296)[])
     if raw_pf == 0:
         o.prefetch = _DEFAULT_LOADER_PREFETCH
     elif raw_pf < 0:
@@ -3150,29 +3151,29 @@ def _loader_options(opts: Int, mut o: _LoaderOptions) -> Int32:
     else:
         o.prefetch = raw_pf
 
-    var dev = Int(_I64(unsafe_from_address=opts + 304)[])
+    var dev = Int(ptr_at[_I64](opts + 304)[])
     if dev < 0 or dev > 2:
         return _set_error(OMX_E_ARG, "omx_loader_create: opts->device is " + String(dev) +
                           ": OMX_LOADER_DEVICE_AUTO (0), _CPU (1), or _GPU (2)")
     o.device = _DEVICE_AUTO if dev == 0 else (_DEVICE_CPU if dev == 1 else _DEVICE_GPU)
 
-    var has_bud = Int(_I64(unsafe_from_address=opts + 312)[])
+    var has_bud = Int(ptr_at[_I64](opts + 312)[])
     if has_bud != 0:
-        var bud = Int(_I64(unsafe_from_address=opts + 320)[])
+        var bud = Int(ptr_at[_I64](opts + 320)[])
         if bud < 0:
             return _set_error(OMX_E_ARG, "omx_loader_create: opts->gpu_budget must be >= 0 when has_gpu_budget != 0")
         o.budget = bud
 
-    var has_tol = Int(_I64(unsafe_from_address=opts + 328)[])
+    var has_tol = Int(ptr_at[_I64](opts + 328)[])
     if has_tol != 0:
         o.has_tol = True
-        o.tol_s = _F64(unsafe_from_address=opts + 336)[]
+        o.tol_s = ptr_at[_F64](opts + 336)[]
 
-    var has_dir = Int(_I64(unsafe_from_address=opts + 344)[])
+    var has_dir = Int(ptr_at[_I64](opts + 344)[])
     if has_dir != 0:
-        o.direction = Int(_I64(unsafe_from_address=opts + 352)[])
+        o.direction = Int(ptr_at[_I64](opts + 352)[])
 
-    var dec = Int(_I64(unsafe_from_address=opts + 360)[])
+    var dec = Int(ptr_at[_I64](opts + 360)[])
     if dec != 0:
         o.decoder = _c_text(dec)
 
@@ -3188,14 +3189,14 @@ def omx_loader_create(h: Int, opts: Int, out_handle: Int) abi("C") -> Int32:
 def _omx_loader_create(h: Int, opts: Int, out_handle: Int) -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_loader_create: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if h == 0:
         return _set_error(OMX_E_HANDLE, "omx_loader_create: NULL dataset")
     var o = _LoaderOptions()
     var rc = _loader_options(opts, o)
     if rc != OMX_OK:
         return rc
-    var d = _DsP(unsafe_from_address=h)
+    var d = ptr_at[_DsP](h)
     _runtime()
     try:
         var mom = Optional[SharedTable](d[].moments) if d[].has_moments else Optional[SharedTable](None)
@@ -3210,7 +3211,7 @@ def _omx_loader_create(h: Int, opts: Int, out_handle: Int) -> Int32:
 def omx_loader_free(l: Int) abi("C"):
     if l == 0:
         return
-    _LoaderP(unsafe_from_address=l)[].loader.stop()        # its thread first: it may be waiting for the turn on the GPU
+    ptr_at[_LoaderP](l)[].loader.stop()        # its thread first: it may be waiting for the turn on the GPU
     with gpu_turn():
         _free_box[_Loader](l)
 
@@ -3220,7 +3221,7 @@ def omx_loader_anchor_count(l: Int) abi("C") -> Int:
     if l == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_loader_anchor_count: NULL handle")
         return -1
-    return _LoaderP(unsafe_from_address=l)[].loader.anchor_count()
+    return ptr_at[_LoaderP](l)[].loader.anchor_count()
 
 
 @export
@@ -3228,7 +3229,7 @@ def omx_loader_batch_count(l: Int) abi("C") -> Int:
     if l == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_loader_batch_count: NULL handle")
         return -1
-    return _LoaderP(unsafe_from_address=l)[].loader.batch_count()
+    return ptr_at[_LoaderP](l)[].loader.batch_count()
 
 
 @export
@@ -3236,7 +3237,7 @@ def omx_loader_on_gpu(l: Int) abi("C") -> Int32:
     if l == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_loader_on_gpu: NULL handle")
         return -1
-    return 1 if _LoaderP(unsafe_from_address=l)[].loader.on_gpu() else 0
+    return 1 if ptr_at[_LoaderP](l)[].loader.on_gpu() else 0
 
 
 @export
@@ -3244,7 +3245,7 @@ def omx_loader_epoch(l: Int) abi("C") -> Int:
     if l == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_loader_epoch: NULL handle")
         return -1
-    return _LoaderP(unsafe_from_address=l)[].loader.epoch()
+    return ptr_at[_LoaderP](l)[].loader.epoch()
 
 
 @export
@@ -3253,7 +3254,7 @@ def omx_loader_set_epoch(l: Int, epoch: Int) abi("C") -> Int32:
         return _set_error(OMX_E_HANDLE, "omx_loader_set_epoch: NULL handle")
     if epoch < 0:
         return _set_error(OMX_E_ARG, "omx_loader_set_epoch: epoch must be >= 0, not " + String(epoch))
-    _LoaderP(unsafe_from_address=l)[].loader.set_epoch(epoch)
+    ptr_at[_LoaderP](l)[].loader.set_epoch(epoch)
     return OMX_OK
 
 
@@ -3261,7 +3262,7 @@ def omx_loader_set_epoch(l: Int, epoch: Int) abi("C") -> Int32:
 def omx_loader_reset(l: Int) abi("C") -> Int32:
     if l == 0:
         return _set_error(OMX_E_HANDLE, "omx_loader_reset: NULL handle")
-    _LoaderP(unsafe_from_address=l)[].loader.reset()
+    ptr_at[_LoaderP](l)[].loader.reset()
     return OMX_OK
 
 
@@ -3269,16 +3270,16 @@ def omx_loader_reset(l: Int) abi("C") -> Int32:
 def omx_loader_next(l: Int, out_handle: Int) abi("C") -> Int32:
     if out_handle == 0:
         return _set_error(OMX_E_ARG, "omx_loader_next: out is NULL")
-    _I64(unsafe_from_address=out_handle)[] = 0
+    ptr_at[_I64](out_handle)[] = 0
     if l == 0:
         return _set_error(OMX_E_HANDLE, "omx_loader_next: NULL handle")
-    var lp = _LoaderP(unsafe_from_address=l)
+    var lp = ptr_at[_LoaderP](l)
     try:
         var raw_ptr = lp[].loader.next_ptr()
         if raw_ptr == 0:
             return OMX_OK
-        var bp = _RawLoaderBatchP(unsafe_from_address=raw_ptr)
-        var b = bp.take_pointee()
+        var bp = ptr_at[_RawLoaderBatchP](raw_ptr)
+        var b = bp.unsafe_take_pointee()
         bp.free()
         _put_box(_Batch(b^), out_handle)
         return OMX_OK
@@ -3303,7 +3304,7 @@ def omx_batch_size(b: Int) abi("C") -> Int:
     if b == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_batch_size: NULL handle")
         return -1
-    return _BatchHandleP(unsafe_from_address=b)[].batch.batch_size
+    return ptr_at[_BatchHandleP](b)[].batch.batch_size
 
 
 @export
@@ -3311,7 +3312,7 @@ def omx_batch_on_gpu(b: Int) abi("C") -> Int32:
     if b == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_batch_on_gpu: NULL handle")
         return -1
-    return 1 if _BatchHandleP(unsafe_from_address=b)[].batch.gpu else 0
+    return 1 if ptr_at[_BatchHandleP](b)[].batch.gpu else 0
 
 
 @export
@@ -3319,7 +3320,7 @@ def omx_batch_device_id(b: Int) abi("C") -> Int:
     if b == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_batch_device_id: NULL handle")
         return -1
-    return _BatchHandleP(unsafe_from_address=b)[].batch.device_id
+    return ptr_at[_BatchHandleP](b)[].batch.device_id
 
 
 @export
@@ -3327,13 +3328,13 @@ def omx_batch_tensor_count(b: Int) abi("C") -> Int:
     if b == 0:
         _ = _set_error(OMX_E_HANDLE, "omx_batch_tensor_count: NULL handle")
         return -1
-    return len(_BatchHandleP(unsafe_from_address=b)[].batch.tensors)
+    return len(ptr_at[_BatchHandleP](b)[].batch.tensors)
 
 
 def _check_batch_tensor(b: Int, i: Int, what: String) -> Int32:
     if b == 0:
         return _set_error(OMX_E_HANDLE, what + ": NULL handle")
-    var n = len(_BatchHandleP(unsafe_from_address=b)[].batch.tensors)
+    var n = len(ptr_at[_BatchHandleP](b)[].batch.tensors)
     if i < 0 or i >= n:
         return _set_error(OMX_E_ARG, what + ": tensor index " + String(i) + " out of range 0 .. " + String(n - 1))
     return OMX_OK
@@ -3343,7 +3344,7 @@ def _check_batch_tensor(b: Int, i: Int, what: String) -> Int32:
 def omx_batch_tensor_name(b: Int, i: Int) abi("C") -> Int:
     if _check_batch_tensor(b, i, "omx_batch_tensor_name") != OMX_OK:
         return 0
-    return _BatchHandleP(unsafe_from_address=b)[].name_ptr(i)
+    return ptr_at[_BatchHandleP](b)[].name_ptr(i)
 
 
 @export
@@ -3354,35 +3355,35 @@ def omx_batch_find_tensor(b: Int, name: Int) abi("C") -> Int:
     if name == 0:
         _ = _set_error(OMX_E_ARG, "omx_batch_find_tensor: name is NULL")
         return -1
-    return _BatchHandleP(unsafe_from_address=b)[].batch.index_of(_c_text(name))
+    return ptr_at[_BatchHandleP](b)[].batch.index_of(_c_text(name))
 
 
 @export
 def omx_batch_tensor_ptr(b: Int, i: Int) abi("C") -> Int:
     if _check_batch_tensor(b, i, "omx_batch_tensor_ptr") != OMX_OK:
         return 0
-    return _BatchHandleP(unsafe_from_address=b)[].batch.tensors[i].ptr()
+    return ptr_at[_BatchHandleP](b)[].batch.tensors[i].ptr()
 
 
 @export
 def omx_batch_tensor_dtype(b: Int, i: Int) abi("C") -> Int:
     if _check_batch_tensor(b, i, "omx_batch_tensor_dtype") != OMX_OK:
         return -1
-    return _BatchHandleP(unsafe_from_address=b)[].batch.tensors[i].dtype
+    return ptr_at[_BatchHandleP](b)[].batch.tensors[i].dtype
 
 
 @export
 def omx_batch_tensor_bytes(b: Int, i: Int) abi("C") -> Int:
     if _check_batch_tensor(b, i, "omx_batch_tensor_bytes") != OMX_OK:
         return -1
-    return _BatchHandleP(unsafe_from_address=b)[].batch.tensors[i].byte_len
+    return ptr_at[_BatchHandleP](b)[].batch.tensors[i].byte_len
 
 
 @export
 def omx_batch_tensor_ndim(b: Int, i: Int) abi("C") -> Int:
     if _check_batch_tensor(b, i, "omx_batch_tensor_ndim") != OMX_OK:
         return -1
-    return len(_BatchHandleP(unsafe_from_address=b)[].batch.tensors[i].shape)
+    return len(ptr_at[_BatchHandleP](b)[].batch.tensors[i].shape)
 
 
 @export
@@ -3390,12 +3391,12 @@ def omx_batch_tensor_shape(b: Int, i: Int, out_dims: Int, max_dims: Int) abi("C"
     var rc = _check_batch_tensor(b, i, "omx_batch_tensor_shape")
     if rc != OMX_OK:
         return rc
-    ref sh = _BatchHandleP(unsafe_from_address=b)[].batch.tensors[i].shape
+    ref sh = ptr_at[_BatchHandleP](b)[].batch.tensors[i].shape
     var nd = len(sh)
     if out_dims == 0 or max_dims < nd:
         return _set_error(OMX_E_ARG, "omx_batch_tensor_shape: out_dims needs at least " + String(nd) +
                           " int64 slots (got max_dims = " + String(max_dims) + ")")
-    var o = _I64(unsafe_from_address=out_dims)
+    var o = ptr_at[_I64](out_dims)
     for k in range(nd):
         o[k] = Int64(sh[k])
     return OMX_OK
@@ -3411,7 +3412,7 @@ def _omx_batch_tensor_copy_to_host(b: Int, i: Int, dst: Int, dst_bytes: Int) -> 
     var rc = _check_batch_tensor(b, i, "omx_batch_tensor_copy_to_host")
     if rc != OMX_OK:
         return rc
-    ref bp = _BatchHandleP(unsafe_from_address=b)[].batch
+    ref bp = ptr_at[_BatchHandleP](b)[].batch
     ref t = bp.tensors[i]
     var need = t.byte_len
     if dst_bytes < need or (need > 0 and dst == 0):
@@ -3422,7 +3423,7 @@ def _omx_batch_tensor_copy_to_host(b: Int, i: Int, dst: Int, dst_bytes: Int) -> 
     try:
         if bp.gpu:
             var ctx = DeviceContext()
-            ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=dst),
+            ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](dst),
                              src_buf=t.buf.create_sub_buffer[DType.uint8](0, need))
             ctx.synchronize()
         else:

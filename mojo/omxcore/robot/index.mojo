@@ -32,6 +32,7 @@ plugin_version) is read on open and written on save, byte for byte as read (a po
 as before). A query vector of another width, or a check against another model (`check_embedder`), is OMX_E_MISMATCH.
 Errors carry their code (errors.mojo `fail`): arguments OMX_E_ARG, a missing file OMX_E_IO, a malformed one OMX_E_FORMAT.
 """
+from ..addr import ptr_at
 from std.collections import Dict
 from std.math import ceildiv, sqrt
 from std.os.path import isfile, isdir, dirname
@@ -334,7 +335,7 @@ struct MomentIndex(Movable):
         return self.table
 
     # ---- adding moments (vectors made outside: the plain "vectors in" path) ----------------------------------------------
-    def add(mut self, ds: Dataset, name: String, episodes: List[Int], ts: List[Float64], vectors: UnsafePointer[Float32, ImmutAnyOrigin]) raises:
+    def add(mut self, ds: Dataset, name: String, episodes: List[Int], ts: List[Float64], vectors: Pointer[Float32, ImmutAnyOrigin]) raises:
         """Appends len(episodes) moments of dataset `ds` under the name `name` (the `dataset` column; the reference uses the repo id):
         episode e at time ts[i] (seconds from its start) with vector i (dim float32, row-major, copied). robot, task and seconds come
         from the dataset's episodes table. Every row is checked first (nothing is added on a refusal)."""
@@ -461,7 +462,7 @@ struct MomentIndex(Movable):
         if self._vi.rows() != old_n:
             var vi = VectorIndex(self.dim)
             var vp = self.table._table[].cols[self.c_vector].vecs.unsafe_ptr()
-            vi.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(vp)), old_n, self.group)
+            vi.add_rows_from(ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(vp)), old_n, self.group)
             self._vi = vi^
         var old = self.table
         var t = Table()
@@ -608,7 +609,7 @@ struct MomentIndex(Movable):
             else:
                 var vi = VectorIndex(self.dim)
                 var vp = self.table._table[].cols[self.c_vector].vecs.unsafe_ptr()
-                vi.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(vp)), self.table.rows(), self.group)
+                vi.add_rows_from(ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(vp)), self.table.rows(), self.group)
                 vi.build(want_gpu)
                 self._vi = vi^
             self._vi_ok = True

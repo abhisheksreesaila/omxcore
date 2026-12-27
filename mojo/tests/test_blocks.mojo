@@ -578,7 +578,7 @@ def run_frame(label: String, mut f: Frame, n: Int) raises:
         try:
             _ = range_aggregate(f, cols, 0, f.rows())
         except e:
-            raised = String(e).find("was removed") >= 0
+            raised = String(e).find("was removed").or_else(-1) >= 0
         expect(raised, label + ": a removed row in the identity range raises")
 
 

@@ -2,16 +2,17 @@
 # decoder stay on one thread); the pictures must be the same bytes whatever the number of threads.
 # Usage: nvdec_threads <video> <height> <width> <frames> <decoders> [rounds]
 # Prints a line a round: microseconds a picture with 1, 2, 4 and 8 threads, taken in turn.
+from omxcore.addr import ptr_at
 from std.sys import argv
 from std.time import perf_counter_ns
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.kernels._fpenv import par_n
 from omxcore.robot.video.decoder import FrameDecoder
 from omxcore.robot.video.plan import want_frames
 
 
-def run(mut decs: List[FrameDecoder], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext, threads: Int) raises -> Float64:
+def run(mut decs: List[FrameDecoder], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[], threads: Int) raises -> Float64:
     var t0 = perf_counter_ns()
     var rows = List[Int]()
     for i in range(len(at)):
@@ -35,13 +36,13 @@ def run(mut decs: List[FrameDecoder], at: List[Float64], h: Int, w: Int, dst: De
                 while len(work) > 0:
                     var k = 0
                     while k < len(work):
-                        ref d = (Pointer[FrameDecoder, MutUntrackedOrigin](unsafe_from_address=da) + work[k])[]
+                        ref d = (ptr_at[Pointer[FrameDecoder, MutUntrackedOrigin]](da) + work[k])[]
                         if d._n()[].step():
                             k += 1
                         else:
                             _ = work.pop(k)
         except e:
-            (Pointer[String, MutUntrackedOrigin](unsafe_from_address=ea) + t)[] = String(e)
+            (ptr_at[Pointer[String, MutUntrackedOrigin]](ea) + t)[] = String(e)
 
     if threads == 1:
         feed(0)

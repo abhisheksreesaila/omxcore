@@ -10,6 +10,7 @@ later query (and its device copy on the DeviceTable, `DeviceTable.group_buffers`
 A layout is immutable once built and shared by handle (`ArcPointer`), so a reader needs no lock; the list of layouts is guarded by a spin lock held
 only while it is read or appended to (never while a layout is built), reached through a raw pointer made after the lock is taken (viewcache.mojo's rule).
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.memory import Pointer, ArcPointer
 from std.memory.alloc import unsafe_alloc
@@ -68,13 +69,13 @@ struct GroupCache(Movable):
         self.lock = Int(l)
 
     def __del__(deinit self):
-        var st = Pointer[_GroupState, MutAnyOrigin](unsafe_from_address=self.state)
-        _ = st.take_pointee()
-        st.free()
-        Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.lock).free()
+        var st = ptr_at[Pointer[_GroupState, MutAnyOrigin]](self.state)
+        _ = st.unsafe_take_pointee()
+        st.unsafe_free()
+        ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.lock).unsafe_free()
 
     def _acquire(self):
-        var l = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.lock)
+        var l = ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.lock)
         while True:
             var free = Int64(0)
             if Atomic[Scalar[DType.int64]].compare_exchange(l, free, 1):
@@ -83,11 +84,11 @@ struct GroupCache(Movable):
                 _ = external_call["sched_yield", Int32]()
 
     def _release(self):
-        Atomic[Scalar[DType.int64]].store(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=self.lock), 0)
+        Atomic[Scalar[DType.int64]].store(ptr_at[Pointer[Int64, MutUntrackedOrigin]](self.lock), 0)
 
     def find(self, c: Int) -> Optional[ArcPointer[GroupLayout]]:
         self._acquire()
-        var st = Pointer[_GroupState, MutAnyOrigin](unsafe_from_address=self.state)
+        var st = ptr_at[Pointer[_GroupState, MutAnyOrigin]](self.state)
         var out = Optional[ArcPointer[GroupLayout]]()
         for i in range(len(st[].cols)):
             if st[].cols[i] == c:
@@ -100,7 +101,7 @@ struct GroupCache(Movable):
         """Keeps the layout of column c; when another query kept one first, that one is returned (they are equal)."""
         var mine = ArcPointer(layout^)
         self._acquire()
-        var st = Pointer[_GroupState, MutAnyOrigin](unsafe_from_address=self.state)
+        var st = ptr_at[Pointer[_GroupState, MutAnyOrigin]](self.state)
         var out = mine
         var found = False
         for i in range(len(st[].cols)):
@@ -117,6 +118,6 @@ struct GroupCache(Movable):
     def size(self) -> Int:
         """How many columns have a layout kept (tests: the second query builds none)."""
         self._acquire()
-        var n = len(Pointer[_GroupState, MutAnyOrigin](unsafe_from_address=self.state)[].cols)
+        var n = len(ptr_at[Pointer[_GroupState, MutAnyOrigin]](self.state)[].cols)
         self._release()
         return n

@@ -115,12 +115,14 @@ def wide_text(v: Int128, scale: Int) -> String:
         while k >= 0:
             var part = String(chunks[k])
             while part.byte_length() < 9:
-                part = "0" + part
+                var padded = "0" + part
+                part = padded^
             digits += part
             k -= 1
     if scale > 0:
         while digits.byte_length() <= scale:
-            digits = "0" + digits
+            var padded = "0" + digits
+            digits = padded^
         var cut = digits.byte_length() - scale
         digits = String(digits[byte=:cut]) + "." + String(digits[byte=cut:])
     return ("-" if neg else "") + digits

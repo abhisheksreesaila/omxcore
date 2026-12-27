@@ -4,6 +4,7 @@ A struct is a run of fields, each a header byte (field-id delta << 4 | type, or 
 varint) and a value, closed by a 0 byte. Integers are zigzag varints, binaries a varint length and the bytes,
 lists a header (size << 4 | element type, or 0xF0 | type then the size as a varint) and the elements.
 """
+from .addr import ptr_at
 
 comptime T_STOP = 0
 comptime T_TRUE = 1
@@ -120,7 +121,7 @@ struct ThriftReader(Movable):
     def byte(mut self) raises -> Int:
         if self.pos >= self.n:
             raise Error("Parquet metadata ends early (corrupt or truncated file)")
-        var b = Int(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.base)[self.pos])
+        var b = Int(ptr_at[Pointer[UInt8, MutAnyOrigin]](self.base)[self.pos])
         self.pos += 1
         return b
 
@@ -164,7 +165,7 @@ struct ThriftReader(Movable):
         if not _valid_utf8(self.base + self.pos, n):
             raise Error("Parquet metadata has a name or value that is not valid UTF-8 (corrupt file)")
         var s = String(unsafe_from_utf8=Span[UInt8, MutAnyOrigin](
-            unsafe_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.base + self.pos), length=n))
+            unsafe_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](self.base + self.pos), length=n))
         self.pos += n
         return s^
 
@@ -179,7 +180,7 @@ struct ThriftReader(Movable):
             var ul = UInt64(0)
             var ub = UInt64(0)
             for i in range(n):
-                var b = UInt64(UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.base + self.pos)[i])
+                var b = UInt64(ptr_at[Pointer[UInt8, MutAnyOrigin]](self.base + self.pos)[i])
                 ul |= b << UInt64(8 * i)
                 ub = (ub << 8) | b
             if n < 8:
@@ -255,7 +256,7 @@ struct ThriftReader(Movable):
 
 
 def _valid_utf8(addr: Int, n: Int) -> Bool:
-    var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr)
+    var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](addr)
     var i = 0
     while i < n:
         var b = Int(p[i])

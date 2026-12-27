@@ -25,6 +25,7 @@ comes back done (or failed); `cancel()` then has nothing to stop; `-D MXFRAME_JO
 caller's thread in the serial build) with the final state and the token given at the start; it is skipped when the handle was
 dropped first.
 """
+from .addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call, c_int
 from std.memory.alloc import unsafe_alloc
@@ -120,7 +121,7 @@ struct JobCtl(ImplicitlyCopyable):
     def cancelled(self) -> Bool:
         if self.words == 0:
             return False
-        return _A.load(_P(unsafe_from_address=self.words) + W_CANCEL) == CANCEL_ASKED
+        return _A.load(ptr_at[_P](self.words) + W_CANCEL) == CANCEL_ASKED
 
     def check(self) raises:
         """Raises when the job was cancelled: the work unwinds, freeing what it owns, and returns no result."""
@@ -132,28 +133,28 @@ struct JobCtl(ImplicitlyCopyable):
         from here on `cancel()` changes nothing and the job ends done. A cancelled save therefore always leaves the old file."""
         if self.words != 0:
             var expect = Int64(CANCEL_NONE)
-            if not _A.compare_exchange(_P(unsafe_from_address=self.words) + W_CANCEL, expect, CANCEL_COMMITTED):
+            if not _A.compare_exchange(ptr_at[_P](self.words) + W_CANCEL, expect, CANCEL_COMMITTED):
                 if expect == CANCEL_ASKED:
                     raise Error(CANCELLED_MESSAGE)
 
     def stage(self, s: Int):
         if self.words != 0:
-            _A.store(_P(unsafe_from_address=self.words) + W_STAGE, Int64(s))
+            _A.store(ptr_at[_P](self.words) + W_STAGE, Int64(s))
 
     def add_total(self, n: Int):
         """The work grew by `n` rows (or bytes): called when a source is opened, so the total is known as soon as it can be."""
         if self.words != 0:
-            _ = _A.fetch_add(_P(unsafe_from_address=self.words) + W_TOTAL, Int64(n))
+            _ = _A.fetch_add(ptr_at[_P](self.words) + W_TOTAL, Int64(n))
 
     def advance(self, n: Int):
         """`n` more rows (or bytes) are done: one atomic add, called at block boundaries."""
         if self.words != 0:
-            _ = _A.fetch_add(_P(unsafe_from_address=self.words) + W_DONE, Int64(n))
+            _ = _A.fetch_add(ptr_at[_P](self.words) + W_DONE, Int64(n))
 
     def count_bytes(self):
         """Progress counts bytes from here on (a CSV file)."""
         if self.words != 0:
-            _A.store(_P(unsafe_from_address=self.words) + W_BYTES, 1)
+            _A.store(ptr_at[_P](self.words) + W_BYTES, 1)
 
 
 struct JobProgress(Copyable, Movable):
@@ -220,12 +221,12 @@ struct _Task[B: JobBody, CB: JobDone](Movable):
 
 def _release[T: Movable & Deinitable](words: Int, out_at: Int):
     """One owner less; the last one frees the control block and the result slot."""
-    var w = _P(unsafe_from_address=words)
+    var w = ptr_at[_P](words)
     if _A.fetch_add(w + W_REFS, -1) == 1:
-        var p = Pointer[_Out[T], MutUntrackedOrigin](unsafe_from_address=out_at)
-        _ = p.take_pointee()
-        p.free()
-        w.free()
+        var p = ptr_at[Pointer[_Out[T], MutUntrackedOrigin]](out_at)
+        _ = p.unsafe_take_pointee()
+        p.unsafe_free()
+        w.unsafe_free()
 
 
 def _finish_state(w: _P, state: Int64) -> Int64:
@@ -239,8 +240,8 @@ def _finish_state(w: _P, state: Int64) -> Int64:
 def _run_task[B: JobBody, CB: JobDone](tp: Pointer[_Task[B, CB], MutUntrackedOrigin]):
     """Runs the body, publishes its result and state, calls the callback, frees the body. Used by the thread and by the serial build."""
     var words = tp[].words
-    var w = _P(unsafe_from_address=words)
-    var out = Pointer[_Out[B.Out], MutUntrackedOrigin](unsafe_from_address=tp[].out)
+    var w = ptr_at[_P](words)
+    var out = ptr_at[Pointer[_Out[B.Out], MutUntrackedOrigin]](tp[].out)
     var ctl = JobCtl(words)
     var final = Int64(JOB_FAILED)
     try:
@@ -260,15 +261,15 @@ def _run_task[B: JobBody, CB: JobDone](tp: Pointer[_Task[B, CB], MutUntrackedOri
             final = _finish_state(w, JOB_FAILED)
     if _A.load(w + W_ABANDONED) == 0:
         tp[].cb.done(Int(final))
-    _ = tp.take_pointee()                         # the body and its inputs: freed as soon as the work ends
-    tp.free()
+    _ = tp.unsafe_take_pointee()                         # the body and its inputs: freed as soon as the work ends
+    tp.unsafe_free()
     _release[B.Out](words, Int(out))
 
 
 def _entry[B: JobBody, CB: JobDone](arg: Int) abi("C") -> Int:
     comptime if not SERIAL:
         start_pool()                              # a thread of ours has no async runtime yet
-    _run_task[B, CB](Pointer[_Task[B, CB], MutUntrackedOrigin](unsafe_from_address=arg))
+    _run_task[B, CB](ptr_at[Pointer[_Task[B, CB], MutUntrackedOrigin]](arg))
     return 0
 
 
@@ -291,7 +292,7 @@ struct Job[T: Movable & Deinitable](Movable):
 
     def poll(self) -> Int:
         """JOB_RUNNING, JOB_DONE, JOB_FAILED or JOB_CANCELLED."""
-        return Int(_A.load(_P(unsafe_from_address=self.words) + W_STATE))
+        return Int(_A.load(ptr_at[_P](self.words) + W_STATE))
 
     def wait(mut self) -> Int:
         """Blocks until the job's thread has ended; returns the state. After `cancel()` it waits for the work to stop at its next check."""
@@ -306,7 +307,7 @@ struct Job[T: Movable & Deinitable](Movable):
         var s = self.wait()
         if s == JOB_CANCELLED:
             raise Error(CANCELLED_MESSAGE)
-        var slot = Pointer[_Out[Self.T], MutUntrackedOrigin](unsafe_from_address=self.out)
+        var slot = ptr_at[Pointer[_Out[Self.T], MutUntrackedOrigin]](self.out)
         if s == JOB_FAILED:
             raise Error(slot[].error)
         if self.taken:
@@ -317,19 +318,19 @@ struct Job[T: Movable & Deinitable](Movable):
     def cancel(self):
         """Asks the work to stop at its next check. The state is JOB_CANCELLED from this call on, unless the job had already ended
         (or a save had passed `commit()`: its file is being moved into place and the job ends done)."""
-        var w = _P(unsafe_from_address=self.words)
+        var w = ptr_at[_P](self.words)
         var expect = Int64(CANCEL_NONE)
         if _A.compare_exchange(w + W_CANCEL, expect, CANCEL_ASKED) or expect == CANCEL_ASKED:
             _ = _finish_state(w, JOB_CANCELLED)
 
     def progress(self) -> JobProgress:
-        var w = _P(unsafe_from_address=self.words)
+        var w = ptr_at[_P](self.words)
         var total = Int(_A.load(w + W_TOTAL))
         var done = Int(_A.load(w + W_DONE))
         return JobProgress(min(done, total) if total > 0 else done, total, stage_name(Int(_A.load(w + W_STAGE))), _A.load(w + W_BYTES) != 0)
 
     def __del__(deinit self):
-        var w = _P(unsafe_from_address=self.words)
+        var w = ptr_at[_P](self.words)
         _A.store(w + W_ABANDONED, 1)
         var expect = Int64(CANCEL_NONE)
         _ = _A.compare_exchange(w + W_CANCEL, expect, CANCEL_ASKED)
@@ -368,7 +369,7 @@ def start_job_then[B: JobBody, CB: JobDone](var body: B, var cb: CB) -> Job[B.Ou
         _ = external_call["pthread_attr_setstacksize", c_int](attr, Int(JOB_STACK_BYTES))
         var rc = external_call["pthread_create", c_int](Pointer(to=tid), attr, _entry[B, CB], Int(task))
         _ = external_call["pthread_attr_destroy", c_int](attr)
-        attr.free()
+        attr.unsafe_free()
         if rc != 0:                                # no thread to be had: run it here
             _run_task[B, CB](task)
             return Job[B.Out](Int(words), Int(slot), 0, False)

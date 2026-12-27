@@ -41,6 +41,7 @@ Return: 0 ok, -1 bad program, -3 too many registers, -5 `keyw` failed (invalid d
 -7 an integer sum (OP_AGG_ISUM) passed int64 (the caller's checked path answers).
 """
 
+from ..addr import ptr_at
 from std.memory.alloc import unsafe_alloc
 from std.memory import Pointer, bitcast
 from ._fpenv import par, par_n, start_pool
@@ -94,22 +95,22 @@ comptime PR_N = 5
 
 @always_inline
 def _fp(a: Int) -> FP:
-    return FP(unsafe_from_address=a)
+    return ptr_at[FP](a)
 
 
 @always_inline
 def _ip(a: Int) -> IP:
-    return IP(unsafe_from_address=a)
+    return ptr_at[IP](a)
 
 
 @always_inline
 def _lp(a: Int) -> LP:
-    return LP(unsafe_from_address=a)
+    return ptr_at[LP](a)
 
 
 @always_inline
 def _free(a: Int):
-    Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=a).free()
+    ptr_at[Pointer[UInt8, MutUntrackedOrigin]](a).unsafe_free()
 
 
 @always_inline
@@ -462,8 +463,8 @@ def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc
         rc = -7                                           # an integer sum passed int64: the caller's checked path answers
     if rc != 0:
         res[0] = 0
-        offs.free()
-        skip.free()
+        offs.unsafe_free()
+        skip.unsafe_free()
         return rc
     if n_having > 0 and total > 0:
         var having = _lp(having_a)
@@ -537,9 +538,9 @@ def _runs_result(p: Prog, mbufs: LP, morsels: Int, nk: Int, rw: Int, nt: Int, rc
     res[2] = Int64(Int(cnt))
     for k in range(nk):
         res[3 + k] = kw[k]
-    kw.free()
-    offs.free()
-    skip.free()
+    kw.unsafe_free()
+    offs.unsafe_free()
+    skip.unsafe_free()
     return rc
 
 
@@ -563,10 +564,10 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     var lanes = 1 if (repro or runs) else DEF_LANES
     var ovf = unsafe_alloc[Int64](1)                  # set by an integer sum that passes int64 (pipeline_cpu._iadd)
     ovf[0] = 0
-    var p = Prog(code, _fp(consts_a), BP(unsafe_from_address=set_bytes_a), _lp(set_meta_a), _lp(tbl_a),
+    var p = Prog(code, _fp(consts_a), ptr_at[BP](set_bytes_a), _lp(set_meta_a), _lp(tbl_a),
                  n_chunks, _ip(dtypes_a), _ip(0), cap, True, ovf)
     if p.n_regs > MAX_REGS:
-        ovf.free()
+        ovf.unsafe_free()
         return -3
     p.nl = lanes
     var A = p.n_aggs
@@ -611,7 +612,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         var regs = _fp(Int(st[0]))
         var sel = _ip(Int(st[1]))
         var gscratch = _ip(Int(st[2]))
-        var ws = BP(unsafe_from_address=Int(st[3]))
+        var ws = ptr_at[BP](Int(st[3]))
         var hs = hstate + wid * S_N
         var table = unsafe_alloc[Int32](tsize)
         var keys = unsafe_alloc[Int64](cap * nk)
@@ -746,14 +747,14 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                 _flush(p, hs, nk, cap, lanes, nparts, pshift)
         if not runs:
             _flush(p, hs, nk, cap, lanes, nparts, pshift)
-        table.free()
-        keys.free()
-        lhash.free()
-        pv.free()
-        pc.free()
-        used.free()
-        words.free()
-        hh.free()
+        table.unsafe_free()
+        keys.unsafe_free()
+        lhash.unsafe_free()
+        pv.unsafe_free()
+        pc.unsafe_free()
+        used.unsafe_free()
+        words.unsafe_free()
+        hh.unsafe_free()
         for f in range(4):
             _free(Int(st[f]))
 
@@ -774,15 +775,15 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         for i in range(morsels):
             if Int(mbufs[3 * i]) != 0:
                 _free(Int(mbufs[3 * i]))
-        mbufs.free()
-        unsorted.free()
-        hstate.free()
-        wbufs.free()
-        wst.free()
-        counter.free()
-        failed.free()
-        rbytes.free()
-        ovf.free()
+        mbufs.unsafe_free()
+        unsorted.unsafe_free()
+        hstate.unsafe_free()
+        wbufs.unsafe_free()
+        wst.unsafe_free()
+        counter.unsafe_free()
+        failed.unsafe_free()
+        rbytes.unsafe_free()
+        ovf.unsafe_free()
         return rc
     var pres = unsafe_alloc[Int64](nparts * PR_N)
     for i in range(nparts * PR_N):
@@ -880,8 +881,8 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                             else:
                                 q[0] = max(q[0], x)
                         cur[best] += Int64(rw)
-                tab.free()
-                ehash.free()
+                tab.unsafe_free()
+                ehash.unsafe_free()
                 for w in range(nt):                       # this partition's records are folded: give them back now
                     var b = wbufs + (w * nparts + pi) * 3
                     if Int(b[0]) != 0:
@@ -900,16 +901,16 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                 for a in range(A):
                     for e in range(ne):
                         nvals2[a * ne + e] = evals[a * nrec + e]
-                ekeys.free()
-                ecnt.free()
-                evals.free()
+                ekeys.unsafe_free()
+                ecnt.unsafe_free()
+                evals.unsafe_free()
                 var o = pres + pi * PR_N
                 o[PR_G] = Int64(ne)
                 o[PR_KEYS] = Int64(Int(nkeys2))
                 o[PR_CNT] = Int64(Int(ncnt2))
                 o[PR_VALS] = Int64(Int(nvals2))
                 o[PR_NREC] = Int64(ne)                    # (the values' stride)
-            cur.free()
+            cur.unsafe_free()
 
         var nm = max(1, min(nt, nparts))
         if nm == 1:
@@ -993,16 +994,16 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         res[2] = Int64(Int(cnt))
         for k in range(nk):
             res[3 + k] = kw[k]
-    pres.free()
-    offs.free()
-    kw.free()
-    hstate.free()
-    wbufs.free()
-    wst.free()
-    counter.free()
-    failed.free()
-    rbytes.free()
-    ovf.free()
-    mbufs.free()
-    unsorted.free()
+    pres.unsafe_free()
+    offs.unsafe_free()
+    kw.unsafe_free()
+    hstate.unsafe_free()
+    wbufs.unsafe_free()
+    wst.unsafe_free()
+    counter.unsafe_free()
+    failed.unsafe_free()
+    rbytes.unsafe_free()
+    ovf.unsafe_free()
+    mbufs.unsafe_free()
+    unsorted.unsafe_free()
     return rc

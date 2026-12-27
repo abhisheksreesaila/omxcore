@@ -102,8 +102,8 @@ def same_file(a: String, b: String) raises -> Bool:
     var fb = open(b, "r")
     var x = fa.read_bytes()
     var y = fb.read_bytes()
-    fa.close()
-    fb.close()
+    fa^.close()
+    fb^.close()
     if len(x) != len(y):
         return False
     for i in range(len(x)):
@@ -275,20 +275,20 @@ def time_export(name: String, n: Int) raises:
 def read_all(path: String) raises -> List[UInt8]:
     var f = open(path, "r")
     var b = f.read_bytes()
-    f.close()
+    f^.close()
     return b^
 
 
 def put(path: String, text: String) raises:
     var f = open(path, "w")
     f.write(text)
-    f.close()
+    f^.close()
 
 
 def place(src: String, dst: String, link: Bool) raises:
     """`dst` a hard link to the real file of `src` (`link`), else a byte copy (a file the export could write through must be a copy here, so
     a regression cannot reach the Hugging Face cache)."""
-    makedirs(dst[byte=:dst.rfind("/")], exist_ok=True)
+    makedirs(dst[byte=:dst.rfind("/").or_else(-1)], exist_ok=True)
     var s = realpath(src)
     var d = dst
     if link and external_call["link", Int32](s.as_c_string_span().ptr(), d.as_c_string_span().ptr()) == 0:
@@ -296,7 +296,7 @@ def place(src: String, dst: String, link: Bool) raises:
     var b = read_all(s)
     var f = open(dst, "w")
     f.write_bytes(Span(b))
-    f.close()
+    f^.close()
 
 
 def so100_copy(root: String, dst: String, video_path: String, data_path: String) raises -> String:
@@ -369,8 +369,8 @@ def test_no_write_through_links() raises:
     put("probe_secret.json", '{"observation.images.top": {"secret": [1]}}')
     var target = realpath("probe_secret.json")
     var at = src + "/meta/stats.json"
-    _ = external_call["unlink", Int32](at.as_c_string_slice().unsafe_ptr())
-    expect(external_call["symlink", Int32](target.as_c_string_slice().unsafe_ptr(), at.as_c_string_slice().unsafe_ptr()) == 0, "symlink")
+    _ = external_call["unlink", Int32](at.as_c_string_span().unsafe_ptr())
+    expect(external_call["symlink", Int32](target.as_c_string_span().unsafe_ptr(), at.as_c_string_span().unsafe_ptr()) == 0, "symlink")
     refused(open_lerobot(src), [0], "probe_stats_out", "OMX_E_FORMAT")
     expect(not exists("probe_stats_out"), "nothing written")
     print("ok: no write through a link; paths refused; rollback")

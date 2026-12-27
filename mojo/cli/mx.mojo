@@ -8,6 +8,7 @@
 # Files are read where the SQL names them (FROM 'orders.parquet', FROM 'sales.csv') or where `-t name=path` registers them (FROM name).
 # Every answer is a JSON object on stdout (an error too: {"error": {...}}); the exit status is 0, 1 for a query error and 2 for a usage error.
 # `--vector q.f32` / `--param v1,v2,...` (F-231) bind the query's `?`s in order, a float32 query vector each (`dot(vector, ?)`, sql_params).
+from omxcore.addr import ptr_at
 from std.sys import argv, exit, stderr, CompilationTarget
 from std.os import getenv, listdir, stat, lstat
 from std.time import perf_counter_ns
@@ -66,13 +67,13 @@ def query_error(text: String) raises -> Int:
         print(error_json(f.message, 0, 0, f.hint))
         exit(1)
     if text.startswith("SQL error at line "):
-        var c_at = text.find(", column ")
-        var colon = text.find(": ", c_at if c_at >= 0 else 0)
+        var c_at = text.find(", column ").or_else(-1)
+        var colon = text.find(": ", c_at if c_at >= 0 else 0).or_else(-1)
         if c_at >= 0 and colon > c_at:
             line = Int(String(text[byte=18:c_at]))
             col = Int(String(text[byte=c_at + 9:colon]))
             message = String(text[byte=colon + 2:])
-    var dym = message.find(" (did you mean ")
+    var dym = message.find(" (did you mean ").or_else(-1)
     if dym >= 0 and message.endswith("?)"):
         var h = String(message[byte=dym + 2:message.byte_length() - 1])
         var m = String(message[byte=:dym])
@@ -174,7 +175,7 @@ def parse_args(first: Int) raises -> Args:
             var v = String(all[i + 1])
             i += 2
             if arg == "-t" or arg == "--table":
-                if v.find("=") <= 0:
+                if v.find("=").or_else(-1) <= 0:
                     _ = usage_error("-t needs name=path, found `" + v + "`")
                 a.tables.append(v)
             elif arg == "--format":
@@ -243,7 +244,7 @@ def parse_args(first: Int) raises -> Args:
 # ── files ────────────────────────────────────────────────────────────────────────────────────────────
 
 def extension(path: String) -> String:
-    var dot = path.rfind(".")
+    var dot = path.rfind(".").or_else(-1)
     if dot < 0:
         return String()
     var e = String()
@@ -363,7 +364,7 @@ def file_as_name(text: String, path: String) -> String:
 def open_tables(mut cat: Catalog, args: Args, text: String, mut notes: List[String]) raises -> String:
     """Registers the -t tables and the files the query names; the query to run (files read whole as names: file_as_name)."""
     for spec in args.tables:
-        var eq = spec.find("=")
+        var eq = spec.find("=").or_else(-1)
         _ = load_file(cat, String(spec[byte=:eq]), String(spec[byte=eq + 1:]), args.stream, args.memory, notes)
     var run = text
     try:
@@ -503,8 +504,8 @@ def read_vector_file(path: String) raises -> List[Float32]:
         start += hl
         if "'<f4'" not in header or "True" in header:
             raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a .npy file but not of float32 (little-endian, C order): " + String(header.strip()))
-        var sh = header.find("'shape': (")
-        var close = header.find(")", sh) if sh >= 0 else -1
+        var sh = header.find("'shape': (").or_else(-1)
+        var close = header.find(")", sh).or_else(-1) if sh >= 0 else -1
         if sh < 0 or close < 0:
             raise fail(OMX_E_FORMAT, "--vector: `" + path + "` is a .npy file without a shape")
         var dims = String(String(header[byte=sh + 10:close]).strip())
@@ -661,7 +662,7 @@ def sql_fails(e: Error, robot: Bool, as_json: Bool, tables: String = "") raises:
 def out_fails(e: Error, robot: Bool, as_json: Bool) raises:
     """--out could not be written (exit 1): OMX_E_IO naming it, or a code the error carries (OMX_E_ARG: it appeared meanwhile)."""
     var f = failure(e, OMX_E_IO)
-    var msg = f.message if f.message.find("`") >= 0 else "couldn't write --out: " + f.message
+    var msg = f.message if f.message.find("`").or_else(-1) >= 0 else "couldn't write --out: " + f.message
     if robot:
         robot_exit(f.code, msg, f.hint, as_json, 1)
     _ = query_error(String(fail(f.code, msg, f.hint)))     # (mx sql's error object: the message and hint, no code field)
@@ -874,7 +875,7 @@ comptime ROBOT_HELP_HINT = "`mx robot help`"
 comptime ROBOT_SEARCH_GPU_ROWS = 1000000    # `--device auto` searches on the GPU from this many moments (below, one CLI call is faster on the CPU)
 comptime DECODE_CHUNK_BYTES = 256 << 20     # F-231b: the host bytes of frames one decode step holds (the file is written a step at a time)
 comptime EPISODE_LIMIT = 1 << 40            # an episode number is 0 .. 2^40 - 1 (the moments index's rule)
-comptime _TextFn = def(Int, UnsafePointer[Int, MutAnyOrigin], Int64, UnsafePointer[Float32, MutAnyOrigin]) thin abi("C") -> Int32
+comptime _TextFn = def(Int, Pointer[Int, MutAnyOrigin], Int64, Pointer[Float32, MutAnyOrigin]) thin abi("C") -> Int32
 
 
 def verb_help(verb: String) -> String:
@@ -1048,7 +1049,7 @@ struct RobotArgs(Movable):
 def set_env(name: String, value: String) -> Bool:
     var a = String(name)
     var b = String(value)
-    var rc = external_call["setenv", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr(), Int32(1))
+    var rc = external_call["setenv", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr(), Int32(1))
     _ = a^
     _ = b^
     return rc == 0
@@ -1167,7 +1168,7 @@ def _fd_name(p: String) -> Int:
 def _readlink(path: String) -> String:
     var buf = List[UInt8](length=4097, fill=0)
     var c = String(path)
-    var n = external_call["readlink", Int](c.as_c_string_slice().unsafe_ptr(), buf.unsafe_ptr(), 4096)
+    var n = external_call["readlink", Int](c.as_c_string_span().unsafe_ptr(), buf.unsafe_ptr(), 4096)
     var out = String(unsafe_from_utf8=Span(buf)[:n]) if n > 0 else String()
     _ = buf^
     _ = c^
@@ -1179,7 +1180,7 @@ def fd_target(path: String) -> Int:
     process's), -1 (no). Each step's folder is resolved (realpath) so `/proc/self/fd` and a link to it are seen as /proc/<pid>/fd."""
     var p = path
     for _ in range(40):
-        var slash = p.rfind("/")
+        var slash = p.rfind("/").or_else(-1)
         var dir = String(p[byte=:slash]) if slash > 0 else (String("/") if slash == 0 else String("."))
         var base = String(p[byte=slash + 1:]) if slash >= 0 else p
         var full = p
@@ -1221,7 +1222,7 @@ def check_writable(path: String) raises:
     """F-231f: an existing regular file at --out (its link followed) is replaced only when this user could write it: a mode-444 file,
     or another user's file in a folder this user can write, was replaced by rename. OMX_E_IO, nothing written."""
     var c = String(path)
-    var rc = external_call["access", Int32](c.as_c_string_slice().unsafe_ptr(), Int32(2))     # W_OK
+    var rc = external_call["access", Int32](c.as_c_string_span().unsafe_ptr(), Int32(2))     # W_OK
     _ = c^
     if rc != 0:
         raise fail(OMX_E_IO, "couldn't write `" + path + "`: the file is not writable (its mode, or another user's file): mx leaves it as it is",
@@ -1261,7 +1262,7 @@ def out_ready(path: String, force: Bool) raises:
         var err = 0
         for i in range(len(missing) - 1, -1, -1):      # F-231e: listed only once its mkdir made it (one that appeared meanwhile is not ours)
             var c = String(missing[i])
-            var rc = external_call["mkdir", Int32](c.as_c_string_slice().unsafe_ptr(), Int(0o777))     # (Int: the stdlib declares mkdir so)
+            var rc = external_call["mkdir", Int32](c.as_c_string_span().unsafe_ptr(), Int(0o777))     # (Int: the stdlib declares mkdir so)
             _ = c^
             if rc == 0:
                 _add_made(missing[i])
@@ -1302,7 +1303,7 @@ def _block() -> Int:
     var p = external_call["getenv", Int](STOP_VAR.unsafe_ptr())
     if p == 0:
         return 0
-    var b = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=p)
+    var b = ptr_at[Pointer[UInt8, MutAnyOrigin]](p)
     var n = 0
     var i = 0
     while b[i] >= 48 and b[i] <= 57 and i < 20:
@@ -1311,8 +1312,8 @@ def _block() -> Int:
     return n if b[i] == 0 else 0
 
 
-def _word(b: Int, at: Int) -> UnsafePointer[Int64, MutAnyOrigin]:
-    return UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=b + at)
+def _word(b: Int, at: Int) -> Pointer[Int64, MutAnyOrigin]:
+    return ptr_at[Pointer[Int64, MutAnyOrigin]](b + at)
 
 
 def stop_state_init():
@@ -1333,7 +1334,7 @@ def stop_state_init():
 
 
 def _c_text(addr: Int) -> String:
-    var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=addr)
+    var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](addr)
     var out = List[UInt8]()
     var i = 0
     while p[i] != 0:
@@ -1349,7 +1350,7 @@ def _put_slot(slot: Int, path: String) raises:
     var n = path.byte_length()
     if n == 0 or n >= _SLOT_BYTES:
         raise fail(OMX_E_IO, "couldn't write `" + path + "`: the path is too long")
-    var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=b + slot * _SLOT_BYTES)
+    var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](b + slot * _SLOT_BYTES)
     p[0] = 0                                             # (none while it is being written: the handler never reads half a name)
     var s = path.as_bytes()
     for i in range(1, n):
@@ -1368,7 +1369,7 @@ def _slot_text(slot: Int) -> String:
 def _clear_slot(slot: Int):
     var b = _block()
     if b != 0:
-        UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=b + slot * _SLOT_BYTES)[0] = 0
+        ptr_at[Pointer[UInt8, MutAnyOrigin]](b + slot * _SLOT_BYTES)[0] = 0
 
 
 def _add_made(path: String):
@@ -1380,7 +1381,7 @@ def _add_made(path: String):
     var n = path.byte_length()
     if used + n + 1 > _MADE_BYTES:
         return
-    var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=b + _MADE_AT + used)
+    var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](b + _MADE_AT + used)
     var s = path.as_bytes()
     for i in range(n):
         p[i] = s[i]
@@ -1391,7 +1392,7 @@ def _add_made(path: String):
 
 def _made_entry(b: Int, k: Int) -> Int:
     """The address of the k-th folder name in the block (no allocation: the handler calls it)."""
-    var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=b + _MADE_AT)
+    var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](b + _MADE_AT)
     var at = 0
     for _ in range(k):
         while p[at] != 0:
@@ -1404,7 +1405,7 @@ def _rmdir_made(b: Int):
     """rmdir each folder mx made while it is empty, the deepest (the last made) first; no allocation (the handler calls it)."""
     var count = Int(_word(b, _MADE_COUNT)[])
     for k in range(count - 1, -1, -1):
-        _ = external_call["rmdir", Int32](UnsafePointer[Int8, MutAnyOrigin](unsafe_from_address=_made_entry(b, k)))
+        _ = external_call["rmdir", Int32](ptr_at[Pointer[Int8, MutAnyOrigin]](_made_entry(b, k)))
 
 
 def remove_made():
@@ -1440,7 +1441,7 @@ def _default_sigpipe():
 
 def temp_name(path: String) -> String:
     """A fresh name beside `path` (same folder, so the rename is atomic): `.<name>.mx-<pid>-<ns>.tmp`."""
-    var slash = path.rfind("/")
+    var slash = path.rfind("/").or_else(-1)
     var dir = String(path[byte=:slash + 1]) if slash >= 0 else String()
     var base = String(path[byte=slash + 1:]) if slash >= 0 else path
     return dir + "." + base + ".mx-" + String(external_call["getpid", Int32]()) + "-" + String(perf_counter_ns()) + ".tmp"
@@ -1449,7 +1450,7 @@ def temp_name(path: String) -> String:
 def move_into_place(tmp: String, path: String) raises:
     var a = String(tmp)
     var b = String(path)
-    var rc = external_call["rename", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr())
+    var rc = external_call["rename", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
     _ = a^
     _ = b^
     if rc != 0:
@@ -1458,7 +1459,7 @@ def move_into_place(tmp: String, path: String) raises:
 
 def drop_temp(tmp: String):
     var a = String(tmp)
-    _ = external_call["unlink", Int32](a.as_c_string_slice().unsafe_ptr())
+    _ = external_call["unlink", Int32](a.as_c_string_span().unsafe_ptr())
     _ = a^
 
 
@@ -1496,9 +1497,9 @@ def _on_stop(sig: Int32) abi("C"):
     var b = _block()
     if b != 0:
         for slot in range(2):
-            var p = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=b + slot * _SLOT_BYTES)
+            var p = ptr_at[Pointer[UInt8, MutAnyOrigin]](b + slot * _SLOT_BYTES)
             if p[0] != 0:
-                _ = external_call["unlink", Int32](UnsafePointer[Int8, MutAnyOrigin](unsafe_from_address=b + slot * _SLOT_BYTES))
+                _ = external_call["unlink", Int32](ptr_at[Pointer[Int8, MutAnyOrigin]](b + slot * _SLOT_BYTES))
         _rmdir_made(b)
     _ = external_call["signal", Int](sig, _SIG_DFL)
     _ = external_call["raise", Int32](sig)
@@ -1514,7 +1515,7 @@ def guard_temp(slot: Int, path: String) raises:
 
 def install_stop_handler():
     var h: _StopFn = _on_stop
-    var addr = UnsafePointer(to=h).bitcast[Int]()[]    # lifetime: ok (read at once)
+    var addr = Pointer(to=h).bitcast[Int]()[]    # lifetime: ok (read at once)
     _ = external_call["signal", Int](Int32(2), addr)     # SIGINT
     _ = external_call["signal", Int](Int32(15), addr)    # SIGTERM
     _ = external_call["signal", Int](Int32(1), addr)     # SIGHUP (a closed terminal)
@@ -1555,7 +1556,7 @@ comptime _STAT_BYTES = 512
 
 def _open_w(path: String, flags: Int32) raises -> Int32:
     var c = String(path)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), flags, Int32(0))
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().unsafe_ptr(), flags, Int32(0))
     _ = c^
     if fd < 0:
         raise fail(OMX_E_IO, write_error(path, last_errno()))
@@ -1578,10 +1579,10 @@ def _file_ids(fd: Int32, path: String = "") -> Tuple[Int, Int]:
     var ino = -1
     if rc == 0:
         comptime if CompilationTarget.is_linux():
-            dev = Int(UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=at)[])
+            dev = Int(ptr_at[Pointer[UInt64, MutAnyOrigin]](at)[])
         else:
-            dev = Int(UnsafePointer[Int32, MutAnyOrigin](unsafe_from_address=at)[])
-        ino = Int(UnsafePointer[UInt64, MutAnyOrigin](unsafe_from_address=at + 8)[])
+            dev = Int(ptr_at[Pointer[Int32, MutAnyOrigin]](at)[])
+        ino = Int(ptr_at[Pointer[UInt64, MutAnyOrigin]](at + 8)[])
     _ = buf^
     return (dev, ino)
 
@@ -1694,7 +1695,7 @@ def fresh_out(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
 def _proc_path_opens(p: String) -> Bool:
     """Whether /proc/self/fd/N opens (no /proc in a container or chroot: F-231d)."""
     var c = String(p)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_RDONLY_CLOEXEC, Int32(0))
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().unsafe_ptr(), _O_RDONLY_CLOEXEC, Int32(0))
     _ = c^
     if fd < 0:
         return False
@@ -1714,7 +1715,7 @@ def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
             var dir = dirname(path)
             if dir.byte_length() == 0:
                 dir = "."
-            var fd = external_call["openat", Int32](_AT_FDCWD, dir.as_c_string_slice().unsafe_ptr(), _O_TMPFILE_WRONLY, Int32(0o600))
+            var fd = external_call["openat", Int32](_AT_FDCWD, dir.as_c_string_span().unsafe_ptr(), _O_TMPFILE_WRONLY, Int32(0o600))
             _ = dir^
             if fd >= 0:
                 var p = "/proc/self/fd/" + String(fd)
@@ -1725,7 +1726,7 @@ def fresh_file(path: String, force: Bool, slot: Int = 0) raises -> FreshOut:
                 _ = external_call["close", Int32](fd)    # (linkat needs that path: the temp name instead)
     var t = temp_name(path)
     var c = String(t)
-    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_slice().unsafe_ptr(), _O_NEW_WRONLY, Int32(0o600))
+    var fd = external_call["openat", Int32](_AT_FDCWD, c.as_c_string_span().unsafe_ptr(), _O_NEW_WRONLY, Int32(0o600))
     _ = c^
     if fd < 0:
         var err = last_errno()
@@ -1779,7 +1780,7 @@ def _swap_temp(name: String, path: String):
     drop_temp(name)
     var a = String(decoy)
     var b = String(name)
-    _ = external_call["symlink", Int32](a.as_c_string_slice().unsafe_ptr(), b.as_c_string_slice().unsafe_ptr())
+    _ = external_call["symlink", Int32](a.as_c_string_span().unsafe_ptr(), b.as_c_string_span().unsafe_ptr())
     _ = a^
     _ = b^
 
@@ -1816,7 +1817,7 @@ def _link_fd(f: FreshOut) -> Int:
         if _same_ids(ids, _file_ids(-1, f.path)):
             return 0
         var c = String(f.path)                           # (what landed at --out is the swapped link, made by this link: taken back)
-        _ = external_call["unlink", Int32](c.as_c_string_slice().unsafe_ptr())
+        _ = external_call["unlink", Int32](c.as_c_string_span().unsafe_ptr())
         _ = c^
         return _REPLACED
     var err = last_errno()
@@ -1826,7 +1827,7 @@ def _link_fd(f: FreshOut) -> Int:
 def _link(a: String, b: String, follow: Bool) -> Bool:
     var x = String(a)
     var y = String(b)
-    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_slice().unsafe_ptr(), _AT_FDCWD, y.as_c_string_slice().unsafe_ptr(),
+    var rc = external_call["linkat", Int32](_AT_FDCWD, x.as_c_string_span().unsafe_ptr(), _AT_FDCWD, y.as_c_string_span().unsafe_ptr(),
                                             _AT_SYMLINK_FOLLOW if follow else Int32(0))
     _ = x^
     _ = y^
@@ -1848,7 +1849,7 @@ def _xattr(path: String, name: String, mut out: List[UInt8]) -> Int:
         var nm = String(name)
         var got = -1
         for _ in range(8):                               # (it may grow between the two calls: ERANGE, asked again)
-            var n = external_call["getxattr", Int](c.as_c_string_slice().unsafe_ptr(), nm.as_c_string_slice().unsafe_ptr(), Int(0), Int(0))
+            var n = external_call["getxattr", Int](c.as_c_string_span().unsafe_ptr(), nm.as_c_string_span().unsafe_ptr(), Int(0), Int(0))
             if n < 0:
                 var err = last_errno()
                 got = 1 if err == 61 or err == 95 else -1
@@ -1857,7 +1858,7 @@ def _xattr(path: String, name: String, mut out: List[UInt8]) -> Int:
                 got = 1
                 break
             var buf = List[UInt8](length=n, fill=0)
-            var m = external_call["getxattr", Int](c.as_c_string_slice().unsafe_ptr(), nm.as_c_string_slice().unsafe_ptr(), Int(buf.unsafe_ptr()), n)
+            var m = external_call["getxattr", Int](c.as_c_string_span().unsafe_ptr(), nm.as_c_string_span().unsafe_ptr(), Int(buf.unsafe_ptr()), n)
             if m < 0:
                 var err = last_errno()
                 if err == 34:
@@ -2013,7 +2014,7 @@ def _placed(mut f: FreshOut, mode: Int):
     comptime if CompilationTarget.is_linux():
         var name = String(_ACL_XATTR)
         if len(f.acl) == 0:
-            if external_call["fremovexattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr()) != 0:
+            if external_call["fremovexattr", Int32](f.fd, name.as_c_string_span().unsafe_ptr()) != 0:
                 var err = last_errno()
                 if err != 61 and err != 95:              # (ENODATA: it had none; ENOTSUP: a file system without ACLs)
                     m &= ~0o077                          # (the mask then hides every named entry)
@@ -2023,10 +2024,10 @@ def _placed(mut f: FreshOut, mode: Int):
             _ = external_call["fchmod", Int32](f.fd, UInt32(m))
             var acl = f.acl.copy()                       # (a local kept alive past the call: the field, reassigned below, was freed
                                                          # before fsetxattr read it and the ACL never reached the file)
-            var rc = external_call["fsetxattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
+            var rc = external_call["fsetxattr", Int32](f.fd, name.as_c_string_span().unsafe_ptr(), Int(acl.unsafe_ptr()), len(acl), Int32(0))
             _ = acl^
             if rc != 0:                                  # (the inherited ACL is still there: removed, and no group or other bits)
-                _ = external_call["fremovexattr", Int32](f.fd, name.as_c_string_slice().unsafe_ptr())
+                _ = external_call["fremovexattr", Int32](f.fd, name.as_c_string_span().unsafe_ptr())
                 _ = external_call["fchmod", Int32](f.fd, UInt32(m & ~0o077))
             _ = name^
     else:
@@ -2101,7 +2102,7 @@ def commit(mut f: FreshOut) raises:
         var dir = dirname(f.path)
         var x = String(dir)
         var y = dir + ".moved"
-        _ = external_call["rename", Int32](x.as_c_string_slice().unsafe_ptr(), y.as_c_string_slice().unsafe_ptr())
+        _ = external_call["rename", Int32](x.as_c_string_span().unsafe_ptr(), y.as_c_string_span().unsafe_ptr())
         _ = x^
         _ = y^
     if not f.force:
@@ -2267,7 +2268,7 @@ def snapshot_repo(root: String) -> String:
     if n < 3 or parts[n - 2] != "snapshots" or not parts[n - 3].startswith("datasets--") or parts[n - 1].byte_length() == 0:
         return String()
     var rest = String(parts[n - 3][byte=10:])
-    var cut = rest.find("--")
+    var cut = rest.find("--").or_else(-1)
     if cut <= 0 or cut + 2 >= rest.byte_length():
         return String()
     var org = String(rest[byte=:cut])
@@ -2289,10 +2290,10 @@ def resolve_dataset(arg: String) raises -> Tuple[String, String]:
         var repo = snapshot_repo(root)
         if repo.byte_length() > 0:
             return (root, repo)
-        var slash = root.rfind("/")
+        var slash = root.rfind("/").or_else(-1)
         return (root, String(root[byte=slash + 1:]) if slash >= 0 else root)
     if isfile(arg):
-        var slash = arg.rfind("/")
+        var slash = arg.rfind("/").or_else(-1)
         return (arg, String(arg[byte=slash + 1:]) if slash >= 0 else arg)
     if not is_repo_id(arg):
         raise fail(OMX_E_IO, "`" + arg + "` is not a folder (a LeRobot v3 dataset is a folder with meta/ and data/, or a Hugging Face repo id such as lerobot/svla_so100_pickplace)")
@@ -2627,7 +2628,7 @@ def cmd_robot_decode() raises:
         ds.set_decoder(decoder)                          # OMX_E_PLUGIN for a name no registered decoder has
     except e:
         robot_raise(e, OMX_E_PLUGIN, a.json)
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     try:
         if dev == "cpu":
             ctx = DeviceContext(api="cpu")
@@ -2677,7 +2678,7 @@ def cmd_robot_decode() raises:
                 ce.append(eps[j])
                 ct.append(times[j])
             var buf = frames_at(ds, ce, ct, cam, ctx, budget)     # each step checked against the budget before it is decoded (OMX_E_BUDGET)
-            ctx.enqueue_copy(dst_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(host.unsafe_ptr())), src_buf=buf)
+            ctx.enqueue_copy(dst_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(host.unsafe_ptr())), src_buf=buf)
             ctx.synchronize()
             _ = buf^
             var err = write_all(fd, Int(host.unsafe_ptr()), m * frame_bytes)
@@ -2734,7 +2735,7 @@ def where_error(m: String, columns: String) -> Error:
     var hint = "--where may name " + columns
     var head = String("SQL error at line 1, column ")
     if m.startswith(head):
-        var colon = m.find(": ", head.byte_length())
+        var colon = m.find(": ", head.byte_length()).or_else(-1)
         if colon > head.byte_length():
             try:
                 var col = Int(String(m[byte=head.byte_length():colon])) - WHERE_PREFIX.byte_length()
@@ -2832,21 +2833,21 @@ def embed_phrase(e: PluginEntry, phrase: String) raises -> List[Float32]:
     comptime GUARD: Float32 = 1.2345678e30
     var out = List[Float32](length=2 * dim, fill=GUARD)
     var nan_bits = UInt32(0x7FC00000)
-    var not_written = UnsafePointer(to=nan_bits).bitcast[Float32]()[]   # lifetime: ok (read at once)
+    var not_written = Pointer(to=nan_bits).bitcast[Float32]()[]   # lifetime: ok (read at once)
     for i in range(dim):                                 # F-231c: NaN until written (embed.mojo's rule): a row left unwritten is refused
         out[i] = not_written
     var who = "embedder plugin `" + e.name + "`: embed_text"
-    var self_ = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=e.addr + _OFF_SELF)[])
-    var fn_addr = Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=e.addr + _OFF_EMBED_TEXT)[])
+    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + _OFF_SELF)[])
+    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + _OFF_EMBED_TEXT)[])
     if fn_addr == 0:
         raise fail(OMX_E_PLUGIN, who + " is NULL")
-    var f = UnsafePointer(to=fn_addr).bitcast[_TextFn]()[]   # lifetime: ok (read at once)
+    var f = Pointer(to=fn_addr).bitcast[_TextFn]()[]   # lifetime: ok (read at once)
     var text = String(phrase)
-    var ptrs = List[Int](length=1, fill=Int(text.as_c_string_slice().unsafe_ptr()))
+    var ptrs = List[Int](length=1, fill=Int(text.as_c_string_span().unsafe_ptr()))
     var token = plugin_call_begin(e.addr)
     try:
-        var st = f(self_, UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(ptrs.unsafe_ptr())), Int64(1),
-                   UnsafePointer[Float32, MutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr())))
+        var st = f(self_, ptr_at[Pointer[Int, MutAnyOrigin]](Int(ptrs.unsafe_ptr())), Int64(1),
+                   ptr_at[Pointer[Float32, MutAnyOrigin]](Int(out.unsafe_ptr())))
         plugin_check(e.addr, st, who)                    # inside the guard: the message is this call's
     except err:
         plugin_call_end(token)
@@ -2972,7 +2973,7 @@ def cmd_robot_search() raises:
     if dev == "gpu" and not gpu_available():
         robot_exit(OMX_E_NO_GPU, "--device gpu: no GPU on this machine (or build)", "use --device cpu (or auto)", a.json, 1)
     try:
-        idx.add_rows_from(UnsafePointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(t.vectors(vc).unsafe_ptr())), n, ep_of)
+        idx.add_rows_from(ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(t.vectors(vc).unsafe_ptr())), n, ep_of)
         idx.build(use_gpu)
     except e:
         robot_raise(e, OMX_E_FAILED, a.json)
@@ -2986,7 +2987,7 @@ def cmd_robot_search() raises:
                 var p = String(String(part).strip())
                 if p.byte_length() == 0:
                     continue
-                var colon = p.rfind(":")
+                var colon = p.rfind(":").or_else(-1)
                 var dname = only
                 var etext = p
                 if colon >= 0:
@@ -3256,7 +3257,7 @@ def c_text(p: Int) -> String:
     """A NUL-terminated C string the engine owns, copied."""
     var n = external_call["strlen", Int](p)
     var b = List[UInt8](capacity=n)
-    var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=p)
+    var src = ptr_at[Pointer[UInt8, MutUntrackedOrigin]](p)
     for i in range(n):
         b.append(src[i])
     return String(unsafe_from_utf8=Span(b))

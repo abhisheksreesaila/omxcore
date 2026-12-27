@@ -18,6 +18,7 @@ sum is float64 added in position order inside each morsel and the morsel totals 
 number of threads; MIN / MAX of a FLOAT put NaN above +inf (MAX is NaN when the range holds one) and -0.0 equal to 0.0 (the first in order
 wins); MIN / MAX of TEXT use the case-insensitive order of `Frame.permutation` (bytes break ties); nulls are skipped as SQL skips them.
 """
+from .addr import ptr_at
 from std.memory import Pointer
 from .table import SharedTable, ColumnKind, ColumnView, COL_DT_I64, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR
 from .frame import Frame, _text_less
@@ -320,24 +321,24 @@ def _alias_of(afrom: LP, ato: LP, off: Int, n: Int, v: Int64) -> Int64:
 def _gather_mem(d: Int, k: Int, order: Int, lo: Int, hi: Int, vout: LP, nout: BP) -> Int:
     """Column k (of the call's list) at positions lo..hi of the order (`order` is the address of the row list, 0 for the rows themselves)
     into vout / nout [0, hi - lo) (null: the flag is 1 and the value 0). Returns -1, or the first position whose row does not exist or was removed."""
-    var dp = NP(unsafe_from_address=d)
+    var dp = ptr_at[NP](d)
     var nbase = dp[0]
     var total = dp[1]
     var tbits = dp[3]
-    var touched = BP(unsafe_from_address=tbits)
+    var touched = ptr_at[BP](tbits)
     var ncrow = dp[5]
-    var crow = NP(unsafe_from_address=dp[4])
-    var palive = BP(unsafe_from_address=dp[6])
-    var pvals = LP(unsafe_from_address=dp[7]) + k * ncrow
-    var pnull = BP(unsafe_from_address=dp[8]) + k * ncrow
-    var m = NP(unsafe_from_address=dp[9]) + k * 9
+    var crow = ptr_at[NP](dp[4])
+    var palive = ptr_at[BP](dp[6])
+    var pvals = ptr_at[LP](dp[7]) + k * ncrow
+    var pnull = ptr_at[BP](dp[8]) + k * ncrow
+    var m = ptr_at[NP](dp[9]) + k * 9
     var vaddr = m[1]
     var cv = ColumnView(m[0], Int32(m[8]), nbase, vaddr)
-    var valid = BP(unsafe_from_address=vaddr)
+    var valid = ptr_at[BP](vaddr)
     var na = m[4]
-    var afrom = LP(unsafe_from_address=dp[10])
-    var ato = LP(unsafe_from_address=dp[11])
-    var op = NP(unsafe_from_address=order)
+    var afrom = ptr_at[LP](dp[10])
+    var ato = ptr_at[LP](dp[11])
+    var op = ptr_at[NP](order)
     var patched = ncrow > 0
     for p in range(lo, hi):
         var r = op[p] if order != 0 else p
@@ -373,21 +374,21 @@ def _gather_scan(f: Frame, cols: List[Int], d: Int, order: Int, lo: Int, hi: Int
     """Every column of the call at positions lo..hi of the order of a Frame over a Parquet file, column-major into vout / nout (column k at
     k * (hi - lo)). The base rows are bucketed by row group so that each (group, column) chunk is fetched once; the fetch goes through the
     frame's cache (decoded on a miss, kept up to its limit). Returns -1 or the first bad position (as `_gather_mem`)."""
-    var dp = NP(unsafe_from_address=d)
+    var dp = ptr_at[NP](d)
     var nbase = dp[0]
     var total = dp[1]
     var ncols = dp[2]
     var tbits = dp[3]
-    var touched = BP(unsafe_from_address=tbits)
+    var touched = ptr_at[BP](tbits)
     var ncrow = dp[5]
-    var crow = NP(unsafe_from_address=dp[4])
-    var palive = BP(unsafe_from_address=dp[6])
-    var pvals = LP(unsafe_from_address=dp[7])
-    var pnull = BP(unsafe_from_address=dp[8])
-    var meta = NP(unsafe_from_address=dp[9])
-    var afrom = LP(unsafe_from_address=dp[10])
-    var ato = LP(unsafe_from_address=dp[11])
-    var op = NP(unsafe_from_address=order)
+    var crow = ptr_at[NP](dp[4])
+    var palive = ptr_at[BP](dp[6])
+    var pvals = ptr_at[LP](dp[7])
+    var pnull = ptr_at[BP](dp[8])
+    var meta = ptr_at[NP](dp[9])
+    var afrom = ptr_at[LP](dp[10])
+    var ato = ptr_at[LP](dp[11])
+    var op = ptr_at[NP](order)
     var n = hi - lo
     var groups = len(f.starts) - 1
     var gs = List[Int](length=max(n, 1), fill=-1)
@@ -435,7 +436,7 @@ def _gather_scan(f: Frame, cols: List[Int], d: Int, order: Int, lo: Int, hi: Int
             ref t = cache.tables[slot]
             var cv = t.cols[0].view()
             var vaddr = cv.validity
-            var valid = BP(unsafe_from_address=vaddr)
+            var valid = ptr_at[BP](vaddr)
             var start = f.starts[g]
             for q in range(s, e):
                 var i = idx[q]
@@ -540,21 +541,21 @@ def _run_mem(p: _Prep, order: Int, a: Int, b: Int) -> Tuple[List[Int64], Int]:
     def work(t: Int) {imm}:
         var vb = List[Int64](unsafe_uninit_length=MORSEL)
         var nb = List[UInt8](unsafe_uninit_length=MORSEL)
-        var vp = LP(unsafe_from_address=Int(vb.unsafe_ptr()))
-        var np = BP(unsafe_from_address=Int(nb.unsafe_ptr()))
-        var meta = NP(unsafe_from_address=NP(unsafe_from_address=da)[9])
+        var vp = ptr_at[LP](Int(vb.unsafe_ptr()))
+        var np = ptr_at[BP](Int(nb.unsafe_ptr()))
+        var meta = ptr_at[NP](ptr_at[NP](da)[9])
         for m in range(nm * t // tasks, nm * (t + 1) // tasks):
             var lo = a + m * MORSEL
             var hi = min(lo + MORSEL, b)
             for k in range(ncols):
                 var bad = _gather_mem(da, k, order, lo, hi, vp, np)
                 if bad >= 0:
-                    NP(unsafe_from_address=ea)[t] = bad
+                    ptr_at[NP](ea)[t] = bad
                     _ = vb^
                     _ = nb^
                     return
-                _reduce(meta[k * 9 + 2], vp, np, hi - lo, LP(unsafe_from_address=ra) + (m * ncols + k) * _REC,
-                        BP(unsafe_from_address=meta[k * 9 + 6]))
+                _reduce(meta[k * 9 + 2], vp, np, hi - lo, ptr_at[LP](ra) + (m * ncols + k) * _REC,
+                        ptr_at[BP](meta[k * 9 + 6]))
         _ = vb^
         _ = nb^
 
@@ -579,10 +580,10 @@ def _run_scan(f: Frame, p: _Prep, order: Int, a: Int, b: Int) raises -> Tuple[Li
     var da = Int(d.unsafe_ptr())
     var vb = List[Int64](unsafe_uninit_length=ncols * min(n, MORSEL))
     var nb = List[UInt8](unsafe_uninit_length=ncols * min(n, MORSEL))
-    var vp = LP(unsafe_from_address=Int(vb.unsafe_ptr()))
-    var np = BP(unsafe_from_address=Int(nb.unsafe_ptr()))
-    var ra = LP(unsafe_from_address=Int(recs.unsafe_ptr()))
-    var meta = NP(unsafe_from_address=NP(unsafe_from_address=da)[9])
+    var vp = ptr_at[LP](Int(vb.unsafe_ptr()))
+    var np = ptr_at[BP](Int(nb.unsafe_ptr()))
+    var ra = ptr_at[LP](Int(recs.unsafe_ptr()))
+    var meta = ptr_at[NP](ptr_at[NP](da)[9])
     var bad = -1
     for m in range(nm):
         var lo = a + m * MORSEL
@@ -592,7 +593,7 @@ def _run_scan(f: Frame, p: _Prep, order: Int, a: Int, b: Int) raises -> Tuple[Li
             break
         for k in range(ncols):
             _reduce(meta[k * 9 + 2], vp + k * (hi - lo), np + k * (hi - lo), hi - lo, ra + (m * ncols + k) * _REC,
-                    BP(unsafe_from_address=meta[k * 9 + 6]))
+                    ptr_at[BP](meta[k * 9 + 6]))
     _ = vb^
     _ = nb^
     _ = d^
@@ -779,9 +780,9 @@ def _read_mem(p: _Prep, order: Int, a: Int, b: Int, vaddr: Int, naddr: Int) -> I
         var lo = a + n * t // tasks
         var hi = a + n * (t + 1) // tasks
         for k in range(ncols):
-            var bad = _gather_mem(da, k, order, lo, hi, LP(unsafe_from_address=vaddr) + (k * n + lo - a), BP(unsafe_from_address=naddr) + (k * n + lo - a))
+            var bad = _gather_mem(da, k, order, lo, hi, ptr_at[LP](vaddr) + (k * n + lo - a), ptr_at[BP](naddr) + (k * n + lo - a))
             if bad >= 0:
-                NP(unsafe_from_address=ea)[t] = bad
+                ptr_at[NP](ea)[t] = bad
                 return
 
     if n > 0:
@@ -813,7 +814,7 @@ def _read_frame(f: Frame, order: List[Int], identity: Bool, cols: List[Int], a: 
     if b > a:
         if f.scan:
             var d = p.desc()
-            bad = _gather_scan(f, cols, Int(d.unsafe_ptr()), oa, a, b, LP(unsafe_from_address=vaddr), BP(unsafe_from_address=naddr))
+            bad = _gather_scan(f, cols, Int(d.unsafe_ptr()), oa, a, b, ptr_at[LP](vaddr), ptr_at[BP](naddr))
             _ = d^
         else:
             bad = _read_mem(p, oa, a, b, vaddr, naddr)

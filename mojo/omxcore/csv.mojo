@@ -63,6 +63,8 @@ File format decisions:
   - Not supported yet: thousands separators, a lone `\\r` as a line end, a
     non-UTF-8 encoding. The parsed columns are held twice for a moment while the chunks are stitched together.
 """
+from .fdio import fd_of
+from .addr import ptr_at
 from std.ffi import external_call
 from std.sys import CompilationTarget
 from std.memory import Pointer
@@ -600,7 +602,8 @@ def _scaled_text(v: Int64, scale: Int) -> String:
     """A stored decimal as written: 123456 at scale 2 is "1234.56"."""
     var digits = String(UInt64(v) if v >= 0 else UInt64(0) - UInt64(v))  # INT64_MIN has no positive Int64
     while digits.byte_length() <= scale:
-        digits = "0" + digits
+        var padded = "0" + digits
+        digits = padded^
     var cut = digits.byte_length() - scale
     return ("-" if v < 0 else "") + String(digits[byte=:cut]) + "." + String(digits[byte=cut:])
 
@@ -676,7 +679,7 @@ struct WordTable(Movable):
             self.slots[i] = Int32(code + 1)
 
     def word(self, code: Int) -> String:
-        return _str(BP(unsafe_from_address=Int(self.arena.unsafe_ptr()) + self.starts[code]), self.lens[code])
+        return _str(ptr_at[BP](Int(self.arena.unsafe_ptr()) + self.starts[code]), self.lens[code])
 
 
 # ── the row walker: splits bytes into rows and cells, hands each cell to a sink ────────────────
@@ -769,7 +772,7 @@ def _walk[S: CellSink](data: BP, start: Int, end: Int, delim: UInt8, max_rows: I
                         out[n] = _QUOTE
                         n += 1
                     q = _step(q, b, delim)
-                sink.cell(col, BP(unsafe_from_address=Int(out)), n)
+                sink.cell(col, ptr_at[BP](Int(out)), n)
             col += 1
             if row_done:
                 if unmatched:
@@ -1070,35 +1073,35 @@ def read_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
         file = open(path, "r")
     except:
         raise Error("couldn't open `" + path + "`: no such file, or no permission to read it")
-    var fd = file._get_raw_fd()
+    var fd = fd_of(file)
     var one = List[UInt8](length=1, fill=0)
     var got = external_call["read", Int](fd, one.unsafe_ptr(), Int(1))
     _ = one^
     if got < 0:                                                       # a directory opens, but cannot be read
-        file.close()
+        file^.close()
         raise Error("couldn't read `" + path + "`: not a regular file")
     var size = external_call["lseek", Int](fd, Int(0), Int32(2))
     if size < 0:
-        file.close()
+        file^.close()
         raise Error("couldn't read `" + path + "`: not a regular file")
     var result = CsvResult()
     if size > 0:
         var addr = external_call["mmap", Int](Int(0), size, Int32(1), Int32(2), fd, Int(0))
-        file.close()  # the mapping stays valid
+        file^.close()  # the mapping stays valid
         if addr == -1:
             raise Error("couldn't read `" + path + "`: the file could not be mapped into memory")
         try:
             job.stage(STAGE_READ)
             job.count_bytes()
             job.add_total(size)
-            _check_text_encoding(BP(unsafe_from_address=addr), size, path)
-            _parse(BP(unsafe_from_address=addr), size, delim, options, result, job)
+            _check_text_encoding(ptr_at[BP](addr), size, path)
+            _parse(ptr_at[BP](addr), size, delim, options, result, job)
         except e:
             _ = external_call["munmap", Int32](addr, size)
             raise Error(String(e))
         _ = external_call["munmap", Int32](addr, size)
     else:
-        file.close()
+        file^.close()
     result.seconds = Float64(perf_counter_ns() - start_ns) / 1e9
     return result^
 
@@ -1268,8 +1271,8 @@ def _parse(data: BP, size: Int, delim: UInt8, options: CsvOptions, mut result: C
         def run_states(i: Int) {imm}:
             if job.cancelled():
                 return
-            var b = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bounds_at)
-            var out = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=ends_at)
+            var b = ptr_at[Pointer[Int, MutUntrackedOrigin]](bounds_at)
+            var out = ptr_at[Pointer[Int, MutUntrackedOrigin]](ends_at)
             var lo = first_row if i == 0 else b[i] - 1
             var hi = b[i + 1] - 1 if i + 1 < nch else size
             var s0 = _A
@@ -1296,9 +1299,9 @@ def _parse(data: BP, size: Int, delim: UInt8, options: CsvOptions, mut result: C
             if job.cancelled():
                 return
             var i = t + 1  # task t finds where chunk t + 1 starts
-            var b = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bounds_at)
-            var st = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=state_at)
-            var out = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=rstart_at)
+            var b = ptr_at[Pointer[Int, MutUntrackedOrigin]](bounds_at)
+            var st = ptr_at[Pointer[Int, MutUntrackedOrigin]](state_at)
+            var out = ptr_at[Pointer[Int, MutUntrackedOrigin]](rstart_at)
             var q = b[i] - 1
             var s = st[i]
             var found = size
@@ -1327,8 +1330,8 @@ def _parse(data: BP, size: Int, delim: UInt8, options: CsvOptions, mut result: C
     def parse_chunk(i: Int) {imm}:
         if job.cancelled():                                      # F-175: between chunks
             return
-        var rs = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=rstart_at2)
-        var sp = Pointer[ChunkSink, MutUntrackedOrigin](unsafe_from_address=sinks_at)
+        var rs = ptr_at[Pointer[Int, MutUntrackedOrigin]](rstart_at2)
+        var sp = ptr_at[Pointer[ChunkSink, MutUntrackedOrigin]](sinks_at)
         _ = _walk(data, rs[i], rs[i + 1], delim, Int.MAX, (sp + i)[])
         job.advance(rs[i + 1] - rs[i])
     if nch == 1:
@@ -1375,16 +1378,16 @@ def _stitch(mut sinks: List[ChunkSink], names: List[String], kinds: List[Int], m
     def copy_chunk(i: Int) {imm}:
         if job.cancelled():
             return
-        var sp = Pointer[ChunkSink, MutUntrackedOrigin](unsafe_from_address=sinks_at)
-        var off = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=offsets_at)
-        var cols = Pointer[Column, MutUntrackedOrigin](unsafe_from_address=tbl)
+        var sp = ptr_at[Pointer[ChunkSink, MutUntrackedOrigin]](sinks_at)
+        var off = ptr_at[Pointer[Int, MutUntrackedOrigin]](offsets_at)
+        var cols = ptr_at[Pointer[Column, MutUntrackedOrigin]](tbl)
         for c in range(ncols):
-            var dst = LP(unsafe_from_address=Int(cols[c].values.unsafe_ptr())) + off[i]
+            var dst = ptr_at[LP](Int(cols[c].values.unsafe_ptr())) + off[i]
             ref cc = (sp + i)[].cols[c]
             var n = len(cc.vals)
-            var src = LP(unsafe_from_address=Int(cc.vals.unsafe_ptr()))
+            var src = ptr_at[LP](Int(cc.vals.unsafe_ptr()))
             if cc.kind == TEXT.value and len(cc.remap) > 0:
-                var map = LP(unsafe_from_address=Int(cc.remap.unsafe_ptr()))
+                var map = ptr_at[LP](Int(cc.remap.unsafe_ptr()))
                 for r in range(n):
                     dst[r] = map[Int(src[r])]
             elif widen[c]:
@@ -1452,4 +1455,4 @@ def parse_float_text(text: String, mut out: Float64) -> Int:
     var n = text.byte_length()
     if n == 0:
         return F_BAD
-    return _parse_float(BP(unsafe_from_address=Int(text.unsafe_ptr())), n, out)
+    return _parse_float(ptr_at[BP](Int(text.unsafe_ptr())), n, out)

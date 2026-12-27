@@ -11,6 +11,7 @@ run (`region`, `bytes_region`, handed back as an index), the control block is on
 `u8` give a pointer to a region, valid while the run is). A function that must hand a region's address to a second function
 (such as `window_blocks`) takes the run as an argument, so the run is borrowed for that call too.
 """
+from .addr import ptr_at
 from .table import SharedTable
 from .query import Program, MAGIC, cpu_code
 from .kernels._fpenv import core_count
@@ -68,13 +69,13 @@ struct KernelRun(Movable):
         return self.region((nbytes + 7) // 8, zero)
 
     def i64(self, r: Int) -> LP:
-        return LP(unsafe_from_address=Int(self.regions[r].unsafe_ptr()))
+        return ptr_at[LP](Int(self.regions[r].unsafe_ptr()))
 
     def i32(self, r: Int) -> IP:
-        return IP(unsafe_from_address=Int(self.regions[r].unsafe_ptr()))
+        return ptr_at[IP](Int(self.regions[r].unsafe_ptr()))
 
     def u8(self, r: Int) -> BP:
-        return BP(unsafe_from_address=Int(self.regions[r].unsafe_ptr()))
+        return ptr_at[BP](Int(self.regions[r].unsafe_ptr()))
 
     def control(mut self, r: Int):
         """Region `r` is the hook's control block: its address goes into the constant the program loads it from, at the call."""
@@ -97,7 +98,7 @@ struct KernelRun(Movable):
         return hash_aggregate[fused=False](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                            Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), nkw, n_rows,
                                            threads if threads > 0 else core_count(), self.repro, keyw, _no_front, 0,
-                                           LP(unsafe_from_address=Int(self.regions[res].unsafe_ptr())), 0, runs, having_a, n_having)
+                                           ptr_at[LP](Int(self.regions[res].unsafe_ptr())), 0, runs, having_a, n_having)
 
     def table_address(self) -> Int:
         """The program's column table (valid while the run is)."""
@@ -124,4 +125,4 @@ struct KernelRun(Movable):
         return hash_aggregate[fused=True](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                           Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), nkw, n_rows,
                                           threads if threads > 0 else core_count(), self.repro, keyw, front, ws_bytes,
-                                          LP(unsafe_from_address=Int(self.regions[res].unsafe_ptr())), 0)
+                                          ptr_at[LP](Int(self.regions[res].unsafe_ptr())), 0)

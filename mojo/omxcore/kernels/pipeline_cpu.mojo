@@ -46,6 +46,7 @@ Outputs: out_vals float64[n_aggs * n_groups] (sum/min/max per agg and group),
          out_cnt int64[n_groups] (rows that passed the predicate per group).
 """
 
+from ..addr import ptr_at
 from std.memory.alloc import unsafe_alloc
 from std.memory import Pointer, unsafe_memset_zero
 from ._fpenv import par, par_n, start_pool
@@ -142,12 +143,12 @@ comptime INF = Float64(1.7976931348623157e308) * 10.0
 
 @always_inline
 def _fp(addr: Int) -> FP:
-    return FP(unsafe_from_address=addr)
+    return ptr_at[FP](addr)
 
 @always_inline
 def _ibits(p: FP) -> LP:
     """An integer sum's slots (OP_AGG_ISUM) are float64 words that hold int64 values: same memory, read as int64."""
-    return LP(unsafe_from_address=Int(p))
+    return ptr_at[LP](Int(p))
 
 @always_inline
 def _iadd(a: Int64, b: Int64, ovf: LP) -> Int64:
@@ -190,20 +191,20 @@ def _int_bin[OP: Int](d: FP, a: FP, b: FP, n: Int, ovf: LP):
     var ov = SIMD[DType.int64, W](0)
     var i = 0
     while i + W <= n:
-        var x = xa.load[width=W](i)
-        var y = xb.load[width=W](i)
+        var x = xa.unsafe_load[width=W](i)
+        var y = xb.unsafe_load[width=W](i)
         comptime if OP == OP_IADD:
             var r = x + y
             ov |= (x ^ r) & (y ^ r)
-            dd.store(i, r)
+            dd.unsafe_store(i, r)
         elif OP == OP_ISUB:
             var r = x - y
             ov |= (x ^ y) & (x ^ r)
-            dd.store(i, r)
+            dd.unsafe_store(i, r)
         else:
             var fp = x.cast[F64]() * y.cast[F64]()
             var big = fp.ge(SIMD[F64, W](B62)) | fp.le(SIMD[F64, W](-B62))
-            dd.store(i, x * y)
+            dd.unsafe_store(i, x * y)
             if big.reduce_or():
                 for l in range(W):
                     if big[l] and _imul_ovf(x[l], y[l]):
@@ -235,7 +236,7 @@ def _f2i(d: FP, a: FP, n: Int):
     var dd = _ibits(d)
     var i = 0
     while i + W <= n:
-        dd.store(i, a.load[width=W](i).cast[DType.int64]())
+        dd.unsafe_store(i, a.unsafe_load[width=W](i).cast[DType.int64]())
         i += W
     while i < n:
         dd[i] = Int64(a[i])
@@ -268,12 +269,12 @@ def _i2f(d: FP, a: FP, n: Int, ovf: LP, mode: Int):
             scale_u *= 10
             scale_f *= 10.0
         while i + W <= n:
-            var v = xa.load[width=W](i)
+            var v = xa.unsafe_load[width=W](i)
             if (v.gt(lim) | v.lt(-lim)).reduce_or():
                 for k in range(W):
                     d[i + k] = _decimal_f64(v[k], scale_u, scale_f)
             else:
-                d.store(i, v.cast[F64]() / scale_f)
+                d.unsafe_store(i, v.cast[F64]() / scale_f)
             i += W
         while i < n:
             d[i] = _decimal_f64(xa[i], scale_u, scale_f)
@@ -281,8 +282,8 @@ def _i2f(d: FP, a: FP, n: Int, ovf: LP, mode: Int):
         return
     var oor = SIMD[DType.bool, W](fill=False)
     while i + W <= n:
-        var v = xa.load[width=W](i)
-        d.store(i, v.cast[F64]())
+        var v = xa.unsafe_load[width=W](i)
+        d.unsafe_store(i, v.cast[F64]())
         oor = oor | v.gt(lim) | v.lt(-lim)
         i += W
     if oor.reduce_or():
@@ -301,20 +302,20 @@ def _icmp[CMP: Int](d: FP, xa: LP, xb: LP, n: Int):
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i + W <= n:
-        var x = xa.load[width=W](i)
-        var y = xb.load[width=W](i)
+        var x = xa.unsafe_load[width=W](i)
+        var y = xb.unsafe_load[width=W](i)
         comptime if CMP == OP_LT:
-            d.store(i, x.lt(y).select(one, zero))
+            d.unsafe_store(i, x.lt(y).select(one, zero))
         elif CMP == OP_LE:
-            d.store(i, x.le(y).select(one, zero))
+            d.unsafe_store(i, x.le(y).select(one, zero))
         elif CMP == OP_GT:
-            d.store(i, x.gt(y).select(one, zero))
+            d.unsafe_store(i, x.gt(y).select(one, zero))
         elif CMP == OP_GE:
-            d.store(i, x.ge(y).select(one, zero))
+            d.unsafe_store(i, x.ge(y).select(one, zero))
         elif CMP == OP_EQ:
-            d.store(i, x.eq(y).select(one, zero))
+            d.unsafe_store(i, x.eq(y).select(one, zero))
         else:
-            d.store(i, x.ne(y).select(one, zero))
+            d.unsafe_store(i, x.ne(y).select(one, zero))
         i += W
     while i < n:
         var x = xa[i]
@@ -336,25 +337,25 @@ def _icmp[CMP: Int](d: FP, xa: LP, xb: LP, n: Int):
 @always_inline
 def _icmp_col[T: DType, CMP: Int](d: FP, addr: Int, i0: Int, n: Int, k: Int64):
     """OP_ICMPCOL over the first n rows of a dense column of type T (read widened to int64): 1.0 / 0.0 against the constant k."""
-    var src = Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=addr) + i0
+    var src = ptr_at[Pointer[Scalar[T], MutUntrackedOrigin]](addr) + i0
     var kv = SIMD[DType.int64, W](k)
     var one = SIMD[F64, W](1.0)
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i + W <= n:
-        var x = src.load[width=W](i).cast[DType.int64]()
+        var x = src.unsafe_load[width=W](i).cast[DType.int64]()
         comptime if CMP == OP_LT:
-            d.store(i, x.lt(kv).select(one, zero))
+            d.unsafe_store(i, x.lt(kv).select(one, zero))
         elif CMP == OP_LE:
-            d.store(i, x.le(kv).select(one, zero))
+            d.unsafe_store(i, x.le(kv).select(one, zero))
         elif CMP == OP_GT:
-            d.store(i, x.gt(kv).select(one, zero))
+            d.unsafe_store(i, x.gt(kv).select(one, zero))
         elif CMP == OP_GE:
-            d.store(i, x.ge(kv).select(one, zero))
+            d.unsafe_store(i, x.ge(kv).select(one, zero))
         elif CMP == OP_EQ:
-            d.store(i, x.eq(kv).select(one, zero))
+            d.unsafe_store(i, x.eq(kv).select(one, zero))
         else:
-            d.store(i, x.ne(kv).select(one, zero))
+            d.unsafe_store(i, x.ne(kv).select(one, zero))
         i += W
     while i < n:
         var x = src[i].cast[DType.int64]()
@@ -448,9 +449,9 @@ def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
     comptime if OP == OP_IMIN or OP == OP_IMAX:
         var i = 0
         while i + W <= n:
-            var x = xa.load[width=W](i)
-            var y = xb.load[width=W](i)
-            dd.store(i, min(x, y) if OP == OP_IMIN else max(x, y))
+            var x = xa.unsafe_load[width=W](i)
+            var y = xb.unsafe_load[width=W](i)
+            dd.unsafe_store(i, min(x, y) if OP == OP_IMIN else max(x, y))
             i += W
         while i < n:
             dd[i] = min(xa[i], xb[i]) if OP == OP_IMIN else max(xa[i], xb[i])
@@ -462,8 +463,8 @@ def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
             var m = (Int64(1) << sh) - 1
             var i = 0
             while i + W <= n:
-                var x = xa.load[width=W](i)
-                dd.store(i, (x >> sh) if OP == OP_IDIV else (x & m))
+                var x = xa.unsafe_load[width=W](i)
+                dd.unsafe_store(i, (x >> sh) if OP == OP_IDIV else (x & m))
                 i += W
             while i < n:
                 dd[i] = (xa[i] >> sh) if OP == OP_IDIV else (xa[i] & m)
@@ -502,25 +503,25 @@ def _fill_identity(base: FP, count: Int, kind: Int):
 
 @always_inline
 def _ip(addr: Int) -> IP:
-    return IP(unsafe_from_address=addr)
+    return ptr_at[IP](addr)
 
 @always_inline
 def _lp(addr: Int) -> LP:
-    return LP(unsafe_from_address=addr)
+    return ptr_at[LP](addr)
 
 @always_inline
 def _bp(addr: Int) -> BP:
-    return BP(unsafe_from_address=addr)
+    return ptr_at[BP](addr)
 
 
 # ── column loads (widen to float64) ────────────────────────────────────────
 
 @always_inline
 def _load_dense[T: DType](dst: FP, addr: Int, i0: Int, n: Int):
-    var src = Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=addr) + i0
+    var src = ptr_at[Pointer[Scalar[T], MutUntrackedOrigin]](addr) + i0
     var i = 0
     while i + W <= n:
-        dst.store(i, src.load[width=W](i).cast[F64]())
+        dst.unsafe_store(i, src.unsafe_load[width=W](i).cast[F64]())
         i += W
     while i < n:
         dst[i] = src[i].cast[F64]()
@@ -528,7 +529,7 @@ def _load_dense[T: DType](dst: FP, addr: Int, i0: Int, n: Int):
 
 @always_inline
 def _load_gather[T: DType](dst: FP, addr: Int, i0: Int, sel: IP, n: Int):
-    var src = Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=addr) + i0
+    var src = ptr_at[Pointer[Scalar[T], MutUntrackedOrigin]](addr) + i0
     for j in range(n):
         dst[j] = src[Int(sel[j])].cast[F64]()
 
@@ -536,14 +537,14 @@ def _load_gather[T: DType](dst: FP, addr: Int, i0: Int, sel: IP, n: Int):
 def _coli_t[T: DType](dst: FP, addr: Int, i0: Int, sel: IP, use_sel: Bool, n: Int):
     """OP_LOADI: the column's values widened to int64 and stored as that int64's bits (no float64 on the way)."""
     var d = _ibits(dst)
-    var src = Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=addr) + i0
+    var src = ptr_at[Pointer[Scalar[T], MutUntrackedOrigin]](addr) + i0
     if use_sel:
         for j in range(n):
             d[j] = src[Int(sel[j])].cast[DType.int64]()
     else:
         var j = 0
         while j + W <= n:                                  # F-210: explicit SIMD (the scalar loop was not vectorized on arm64)
-            d.store(j, src.load[width=W](j).cast[DType.int64]())
+            d.unsafe_store(j, src.unsafe_load[width=W](j).cast[DType.int64]())
             j += W
         while j < n:
             d[j] = src[j].cast[DType.int64]()
@@ -614,8 +615,8 @@ def _bin[OP: Int, NA: Bool](d: FP, a: FP, b: FP, n: Int):
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i < n:
-        var x = a.load[width=W](i)
-        var y = b.load[width=W](i)
+        var x = a.unsafe_load[width=W](i)
+        var y = b.unsafe_load[width=W](i)
         var r: SIMD[F64, W]
         comptime if OP == OP_ADD:
             r = x + y
@@ -664,7 +665,7 @@ def _bin[OP: Int, NA: Bool](d: FP, a: FP, b: FP, n: Int):
             r = (x.ne(zero) & y.ne(zero)).select(one, zero)
         else:
             r = (x.ne(zero) | y.ne(zero)).select(one, zero)
-        d.store(i, r)
+        d.unsafe_store(i, r)
         i += W
 
 def _binop(op: Int, d: FP, a: FP, b: FP, n: Int, na: Bool):
@@ -721,7 +722,7 @@ def _cmp_thr[OP: Int, NA: Bool](d: FP, thr: Float64, n: Int):
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i < n:
-        var x = d.load[width=W](i)
+        var x = d.unsafe_load[width=W](i)
         var r: SIMD[F64, W]
         comptime if OP == OP_LT:
             comptime if NA:
@@ -753,7 +754,7 @@ def _cmp_thr[OP: Int, NA: Bool](d: FP, thr: Float64, n: Int):
                 r = _eq_na(x, t).select(zero, one)
             else:
                 r = x.eq(t).select(zero, one)
-        d.store(i, r)
+        d.unsafe_store(i, r)
         i += W
 
 def _cmp_const(op: Int, d: FP, thr: Float64, n: Int, na: Bool):
@@ -793,26 +794,26 @@ def _not(d: FP, a: FP, n: Int):
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i < n:
-        d.store(i, a.load[width=W](i).eq(zero).select(one, zero))
+        d.unsafe_store(i, a.unsafe_load[width=W](i).eq(zero).select(one, zero))
         i += W
 
 def _floor(d: FP, a: FP, n: Int):
     var i = 0
     while i < n:
-        d.store(i, floor(a.load[width=W](i)))
+        d.unsafe_store(i, floor(a.unsafe_load[width=W](i)))
         i += W
 
 def _f32(d: FP, a: FP, n: Int):
     var i = 0
     while i < n:
-        d.store(i, a.load[width=W](i).cast[DType.float32]().cast[DType.float64]())
+        d.unsafe_store(i, a.unsafe_load[width=W](i).cast[DType.float32]().cast[DType.float64]())
         i += W
 
 def _select(d: FP, c: FP, a: FP, b: FP, n: Int):
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i < n:
-        d.store(i, c.load[width=W](i).ne(zero).select(a.load[width=W](i), b.load[width=W](i)))
+        d.unsafe_store(i, c.unsafe_load[width=W](i).ne(zero).select(a.unsafe_load[width=W](i), b.unsafe_load[width=W](i)))
         i += W
 
 def _between(d: FP, x: FP, lo: FP, hi: FP, n: Int):
@@ -820,15 +821,15 @@ def _between(d: FP, x: FP, lo: FP, hi: FP, n: Int):
     var zero = SIMD[F64, W](0.0)
     var i = 0
     while i < n:
-        var v = x.load[width=W](i)
-        d.store(i, (v.ge(lo.load[width=W](i)) & v.le(hi.load[width=W](i))).select(one, zero))
+        var v = x.unsafe_load[width=W](i)
+        d.unsafe_store(i, (v.ge(lo.unsafe_load[width=W](i)) & v.le(hi.unsafe_load[width=W](i))).select(one, zero))
         i += W
 
 def _tab(d: FP, a: FP, bytes: BP, off: Int, length: Int, lo: Int, n: Int):
     """OP_TAB: dst = table[a - lo] for the first n lanes ("int" registers: the bits are the values), 0 outside the table."""
     var xa = _ibits(a)
     var dd = _ibits(d)
-    var tab = LP(unsafe_from_address=Int(bytes) + off)
+    var tab = ptr_at[LP](Int(bytes) + off)
     var base = Int64(lo)
     var len_u = UInt64(length)
     for i in range(n):
@@ -839,7 +840,7 @@ def _tab(d: FP, a: FP, bytes: BP, off: Int, length: Int, lo: Int, n: Int):
 def _iset(d: FP, a: FP, bytes: BP, off: Int, cap: Int, has_min: Int, n: Int):
     """OP_ISET: dst = 1.0 where the int64 in `a` is in the hash set (open addressing, linear probing, a multiplicative hash)."""
     var xa = _ibits(a)
-    var tab = LP(unsafe_from_address=Int(bytes) + off)
+    var tab = ptr_at[LP](Int(bytes) + off)
     var lg = 0
     while (1 << lg) < cap:
         lg += 1
@@ -971,7 +972,7 @@ def _str_like(d: FP, offs_addr: Int, data_addr: Int, valid_addr: Int, bit_base: 
     """d[j] = 1.0 if row j's string matches the pattern (negated: does not), 0.0 for a NULL string.
     isin: `pat` is a list of values, each a 4-byte little-endian length and its bytes; a row matches when
     it equals one of them."""
-    var offs = IP(unsafe_from_address=offs_addr)
+    var offs = ptr_at[IP](offs_addr)
     var data = _bp(data_addr)
     var valid = _bp(valid_addr)
     # the pattern's shape, once per call: 0 general, 1 exact, 2 prefix, 3 suffix, 4 substring
@@ -1057,7 +1058,7 @@ def big_alloc(n: Int) -> Int:
 
 
 def free_big(a: Int):
-    Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=a).free()
+    ptr_at[Pointer[UInt8, MutUntrackedOrigin]](a).unsafe_free()
 
 
 # ── per-run immutable state ────────────────────────────────────────────────
@@ -1369,7 +1370,7 @@ def _run_ops(p: Prog, regs: FP, cols: LP, base: Int, count: Int, i0: Int, sel: I
             var v = SIMD[F64, W](p.consts[Int(ins[2])])
             var i = 0
             while i < VEC:
-                d.store(i, v)
+                d.unsafe_store(i, v)
                 i += W
         elif op == OP_ICMPCOL:
             var c = Int(ins[2])
@@ -1472,16 +1473,16 @@ def _accumulate(p: Prog, regs: FP, gp: IP, n: Int, pv: FP, pc: LP):
                 # exact: the input is an "int" register, its int64 values added in the SIMD lanes
                 var iacc = _ibits(acc)
                 var ir = _ibits(r)
-                var iv = iacc.load[width=WA]()
+                var iv = iacc.unsafe_load[width=WA]()
                 var ov = SIMD[DType.int64, WA](0)
                 var k = 0
                 while k + WA <= n:
-                    var x = ir.load[width=WA](k)
+                    var x = ir.unsafe_load[width=WA](k)
                     var t = iv + x
                     ov |= (iv ^ t) & (x ^ t)
                     iv = t
                     k += WA
-                iacc.store(iv)
+                iacc.unsafe_store(iv)
                 if ov.reduce_or() < 0:
                     p.ovf[0] = 1
                 while k < n:
@@ -1492,21 +1493,21 @@ def _accumulate(p: Prog, regs: FP, gp: IP, n: Int, pv: FP, pc: LP):
                 # F-060c: the extreme of int64 values (the register holds their bits), in SIMD lanes
                 var xacc = _ibits(acc)
                 var xr = _ibits(r)
-                var xv = xacc.load[width=WA]()
+                var xv = xacc.unsafe_load[width=WA]()
                 var k = 0
                 while k + WA <= n:
-                    var x = xr.load[width=WA](k)
+                    var x = xr.unsafe_load[width=WA](k)
                     xv = min(xv, x) if kind == OP_AGG_IMIN else max(xv, x)
                     k += WA
-                xacc.store(xv)
+                xacc.unsafe_store(xv)
                 while k < n:
                     xacc[0] = _iext(kind, xacc[0], xr[k])
                     k += 1
                 continue
-            var accv = acc.load[width=WA]()
+            var accv = acc.unsafe_load[width=WA]()
             var j = 0
             while j + WA <= n:
-                var x = r.load[width=WA](j)
+                var x = r.unsafe_load[width=WA](j)
                 if kind == OP_AGG_SUM:
                     accv = accv + x
                 elif kind == OP_AGG_MIN:
@@ -1514,7 +1515,7 @@ def _accumulate(p: Prog, regs: FP, gp: IP, n: Int, pv: FP, pc: LP):
                 else:
                     accv = max(accv, x)
                 j += WA
-            acc.store(accv)
+            acc.unsafe_store(accv)
             while j < n:
                 var x = r[j]
                 if kind == OP_AGG_SUM:
@@ -1871,7 +1872,7 @@ def _process_range[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                     first_round = False
                     more = (nsel >> FRONT_MORE_SHIFT) != 0
                     nsel = nsel & FRONT_COUNT_MASK
-                    bcols = LP(unsafe_from_address=Int(ws))
+                    bcols = ptr_at[LP](Int(ws))
                     use_sel = nsel < n
                     if nsel > 0 and split:
                         _run_ops(p, regs, bcols, p.n_pro + p.n_pre, p.n_pred - p.n_pre, i0, sel, use_sel, nsel)
@@ -1930,7 +1931,7 @@ def _pipeline[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
         out_vals_a, out_cnt_a, threads, encode, front, ws_bytes, repro, ovf)
     if rc == 0 and ovf[0] != 0:
         rc = E_OVERFLOW
-    ovf.free()
+    ovf.unsafe_free()
     return rc
 
 
@@ -2058,12 +2059,12 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                     break
             if shared:
                 _flush_all(p, pv, pc)
-                pv.free()
-                pc.free()
-            regs.free()
-            sel.free()
-            gscratch.free()
-            ws.free()
+                pv.unsafe_free()
+                pc.unsafe_free()
+            regs.unsafe_free()
+            sel.unsafe_free()
+            gscratch.unsafe_free()
+            ws.unsafe_free()
 
         if nthreads == 1:
             lworker(0)
@@ -2128,9 +2129,9 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
 
         free_big(Int(pv_all))
         free_big(Int(pc_all))
-        counter.free()
+        counter.unsafe_free()
         var rc = -5 if Int(failed[0]) != 0 else 0
-        failed.free()
+        failed.unsafe_free()
         return rc
 
     var nthreads = nt0
@@ -2310,9 +2311,9 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                                 var g = Int(touched[u])
                                 io[g] = _iadd(io[g], isb[g], p.ovf)
                                 isb[g] = 0
-            sub.free()
-            cnt.free()
-            touched.free()
+            sub.unsafe_free()
+            cnt.unsafe_free()
+            touched.unsafe_free()
 
         start_pool()
         var wave0 = 0
@@ -2330,15 +2331,15 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
             var st = wst + w * 8
             if Int(st[0]) != 0:
                 for f in range(8):
-                    Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(st[f])).free()
-        wst.free()
-        ctl.free()
+                    ptr_at[Pointer[UInt8, MutUntrackedOrigin]](Int(st[f])).unsafe_free()
+        wst.unsafe_free()
+        ctl.unsafe_free()
         free_big(Int(slots))
         free_big(Int(pv_all))
         free_big(Int(pc_all))
-        counter.free()
+        counter.unsafe_free()
         var rc_s = -5 if Int(failed[0]) != 0 else 0
-        failed.free()
+        failed.unsafe_free()
         return rc_s
 
     # per worker: regs, sel, gscratch, ws (made by the worker on its first morsel; the waves reuse them)
@@ -2449,14 +2450,14 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
         var st = wst + w * 4
         if Int(st[0]) != 0:
             for f in range(4):
-                Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(st[f])).free()
-    wst.free()
-    ctl.free()
+                ptr_at[Pointer[UInt8, MutUntrackedOrigin]](Int(st[f])).unsafe_free()
+    wst.unsafe_free()
+    ctl.unsafe_free()
     free_big(Int(pv_all))
     free_big(Int(pc_all))
-    counter.free()
+    counter.unsafe_free()
     var rc = -5 if Int(failed[0]) != 0 else 0
-    failed.free()
+    failed.unsafe_free()
     return rc
 
 

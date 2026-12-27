@@ -108,7 +108,7 @@ def _prefix_end(m: String) -> Int:
     """The byte after "<CODE>: " when `m` starts with a status name, else -1."""
     if not m.startswith("OMX_E_"):
         return -1
-    var colon = m.find(": ")
+    var colon = m.find(": ").or_else(-1)
     if colon < 0:
         return -1
     var name = String(m[byte=:colon])
@@ -166,7 +166,7 @@ def failure(e: Error, default: Int32) -> Failure:
     var needed = -1
     var available = -1
     var max_frames = -1
-    var b = rest.rfind(BUDGET_MARK) if code == OMX_E_BUDGET else -1
+    var b = rest.rfind(BUDGET_MARK).or_else(-1) if code == OMX_E_BUDGET else -1
     if b >= 0:
         var nums = String(rest[byte=b + BUDGET_MARK.byte_length():]).split(" ")
         var head = String(rest[byte=:b])
@@ -179,7 +179,7 @@ def failure(e: Error, default: Int32) -> Failure:
             except:
                 pass
     var hint = String()
-    var h = rest.rfind(HINT_MARK)
+    var h = rest.rfind(HINT_MARK).or_else(-1)
     if h >= 0:
         hint = String(rest[byte=h + HINT_MARK.byte_length():])
         var body = String(rest[byte=:h])

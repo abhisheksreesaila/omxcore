@@ -10,6 +10,7 @@ kinds (INT int64, DECIMAL decimal128(18, s), TEXT utf8, DATE date32, BOOL bool, 
 fixed_size_list<item: float32, d>; a VECTOR column with NULL rows is a list<item: float32>, because pyarrow 22 can neither write
 nor read NULL rows of a fixed-size list in Parquet: its rows all hold d values, so the engine reads it back as VECTOR(d)). Every read is bounds-checked: a damaged schema raises, never reads past its bytes.
 """
+from .addr import ptr_at
 from .table import Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, TIMESTAMP, TS_UTC
 from .thrift import _valid_utf8
 
@@ -100,7 +101,7 @@ struct _Fb(Copyable, Movable):
         self.n = n
 
     def byte_at(self, at: Int) -> UInt8:
-        return UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=self.base)[at]
+        return ptr_at[Pointer[UInt8, MutAnyOrigin]](self.base)[at]
 
     def need(self, at: Int, k: Int) raises:
         if at < 0 or k < 0 or at > self.n - k:

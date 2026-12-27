@@ -1496,7 +1496,7 @@ struct _Binder(Movable):
         if op != C_LT and op != C_LE and op != C_GT and op != C_GE:
             return -1
         var text = wide_text(wide_make(cx.value, cx.hi) if cx.op == B_WLIT else Int128(cx.value), cx.scale)
-        var dot = text.find(".")                               # (scale > 0: there is one)
+        var dot = text.find(".").or_else(-1)                               # (scale > 0: there is one)
         var keep = text[byte=:dot + 1 + vx.scale] if vx.scale > 0 else text[byte=:dot]
         var exact = True
         for d in String(text[byte=dot + 1 + vx.scale:]).as_bytes():
@@ -2226,7 +2226,7 @@ struct _Binder(Movable):
     def part_arg(mut self, arg: Int, what: String, allowed: String) raises -> Int:
         var name = lower_ascii(self.const_text(arg, "the date part of " + what))
         var code = part_code(name)
-        if code < 0 or (" " + allowed + " ").find(" " + name + " ") < 0:
+        if code < 0 or (" " + allowed + " ").find(" " + name + " ").or_else(-1) < 0:
             raise self.err(arg, "`" + name + "` is not a date part " + what + " takes (" + allowed.replace(" ", ", ") + ")")
         return code
 

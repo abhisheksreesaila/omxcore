@@ -2,6 +2,7 @@
 # checks what needs no Python: the conversion kernel against the formula on the CPU, the demuxer's sample table for a
 # known file, and that every route to a frame (one batch, one time at a time, out of order, repeated, dense forward
 # decoding) gives the same bytes. Skips cleanly without the LeRobot file in the Hugging Face cache or without NVDEC.
+from omxcore.addr import ptr_at
 from std.os import getenv, listdir
 from std.os.path import exists
 from std.math import ceildiv
@@ -24,7 +25,7 @@ def _so100() -> String:
     return hub + "/videos/observation.images.top/chunk-000/file-000.mp4"
 
 
-def _host(ctx: DeviceContext, buf: DeviceBuffer[DType.uint8], n: Int) raises -> List[UInt8]:
+def _host(ctx: DeviceContext[], buf: DeviceBuffer[DType.uint8], n: Int) raises -> List[UInt8]:
     var out = List[UInt8](length=n, fill=0)
     ctx.enqueue_copy(dst_ptr=out.unsafe_ptr(), src_buf=buf)
     ctx.synchronize()
@@ -47,7 +48,7 @@ def _same(a: List[UInt8], b: List[UInt8]) -> Bool:
     return True
 
 
-def test_kernel(ctx: DeviceContext) raises:
+def test_kernel(ctx: DeviceContext[]) raises:
     """NV12 with a pitch wider than the picture, BT.601 limited range, against the same formula on the CPU."""
     var w = 6
     var h = 4
@@ -130,7 +131,7 @@ def test_demux(path: String) raises:
     print("ok demux")
 
 
-def test_decode(path: String, ctx: DeviceContext) raises:
+def test_decode(path: String, ctx: DeviceContext[]) raises:
     var dec = VideoDecoder(path, ctx)
     var w = dec.width()
     var h = dec.height()
@@ -197,10 +198,10 @@ struct Counting(DecoderSource):
     def busy(self) -> Int:
         var n = 0
         for a in self.open._dec:
-            n += Int(UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[].busy())
+            n += Int(ptr_at[Pointer[FrameDecoder, MutAnyOrigin]](a)[].busy())
         return n
 
-    def open_decoder(mut self, path: String, ctx: DeviceContext, part: Int = 0) raises -> UnsafePointer[FrameDecoder, MutAnyOrigin]:
+    def open_decoder(mut self, path: String, ctx: DeviceContext[], part: Int = 0) raises -> Pointer[FrameDecoder, MutAnyOrigin]:
         self.most = max(self.most, self.busy() + 1)
         if self.decoder != "auto":
             var kept = self.open.find(path, part)
@@ -209,7 +210,7 @@ struct Counting(DecoderSource):
             return p
         var midway = 0
         for a in self.open._dec:
-            midway += Int(UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[]._n()[]._at > 0)
+            midway += Int(ptr_at[Pointer[FrameDecoder, MutAnyOrigin]](a)[]._n()[]._at > 0)
         self.midway = max(self.midway, midway)
         var d = self.open.find(path, part)
         if d:
@@ -226,7 +227,7 @@ struct Counting(DecoderSource):
         return Error("another size")
 
 
-def test_side_by_side(path: String, ctx: DeviceContext) raises:
+def test_side_by_side(path: String, ctx: DeviceContext[]) raises:
     """F-269: with several engines, several decoders have a batch under way at the same time (counted; this card's own number of engines
     does not matter), and every frame is the one a decoder alone gives, whatever the number of engines, files and decoders kept."""
     var alone = VideoDecoder(path, ctx)
@@ -272,7 +273,7 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
     expect(src.most == 4 and len(src.open) == 4, "one file on four decoders: " + String(src.most) + " at work together")
     var sent = 0
     for a in src.open._dec:
-        sent += UnsafePointer[FrameDecoder, MutAnyOrigin](unsafe_from_address=a)[].fed()
+        sent += ptr_at[Pointer[FrameDecoder, MutAnyOrigin]](a)[].fed()
     expect(sent == fed, "one file on four decoders: " + String(sent) + " samples sent, one alone sends " + String(fed))
 
     # a loader's batch: 32 rows in a row, or anywhere in the file and in any order, in parts of 8
@@ -322,7 +323,7 @@ def test_side_by_side(path: String, ctx: DeviceContext) raises:
     print("ok side by side (", src.open.made(), "decoders made )")
 
 
-def test_different_files(so100: String, ctx: DeviceContext) raises:
+def test_different_files(so100: String, ctx: DeviceContext[]) raises:
     """F-269: files with pictures of their own side by side (each frame from its file), two files on four engines split as well, and a
     file that fails while the others have pictures mapped: nothing stays at work and their decoders are handed on, not made again."""
     var hub = getenv("HOME") + "/.cache/huggingface/hub/datasets--lerobot--libero/snapshots"
@@ -405,7 +406,7 @@ def test_different_files(so100: String, ctx: DeviceContext) raises:
     print("ok different files side by side")
 
 
-def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext, name: String) raises:
+def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext[], name: String) raises:
     """F-279: a decoder plugin's sessions on threads of their own give the frames of one alone, over many files, parts of one, fewer
     decoders kept than files, and a call that fails for one file leaves every decoder free."""
     var alone = FrameDecoder(path, ctx, name)
@@ -493,7 +494,7 @@ def test_a_plugins_sessions_side_by_side(path: String, ctx: DeviceContext, name:
     print("ok plugin side by side", name)
 
 
-def test_a_plugins_different_files(ctx: DeviceContext, name: String) raises:
+def test_a_plugins_different_files(ctx: DeviceContext[], name: String) raises:
     """Files with pictures of their own on a plugin's sessions: each frame from its file."""
     var hub = getenv("HOME") + "/.cache/huggingface/hub/datasets--lerobot--libero/snapshots"
     var names = List[String]()
@@ -526,7 +527,7 @@ def test_a_plugins_different_files(ctx: DeviceContext, name: String) raises:
     print("ok a plugin's different files", name)
 
 
-def test_nvdec_keeps_to_the_gpu(path: String, ctx: DeviceContext) raises:
+def test_nvdec_keeps_to_the_gpu(path: String, ctx: DeviceContext[]) raises:
     """Frames for the CPU's memory never go to an NVDEC session: side by side stops before its file, and a kept decoder says so."""
     var dec = FrameDecoder(path, ctx, "nvdec")
     var refused = String()

@@ -17,6 +17,7 @@ order when the frame starts at the partition's start and otherwise combines a fi
 Frames: ROWS with any offsets, RANGE with UNBOUNDED / CURRENT ROW bounds (peers included; the default frame with an ORDER BY is RANGE
 UNBOUNDED PRECEDING to CURRENT ROW, the whole partition without one). The ranking functions, ntile, lag and lead ignore the frame.
 """
+from .addr import ptr_at
 from std.memory import ArcPointer
 from .table import Table, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, WordDict
 from .frame import _radix_order_job, text_ranks
@@ -558,7 +559,7 @@ def _prepare(t: Table, g: WinGroup, n: Int, threads: Int, job: JobCtl, mut outs:
         outs.append(out^)
     # 5. run
     var ntasks = len(ctx.task_at) - 1
-    var task = _WinTask(Int(UnsafePointer(to=ctx)))
+    var task = _WinTask(Int(Pointer(to=ctx)))
     run_tasks(task, ntasks, threads)
     job.check()                                                      # (a cancelled run left some partitions undone: no result)
     _ = ctx^                                                         # (the tasks read it by address: it lives until they are done)
@@ -569,7 +570,7 @@ struct _WinTask(ParTask):
     var ctx: Int
 
     def run(self, i: Int):
-        var cp = UnsafePointer[_Ctx, MutAnyOrigin](unsafe_from_address=self.ctx)
+        var cp = ptr_at[Pointer[_Ctx, MutAnyOrigin]](self.ctx)
         var c0 = cp[].task_at[i]
         var c1 = cp[].task_at[i + 1]
         var job = JobCtl(cp[].job)
@@ -588,18 +589,18 @@ struct _WinTask(ParTask):
 def _isnull(valid: Int, row: Int) -> Bool:
     if valid == 0:
         return False
-    var b = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=valid)[row >> 3]
+    var b = ptr_at[Pointer[UInt8, MutAnyOrigin]](valid)[row >> 3]
     return (b >> UInt8(row & 7)) & 1 == 0
 
 
 @always_inline
 def _put(fr: _FnRun, row: Int, v: Int64):
-    UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=fr.outv)[row] = v
+    ptr_at[Pointer[Int64, MutAnyOrigin]](fr.outv)[row] = v
 
 
 @always_inline
 def _put_null(fr: _FnRun, row: Int):
-    UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=fr.outn)[row] = 1
+    ptr_at[Pointer[UInt8, MutAnyOrigin]](fr.outn)[row] = 1
 
 
 def _frame(c: _Ctx, fr: _FnRun, p: Int, ps: Int, pe: Int) -> Tuple[Int, Int]:
@@ -632,7 +633,7 @@ def _frame(c: _Ctx, fr: _FnRun, p: Int, ps: Int, pe: Int) -> Tuple[Int, Int]:
 def _eval(c: _Ctx, fr: _FnRun, ps: Int, pe: Int):
     var k = fr.kind
     var cnt = pe - ps
-    var perm = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(c.perm.unsafe_ptr()))
+    var perm = ptr_at[Pointer[Int, MutAnyOrigin]](Int(c.perm.unsafe_ptr()))
     if k == W_ROW_NUMBER:
         for p in range(ps, pe):
             _put(fr, perm[p], Int64(p - ps + 1))
@@ -664,7 +665,7 @@ def _eval(c: _Ctx, fr: _FnRun, ps: Int, pe: Int):
                 b = r // (small + 1) + 1 if r < boundary else (r - boundary) // small + large_n + 1
             _put(fr, perm[p], Int64(b))
     elif k == W_LAG or k == W_LEAD:
-        var argv = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=fr.argv)
+        var argv = ptr_at[Pointer[Int64, MutAnyOrigin]](fr.argv)
         for p in range(ps, pe):
             var q = p + fr.n
             var row = perm[p]
@@ -680,7 +681,7 @@ def _eval(c: _Ctx, fr: _FnRun, ps: Int, pe: Int):
                 else:
                     _put(fr, row, argv[src])
     elif k == W_FIRST or k == W_LAST or k == W_NTH:
-        var argv = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=fr.argv)
+        var argv = ptr_at[Pointer[Int64, MutAnyOrigin]](fr.argv)
         for p in range(ps, pe):
             var fh = _frame(c, fr, p, ps, pe)
             var at = fh[0] if k == W_FIRST else (fh[1] - 1 if k == W_LAST else fh[0] + fr.n - 1)
@@ -700,8 +701,8 @@ def _eval(c: _Ctx, fr: _FnRun, ps: Int, pe: Int):
 def _eval_agg(c: _Ctx, fr: _FnRun, ps: Int, pe: Int):
     var k = fr.kind
     var cnt_all = pe - ps
-    var perm = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=Int(c.perm.unsafe_ptr()))
-    var argv = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=fr.argv)
+    var perm = ptr_at[Pointer[Int, MutAnyOrigin]](Int(c.perm.unsafe_ptr()))
+    var argv = ptr_at[Pointer[Int64, MutAnyOrigin]](fr.argv)
     var is_minmax = k == W_MIN or k == W_MAX
     var is_float = fr.is_float
     var use_tree = is_float and (k == W_SUM or k == W_AVG) and fr.s_kind != FB_UNB_PREC
@@ -793,7 +794,7 @@ def _eval_agg(c: _Ctx, fr: _FnRun, ps: Int, pe: Int):
                 _put(fr, row, float_bits(facc))
             else:                                                          # (past int64 the lower word is here and the upper one beside it: F-192)
                 _put(fr, row, wide_lo(acc))
-                UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=fr.outh)[row] = wide_hi(acc)
+                ptr_at[Pointer[Int64, MutAnyOrigin]](fr.outh)[row] = wide_hi(acc)
         elif k == W_AVG:
             if is_float:
                 _put(fr, row, float_bits(facc / Float64(cnt)))

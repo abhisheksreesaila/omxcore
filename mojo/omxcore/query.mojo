@@ -28,6 +28,7 @@ Semantics, as the app's stand-in (mojoui frame_gpu.group_sum), plus nulls:
   deviations per group (`r.floats(i)`; `present` is false below the two values the sample variants need). `Query.quantile_bins(e, n)` finds the edges of
   n equal-count bins (A_QEDGE aggregates, whole-number order statistics) and `QuantileBins.key(e)` is the bin number 0 .. n-1 as a group key.
 """
+from .addr import ptr_at
 from std.time import perf_counter_ns
 from std.atomic import Atomic
 from std.memory import Pointer
@@ -1710,7 +1711,7 @@ def _const_reg(mut p: Program, v: Int64) raises -> Int:
 def _key_from_reg0(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP, regs: FP) -> Bool:
     """The group ids of a block's selected rows from register 0 (int64 bits). A key outside 0 .. 2^31-1 becomes -1;
     the kernel's accumulators skip any id outside 0 .. groups-1, so out-of-range keys are left out (the app's rule)."""
-    var k = LP(unsafe_from_address=Int(regs))
+    var k = ptr_at[LP](Int(regs))
     for j in range(nsel):
         var v = k[j]
         dst[j] = Int32(v) if v >= 0 and v <= Int64(Int32.MAX) else -1
@@ -1721,8 +1722,8 @@ def _key_from_reg0(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst
 def _worker_slot(ctl: LP, regs: FP) -> Int:
     """The calling worker's number (0, 1, 2 ... in the order workers first reach the hook): its register file's address
     is its identity for the whole run, entered in a table in the control block the first time. -1 if the table is full."""
-    var table = LP(unsafe_from_address=Int(ctl[4]))
-    var counter = LP(unsafe_from_address=Int(ctl[3]))
+    var table = ptr_at[LP](Int(ctl[4]))
+    var counter = ptr_at[LP](Int(ctl[3]))
     var mine = Int64(Int(regs))
     for i in range(min(Int(counter[0]), Int(ctl[5]))):
         if table[i] == mine:
@@ -1743,26 +1744,26 @@ def _mat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP,
     at entry (row0 - window start) of the source's arrays, and their number at the block's place in the counts;
     block b of the window starts at row `start + b * VEC`, so no two blocks (or threads) share an entry. A `direct`
     source (one top_k, few groups) writes nothing: the values go straight into the calling worker's own heaps."""
-    var key = LP(unsafe_from_address=Int(regs))
+    var key = ptr_at[LP](Int(regs))
     for j in range(nsel):
         var v = key[j]
         dst[j] = Int32(v) if v >= 0 and v <= Int64(Int32.MAX) else -1
-    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
+    var ctl = ptr_at[LP](Int(ptr_at[LP](Int(regs + CTL_REG * VEC))[0]))
     var groups = ctl[2]
     var base = row0 - Int(ctl[1])
     var me = -2
     for s in range(Int(ctl[0])):
         var c = ctl + (6 + SRC_WORDS * s)
-        var vals = LP(unsafe_from_address=Int(regs + Int(c[0]) * VEC))
+        var vals = ptr_at[LP](Int(regs + Int(c[0]) * VEC))
         if c[5] != 0:
             if me == -2:
                 me = _worker_slot(ctl, regs)
             if me < 0:
                 return False
             var k = Int(c[6])
-            var heap = LP(unsafe_from_address=Int(c[7])) + (me * Int(groups) + 0) * k
-            var size = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=Int(c[8])) + me * Int(groups)
-            var rank = LP(unsafe_from_address=Int(c[9])) if c[9] != 0 else key
+            var heap = ptr_at[LP](Int(c[7])) + (me * Int(groups) + 0) * k
+            var size = ptr_at[Pointer[Int, MutUntrackedOrigin]](Int(c[8])) + me * Int(groups)
+            var rank = ptr_at[LP](Int(c[9])) if c[9] != 0 else key
             var isf = c[10] != 0
             if c[1] < 0:
                 for j in range(nsel):
@@ -1771,15 +1772,15 @@ def _mat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP,
                         var v = rank[Int(vals[j])] if c[9] != 0 else float_key(vals[j]) if isf else vals[j]
                         size[Int(g)] = heap_offer(heap + Int(g) * k, size[Int(g)], k, v)
             else:
-                var valid = LP(unsafe_from_address=Int(regs + Int(c[1]) * VEC))
+                var valid = ptr_at[LP](Int(regs + Int(c[1]) * VEC))
                 for j in range(nsel):
                     var g = key[j]
                     if g >= 0 and g < groups and valid[j] != 0:
                         var v = rank[Int(vals[j])] if c[9] != 0 else float_key(vals[j]) if isf else vals[j]
                         size[Int(g)] = heap_offer(heap + Int(g) * k, size[Int(g)], k, v)
             continue
-        var gp = IP(unsafe_from_address=Int(c[2])) + base
-        var vp = LP(unsafe_from_address=Int(c[3])) + base
+        var gp = ptr_at[IP](Int(c[2])) + base
+        var vp = ptr_at[LP](Int(c[3])) + base
         var o = 0
         if c[1] < 0:
             for j in range(nsel):
@@ -1788,7 +1789,7 @@ def _mat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP,
                 vp[o] = vals[j]
                 o += Int((g >= 0) & (g < groups))
         else:
-            var valid = LP(unsafe_from_address=Int(regs + Int(c[1]) * VEC))
+            var valid = ptr_at[LP](Int(regs + Int(c[1]) * VEC))
             for j in range(nsel):
                 var g = key[j]
                 gp[o] = Int32(g)
@@ -1797,7 +1798,7 @@ def _mat_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP,
         if c[10] != 0:                                   # float64 values: held as order-preserving keys from here on
             for q in range(o):
                 vp[q] = float_key(vp[q])
-        IP(unsafe_from_address=Int(c[4]))[base // VEC] = Int32(o)
+        ptr_at[IP](Int(c[4]))[base // VEC] = Int32(o)
     return True
 
 
@@ -2165,7 +2166,7 @@ def _make_result(p: Program, out_vals: List[Float64], out_cnt: List[Int64]) -> Q
     r.agg_float = p.agg_float.copy()
     r.nan_slot_of = p.nan_slot_of.copy()
     r.hol_of = List[Int](length=len(p.kinds), fill=-1)
-    var bits = out_vals.unsafe_ptr().bitcast[Int64]()
+    var bits = out_vals.unsafe_ptr().unsafe_bitcast[Int64]()
     for s in range(p.n_slots):
         var vals = List[Int]()
         for g in range(p.groups):
@@ -2252,14 +2253,14 @@ def _merge_partial(mut acc: QueryResult, r: QueryResult, ops: List[Int], threads
             var i1 = min(ng, i0 + chunk)
             if i0 >= i1:
                 return
-            var asp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=asp_a)
-            var rsp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=rsp_a)
-            var op_p = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=ops_a)
+            var asp = ptr_at[Pointer[Int, MutAnyOrigin]](asp_a)
+            var rsp = ptr_at[Pointer[Int, MutAnyOrigin]](rsp_a)
+            var op_p = ptr_at[Pointer[Int, MutAnyOrigin]](ops_a)
             var hit_ovf = False
             for s in range(nops):
                 var op = op_p[s]
-                var ap = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=asp[s])
-                var bp = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=rsp[s])
+                var ap = ptr_at[Pointer[Int, MutAnyOrigin]](asp[s])
+                var bp = ptr_at[Pointer[Int, MutAnyOrigin]](rsp[s])
                 if op >= A_FSUM:
                     for x in range(i0, i1):
                         ap[x] = fold_float(op, ap[x], bp[x])
@@ -2279,12 +2280,12 @@ def _merge_partial(mut acc: QueryResult, r: QueryResult, ops: List[Int], threads
                         if ((a ^ y) & (b ^ y)) < 0:
                             hit_ovf = True
                         ap[x] = Int(y)
-            var ac = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=acc_cnt_a)
-            var bc = UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=r_cnt_a)
+            var ac = ptr_at[Pointer[Int, MutAnyOrigin]](acc_cnt_a)
+            var bc = ptr_at[Pointer[Int, MutAnyOrigin]](r_cnt_a)
             for x in range(i0, i1):
                 ac[x] += bc[x]
             if hit_ovf:
-                Atomic[Scalar[DType.int64]].store(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=ovf_a), 1)
+                Atomic[Scalar[DType.int64]].store(ptr_at[Pointer[Int64, MutUntrackedOrigin]](ovf_a), 1)
 
         par_n(merge_w, nw, nw)
         var failed = ovf[0] != 0
@@ -2563,7 +2564,7 @@ struct _QueryBuffers(Movable):
     var ovf: DeviceBuffer[DType.int64]
     var mask: DeviceBuffer[DType.uint8]
 
-    def __init__(out self, ctx: DeviceContext, n_code: Int, n_cols: Int, n_dtypes: Int, slots: Int, groups: Int,
+    def __init__(out self, ctx: DeviceContext[], n_code: Int, n_cols: Int, n_dtypes: Int, slots: Int, groups: Int,
                  scratch_words: Int, mask_len: Int, set_bytes_len: Int = 0, set_meta_len: Int = 0) raises:
         self.code = ctx.enqueue_create_buffer[DType.int32](n_code)
         self.consts = ctx.enqueue_create_buffer[DType.float64](MAX_CONSTS)
@@ -2587,7 +2588,7 @@ def _is_oom(why: String) -> Bool:
     return why.startswith(OOM_PREFIX)
 
 
-def _gpu_scratch_words(ctx: DeviceContext, p: Program, n_regs: Int, code_len: Int) -> Int:
+def _gpu_scratch_words(ctx: DeviceContext[], p: Program, n_regs: Int, code_len: Int) -> Int:
     """The per-block partial rows the launch's mode merges (`scratch_rows`), in float64 words: the one figure both the allocation
     and the budget check use."""
     var n_blocks = max(ctx.default_device_info.sm_count, 1)
@@ -2595,7 +2596,7 @@ def _gpu_scratch_words(ctx: DeviceContext, p: Program, n_regs: Int, code_len: In
     return max(scratch_rows(mode, p.groups, p.n_slots, n_blocks) * (p.n_slots + 1) * p.groups, 1)
 
 
-def _gpu_fixed_bytes(ctx: DeviceContext, p: Program, mask_len: Int) -> Int:
+def _gpu_fixed_bytes(ctx: DeviceContext[], p: Program, mask_len: Int) -> Int:
     """F-189: the device bytes one launch of `p` takes besides the columns: the sizes `_QueryBuffers` allocates."""
     var ins = p.pred.copy()
     ins.extend(p.body.copy())
@@ -2631,8 +2632,8 @@ def _mask_slice(mask: List[UInt8], r0: Int, rows: Int) -> List[UInt8]:
     if len(mask) == 0:
         return List[UInt8]()
     var out = List[UInt8](length=(rows + 7) // 8 + 8, fill=0xFF)
-    var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(mask.unsafe_ptr()))
-    var dst = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var src = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(mask.unsafe_ptr()))
+    var dst = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(out.unsafe_ptr()))
     _copy_bits(dst, 0, src, r0, rows)
     return out^
 
@@ -2751,7 +2752,7 @@ def _run_gpu(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt8], str
 
 
 def _run_cuda_jit_cols(
-    ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, p: Program,
+    ctx: DeviceContext[], data_addr: List[Int], valid_addr: List[Int], n_rows: Int, p: Program,
     mask: List[UInt8], set_bytes: List[UInt8], set_meta: List[Int64],
     col_dtypes: List[Int32], piece: Int, mut fallback: String,
 ) raises -> Optional[QueryResult]:
@@ -2914,7 +2915,7 @@ def _run_cuda_jit_cols(
     return _make_result(p, out_vals, out_cnt)
 
 
-def _run_gpu_cols(ctx: DeviceContext, data_addr: List[Int], valid_addr: List[Int], n_rows: Int, t: SharedTable, p: Program,
+def _run_gpu_cols(ctx: DeviceContext[], data_addr: List[Int], valid_addr: List[Int], n_rows: Int, t: SharedTable, p: Program,
                   mask: List[UInt8], strict: Bool, mut fallback: String, piece: Int = 0,
                   set_bytes: List[UInt8] = List[UInt8](), set_meta: List[Int64] = List[Int64](),
                   col_dtypes: List[Int32] = List[Int32]()) raises -> Optional[QueryResult]:
@@ -3069,14 +3070,14 @@ def _adopt_ext(t: SharedTable, ext: List[Int], rows: Int):
     """A scan's decoded row group lives in the caller's pinned buffers (`ext`), not in `t`: a CPU run gets the values in `t`."""
     for c in range(t._table[].columns()):
         var v = List[Int64](unsafe_uninit_length=rows)
-        var src = UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=ext[c])
+        var src = ptr_at[Pointer[Int64, MutAnyOrigin]](ext[c])
         for i in range(rows):
             v[i] = src[i]
         t._table[].cols[c].values = v^
         t._table[].cols[c].ndv_cache = -1
 
 
-def _gpu_ranges(addr: Int, ctx: DeviceContext, t: SharedTable, ext: List[Int], p: Program, mask: List[UInt8], rows: Int,
+def _gpu_ranges(addr: Int, ctx: DeviceContext[], t: SharedTable, ext: List[Int], p: Program, mask: List[UInt8], rows: Int,
                 mut fallback: String, piece_base: Int, job: JobCtl, strict: Bool = True) raises -> QueryResult:
     """F-189: the program over rows [0, rows) of `t` (a whole table, or a scan's decoded row group whose values are in `ext`) in row
     ranges that fit the GPU budget, uploaded and run one after the other on the device `addr` (a `_ScanContext`) is on. Each
@@ -3257,47 +3258,47 @@ def _run_gpu_pieces(dt: DeviceTable, t: SharedTable, p: Program, mask: List[UInt
             if why.byte_length() == 0:
                 var ms = _mask_slice(mask, r0, m)
                 var prefetch = j + 1 < n
-                var cp = Int(UnsafePointer(to=ctx))
-                var tp = Int(UnsafePointer(to=t))
-                var pp = Int(UnsafePointer(to=p))
-                var up = Int(UnsafePointer(to=used))
-                var dp = Int(UnsafePointer(to=data))
-                var vp = Int(UnsafePointer(to=valid))
-                var msp = Int(UnsafePointer(to=ms))
-                var gp = Int(UnsafePointer(to=got))
-                var wp = Int(UnsafePointer(to=why))
-                var rp = Int(UnsafePointer(to=ran))
-                var ndp = Int(UnsafePointer(to=next_data))
-                var nvp = Int(UnsafePointer(to=next_valid))
-                var nsp = Int(UnsafePointer(to=next_staged))
-                var sbp = Int(UnsafePointer(to=set_bytes))
-                var smp = Int(UnsafePointer(to=set_meta))
+                var cp = Int(Pointer(to=ctx))
+                var tp = Int(Pointer(to=t))
+                var pp = Int(Pointer(to=p))
+                var up = Int(Pointer(to=used))
+                var dp = Int(Pointer(to=data))
+                var vp = Int(Pointer(to=valid))
+                var msp = Int(Pointer(to=ms))
+                var gp = Int(Pointer(to=got))
+                var wp = Int(Pointer(to=why))
+                var rp = Int(Pointer(to=ran))
+                var ndp = Int(Pointer(to=next_data))
+                var nvp = Int(Pointer(to=next_valid))
+                var nsp = Int(Pointer(to=next_staged))
+                var sbp = Int(Pointer(to=set_bytes))
+                var smp = Int(Pointer(to=set_meta))
                 var n0 = starts[order[j + 1]] if prefetch else 0
                 var nm = lens[order[j + 1]] if prefetch else 0
                 var fail_next = gpu_fail_piece() == j + 2
                 def both(i: Int) {imm}:
                     if i == 0:
                         try:
-                            Pointer[Optional[QueryResult], MutUntrackedOrigin](unsafe_from_address=gp)[] = _run_gpu_cols(
-                                Pointer[DeviceContext, MutUntrackedOrigin](unsafe_from_address=cp)[],
-                                Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=dp)[],
-                                Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=vp)[], m,
-                                Pointer[SharedTable, MutUntrackedOrigin](unsafe_from_address=tp)[],
-                                Pointer[Program, MutUntrackedOrigin](unsafe_from_address=pp)[],
-                                Pointer[List[UInt8], MutUntrackedOrigin](unsafe_from_address=msp)[], strict,
-                                Pointer[String, MutUntrackedOrigin](unsafe_from_address=wp)[], 0,
-                                Pointer[List[UInt8], MutUntrackedOrigin](unsafe_from_address=sbp)[],
-                                Pointer[List[Int64], MutUntrackedOrigin](unsafe_from_address=smp)[])
+                            ptr_at[Pointer[Optional[QueryResult], MutUntrackedOrigin]](gp)[] = _run_gpu_cols(
+                                ptr_at[Pointer[DeviceContext[], MutUntrackedOrigin]](cp)[],
+                                ptr_at[Pointer[List[Int], MutUntrackedOrigin]](dp)[],
+                                ptr_at[Pointer[List[Int], MutUntrackedOrigin]](vp)[], m,
+                                ptr_at[Pointer[SharedTable, MutUntrackedOrigin]](tp)[],
+                                ptr_at[Pointer[Program, MutUntrackedOrigin]](pp)[],
+                                ptr_at[Pointer[List[UInt8], MutUntrackedOrigin]](msp)[], strict,
+                                ptr_at[Pointer[String, MutUntrackedOrigin]](wp)[], 0,
+                                ptr_at[Pointer[List[UInt8], MutUntrackedOrigin]](sbp)[],
+                                ptr_at[Pointer[List[Int64], MutUntrackedOrigin]](smp)[])
                         except e:
-                            Pointer[String, MutUntrackedOrigin](unsafe_from_address=rp)[] = String(e)
+                            ptr_at[Pointer[String, MutUntrackedOrigin]](rp)[] = String(e)
                     else:
                         try:
-                            ref u = Pointer[Tuple[List[Bool], List[Bool]], MutUntrackedOrigin](unsafe_from_address=up)[]
-                            var sn = _res_stage(res, Pointer[SharedTable, MutUntrackedOrigin](unsafe_from_address=tp)[], u[0], u[1], n0, nm, limit, fail_next)
-                            Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=ndp)[] = sn[0].copy()
-                            Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=nvp)[] = sn[1].copy()
+                            ref u = ptr_at[Pointer[Tuple[List[Bool], List[Bool]], MutUntrackedOrigin]](up)[]
+                            var sn = _res_stage(res, ptr_at[Pointer[SharedTable, MutUntrackedOrigin]](tp)[], u[0], u[1], n0, nm, limit, fail_next)
+                            ptr_at[Pointer[List[Int], MutUntrackedOrigin]](ndp)[] = sn[0].copy()
+                            ptr_at[Pointer[List[Int], MutUntrackedOrigin]](nvp)[] = sn[1].copy()
                         except e:
-                            Pointer[String, MutUntrackedOrigin](unsafe_from_address=nsp)[] = String(e)
+                            ptr_at[Pointer[String, MutUntrackedOrigin]](nsp)[] = String(e)
                 par_n(both, 2 if prefetch else 1, 2 if prefetch else 1)
                 _ = len(data) + len(valid) + why.byte_length() + ran.byte_length() + len(next_data) + len(next_valid) + next_staged.byte_length() + len(ms) + len(used[0])    # (read by address in the tasks: alive to here)
                 if ran.byte_length() > 0:
@@ -3536,40 +3537,40 @@ def _scan_morsels(scan: ParquetScan, nodes: List[PlanNode], used: List[Int], tod
             run.derrs.append(String())
             run.kerrs.append(String())
             run.nulls.append(List[Int](length=len(used), fill=0))
-        var sp1 = Int(UnsafePointer(to=scan))
-        var up1 = Int(UnsafePointer(to=used))
-        var tp1 = Int(UnsafePointer(to=todo))
-        var np1 = Int(UnsafePointer(to=nodes))
-        var op1 = Int(UnsafePointer(to=ops))
+        var sp1 = Int(Pointer(to=scan))
+        var up1 = Int(Pointer(to=used))
+        var tp1 = Int(Pointer(to=todo))
+        var np1 = Int(Pointer(to=nodes))
+        var op1 = Int(Pointer(to=ops))
         var pa1 = Int(run.parts.unsafe_ptr())
         var de1 = Int(run.derrs.unsafe_ptr())
         var ke1 = Int(run.kerrs.unsafe_ptr())
         var na1 = Int(run.nulls.unsafe_ptr())
         var ge1 = Int(run.gerrs.unsafe_ptr())
-        var sm1 = Int(UnsafePointer(to=sm))
+        var sm1 = Int(Pointer(to=sm))
         def whole_group(i: Int) {imm}:
             if job.cancelled():
                 return
-            var plan = _GroupPlan(Pointer[ParquetScan, MutUntrackedOrigin](unsafe_from_address=sp1)[].copy(),
-                                 Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up1)[])
+            var plan = _GroupPlan(ptr_at[Pointer[ParquetScan, MutUntrackedOrigin]](sp1)[].copy(),
+                                 ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up1)[])
             try:
-                plan = _open_plan(Pointer[ParquetScan, MutUntrackedOrigin](unsafe_from_address=sp1)[],
-                                 Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=tp1)[][i],
-                                 Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up1)[])
+                plan = _open_plan(ptr_at[Pointer[ParquetScan, MutUntrackedOrigin]](sp1)[],
+                                 ptr_at[Pointer[List[Int], MutUntrackedOrigin]](tp1)[][i],
+                                 ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up1)[])
             except e:
-                (Pointer[String, MutUntrackedOrigin](unsafe_from_address=ge1) + i)[] = String(e)
+                (ptr_at[Pointer[String, MutUntrackedOrigin]](ge1) + i)[] = String(e)
                 return
             try:
-                _morsel_task(plan, Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=tp1)[][i], 0, plan.rows,
-                             Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up1)[],
-                             Pointer[List[PlanNode], MutUntrackedOrigin](unsafe_from_address=np1)[], n_slots, groups,
-                             Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=op1)[], block,
-                             Pointer[_ScanMask, MutUntrackedOrigin](unsafe_from_address=sm1)[],
-                             (Pointer[QueryResult, MutUntrackedOrigin](unsafe_from_address=pa1) + i)[],
-                             (Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=na1) + i)[],
-                             (Pointer[String, MutUntrackedOrigin](unsafe_from_address=ke1) + i)[], job)
+                _morsel_task(plan, ptr_at[Pointer[List[Int], MutUntrackedOrigin]](tp1)[][i], 0, plan.rows,
+                             ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up1)[],
+                             ptr_at[Pointer[List[PlanNode], MutUntrackedOrigin]](np1)[], n_slots, groups,
+                             ptr_at[Pointer[List[Int], MutUntrackedOrigin]](op1)[], block,
+                             ptr_at[Pointer[_ScanMask, MutUntrackedOrigin]](sm1)[],
+                             (ptr_at[Pointer[QueryResult, MutUntrackedOrigin]](pa1) + i)[],
+                             (ptr_at[Pointer[List[Int], MutUntrackedOrigin]](na1) + i)[],
+                             (ptr_at[Pointer[String, MutUntrackedOrigin]](ke1) + i)[], job)
             except e:
-                (Pointer[String, MutUntrackedOrigin](unsafe_from_address=de1) + i)[] = String(e)
+                (ptr_at[Pointer[String, MutUntrackedOrigin]](de1) + i)[] = String(e)
         par_n(whole_group, len(todo), min(len(todo), workers))
         return run^
     var w0 = 0
@@ -3579,9 +3580,9 @@ def _scan_morsels(scan: ParquetScan, nodes: List[PlanNode], used: List[Int], tod
         var plans = List[_GroupPlan]()
         for _ in range(nb):
             plans.append(_GroupPlan(scan.copy(), used))
-        var sp = Int(UnsafePointer(to=scan))
-        var up = Int(UnsafePointer(to=used))
-        var tp = Int(UnsafePointer(to=todo))
+        var sp = Int(Pointer(to=scan))
+        var up = Int(Pointer(to=used))
+        var tp = Int(Pointer(to=todo))
         var pl = Int(plans.unsafe_ptr())
         var ge = Int(run.gerrs.unsafe_ptr())
         var base = w0
@@ -3589,12 +3590,12 @@ def _scan_morsels(scan: ParquetScan, nodes: List[PlanNode], used: List[Int], tod
             if job.cancelled():
                 return
             try:
-                (Pointer[_GroupPlan, MutUntrackedOrigin](unsafe_from_address=pl) + i)[] = _open_plan(
-                    Pointer[ParquetScan, MutUntrackedOrigin](unsafe_from_address=sp)[],
-                    Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=tp)[][base + i],
-                    Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up)[])
+                (ptr_at[Pointer[_GroupPlan, MutUntrackedOrigin]](pl) + i)[] = _open_plan(
+                    ptr_at[Pointer[ParquetScan, MutUntrackedOrigin]](sp)[],
+                    ptr_at[Pointer[List[Int], MutUntrackedOrigin]](tp)[][base + i],
+                    ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up)[])
             except e:
-                (Pointer[String, MutUntrackedOrigin](unsafe_from_address=ge) + base + i)[] = String(e)
+                (ptr_at[Pointer[String, MutUntrackedOrigin]](ge) + base + i)[] = String(e)
         if nb == 1:
             open_job(0)
         else:
@@ -3624,9 +3625,9 @@ def _scan_morsels(scan: ParquetScan, nodes: List[PlanNode], used: List[Int], tod
             run.derrs.append(String())
             run.kerrs.append(String())
             run.nulls.append(List[Int](length=len(used), fill=0))
-        var np = Int(UnsafePointer(to=nodes))
-        var op = Int(UnsafePointer(to=ops))
-        var smp = Int(UnsafePointer(to=sm))
+        var np = Int(Pointer(to=nodes))
+        var op = Int(Pointer(to=ops))
+        var smp = Int(Pointer(to=sm))
         var pa = Int(run.parts.unsafe_ptr())
         var de = Int(run.derrs.unsafe_ptr())
         var ke = Int(run.kerrs.unsafe_ptr())
@@ -3637,22 +3638,22 @@ def _scan_morsels(scan: ParquetScan, nodes: List[PlanNode], used: List[Int], tod
         def task(t: Int) {imm}:
             if job.cancelled():
                 return
-            var gi = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=tga)[t]
+            var gi = ptr_at[Pointer[Int, MutUntrackedOrigin]](tga)[t]
             var at = first + t
             try:
-                _morsel_task((Pointer[_GroupPlan, MutUntrackedOrigin](unsafe_from_address=pl) + gi)[],
-                             Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=tp)[][w0 + gi],
-                             Pointer[Int, MutUntrackedOrigin](unsafe_from_address=r0a)[t],
-                             Pointer[Int, MutUntrackedOrigin](unsafe_from_address=r1a)[t],
-                             Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up)[],
-                             Pointer[List[PlanNode], MutUntrackedOrigin](unsafe_from_address=np)[], n_slots, groups,
-                             Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=op)[], block,
-                             Pointer[_ScanMask, MutUntrackedOrigin](unsafe_from_address=smp)[],
-                             (Pointer[QueryResult, MutUntrackedOrigin](unsafe_from_address=pa) + at)[],
-                             (Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=na) + at)[],
-                             (Pointer[String, MutUntrackedOrigin](unsafe_from_address=ke) + at)[], job)
+                _morsel_task((ptr_at[Pointer[_GroupPlan, MutUntrackedOrigin]](pl) + gi)[],
+                             ptr_at[Pointer[List[Int], MutUntrackedOrigin]](tp)[][w0 + gi],
+                             ptr_at[Pointer[Int, MutUntrackedOrigin]](r0a)[t],
+                             ptr_at[Pointer[Int, MutUntrackedOrigin]](r1a)[t],
+                             ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up)[],
+                             ptr_at[Pointer[List[PlanNode], MutUntrackedOrigin]](np)[], n_slots, groups,
+                             ptr_at[Pointer[List[Int], MutUntrackedOrigin]](op)[], block,
+                             ptr_at[Pointer[_ScanMask, MutUntrackedOrigin]](smp)[],
+                             (ptr_at[Pointer[QueryResult, MutUntrackedOrigin]](pa) + at)[],
+                             (ptr_at[Pointer[List[Int], MutUntrackedOrigin]](na) + at)[],
+                             (ptr_at[Pointer[String, MutUntrackedOrigin]](ke) + at)[], job)
             except e:
-                (Pointer[String, MutUntrackedOrigin](unsafe_from_address=de) + at)[] = String(e)
+                (ptr_at[Pointer[String, MutUntrackedOrigin]](de) + at)[] = String(e)
         if nt > 0:
             par_n(task, nt, min(nt, workers))
         _ = tg^
@@ -3746,8 +3747,8 @@ def _group_mask(m: _ScanMask, g: Int, rows: Int) -> List[UInt8]:
     if m.addr == 0:
         return out^
     out = List[UInt8](length=(rows + 7) // 8 + 8, fill=0xFF)
-    var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.addr)
-    var dst = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var src = ptr_at[Pointer[UInt8, MutAnyOrigin]](m.addr)
+    var dst = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(out.unsafe_ptr()))
     _copy_bits(dst, 0, src, m.starts[g], rows)
     if _count_bits(dst, rows) == rows:               # nothing in this group changed: no mask, no masked program
         return List[UInt8]()
@@ -3761,8 +3762,8 @@ def _range_mask(m: _ScanMask, g: Int, r0: Int, r1: Int) -> List[UInt8]:
         return out^
     var rows = r1 - r0
     out = List[UInt8](length=(rows + 7) // 8 + 8, fill=0xFF)
-    var src = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=m.addr)
-    var dst = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var src = ptr_at[Pointer[UInt8, MutAnyOrigin]](m.addr)
+    var dst = ptr_at[Pointer[UInt8, MutAnyOrigin]](Int(out.unsafe_ptr()))
     _copy_bits(dst, 0, src, m.starts[g] + r0, rows)
     if _count_bits(dst, rows) == rows:
         return List[UInt8]()
@@ -3933,46 +3934,46 @@ def _compute_scan(scan: ParquetScan, nodes: List[PlanNode], device: Int, orig: L
             # two tasks one after the other. The partials are still merged below in row-group order.
             var e0 = String()
             var e1 = String()
-            var rp = Int(UnsafePointer(to=r))
-            var np = Int(UnsafePointer(to=nxt))
-            var e0p = Int(UnsafePointer(to=e0))
-            var e1p = Int(UnsafePointer(to=e1))
-            var sp = Int(UnsafePointer(to=scan))
-            var pp = Int(UnsafePointer(to=part))
-            var up = Int(UnsafePointer(to=used))
-            var np_nodes = Int(UnsafePointer(to=nodes))
-            var hsp = Int(UnsafePointer(to=hs))
-            var gmp = Int(UnsafePointer(to=gm))
-            var whyp = Int(UnsafePointer(to=why))
-            var ggp = Int(UnsafePointer(to=gpu_groups))
-            var extc = Int(UnsafePointer(to=ext_cur))
-            var extn = Int(UnsafePointer(to=ext_nxt))
+            var rp = Int(Pointer(to=r))
+            var np = Int(Pointer(to=nxt))
+            var e0p = Int(Pointer(to=e0))
+            var e1p = Int(Pointer(to=e1))
+            var sp = Int(Pointer(to=scan))
+            var pp = Int(Pointer(to=part))
+            var up = Int(Pointer(to=used))
+            var np_nodes = Int(Pointer(to=nodes))
+            var hsp = Int(Pointer(to=hs))
+            var gmp = Int(Pointer(to=gm))
+            var whyp = Int(Pointer(to=why))
+            var ggp = Int(Pointer(to=gpu_groups))
+            var extc = Int(Pointer(to=ext_cur))
+            var extn = Int(Pointer(to=ext_nxt))
             var next_group = todo[ix + 1]
             def both(i: Int) {imm}:
                 if i == 0:
                     try:
-                        var tbl = Pointer[SharedTable, MutUntrackedOrigin](unsafe_from_address=pp)[]
-                        var nds = Pointer[List[PlanNode], MutUntrackedOrigin](unsafe_from_address=np_nodes)[].copy()
-                        Pointer[QueryResult, MutUntrackedOrigin](unsafe_from_address=rp)[] = _run_part_dev(
-                            tbl, nds, Pointer[HolStates, MutUntrackedOrigin](unsafe_from_address=hsp)[],
-                            Pointer[List[UInt8], MutUntrackedOrigin](unsafe_from_address=gmp)[], use_gpu, device == GPU, gctx,
-                            Pointer[String, MutUntrackedOrigin](unsafe_from_address=whyp)[],
-                            Pointer[Int, MutUntrackedOrigin](unsafe_from_address=ggp)[], rows_cur,
-                            Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=extc)[], threads, piece_no)
+                        var tbl = ptr_at[Pointer[SharedTable, MutUntrackedOrigin]](pp)[]
+                        var nds = ptr_at[Pointer[List[PlanNode], MutUntrackedOrigin]](np_nodes)[].copy()
+                        ptr_at[Pointer[QueryResult, MutUntrackedOrigin]](rp)[] = _run_part_dev(
+                            tbl, nds, ptr_at[Pointer[HolStates, MutUntrackedOrigin]](hsp)[],
+                            ptr_at[Pointer[List[UInt8], MutUntrackedOrigin]](gmp)[], use_gpu, device == GPU, gctx,
+                            ptr_at[Pointer[String, MutUntrackedOrigin]](whyp)[],
+                            ptr_at[Pointer[Int, MutUntrackedOrigin]](ggp)[], rows_cur,
+                            ptr_at[Pointer[List[Int], MutUntrackedOrigin]](extc)[], threads, piece_no)
                     except e:
-                        Pointer[String, MutUntrackedOrigin](unsafe_from_address=e0p)[] = String(e)
+                        ptr_at[Pointer[String, MutUntrackedOrigin]](e0p)[] = String(e)
                 else:
                     try:
-                        ref scn = Pointer[ParquetScan, MutUntrackedOrigin](unsafe_from_address=sp)[]
+                        ref scn = ptr_at[Pointer[ParquetScan, MutUntrackedOrigin]](sp)[]
                         if use_gpu:
-                            Pointer[Table, MutUntrackedOrigin](unsafe_from_address=np)[] = scn.read_group_into(
-                                next_group, Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up)[],
-                                Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=extn)[])
+                            ptr_at[Pointer[Table, MutUntrackedOrigin]](np)[] = scn.read_group_into(
+                                next_group, ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up)[],
+                                ptr_at[Pointer[List[Int], MutUntrackedOrigin]](extn)[])
                         else:
-                            Pointer[Table, MutUntrackedOrigin](unsafe_from_address=np)[] = scn.read_group(
-                                next_group, Pointer[List[Int], MutUntrackedOrigin](unsafe_from_address=up)[])
+                            ptr_at[Pointer[Table, MutUntrackedOrigin]](np)[] = scn.read_group(
+                                next_group, ptr_at[Pointer[List[Int], MutUntrackedOrigin]](up)[])
                     except e:
-                        Pointer[String, MutUntrackedOrigin](unsafe_from_address=e1p)[] = String(e)
+                        ptr_at[Pointer[String, MutUntrackedOrigin]](e1p)[] = String(e)
             par_n(both, 2, 2)
             _ = len(ext_cur) + len(ext_nxt)           # (both lists are read by address inside the tasks: alive to here)
             if e0.byte_length() > 0:                 # the earlier group's error comes first

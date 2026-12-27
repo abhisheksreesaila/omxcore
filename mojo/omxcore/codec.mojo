@@ -26,20 +26,21 @@ before the loop, because a bounds-checked List index and an append in a per-byte
 work itself (the same output, a quarter faster). The matcher indexes every position of a short match but only the first and
 last 8 of a long one, and after a long stretch with no match it skips up to 16 bytes at a step (libzstd's acceleration).
 """
+from .addr import ptr_at
 from std.bit import count_trailing_zeros, count_leading_zeros
 
-comptime Ptr = UnsafePointer[UInt8, MutAnyOrigin]
+comptime Ptr = Pointer[UInt8, MutAnyOrigin]
 
 
 def _ptr(addr: Int) -> Ptr:
-    return Ptr(unsafe_from_address=addr)
+    return ptr_at[Ptr](addr)
 
 
-comptime MIPtr = UnsafePointer[Int, MutAnyOrigin]
+comptime MIPtr = Pointer[Int, MutAnyOrigin]
 
 
 def _ip(ref l: List[Int]) -> MIPtr:
-    return MIPtr(unsafe_from_address=Int(l.unsafe_ptr()))
+    return ptr_at[MIPtr](Int(l.unsafe_ptr()))
 
 
 def _bp(ref l: List[UInt8]) -> Ptr:
@@ -48,12 +49,12 @@ def _bp(ref l: List[UInt8]) -> Ptr:
 
 @always_inline
 def _load32(p: Ptr, i: Int) -> UInt32:
-    return (p + i).bitcast[UInt32]().load[alignment=1]()
+    return (p + i).unsafe_bitcast[UInt32]().unsafe_load[alignment=1]()
 
 
 @always_inline
 def _load64(p: Ptr, i: Int) -> UInt64:
-    return (p + i).bitcast[UInt64]().load[alignment=1]()
+    return (p + i).unsafe_bitcast[UInt64]().unsafe_load[alignment=1]()
 
 
 # ── snappy (raw format, as Parquet stores it) ─────────────────────────────────────────────────────────
@@ -749,7 +750,7 @@ def _copy_match(op: Ptr, o: Int, offset: Int, length: Int):
     if offset >= 8:
         var k = 0
         while k + 8 <= length:
-            (op + o + k).bitcast[UInt64]().store[alignment=1]((op + from_ + k).bitcast[UInt64]().load[alignment=1]())
+            (op + o + k).unsafe_bitcast[UInt64]().unsafe_store[alignment=1]((op + from_ + k).unsafe_bitcast[UInt64]().unsafe_load[alignment=1]())
             k += 8
         while k < length:
             op[o + k] = op[from_ + k]
@@ -1140,7 +1141,7 @@ struct _BitW:
         self.acc |= (UInt64(v) & ((UInt64(1) << UInt64(k)) - 1)) << UInt64(self.n)
         self.n += k
         if self.n >= 32:
-            (_ptr(self.base) + self.pos).bitcast[UInt32]().store[alignment=1](UInt32(self.acc & 0xFFFFFFFF))
+            (_ptr(self.base) + self.pos).unsafe_bitcast[UInt32]().unsafe_store[alignment=1](UInt32(self.acc & 0xFFFFFFFF))
             self.pos += 4
             self.acc >>= 32
             self.n -= 32
@@ -1855,7 +1856,7 @@ def _pick_table(counts: List[Int], n: Int, max_symbol: Int, default_norm: List[I
     return _fse_enc_build(default_norm, default_log)
 
 
-comptime IPtr = UnsafePointer[Int, ImmutAnyOrigin]
+comptime IPtr = Pointer[Int, ImmutAnyOrigin]
 
 
 

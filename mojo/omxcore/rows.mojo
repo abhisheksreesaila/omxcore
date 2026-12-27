@@ -14,6 +14,7 @@ decided text order and NULLS FIRST / LAST), cut by OFFSET and LIMIT, and made in
 chunks stop being read once enough rows are in hand (`early_stop`). With ORDER BY and a small LIMIT the top-k sink keeps the
 best rows in per-worker heaps inside the hook and never materializes the rest.
 """
+from .addr import ptr_at
 from std.time import perf_counter_ns
 from std.memory import ArcPointer
 from std.atomic import Atomic
@@ -52,8 +53,8 @@ comptime ROW_SLAB_BYTES = 1 << 20      # 1 MiB per-worker slab for surviving row
 
 
 def _rows_worker(ctl: LP, who: Int) -> Int:
-    var table = LP(unsafe_from_address=Int(ctl[5]))
-    var counter = LP(unsafe_from_address=Int(ctl[4]))
+    var table = ptr_at[LP](Int(ctl[5]))
+    var counter = ptr_at[LP](Int(ctl[4]))
     var mine = Int64(who)
     var lim = min(Int(counter[0]), Int(ctl[6]))
     for i in range(lim):
@@ -75,7 +76,7 @@ def _rows_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
         dst[j] = 0                                              # one group
     if nsel <= 0:
         return True
-    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
+    var ctl = ptr_at[LP](Int(ptr_at[LP](Int(regs + CTL_REG * VEC))[0]))
     var me = _rows_worker(ctl, Int(sel))
     if me < 0:
         return False
@@ -83,19 +84,19 @@ def _rows_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     var n_nul = Int(ctl[10])
     var ids_bytes = (4 * nsel + 7) & ~7
     var need = (ids_bytes + 8 * ncomp * nsel + n_nul * nsel + 7) & ~7
-    var whead = LP(unsafe_from_address=Int(ctl[7]))
-    var wcur = LP(unsafe_from_address=Int(ctl[8]))
-    var wend = LP(unsafe_from_address=Int(ctl[9]))
+    var whead = ptr_at[LP](Int(ctl[7]))
+    var wcur = ptr_at[LP](Int(ctl[8]))
+    var wend = ptr_at[LP](Int(ctl[9]))
     var cur = Int(wcur[me])
     if cur + need > Int(wend[me]):
         var sz = max(ROW_SLAB_BYTES, need + 16)
         var slab = Int(unsafe_alloc[UInt8](sz))
-        LP(unsafe_from_address=slab)[0] = whead[me]
+        ptr_at[LP](slab)[0] = whead[me]
         whead[me] = Int64(slab)
         cur = slab + 8
         wend[me] = Int64(slab + sz)
     wcur[me] = Int64(cur + need)
-    var ids = IP(unsafe_from_address=cur)
+    var ids = ptr_at[IP](cur)
     if use_sel:
         for j in range(nsel):
             ids[j] = Int32(row0) + sel[j]
@@ -107,20 +108,20 @@ def _rows_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     for c in range(ncomp):
         var vreg = Int(ctl[11 + 2 * c])
         var nreg = Int(ctl[11 + 2 * c + 1])
-        var src = LP(unsafe_from_address=Int(regs + vreg * VEC))
-        var vp = LP(unsafe_from_address=vp_cur)
+        var src = ptr_at[LP](Int(regs + vreg * VEC))
+        var vp = ptr_at[LP](vp_cur)
         for j in range(nsel):
             vp[j] = src[j]
         vp_cur += 8 * nsel
         if nreg >= 0:
-            var nsrc = LP(unsafe_from_address=Int(regs + nreg * VEC))
-            var np = BP(unsafe_from_address=np_cur)
+            var nsrc = ptr_at[LP](Int(regs + nreg * VEC))
+            var np = ptr_at[BP](np_cur)
             for j in range(nsel):
                 np[j] = UInt8(nsrc[j])
             np_cur += nsel
     var b = (row0 - Int(ctl[1])) // VEC
-    LP(unsafe_from_address=Int(ctl[2]))[b] = Int64(cur)
-    IP(unsafe_from_address=Int(ctl[3]))[b] = Int32(nsel)
+    ptr_at[LP](Int(ctl[2]))[b] = Int64(cur)
+    ptr_at[IP](Int(ctl[3]))[b] = Int32(nsel)
     return True
 
 
@@ -128,8 +129,8 @@ def _flags_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: I
     """F-205: marks a block's selected rows in the caller's flag bytes (control word [2]: their address, one byte a row of the chunk)."""
     for j in range(nsel):
         dst[j] = 0                                              # one group
-    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
-    var flags = BP(unsafe_from_address=Int(ctl[2]))
+    var ctl = ptr_at[LP](Int(ptr_at[LP](Int(regs + CTL_REG * VEC))[0]))
+    var flags = ptr_at[BP](Int(ctl[2]))
     if use_sel:
         for j in range(nsel):
             flags[row0 + Int(sel[j])] = 1
@@ -143,8 +144,8 @@ def _bits_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     """F-273: `_flags_hook` into a zeroed bitmap. A block starts at a multiple of VEC rows, so no two threads share a word."""
     for j in range(nsel):
         dst[j] = 0
-    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
-    var bits = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ctl[2]))
+    var ctl = ptr_at[LP](Int(ptr_at[LP](Int(regs + CTL_REG * VEC))[0]))
+    var bits = ptr_at[Pointer[UInt32, MutUntrackedOrigin]](Int(ctl[2]))
     if use_sel:
         for j in range(nsel):
             var r = row0 + Int(sel[j])
@@ -244,7 +245,7 @@ def try_gpu_filter_bitmask(chunk: SharedTable, sp: SqlProgram, opts: PlannerOpti
             var d_omask = ctx.enqueue_create_buffer[DType.uint8](omask_bytes)
             var omask_dev = 0
             if need_omask and mask_addr != 0:
-                ctx.enqueue_copy(dst_buf=d_omask, src_ptr=UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=mask_addr))
+                ctx.enqueue_copy(dst_buf=d_omask, src_ptr=ptr_at[Pointer[UInt8, MutAnyOrigin]](mask_addr))
                 omask_dev = Int(d_omask.unsafe_ptr())  # lifetime: ok (`d_omask` kept alive past ctx.synchronize)
             var cols = List[Int64]()
             for c in p.cols:
@@ -375,12 +376,12 @@ struct _CompactTask(ParTask):
         self.vals_out = vals_out; self.nuls_out = nuls_out; self.ncomp = ncomp; self.nblk = nblk
 
     def run(self, i: Int):
-        var atp = IP(unsafe_from_address=self.at)
-        var cp = IP(unsafe_from_address=self.cnt)
-        var bp = LP(unsafe_from_address=self.blk_ptr)
-        var ido = IP(unsafe_from_address=self.ids_out)
-        var vo = LP(unsafe_from_address=self.vals_out)
-        var no = LP(unsafe_from_address=self.nuls_out)
+        var atp = ptr_at[IP](self.at)
+        var cp = ptr_at[IP](self.cnt)
+        var bp = ptr_at[LP](self.blk_ptr)
+        var ido = ptr_at[IP](self.ids_out)
+        var vo = ptr_at[LP](self.vals_out)
+        var no = ptr_at[LP](self.nuls_out)
         for b in range(i * COPY_PART_BLOCKS, min(self.nblk, (i + 1) * COPY_PART_BLOCKS)):
             var m = Int(cp[b])
             if m == 0:
@@ -405,8 +406,8 @@ def _free_row_slabs(run: KernelRun, whead_r: Int, maxw: Int):
     for w in range(maxw):
         var p = Int(whead[w])
         while p != 0:
-            var nxt = Int(LP(unsafe_from_address=p)[0])
-            BP(unsafe_from_address=p).free()
+            var nxt = Int(ptr_at[LP](p)[0])
+            ptr_at[BP](p).unsafe_free()
             p = nxt
 
 
@@ -544,9 +545,9 @@ struct _CopyTask(ParTask):
     def run(self, i: Int):
         var i0 = i * COPY_PART_ROWS
         var i1 = min(self.m, i0 + COPY_PART_ROWS)
-        var d = LP(unsafe_from_address=self.dst)
+        var d = ptr_at[LP](self.dst)
         if self.ids == 0:
-            var p = LP(unsafe_from_address=self.src)
+            var p = ptr_at[LP](self.src)
             if self.canon:                                        # every NaN is the one NaN (DuckDB's: equal to itself, past every number)
                 for j in range(i0, i1):
                     var x = Float64(from_bits=UInt64(p[j]))
@@ -555,28 +556,28 @@ struct _CopyTask(ParTask):
                 for j in range(i0, i1):
                     d[j] = p[j]
             if self.nul != 0 and self.dnul != 0:
-                var ns = BP(unsafe_from_address=self.nul)
-                var dn = BP(unsafe_from_address=self.dnul)
+                var ns = ptr_at[BP](self.nul)
+                var dn = ptr_at[BP](self.dnul)
                 for j in range(i0, i1):
                     dn[j] = ns[j]
             return
-        var ids = IP(unsafe_from_address=self.ids)
+        var ids = ptr_at[IP](self.ids)
         var lo = self.src_dt & 255
         if lo == COL_DT_U8:
-            var pb = BP(unsafe_from_address=self.src)
+            var pb = ptr_at[BP](self.src)
             for j in range(i0, i1):
                 d[j] = Int64(pb[Int(ids[j])])
         elif lo == COL_DT_I32:
-            var pi = IP(unsafe_from_address=self.src)
+            var pi = ptr_at[IP](self.src)
             for j in range(i0, i1):
                 d[j] = Int64(pi[Int(ids[j])])
         else:
-            var p = LP(unsafe_from_address=self.src)
+            var p = ptr_at[LP](self.src)
             for j in range(i0, i1):
                 d[j] = p[Int(ids[j])]
         if self.valid != 0:
-            var bits = BP(unsafe_from_address=self.valid)
-            var dn = BP(unsafe_from_address=self.dnul)
+            var bits = ptr_at[BP](self.valid)
+            var dn = ptr_at[BP](self.dnul)
             for j in range(i0, i1):
                 var r = Int(ids[j])
                 dn[j] = UInt8(1) - ((bits[r >> 3] >> UInt8(r & 7)) & 1)
@@ -738,7 +739,7 @@ def _before(ctl: LP, nk: Int, av: LP, an: BP, aid: Int, bv: LP, bn: BP, bid: Int
             x = float_key(x)
             y = float_key(y)
         elif w[3] != 0:
-            var rk = LP(unsafe_from_address=Int(w[3]))
+            var rk = ptr_at[LP](Int(w[3]))
             x = rk[Int(x)]
             y = rk[Int(y)]
         if x != y:
@@ -770,8 +771,8 @@ def _swap_entries(ns: Int, vals: LP, nuls: BP, ids: IP, a: Int, b: Int):
 def _topk_worker(ctl: LP, who: Int) -> Int:
     """The calling worker's number: the address of its selection array (the one scratch the kernel hands to a front stage and to this hook alike) is its
     identity, entered in the control block's table the first time."""
-    var table = LP(unsafe_from_address=Int(ctl[4]))
-    var counter = LP(unsafe_from_address=Int(ctl[3]))
+    var table = ptr_at[LP](Int(ctl[4]))
+    var counter = ptr_at[LP](Int(ctl[3]))
     var mine = Int64(who)
     for i in range(min(Int(counter[0]), Int(ctl[5]))):
         if table[i] == mine:
@@ -790,7 +791,7 @@ def _topk_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     per key [slot, descending, nulls first, rank table address or 0] from word 10, then per slot [value register, flag register or -1]."""
     for j in range(nsel):
         dst[j] = 0
-    var ctl = LP(unsafe_from_address=Int(LP(unsafe_from_address=Int(regs + CTL_REG * VEC))[0]))
+    var ctl = ptr_at[LP](Int(ptr_at[LP](Int(regs + CTL_REG * VEC))[0]))
     var me = _topk_worker(ctl, Int(sel))
     if me < 0:
         return False
@@ -800,20 +801,20 @@ def _topk_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     if K == 0:
         return True
     var slots = ctl + (10 + 4 * nk)
-    var vals = LP(unsafe_from_address=Int(ctl[6])) + me * (K + 1) * ns
-    var nuls = BP(unsafe_from_address=Int(ctl[7])) + me * (K + 1) * ns
-    var ids = IP(unsafe_from_address=Int(ctl[8])) + me * (K + 1)
-    var size_p = LP(unsafe_from_address=Int(ctl[9])) + me
+    var vals = ptr_at[LP](Int(ctl[6])) + me * (K + 1) * ns
+    var nuls = ptr_at[BP](Int(ctl[7])) + me * (K + 1) * ns
+    var ids = ptr_at[IP](Int(ctl[8])) + me * (K + 1)
+    var size_p = ptr_at[LP](Int(ctl[9])) + me
     var sv = vals + K * ns
     var sn = nuls + K * ns
     # the first key decides almost every row once the heap is full: read it straight from its register and drop a row that is
     # strictly worse than the heap's worst before anything is copied
     var k0 = ctl + 10
     var k0_slot = Int(k0[0])
-    var k0_v = LP(unsafe_from_address=Int(regs + Int(slots[2 * k0_slot]) * VEC))
+    var k0_v = ptr_at[LP](Int(regs + Int(slots[2 * k0_slot]) * VEC))
     var k0_has_null = slots[2 * k0_slot + 1] >= 0
-    var k0_n = LP(unsafe_from_address=Int(regs + Int(slots[2 * k0_slot + 1]) * VEC)) if k0_has_null else k0_v
-    var k0_rank = LP(unsafe_from_address=Int(k0[3])) if k0[3] > 0 else k0_v
+    var k0_n = ptr_at[LP](Int(regs + Int(slots[2 * k0_slot + 1]) * VEC)) if k0_has_null else k0_v
+    var k0_rank = ptr_at[LP](Int(k0[3])) if k0[3] > 0 else k0_v
     for j in range(nsel):
         var row = row0 + (Int(sel[j]) if use_sel else j)
         if Int(size_p[0]) == K and not (k0_has_null and k0_n[j] != 0) and nuls[k0_slot] == 0:
@@ -829,8 +830,8 @@ def _topk_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
                 continue
         for s in range(ns):
             var w = slots + 2 * s
-            sv[s] = LP(unsafe_from_address=Int(regs + Int(w[0]) * VEC))[j]
-            sn[s] = UInt8(LP(unsafe_from_address=Int(regs + Int(w[1]) * VEC))[j]) if w[1] >= 0 else UInt8(0)
+            sv[s] = ptr_at[LP](Int(regs + Int(w[0]) * VEC))[j]
+            sn[s] = UInt8(ptr_at[LP](Int(regs + Int(w[1]) * VEC))[j]) if w[1] >= 0 else UInt8(0)
         var size = Int(size_p[0])
         if size < K:
             _copy_entry(ns, vals + size * ns, nuls + size * ns, sv, sn)
@@ -869,23 +870,23 @@ def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, k: I
     Once the calling worker's heap is full, a row whose first sort key is strictly worse than the heap's worst cannot enter
     it: this pass reads that one column and lists the rows that can, so the program's predicate and other keys are read for
     those rows alone. Ties stay (the later keys decide). The block's column table is the chunk's own."""
-    var cols = LP(unsafe_from_address=tbl_a) + (k * (2 + nwords) + 2)
-    var lc = LP(unsafe_from_address=Int(ws))
+    var cols = ptr_at[LP](tbl_a) + (k * (2 + nwords) + 2)
+    var lc = ptr_at[LP](Int(ws))
     for q in range(nwords):
         lc[q] = cols[q]
-    var ctl = LP(unsafe_from_address=ctl_a)
+    var ctl = ptr_at[LP](ctl_a)
     var me = _topk_worker(ctl, Int(sel))
     var K = Int(ctl[2])
-    if me < 0 or K == 0 or Int(LP(unsafe_from_address=Int(ctl[9]))[me]) < K:
+    if me < 0 or K == 0 or Int(ptr_at[LP](Int(ctl[9]))[me]) < K:
         for j in range(n):
             sel[j] = Int32(j)
         return n
     var ns = Int(ctl[0])
-    var thr = LP(unsafe_from_address=Int(ctl[6]))[me * (K + 1) * ns + Int(ctl[10])]       # the worst kept row's first key
+    var thr = ptr_at[LP](Int(ctl[6]))[me * (K + 1) * ns + Int(ctl[10])]       # the worst kept row's first key
     var kept = 0
     var base_a = Int(cols[qcol])
     if qdt == COL_DT_U8:
-        var x = BP(unsafe_from_address=base_a) + i0
+        var x = ptr_at[BP](base_a) + i0
         if ctl[11] != 0:
             for j in range(n):
                 sel[kept] = Int32(j)
@@ -895,7 +896,7 @@ def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, k: I
                 sel[kept] = Int32(j)
                 kept += 1 if Int64(x[j]) <= thr else 0
     elif qdt == COL_DT_I32:
-        var x = IP(unsafe_from_address=base_a) + i0
+        var x = ptr_at[IP](base_a) + i0
         if ctl[11] != 0:
             for j in range(n):
                 sel[kept] = Int32(j)
@@ -905,7 +906,7 @@ def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, k: I
                 sel[kept] = Int32(j)
                 kept += 1 if Int64(x[j]) <= thr else 0
     else:
-        var x = LP(unsafe_from_address=base_a) + i0
+        var x = ptr_at[LP](base_a) + i0
         if ctl[11] != 0:                                                                   # descending: strictly smaller is worse
             for j in range(n):
                 sel[kept] = Int32(j)
@@ -1067,7 +1068,7 @@ def _finish_spilled(mut sp: SpillSort, q: BoundQuery, items: List[_Item], opts: 
         except e:
             w.abort()
             raise e^
-        UnsafePointer[Int64, MutAnyOrigin](unsafe_from_address=sink.rows_at)[0] = Int64(total)
+        ptr_at[Pointer[Int64, MutAnyOrigin]](sink.rows_at)[0] = Int64(total)
         notes.append("output: " + commas(total) + " rows merged straight into " + sink.path + " (the result is not held in memory)")
         return shape^
     var merged = sp.merge_batch(1 << 62, dicts)
@@ -1175,12 +1176,12 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
             for k in range(len(items)):
                 ref it = items[k]
                 if it.computed >= 0:
-                    var vp = LP(unsafe_from_address=Int(rc.vals[it.computed].unsafe_ptr()))
+                    var vp = ptr_at[LP](Int(rc.vals[it.computed].unsafe_ptr()))
                     var has_nul = len(rc.nuls[it.computed]) > 0
-                    var np = BP(unsafe_from_address=Int(rc.nuls[it.computed].unsafe_ptr()) if has_nul else Int(vp))
+                    var np = ptr_at[BP](Int(rc.nuls[it.computed].unsafe_ptr()) if has_nul else Int(vp))
                     _append_run(cols[k], vp, np, has_nul, rc.n, opts.threads)
                 else:
-                    _append_gathered(cols[k], chunk, inp.pos[it.col], IP(unsafe_from_address=Int(rc.ids.unsafe_ptr())), rc.n, opts.threads)
+                    _append_gathered(cols[k], chunk, inp.pos[it.col], ptr_at[IP](Int(rc.ids.unsafe_ptr())), rc.n, opts.threads)
             rows_in += rc.n
             var budget = opts.join_budget if opts.join_budget > 0 else JOIN_BUDGET_BYTES
             if q.is_side and rows_in * max(len(items), 1) * 8 > budget:
@@ -1422,12 +1423,12 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
             var cand = ValCol(x.kind, x.scale, 0)
             cand.src = x.src
             if it.computed >= 0:
-                var vp = LP(unsafe_from_address=Int(rc.vals[it.computed].unsafe_ptr()))
+                var vp = ptr_at[LP](Int(rc.vals[it.computed].unsafe_ptr()))
                 var has_nul = sp.row_nregs[it.computed] >= 0
-                var np = BP(unsafe_from_address=Int(rc.nuls[it.computed].unsafe_ptr()) if has_nul else Int(vp))
+                var np = ptr_at[BP](Int(rc.nuls[it.computed].unsafe_ptr()) if has_nul else Int(vp))
                 _append_run(cand, vp, np, has_nul, rc.n)
             else:
-                _append_gathered(cand, chunk, inp.pos[it.col], IP(unsafe_from_address=Int(rc.ids.unsafe_ptr())), rc.n)
+                _append_gathered(cand, chunk, inp.pos[it.col], ptr_at[IP](Int(rc.ids.unsafe_ptr())), rc.n)
             comb.append(_concat(best[k], _gather(cand, perm)))
         var n = len(comb[0].v)
         var comb_ord = List[Int64]()

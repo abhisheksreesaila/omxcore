@@ -16,6 +16,7 @@ chunks with (`csv._step`), so the groups cut the file exactly where the whole-fi
 in it is never split, whatever the block boundary. Reading a group maps its bytes, parses the columns asked for with the reader's own
 `ChunkSink`, and lets the bytes go: the working set is a group, whatever the size of the file.
 """
+from .addr import ptr_at
 from std.memory import Pointer
 from .csv import (BP, CsvOptions, CsvColumn, FailedRow, ChunkSink, CsvShape, _Fail, _walk, _infer_shape, _delimiter, _step, _A, _Q, _NL,
                   _MAX_FAILED, _CR, first_invalid_utf8)
@@ -164,7 +165,7 @@ def csv_open(fd: Int, size: Int, path: String, options: CsvOptions, job: JobCtl 
     var want_lines = options.infer_rows + (1 if options.has_header else 0)
     while True:
         var m = _Mapped(fd, 0, window, path)
-        var p = BP(unsafe_from_address=m.data)
+        var p = ptr_at[BP](m.data)
         _check_start(p, window, path)
         var found = _find_cut(p, window, src.delim, max(want_lines, 1), window >= size)
         var cut = found[0]
@@ -225,14 +226,14 @@ def _sweep(fd: Int, size: Int, path: String, options: CsvOptions, mut src: CsvSo
         var cut = 0
         while True:
             m = _Mapped(fd, at, window, path)
-            cut = _find_cut(BP(unsafe_from_address=m.data), window, src.delim, options.group_rows, at + window >= size)[0]
+            cut = _find_cut(ptr_at[BP](m.data), window, src.delim, options.group_rows, at + window >= size)[0]
             if cut > 0:
                 break
             m.release()
             if window >= options.max_row_bytes:
                 raise _too_long(path, row_base + 1, options.max_row_bytes)
             window = min(size - at, window * 2)
-        var p = BP(unsafe_from_address=m.data)
+        var p = ptr_at[BP](m.data)
         var bad = first_invalid_utf8(p, cut)
         if bad >= 0:
             m.release()
@@ -279,7 +280,7 @@ def csv_parse_group(src: CsvSource, fd: Int, path: String, g: Int, want: List[Bo
     """Row group `g` parsed: the columns marked in `want` (empty: all), a TEXT column's words collected unless `text_words` is False."""
     var m = _Mapped(fd, src.offs[g], src.lens[g], path)
     var sink = ChunkSink(src.kinds, src.scales, src.header_cells, want, text_words)
-    _ = _walk(BP(unsafe_from_address=m.data), 0, src.lens[g], src.delim, Int.MAX, sink)
+    _ = _walk(ptr_at[BP](m.data), 0, src.lens[g], src.delim, Int.MAX, sink)
     m.release()
     if sink.rows != src.rows[g]:
         raise Error("the file changed since it was opened (`" + path + "`)")
@@ -316,8 +317,8 @@ def csv_table(mut sink: ChunkSink, cols: List[Int], schema: SharedTable, dicts: 
         if ext == 0:
             swap(col.values, cc.vals)
         else:
-            var dest = UnsafePointer[List[Int], MutAnyOrigin](unsafe_from_address=ext)[][k]
-            var d = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=dest)
+            var dest = ptr_at[Pointer[List[Int], MutAnyOrigin]](ext)[][k]
+            var d = ptr_at[Pointer[Int64, MutUntrackedOrigin]](dest)
             for r in range(n):
                 d[r] = cc.vals[r]
     return t^

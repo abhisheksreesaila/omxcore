@@ -8,6 +8,7 @@ Nearest-k shapes (`ORDER BY ... DESC LIMIT k`, k <= 512):
     SELECT episode, dot(mean_by(v, episode), ?) AS s FROM t WHERE ... ORDER BY s DESC LIMIT 5           -- normalised mean a group (VEC_GROUP_MEAN)
     SELECT episode, dot(unit_mean(v), ?) AS s FROM t WHERE ... GROUP BY episode ORDER BY s DESC LIMIT 5 -- normalised mean a group (VEC_GROUP_MEAN)
 """
+from .addr import ptr_at
 from std.collections import Dict
 from std.math import ceildiv, sqrt
 from std.time import perf_counter_ns
@@ -370,14 +371,14 @@ def _and_count(mut keep: List[UInt8], n: Int, valid: List[UInt8]) -> Int:
     var c_a = Int(cnt.unsafe_ptr())
 
     def work(t: Int) {imm}:
-        var kp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=k_a)
-        var vp = UnsafePointer[UInt8, MutAnyOrigin](unsafe_from_address=v_a)
+        var kp = ptr_at[Pointer[UInt8, MutAnyOrigin]](k_a)
+        var vp = ptr_at[Pointer[UInt8, MutAnyOrigin]](v_a)
         var c = 0
         for b in range(nb * t // tasks, nb * (t + 1) // tasks):
             if v_a != 0:
                 kp[b] &= vp[b]
             c += Int(pop_count(kp[b]))
-        UnsafePointer[Int, MutAnyOrigin](unsafe_from_address=c_a)[t] = c
+        ptr_at[Pointer[Int, MutAnyOrigin]](c_a)[t] = c
 
     if tasks == 1:
         work(0)
@@ -985,7 +986,8 @@ def lower_vector_scalars(mut catalog: Catalog, mut st: SqlStatement, text: Strin
                     if u == cn:
                         hits_any = True
             if hits_any:
-                st.items[k].alias = st.render(st.items[k].expr)
+                var shown = st.render(st.items[k].expr)
+                st.items[k].alias = shown^
                 st.items[k].has_alias = True
 
     var shadows = List[Optional[Table]]()
@@ -1375,7 +1377,8 @@ def run_vector_agg[P: Planner](mut catalog: Catalog, var st: SqlStatement, text:
                 if u < len(node_to_spec) and node_to_spec[u] >= 0:
                     touches = True
             if touches:
-                st.items[k].alias = st.render(st.items[k].expr)
+                var shown = st.render(st.items[k].expr)
+                st.items[k].alias = shown^
                 st.items[k].has_alias = True
 
     # Validate how each vector aggregate node is used: either as a top-level SelectItem (returning VECTOR) or inside `agg(v)[const_int]`.

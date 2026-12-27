@@ -31,6 +31,7 @@ is not null, packed block by block (a `Window`). This file consumes those pairs:
 - text: percentile and top-k order words alphabetically (the column's sort order, `Frame.permutation`'s) not by code:
   the values are mapped to their rank before ordering and back to the code after (`ranks`, `unranks`).
 """
+from .addr import ptr_at
 from std.memory import Pointer
 from std.sys import prefetch, PrefetchOptions
 from std.atomic import Atomic
@@ -93,19 +94,19 @@ def median_of_floats(lo: Float64, hi: Float64, n: Int) -> Float64:
 
 
 def _lp(a: Int) -> LP:
-    return LP(unsafe_from_address=a)
+    return ptr_at[LP](a)
 
 
 def _ip(a: Int) -> IP:
-    return IP(unsafe_from_address=a)
+    return ptr_at[IP](a)
 
 
 def _np(a: Int) -> NP:
-    return NP(unsafe_from_address=a)
+    return ptr_at[NP](a)
 
 
 def _bp(a: Int) -> BP:
-    return BP(unsafe_from_address=a)
+    return ptr_at[BP](a)
 
 
 @always_inline
@@ -405,8 +406,8 @@ def _radix_select(addr: Int, n: Int, k: Int, threads: Int) -> Int64:
             var key = UInt64(p[i]) ^ SIGN
             lo = min(lo, key)
             hi = max(hi, key)
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=lo_at)[t] = lo
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=hi_at)[t] = hi
+        ptr_at[Pointer[UInt64, MutUntrackedOrigin]](lo_at)[t] = lo
+        ptr_at[Pointer[UInt64, MutUntrackedOrigin]](hi_at)[t] = hi
 
     par_n(extent, tp, tp)
     var lo = UInt64.MAX
@@ -506,7 +507,7 @@ def _percentiles(b: Blocks, groups: Int, ps: List[Float64], bins: List[Int], ran
         var off = _np(off_at)
         var vals = _lp(vals_at)
         var out = _np(out_p)
-        var pp = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=ps_p)
+        var pp = ptr_at[Pointer[Float64, MutUntrackedOrigin]](ps_p)
         var bp = _np(bins_p)
         for g in range(_np(cuts_at)[ci], _np(cuts_at)[ci + 1]):
             var m = off[g + 1] - off[g]
@@ -686,9 +687,9 @@ struct VarState(Movable):
             var off = _np(off_at)
             var vals = _lp(vals_at)
             var cn = _np(n_at)
-            var cmean = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=mean_at)
-            var clo = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=lo_at)
-            var cm2 = Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=m2_at)
+            var cmean = ptr_at[Pointer[Float64, MutUntrackedOrigin]](mean_at)
+            var clo = ptr_at[Pointer[Float64, MutUntrackedOrigin]](lo_at)
+            var cm2 = ptr_at[Pointer[Float64, MutUntrackedOrigin]](m2_at)
             for g in range(_np(cuts_at)[ci], _np(cuts_at)[ci + 1]):
                 var m = off[g + 1] - off[g]
                 if m == 0 or m >= big:
@@ -719,9 +720,9 @@ struct VarState(Movable):
                 for k in range(_cut(pieces, tpc, t), _cut(pieces, tpc, t + 1)):
                     var len_k = min(SPREAD_PIECE, m - k * SPREAD_PIECE)
                     var r = _piece_moments(_lp(base) + k * SPREAD_PIECE, len_k, is_float, div)
-                    Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=pmean_at)[k] = r[0]
-                    Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=plo_at)[k] = r[1]
-                    Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=pm2_at)[k] = r[2]
+                    ptr_at[Pointer[Float64, MutUntrackedOrigin]](pmean_at)[k] = r[0]
+                    ptr_at[Pointer[Float64, MutUntrackedOrigin]](plo_at)[k] = r[1]
+                    ptr_at[Pointer[Float64, MutUntrackedOrigin]](pm2_at)[k] = r[2]
 
             par_n(piece, tpc, tpc)
             for k in range(pieces):
@@ -922,7 +923,7 @@ struct DistinctState(Movable):
             var tabs_at = Int(self.tabs.unsafe_ptr())
 
             def persistent(p: Int) {imm}:
-                ref tl = (Pointer[List[Int64], MutUntrackedOrigin](unsafe_from_address=tabs_at) + p)[]
+                ref tl = (ptr_at[Pointer[List[Int64], MutUntrackedOrigin]](tabs_at) + p)[]
                 _tally(_lp(Int(tl.unsafe_ptr())), len(tl) // 2, _ip(loc_at) + p * groups if dense else _ip(loc_at), _lp(acc_at), dense)
 
             par_n(persistent, P, threads)
@@ -962,7 +963,7 @@ def _insert(mut tabs: List[List[Int64]], mut used: List[Int], hll: List[UInt8], 
         var n = _np(seg_at)[p + 1] - lo
         if n == 0:
             return
-        var tp = Pointer[List[Int64], MutUntrackedOrigin](unsafe_from_address=tabs_at) + p
+        var tp = ptr_at[Pointer[List[Int64], MutUntrackedOrigin]](tabs_at) + p
         var up = _np(used_at) + p
         var cap = len(tp[]) // 2
         up[0] = _dist_add(tp[], cap, up[0], _lp(sv) + lo, _ip(sg) + lo, n, _cap_for(_hll_estimate(_bp(hll_at) + p * HLL_M)))

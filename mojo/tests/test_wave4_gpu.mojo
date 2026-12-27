@@ -1,6 +1,7 @@
 # Wave 4 GPU regressions: compact DeviceTable (UInt8 / Int32 / Int64 / FLOAT + NULLs),
 # fused joins & hashed group-by on compact tables, and 128-bit wide-sum Mode 0 (ns > 48)
 # with shift-based OP_IDIV/OP_IMOD (including negative values).
+from omxcore.addr import ptr_at
 from omxcore import (Table, SharedTable, Catalog, PlannerOptions, sql, SqlResult, Query, col, sum as agg_sum, count as agg_count, min_of,
                      INT, DECIMAL, TEXT, FLOAT, DATE, BOOL, TIMESTAMP, CPU, GPU, AUTO, gpu_available, DeviceTable, write_parquet, read_parquet, scan_parquet,
                      Frame, range_aggregate, read_block)
@@ -633,7 +634,7 @@ def test_w62_streaming_scan_device_table() raises:
         fail("expected dtn.scan_unchanged() == True before rewrite")
     var f_touch = open(p_nul, "w")
     f_touch.write("rewritten")
-    f_touch.close()
+    f_touch^.close()
     if dtn.scan_unchanged():
         fail("expected dtn.scan_unchanged() == False after file rewrite")
     # W6.2 review tightening: Query(sn).on_device(dtn).compute(GPU) must refuse stale DeviceTable after file rewrite
@@ -837,11 +838,11 @@ def test_w63_compact_host_columns() raises:
     var arr = unsafe_alloc[UInt8](ARRAY_BYTES)
     export_array(sc, Int(arr), 5, 64)
     # ArrowArray struct layout (arrowc.mojo): _A_BUFFERS = 5, _A_CHILDREN = 6
-    var children_p = UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=Int(arr))[6])
+    var children_p = ptr_at[Pointer[Int, ImmutAnyOrigin]](ptr_at[Pointer[Int, ImmutAnyOrigin]](Int(arr))[6])
     for check_c in [0, 3]:  # col 0 = U8 INT, col 3 = I32 INT -> both exported as int64 ("l") with offset 0
         var child_a = children_p[check_c]
-        var bufs_p = UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=UnsafePointer[Int, ImmutAnyOrigin](unsafe_from_address=child_a)[5])
-        var vals_p = UnsafePointer[Int64, ImmutAnyOrigin](unsafe_from_address=bufs_p[1])
+        var bufs_p = ptr_at[Pointer[Int, ImmutAnyOrigin]](ptr_at[Pointer[Int, ImmutAnyOrigin]](child_a)[5])
+        var vals_p = ptr_at[Pointer[Int64, ImmutAnyOrigin]](bufs_p[1])
         for i in range(64):
             if not sw.is_null(check_c, 5 + i) and vals_p[i] != sw.get(check_c, 5 + i):
                 release_array(Int(arr))
@@ -910,7 +911,7 @@ def test_w63_compact_host_columns() raises:
     # Locate the 8-byte little-endian max_le=1000 (0xE8,0x03,0x00,0x00,0x00,0x00,0x00,0x00) in the footer and overwrite with 10
     var f_in = open(p_lie, "r")
     var fbytes = f_in.read_bytes()
-    f_in.close()
+    f_in^.close()
     var flen = Int(fbytes[len(fbytes) - 8]) | (Int(fbytes[len(fbytes) - 7]) << 8) | (Int(fbytes[len(fbytes) - 6]) << 16) | (Int(fbytes[len(fbytes) - 5]) << 24)
     var fstart = len(fbytes) - 8 - flen
     var patched = 0
@@ -924,7 +925,7 @@ def test_w63_compact_host_columns() raises:
         fail("W6.3b test setup failed: could not locate max_le=1000 in Parquet footer")
     var f_out = open(p_lie, "w")
     f_out.write_bytes(fbytes)
-    f_out.close()
+    f_out^.close()
     var pr_lie = read_parquet(p_lie)
     var t_lie = pr_lie.take_table().share()
     if t_lie.col_dtype(0) != COL_DT_I64 or t_lie.get(0, 500) != 1000:
@@ -1117,11 +1118,11 @@ def test_wave7_jit_codegen_and_parity() raises:
     var has_data: List[Bool] = [True, True, True, True]
     var msl = emit_msl_agg(p_ok, b_ok, a_ok, 2, 6, dts, has_data, 1, 1, False)
     var ptx = emit_ptx_agg(p_ok, b_ok, a_ok, 2, 6, dts, has_data, 1, 1, False)
-    if msl.find("consts[0]") < 0 or msl.find("if (r0 == 0) continue;") < 0 or msl.find("if (r1 == 0) continue;") < 0:
+    if msl.find("consts[0]").or_else(-1) < 0 or msl.find("if (r0 == 0) continue;").or_else(-1) < 0 or msl.find("if (r1 == 0) continue;").or_else(-1) < 0:
         fail("Wave 7A: expected consts buffer & conjunctive short-circuiting in MSL:\n" + msl)
-    if msl.find("mulhi(_x, _y)") < 0 or msl.find("(uint64_t)_x * (uint64_t)_y") < 0:
+    if msl.find("mulhi(_x, _y)").or_else(-1) < 0 or msl.find("(uint64_t)_x * (uint64_t)_y").or_else(-1) < 0:
         fail("Wave 7A: expected unsigned wrap + mulhi overflow check for OP_IMUL")
-    if ptx.find(".target sm_80") < 0 or ptx.find("mul.hi.s64") < 0 or ptx.find("shfl.sync.down.b32") < 0:
+    if ptx.find(".target sm_80").or_else(-1) < 0 or ptx.find("mul.hi.s64").or_else(-1) < 0 or ptx.find("shfl.sync.down.b32").or_else(-1) < 0:
         fail("Wave 7B: expected sm_80 PTX with mul.hi.s64 and warp-shuffle reduction:\n" + ptx)
 
     # Reused-register + trailing OP_IMAX copy (Q6 shape) must short-circuit after each conjunct
@@ -1134,13 +1135,13 @@ def test_wave7_jit_codegen_and_parity() raises:
         45, 1, 5, 5, 0,    # r1 = max(r5, r5) (copy)
     ]
     var msl_r = emit_msl_agg(p_reuse, List[Int32](), a_ok, 1, 6, dts, has_data, 1, 1, False)
-    if msl_r.find("if (r5 == 0) continue;") < 0 or msl_r.find("if (r4 == 0) continue;") < 0:
+    if msl_r.find("if (r5 == 0) continue;").or_else(-1) < 0 or msl_r.find("if (r4 == 0) continue;").or_else(-1) < 0:
         fail("Wave 7A: reused-register Q6 pred must short-circuit:\n" + msl_r)
 
     # 3. Predicates with overflow-capable ops must NOT short-circuit
     var p_ovf: List[Int32] = [3, 0, 0, 0, 0,  3, 1, 1, 0, 0,  17, 2, 0, 1, 0,  30, 3, 0, 2, 0]
     var msl_ovf = emit_msl_agg(p_ovf, List[Int32](), a_ok, 3, 4, dts, has_data, 1, 1, False)
-    if msl_ovf.find("if (r3 == 0) continue;") < 0 or msl_ovf.find("if (r0 == 0) continue;") >= 0:
+    if msl_ovf.find("if (r3 == 0) continue;").or_else(-1) < 0 or msl_ovf.find("if (r0 == 0) continue;").or_else(-1) >= 0:
         fail("Wave 7A: overflow-capable pred must not short-circuit:\n" + msl_ovf)
 
     # 4. OP_ISNULL byte cast, OP_TAB unsigned subtract, OP_IDIV shift & floor
@@ -1154,12 +1155,12 @@ def test_wave7_jit_codegen_and_parity() raises:
     ]
     var a_mm: List[Int32] = [54, 0, 2, 0, 0,  55, 1, 3, 0, 0]
     var msl_ops = emit_msl_agg(List[Int32](), b_ops, a_mm, -1, 4, dts_null, has_null, 2, 2, True)
-    if msl_ops.find("(device const uint8_t *)c1") < 0 or msl_ops.find("consts[2]") < 0:
+    if msl_ops.find("(device const uint8_t *)c1").or_else(-1) < 0 or msl_ops.find("consts[2]").or_else(-1) < 0:
         fail("Wave 7A: OP_ISNULL byte cast or consts[2] load missing")
-    if msl_ops.find(">> 32;") < 0 or msl_ops.find("else if (_g == 1LL)") < 0:
+    if msl_ops.find(">> 32;").or_else(-1) < 0 or msl_ops.find("else if (_g == 1LL)").or_else(-1) < 0:
         fail("Wave 7A: expected shift div and unrolled G=2 branch")
     var msl_dense = emit_msl_agg(p_ok, b_ok, a_ok, 2, 6, dts, has_data, 50, 1, True)
-    if msl_dense.find("threadgroup int32_t tg_g[256];") < 0 or msl_dense.find("((uint)_gg & 31u) == tid") < 0:
+    if msl_dense.find("threadgroup int32_t tg_g[256];").or_else(-1) < 0 or msl_dense.find("((uint)_gg & 31u) == tid").or_else(-1) < 0:
         fail("Wave 7A: expected atomic-free dense G=50 Metal path:\n" + msl_dense)
 
     # 5. Live GPU vs CPU differential parity on tricky edge cases (runs on RTX 3090 PTX JIT or Apple Metal JIT)
@@ -1277,7 +1278,7 @@ def test_wave7_jit_codegen_and_parity() raises:
     if rw_g.device != GPU or rows_of(rw_g.table) != rows_of(rw_c.table):
         fail("Wave 7: lane-31 2^62 sum mismatch")
     for n_str in rw_g.notes:
-        if n_str.find("ran again with 128-bit totals") >= 0:
+        if n_str.find("ran again with 128-bit totals").or_else(-1) >= 0:
             fail("Wave 7: spurious warp-shuffle overflow triggered 128-bit retry on 2^62 sum")
 
     # Must-fix M1 regression: 300,000-row attached DeviceTable running row-returning SELECT ... WHERE
@@ -1389,16 +1390,16 @@ def test_wave7c_jit_joins_and_hashed() raises:
         fail("Wave 7C: cuda_jit_supported accepted out-of-bounds OP_IN_SET set_meta")
 
     var ptx_j = emit_ptx_join_agg(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 175, 1, True)
-    if ptx_j.find(".entry omx_jagg") < 0 or ptx_j.find("atom.shared.add.u64") < 0 or ptx_j.find("L_INS_E_") < 0:
+    if ptx_j.find(".entry omx_jagg").or_else(-1) < 0 or ptx_j.find("atom.shared.add.u64").or_else(-1) < 0 or ptx_j.find("L_INS_E_").or_else(-1) < 0:
         fail("Wave 7C: emit_ptx_join_agg missing expected dense shared-mem or OP_IN_SET PTX")
     var ptx_h = emit_ptx_hashed(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 2, 1)
-    if ptx_h.find(".entry omx_hagg") < 0 or ptx_h.find("atom.acquire.gpu.global.max.s32") < 0:
+    if ptx_h.find(".entry omx_hagg").or_else(-1) < 0 or ptx_h.find("atom.acquire.gpu.global.max.s32").or_else(-1) < 0:
         fail("Wave 7C: emit_ptx_hashed missing expected coherent hash-table PTX")
     var msl_j = emit_msl_join_agg(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 175, 1, True)
-    if msl_j.find("kernel void omx_jagg") < 0 or msl_j.find("set_bytes[") < 0:
+    if msl_j.find("kernel void omx_jagg").or_else(-1) < 0 or msl_j.find("set_bytes[").or_else(-1) < 0:
         fail("Wave 7C: emit_msl_join_agg missing expected entry or OP_IN_SET MSL")
     var msl_h = emit_msl_hashed(pred, body, aggs, 1, 0, 0, -1, -1, 3, dts, has_data, cstage, 1, stages, 2, 1)
-    if msl_h.find("kernel void omx_hagg") < 0 or msl_h.find("memory_order_seq_cst, thread_scope_device") < 0:
+    if msl_h.find("kernel void omx_hagg").or_else(-1) < 0 or msl_h.find("memory_order_seq_cst, thread_scope_device").or_else(-1) < 0:
         fail("Wave 7C: emit_msl_hashed missing expected Metal 3.2 seq_cst device fence")
 
     if not gpu_available():

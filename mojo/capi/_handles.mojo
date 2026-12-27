@@ -3,8 +3,9 @@ message, the hint and a budget refusal's numbers), C strings, the Mojo runtime p
 handle boxes. `mojo/capi/libomxcore.mojo` imports them; every `@export` stays defined there (a library that only re-imports
 @export functions exports nothing, docs/lessons.md).
 """
+from omxcore.addr import ptr_at
 from std.ffi import external_call, _get_global
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.os.path import isfile
 from std.sys import CompilationTarget
@@ -36,7 +37,7 @@ def _free_message(p: Int):
 
 def _static_c(s: String) -> Int:
     var p = Int(unsafe_alloc[UInt8](s.byte_length() + 1))
-    var dst = _U8(unsafe_from_address=p)
+    var dst = ptr_at[_U8](p)
     var src = s.unsafe_ptr()
     for i in range(s.byte_length()):
         dst[i] = src[i]
@@ -45,11 +46,11 @@ def _static_c(s: String) -> Int:
 
 
 def _write_record(p: Int, msg: String, hint: String, needed: Int, available: Int, max_frames: Int):
-    var h = _I64(unsafe_from_address=p)
+    var h = ptr_at[_I64](p)
     h[] = Int64(needed)
-    _I64(unsafe_from_address=p + 8)[] = Int64(available)
-    _I64(unsafe_from_address=p + 16)[] = Int64(max_frames)
-    var dst = _U8(unsafe_from_address=p + _HDR)
+    ptr_at[_I64](p + 8)[] = Int64(available)
+    ptr_at[_I64](p + 16)[] = Int64(max_frames)
+    var dst = ptr_at[_U8](p + _HDR)
     var m = msg.byte_length()
     var src = msg.unsafe_ptr()
     for i in range(m):
@@ -77,9 +78,9 @@ def _key_init() -> _OPQ:
         p[4 + i] = UInt64(_static_c(code_name(Int32(-i))))
     p[_NAMES] = UInt64(_static_c("OMX_E_UNKNOWN"))
     var f = _free_message
-    var rc = external_call["pthread_key_create", Int32](Int(p), UnsafePointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
+    var rc = external_call["pthread_key_create", Int32](Int(p), Pointer(to=f).bitcast[Int]()[])   # lifetime: ok (copies the code address)
     p[_NAMES + 1] = UInt64(1 if rc == 0 else 0)   # no key (EAGAIN / ENOMEM): word 0 is not ours, never pass it to pthread_*specific
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(p)))
+    return _OPQ(ptr_at[Pointer[NoneType, MutUntrackedOrigin]](Int(p)))
 
 
 def _key_destroy(p: _OPQ):
@@ -93,13 +94,13 @@ def _block() -> Int:
 def _key() -> Int:
     var addr = _block()
     comptime if CompilationTarget.is_macos():
-        return Int(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=addr)[])
+        return Int(ptr_at[Pointer[UInt64, MutUntrackedOrigin]](addr)[])
     else:
-        return Int(Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=addr)[])
+        return Int(ptr_at[Pointer[UInt32, MutUntrackedOrigin]](addr)[])
 
 
 def _static_word(i: Int) -> Int:
-    return Int(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_block() + 8 * i)[])
+    return Int(ptr_at[Pointer[UInt64, MutUntrackedOrigin]](_block() + 8 * i)[])
 
 
 def _owned(p: Int) -> Bool:
@@ -112,7 +113,7 @@ def _c_string(s: String) -> Int:
     var p = external_call["malloc", Int](n + 1)
     if p == 0:
         return _static_word(3)
-    var dst = _U8(unsafe_from_address=p)
+    var dst = ptr_at[_U8](p)
     var src = s.unsafe_ptr()
     for i in range(n):
         dst[i] = src[i]
@@ -179,7 +180,7 @@ def _set_error(code: Int32, msg: String, hint: String = "") -> Int32:
 def _runtime_init() -> _OPQ:
     # a Mojo library loaded by a host process has no async runtime until one is pinned (docs/lessons.md, 2026-09-29)
     _ = external_call["KGEN_CompilerRT_AsyncRT_GetOrCreateCPUDevice", Int]()
-    return _OPQ(Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=1))
+    return _OPQ(ptr_at[Pointer[NoneType, MutUntrackedOrigin]](1))
 
 
 def _runtime():
@@ -188,7 +189,7 @@ def _runtime():
 
 def _c_text(p: Int) -> String:
     """A NUL-terminated C string (UTF-8) as a String (copied)."""
-    return String(unsafe_from_utf8_ptr=UnsafePointer[UInt8, ImmutAnyOrigin](unsafe_from_address=p))
+    return String(unsafe_from_utf8_ptr=ptr_at[Pointer[UInt8, ImmutAnyOrigin]](p))
 
 
 # ---- handle boxes: a Mojo value on the heap, its address the C handle ----------------------------------------------
@@ -202,15 +203,15 @@ def _box[T: Movable & Deinitable](var v: T) -> Int:
 
 def _put_box[T: Movable & Deinitable](var v: T, out_handle: Int):
     """`_box(v)` written to the caller's `*out_handle`."""
-    _I64(unsafe_from_address=out_handle)[] = Int64(_box(v^))
+    ptr_at[_I64](out_handle)[] = Int64(_box(v^))
 
 
 def _free_box[T: Movable & Deinitable](h: Int):
     """Destroys and frees a boxed value (0 is a no-op, as C's free(NULL))."""
     if h == 0:
         return
-    var p = UnsafePointer[T, MutAnyOrigin](unsafe_from_address=h)
-    _ = p.take_pointee()
+    var p = ptr_at[Pointer[T, MutAnyOrigin]](h)
+    _ = p.unsafe_take_pointee()
     p.free()
 
 
@@ -226,7 +227,7 @@ def _copy_c_buf(text: String, dst: Int, dst_bytes: Int) -> Int:
     """Copies UTF-8 `text` + NUL into `dst` when `dst != 0` and `dst_bytes >= need`; returns bytes needed including NUL."""
     var need = text.byte_length() + 1
     if dst != 0 and dst_bytes >= need:
-        var o = _U8(unsafe_from_address=dst)
+        var o = ptr_at[_U8](dst)
         var s = text.unsafe_ptr()
         for i in range(need - 1):
             o[i] = s[i]
@@ -241,7 +242,7 @@ def _readable(path: String) -> Bool:
         return False
     try:
         var f = open(path, "r")
-        f.close()
+        f^.close()
         return True
     except:
         return False

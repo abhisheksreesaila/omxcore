@@ -50,6 +50,7 @@ file that cannot be read) removes what this export wrote, leaving `out` as it wa
 Errors carry their code (robot/errors.mojo `fail`, F-234): a refusal OMX_E_ARG, a file that could not be read or written OMX_E_IO, a
 dataset file the trust rule refuses OMX_E_FORMAT; the C binding maps by that code, never by the words.
 """
+from ..fdio import fd_of
 from std.os import listdir, makedirs, mkdir, rmdir, lstat
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
@@ -304,11 +305,12 @@ def check_out_folder(ds: LeRobotDataset, dest: String) raises -> String:
     var probe = o                                        # the deepest folder of `o` that exists, and what is below it
     var tail = String()
     while not exists(probe):
-        var slash = probe.rfind("/")
+        var slash = probe.rfind("/").or_else(-1)
         var part = String(probe[byte=slash + 1:]) if slash >= 0 else probe
         if part == "..":
             raise fail(OMX_E_ARG, "export: `" + o + "` has a `..` part below a folder that does not exist: refused")
-        tail = "/" + part + tail
+        var longer = "/" + part + tail
+        tail = longer^
         if slash < 0:
             probe = "."
         elif slash == 0:
@@ -337,7 +339,7 @@ def repo_name(root: String, folder: String) -> String:
     if n >= 3 and parts[n - 2] == "snapshots" and parts[n - 3].startswith("datasets--"):
         var id = String(parts[n - 3])
         var rest = String(id[byte=10:])
-        var cut = rest.find("--")
+        var cut = rest.find("--").or_else(-1)
         if cut > 0:
             return String(rest[byte=:cut]) + "/" + String(rest[byte=cut + 2:])
     return folder
@@ -381,7 +383,7 @@ def _open_input(ds: LeRobotDataset, path: String) raises -> FileHandle:
 def _check_input(ds: LeRobotDataset, path: String) raises:
     """`_open_input` without keeping the file: the input exists and the trust rule allows it."""
     var f = _open_input(ds, path)
-    close_quietly(f)
+    close_quietly(f^)
 
 
 def _read_input(ds: LeRobotDataset, path: String) raises -> String:
@@ -391,11 +393,11 @@ def _read_input(ds: LeRobotDataset, path: String) raises -> String:
     try:
         var g = open(rp, "r")
         var t = g.read()
-        g.close()
-        close_quietly(f)
+        g^.close()
+        close_quietly(f^)
         return t^
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise fail(OMX_E_IO, E_IO + "reading `" + path + "`: " + String(e))
 def _link_or_copy(ds: LeRobotDataset, src: String, dst: String) raises -> Bool:
     """`dst` (which must not exist) as a hard link to the very file the trust check opened for `src` (Linux: linkat of its
@@ -411,14 +413,14 @@ def _link_or_copy(ds: LeRobotDataset, src: String, dst: String) raises -> Bool:
         var real = realpath(src)                         # (no /proc: the real path the check resolved)
         rc = external_call["link", Int32](real.as_c_string_span().ptr(), d.as_c_string_span().ptr())
     if rc == 0:
-        close_quietly(f)
+        close_quietly(f^)
         return True
     try:
         _copy_new(rp, src, dst)
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise e^
-    close_quietly(f)
+    close_quietly(f^)
     return False
 
 
@@ -434,14 +436,14 @@ def _copy_new(src: String, name: String, dst: String) raises:
             var b = fin.read_bytes(COPY_CHUNK)
             if len(b) == 0:
                 break
-            var err = write_all(fout._get_raw_fd(), Int(b.unsafe_ptr()), len(b))     # F-231e: write_bytes aborted on a full disk
+            var err = write_all(fd_of(fout), Int(b.unsafe_ptr()), len(b))     # F-231e: write_bytes aborted on a full disk
             _ = b^                                       # (kept alive past the call: it takes only the address)
             if err != 0:
-                fin.close()
-                fout.close()
+                fin^.close()
+                fout^.close()
                 raise Error(errno_text(err))
-        fin.close()
-        fout.close()
+        fin^.close()
+        fout^.close()
         _check_new_file(tmp)
     except e:
         _unlink(tmp)
@@ -454,7 +456,7 @@ def _copy_new(src: String, name: String, dst: String) raises:
 
 
 def _parent(path: String) -> String:
-    var slash = path.rfind("/")
+    var slash = path.rfind("/").or_else(-1)
     return String(path[byte=:slash]) if slash > 0 else String(".")
 
 
@@ -465,8 +467,8 @@ def _write_new_text(path: String, text: String) raises:
     _fresh(tmp)
     try:
         var f = open(tmp, "w")
-        var err = write_all(f._get_raw_fd(), Int(text.unsafe_ptr()), text.byte_length())   # F-231e: f.write cut it silently
-        f.close()
+        var err = write_all(fd_of(f), Int(text.unsafe_ptr()), text.byte_length())   # F-231e: f.write cut it silently
+        f^.close()
         if err != 0:
             raise Error(errno_text(err))
         _check_new_file(tmp)
@@ -997,9 +999,9 @@ def _export(ds: LeRobotDataset, fr: SharedTable, pieces: List[_Piece], dest: Str
             try:
                 _copy_new(ds.trust.read_path(tf, tasks_src), tasks_src, stage + "/meta/tasks.parquet")
             except err:
-                close_quietly(tf)
+                close_quietly(tf^)
                 raise err^
-            close_quietly(tf)
+            close_quietly(tf^)
         else:
             var tk_out = Table()
             var tk_i = tk_out.add_column("task_index", INT)

@@ -16,11 +16,13 @@ Container layout (MCAP v0, magic `\\x89MCAP0\\r\\n` at byte 0 and `size - 8`):
     `sensor_msgs/JointState`, `sensor_msgs/Imu`, `geometry_msgs/Twist`, `geometry_msgs/TwistStamped`,
     `sensor_msgs/CompressedImage`, and `std_msgs/String`.
 """
+from ...fdio import fd_of
+from ...addr import ptr_at
 from std.collections import Dict
 from std.os import listdir
 from std.os.path import isdir, isfile, islink, realpath
 from std.time import perf_counter_ns
-from std.memory import Pointer, UnsafePointer
+from std.memory import Pointer
 from ...table import Table, SharedTable, INT, FLOAT, TEXT, VECTOR, VECTOR_MAX_DIM, TIMESTAMP, TS_UTC, F32_COLUMN, take_rows
 from ...asof import AsofSpec, asof_join, parse_asof_direction, ASOF_BACKWARD
 from ...codec import zstd_decompress
@@ -63,24 +65,24 @@ comptime _U8P = Pointer[UInt8, ImmutAnyOrigin]
 
 @always_inline
 def _b(addr: Int, ofs: Int) -> UInt8:
-    return _U8P(unsafe_from_address=addr + ofs)[]
+    return ptr_at[_U8P](addr + ofs)[]
 
 
 @always_inline
 def _u16_le(addr: Int, ofs: Int) -> Int:
-    var p = _U8P(unsafe_from_address=addr + ofs)
+    var p = ptr_at[_U8P](addr + ofs)
     return Int(p[0]) | (Int(p[1]) << 8)
 
 
 @always_inline
 def _u32_le(addr: Int, ofs: Int) -> UInt32:
-    var p = _U8P(unsafe_from_address=addr + ofs)
+    var p = ptr_at[_U8P](addr + ofs)
     return UInt32(p[0]) | (UInt32(p[1]) << 8) | (UInt32(p[2]) << 16) | (UInt32(p[3]) << 24)
 
 
 @always_inline
 def _u32_be(addr: Int, ofs: Int) -> UInt32:
-    var p = _U8P(unsafe_from_address=addr + ofs)
+    var p = ptr_at[_U8P](addr + ofs)
     return (UInt32(p[0]) << 24) | (UInt32(p[1]) << 16) | (UInt32(p[2]) << 8) | UInt32(p[3])
 
 
@@ -105,7 +107,7 @@ def _crc32(addr: Int, length: Int) -> UInt32:
             else:
                 c >>= 1
         table[i] = c
-    var p = _U8P(unsafe_from_address=addr)
+    var p = ptr_at[_U8P](addr)
     var crc = UInt32(0xFFFFFFFF)
     for i in range(length):
         crc = table[Int((crc ^ UInt32(p[i])) & 0xFF)] ^ (crc >> 8)
@@ -117,7 +119,7 @@ def _check_utf8_no_nul(addr: Int, ofs: Int, length: Int, what: String) raises ->
     """Validates UTF-8 with no NUL bytes over `[ofs, ofs + length)` and returns a `String`."""
     if length == 0:
         return String()
-    var p = _U8P(unsafe_from_address=addr + ofs)
+    var p = ptr_at[_U8P](addr + ofs)
     var i = 0
     while i < length:
         var b0 = Int(p[i])
@@ -168,7 +170,7 @@ def _mcap_str(addr: Int, mut pos: Int, end: Int, what: String) raises -> String:
 
 
 def _has_magic_at(addr: Int, ofs: Int) -> Bool:
-    var p = _U8P(unsafe_from_address=addr + ofs)
+    var p = ptr_at[_U8P](addr + ofs)
     return (p[0] == 0x89 and p[1] == 0x4D and p[2] == 0x43 and p[3] == 0x41 and
             p[4] == 0x50 and p[5] == 0x30 and p[6] == 0x0D and p[7] == 0x0A)
 
@@ -179,7 +181,7 @@ def _file_starts_with_mcap_magic(path: String) -> Bool:
     try:
         var f = open(path, "r")
         var b = f.read_bytes(8)
-        f.close()
+        f^.close()
         if len(b) < 8:
             return False
         return (b[0] == 0x89 and b[1] == 0x4D and b[2] == 0x43 and b[3] == 0x41 and
@@ -514,7 +516,7 @@ def _parse_chunk_index_rec(addr: Int, body: Int, end: Int, data_limit: Int, mut 
 def _check_magic_or_version(addr: Int, ofs: Int, path: String, where_name: String) raises:
     if _has_magic_at(addr, ofs):
         return
-    var p = _U8P(unsafe_from_address=addr + ofs)
+    var p = ptr_at[_U8P](addr + ofs)
     if p[0] == 0x89 and p[1] == 0x4D and p[2] == 0x43 and p[3] == 0x41 and p[4] == 0x50 and p[6] == 0x0D and p[7] == 0x0A:
         raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: MCAP spec major byte `" + String(Int(p[5])) + "` at " + where_name + " is not supported (MCAP v0 `0` only)")
     raise fail(OMX_E_FORMAT, "`" + path + "` is not a valid MCAP v0 file (bad " + where_name + " magic)")
@@ -1441,12 +1443,12 @@ def _read_bag_topics(trust: FileTrust, path: String, requested_topics: List[Stri
     if has_start and has_end and end_ns <= start_ns:
         raise fail(OMX_E_ARG, "`" + path + "`: end_ns (" + String(end_ns) + ") must be greater than start_ns (" + String(start_ns) + ")")
     var f = trust.open(path)
-    var fd = f._get_raw_fd()
+    var fd = fd_of(f)
     var size = 0
     try:
         size = file_seek(fd, 0, 2)
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise fail(OMX_E_IO, "couldn't size `" + path + "`: " + String(e))
     if size < 62:
         # Read small prefix so _read_summary_in_place gives the exact magic/truncation diagnosis without mmap(0)
@@ -1456,7 +1458,7 @@ def _read_bag_topics(trust: FileTrust, path: String, requested_topics: List[Stri
             small = f.read_bytes(size if size > 0 else 1)
         except:
             pass
-        close_quietly(f)
+        close_quietly(f^)
         var s_addr = Int(small.unsafe_ptr())
         try:
             _ = _read_summary_in_place(s_addr, len(small), path)
@@ -1470,9 +1472,9 @@ def _read_bag_topics(trust: FileTrust, path: String, requested_topics: List[Stri
     try:
         mapped = _Mapped(fd, 0, size, path)
     except e:
-        close_quietly(f)
+        close_quietly(f^)
         raise fail(OMX_E_IO, "couldn't map `" + path + "`: " + String(e))
-    close_quietly(f)
+    close_quietly(f^)
 
     var addr = mapped.data
     try:
@@ -1588,7 +1590,7 @@ def _parent_and_name(path: String) -> Tuple[String, String]:
     while p.byte_length() > 1 and p.endswith("/"):
         var cut = String(p[byte=:p.byte_length() - 1])
         p = cut
-    var s = p.rfind("/")
+    var s = p.rfind("/").or_else(-1)
     var folder = String(p[byte=:s]) if s > 0 else (String("/") if s == 0 else String("."))
     var name = String(p[byte=s + 1:]) if s >= 0 else p
     return (folder, name)

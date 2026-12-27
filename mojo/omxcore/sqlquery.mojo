@@ -168,10 +168,12 @@ def _commas(n: Int) -> String:
     var out = String()
     var k = 0
     for i in range(s.byte_length() - 1, -1, -1):
-        out = String(s[byte=i:i + 1]) + out
+        var longer = String(s[byte=i:i + 1]) + out
+        out = longer^
         k += 1
         if k % 3 == 0 and i > 0:
-            out = "," + out
+            var spaced = "," + out
+            out = spaced^
     return out
 
 
@@ -1926,7 +1928,8 @@ def try_inline[P: Planner](mut run: QueryRun, mut catalog: Catalog, mut st: SqlS
                 st.items[i].alias = real[pick[st.items[i].expr]]    # the column keeps the name the derived table gave it
                 st.items[i].has_alias = True
         elif not _has_aggregate(st, st.items[i].expr):
-            st.items[i].alias = st.render(st.items[i].expr)         # an expression keeps the name it had over the derived table
+            var shown = st.render(st.items[i].expr)
+            st.items[i].alias = shown^         # an expression keeps the name it had over the derived table
             st.items[i].has_alias = True
     var kcopy = k.where
     for n in range(before):
@@ -2092,10 +2095,10 @@ def sql_to_parquet_with[P: Planner](mut catalog: Catalog, text: String, path: St
             write_parquet(path, r.table, metadata, compression, row_group_rows, options.job)
             counter[0] = Int64(r.table.rows())
     except e:
-        counter.free()
+        counter.unsafe_free()
         raise e^
     r.rows_written = Int(counter[0])
-    counter.free()
+    counter.unsafe_free()
     return r^
 
 

@@ -71,7 +71,7 @@ def main() raises:
         for n in r.notes:
             if n.startswith("output:"):
                 streamed = True
-            var at = n.find(" runs spilled")
+            var at = n.find(" runs spilled").or_else(-1)
             if n.startswith("order: sorted") and at > 0:
                 var digits = String()
                 var j = at - 1
@@ -84,7 +84,7 @@ def main() raises:
         rows = r.table.rows()
         sum = checksum(r.table)
         for n in r.notes:
-            var at = n.find(" runs spilled")
+            var at = n.find(" runs spilled").or_else(-1)
             if n.startswith("order: sorted") and at > 0:
                 var digits = String()
                 var j = at - 1
