@@ -1,6 +1,7 @@
 """V1-006 packaging, licensing, wheel audit, and release-artifact checks for omxcore 1.0."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tomllib
@@ -59,6 +60,15 @@ def test_publish_workflow_is_manual_dispatch_only_and_uses_build_wheel():
     assert "kernels_aot" not in text
     assert "manylinux_2_35_x86_64" in text
     assert "macosx_15_0_arm64" in text
+
+
+def test_readme_links_work_on_pypi():
+    """PyPI shows README.md on its own page, where a relative link leads nowhere."""
+    text = (ROOT / "README.md").read_text()
+    links = re.findall(r"\]\(([^)\s]+)\)", text)
+    assert len(links) > 10 and [x for x in links if not x.startswith(("https://", "#"))] == []
+    for path in re.findall(r"github\.com/abhisheksreesaila/omxcore/(?:blob|tree)/main/([^)#\s]+)", text):
+        assert (ROOT / path).exists(), path
 
 
 def test_licence_gate_passes_here_and_refuses_older_or_edited_terms():
