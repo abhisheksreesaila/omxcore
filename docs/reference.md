@@ -96,7 +96,7 @@ Not there:
 
 ## Errors
 
-Every error is an `OmxError`. SQL errors name the line and column.
+Every error is an `omxcore.OmxError`, including those from `omxcore.robot`. SQL errors name the line and column.
 
 ```python
 try:
@@ -134,6 +134,22 @@ ds.decode(3, fps=5).shape           # -> (70, 3, 480, 640)
 | `loader(batch_size=32, ...)` | Training batches of frames, state and action |
 | `embed(model, fps=1)`, `search(like=3, k=5)` | Rank episodes by example, with a model you bring |
 | `export(folder, episodes=[...])` or `ranges=[(episode, start, end)]` | A new LeRobot v3 dataset |
+
+To join a table of your own to a dataset, give both to `omxcore.sql`:
+
+```python
+import pyarrow as pa
+
+labels = pa.table({"episode_index": [3, 31], "label": ["good", "bad"]})
+rows = omxcore.sql("""SELECT e.episode_index, e.length, l.label
+               FROM episodes e JOIN labels l ON e.episode_index = l.episode_index
+               ORDER BY e.episode_index""",
+            tables={"episodes": ds.episodes, "labels": labels})
+rows.fetchall()    # -> [(3, 416, 'good'), (31, 575, 'bad')]
+```
+
+A time outside the episode gives its first or last frame. An exported dataset numbers its episodes from 0 again, and keeps the
+source's video files whole (hard links when it can).
 
 Full examples in Python, C and the shell: [quick starts](https://omxlabs.tech/omxcore/robotics-quickstart.html). Writing a model, reader or
 decoder plugin: [plugins](https://omxlabs.tech/omxcore/robotics-plugins.html). [Limits and error codes](https://omxlabs.tech/omxcore/robotics-limits.html).

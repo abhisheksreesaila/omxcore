@@ -363,7 +363,7 @@ def python_exceptions() -> dict[str, str]:
     with that code, and the builtins it also is."""
     src = (ROOT / "python" / "omxcore" / "robot" / "errors.py").read_text()
     out = {}
-    for m in re.finditer(r'^class (\w+)\(OmxError, ([\w, ]+)\):\s*\n\s*"""(OMX_E_[A-Z_]+):', src, re.M):
+    for m in re.finditer(r'^class (\w+)\(OmxError, _core\.\1, ([\w, ]+)\):\s*\n\s*"""(OMX_E_[A-Z_]+):', src, re.M):
         out.setdefault(m.group(3), f"{m.group(1)} ({m.group(2)})")
     return out
 

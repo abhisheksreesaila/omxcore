@@ -33,6 +33,22 @@ def _run(code: str, env=None, args=(), timeout=300):
                           text=True, timeout=timeout)
 
 
+# ---- a value given as a vector: say where values go -----------------------------------------------------------------
+
+def test_a_string_parameter_says_values_go_in_the_query():
+    import omxcore
+    import pyarrow as pa
+    t = pa.table({"label": ["good", "bad"]})
+    q = "SELECT label FROM t WHERE label = ?"
+    with pytest.raises(omxcore.ArgError, match="vectors only.*not 'good'") as e:
+        omxcore.sql(q, tables={"t": t}, params=["good"])
+    assert "query text" in e.value.hint
+    from omxcore import robot
+    with pytest.raises(omxcore.ArgError, match="takes a vector only.*not 'good'") as e:
+        robot.sql(q, "good", tables={"t": t})
+    assert "query text" in e.value.hint
+
+
 # ---- the hierarchy -------------------------------------------------------------------------------------------------
 
 def test_one_class_per_status_each_also_its_builtin():
@@ -52,6 +68,12 @@ def test_one_class_per_status_each_also_its_builtin():
     b = E.from_status(-9, "too big", needed=100, available=40, max_frames=2)
     assert (b.needed, b.available, b.max_frames) == (100, 40, 2)
     assert E.from_status(-42, "odd").status == -42 and isinstance(E.from_status(-42, "odd"), E.InternalError)
+    # one `except omxcore.OmxError` (or omxcore.ArgError, ...) catches a robot error too
+    import omxcore
+    from omxcore import _errors as core
+    for status, (name, _) in want.items():
+        e = E.from_status(status, "m", "h")
+        assert isinstance(e, omxcore.OmxError) and isinstance(e, getattr(core, name)) and e.hint == "h"
     # the plugin errors keep the builtin each was before F-234
     assert isinstance(E.PluginNotFoundError("x"), ModuleNotFoundError) and isinstance(E.PluginContractError("x"), TypeError)
     # review: a budget refusal was a ValueError before F-234, and the Python reader's "not v3" one too
@@ -71,9 +93,13 @@ def test_old_names_still_work():
 
 
 def test_errors_module_is_light():
-    """robot/errors.py imports nothing (an exception handler must not pull in torch or the C library)."""
-    src = (ROOT / "python" / "omxcore" / "robot" / "errors.py").read_text()
-    assert re.findall(r"^(?:import|from)\s+(\S+)", src, flags=re.M) == ["__future__"]
+    """robot/errors.py imports only omxcore's own exceptions, which import nothing (an exception handler must not pull in
+    torch or the C library)."""
+    def imports(*path):
+        return re.findall(r"^\s*((?:import|from)\s.+?)\s*(?:#.*)?$", (ROOT / "python" / "omxcore").joinpath(*path).read_text(), flags=re.M)
+    future = "from __future__ import annotations"
+    assert imports("robot", "errors.py") == [future, "from .. import _errors as _core"]
+    assert imports("_errors.py") == [future]
     r = _run("import sys; import omxcore.robot.errors; print('torch' in sys.modules)")
     assert r.returncode == 0 and r.stdout.strip() == "False", r.stdout + r.stderr
 

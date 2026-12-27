@@ -18,6 +18,8 @@ The first release under the name omxcore: `pip install omxcore`. Everything belo
   21 October 2026 (`THIRD_PARTY_NOTICES.md`). `scripts/check_runtime_license.py` checks the licence before an upload.
 - **Built with Mojo 1.3 / MAX 26.8** (was 1.1 / 26.6). Mojo 1.3 can lose functions when it compiles a shared library in parallel pieces; ours is
   compiled in one, and `scripts/check_capi_symbols.py` now fails on a library with a missing function.
+- **One `except` for everything.** `omxcore.robot`'s errors are now also `omxcore`'s: `except omxcore.OmxError` catches both. A string given
+  as a `?` parameter now says that values go in the query text.
 - **[Get started](https://omxlabs.tech/omxcore/start.html), a new [Python reference](docs/reference.md), and
   [llms.txt](https://omxlabs.tech/omxcore/llms.txt) for AI agents.** Tests run every example in them.
 

@@ -40,8 +40,10 @@ Rules:
 - One quoted file path is one table. No globs and no folders.
 - Joins (also ASOF), CTEs, subqueries, window functions, CASE, HAVING and COUNT(DISTINCT x) work.
 - DECIMAL columns come back as Python Decimal, exactly.
-- `params=` is only for vectors, one per `?` in `dot(column, ?)`. Put ordinary values in the query text.
-- An error names the line, the column and usually the fix. Read it before changing the query.
+- `params=` is only for vectors, one per `?` in `dot(column, ?)`: `params=[[0.1, 0.9]]`. Put ordinary values in the query text.
+- `dot()` reads one table. To join its answer to something, put it in a CTE and join outside.
+- Every failure is an `omxcore.OmxError`, robot ones too. It names the line, the column and usually the fix. Read it before
+  changing the query.
 
 ## Robot datasets
 
@@ -54,12 +56,20 @@ Rules:
 `ds.episodes.column_names` and `ds.frames.column_names`. Quote names that hold a dot. List columns such as
 "observation.state" are vectors: read one element with `"observation.state"[1]` (counts from 1).
 
+To join your own table to a dataset, pass both to `omxcore.sql` (`ds.sql` takes only the query and its vectors):
+
+    omxcore.sql("SELECT e.episode_index, l.label FROM episodes e JOIN labels l ON e.episode_index = l.episode_index",
+                tables={"episodes": ds.episodes, "labels": df})
+
     ds.decode(3, [0.0, 0.5, 1.0])            # frames of episode 3 at those seconds: uint8 (n, 3, height, width)
     ds.decode(3, fps=5, camera="observation.images.top", device="cpu").numpy()
     ds.export("picked", episodes=[3, 5, 7])  # a new LeRobot v3 dataset; the folder must be new or empty
     ds.export("cuts", ranges=[(3, 1.0, 4.0)])# seconds 1 to 4 of episode 3, as one new episode
     for batch in ds.loader(batch_size=32):   # training batches: cameras, state and action
         ...
+
+A time outside the episode gives its first or last frame, not an error. An exported dataset numbers its episodes from 0
+again. It keeps the source's video files whole, as hard links when it can, so its folder can look as big as the source.
 
 Search by example needs vectors from a model. Any object with these members works:
 

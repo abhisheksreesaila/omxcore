@@ -978,6 +978,15 @@ def _prep_windows_args(deltas, by, time, columns, tolerance, direction, device):
     return ds, by_b, time_b, cols_b, c_cols, n_c, tol_s, c_dir, c_dev
 
 
+def _vectors(params) -> list[np.ndarray]:
+    """The `?` vectors as float32. A string is a value, not a vector: say where values go instead of numpy's cast error."""
+    for p in params or []:
+        if isinstance(p, (str, bytes)):
+            raise ArgError(f"a `?` takes a vector only, a list of numbers for dot(column, ?), not {p!r}",
+                           hint="put ordinary values in the query text")
+    return [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
+
+
 def sql_result(query: str, tables: dict | None = None, params=None, device: str | None = None) -> Result:
     """F-245 / F-249: run one SQL query over named tables (`Result`, `pyarrow.Table` / `RecordBatch` / `RecordBatchReader`, or
     any object with `__arrow_c_stream__`) and/or Parquet / CSV / TSV files named directly in FROM / JOIN (`omx_sql` / `omx_sql_device`)."""
@@ -990,7 +999,7 @@ def sql_result(query: str, tables: dict | None = None, params=None, device: str 
     if tables is not None and not hasattr(tables, "items"):
         raise ArgError(f"tables must be a dict mapping table names to Arrow tables or Results, got {type(tables).__name__}")
     c_dev = _c_device(device)
-    ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
+    ps = _vectors(params)
     flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
     lens = np.array([p.size for p in ps], np.int64)
     owned: list[Result] = []
@@ -1271,7 +1280,7 @@ class Dataset(_Handle):
     def result(self, query: str, params=None, device: str | None = None) -> Result:
         L = lib()
         c_dev = _c_device(device)
-        ps = [np.ascontiguousarray(p, dtype=np.float32).reshape(-1) for p in (params or [])]
+        ps = _vectors(params)
         flat = np.concatenate(ps) if ps else np.empty(0, np.float32)
         lens = np.array([p.size for p in ps], np.int64)
         r = C.c_void_p()

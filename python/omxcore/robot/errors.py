@@ -16,12 +16,14 @@ Each class is also the builtin a caller would catch without knowing this module 
 """
 from __future__ import annotations
 
+from .. import _errors as _core          # each class is also omxcore's own: `except omxcore.OmxError` catches robot errors too
+
 STATUS = {0: "OMX_OK", -1: "OMX_E_ARG", -2: "OMX_E_HANDLE", -3: "OMX_E_STATE", -4: "OMX_E_NO_GPU", -5: "OMX_E_IO",
           -6: "OMX_E_FORMAT", -7: "OMX_E_UNSUPPORTED", -8: "OMX_E_FAILED", -9: "OMX_E_BUDGET", -10: "OMX_E_MISMATCH",
           -11: "OMX_E_PLUGIN"}
 
 
-class OmxError(Exception):
+class OmxError(_core.OmxError):
     """Every engine failure. `.status` the C status (negative), `.code` its name, `.message` without the code, `.hint` the
     fix when it is obvious ("" otherwise).
 
@@ -43,7 +45,7 @@ class OmxError(Exception):
         self.hint = hint or ""
         if status is not None:
             self.status = int(status)
-        super().__init__(self.message)
+        super().__init__(self.message, hint=self.hint, status=status)
 
     @property
     def code(self) -> str:
@@ -58,7 +60,7 @@ class OmxError(Exception):
         return {"error": {"code": self.code, "message": self.message, "hint": self.hint}}
 
 
-class ArgError(OmxError, ValueError):
+class ArgError(OmxError, _core.ArgError, ValueError):
     """OMX_E_ARG: a bad argument (a range, a size, NULL data, a NaN, a time past the end, SQL the engine refuses).
 
     >>> robot.MomentIndex()
@@ -70,7 +72,7 @@ class ArgError(OmxError, ValueError):
     status = -1
 
 
-class ClosedError(OmxError, ValueError):
+class ClosedError(OmxError, _core.ClosedError, ValueError):
     """OMX_E_HANDLE: a method of a closed object (Python never passes NULL otherwise).
 
     >>> idx = robot.MomentIndex(dim=4)
@@ -82,7 +84,7 @@ class ClosedError(OmxError, ValueError):
     status = -2
 
 
-class StateError(OmxError, RuntimeError):
+class StateError(OmxError, _core.StateError, RuntimeError):
     """OMX_E_STATE: the object is not ready for the call (an index not built, not on the GPU).
 
     >>> try:
@@ -104,7 +106,7 @@ class NoIndexError(StateError):
     """
 
 
-class NoGPUError(OmxError, RuntimeError):
+class NoGPUError(OmxError, _core.NoGPUError, RuntimeError):
     """OMX_E_NO_GPU: a GPU or NVDEC was asked for and this machine (or build) has none.
 
     Raised by `ds.decode(..., device="cuda")` on a machine without a GPU (the hint names the CPU decoder plugin):
@@ -116,7 +118,7 @@ class NoGPUError(OmxError, RuntimeError):
     status = -4
 
 
-class FileError(OmxError, FileNotFoundError):
+class FileError(OmxError, _core.FileError, FileNotFoundError):
     """OMX_E_IO: a file or folder is missing or unreadable.
 
     >>> robot.open("/no/such/folder")
@@ -126,7 +128,7 @@ class FileError(OmxError, FileNotFoundError):
     status = -5
 
 
-class FormatError(OmxError, ValueError):
+class FormatError(OmxError, _core.FormatError, ValueError):
     """OMX_E_FORMAT: a malformed or truncated file (MP4, JSON, Parquet), an inconsistent dataset.
 
     >>> import os
@@ -138,7 +140,7 @@ class FormatError(OmxError, ValueError):
     status = -6
 
 
-class UnsupportedError(OmxError, NotImplementedError):
+class UnsupportedError(OmxError, _core.UnsupportedError, NotImplementedError):
     """OMX_E_UNSUPPORTED: valid input the engine does not handle yet (a codec other than AV1, LeRobot before v3).
 
     >>> robot.open("lerobot/svla_so100_pickplace", device="cuda:1")
@@ -161,7 +163,7 @@ class VersionError(UnsupportedError, ValueError):
     """
 
 
-class InternalError(OmxError, RuntimeError):
+class InternalError(OmxError, _core.InternalError, RuntimeError):
     """OMX_E_FAILED: the engine raised past its checks; the message says why.
 
     >>> e = robot.InternalError("out of memory for the dictionaries")
@@ -171,7 +173,7 @@ class InternalError(OmxError, RuntimeError):
     status = -8
 
 
-class BudgetError(OmxError, MemoryError, ValueError):
+class BudgetError(OmxError, _core.BudgetError, MemoryError, ValueError):
     """OMX_E_BUDGET: the call does not fit the GPU memory that can be used now (also the ValueError it was before F-234). `.needed` / `.available` bytes and
     `.max_frames` (how many frames of this size one call can surely ask for; 0 when not even one fits), -1 when unknown.
 
@@ -189,7 +191,7 @@ class BudgetError(OmxError, MemoryError, ValueError):
         self.needed, self.available, self.max_frames = int(needed), int(available), int(max_frames)
 
 
-class EmbedderMismatch(OmxError, ValueError):
+class EmbedderMismatch(OmxError, _core.EmbedderMismatch, ValueError):
     """OMX_E_MISMATCH: an embedder other than the one an index records, or vectors of another width.
 
     >>> robot.MomentIndex(dim=4).search(vector=[1.0, 0.0, 0.0], k=1)
@@ -199,7 +201,7 @@ class EmbedderMismatch(OmxError, ValueError):
     status = -10
 
 
-class PluginError(OmxError, LookupError):
+class PluginError(OmxError, _core.PluginError, LookupError):
     """OMX_E_PLUGIN: a plugin not found, of another ABI, or breaking its contract.
 
     >>> try:

@@ -504,6 +504,9 @@ def _encode_params(params: Sequence[Sequence[float]] | None):
     flat: list[float] = []
     lens: list[int] = []
     for vec in params:
+        if isinstance(vec, (str, bytes)) or not hasattr(vec, "__iter__"):
+            raise ArgError(f"params= takes vectors only, one list of numbers for each `?` in dot(column, ?), not {vec!r}",
+                           hint="put ordinary values in the query text")
         v = [float(x) for x in vec]
         lens.append(len(v))
         flat.extend(v)

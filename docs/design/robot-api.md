@@ -169,7 +169,7 @@ Every public function and class has type hints, a docstring with one example, an
 
 | C status | Python exception | also a | raised for |
 | --- | --- | --- | --- |
-| (base) | `OmxError` (`.status`, `.code` e.g. `"OMX_E_ARG"`, `.message`, `.hint`) | `Exception` | every engine failure |
+| (base) | `OmxError` (`.status`, `.code` e.g. `"OMX_E_ARG"`, `.message`, `.hint`) | `omxcore.OmxError` (and each class below also its namesake in `omxcore`) | every engine failure |
 | `OMX_E_ARG` -1 | `ArgError` | `ValueError` | bad ranges, sizes, SQL the engine refuses, times past the end |
 | `OMX_E_HANDLE` -2 | `ClosedError` | `ValueError` | a closed object (Python never passes NULL otherwise) |
 | `OMX_E_STATE` -3 | `StateError`; `NoIndexError(StateError)` | `RuntimeError` | not built, no index attached |
