@@ -2858,6 +2858,10 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 Needs: - · Touches: mojo/omxcore/kernels/_fpenv.mojo (`core_count`)
 - [ ] on a free Colab machine more than one processor is busy and no query is slower than before; a computer with two or more cores is unchanged
 
+## F-303 EXISTS (SELECT * ...) names no columns [todo, after 1.0.1] (found 2026-12-29 by F-293's builder)
+On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), because the `*` inside EXISTS counts as all of them. It means none.
+- [ ] those three read only the columns their conditions name, with the same answers
+
 ## F-301 leftovers of F-300's review [todo, after 1.0.1] (all older than F-300; errors or a last digit, no wild numbers)
 - [ ] a cast that fails in a branch no row takes raises when a total passes int64 (`CASE WHEN g = 2 THEN CAST(SUM(b) AS INTEGER) ELSE AVG(f) END`): the 128-bit stage evaluates every branch
 - [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
