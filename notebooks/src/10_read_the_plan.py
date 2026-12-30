@@ -25,7 +25,7 @@ db.register("zones", "zones.csv")            # 265 neighbourhoods
 
 def plan(question):
     for (line,) in db.sql("EXPLAIN " + question).fetchall():
-        print(line[:150])
+        print(line if len(line) < 150 else line[:100] + " ... " + line[-40:])      # a long line loses its middle
 
 # %% [markdown]
 # ## `EXPLAIN`: show me, don't run it

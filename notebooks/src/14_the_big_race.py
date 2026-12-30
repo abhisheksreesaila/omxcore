@@ -143,6 +143,12 @@ large.plot.barh(title="9.5 million rides: milliseconds, shorter is faster", logx
 #
 # ## What to make of it
 #
-# WHAT_TO_MAKE
+# When we ran it on Colab's free T4 machine:
 #
-# These are times for a small rented computer with one CPU core. On a computer with many cores, the four CPU ways get much closer to the GPU. **Your own data and your own computer are the only race that counts**: put your question in the list above and run it.
+# - **Small table:** pandas, Polars and omxcore's CPU side share the wins. The GPU wins nothing.
+# - **Large table:** the GPU wins four of the five. DuckDB is quickest at the ten biggest tips.
+# - **Large table, without the GPU:** DuckDB is quickest at three questions, Polars at one, omxcore at one.
+#
+# Two things to keep in mind. The GPU had its table before the clock started; [the trip there](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/13_to_the_gpu_and_back.ipynb) costs time too. And this is a small rented computer with one CPU core. With more cores, the four that use the CPU get closer to the GPU, except pandas, which mostly uses one.
+#
+# **Your own data on your own computer is the race that counts.** Put your question in the list above and run it.
