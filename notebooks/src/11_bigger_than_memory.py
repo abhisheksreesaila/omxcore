@@ -59,7 +59,7 @@ answer.to_pandas()
 #
 # ## How much memory did that save?
 #
-# Let's measure. Each way gets a fresh program, which reports the most memory it used for the job.
+# Let's measure. Each way gets a fresh program, which reports the most memory it used for the job. (It asks Linux for that number, as on Colab. On a Mac this box won't run.)
 
 # %%
 import subprocess, sys
@@ -95,7 +95,7 @@ for questions in (1, 50):
 # ## What you learned
 #
 # - `omxcore.scan_parquet(file)` opens a Parquet file of any size at once and reads it in pieces. (Only Parquet: a CSV file is always loaded.)
-# - Use it when the file is big, or you have only a question or two. The **answer** still has to fit: a million groups are a million rows in memory.
+# - Use it when the file is big, or you have only a question or two. What still has to fit: the pieces being worked on, and the **answer**. A million groups are a million rows in memory.
 # - Load the file when it fits and you'll ask a lot. `db.register("rides", "file.parquet")` decides for you: it scans a Parquet file that is bigger, on disk, than a quarter of your memory, and loads a smaller one.
 #
 # **Your turn:** change `(1, 50)` to `(1, 5, 20, 50)`. After about how many questions does loading start to pay?

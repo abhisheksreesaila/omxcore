@@ -252,7 +252,9 @@ def test_lesson_12(tmp_path):
 def test_lesson_13(tmp_path):
     _gpu()
     n, said, _ = _run("13_to_the_gpu_and_back", tmp_path, (
-        "print('BIG', db.sql('SELECT PULocationID, tip, COUNT(*) AS n FROM rides GROUP BY PULocationID, tip').rows)",), TAXI)
+        "print('BIG', db.sql('SELECT PULocationID, tip, COUNT(*) AS n FROM rides GROUP BY PULocationID, tip').rows)",
+        "Path('s.py').write_text(\"import omxcore\\nr = omxcore.scan_parquet('rides.parquet').pin()\\ndb = omxcore.connect()\\ndb.register('rides', r)\\nprint('SCAN', r.is_resident, db.sql('SELECT SUM(tip) AS t FROM rides', device='gpu').device)\")\n"
+        "print(subprocess.run([sys.executable, 's.py'], env={**os.environ, 'MXFRAME_GPU_MEM_BUDGET': '20M'}, capture_output=True, text=True, check=True).stdout)"), TAXI)
     trip = _output(said, "went over")
     assert "2,964,624 rows" in trip and "came back:  5 rows, worked out on the GPU" in trip
     each, there = (float(re.search(w + r" +([\d.]+) ms", _output(said, "GPU, copied"))[1]) for w in ("each question:", "already there:"))
@@ -262,6 +264,7 @@ def test_lesson_13(tmp_path):
     real, small = _output(said, "stays on the GPU").splitlines()
     assert "GPU: True | worked out on the GPU" in real and "GPU: False | worked out on the GPU" in small and real.split("|")[-1] == small.split("|")[-1]
     assert int(_output(said, "BIG").split()[1]) > 10_000
+    assert "SCAN False cpu" in _output(said, "SCAN")                                   # a file too big for the GPU is read on the CPU
 
 
 def test_lesson_14(tmp_path):

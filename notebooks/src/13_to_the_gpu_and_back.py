@@ -85,7 +85,7 @@ print("unpinned:", db.is_pinned("loose"), db.sql(loose).device)
 # %% [markdown]
 # ## From a file straight to the GPU
 #
-# `scan_parquet` opens a file without loading it. Pin that, and the file goes to the GPU piece by piece, without ever sitting in the computer's memory as a whole.
+# `scan_parquet` opens a file without loading it. Pin that, and the file goes to the GPU piece by piece, without ever sitting in the computer's memory as a whole. It has to fit on the GPU, though: if it doesn't, omxcore reads the file on the CPU instead.
 
 # %%
 from_file = omxcore.scan_parquet("rides.parquet").pin()
@@ -121,7 +121,7 @@ for size in ("the real size", "20M"):
 #
 # - The trip over is the expensive part. The answer coming back is tiny.
 # - `pin` a table you'll ask again, `unpin` it to make room.
-# - A file can go straight to the GPU, piece by piece: `scan_parquet(file).pin()`.
-# - A table too big for the GPU still works, in slices, but pays for the trip each time.
+# - A file that fits on the GPU can go straight there, piece by piece: `scan_parquet(file).pin()`.
+# - A table in memory that is too big for the GPU still works, in slices, but pays for the trip each time.
 #
 # **Your turn:** ask a question with a **big** answer: `SELECT PULocationID, tip, COUNT(*) AS n FROM rides GROUP BY PULocationID, tip`. How many rows come back now?
