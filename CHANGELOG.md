@@ -20,8 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 - **Wrong numbers after GROUP BY (F-300).** A `CASE`, `COALESCE` or `IS DISTINCT FROM` over aggregates that mixed a whole number or DECIMAL with a DOUBLE could
-  return nonsense: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3, and `CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END` was wrong too. 1.0.0 and
-  earlier versions have this. Run such queries again.
+  return nonsense: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3, and `CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END` was wrong too. 1.0.0 has
+  this. Run such queries again.
 
 ## [1.0.0] · 2026-12-27
 
