@@ -5,7 +5,7 @@
 
 A source is plain Python: `# %% [markdown]` starts a text cell (its lines are comments), `# %%` a code cell. `#! ` in a code cell is a
 notebook-only line (`#! %pip install omxcore`). The outputs saved in an .ipynb come from a run on Colab (scripts/colab_notebook.sh) and
-are kept as long as the cells stay the same.
+are kept as long as the code stays the same.
 """
 import re
 import sys
@@ -42,6 +42,15 @@ def same_cells(a, b) -> bool:
     return [(c.cell_type, c.source) for c in a.cells] == [(c.cell_type, c.source) for c in b.cells]
 
 
+def keep_outputs(old, new):
+    """The saved outputs stay when only the words around the code changed."""
+    was, now = ([c for c in nb.cells if c.cell_type == "code"] for nb in (old, new))
+    if [c.source for c in was] == [c.source for c in now]:
+        for a, b in zip(was, now):
+            b.outputs, b.execution_count = a.outputs, a.execution_count
+        new.metadata = old.metadata
+
+
 def main() -> int:
     stale = []
     for src in sorted((ROOT / "src").glob("*.py")):
@@ -50,6 +59,8 @@ def main() -> int:
             continue
         stale.append(out.name)
         if "--check" not in sys.argv:
+            if out.exists():
+                keep_outputs(nbformat.read(out, 4), nb)
             nbformat.write(nb, out)
             print("wrote", out.name)
     if "--check" in sys.argv and stale:

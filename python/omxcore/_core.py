@@ -309,7 +309,7 @@ class Table(_Handle):
             import polars as pl
         except ImportError as exc:
             raise ImportError("to_polars() requires polars (install polars)") from exc
-        return pl.from_arrow(self)
+        return pl.DataFrame(self)      # not from_arrow: Polars 2 reads an object that also has `__arrow_c_array__` as one struct column
 
     def to_pandas(self) -> Any:
         return self.to_arrow().to_pandas()

@@ -26,7 +26,7 @@ def test_pages_show_the_files_and_link_the_lessons():
             shown += 1
     assert shown == 4
     links = [u for p in [*(SITE / page for page in PAGES), ROOT / "README.md"] for u in re.findall(r"https://colab\.research[^\s\")]+", p.read_text())]
-    assert len(links) == 9
+    assert len(links) == 31      # nine for lessons 1 to 3, and each small lesson from the Learn page and the README
     for u in links:
         repo = "https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/"
         assert u.startswith(repo) and (ROOT / u.removeprefix(repo)).is_file(), u

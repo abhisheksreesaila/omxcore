@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <link rel="icon" href="favicon-core.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Learn omxcore: three lessons in your browser, from nothing</title>
-<meta name="description" content="Three short lessons that run in your browser on Google’s free computers. Ask three million taxi rides a question, find out why the answer came so fast, then meet the GPU.">
+<title>Learn omxcore: short lessons in your browser, from nothing</title>
+<meta name="description" content="Three short lessons that run in your browser on Google’s free computers. Ask three million taxi rides a question, find out why the answer came so fast, then meet the GPU. After them, eleven small ones by topic.">
 <link rel="stylesheet" href="omxqua/src/fonts.css">
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
@@ -27,7 +27,7 @@
 
   <span class="kick">omxcore · learn</span>
   <h1>Learn it by playing, <span class="tone2">starting from nothing</span></h1>
-  <p class="lede">Three short lessons about real New York taxi rides. Each one is a page of code you can run and change. They run on Google’s computers for free, so there’s nothing to install, and Windows is fine.</p>
+  <p class="lede">Start with three short lessons about real New York taxi rides, then pick from eleven smaller ones. Each is a page of code you can run and change. They run on Google’s computers for free, so there’s nothing to install, and Windows is fine.</p>
   <div class="read"><b>How a lesson works</b>It opens in Google Colab, a page of text and boxes of code. Sign in with a free Google account, then press the ▶ beside each box, from top to bottom. Google first warns that the page isn’t its own: choose “Run anyway”. Nothing you change can break it.</div>
 
   <ol class="steps">
@@ -38,6 +38,32 @@
   <li><span class="no" aria-hidden="true">3</span><div><h2>Meet the GPU</h2><p>Give the same questions to a graphics card. See where it helps, where it doesn’t, and what happens as the data grows to 20 million rides.</p><p class="meta">8 minutes · a free GPU from Google; the lesson shows how to switch it on</p></div>
     <div class="go"><a data-press class="btn" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/03_meet_the_gpu.ipynb">Open in Colab</a><a href="learn-exact-numbers.html">Why exact numbers?</a></div></li>
   </ol>
+
+  <h2>Then pick what you need</h2>
+  <p>Eleven smaller lessons, about five minutes each. Take them in any order. Each opens in Colab; the last three want the free GPU, and show how to switch it on.</p>
+  <h3>Data in, answers out</h3>
+  <table class="tbl ideas"><tbody>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/04_bring_your_data.ipynb">Bring your data</a></td><td>CSV, Parquet, pandas, Polars, NumPy, DuckDB, JSON, a whole folder, Hugging Face: one step for each.</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/05_take_your_answer.ipynb">Take your answer with you</a></td><td>Into Python, pandas, Polars, NumPy, PyTorch, DuckDB or a file.</td></tr>
+  </tbody></table>
+  <h3>Ask better questions (SQL)</h3>
+  <table class="tbl ideas"><tbody>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/06_sql_basics.ipynb">SQL in seven small steps</a></td><td>Pick, filter, sort and group, on six rows you can check by eye.</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/07_joining_tables.ipynb">Put two tables together</a></td><td>The five kinds of join, and the mistake that counts everything twice.</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/08_windows_and_steps.ipynb">Running totals, ranks and steps</a></td><td>How much so far? Which day was best? How much more than yesterday?</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/09_dates_text_money.ipynb">Dates, text and exact money</a></td><td>A page to copy from.</td></tr>
+  </tbody></table>
+  <h3>Look inside</h3>
+  <table class="tbl ideas"><tbody>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/10_read_the_plan.ipynb">Read the plan</a></td><td>See how omxcore decides to find your answer, before it starts.</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/11_bigger_than_memory.ipynb">Files bigger than your memory</a></td><td>Read ten million rides piece by piece, and measure the memory you save.</td></tr>
+  </tbody></table>
+  <h3>With a GPU</h3>
+  <table class="tbl ideas"><tbody>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/12_auto_mode.ipynb">Let omxcore choose the chip</a></td><td>When it picks the CPU, when the GPU, and the reason it gives.</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/13_to_the_gpu_and_back.ipynb">To the GPU and back</a></td><td>Follow a table on its trip. What if the GPU is too small?</td></tr>
+    <tr><td><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/14_the_big_race.ipynb">The big race</a></td><td>pandas, Polars, DuckDB and omxcore: five questions, three sizes, every loss shown.</td></tr>
+  </tbody></table>
 
   <h2>What lesson 3 builds up to</h2>
   <p>One question, “how many rides and how much money for every route?”, asked of 20 million rides on a free Colab machine: twice on its ordinary chip, the CPU, then on the graphics card Google lends you. DuckDB is a popular, very quick free tool for questions like this.</p>

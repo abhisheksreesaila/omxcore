@@ -15,6 +15,8 @@ CACHE = Path.home() / ".cache" / "omxcore-learn"      # the city's files, so a t
 FILES = {"taxi.parquet": "yellow_tripdata_2024-01.parquet", "zones.csv": "taxi_zone_lookup.csv"}
 MONTHS = {f"taxi_{m:02}.parquet": f"yellow_tripdata_2024-{m:02}.parquet" for m in range(1, 7)}      # lesson 3's
 NAMES = sorted(p.stem for p in (NB / "src").glob("*.py"))
+TAXI = {"taxi.parquet": "yellow_tripdata_2024-01.parquet"}
+QUARTER = {k: v for k, v in MONTHS.items() if k < "taxi_04"}
 
 
 def test_notebooks_are_built_from_their_sources():
@@ -35,6 +37,7 @@ def _run(name, folder, extra=(), files=FILES):
         c.source = re.sub(r"^%pip .*(?:\n|$)", "", c.source, flags=re.M)      # the local build, not PyPI's
     NotebookClient(nb, timeout=120, resources={"metadata": {"path": str(folder)}}).execute()
     said = ["".join(str(o.get("text", "")) + str(o.get("data", {}).get("text/plain", "")) for o in c.outputs) for c in nb.cells if c.cell_type == "code"]
+    assert n > len(extra) and not [o for c in nb.cells for o in c.get("outputs", []) if o.get("name") == "stderr" and "Warning" in o.text and "IProgress" not in o.text]
     charts = sum("image/png" in o.get("data", {}) for c in nb.cells if c.cell_type == "code" for o in c.outputs)
     return n, said, charts
 
@@ -105,3 +108,153 @@ def test_lesson_3(tmp_path):
     duck, cpu, gpu = ms[0::3], ms[1::3], ms[2::3]
     assert len(ms) == 9 and all(g < min(d, c) for d, c, g in zip(duck, cpu, gpu)), ms
     assert cpu[2] - gpu[2] > cpu[0] - gpu[0]      # the more rides, the wider the gap (the ends: a busy machine shuffles the middle)
+
+
+@pytest.mark.parametrize("name", [n for n in NAMES if n >= "04"])
+def test_small_lessons_stay_small(name):
+    """docs/goals/lessons/GOAL.md: at most 14 cells and 90 lines of code, a Colab button, an install line that asks for a version that has it all, and something to try."""
+    nb = nbformat.read(NB / f"{name}.ipynb", 4)
+    code = [line for c in nb.cells if c.cell_type == "code" for line in c.source.splitlines() if line.strip()]
+    text = "\n".join(c.source for c in nb.cells if c.cell_type == "markdown")
+    assert len(nb.cells) <= 14 and len(code) <= 90, (len(nb.cells), len(code))
+    assert "colab-badge" in nb.cells[0].source and '%pip install -q "omxcore>=1.0.1"' in code[0]
+    assert "Your turn" in text or "Your own data" in text
+    assert "WHAT_TO" not in text and "TODO" not in text
+
+
+def test_lesson_4(tmp_path):
+    """Every kind of source gives the same three cities; the flowers arrive from Hugging Face; a nested column is refused by name and flatten() helps."""
+    n, said, _ = _run("04_bring_your_data", tmp_path, ("print('IRIS', db.sql('SELECT COUNT(*) AS n FROM iris').fetchall())",), {})
+    six, files = _output(said, "SQLite"), _output(said, "a folder")
+    assert six.count("[(3, 17500)]") == 6 and files.count("[(3, 17500)]") == 4
+    assert "[(150,)]" in _output(said, "IRIS") and _output(said, "Species").count(" 50 ") == 3
+    assert "column `place`" in _output(said, "Norway")
+
+
+def test_lesson_5(tmp_path):
+    n, said, _ = _run("05_take_your_answer", tmp_path, (
+        "print('KINDS', type(in_pandas).__name__, type(in_polars).__name__, in_polars.shape, type(in_arrow).__name__, in_arrow.shape)",
+        "print('FEW', db.sql('SELECT item FROM by_item WHERE cups < 5').fetchall())"), {})
+    assert "coffee sold 7 cups for 22.40" in _output(said, "coffee sold") and "Decimal('22.40')" in _output(said, "coffee sold")
+    assert "KINDS DataFrame DataFrame (3, 3) Table (3, 3)" in _output(said, "KINDS")
+    assert "float64 (5, 2)" in _output(said, "float64")
+    assert _output(said, "item,cups,money").rstrip().endswith("True")
+    assert _output(said, "DuckDB:").count("[('coffee',), ('tea',)]") == 2
+    assert "[('cocoa',)]" in _output(said, "FEW")
+
+
+def test_lesson_6(tmp_path):
+    n, said, _ = _run("06_sql_basics", tmp_path, (
+        "print('SPENT', omxcore.sql(\"SELECT customer, SUM(qty * price) AS spent FROM 'orders.csv' WHERE customer IS NOT NULL GROUP BY customer ORDER BY spent DESC LIMIT 1\").fetchall())",
+        "print('TOP', omxcore.sql(\"SELECT id FROM 'orders.csv' ORDER BY qty * price DESC LIMIT 1\").fetchall(), 'PILES', omxcore.sql(\"SELECT item FROM 'orders.csv' GROUP BY item HAVING COUNT(*) > 1 ORDER BY item\").fetchall())"), {})
+    assert "('Bo', Decimal('42.00'))" in _output(said, "SPENT") and "Bo, with 42" in (NB / "src" / "06_sql_basics.py").read_text()
+    assert "[(6,)]" in _output(said, "TOP") and "[('mug',), ('tea',)]" in _output(said, "PILES")      # the teapot is gone
+    nulls = _output(said, "= NULL finds")
+    assert "= NULL finds  0 rows" in nulls and "IS NULL finds 1 row" in nulls and nulls.count("someone") == 1
+
+
+def test_lesson_7(tmp_path):
+    n, said, _ = _run("07_joining_tables", tmp_path, (
+        "db.register('early', pd.DataFrame({'at': clock('08:00', '09:01'), 'pieces': [9, 1]}))",
+        "print('EARLY', db.sql('SELECT pieces, price FROM early ASOF JOIN prices ON early.at >= prices.since').fetchall())",
+        "print('ASOF', db.sql('SELECT price FROM sales ASOF JOIN prices ON sales.at >= prices.since ORDER BY at').fetchall())",
+        "for kind in ('RIGHT', 'FULL'):\n    try: db.sql(f'SELECT id FROM orders {kind} JOIN customers ON customer = name'); print('NOW WORKS')\n    except omxcore.OmxError as e: print('REFUSED', e)"), {})
+    inner, left = [s for s in said if "town" in s and "paid" in s][:2]
+    assert "Cy" not in inner and "Cy" in left and "Dee" not in left
+    ordered = _output(said, "Never ordered")
+    assert "[('Ana',), ('Bo',)]" in ordered and "[('Dee',)]" in ordered
+    twice = _output(said, "before:")
+    assert "before: [(39,)]" in twice and "after:  [(56,)]" in twice
+    assert "[(1, 100)]" in _output(said, "EARLY")                                      # a sale before the first price disappears
+    assert "[(100,), (101,), (99,)]" in _output(said, "ASOF")
+    assert sum("REFUSED" in s and "not supported" in s for s in said) == 1 and not any("NOW WORKS" in s for s in said)
+
+
+def test_lesson_8(tmp_path):
+    n, said, charts = _run("08_windows_and_steps", tmp_path, (
+        "print('RUN', db.sql('SELECT SUM(money) OVER (PARTITION BY shop ORDER BY day) AS s FROM sales ORDER BY shop, day').fetchall())",
+        "print('BEST', db.sql('SELECT shop, day FROM sales QUALIFY ROW_NUMBER() OVER (PARTITION BY shop ORDER BY money DESC) = 1 ORDER BY shop').fetchall())",
+        "print('DIPS', days.set_index('day').rides.groupby(lambda d: d.dayofweek).mean().sort_values().index[:2].tolist(), len(days))"), TAXI)
+    assert charts == 1 and "[(10,), (40,), (60,), (40,), (60,), (120,)]" in _output(said, "RUN")
+    assert "[('North', 2), ('South', 3)]" in _output(said, "BEST")
+    assert "DIPS [0, 6] 31" in _output(said, "DIPS") or "DIPS [6, 0] 31" in _output(said, "DIPS")      # Mondays and Sundays are the quiet days
+    assert re.search(r"0 +3 +80", next(s for s in said if "money" in s and "shop" not in s))            # only day 3 beat the average
+
+
+def test_lesson_9(tmp_path):
+    """And the CSV trap it warns of: when that is fixed, the warnings in lessons 4 and 9 go."""
+    n, said, _ = _run("09_dates_text_money", tmp_path, (
+        "print('WEEKEND', db.sql('SELECT name FROM visits WHERE EXTRACT(DOW FROM arrived) IN (0, 6) ORDER BY name').fetchall())",
+        "print('STAY', db.sql(\"SELECT EXTRACT(EPOCH FROM left_at - arrived) / 60 AS m, DATE_DIFF('day', arrived, left_at) AS d FROM visits WHERE name = 'Bo Lind'\").fetchall())",
+        "print('HALF', db.sql('SELECT ROUND(paid, 1) AS r FROM visits').fetchall()[0], db.sql(\"SELECT name FROM visits WHERE name LIKE '%R%'\").fetchall())",
+        "visits.to_csv('v.csv', index=False)\nprint('TRAP', omxcore.sql(\"SELECT EXTRACT(HOUR FROM arrived) AS h FROM 'v.csv'\").fetchall())"), {})
+    assert "(Decimal('0.3'), 0.30000000000000004)" in _output(said, "0.30000000000000004") and "Decimal('60.70')" in _output(said, "0.30000000000000004")
+    assert "[('Bo Lind',), ('Cy Adler',)]" in _output(said, "WEEKEND")
+    assert "[(30.0, 1)]" in _output(said, "STAY")
+    assert "HALF (Decimal('12.4'),) [('Ana Ruiz',)]" in _output(said, "HALF")
+    assert "TRAP [(0,), (0,), (0,)]" in _output(said, "TRAP")
+    assert "CY ADLER" in _output(said, "shout") and "BO LIND" not in _output(said, "shout")
+
+
+def test_lesson_10(tmp_path):
+    n, said, _ = _run("10_read_the_plan", tmp_path, (
+        "plan('SELECT * FROM taxi WHERE trip_distance > 100')", "plan('SELECT fare_amount FROM taxi WHERE trip_distance > 100')"), FILES)
+    plans = [s for s in said if s.startswith("Logical plan")]
+    assert "(2 of 19)" in plans[0] and "Actual" not in plans[0]
+    order = [plans[1].index(w) for w in ("Join (inner)", "Filter taxi.trip_distance", "Scan taxi", "Filter zones.Borough", "Scan zones")]
+    assert order == sorted(order)                                                       # each filter above its table, below the join
+    assert "join order: taxi > start > finish" in plans[2]
+    assert "result: 3 rows in" in plans[3]
+    assert "columns read: payment_type, tip_amount (2 of 19)" in said[-3]
+    assert "(19 of 19)" in plans[4] and "(2 of 19)" in plans[5]
+
+
+def test_lesson_11(tmp_path):
+    n, said, _ = _run("11_bigger_than_memory", tmp_path, (), QUARTER)
+    opened = _output(said, "Scan rows=")
+    assert "<Scan rows=9554778 columns=19>" in opened and int(re.search(r"file: (\d+)", opened)[1]) >= 19
+    assert "(2 of 19)" in _output(said, "row groups read")
+    rows = re.findall(r"(\d+) questions? +(load it all|piece by piece) +(\d+) MB of memory +(\d+) ms", _output(said, "MB of memory"))
+    mem, ms = {(q, w): int(m) for q, w, m, _ in rows}, {(q, w): int(t) for q, w, _, t in rows}
+    assert len(rows) == 4 and all(mem[q, "piece by piece"] * 4 < mem[q, "load it all"] for q in ("1", "50"))
+    assert ms["1", "piece by piece"] < ms["1", "load it all"] and ms["50", "piece by piece"] > ms["50", "load it all"]
+
+
+def _gpu():
+    import omxcore
+    if not omxcore.gpu_available():
+        pytest.skip("no GPU here")
+
+
+def test_lesson_12(tmp_path):
+    _gpu()
+    n, said, _ = _run("12_auto_mode", tmp_path, (), TAXI)
+    one, two, three = [s for s in said if s.startswith("device:")][:3]
+    assert re.findall(r"device: (\w+)", one) == ["CPU", "GPU", "CPU"] and "1000 rows, under the 1000000" in one
+    assert re.findall(r"device: (\w+)", two) == ["CPU", "CPU"] and "FLOAT" in two and "without aggregates" in two
+    assert re.findall(r"device: (\w+)", three) == ["GPU", "CPU"]
+    assert re.findall(r"auto picked the (\w+)", _output(said, "auto picked")) == ["GPU", "GPU", "CPU"]
+
+
+def test_lesson_13(tmp_path):
+    _gpu()
+    n, said, _ = _run("13_to_the_gpu_and_back", tmp_path, (
+        "print('BIG', db.sql('SELECT PULocationID, tip, COUNT(*) AS n FROM rides GROUP BY PULocationID, tip').rows)",), TAXI)
+    trip = _output(said, "went over")
+    assert "2,964,624 rows" in trip and "came back:  5 rows, worked out on the GPU" in trip
+    each, there = (float(re.search(w + r" +([\d.]+) ms", _output(said, "GPU, copied"))[1]) for w in ("each question:", "already there:"))
+    assert each > 2 * there
+    assert "pinned:   True gpu" in _output(said, "unpinned") and "unpinned: False cpu" in _output(said, "unpinned")
+    assert "same answer: True" in _output(said, "same answer")
+    real, small = _output(said, "stays on the GPU").splitlines()
+    assert "GPU: True | worked out on the GPU" in real and "GPU: False | worked out on the GPU" in small and real.split("|")[-1] == small.split("|")[-1]
+    assert int(_output(said, "BIG").split()[1]) > 10_000
+
+
+def test_lesson_14(tmp_path):
+    """Every tool gives the same answers (the notebook asserts it) and all five race; who wins is the computer's business."""
+    _gpu()
+    n, said, charts = _run("14_the_big_race", tmp_path, ("print('SHAPES', small.shape, medium.shape, large.shape, large.isna().sum().to_dict())", "print('LARGE', large['omxcore GPU'].dropna().index.tolist())"), {**QUARTER, "zones.csv": "taxi_zone_lookup.csv"})
+    assert charts == 1 and "9,554,778 rides" in _output(said, "rides")
+    assert "SHAPES (5, 5) (5, 5) (5, 5)" in _output(said, "SHAPES")
+    assert "'omxcore GPU': 1" in _output(said, "SHAPES") and "ten biggest tips" not in _output(said, "LARGE")
