@@ -32,9 +32,13 @@ Kinds, by the first `infer_rows` rows, empty cells ignored:
                                                         to fit int64; a later value that does not fit is a failed
                                                         cell). A FLOAT cell that is not a number, or is past about
                                                         1.8e308, is a failed cell (a null).
-  YYYY-MM-DD, or an ISO timestamp                  DATE (days since 1970). A timestamp with a zone offset is
-                                                   converted to UTC first, then floored to the day (as the Parquet
-                                                   reader does); one without is taken as written.
+  YYYY-MM-DD                                       DATE (days since 1970)
+  some with a time: YYYY-MM-DD, `T` or a space,    TIMESTAMP (nanoseconds since 1970; a plain date is midnight, digits
+  HH:MM[:SS[.fraction]][Z | +HH[:MM]]              past the ninth are dropped), F-305. One with a zone makes it a
+                                                   TIMESTAMPTZ: converted to UTC, one without a zone is taken as UTC.
+                                                   A timestamp holds 1677-09-22 to 2262-04-11: a column that goes past
+                                                   that (`9999-12-31 00:00:00`) is DATE when all its times are midnight,
+                                                   which loses nothing, else TEXT.
   true / false in any case                         BOOL
   anything else (or nothing but empty cells)       TEXT
 An empty cell (or `""`) is a null. A value past the window that does not fit its column's kind is not an error: the
@@ -59,6 +63,8 @@ File format decisions:
     scale is TEXT.
   - Also: a file truncated while it is mapped can crash the reader (SIGBUS); the delimiter is chosen by file
     extension only; leading zeros are lost in numbers (`007` is 7).
+  - Past the window, a DATE column that meets a time (not midnight, or with a zone) becomes TIMESTAMP as a whole, and a TIMESTAMP
+    column that meets a zone TIMESTAMPTZ; a day a timestamp cannot hold is then a failed cell.
   - Past the window, an exponent in an INT or DECIMAL column is a failed cell (its kind is already chosen).
   - Not supported yet: thousands separators, a lone `\\r` as a line end, a
     non-UTF-8 encoding. The parsed columns are held twice for a moment while the chunks are stitched together.
@@ -73,7 +79,8 @@ from std.time import perf_counter_ns
 from std.collections import Dict
 from .job import JobCtl, STAGE_READ, STAGE_FINISH      # F-175
 from .utf8 import utf8_seq_len
-from .table import Table, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, TS_UTC
+from .output import civil_date
 from .kernels._fpenv import par_n, core_count
 
 comptime BP = Pointer[UInt8, MutUntrackedOrigin]
@@ -457,21 +464,55 @@ def _days_in_month(y: Int, m: Int) -> Int:
     return 30 if m == 4 or m == 6 or m == 9 or m == 11 else 31
 
 
-def _parse_date(p: BP, n: Int, mut out: Int64) -> Bool:
+comptime _DAY_NS = 86_400_000_000_000
+comptime _TS_SECONDS = 9_223_372_035        # whole seconds either side of 1970 whose nanoseconds fit int64
+comptime _TS_RANGE = "is outside what a timestamp holds (1677-09-22 to 2262-04-11)"
+
+
+struct _Moment(TrivialRegisterPassable):
+    """A date cell, perhaps with a time: `seconds` is counted from that day's midnight and is outside 0 .. 86399 when a zone moved it."""
+    var day: Int
+    var seconds: Int
+    var nanos: Int
+    var has_time: Bool
+    var has_zone: Bool
+
+    def __init__(out self):
+        self.day = 0
+        self.seconds = 0
+        self.nanos = 0
+        self.has_time = False
+        self.has_zone = False
+
+    def more_than_a_day(self) -> Bool:
+        """A DATE would lose something of it."""
+        return self.seconds != 0 or self.nanos != 0 or self.has_zone
+
+    def ns(self, mut out: Int64) -> Bool:
+        """Nanoseconds since 1970-01-01 00:00:00. False: past what int64 holds."""
+        var s = self.day * 86400 + self.seconds
+        if s < -_TS_SECONDS or s > _TS_SECONDS:
+            return False
+        out = Int64(s * 1_000_000_000 + self.nanos)
+        return True
+
+
+def _parse_moment(p: BP, n: Int, mut m: _Moment) -> Bool:
     """YYYY-MM-DD, or that followed by `T` or a space and HH:MM[:SS[.fraction]][Z | +HH[:MM]]."""
+    m = _Moment()
     if n < 10 or p[4] != 45 or p[7] != 45:
         return False
     var hi = _two(p, 0)
     var lo = _two(p, 2)
-    var m = _two(p, 5)
+    var mo = _two(p, 5)
     var d = _two(p, 8)
-    if hi < 0 or lo < 0 or m < 1 or m > 12 or d < 1:
+    if hi < 0 or lo < 0 or mo < 1 or mo > 12 or d < 1:
         return False
     var y = hi * 100 + lo
-    if d > _days_in_month(y, m):
+    if d > _days_in_month(y, mo):
         return False
-    var shift = 0  # whole days to add after converting the time to UTC
     if n > 10:
+        m.has_time = True
         if (p[10] != 84 and p[10] != 32) or n < 16 or p[13] != 58:
             return False
         var hh = _two(p, 11)
@@ -484,18 +525,22 @@ def _parse_date(p: BP, n: Int, mut out: Int64) -> Bool:
             if i + 3 > n:
                 return False
             var ss = _two(p, i + 1)
-            if ss < 0 or ss > 60:
+            if ss < 0 or ss > 59:
                 return False
             secs += ss
             i += 3
             if i < n and p[i] == 46:
                 i += 1
                 var start = i
+                var unit = 100_000_000
                 while i < n and p[i] >= 48 and p[i] <= 57:
+                    m.nanos += (Int(p[i]) - 48) * unit      # (nothing past the ninth digit: `unit` is 0 by then)
+                    unit //= 10
                     i += 1
                 if i == start:
                     return False
         if i < n:
+            m.has_zone = True
             if p[i] == 90:
                 i += 1
             elif p[i] == 43 or p[i] == 45:
@@ -515,8 +560,17 @@ def _parse_date(p: BP, n: Int, mut out: Int64) -> Bool:
                 secs -= sign * (oh * 3600 + om * 60)  # to UTC
             if i != n:
                 return False
-        shift = secs // 86400  # floor: 23:30 at -05:00 is 04:30 UTC the next day
-    out = Int64(days_from_civil(y, m, d) + shift)
+        m.seconds = secs
+    m.day = days_from_civil(y, mo, d)
+    return True
+
+
+def _parse_date(p: BP, n: Int, mut out: Int64) -> Bool:
+    """The day of a date typed into a DATE column (Frame.parse): a time is allowed and dropped, after its zone has moved the day to UTC's."""
+    var m = _Moment()
+    if not _parse_moment(p, n, m):
+        return False
+    out = Int64(m.day + m.seconds // 86400)      # floor: 23:30 at -05:00 is 04:30 UTC the next day
     return True
 
 
@@ -616,6 +670,8 @@ def _reason(kind: Int) -> String:
         return "isn't a number"
     if kind == DATE.value:
         return "isn't a date (YYYY-MM-DD)"
+    if kind == TIMESTAMP.value:
+        return "isn't a date and time (YYYY-MM-DD HH:MM:SS)"
     return "isn't true or false"
 
 
@@ -812,6 +868,10 @@ struct InferCol(Copyable, Movable):
     var can_int: Bool
     var can_dec: Bool
     var can_date: Bool
+    var some_time: Bool      # a date came with a time
+    var some_zone: Bool
+    var past_days: Bool      # a time a DATE would lose
+    var past_ns: Bool        # a day a TIMESTAMP cannot hold
     var can_bool: Bool
     var can_float: Bool
     var float_only: Bool     # a value only a float can be: an exponent, nan / inf (a number too wide for int64 is decided in `_parse`)
@@ -824,6 +884,10 @@ struct InferCol(Copyable, Movable):
         self.can_int = True
         self.can_dec = True
         self.can_date = True
+        self.some_time = False
+        self.some_zone = False
+        self.past_days = False
+        self.past_ns = False
         self.can_bool = True
         self.can_float = True
         self.float_only = False
@@ -864,8 +928,15 @@ struct InferSink(CellSink, Movable):
                     s.places = places
             else:
                 s.can_dec = False
-        if s.can_date and not _parse_date(p, n, v):
-            s.can_date = False
+        if s.can_date:
+            var m = _Moment()
+            if _parse_moment(p, n, m):
+                s.some_time = s.some_time or m.has_time
+                s.some_zone = s.some_zone or m.has_zone
+                s.past_days = s.past_days or m.more_than_a_day()
+                s.past_ns = s.past_ns or not m.ns(v)
+            else:
+                s.can_date = False
         if s.can_bool and not _parse_bool(p, n, v):
             s.can_bool = False
         if s.can_float:
@@ -937,8 +1008,9 @@ struct ChunkCol(Movable):
     var empty: Int
     var fails: List[_Fail]
     var fail_count: Int
-    var wide_rows: List[Int]  # DECIMAL at scale 2: cells with 3 or 4 places, kept at scale 4 here (the column widens)
+    var wide_rows: List[Int]  # DECIMAL at scale 2: cells with 3 or 4 places, kept at scale 4 here (the column widens); DATE: cells with a time, as nanoseconds
     var wide_vals: List[Int64]
+    var utc: Bool  # a date or time cell with a zone was kept: the column is a TIMESTAMPTZ
     var rounded: Int  # cells with more than 4 decimal places
     var active: Bool  # False: the column is not read at all (a scan reads the columns a query uses)
     var count_only: Bool  # a TEXT column whose words nobody asked for: its cells are only counted
@@ -957,6 +1029,7 @@ struct ChunkCol(Movable):
         self.fail_count = 0
         self.wide_rows = List[Int]()
         self.wide_vals = List[Int64]()
+        self.utc = False
         self.rounded = 0
 
 
@@ -1015,8 +1088,21 @@ struct ChunkSink(CellSink, Movable):
                         v = 0  # (the scale-2 slot is filled when the column is widened)
                 if ok and places > 4:
                     c.rounded += 1
-        elif c.kind == DATE.value:
-            ok = _parse_date(p, n, v)
+        elif c.kind == DATE.value or c.kind == TIMESTAMP.value:
+            var m = _Moment()
+            ok = _parse_moment(p, n, m)
+            if ok and c.kind == DATE.value and not m.more_than_a_day():
+                v = Int64(m.day)
+            elif ok:
+                ok = m.ns(v)
+                if not ok:
+                    reason = _TS_RANGE
+                else:
+                    c.utc = c.utc or m.has_zone
+                    if c.kind == DATE.value:  # the column becomes TIMESTAMP
+                        c.wide_rows.append(self.rows)
+                        c.wide_vals.append(v)
+                        v = 0  # (the slot is filled when the column is widened)
         elif c.kind == FLOAT.value:
             var f = Float64(0.0)
             var st = _parse_float(p, n, f)
@@ -1211,7 +1297,11 @@ def _infer_shape(data: BP, size: Int, delim: UInt8, options: CsvOptions) raises 
             elif s.can_float and s.numeric:
                 kind = FLOAT.value                                # more than 4 places, or a number too wide for int64 (DuckDB reads those as DOUBLE)
             elif s.can_date:
-                kind = DATE.value
+                if not s.some_time or (s.past_ns and not s.past_days):
+                    kind = DATE.value
+                elif not s.past_ns:
+                    kind = TIMESTAMP.value
+                    scale = TS_UTC if s.some_zone else 0
             elif s.can_bool:
                 kind = BOOL.value
         kinds.append(kind)
@@ -1355,15 +1445,21 @@ def _stitch(mut sinks: List[ChunkSink], names: List[String], kinds: List[Int], m
         offsets[i + 1] = offsets[i] + sinks[i].rows
     var total = offsets[nch]
     var kind_of = List[ColumnKind]()
-    var widen = List[Bool]()  # a scale-2 DECIMAL column that met values with 3 or 4 places: it becomes scale 4
+    var widen = List[Bool]()  # a scale-2 DECIMAL column that met values with 3 or 4 places: it becomes scale 4; a DATE column that met a time: TIMESTAMP
     for c in range(ncols):
         var w = False
+        var utc = False
         for i in range(nch):
             w = w or len(sinks[i].cols[c].wide_rows) > 0
+            utc = utc or sinks[i].cols[c].utc
         widen.append(w)
-        if w:
-            scales[c] = 4
         kind_of.append(ColumnKind(kinds[c]))
+        if w and kinds[c] == DATE.value:
+            kind_of[c] = TIMESTAMP
+        elif w:
+            scales[c] = 4
+        if utc:
+            scales[c] = TS_UTC
         _ = result.table.add_column(names[c], kind_of[c], scales[c])
         result.table.cols[c].values.resize(total, 0)
         # a TEXT column's words: each chunk's words, in order, so codes follow first appearance in the file
@@ -1391,6 +1487,20 @@ def _stitch(mut sinks: List[ChunkSink], names: List[String], kinds: List[Int], m
                 var map = ptr_at[LP](Int(cc.remap.unsafe_ptr()))
                 for r in range(n):
                     dst[r] = map[Int(src[r])]
+            elif widen[c] and cc.kind == DATE.value:
+                for k in range(len(cc.fails)):  # (a cell that is no date is now no date and time either: the words of a scan)
+                    if cc.fails[k].reason == _reason(DATE.value):
+                        cc.fails[k].reason = _reason(TIMESTAMP.value)
+                for r in range(n):
+                    if abs(src[r]) > _TS_SECONDS // 86400:  # a day a timestamp cannot hold: a failed cell
+                        dst[r] = 0
+                        cc.nulls.append(r)
+                        cc.fail_count += 1
+                        _add_fail_in_order(cc.fails, _Fail(r, civil_date(Int(src[r])), _TS_RANGE))
+                    else:
+                        dst[r] = src[r] * _DAY_NS
+                for k in range(len(cc.wide_rows)):
+                    dst[cc.wide_rows[k]] = cc.wide_vals[k]
             elif widen[c]:
                 var limit = Int64.MAX // 100
                 for r in range(n):

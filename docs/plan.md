@@ -2871,18 +2871,22 @@ On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), be
 - [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
 - [ ] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering
 
-## F-305 a time stamp in a CSV file is read as the date alone [todo, high: the time of day is lost without a word] (found 2026-12-30 by lesson 9)
+## F-305 a time stamp in a CSV file is read as the date alone [built 2026-12-30 on `f-305-csv-times`, in review; for 1.0.2] (found 2026-12-30 by lesson 9)
 Touches: mojo/omxcore/csv.mojo (its header says so: "YYYY-MM-DD, or an ISO timestamp: DATE", from before SQL had TIMESTAMP), scan_csv, tests
 `SELECT EXTRACT(HOUR FROM t) FROM 'f.csv'` over `2026-05-01 09:05:00` gives 0; `left_at - arrived` gives whole days. DuckDB reads TIMESTAMP. Same with a `T`, minutes only, fractions, a `Z`. 1.0.0 and 1.0.1 have it; Parquet and Arrow are right.
 - [ ] a column whose cells carry a time is TIMESTAMP (with a zone: TIMESTAMPTZ), equal to DuckDB for each form above, in `read_csv`, `scan_csv`, `register` and `FROM 'f.csv'`; a column of plain dates stays DATE; a mix is TIMESTAMP
 - [ ] the changelog names it: people may have had wrong hours
 - [ ] the warnings in lessons 4 and 9 go, with the `TRAP` line of tests/test_notebooks.py that fails when this is fixed
 
+## F-308 release 1.0.2 [doing] (owner, 2026-12-30: "yes to all")
+Needs: F-305, F-306 · Blocked at the end: the owner's yes for PyPI and for pushing main
+- [ ] suites green on Linux and the Mac, the wheel check; after PyPI: push main (lessons 4 and 9 ask for 1.0.2), their outputs from Colab, the wheel page, STABLE.md, an issue for the app (a CSV column can now be TIMESTAMP)
+
 ## F-306 `to_polars()` gives a struct Series with Polars 2 [built 2026-12-30 on `lessons-2`, for 1.0.2] (found 2026-12-30 by lesson 5)
 `pl.from_arrow(result)` picks `__arrow_c_array__` in Polars 2.2 and returns one struct column. `pl.DataFrame(result)` is right in 1.34 and 2.2.
 - [ ] `to_polars()` is a DataFrame with the result's columns in both; the docs' `to_polars()` examples unchanged
 
-## F-307 lessons 4 to 14 [built 2026-12-30 on `lessons-2`: checks, two outside reads and Colab runs done; blocked: the owner's yes to push `main` and publish the Learn page] (owner, 2026-12-30: "atleast 10 notebooks 10-15"; goal: docs/goals/lessons/GOAL.md)
+## F-307 lessons 4 to 14 [done 2026-12-30: on `main`, the Learn page live, all 14 open in Colab] (owner, 2026-12-30: "atleast 10 notebooks 10-15"; goal: docs/goals/lessons/GOAL.md)
 
 ## F-298 release 1.0.1 [done 2026-12-30: on PyPI, tag v1.0.1, GitHub release; a clean install from PyPI runs the first example; stable f3908df]
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main

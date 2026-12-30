@@ -7,6 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.2] · 2026-12-30
+
+Times in CSV files were lost (F-305 below): upgrade from 1.0.0 or 1.0.1 if your CSV files have a time beside the date.
+
+### Fixed
+- **A time in a CSV file is kept (F-305).** `2026-05-01 09:05:00` in a CSV or TSV was read as the date alone, with no warning: `EXTRACT(HOUR FROM t)` was 0,
+  `GROUP BY t` grouped whole days, and `t >= TIMESTAMP '...'` compared midnights. 1.0.0 and 1.0.1 have this: run such queries again. Such a column is now a
+  TIMESTAMP (with a zone or a `Z`, a TIMESTAMPTZ in UTC), in `FROM 'f.csv'`, `register`, `mx`, `read_csv` and `scan_csv`; a column of plain dates is a DATE as before.
+  Parquet, Arrow, pandas and Polars tables were always right.
+  A time that first appears far down a column of dates turns the whole column into timestamps. A timestamp holds the years 1677 to 2262: a column with `9999-12-31 00:00:00`
+  stays a DATE if all its times are midnight, else it is TEXT. For the Mojo API: `ColumnKind` TIMESTAMP can now come out of `read_csv`.
+- **`to_polars()` with Polars 2 gives the result's columns (F-306)**, where it gave one column of structs.
+
 ## [1.0.1] · 2026-12-30
 
 Colab's free GPU works, files are read by the column, and wrong numbers in some queries with totals are fixed (F-300 below): upgrade from 1.0.0.

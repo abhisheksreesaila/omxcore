@@ -117,7 +117,7 @@ def test_small_lessons_stay_small(name):
     code = [line for c in nb.cells if c.cell_type == "code" for line in c.source.splitlines() if line.strip()]
     text = "\n".join(c.source for c in nb.cells if c.cell_type == "markdown")
     assert len(nb.cells) <= 14 and len(code) <= 90, (len(nb.cells), len(code))
-    assert "colab-badge" in nb.cells[0].source and '%pip install -q "omxcore>=1.0.1"' in code[0]
+    assert "colab-badge" in nb.cells[0].source and re.match(r'%pip install -q "omxcore>=1\.0\.[12]"', code[0])
     assert "Your turn" in text or "Your own data" in text
     assert "WHAT_TO" not in text and "TODO" not in text
 
@@ -192,19 +192,19 @@ def test_lesson_8(tmp_path):
 
 
 def test_lesson_9(tmp_path):
-    """And the CSV trap it warns of: when that is fixed, the warnings in lessons 4 and 9 go."""
+    """And the same visits from a CSV file keep their hours (F-305)."""
     n, said, _ = _run("09_dates_text_money", tmp_path, (
         "print('WEEKEND', db.sql('SELECT name FROM visits WHERE EXTRACT(DOW FROM arrived) IN (0, 6) ORDER BY name').fetchall())",
         "print('STAY', db.sql(\"SELECT EXTRACT(EPOCH FROM left_at - arrived) / 60 AS m, DATE_DIFF('day', arrived, left_at) AS d FROM visits WHERE name = 'Bo Lind'\").fetchall())",
         "try: db.sql('SELECT left_at - arrived FROM visits'); print('NOW WORKS')\nexcept omxcore.OmxError as e: print('MINUS', e)",
         "print('HALF', db.sql('SELECT ROUND(paid, 1) AS r FROM visits').fetchall()[0], db.sql(\"SELECT name FROM visits WHERE UPPER(name) LIKE '%R%' ORDER BY name\").fetchall())",
-        "visits.to_csv('v.csv', index=False)\nprint('TRAP', omxcore.sql(\"SELECT EXTRACT(HOUR FROM arrived) AS h FROM 'v.csv'\").fetchall())"), {})
+        "visits.to_csv('v.csv', index=False)\nprint('CSV', omxcore.sql(\"SELECT EXTRACT(HOUR FROM arrived) AS h FROM 'v.csv'\").fetchall())"), {})
     assert "(Decimal('0.3'), 0.30000000000000004)" in _output(said, "0.30000000000000004") and "Decimal('60.70')" in _output(said, "0.30000000000000004")
     assert "[('Bo Lind',), ('Cy Adler',)]" in _output(said, "WEEKEND")
     assert "[(30.0, 1)]" in _output(said, "STAY")
     assert "HALF (Decimal('12.4'),) [('Ana Ruiz',), ('Cy Adler',)]" in _output(said, "HALF")
     assert "INTERVAL" in _output(said, "MINUS")
-    assert "TRAP [(0,), (0,), (0,)]" in _output(said, "TRAP")
+    assert "CSV [(9,), (23,), (14,)]" in _output(said, "CSV [")
     assert "CY ADLER" in _output(said, "shout") and "LIND" not in _output(said, "shout") and "RUIZ" not in _output(said, "shout")
 
 

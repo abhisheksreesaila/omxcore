@@ -8,8 +8,8 @@ Opening reads the whole file once, a block at a time, and keeps only a small ind
      that fit in `block_bytes`).
   2. A pass over the file finds the row groups (about `group_rows` rows each, never more than `block_bytes`; a row longer than the block
      makes a bigger window, up to `max_row_bytes`) and parses every cell once to count nulls, collect the failed-row report, and see
-     whether a DECIMAL column needs more places than the first rows showed (then the pass is run again at the wider scale, so the answer
-     for a column never changes under a query). Nothing but the index and the report is kept: a group is the file's byte range [offset,
+     whether a DECIMAL column needs more places than the first rows showed, or a DATE column has times (then the pass is run again at the
+     wider scale or as TIMESTAMP, so the answer for a column never changes under a query). Nothing but the index and the report is kept: a group is the file's byte range [offset,
      offset + bytes), a row count and a null count per column.
 A row group is found at a row boundary, and a row boundary is a newline outside quotes: the same state machine `read_csv` splits its
 chunks with (`csv._step`), so the groups cut the file exactly where the whole-file reader's rows end, and a quoted field with a newline
@@ -22,7 +22,7 @@ from .csv import (BP, CsvOptions, CsvColumn, FailedRow, ChunkSink, CsvShape, _Fa
                   _MAX_FAILED, _CR, first_invalid_utf8)
 from .job import JobCtl, STAGE_READ
 from .mapped import _Mapped
-from .table import Table, SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
+from .table import Table, SharedTable, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, TS_UTC
 
 
 struct CsvFailure(Copyable, Movable):
@@ -192,7 +192,7 @@ def csv_open(fd: Int, size: Int, path: String, options: CsvOptions, job: JobCtl 
     var samples = List[List[String]]()
     for c in range(len(src.names)):
         samples.append(shape.infer.cols[c].sample.copy())
-    for pass_no in range(2):          # the second pass only when a DECIMAL column had to widen
+    for pass_no in range(2):          # the second pass only when a DECIMAL column had to widen or a DATE column has times
         if pass_no == 1:
             job.add_total(size - src.first_row)
         if not _sweep(fd, size, path, options, src, samples, shape.skipped, job):
@@ -202,7 +202,7 @@ def csv_open(fd: Int, size: Int, path: String, options: CsvOptions, job: JobCtl 
 
 def _sweep(fd: Int, size: Int, path: String, options: CsvOptions, mut src: CsvSource, samples: List[List[String]], skipped: List[String], job: JobCtl) raises -> Bool:
     """One pass over the data rows: finds the row groups and parses every cell once for the report and the null counts. True: a DECIMAL
-    column of scale 2 met a value with 3 or 4 places; its scale is now 4 and the pass has to be run again."""
+    column of scale 2 met a value with 3 or 4 places, or a DATE column a time; its scale is now 4, or its kind TIMESTAMP, and the pass has to be run again."""
     src.offs.clear()
     src.lens.clear()
     src.rows.clear()
@@ -256,6 +256,9 @@ def _sweep(fd: Int, size: Int, path: String, options: CsvOptions, mut src: CsvSo
                 for k in range(len(cc.fails)):
                     if len(rep.failed) < _MAX_FAILED:
                         rep.failed.append(FailedRow(row_base + cc.fails[k].row + 1, cc.fails[k].text, cc.fails[k].reason))
+                if cc.utc and src.kinds[c] == TIMESTAMP.value:      # (nothing to run again: the cells were UTC already)
+                    src.scales[c] = TS_UTC
+                    rep.scale = TS_UTC
                 if len(cc.wide_rows) > 0:
                     widen[c] = True
                     any_widen = True
@@ -270,7 +273,9 @@ def _sweep(fd: Int, size: Int, path: String, options: CsvOptions, mut src: CsvSo
     src.report.rows = row_base
     if any_widen:
         for c in range(ncols):
-            if widen[c]:
+            if widen[c] and src.kinds[c] == DATE.value:
+                src.kinds[c] = TIMESTAMP.value
+            elif widen[c]:
                 src.scales[c] = 4
         return True
     return False

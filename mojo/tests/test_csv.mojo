@@ -1,6 +1,6 @@
 # F-134 (M3): the CSV reader, docs/omxcore-mojo-api.md section 2.
 from std.os import makedirs
-from omxcore import (read_csv, CsvOptions, CsvResult, FailedRow, Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, write_parquet,
+from omxcore import (read_csv, CsvOptions, CsvResult, FailedRow, Table, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, TS_UTC, write_parquet,
                      read_parquet)
 
 comptime DIR = "mxframe_csv_test/"
@@ -111,10 +111,10 @@ def test_decimals() raises:
 def test_dates() raises:
     var r = read("dates.csv", "d,t\n1970-01-01,1970-01-02T10:30:00Z\n2024-02-29,2024-03-01 00:00:00.123\n" +
                  "1969-12-31,2000-01-01T23:59:59+05:30\n")
-    expect(r.table.kind(0) == DATE and r.table.kind(1) == DATE, "ISO dates and timestamps are DATE")
-    check_row(r, 0, "0;1")
-    check_row(r, 1, "19782;19783")
-    check_row(r, 2, "-1;10957")
+    expect(r.table.kind(0) == DATE and r.table.kind(1) == TIMESTAMP and r.table.scale(1) == TS_UTC, "a date is DATE, a date with a time TIMESTAMP (F-305)")
+    check_row(r, 0, "0;124200000000000")
+    check_row(r, 1, "19782;1709251200123000000")
+    check_row(r, 2, "-1;946751399000000000")
     var bad = read("baddates.csv", "d\n2023-02-29\n2024-13-01\n")
     expect(bad.table.kind(0) == TEXT, "an impossible date is text")
     var bad2 = read("baddates2.csv", "d\n2024-01-01\n2024-1-2\n")
@@ -403,13 +403,48 @@ def test_unclosed_quote_is_reported() raises:
 def test_timestamp_zones_convert_to_utc() raises:
     var r = read("zones.csv", "t\n2023-01-01T23:30:00-05:00\n2023-01-01T00:30:00+05:00\n2023-01-01T12:00:00Z\n" +
                  "2023-01-01 23:30:00-0500\n2023-01-01T00:00:00+00:00\n2023-01-01T23:59:59.999-01\n")
-    expect(r.table.kind(0) == DATE, "timestamps with zones are DATE")
-    check_row(r, 0, "19359")   # 04:30 UTC on the 2nd
-    check_row(r, 1, "19357")   # 19:30 UTC on 31 December
-    check_row(r, 2, "19358")
-    check_row(r, 3, "19359")
-    check_row(r, 4, "19358")
-    check_row(r, 5, "19359")
+    expect(r.table.kind(0) == TIMESTAMP and r.table.scale(0) == TS_UTC, "timestamps with zones are TIMESTAMPTZ")
+    var day = Int64(86_400_000_000_000)
+    var minute = Int64(60_000_000_000)
+    check_row(r, 0, String(19359 * day + 270 * minute))   # 04:30 UTC on the 2nd
+    check_row(r, 1, String(19357 * day + 1170 * minute))  # 19:30 UTC on 31 December
+    check_row(r, 2, String(19358 * day + 720 * minute))
+    check_row(r, 3, String(19359 * day + 270 * minute))
+    check_row(r, 4, String(19358 * day))
+    check_row(r, 5, String(19359 * day + 60 * minute - 1_000_000))
+
+
+def test_times_past_the_window() raises:
+    """F-305: a DATE column that meets a time after the rows its kind was chosen from becomes TIMESTAMP, as a DECIMAL widens."""
+    var day = Int64(86_400_000_000_000)
+    var path = write_file("latetime.csv", "t\n2024-01-01\n2024-01-02\n2024-01-03 10:30:00\n\"\"\n2024-01-04\n")
+    for threads in [1, 4]:
+        var r = read_csv(path, CsvOptions(infer_rows=2, threads=threads, chunk_bytes=12))
+        expect(r.table.kind(0) == TIMESTAMP and r.table.scale(0) == 0 and r.columns[0].kind == TIMESTAMP, "the whole column is TIMESTAMP")
+        expect(r.table.get(0, 0) == 19723 * day and r.table.get(0, 1) == 19724 * day and r.table.get(0, 2) == 19725 * day + 37_800_000_000_000 and
+               r.table.is_null(0, 3) and r.table.get(0, 4) == 19726 * day, "dates are midnight, the time is kept, an empty cell is a null")
+        expect(r.columns[0].failed_count == 0, "nothing failed")
+    var zone = read_csv(write_file("latezone.csv", "t\n2024-01-01 00:00:00\n2024-01-01T00:00:00+01:00\n"), CsvOptions(infer_rows=1))
+    expect(zone.table.kind(0) == TIMESTAMP and zone.table.scale(0) == TS_UTC and zone.columns[0].scale == TS_UTC and
+           zone.table.get(0, 1) == 19723 * day - 3_600_000_000_000, "a zone past the window: TIMESTAMPTZ")
+    var both = read_csv(write_file("latedz.csv", "t\n2024-01-01\n2024-01-01T00:00:00Z\n"), CsvOptions(infer_rows=1))
+    expect(both.table.kind(0) == TIMESTAMP and both.table.scale(0) == TS_UTC, "a DATE column that meets a zone")
+    var far = read_csv(write_file("latefar.csv", "t\n9999-12-31\n2024-01-01 10:00\n2024-01-01 xx\n"), CsvOptions(infer_rows=1))
+    expect(far.table.kind(0) == TIMESTAMP and far.table.is_null(0, 0) and far.columns[0].failed_count == 2, "a day a TIMESTAMP cannot hold is a failed cell")
+    expect(far.columns[0].failed[0].message() == "row 1: `9999-12-31` is outside what a timestamp holds (1677-09-22 to 2262-04-11)", far.columns[0].failed[0].message())
+    expect(far.columns[0].failed[1].row == 3, "failed cells stay in file order")
+
+
+def test_times_a_timestamp_cannot_hold() raises:
+    var end = read("sentinel.csv", "t\n2024-01-01 00:00:00\n9999-12-31 00:00:00\n")
+    expect(end.table.kind(0) == DATE and end.table.get(0, 1) == 2932896, "midnights only, one past 2262: DATE loses nothing")
+    var text = read("fartime.csv", "t\n2024-01-01 10:00:00\n9999-12-31 00:00:00\n")
+    expect(text.table.kind(0) == TEXT, "a time of day and a year past 2262: TEXT keeps both")
+    var late = read_csv(write_file("farlate.csv", "t\n2024-01-01 10:00:00\n2262-04-11 23:00:00\n2262-04-12\n1677-09-22\n"), CsvOptions(infer_rows=1))
+    expect(late.table.kind(0) == TIMESTAMP and not late.table.is_null(0, 1) and late.table.is_null(0, 2) and late.columns[0].failed_count == 1 and
+           not late.table.is_null(0, 3), "past the window: a failed cell")
+    var leap = read("leap.csv", "t\n2016-12-31 23:59:60\n")
+    expect(leap.table.kind(0) == TEXT, "second 60 is text, as DuckDB reads it")
 
 
 def test_decimal_widens_to_scale_4() raises:
@@ -503,6 +538,8 @@ def main() raises:
     test_stray_quote_is_literal()
     test_unclosed_quote_is_reported()
     test_timestamp_zones_convert_to_utc()
+    test_times_past_the_window()
+    test_times_a_timestamp_cannot_hold()
     test_decimal_widens_to_scale_4()
     test_overflow_inside_the_window_is_float()
     test_stray_quotes_across_chunk_boundaries()

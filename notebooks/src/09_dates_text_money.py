@@ -8,7 +8,7 @@
 # About four minutes.
 
 # %%
-#! %pip install -q "omxcore>=1.0.1"
+#! %pip install -q "omxcore>=1.0.2"
 from decimal import Decimal          # Python's exact numbers, for the money further down
 import omxcore
 import pandas as pd
@@ -58,8 +58,6 @@ ask("""
 # Careful: `EPOCH` measures the time that went by, in seconds. That's why there is a `/ 60`. `DATE_DIFF('day', ...)` counts **midnights passed**. Bo stayed 30 minutes and gets a 1. (`left_at - arrived` alone isn't allowed: say in what you want it measured, as above.)
 #
 # To pick a period, compare with a date: `WHERE arrived >= TIMESTAMP '2026-06-01'`.
-#
-# **A trap in omxcore 1.0.1:** in a CSV file, a date *with a time* is read as the date alone, and every hour becomes 0. Until that is fixed, read such a file with pandas, `pd.read_csv("file.csv", parse_dates=["arrived"])`, and register the result. Parquet files are fine.
 #
 # ## Text
 #

@@ -34,7 +34,7 @@ def mojo_read(path, *extra):
 
 
 def arrow_read(path):
-    """pyarrow's view in the same shape: stored integers (decimals scaled, dates as days), text as strings."""
+    """pyarrow's view in the same shape: stored integers (decimals scaled, dates as days, timestamps as nanoseconds), text as strings."""
     table = pv.read_csv(path)
     cols = []
     for name in table.column_names:
@@ -47,7 +47,9 @@ def arrow_read(path):
                           for v in col.to_pylist() if v is not None] or [0])
             scale = 2 if places <= 2 else 4
             vals = [None if v is None else int(round(v * 10 ** scale)) for v in col.to_pylist()]
-        elif pa.types.is_date(t) or pa.types.is_timestamp(t):
+        elif pa.types.is_timestamp(t):       # F-305: a TIMESTAMP is nanoseconds since 1970
+            vals = [None if v is None else v for v in col.cast(pa.timestamp("ns", t.tz)).cast(pa.int64()).to_pylist()]
+        elif pa.types.is_date(t):
             vals = [None if v is None else v.toordinal() - 719163 for v in col.cast(pa.date32()).to_pylist()]
         else:
             vals = [None if v == "" else v for v in col.to_pylist()]  # an empty text cell is a null here
@@ -65,6 +67,7 @@ AWKWARD = {
     "stray_quote.csv": 'a,b\n5" pipe,x\n6,y\n7,z\n',
     "zones.csv": "t\n2023-01-01T23:30:00-05:00\n2023-01-01T00:30:00+05:00\n2023-01-01T12:00:00+00:00\n"
                  "2023-12-31T20:00:00-04:00\n2024-03-01T01:00:00+02:00\n",
+    "times.csv": "a,b,c\n2026-05-01 09:05:00,1960-02-29T23:59:59,2026-05-01 09:05:00.5\n,2026-01-01T00:00:00,2026-05-01 09:05:00.123456789\n",
     "negatives.csv": "a,b\n-1,-2.5\n3,0.25\n9007199254740993,1.5\n",
 }
 
