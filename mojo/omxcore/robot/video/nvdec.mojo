@@ -45,7 +45,8 @@ from std.math import ceildiv
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host import CUDA
-from ...gpu import HAS_GPU, human_bytes
+from ...gpu import HAS_GPU, human_bytes, gpu_available
+from ...gpu_age import old_gpu_note
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_to_annexb
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
@@ -111,7 +112,7 @@ def nvdec_available() -> Bool:
     comptime if NVDEC:
         try:
             _ = OwnedDLHandle("libnvcuvid.so.1")
-            return DeviceContext.number_of_devices() > 0
+            return gpu_available()                                     # not a card older than the kernels that convert its pictures (F-292)
         except:
             return False
     else:
@@ -472,6 +473,8 @@ struct VideoDecoder(Movable):
     def __init__(out self, path: String, ctx: DeviceContext[]) raises:
         comptime if not NVDEC:
             raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (not on this build)")
+        if not gpu_available():
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note())
         var cuvid: OwnedDLHandle
         try:
             cuvid = OwnedDLHandle("libnvcuvid.so.1")

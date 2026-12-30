@@ -39,6 +39,7 @@ from std.math import ceildiv
 from std.sys import CompilationTarget, size_of
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ...gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
+from ...gpu_age import old_gpu_note
 from ...mapped import _Mapped, file_seek
 from ...gpu_turn import gpu_turn, gpu_turn_down
 from ...fan import ParTask, run_threads
@@ -161,7 +162,7 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext[]) raises -
         if decodes(NVDEC_CODECS, codec):
             var hint = String(CPU_DECODER_HINT) if codec == CODEC_AV1 or _ON_MAC else (
                 String("enable a CUDA GPU with NVDEC, or register an omx_decoder plugin for `") + codec + "`")
-            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ", and no CPU decoder plugin for `" + codec + "` is registered (decoders: " +
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note() + ", and no CPU decoder plugin for `" + codec + "` is registered (decoders: " +
                        _decoder_names(es) + ")", hint=hint)
         raise fail(OMX_E_UNSUPPORTED, "video codec `" + codec + "` is not supported: no registered decoder decodes it (decoders: " +
                    _decoder_names(es) + ")", hint="re-encode the video as AV1, H.264, or HEVC (e.g. ffmpeg -c:v libsvtav1 or libx264)")
@@ -170,7 +171,7 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext[]) raises -
             continue
         if want == "nvdec":
             if not on_gpu(ctx) or not nvdec_available():
-                raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
+                raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note() + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
             return e.copy()
         if not e.table:
             raise fail(OMX_E_PLUGIN, "decoder `" + want + "` is registered without its function table (a header-only entry): the "
@@ -194,11 +195,11 @@ def decoder_possible(choice: String, ctx: DeviceContext[]) raises:
         if on_gpu(ctx) and nvdec_available():
             return
         if want == "nvdec":
-            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note() + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
         for e in decoder_entries():
             if e.name != "nvdec" and e.table and e.caps & CAP_HOST_OUTPUT != 0:
                 return
-        raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ", and no CPU decoder plugin is registered", hint=CPU_DECODER_HINT)
+        raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note() + ", and no CPU decoder plugin is registered", hint=CPU_DECODER_HINT)
     check_decoder_name(want)
 
 

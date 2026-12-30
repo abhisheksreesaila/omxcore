@@ -21,6 +21,7 @@ from omxcore.sql import lex_sql, Token, T_STR, T_IDENT, T_SYM
 from omxcore.output import (json_string, columns_json, rows_json, rows_json_one, row_jsonl, csv_header, csv_row, cell_json, kind_text)
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 from omxcore.fdio import write_all, write_error, sync_fd, last_errno
+from omxcore.gpu_age import old_gpu_note
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
 from omxcore.robot import Dataset, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
 from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
@@ -2484,7 +2485,7 @@ def cmd_robot_sql() raises:
         if args.device != "cpu" and args.device != "gpu" and args.device != "auto":
             robot_usage("--device is cpu, gpu or auto, found `" + args.device + "`", a.json)
     if args.device == "gpu" and not gpu_available():                 # (F-231b: it ran on the CPU and said device "cpu")
-        robot_exit(OMX_E_NO_GPU, "--device gpu: no GPU on this machine (or build)", "use --device cpu (or auto)", a.json, 1)
+        robot_exit(OMX_E_NO_GPU, "--device gpu: no GPU on this machine (or build)" + old_gpu_note(), "use --device cpu (or auto)", a.json, 1)
     for i in range(len(a.names)):
         if a.names[i] == "--vector":
             args.params.append("file:" + a.values[i])
@@ -2577,7 +2578,7 @@ def cmd_robot_decode() raises:
     if dev.byte_length() > 0 and dev != "auto" and dev != "gpu" and dev != "cpu":
         robot_usage("--device is auto, gpu or cpu, found `" + dev + "`", a.json)
     if dev == "gpu" and not gpu_available():
-        robot_exit(OMX_E_NO_GPU, "--device gpu: this machine (or build) has no GPU the engine can use", "use --device cpu (a CPU decoder plugin, plugins/dav1d)", a.json, 1)
+        robot_exit(OMX_E_NO_GPU, "--device gpu: this machine (or build) has no GPU the engine can use" + old_gpu_note(), "use --device cpu (a CPU decoder plugin, plugins/dav1d)", a.json, 1)
     var eps = List[Int]()
     var times = List[Float64]()
     if by_rows:                                             # F-231b: (episode, seconds) pairs, any episodes
@@ -2971,7 +2972,7 @@ def cmd_robot_search() raises:
     var idx = VectorIndex(dim)
     var use_gpu = dev == "gpu" or (dev == "auto" and n >= ROBOT_SEARCH_GPU_ROWS and gpu_available())
     if dev == "gpu" and not gpu_available():
-        robot_exit(OMX_E_NO_GPU, "--device gpu: no GPU on this machine (or build)", "use --device cpu (or auto)", a.json, 1)
+        robot_exit(OMX_E_NO_GPU, "--device gpu: no GPU on this machine (or build)" + old_gpu_note(), "use --device cpu (or auto)", a.json, 1)
     try:
         idx.add_rows_from(ptr_at[Pointer[Float32, ImmutAnyOrigin]](Int(t.vectors(vc).unsafe_ptr())), n, ep_of)
         idx.build(use_gpu)

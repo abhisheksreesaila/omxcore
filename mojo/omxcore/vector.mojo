@@ -35,7 +35,8 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu import thread_idx, block_idx, barrier
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.memory import AddressSpace
-from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
+from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, no_gpu_message
+from .gpu_age import old_gpu_note
 from .errors import fail, OMX_E_ARG, OMX_E_NO_GPU
 from .kernels._fpenv import core_count, par_n
 
@@ -606,7 +607,7 @@ struct VectorIndex(Movable):
             if g < 0:
                 raise Error("group ids start at 0")
         if not gpu_available():
-            raise Error(NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build")
+            raise Error(NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build" + old_gpu_note())
         if device_id != 0:
             raise Error(caller + ": device_id must be 0 (the engine's GPU context), got " + String(device_id))
         if n == 0:
@@ -714,7 +715,7 @@ struct VectorIndex(Movable):
         var use_gpu = self._dev != 0 if device == -1 else device == 1
         if use_gpu:
             if self._dev == 0:
-                raise Error(NO_GPU_MESSAGE if not gpu_available() else "the index is not on the GPU (build(use_gpu=True))")
+                raise Error(no_gpu_message() if not gpu_available() else "the index is not on the GPU (build(use_gpu=True))")
             return _search_gpu(self, q, k, unit, keep, gkeep)
         return _search_cpu(self, q, k, unit, keep, gkeep)
 
@@ -1310,7 +1311,7 @@ def check_device_vectors(device_ptr: Int, device_id: Int, n: Int, dim: Int, chec
     if n <= 0:
         return
     if not gpu_available():
-        raise fail(OMX_E_NO_GPU, NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build")
+        raise fail(OMX_E_NO_GPU, NO_GPU_MESSAGE if not HAS_GPU else caller + ": no GPU on this machine or build" + old_gpu_note())
     if device_id != 0:
         raise fail(OMX_E_ARG, caller + ": device_id must be 0 (the engine's GPU context), got " + String(device_id))
     if device_ptr == 0:

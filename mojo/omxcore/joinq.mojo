@@ -14,7 +14,7 @@ from std.memory import ArcPointer
 from .table import Table, SharedTable, INT, TEXT
 from .bind import Catalog, SqlSource, SRC_TABLE
 from .query import (Query, QueryResult, LazyJoin, Program, CPU, GPU, AUTO, A_DISTINCT, _lower, _key_from_reg0, _make_result, overflow_message)
-from .gpu import gpu_available, NO_GPU_MESSAGE
+from .gpu import gpu_available, no_gpu_message
 from .job import JobCtl, STAGE_AGGREGATE
 from .joincore import check_row_id_limit, JoinKeys, JoinSide, normalize_keys, join_pairs, select_rows, gather_join, JOIN_BUDGET_BYTES, commas
 from .join import virtual_schema
@@ -180,7 +180,7 @@ def compute_joined(q: Query, device: Int, job: JobCtl) raises -> QueryResult:
             _mark(jn, a.arg.columns(), used)
     if jn.is_asof:
         if device == GPU and not gpu_available():
-            raise Error(NO_GPU_MESSAGE)
+            raise Error(no_gpu_message())
         var spec = _asof_spec_of(jn)
         var budget = jn.asof_sort_budget if jn.asof_sort_budget >= 0 else JOIN_BUDGET_BYTES
         var matches = asof_match(jn.left, jn.right, spec, device=device, sort_budget=budget, threads=q._threads)

@@ -19,7 +19,7 @@ from omxcore.arrowc import (
 )
 from omxcore.bind import Catalog, SRC_SCAN
 from omxcore.csv import read_csv, CsvOptions
-from omxcore.gpu_age import no_gpu_why
+from omxcore.gpu_age import old_gpu_note
 from omxcore.gpu import DeviceTable, gpu_available, gpu_device
 from omxcore.job import JobCtl, W_CANCEL, CANCEL_NONE, CANCEL_ASKED, WORDS as _JOB_WORDS
 from omxcore.parquet import read_parquet, scan_parquet, write_parquet, ParquetScan, physical_memory
@@ -121,7 +121,7 @@ def _map_c_device(c_dev: Int, what: String, mut out_dev: Int) -> Int32:
         return OMX_OK
     if c_dev == 1:
         if not gpu_available():
-            return _set_error(OMX_E_NO_GPU, what + ": OMX_DEVICE_GPU requested, and " + no_gpu_why("no GPU is available"))
+            return _set_error(OMX_E_NO_GPU, what + ": OMX_DEVICE_GPU requested, and no GPU is available" + old_gpu_note())
         out_dev = GPU
         return OMX_OK
     return _set_error(OMX_E_ARG, what + ": device must be OMX_DEVICE_AUTO (-1), OMX_DEVICE_CPU (0) or OMX_DEVICE_GPU (1), not " + String(c_dev))
@@ -362,7 +362,7 @@ def _device_table_from_result_impl(r: Int, out_handle: Int) -> Int32:
         return _set_error(OMX_E_HANDLE, "omx_device_table_from_result: NULL handle")
     _runtime()
     if not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_device_table_from_result: " + no_gpu_why("no GPU is available"))
+        return _set_error(OMX_E_NO_GPU, "omx_device_table_from_result: no GPU is available" + old_gpu_note())
     try:
         var dt = DeviceTable(ptr_at[_ResP](r)[].t)
         _put_box(_DeviceTable(dt), out_handle)
@@ -379,7 +379,7 @@ def _device_table_from_scan_impl(s: Int, out_handle: Int) -> Int32:
         return _set_error(OMX_E_HANDLE, "omx_device_table_from_scan: NULL handle")
     _runtime()
     if not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_device_table_from_scan: " + no_gpu_why("no GPU is available"))
+        return _set_error(OMX_E_NO_GPU, "omx_device_table_from_scan: no GPU is available" + old_gpu_note())
     try:
         var dt = DeviceTable(ptr_at[_ScanP](s)[].scan)
         _put_box(_DeviceTable(dt), out_handle)
@@ -513,7 +513,7 @@ def _conn_register_result_impl(c: Int, name: Int, r: Int, pin: Int32) -> Int32:
     if pin != 0:
         _runtime()
         if not gpu_available():
-            return _set_error(OMX_E_NO_GPU, "omx_conn_register_result: pin requested, and " + no_gpu_why("no GPU is available"))
+            return _set_error(OMX_E_NO_GPU, "omx_conn_register_result: pin requested, and no GPU is available" + old_gpu_note())
         try:
             opt_dt = DeviceTable(tbl)
         except e:
@@ -543,7 +543,7 @@ def _conn_register_scan_impl(c: Int, name: Int, s: Int, pin: Int32) -> Int32:
     if pin != 0:
         _runtime()
         if not gpu_available():
-            return _set_error(OMX_E_NO_GPU, "omx_conn_register_scan: pin requested, and " + no_gpu_why("no GPU is available"))
+            return _set_error(OMX_E_NO_GPU, "omx_conn_register_scan: pin requested, and no GPU is available" + old_gpu_note())
         try:
             opt_dt = DeviceTable(sc)
         except e:
@@ -599,7 +599,7 @@ def _conn_register_parquet_impl(c: Int, name: Int, path: Int, pin: Int32) -> Int
         return _set_error(OMX_E_IO, "omx_conn_register_parquet: `" + p + "` cannot be opened for reading (missing, not a regular file, or no permission)")
     _runtime()
     if pin != 0 and not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_conn_register_parquet: pin requested, and " + no_gpu_why("no GPU is available"))
+        return _set_error(OMX_E_NO_GPU, "omx_conn_register_parquet: pin requested, and no GPU is available" + old_gpu_note())
     var use_scan = False
     var scan_opt: Optional[ParquetScan] = None
     var tbl_opt: Optional[SharedTable] = None
@@ -656,7 +656,7 @@ def _conn_register_arrow_stream_impl(c: Int, name: Int, stream: Int, pin: Int32)
     if pin != 0 and not gpu_available():
         with gpu_turn_down():                         # the caller's callback (F-280)
             _arrow_release_stream(stream)
-        return _set_error(OMX_E_NO_GPU, "omx_conn_register_arrow_stream: pin requested, and " + no_gpu_why("no GPU is available"))
+        return _set_error(OMX_E_NO_GPU, "omx_conn_register_arrow_stream: pin requested, and no GPU is available" + old_gpu_note())
     var why = 0
     var tbl_opt: Optional[SharedTable] = None
     try:
@@ -719,7 +719,7 @@ def _conn_pin_locked(c: Int, nm: String) -> Int32:
     if idx < 0:
         return _set_error(OMX_E_ARG, "omx_conn_pin: no table `" + nm + "` is registered")
     if not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_conn_pin: " + no_gpu_why("no GPU is available"))
+        return _set_error(OMX_E_NO_GPU, "omx_conn_pin: no GPU is available" + old_gpu_note())
     var key = lower_ascii(nm)
     var pi = conn[]._find_pin(key)
     if pi >= 0 and conn[].pin_tables[pi].is_live() and conn[].pin_tables[pi].scan_unchanged():

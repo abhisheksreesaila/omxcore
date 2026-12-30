@@ -35,6 +35,7 @@ from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu_turn import gpu_turn
 from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, host_context, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
+from omxcore.gpu_age import old_gpu_note
 from std.os.path import isfile, isdir
 from std.sys import CompilationTarget
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
@@ -576,7 +577,7 @@ def _omx_vec_add_rows_device(h: Int, vectors_device: Int, device_id: Int, n: Int
                 return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: group id " + String(g[r]) + " at row " + String(r) + " is not 0 .. 2^31 - 1")
             gs[r] = Int(g[r])
     if not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_vec_add_rows_device: no GPU on this machine or build")
+        return _set_error(OMX_E_NO_GPU, "omx_vec_add_rows_device: no GPU on this machine or build" + old_gpu_note())
     if device_id != 0:
         return _set_error(OMX_E_ARG, "omx_vec_add_rows_device: device_id must be 0 (the engine's GPU context), got " + String(device_id))
     _runtime()
@@ -673,7 +674,7 @@ def _omx_vec_search(h: Int, q: Int, q_len: Int, k: Int, unit: Int, keep: Int, ke
         return _set_error(OMX_E_ARG, "omx_vec_search: device is -1 (auto), 0 (CPU) or 1 (GPU), not " + String(device))
     if device == 1 and not v[].idx.on_gpu():
         if not gpu_available():
-            return _set_error(OMX_E_NO_GPU, "omx_vec_search: no GPU on this machine or build", "search on the CPU: OMX_DEVICE_CPU or OMX_DEVICE_AUTO")
+            return _set_error(OMX_E_NO_GPU, "omx_vec_search: no GPU on this machine or build" + old_gpu_note(), "search on the CPU: OMX_DEVICE_CPU or OMX_DEVICE_AUTO")
         return _set_error(OMX_E_STATE, "omx_vec_search: the index is not on the GPU (omx_vec_build(h, 1))",
                           "build it on the GPU (omx_vec_build(h, 1)) or search with OMX_DEVICE_CPU")
     var ids = v[].idx.rows() if unit != VEC_GROUP_MEAN else v[].idx.n_groups
@@ -739,7 +740,7 @@ def _omx_video_open(path: Int, out_handle: Int) -> Int32:
     if not _readable(p):
         return _set_error(OMX_E_IO, "omx_video_open: `" + p + "` cannot be opened for reading (missing, not a regular file, or no permission)")
     if not nvdec_available():
-        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE, _NVDEC_HINT)
+        return _set_error(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note(), _NVDEC_HINT)
     _runtime()
     try:
         var ctx = DeviceContext()                     # the GPU / driver failing is no fault of the file: OMX_E_FAILED
@@ -1533,7 +1534,7 @@ def _omx_asof_windows(source: Int, anchors: Int, deltas_sec: Int, n_deltas: Int,
             return _set_error(OMX_E_ARG, "omx_asof_windows: source has no `" + nm + "` column")
         r_cols.append(c)
     if eng_dev == GPU and not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_asof_windows: no GPU on this machine or build")
+        return _set_error(OMX_E_NO_GPU, "omx_asof_windows: no GPU on this machine or build" + old_gpu_note())
     _runtime()
     try:
         var t = asof_windows(anc_t, src_t, ds_vec, l_time, r_time, l_by^, r_by^, r_cols^,
@@ -1668,7 +1669,7 @@ def _dataset_frames(h: Int, camera: Int, episodes: Int, times: Int, n: Int, dst:
             budget = _ctx_budget(ctx)
         if out_handle != 0 and not on_gpu(ctx):
             return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none (the frames decode on "
-                              "the CPU)", "use omx_dataset_frames (host memory)")
+                              "the CPU)" + old_gpu_note(), "use omx_dataset_frames (host memory)")
         var hw = d[].ds._size_of(files, cam, ctx)              # info.json's size (or the first file's decoder's); checked per file when decoded
         var need = n * 3 * hw[0] * hw[1]
         if out_handle == 0 and dst_bytes < need:
@@ -2341,7 +2342,7 @@ def _omx_index_add_device(h: Int, d: Int, dataset: Int, episodes: Int, t: Int, n
     if n > 0 and (episodes == 0 or t == 0 or vectors_device == 0):
         return _set_error(OMX_E_ARG, "omx_index_add_device: episodes, t and vectors_device must not be NULL")
     if not gpu_available():
-        return _set_error(OMX_E_NO_GPU, "omx_index_add_device: no GPU on this machine or build",
+        return _set_error(OMX_E_NO_GPU, "omx_index_add_device: no GPU on this machine or build" + old_gpu_note(),
                           "pass host vectors to omx_index_add instead")
     if device_id != 0:
         return _set_error(OMX_E_ARG, "omx_index_add_device: device_id must be 0 (the engine's GPU context), got " + String(device_id))
@@ -2913,7 +2914,7 @@ def _own_dataset_frames(d: _DsP, cam: String, episodes: Int, times: Int, n: Int,
     try:
         ref ctx = d[].device()[]
         if not on_gpu(ctx):
-            return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none", "use omx_dataset_frames (host memory)")
+            return _set_error(OMX_E_NO_GPU, what + ": frames in device memory need a GPU; this process has none" + old_gpu_note(), "use omx_dataset_frames (host memory)")
         var budget = _ctx_budget(ctx)
         if need > budget:
             var fit = budget // (3 * hw[0] * hw[1])

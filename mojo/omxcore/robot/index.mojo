@@ -44,6 +44,7 @@ from ..vecsql import where_mask
 from ..sql import lower_ascii
 from ..bind import Catalog
 from ..gpu import gpu_available
+from ..gpu_age import old_gpu_note
 from .json import parse_json, json_string, J_OBJ, J_STR, J_NUM, J_BOOL
 from .dataset import Dataset
 from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_MISMATCH, OMX_E_NO_GPU
@@ -426,7 +427,7 @@ struct MomentIndex(Movable):
         if name.byte_length() == 0:
             raise fail(OMX_E_ARG, "add_device: the dataset's name is empty")
         if not gpu_available():
-            raise fail(OMX_E_NO_GPU, "add_device: no GPU on this machine or build",
+            raise fail(OMX_E_NO_GPU, "add_device: no GPU on this machine or build" + old_gpu_note(),
                        "pass host vectors to omx_index_add instead")
         if device_id != 0:
             raise fail(OMX_E_ARG, "add_device: device_id must be 0 (the engine's GPU context), not " + String(device_id))
@@ -600,7 +601,7 @@ struct MomentIndex(Movable):
         if self._gpu < 0:
             self._gpu = 1 if gpu_available() else 0
         if device == DEVICE_GPU and self._gpu == 0:
-            raise fail(OMX_E_NO_GPU, "a GPU search was asked for and this machine (or build) has none",
+            raise fail(OMX_E_NO_GPU, "a GPU search was asked for and this machine (or build) has none" + old_gpu_note(),
                        "search on the CPU: OMX_DEVICE_CPU or OMX_DEVICE_AUTO")
         var want_gpu = device == DEVICE_GPU or (device == DEVICE_AUTO and self._gpu == 1)
         if not self._vi_ok or (want_gpu and not self._vi.on_gpu()):

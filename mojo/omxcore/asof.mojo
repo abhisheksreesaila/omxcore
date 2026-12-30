@@ -23,8 +23,8 @@ from max.gpu.memory import AddressSpace
 from .table import (Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN,
                     VECTOR, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC)
 from .query import CPU, GPU, AUTO
-from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available
-from .gpu_age import no_gpu_why
+from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, no_gpu_message
+from .gpu_age import old_gpu_note
 from .frame import _radix_order, PERM_BYTES_PER_ROW
 from .holistic import float_key
 from .joincore import JOIN_BUDGET_BYTES, commas, check_row_id_limit
@@ -944,7 +944,7 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
         if device == GPU:
             comptime if HAS_GPU:
                 if not gpu_available():
-                    raise Error(NO_GPU_MESSAGE)
+                    raise Error(no_gpu_message())
             else:
                 raise Error(NO_GPU_MESSAGE)
         return
@@ -953,7 +953,7 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
     if device == GPU:
         comptime if HAS_GPU:
             if not gpu_available():
-                raise Error(NO_GPU_MESSAGE)
+                raise Error(no_gpu_message())
             if is_float and is_apple_gpu():
                 matches.gpu_why = "FLOAT ASOF keys run on the CPU on Apple Metal"
             else:
@@ -965,7 +965,7 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
             if gpu_available() and nl >= ASOF_GPU_MIN_ROWS and not (is_float and is_apple_gpu()):
                 try_gpu = True
             elif not gpu_available():
-                matches.gpu_why = no_gpu_why("no GPU found")
+                matches.gpu_why = "no GPU found" + old_gpu_note()
             elif is_float and is_apple_gpu():
                 matches.gpu_why = "FLOAT ASOF keys run on the CPU on Apple Metal"
             else:

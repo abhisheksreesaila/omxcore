@@ -47,7 +47,7 @@ from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, pred_splits, FusedJoi
 from std.memory import ArcPointer
 from max.gpu.host import DeviceContext, DeviceBuffer
 from .gpu import DeviceTable, HAS_GPU, gpu_available, gpu_free_bytes
-from .gpu_age import no_gpu_why
+from .gpu_age import old_gpu_note
 from .cuda_jit import (cuda_jit_available, cuda_jit_join_supported, run_cuda_jit_join_agg,
                        cuda_jit_hashed_supported, run_cuda_jit_hashed,
                        CUDA_JIT_BLOCK_DIM, CUDA_JIT_RPT)
@@ -1112,7 +1112,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
                 return g^
             comptime if HAS_GPU:
                 if not gpu_available():
-                    g.why = no_gpu_why("no GPU found")
+                    g.why = "no GPU found" + old_gpu_note()
                     return g^
                 g.use = True
                 g.uploaded = False
@@ -1142,7 +1142,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
                     g.metal_zero_copy = True
                 return g^
             if not gpu_available():
-                g.why = no_gpu_why("no GPU found")
+                g.why = "no GPU found" + old_gpu_note()
                 return g^
             g.use = True
             g.uploaded = False
@@ -1174,7 +1174,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
         elif src.kind == SRC_TABLE and not attached and plan.group != G_HASHED and metal_jit_available():
             can_metal_zc = metal_jit_supported(sp.p.pred, sp.p.body, sp.p.aggs, sp.p.dtypes, len(sp.p.cols), sp.p.groups, sp.p.n_slots, sp.p.keyed)
     if opts.device == AUTO and not attached and not can_metal_zc:
-        g.why = no_gpu_why("no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query)")
+        g.why = "no table resident on the GPU (attach a DeviceTable, or --device gpu uploads it for the query)"
         return g^
     comptime if HAS_GPU:
         if can_metal_zc:
@@ -1183,7 +1183,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
             g.metal_zero_copy = True
         else:
             if not gpu_available():
-                g.why = no_gpu_why("no GPU found")
+                g.why = "no GPU found" + old_gpu_note()
                 return g^
             g.use = True
             g.uploaded = not attached
