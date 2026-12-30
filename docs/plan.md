@@ -2797,7 +2797,7 @@ Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: docs
 Branch: `learn` (from origin/main 93d01a06) · Ship: direct, but pushing main and releasing to PyPI each need the owner's yes. Order: F-293 and F-294 now, side by side; F-292 when Colab gives a T4; F-298 before the notebooks are linked anywhere.
 Data: each notebook downloads the city's own taxi file (yellow_tripdata_2024-01, 48 MB, 2,964,624 trips). No copy of ours on Hugging Face: the city states no licence to redistribute (checked 2026-12-29), and one download is as quick.
 
-## F-292 Colab's free GPU, the T4 [doing: Neon PASS 2026-12-29; left: AV1 on a real T4, sm_75 against sm_80 speed] (found 2026-12-29: `gpu_available()` says True, then CUDA_ERROR_INVALID_PTX, also on AUTO with a pinned table)
+## F-292 Colab's free GPU, the T4 [done 2026-12-29, Neon PASS. On a real T4: H.264 decodes, AV1 is refused by name with what to do. A 3090 runs the sm_75 build as fast as 1.0.0 within a few percent. Not tried on an L4: Colab had none, three tries] (found 2026-12-29: `gpu_available()` says True, then CUDA_ERROR_INVALID_PTX, also on AUTO with a pinned table)
 Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-default` (it holds `t4-support`, the guard alone) · Touches: scripts/gpu_target.sh, mojo/omxcore/{gpu,cuda_jit}.mojo, mojo/omxcore/kernels/, tests/test_f257_gpu_target.py, docs
 - [x] experiment: everything built as sm_75 PTX. On the 3090 scripts/smoke_wheel.py passes 8 of 8 and six GPU queries (1 to 1M groups, 10M rows) equal the CPU and DuckDB
 - [x] the same two scripts on a real T4 (free Colab, 2026-12-29 16:53): 8 of 8, and all six queries equal to the CPU and DuckDB. 10M rows, ms, GPU / our CPU (2 cores) / DuckDB: total 0.8 / 31 / 25, 10 groups 18 / 138 / 93, 1,000 groups 18 / 117 / 101, 5,000 25 / 155 / 337, 100,000 48 / 230 / 488, 1M groups 119 / 485 / 1,514
@@ -2805,7 +2805,7 @@ Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-default` (it holds `t4
 - [ ] fails after two days of work: stay on sm_80
 - [ ] first, and enough for 1.0.1: a GPU older than the target makes `gpu_available()` False, queries run on the CPU, and `notes` and NoGPUError name the card and the oldest one supported
 
-## F-293 a Parquet file named in FROM is loaded whole for every query [todo] (found 2026-12-29 while writing notebook 1)
+## F-293 a Parquet file named in FROM is loaded whole for every query [built 2026-12-29; Neon: no wrong answers in 180+ probes, two findings about direct Mojo callers fixed, last re-check running] (found 2026-12-29 while writing notebook 1)
 Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/capi/_core_impl.mojo, mojo/cli/mx.mojo, mojo/omxcore/{parquet,table,exec,gpu}.mojo, tests
 Evidence (2 cores of the 3090 PC, wheel 1.0.0, 3M taxi trips, 19 columns): `SELECT COUNT(*) FROM 'f.parquet'` 230 to 275 ms (DuckDB 1), a group-by on 2 columns 250 to 300 (DuckDB about 20). The kernel takes 1 to 6 ms of it; the rest decodes 19 columns. The same query on a registered `scan_parquet` is 45 ms, on a registered table 7. The scan is used only when the file is over a quarter of memory.
 Design (Carbon, 2026-12-29, adopted): not the lazy scan (it refuses device="gpu", VECTOR columns, and loses the table fast paths), and not a table of fewer columns (`notes` would say 2 of 2). Files up to a quarter of memory stay a full-schema Table with the footer's row count, and only the columns whose names occur anywhere in the statement are decoded (all of them on `*`, a column-list alias or any doubt; none for COUNT(*)). An undecoded column is marked, and reading one is an error naming it, never zeros. Places: `_load_query_files`, parquet.mojo's read_parquet, gpu.mojo's upload (skips them), exec.mojo `inp.used.append(0)`, and `mx sql`'s own loader in mojo/cli/mx.mojo.
@@ -2822,13 +2822,13 @@ Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked �
 - [x] runs top to bottom on a fresh free Colab machine with no edits, under 2 minutes, install included (2026-12-29: 20 s on a free CPU machine, PyPI's 1.0.0); its saved outputs are that run's
 - [x] a test runs every notebook's code here against the local build and checks the numbers it states in its text
 
-## F-295 notebook 2, Why is it fast? [doing: written 2026-12-29; its test fails on "one column is quicker than nineteen" until F-293 is in, then the Colab run and the review]
+## F-295 notebook 2, Why is it fast? [done 2026-12-29, Neon PASS in round 2; runs on free Colab with the 1.0.1 wheel; saved outputs come from PyPI's 1.0.1]
 Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: notebooks/
 - [ ] one idea a section, each with a measurement the reader runs: several numbers at once, fewer columns, more cores
 - [ ] the race: pandas, DuckDB, Polars, omxcore; the same data in memory for all, answers checked equal, medians after a first run, every query shown, ours losing included
 - [ ] same Colab check as F-294
 
-## F-296 notebook 3, Meet the GPU [doing: written and run on a real Colab T4 2026-12-29 with an unreleased build; Neon is reviewing; its saved outputs come from PyPI's 1.0.1]
+## F-296 notebook 3, Meet the GPU [done 2026-12-29 but for the L4 (none to be had); runs on a real T4 with the 1.0.1 wheel; saved outputs come from PyPI's 1.0.1]
 Brief: docs/briefs/learn.md · Needs: F-292's answer, F-294 · Touches: notebooks/
 - [ ] converts fares to exact decimals and says why; the same query on both chips; a query and a size where the GPU doesn't help; sizes growing to what the card holds, with a chart
 - [ ] a reader without a suitable GPU sees the saved results and a sentence on what to do
@@ -2847,7 +2847,7 @@ Evidence (wheel 1.0.0): ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, `ts - ts` are e
 - [ ] the minutes between two timestamps (EXTRACT(EPOCH FROM a - b) or DATE_DIFF), equal to DuckDB
 - [ ] docs/reference.md lists them
 
-## F-300 wrong numbers after GROUP BY when a branch mixes an integer and a float [doing] (found 2026-12-29 by F-299's builder; older than it)
+## F-300 wrong numbers after GROUP BY when a branch mixes an integer and a float [done 2026-12-29, Neon PASS in round 2] (found 2026-12-29 by F-299's builder; older than it)
 `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3; so did CASE (`CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END`), and `SUM(x) IS DISTINCT FROM AVG(f)` was wrong. The stage after aggregation converted integers that meet a FLOAT in arithmetic and comparisons, never in branches.
 Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests/test_f300_mixed_after_aggregation.py
 - [ ] every shape in the test equals DuckDB in SELECT, HAVING and ORDER BY, on the CPU and the GPU, also with totals past int64
@@ -2871,6 +2871,6 @@ On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), be
 - [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
 - [ ] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering
 
-## F-298 release 1.0.1 [todo]
+## F-298 release 1.0.1 [doing: version set, Linux green (8,930 Python tests, 70 Mojo programs), lessons 1 to 3 run on Colab with the wheel; left: the Mac, then the owner's yes]
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel

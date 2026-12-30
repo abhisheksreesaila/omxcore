@@ -218,3 +218,9 @@ Claude reads this at the start of each session. -->
 - 2026-12-27 · `MACOSX_DEPLOYMENT_TARGET` reaches the linker, not Mojo: the wheel said macOS 15 while its code was compiled for the build machine's macOS 26 (only an `ld: warning: built for newer version` showed it). `scripts/gpu_target.sh` names the target (`--target-triple arm64-apple-macosx15.0`).
 - 2026-12-27 · A smoke check that counts "at least N ran on the GPU" lets the one special kernel fall back unseen: name the device each query must run on.
 - 2026-12-27 · A green run on GitHub's virtual Mac is not a run on an Apple GPU: the device reports no Apple GPU family and refuses programs a real chip compiles. It proves the macOS version; the M4 proves the GPU.
+- 2026-12-29 · A lesson notebook must run on Colab itself before it is called working: Colab ships older packages (its DuckDB had no `to_arrow_table`), and `pip install -q x` keeps them. Pin the lowest version the code needs.
+- 2026-12-29 · To show "fewer columns are faster", change only the columns: `SELECT * ... LIMIT 1` against a SUM measured a missing LIMIT shortcut, not column reading (F-295 review).
+- 2026-12-29 · Two CPUs reported on a cloud machine can be two threads of one core: read `lscpu` (Core(s) per socket) before promising a gain from cores, and measure small inputs too (F-302: 5M rows gained 6 to 26%, 100,000 rows lost up to half).
+- 2026-12-29 · `common_type` changed a NULL's type in place, and an alias elsewhere read that same node: the binder makes a new node when a type changes (`retyped`, F-300 review).
+- 2026-12-29 · A check that guards "who may read a column" belongs where the slots are read (`refuse_unreadable`), not in the binder: three executors read columns without it (F-293 review).
+- 2026-12-29 · The PC stopped dead twice under full suites. Run them in small pieces, one after another, each result saved to disk (~/.cache/omxcore-suite/run.sh), with power and temperature logged.
