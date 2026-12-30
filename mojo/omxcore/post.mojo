@@ -11,7 +11,7 @@ column (its value converted to a double here, exactly as DuckDB casts it), so an
 integer-to-float conversion.
 """
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
-from .bind import (decimal_to_float, reads_floats, BoundQuery, BExpr, SqlSource, SortKey, B_COL, B_LIT, B_KEY, B_AGG, B_ADD, B_SUB, B_MUL, B_DIV, B_CMP, B_NEG, B_I2F, B_WLIT, F_SUM)
+from .bind import (decimal_to_float, reads_floats, float_items, BoundQuery, BExpr, SqlSource, SortKey, B_COL, B_LIT, B_NULL, B_KEY, B_AGG, B_ADD, B_SUB, B_MUL, B_DIV, B_CMP, B_NEG, B_I2F, B_WLIT, F_SUM)
 from .plan import build_plan
 from .planner import RulePlanner, PlannerOptions, commas, Stats, plan_sinks
 from .sqlprog import DictAccess
@@ -67,7 +67,7 @@ def _shadow(mut q2: BoundQuery, mut sh: _Shadows, ncols: Int, operand: Int) -> I
     holding an integer or decimal, a FLOAT column holding the same number converted to a double; for another integer or decimal expression, the
     kernel's conversion (`B_I2F`); a FLOAT is read as it is."""
     var leaf = q2.rexprs[operand].copy()
-    if not _is_number(leaf.kind):
+    if not _is_number(leaf.kind) or leaf.op == B_NULL:
         return operand
     if leaf.op != B_COL:                                          # an expression: the program converts it (float(v) / 10^scale)
         q2.rexprs.append(BExpr(B_I2F, FLOAT.value, 0, operand, -1, Int64(leaf.scale), "", leaf.line, leaf.col))
@@ -173,6 +173,9 @@ def _run_post(q: BoundQuery, keys: List[ValCol], aggs: List[ValCol], dicts: Dict
             var b = _shadow(q2, sh, ncols + nh, x.b) if x.b >= 0 else -1
             q2.rexprs[i].a = a
             q2.rexprs[i].b = b
+        for at in float_items(x):
+            var v = _shadow(q2, sh, ncols + nh, x.items[at])
+            q2.rexprs[i].items[at] = v
     q2.out_names = q.out_names.copy()
     q2.out_text = q.out_text.copy()
     q2.order_text = q.order_text.copy()

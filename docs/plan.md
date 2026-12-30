@@ -2846,6 +2846,12 @@ Evidence (wheel 1.0.0): ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, `ts - ts` are e
 - [ ] the minutes between two timestamps (EXTRACT(EPOCH FROM a - b) or DATE_DIFF), equal to DuckDB
 - [ ] docs/reference.md lists them
 
+## F-300 wrong numbers after GROUP BY when a branch mixes an integer and a float [doing] (found 2026-12-29 by F-299's builder; older than it)
+`COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3; so did CASE (`CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END`), and `SUM(x) IS DISTINCT FROM AVG(f)` was wrong. The stage after aggregation converted integers that meet a FLOAT in arithmetic and comparisons, never in branches.
+Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests/test_f300_mixed_after_aggregation.py
+- [ ] every shape in the test equals DuckDB in SELECT, HAVING and ORDER BY, on the CPU and the GPU, also with totals past int64
+- [ ] in 1.0.1's changelog, by name: people may have had wrong numbers
+
 ## F-298 release 1.0.1 [todo]
-Needs: F-292's guard (T4 speed can come later), F-293, F-299 · Blocked at the end: the owner's yes for PyPI and for pushing main
+Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel

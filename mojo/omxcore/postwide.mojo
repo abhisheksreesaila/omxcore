@@ -16,7 +16,7 @@ What the kernel cannot be given (a wide number inside CASE, COALESCE, a CAST ...
 """
 from .table import Table, INT, DECIMAL, BOOL, FLOAT
 from .sqlfn import number_fn
-from .bind import (reads_floats, B_FN, B_LEAST, B_GREATEST, BoundQuery, BExpr, B_COL, B_LIT, B_NULL, B_WLIT, B_ADD, B_SUB, B_MUL, B_NEG, B_RESCALE, B_CMP, B_ISNULL, B_CAST, B_DIV, B_I2F, B_AND, B_OR, B_NOT,
+from .bind import (reads_floats, float_items, B_FN, B_LEAST, B_GREATEST, BoundQuery, BExpr, B_COL, B_LIT, B_NULL, B_WLIT, B_ADD, B_SUB, B_MUL, B_NEG, B_RESCALE, B_CMP, B_ISNULL, B_CAST, B_DIV, B_I2F, B_AND, B_OR, B_NOT,
                    C_LT, C_LE, C_GT, C_GE, C_EQ, C_NE, decimal_to_float)
 from .sqleval import ValCol, float_bits
 from .query import OVERFLOW_MESSAGE, WIDE_LITERAL_MESSAGE
@@ -354,7 +354,10 @@ def _float_operand(mut q: BoundQuery, q0: List[BExpr], operand: Int, nk: Int, ke
 def wide_prepass(mut q: BoundQuery, nk: Int, keys: List[ValCol], aggs: List[ValCol], n: Int, mut rw: WideRewrite) raises:
     """Rewrites the working pool `q` (post.mojo's `q2`: its select list `routs`, `rorder`, `where` and the nodes under them) as described above."""
     var q0 = q.rexprs.copy()
-    var s = _Scan(3 * len(q0) + 8)                                    # (room for the nodes reading the columns made here: at most one per operand)
+    var room = 3 * len(q0) + 8                                         # (room for the nodes reading the columns made here: at most one per operand)
+    for x in q0:
+        room += len(x.items)
+    var s = _Scan(room)
     for i in range(len(q0)):
         _scan(q0, i, nk, s)
     # a FLOAT meeting a total
@@ -370,6 +373,9 @@ def wide_prepass(mut q: BoundQuery, nk: Int, keys: List[ValCol], aggs: List[ValC
             var b = _float_operand(q, q0, x.b, nk, keys, aggs, n, s, rw) if x.b >= 0 else -1
             q.rexprs[i].a = a
             q.rexprs[i].b = b
+        for at in float_items(x):
+            var v = _float_operand(q, q0, x.items[at], nk, keys, aggs, n, s, rw)
+            q.rexprs[i].items[at] = v
     for r in q.routs:
         _visit(q, q0, r, True, nk, keys, aggs, n, s, rw)
     for k in q.rorder:

@@ -573,9 +573,20 @@ def reads_floats(pool: List[BExpr], x: BExpr) -> Bool:
     """Whether the node reads its operands `a` and `b` as FLOATs: after aggregation the binder leaves an INT or DECIMAL operand of these unconverted."""
     if x.op == B_DIV:
         return True
-    if x.op == B_CMP:
+    if x.op == B_CMP or x.op == B_DISTINCT:
         return pool[x.a].kind == FLOAT.value or pool[x.b].kind == FLOAT.value
     return x.kind == FLOAT.value and (x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_FN or x.op == B_LEAST or x.op == B_GREATEST)
+
+
+def float_items(x: BExpr) -> List[Int]:
+    """Where in `items` the node reads FLOATs, as `reads_floats` says of `a` and `b` (F-300): the values of a FLOAT CASE (each THEN and the ELSE,
+    not the conditions) and every argument of a FLOAT COALESCE. After aggregation the binder leaves an INT or DECIMAL there unconverted."""
+    var at = List[Int]()
+    if x.kind == FLOAT.value and (x.op == B_CASE or x.op == B_COALESCE):
+        for i in range(len(x.items)):
+            if x.op == B_COALESCE or i % 2 == 1 or i == len(x.items) - 1:
+                at.append(i)
+    return at^
 
 
 def decimal_to_float(v: Int64, scale: Int) -> Float64:
