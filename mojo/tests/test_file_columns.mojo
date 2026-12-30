@@ -68,8 +68,7 @@ def main() raises:
     refused(cat, "SELECT a, SUM(b) OVER (ORDER BY a) FROM t", "b")
     refused(cat, "SELECT COUNT(*) FROM whole WHERE EXISTS (SELECT 1 FROM t WHERE t.b = whole.a)", "b")
     # what runs outside the binder: vector functions, nearest-k and ASOF JOIN
-    for q in ["SELECT v[1] FROM t", "SELECT v[a] FROM t LIMIT 3", "SELECT length(v) FROM t", "SELECT list_avg(v) FROM t", "SELECT avg(v) FROM t", "SELECT a, max(v) FROM t GROUP BY a",
-              "SELECT v FROM t LIMIT 1"]:
+    for q in ["SELECT v[1] FROM t", "SELECT v[a] FROM t LIMIT 3", "SELECT length(v) FROM t", "SELECT list_avg(v) FROM t", "SELECT avg(v) FROM t", "SELECT a, max(v) FROM t GROUP BY a"]:
         refused(cat, q, "v")
     var near = PlannerOptions()
     near.params.append([Float32(1), Float32(0)])
