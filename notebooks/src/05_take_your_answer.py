@@ -110,7 +110,8 @@ print("DuckDB: ", duckdb.sql("SELECT item FROM answer WHERE money > 10 ORDER BY 
 # | Python values | `answer.fetchall()` or `answer.to_pydict()` |
 # | pandas, Arrow | `answer.to_pandas()`, `answer.to_arrow()` |
 # | Polars | `pl.DataFrame(answer)` |
-# | NumPy, PyTorch, a chart | `CAST(... AS DOUBLE)` in the question; then `answer.to_arrow()["column"].to_numpy()` |
+# | a chart | `CAST(... AS DOUBLE)` in the question; then `answer.to_pandas().plot(...)` |
+# | NumPy, PyTorch | `CAST(... AS DOUBLE)` in the question; then `answer.to_arrow()["column"].to_numpy()` |
 # | a Parquet file | `answer.write_parquet("name.parquet")` |
 # | another question | `db.register("name", answer)` |
 # | DuckDB | `duckdb.sql("... FROM answer")` |

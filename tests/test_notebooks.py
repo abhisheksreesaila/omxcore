@@ -149,10 +149,12 @@ def test_lesson_5(tmp_path):
 def test_lesson_6(tmp_path):
     n, said, _ = _run("06_sql_basics", tmp_path, (
         "try: omxcore.sql(\"SELECT id, qty * price AS paid FROM 'orders.csv' WHERE paid >= 10\"); print('NOW WORKS')\nexcept omxcore.OmxError as e: print('LATER', e)",
+        "print('ANA', omxcore.sql(\"SELECT id FROM 'orders.csv' WHERE customer != 'Ana' ORDER BY id\").fetchall())",
         "print('NOT', omxcore.sql(\"SELECT id FROM 'orders.csv' WHERE customer != NULL\").fetchall())",
         "print('SPENT', omxcore.sql(\"SELECT customer, SUM(qty * price) AS spent FROM 'orders.csv' WHERE customer IS NOT NULL GROUP BY customer ORDER BY spent DESC LIMIT 1\").fetchall())",
         "print('TOP', omxcore.sql(\"SELECT id FROM 'orders.csv' ORDER BY qty * price DESC LIMIT 1\").fetchall(), 'PILES', omxcore.sql(\"SELECT item FROM 'orders.csv' GROUP BY item HAVING COUNT(*) > 1 ORDER BY item\").fetchall())"), {})
     assert "('Bo', Decimal('42.00'))" in _output(said, "SPENT") and "Bo, with 42" in (NB / "src" / "06_sql_basics.py").read_text()
+    assert "[(2,), (4,), (6,)]" in _output(said, "ANA")
     assert "`paid` not found" in _output(said, "LATER") and "NOT []" in _output(said, "NOT ")
     assert "[(6,)]" in _output(said, "TOP") and "[('mug',), ('tea',)]" in _output(said, "PILES")      # the teapot is gone
     nulls = _output(said, "= NULL finds")
@@ -194,27 +196,30 @@ def test_lesson_9(tmp_path):
     n, said, _ = _run("09_dates_text_money", tmp_path, (
         "print('WEEKEND', db.sql('SELECT name FROM visits WHERE EXTRACT(DOW FROM arrived) IN (0, 6) ORDER BY name').fetchall())",
         "print('STAY', db.sql(\"SELECT EXTRACT(EPOCH FROM left_at - arrived) / 60 AS m, DATE_DIFF('day', arrived, left_at) AS d FROM visits WHERE name = 'Bo Lind'\").fetchall())",
+        "try: db.sql('SELECT left_at - arrived FROM visits'); print('NOW WORKS')\nexcept omxcore.OmxError as e: print('MINUS', e)",
         "print('HALF', db.sql('SELECT ROUND(paid, 1) AS r FROM visits').fetchall()[0], db.sql(\"SELECT name FROM visits WHERE UPPER(name) LIKE '%R%' ORDER BY name\").fetchall())",
         "visits.to_csv('v.csv', index=False)\nprint('TRAP', omxcore.sql(\"SELECT EXTRACT(HOUR FROM arrived) AS h FROM 'v.csv'\").fetchall())"), {})
     assert "(Decimal('0.3'), 0.30000000000000004)" in _output(said, "0.30000000000000004") and "Decimal('60.70')" in _output(said, "0.30000000000000004")
     assert "[('Bo Lind',), ('Cy Adler',)]" in _output(said, "WEEKEND")
     assert "[(30.0, 1)]" in _output(said, "STAY")
     assert "HALF (Decimal('12.4'),) [('Ana Ruiz',), ('Cy Adler',)]" in _output(said, "HALF")
+    assert "INTERVAL" in _output(said, "MINUS")
     assert "TRAP [(0,), (0,), (0,)]" in _output(said, "TRAP")
     assert "CY ADLER" in _output(said, "shout") and "LIND" not in _output(said, "shout") and "RUIZ" not in _output(said, "shout")
 
 
 def test_lesson_10(tmp_path):
     n, said, _ = _run("10_read_the_plan", tmp_path, (
-        "plan('SELECT * FROM taxi WHERE trip_distance > 100')", "plan('SELECT fare_amount FROM taxi WHERE trip_distance > 100')"), FILES)
+        "plan('SELECT * FROM taxi WHERE trip_distance > 100')", "plan('WITH s AS (SELECT payment_type, COUNT(*) AS n FROM taxi GROUP BY payment_type) SELECT SUM(n) FROM s')", "plan('SELECT fare_amount FROM taxi WHERE trip_distance > 100')"), FILES)
     plans = [s for s in said if s.startswith("Logical plan")]
     assert "(2 of 19)" in plans[0] and "Actual" not in plans[0]
     order = [plans[1].index(w) for w in ("Join (inner)", "Filter taxi.trip_distance", "Scan taxi", "Filter zones.Borough", "Scan zones")]
     assert order == sorted(order)                                                       # each filter above its table, below the join
     assert "join order: taxi > start > finish" in plans[2]
     assert "result: 3 rows in" in plans[3]
-    assert "columns read: payment_type, tip_amount (2 of 19)" in said[-3]
+    assert "columns read: payment_type, tip_amount (2 of 19)" in said[-4]
     assert "(19 of 19)" in plans[4] and "(2 of 19)" in plans[5]
+    assert any(s.startswith("Steps (they ran first") for s in said)
 
 
 def test_lesson_11(tmp_path):

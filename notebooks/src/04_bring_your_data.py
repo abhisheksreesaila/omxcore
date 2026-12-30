@@ -21,7 +21,7 @@ os.environ["HF_HUB_VERBOSITY"] = "error"               # and no messages about o
 #
 # CSV, TSV (columns split by tabs) and Parquet files need no preparation. `FROM 'cities.csv'` is enough.
 #
-# (One exception in omxcore 1.0.1: if a CSV has dates **with a time**, the time gets lost. Read that file with pandas and register it, as below.)
+# (One exception in omxcore 1.0.1: if a CSV has dates **with a time**, the time gets lost. Read that file with `pd.read_csv("file.csv", parse_dates=["your_column"])` and register the table, as in the next step.)
 
 # %%
 size = Path("cities.csv").write_text("""city,people

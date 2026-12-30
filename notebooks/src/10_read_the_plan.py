@@ -32,7 +32,7 @@ def plan(question):
 #
 # ## `EXPLAIN`: show me, don't run it
 #
-# Nothing is worked out yet, so some choices are left open and some row counts are guesses.
+# The question isn't run yet, so some choices are left open and some row counts are guesses. (Exception: steps you name with `WITH`, and questions inside the question, do run first.)
 
 # %%
 plan("SELECT payment_type, COUNT(*) AS rides FROM taxi WHERE trip_distance > 5 GROUP BY payment_type")

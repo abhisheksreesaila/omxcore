@@ -77,7 +77,7 @@ ask("""
 #
 # ## 7. Handle the unknown: `NULL`
 #
-# "Unknown" is never equal to anything, not even to another unknown. So `customer = NULL` finds nothing, and neither does `customer != NULL`. Ask `customer IS NULL` or `customer IS NOT NULL`, or fill the hole with `COALESCE`, which takes the first value that is known.
+# Compare something with "unknown", and the answer is "we don't know": never yes. So `customer = NULL` finds nothing, and neither does `customer != NULL`. Even `customer != 'Ana'` leaves out order 5. Ask `customer IS NULL` or `customer IS NOT NULL`, or fill the hole with `COALESCE`, which takes the first value that is known.
 
 # %%
 print("= NULL finds ", len(ask("SELECT id FROM 'orders.csv' WHERE customer = NULL")), "rows")

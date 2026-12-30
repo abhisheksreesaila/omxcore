@@ -55,7 +55,7 @@ ask("""
 """)
 
 # %% [markdown]
-# Careful: `EPOCH` measures the time that went by, in seconds. That's why there is a `/ 60`. `DATE_DIFF('day', ...)` counts **midnights passed**. Bo stayed 30 minutes and gets a 1.
+# Careful: `EPOCH` measures the time that went by, in seconds. That's why there is a `/ 60`. `DATE_DIFF('day', ...)` counts **midnights passed**. Bo stayed 30 minutes and gets a 1. (`left_at - arrived` alone isn't allowed: say in what you want it measured, as above.)
 #
 # To pick a period, compare with a date: `WHERE arrived >= TIMESTAMP '2026-06-01'`.
 #
@@ -63,7 +63,7 @@ ask("""
 #
 # ## Text
 #
-# `SUBSTRING(name, 1, 3)` takes three letters from the first one on (SQL counts from 1, Python from 0). `||` glues texts together. In `LIKE`, `%` stands for any letters, or none.
+# `SUBSTRING(name, 1, 3)` takes three characters from the first one on, spaces included (SQL counts from 1, Python from 0). `||` glues texts together. In `LIKE`, `%` stands for any characters, or none.
 
 # %%
 ask("""
@@ -77,14 +77,14 @@ ask("""
 #
 # ## Money: exact, or nearly exact?
 #
-# Computers often store numbers as `DOUBLE`, which is quick but slightly rounded. A `DECIMAL` is exact. See the difference:
+# Computers often store numbers as `DOUBLE`, which is quick but slightly rounded. A `DECIMAL` is exact. See the difference (`fetchall()` gives the bare Python values):
 
 # %%
 print(db.sql("SELECT 0.1 + 0.2 AS exact, CAST(0.1 AS DOUBLE) + CAST(0.2 AS DOUBLE) AS nearly").fetchall())
 print(db.sql("SELECT SUM(paid) AS total FROM visits").fetchall())
 
 # %% [markdown]
-# So for money, use `DECIMAL`. Prices in a CSV file arrive that way. If yours came as `DOUBLE`, turn it: `CAST(price AS DECIMAL(10, 2))` means up to 10 digits, 2 of them after the point.
+# So for money, use `DECIMAL`. Prices in a CSV file arrive that way. If yours came as `DOUBLE`, turn it: `CAST(price AS DECIMAL(10, 2))` means up to 10 digits, 2 of them after the point. Only for a chart or NumPy, go the other way: `CAST(paid AS DOUBLE)`.
 #
 # ## Rounding
 
