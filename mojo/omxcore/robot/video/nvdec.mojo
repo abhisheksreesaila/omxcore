@@ -39,6 +39,7 @@ offsets were taken with `offsetof` over those headers, and the session checks th
 """
 from ...fdio import fd_of
 from ...addr import ptr_at
+from std.atomic import Atomic
 from std.ffi import OwnedDLHandle, _get_global
 from std.os import getenv
 from std.memory.alloc import unsafe_alloc
@@ -150,7 +151,7 @@ comptime _FnCaps = def(Pointer[UInt8, MutAnyOrigin]) thin abi("C") -> Int32
 
 
 def _lacks_init() -> _OPQ:
-    var by_codec = unsafe_alloc[UInt8](16)                             # by cudaVideoCodec: 0 not asked yet, 1 decodes it, 2 doesn't
+    var by_codec = unsafe_alloc[Int32](16)                             # by cudaVideoCodec: 0 not asked yet, 1 decodes it, 2 doesn't
     for i in range(16):
         by_codec[i] = 0
     return _OPQ(by_codec.unsafe_bitcast[NoneType]())
@@ -160,41 +161,53 @@ def _lacks_keep(p: _OPQ):
     pass
 
 
+def _ask_lacks(id: Int32, ctx: DeviceContext[]) raises -> Int32:
+    """1: the driver says this card decodes the codec, 2: it says it doesn't, 0: it didn't say (nothing is remembered then)."""
+    var cuvid = OwnedDLHandle("libnvcuvid.so.1")
+    var ask = _sym[_FnCaps](cuvid, "cuvidGetDecoderCaps")
+    var caps = _zeroed(_CAPS_SIZE)
+    caps.unsafe_bitcast[Int32]()[0] = id
+    caps.unsafe_bitcast[Int32]()[1] = _CHROMA_420
+    var rc = Int32(-1)
+    try:
+        with ctx.push_context():
+            rc = ask(caps)
+    except:
+        pass
+    _ = cuvid^                                                         # the library stays loaded until the call is back: Mojo ends a value at its last use
+    var says = Int32(0)
+    if rc == 0:
+        says = 1 if caps[_CAPS_SUPPORTED] != 0 else 2
+    caps.unsafe_free()
+    return says
+
+
 def nvdec_lacks(codec: String, ctx: DeviceContext[]) -> Bool:
-    """Does the driver say this card's NVDEC cannot decode `codec`? A T4, an RTX 20 series card and an A100 have no AV1 decoder. Asked once
-    a process and codec, and only after `nvdec_available()`; False when the driver doesn't say (the decoder then reports for itself).
-    OMX_FAKE_NVDEC_LACKS=av01 makes a card that has the decoder pass for one that doesn't (tests)."""
+    """Does the driver say this card's NVDEC cannot decode `codec`? A T4, an RTX 20 series card, an A100 and an H100 have no AV1 decoder. Asked
+    once a process and codec (loader threads ask too: the answer is kept in an atomic), and only after `nvdec_available()`; False when the driver
+    doesn't say (the decoder then reports for itself). OMX_FAKE_NVDEC_LACKS=av01 makes a card that has the decoder pass for one that doesn't (tests)."""
     comptime if not NVDEC:
         return False
     var id = _cuvid_codec(codec)
-    if id < 0:
+    if id < 0 or ctx.api() == "cpu":
         return False
     if getenv("OMX_FAKE_NVDEC_LACKS") == codec:
         return True
     try:
-        var known = _get_global["omxcore.nvdec_lacks", _lacks_init, _lacks_keep]().value().unsafe_bitcast[UInt8]()
-        if known[Int(id)] == 0:
-            var cuvid = OwnedDLHandle("libnvcuvid.so.1")
-            var ask = _sym[_FnCaps](cuvid, "cuvidGetDecoderCaps")
-            var caps = _zeroed(_CAPS_SIZE)
-            caps.unsafe_bitcast[Int32]()[0] = id
-            caps.unsafe_bitcast[Int32]()[1] = _CHROMA_420
-            var rc = Int32(-1)
-            try:
-                with ctx.push_context():
-                    rc = ask(caps)
-            except:
-                pass
-            known[Int(id)] = 2 if rc == 0 and caps[_CAPS_SUPPORTED] == 0 else 1
-            caps.unsafe_free()
-        return known[Int(id)] == 2
+        var slot = _get_global["omxcore.nvdec_lacks", _lacks_init, _lacks_keep]().value().unsafe_bitcast[Int32]() + Int(id)
+        var says = Atomic[Int32].load(slot)
+        if says == 0:
+            says = _ask_lacks(id, ctx)
+            if says != 0:
+                Atomic[Int32].store(slot, says)
+        return says == 2
     except:
         return False
 
 
 def lacks_message(codec: String) -> String:
     return "this GPU's video decoder (NVDEC) cannot decode `" + codec + "`" + (
-        " (AV1 needs an RTX 30 series, an L4 or newer; not a T4 or an A100)" if codec == CODEC_AV1 else "")
+        " (AV1 needs an RTX 30 series, an L4 or newer; not a T4, an A100 or an H100)" if codec == CODEC_AV1 else "")
 
 
 # ---- the session's state (on the heap: the parser's callbacks reach it by address) ---------------------------------
@@ -549,7 +562,7 @@ struct VideoDecoder(Movable):
             raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
         if nvdec_lacks(self.video.codec, ctx):
             raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: " + lacks_message(self.video.codec), hint="decode it on the CPU: decoder \"auto\" takes a decoder plugin for `" +
-                       self.video.codec + "` when one is registered (AV1: `bash plugins/dav1d/build.sh`)")
+                       self.video.codec + "` when one is registered" + (String(" (`bash plugins/dav1d/build.sh`)") if self.video.codec == CODEC_AV1 else String()))
         self.ctx = ctx
         self._annexb = List[UInt8]()
         self.seeks = 0

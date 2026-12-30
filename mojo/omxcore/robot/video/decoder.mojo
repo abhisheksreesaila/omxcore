@@ -177,6 +177,8 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext[]) raises -
         if want == "nvdec":
             if not on_gpu(ctx) or not nvdec_available():
                 raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note() + " (decoder `nvdec` was asked for)", hint=CPU_DECODER_HINT)
+            if nvdec_lacks(codec, ctx):
+                raise fail(OMX_E_UNSUPPORTED, lacks_message(codec) + " (decoder `nvdec` was asked for)", hint=String(CPU_DECODER_HINT) if codec == CODEC_AV1 else String())
             return e.copy()
         if not e.table:
             raise fail(OMX_E_PLUGIN, "decoder `" + want + "` is registered without its function table (a header-only entry): the "
@@ -731,7 +733,7 @@ struct FrameDecoder(Movable):
         self._pl = 0
         var want = choice if choice.byte_length() > 0 else String("auto")
         if want == "nvdec":                                   # NVDEC as before: it opens the file itself
-            _ = choose_decoder(want, CODEC_AV1, ctx)
+            decoder_possible(want, ctx)                       # the codec is checked once the file is open
             self.name = String("nvdec")
             self._nv = _new_nvdec(path, ctx)
             return

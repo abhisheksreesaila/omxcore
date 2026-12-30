@@ -320,6 +320,47 @@ print(json.dumps({"auto": auto, "named": named, "decoders": [p.name for p in plu
     assert "cannot decode `av01`" in got["auto"][1] and "plugins/dav1d" in got["auto"][2], got
 
 
+def test_the_drivers_own_answer_in_a_fresh_process(dav1d, so100, nvdec_frames, tmp_path):
+    """F-292 review: the first thing a process does is "auto" on an AV1 file, from four threads: the driver is asked for real (no fake), its
+    library stays loaded through the call, and a card that decodes AV1 is used. Then a card without AV1: a plain Video, and H.264 still on NVDEC."""
+    av = pytest.importorskip("av")
+    import omxcore.robot as robot
+    with robot.open(str(so100)) as ds:
+        mp4 = str(ds.video_path(3))
+    code = """
+import json, sys
+from concurrent.futures import ThreadPoolExecutor
+import omxcore.robot as robot
+def tried(path, which):
+    try:
+        with robot.Video(path, which) as v:
+            return [v.decoder, int(v.frames([0.0]).sum())]
+    except robot.OmxError as e:
+        return [type(e).__name__, str(e)]
+jobs = json.loads(sys.argv[1])
+with ThreadPoolExecutor(4) as pool:
+    print(json.dumps(list(pool.map(lambda j: tried(*j), jobs))))
+"""
+    def run(jobs, **env):
+        e = dict(os.environ, **env)
+        e["PYTHONPATH"] = os.pathsep.join([_shim_path(), e.get("PYTHONPATH", "")])
+        return _last_json(subprocess.run([sys.executable, "-c", code, json.dumps(jobs)], cwd=ROOT, env=e, capture_output=True, text=True, timeout=120))
+    got = run([[mp4, "auto"]] * 4)
+    assert [g[0] for g in got] == ["nvdec"] * 4 and len({g[1] for g in got}) == 1, got
+    h264 = tmp_path / "h264.mp4"
+    with av.open(str(h264), "w") as out:
+        st = out.add_stream("libx264", rate=10)
+        st.width, st.height, st.pix_fmt = 256, 128, "yuv420p"
+        for i in range(8):
+            out.mux(st.encode(av.VideoFrame.from_ndarray(np.full((128, 256, 3), i * 20, np.uint8), format="rgb24")))
+        out.mux(st.encode())
+    auto, named, plain, other = run([[mp4, "auto"], [mp4, "nvdec"], [mp4, None], [str(h264), "auto"]], OMX_FAKE_NVDEC_LACKS="av01")
+    assert auto == ["dav1d", got[0][1]]
+    for refused in (named, plain):                                 # Video(path) without a decoder is NVDEC's
+        assert refused[0] == "UnsupportedError" and "cannot decode `av01`" in refused[1], refused
+    assert other[0] == "nvdec"
+
+
 def test_no_decoder_at_all_is_no_gpu_with_the_hint(lib, so100, tmp_path):
     """An installed library (no checkout beside it, so no plugins/*/build) with the GPU hidden has no decoder that can run:
     NoGPUError before any file is opened, its hint naming the plugin to build (dav1d; on a Mac videotoolbox)."""

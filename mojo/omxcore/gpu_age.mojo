@@ -73,7 +73,7 @@ def _init() -> _OPQ:
     for i in range(_STATE_BYTES):
         st[i] = 0
     _ask_driver(st)
-    var fake = getenv("OMX_FAKE_GPU_ARCH")                             # a test knob: 75 makes the real card pass for a T4
+    var fake = getenv("OMX_FAKE_GPU_ARCH")                             # a test knob: 60 makes the real card pass for a Tesla P100
     if fake.byte_length() > 0:
         try:
             st.unsafe_bitcast[Int32]()[0] = Int32(Int(fake))
