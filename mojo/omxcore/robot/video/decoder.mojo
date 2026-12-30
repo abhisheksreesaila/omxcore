@@ -14,7 +14,7 @@ budgets and the YUV -> RGB conversion (convert.mojo). A decoder only turns packe
     when the context is a GPU, converted at once on the CPU otherwise. The colour (matrix, range) comes from the stream's own header
     (colour.mojo), the same facts NVDEC reads, so every decoder's frames are the same bytes.
 
-Choice (`choose_decoder`): "auto" is `nvdec` when the context is a GPU, NVDEC works and the codec is one it decodes, else the first
+Choice (`choose_decoder`): "auto" is `nvdec` when the context is a GPU, NVDEC works and the card decodes the codec (a T4 has no AV1), else the first
 registered decoder plugin (registration order: libraries in the scan's order) whose codecs hold the file's and that gives host
 pictures and whose session opens (auto opens it at once; a plugin that cannot open, e.g. libdav1d missing, is skipped for the next,
 and when none opens the first one's failure is raised); none is OMX_E_NO_GPU for AV1 (with the hint to build plugins/dav1d) or
@@ -44,7 +44,7 @@ from ...mapped import _Mapped, file_seek
 from ...gpu_turn import gpu_turn, gpu_turn_down
 from ...fan import ParTask, run_threads
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
-from .nvdec import VideoDecoder, nvdec_available, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
+from .nvdec import VideoDecoder, nvdec_available, nvdec_lacks, lacks_message, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
 from .plan import want_frames, seek_plan, first_wanted, Wanted
 from .convert import yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, _BLOCK
 from .colour import stream_colour
@@ -152,13 +152,18 @@ def choose_decoder(choice: String, codec: String, ctx: DeviceContext[]) raises -
     var es = decoder_entries()
     var want = choice if choice.byte_length() > 0 else String("auto")
     if want == "auto":
-        if decodes(NVDEC_CODECS, codec) and on_gpu(ctx) and nvdec_available():
+        var nv = decodes(NVDEC_CODECS, codec) and on_gpu(ctx) and nvdec_available()
+        var lacks = nv and nvdec_lacks(codec, ctx)                         # the card has a decoder, but not for this codec (F-292)
+        if nv and not lacks:
             for e in es:
                 if e.name == "nvdec":
                     return e.copy()
         var hp = _host_plugins(codec)
         if len(hp) > 0:
             return hp[0].copy()
+        if lacks:
+            raise fail(OMX_E_UNSUPPORTED, lacks_message(codec) + ", and no CPU decoder plugin for it is registered (decoders: " + _decoder_names(es) + ")",
+                       hint=String(CPU_DECODER_HINT) if codec == CODEC_AV1 else String("register an omx_decoder plugin for `") + codec + "`")
         if decodes(NVDEC_CODECS, codec):
             var hint = String(CPU_DECODER_HINT) if codec == CODEC_AV1 or _ON_MAC else (
                 String("enable a CUDA GPU with NVDEC, or register an omx_decoder plugin for `") + codec + "`")

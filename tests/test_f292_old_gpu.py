@@ -16,6 +16,9 @@ t = pa.table({"k": pa.array(range(n), pa.int64())})
 q = "SELECT COUNT(*) AS n, SUM(k) AS s FROM t WHERE k > 10"
 c = omxcore.connect(); c.register("t", t)
 r = c.sql(q)
+few = pa.table({"at": pa.array(range(100), pa.int64())})
+c.register("few", few)
+assert c.sql("SELECT COUNT(*) AS n FROM few a ASOF JOIN few b ON a.at >= b.at").fetchall() == [(100,)]      # small: must not start CUDA either
 out = {"auto": [r.device, r.fetchall() == [(n - 11, n * (n - 1) // 2 - 55)]], "cuda_after_a_cpu_query": "libcuda.so" in open("/proc/self/maps").read()}
 out |= {"available": omxcore.gpu_available(), "info": str(omxcore.device_info()), "errors": []}
 for f in (lambda: c.sql(q, device="gpu"), lambda: c.register("p", t, pin=True)):

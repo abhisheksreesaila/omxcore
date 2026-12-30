@@ -10,8 +10,8 @@ Eliminates both NVIDIA GPU interpreter bottlenecks in one general framework upgr
   3. Hardware `mul.lo.s64` + `mul.hi.s64` signed 64-bit overflow detection, exact floor `OP_IDIV`/`OP_IMOD`.
 
 Uses `libcuda.so.1` via `OwnedDLHandle` (already present on every NVIDIA system; zero NVRTC or C shim
-dependency) and forward-compatible `sm_75` PTX (runs natively on Ampere RTX 3090/A100, Hopper H100, and
-Blackwell G4). Zero effect on macOS or `-D MXFRAME_NO_GPU` builds.
+dependency) and forward-compatible `sm_75` PTX (runs natively on Turing T4, Ampere RTX 3090/A100, Hopper
+H100, and Blackwell G4). Zero effect on macOS or `-D MXFRAME_NO_GPU` builds.
 """
 
 from .addr import ptr_at

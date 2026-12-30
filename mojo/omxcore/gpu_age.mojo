@@ -104,7 +104,7 @@ def gpu_too_old() -> Bool:
 
 
 def old_gpu_note() -> String:
-    """": the Tesla T4 here (sm_75) is older than ..." to put after "no GPU", or "" when that isn't the reason. Call it only where
+    """": the Tesla P100 here (sm_60) is older than ..." to put after "no GPU", or "" when that isn't the reason. Call it only where
     `gpu_available()` was asked already."""
     var at = _too_old_state()
     if at == 0:
