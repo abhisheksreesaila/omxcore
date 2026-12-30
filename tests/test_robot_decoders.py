@@ -354,11 +354,11 @@ with ThreadPoolExecutor(4) as pool:
         for i in range(8):
             out.mux(st.encode(av.VideoFrame.from_ndarray(np.full((128, 256, 3), i * 20, np.uint8), format="rgb24")))
         out.mux(st.encode())
-    auto, named, plain, other = run([[mp4, "auto"], [mp4, "nvdec"], [mp4, None], [str(h264), "auto"]], OMX_FAKE_NVDEC_LACKS="av01")
+    auto, named, plain, other, other_named = run([[mp4, "auto"], [mp4, "nvdec"], [mp4, None], [str(h264), "auto"], [str(h264), "nvdec"]], OMX_FAKE_NVDEC_LACKS="av01")
     assert auto == ["dav1d", got[0][1]]
     for refused in (named, plain):                                 # Video(path) without a decoder is NVDEC's
         assert refused[0] == "UnsupportedError" and "cannot decode `av01`" in refused[1], refused
-    assert other[0] == "nvdec"
+    assert other[0] == other_named[0] == "nvdec" and other == other_named
 
 
 def test_no_decoder_at_all_is_no_gpu_with_the_hint(lib, so100, tmp_path):

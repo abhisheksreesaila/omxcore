@@ -2797,7 +2797,7 @@ Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: docs
 Branch: `learn` (from origin/main 93d01a06) · Ship: direct, but pushing main and releasing to PyPI each need the owner's yes. Order: F-293 and F-294 now, side by side; F-292 when Colab gives a T4; F-298 before the notebooks are linked anywhere.
 Data: each notebook downloads the city's own taxi file (yellow_tripdata_2024-01, 48 MB, 2,964,624 trips). No copy of ours on Hugging Face: the city states no licence to redistribute (checked 2026-12-29), and one download is as quick.
 
-## F-292 Colab's free GPU, the T4 [doing] (found 2026-12-29: `gpu_available()` says True, then CUDA_ERROR_INVALID_PTX, also on AUTO with a pinned table)
+## F-292 Colab's free GPU, the T4 [doing: Neon PASS 2026-12-29; left: AV1 on a real T4, sm_75 against sm_80 speed] (found 2026-12-29: `gpu_available()` says True, then CUDA_ERROR_INVALID_PTX, also on AUTO with a pinned table)
 Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-default` (it holds `t4-support`, the guard alone) · Touches: scripts/gpu_target.sh, mojo/omxcore/{gpu,cuda_jit}.mojo, mojo/omxcore/kernels/, tests/test_f257_gpu_target.py, docs
 - [x] experiment: everything built as sm_75 PTX. On the 3090 scripts/smoke_wheel.py passes 8 of 8 and six GPU queries (1 to 1M groups, 10M rows) equal the CPU and DuckDB
 - [x] the same two scripts on a real T4 (free Colab, 2026-12-29 16:53): 8 of 8, and all six queries equal to the CPU and DuckDB. 10M rows, ms, GPU / our CPU (2 cores) / DuckDB: total 0.8 / 31 / 25, 10 groups 18 / 138 / 93, 1,000 groups 18 / 117 / 101, 5,000 25 / 155 / 337, 100,000 48 / 230 / 488, 1M groups 119 / 485 / 1,514
