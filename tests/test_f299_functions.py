@@ -273,15 +273,16 @@ def test_doubles_go_to_the_cpu_and_the_notes_say_why(pinned, q):
     assert r.device == "cpu" and "float arithmetic runs on the CPU" in r.notes, r.notes
 
 
-def test_rounding_huge_totals_away(tmp_path):
+def test_rounding_huge_totals_away():
     """The review of F-299: 19 or more digits dropped from a total past int64, and from one that still fits."""
     n = 3000
     t = pa.table({"g": pa.array([i % 2 for i in range(n)], pa.int64()), "big": pa.array([(2**62 // 700) * (1 if i % 2 == 0 else -1) for i in range(n)], pa.int64()),
+                  "fits": pa.array([(2**62 // 1000) * (1 if i % 2 == 0 else -1) for i in range(n)], pa.int64()),       # its sum is 6.9e18: only the rounding passes int64
                   "x": pa.array([Decimal("99999999999999.5555") * (1 if i % 2 == 0 else -1) for i in range(n)], pa.decimal128(18, 4))})
     mx, dk = omxcore.connect(), oracle_connection()
     mx.register("t", t)
     own_table(dk, "t", t)
-    for e in [f"ROUND(SUM({c}), -{k})" for c in ("x", "big") for k in (1, 14, 15, 16, 17, 18, 19, 20, 21, 30, 38)] + ["FLOOR(SUM(x))", "CEIL(SUM(x))"]:
+    for e in [f"ROUND(SUM({c}), -{k})" for c in ("x", "big", "fits") for k in (1, 14, 15, 16, 17, 18, 19, 20, 21, 30, 38)] + ["FLOOR(SUM(x))", "CEIL(SUM(x))"]:
         q = f"SELECT g, {e} AS v FROM t GROUP BY g ORDER BY g"
         assert mx.sql(q).fetchall() == dk.execute(q).fetchall(), e
 
@@ -308,7 +309,7 @@ def test_a_typed_null_has_the_results_decimals(both, e):
 
 
 def test_the_prebuilt_gpu_kernels_too(pinned):
-    q = "SELECT i % 5000 AS k, SUM(ROUND(d, 1)) AS v, SUM(ROUND(i, -2)) AS w, MIN(FLOOR(d)) AS x, MAX(GREATEST(i, j)) AS y FROM t WHERE i >= 0 GROUP BY 1 ORDER BY 1"
+    q = "SELECT k % 5000 AS k, SUM(ROUND(d, 1)) AS v, SUM(ROUND(i, -2)) AS w, MIN(FLOOR(d)) AS x, MAX(GREATEST(i, j)) AS y, SUM(CAST(d AS DECIMAL(12, 1))) AS z FROM t GROUP BY 1 ORDER BY 1"
     same(pinned, q, types=False, device="gpu")
     assert pinned[0].sql(q, device="gpu").device == "gpu"
 
