@@ -2803,11 +2803,12 @@ Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-support` · Touches: s
 - [ ] the same two scripts on a real T4 (18 asks refused on 2026-12-29: two sessions is the account's limit or the cards are out)
 - [ ] passes: sm_75 is the default target; full suites green on the 3090; speed on the 3090 and an L4 within noise of the sm_80 build (medians, alternating processes); shared memory asks fit the T4's 64 KB
 - [ ] fails after two days of work: stay on sm_80
-- [ ] either way: a GPU older than the target makes `gpu_available()` False, queries run on the CPU, and `notes` and NoGPUError name the card and the oldest one supported
+- [ ] first, and enough for 1.0.1: a GPU older than the target makes `gpu_available()` False, queries run on the CPU, and `notes` and NoGPUError name the card and the oldest one supported
 
 ## F-293 a Parquet file named in FROM is loaded whole for every query [todo] (found 2026-12-29 while writing notebook 1)
-Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/capi/_core_impl.mojo (`_load_query_files`), perhaps mojo/omxcore/parquet.mojo, tests
+Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/capi/_core_impl.mojo, mojo/cli/mx.mojo, mojo/omxcore/{parquet,table,exec,gpu}.mojo, tests
 Evidence (2 cores of the 3090 PC, wheel 1.0.0, 3M taxi trips, 19 columns): `SELECT COUNT(*) FROM 'f.parquet'` 230 to 275 ms (DuckDB 1), a group-by on 2 columns 250 to 300 (DuckDB about 20). The kernel takes 1 to 6 ms of it; the rest decodes 19 columns. The same query on a registered `scan_parquet` is 45 ms, on a registered table 7. The scan is used only when the file is over a quarter of memory.
+Design (Carbon, 2026-12-29, adopted): not the lazy scan (it refuses device="gpu", VECTOR columns, and loses the table fast paths), and not a table of fewer columns (`notes` would say 2 of 2). Files up to a quarter of memory stay a full-schema Table with the footer's row count, and only the columns whose names occur anywhere in the statement are decoded (all of them on `*`, a column-list alias or any doubt; none for COUNT(*)). An undecoded column is marked, and reading one is an error naming it, never zeros. Places: `_load_query_files`, parquet.mojo's read_parquet, gpu.mojo's upload (skips them), exec.mojo `inp.used.append(0)`, and `mx sql`'s own loader in mojo/cli/mx.mojo.
 - [ ] a query on a file reads only the columns it names; COUNT(*) reads none. Reached by `omxcore.sql`, `conn.sql`, and `mx sql`
 - [ ] answers equal to the registered table's for: the notebooks' queries, all 22 TPC-H queries at SF1 with every table as a file, SELECT *, a CSV joined to a Parquet file, subqueries, CTEs, UNION, a file named twice, windows
 - [ ] `conn.register(name, "file.csv")` takes a CSV or TSV file, as FROM does (today: FormatError, "not a Parquet file")
@@ -2846,5 +2847,5 @@ Evidence (wheel 1.0.0): ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, `ts - ts` are e
 - [ ] docs/reference.md lists them
 
 ## F-298 release 1.0.1 [todo]
-Needs: F-292, F-293, F-299 · Blocked at the end: the owner's yes for PyPI and for pushing main
+Needs: F-292's guard (T4 speed can come later), F-293, F-299 · Blocked at the end: the owner's yes for PyPI and for pushing main
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel
