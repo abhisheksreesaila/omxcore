@@ -184,11 +184,12 @@ def main() raises:
         fail("registers used: " + String(used[0]))
     if code[15] != 35 or code[16] != 4 or code[17] != 3 or code[18] != 2 or code[19] != 1:
         fail("OP_SELECT renumbered to " + String(code[16]) + " " + String(code[17]) + " " + String(code[18]) + " " + String(code[19]) + ", wanted 4 3 2 1")
-    # hashed groups stay on the CPU, with the reason
+    # hashed groups of a small table stay on the CPU, with the reason; Apple's GPU shares the memory and runs them. The rows are the same either way.
     var h = run(cat, q, GPU, 0, True)
-    if h.device != CPU:
-        fail("hashed groups ran on the GPU")
-    has_note(h, "device: CPU (GPU asked for; hashed groups")
+    comptime if not APPLE_GPU:
+        if h.device != CPU:
+            fail("hashed groups ran on the GPU")
+        has_note(h, "device: CPU (GPU asked for; hashed groups")
     if rows_of(h.table) != rows_of(cpu.table):
         fail("hashed groups gave other rows")
     # a join: the joined rows are built on the CPU, their aggregate stage runs on the GPU and gives the CPU's rows
