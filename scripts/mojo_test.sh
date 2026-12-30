@@ -29,6 +29,13 @@ mkdir -p "$out"
 libs_of() { if command -v ldd > /dev/null; then ldd "$1"; else otool -L "$1"; fi; }
 files=("$@")
 [ ${#files[@]} -eq 0 ] && files=("$root"/mojo/tests/test_*.mojo)
+# MOJO_TEST_SHARD=1/3: only every third file, for three runs side by side. The checks after the files (the switches build, the
+# reference's example) belong to the first shard.
+shard="${MOJO_TEST_SHARD:-1/1}"
+[[ "$shard" =~ ^([0-9]+)/([0-9]+)$ && ${BASH_REMATCH[1]} -ge 1 && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]] || { echo "MOJO_TEST_SHARD is i/n, 1 <= i <= n: $shard"; exit 2; }
+shard_i=${BASH_REMATCH[1]} shard_n=${BASH_REMATCH[2]} mine=()
+for k in "${!files[@]}"; do (( k % shard_n == shard_i - 1 )) && mine+=("${files[$k]}"); done
+files=(${mine[@]+"${mine[@]}"})
 fail=0
 # A test that hangs (a spin on a gate nobody sets, a join that never ends) must fail with a message, not block the suite:
 # every run is capped at MOJO_TEST_TIMEOUT seconds (default 900, as run_tests.sh's faulthandler). macOS has no `timeout`:
@@ -67,7 +74,7 @@ done
 
 # F-138b: the same package built the way an app with no GPU, thread pool or codecs builds it (no GPU and no codecs are
 # the default of every non-Linux target; the app adds -D MXFRAME_SERIAL, F-210; all forced here with -D). Its inputs are a zstd and a snappy file from the normal build.
-if [ $# -eq 0 ]; then
+if [ $# -eq 0 ] && [ "$shard_i" -eq 1 ]; then
   sw="$root/mojo/tests/switches/test_switches"
   if mojo build --disable-warnings "$root/mojo/tools/pq_write_sample.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
        -Xlinker -rpath -Xlinker "$lib" -o "$out/pq_write_sample" > "$out/pq_write_sample.build.log" 2>&1 \
@@ -91,7 +98,7 @@ if [ $# -eq 0 ]; then
   else echo "FAIL (build) test_switches"; tail -20 "$out/test_switches.build.log"; fail=1; fi
 fi
 # The Mojo example in docs/reference.md compiles, runs and prints what that page shows.
-if [ $# -eq 0 ]; then
+if [ $# -eq 0 ] && [ "$shard_i" -eq 1 ]; then
   printf 'region,qty,revenue\nWest,3,12.50\nEast,1,4.00\nWest,5,20.25\nNorth,4,9.99\nEast,7,30.00\n' > "$out/readme-orders.csv"
   want=$'West 3275 2\nEast 3000 1\nNorth 999 1\nnet 14324 edits 2'
   if mojo build --disable-warnings "$root/mojo/tools/readme_example.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd \
