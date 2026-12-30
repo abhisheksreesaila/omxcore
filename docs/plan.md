@@ -2839,7 +2839,7 @@ Brief: docs/briefs/learn.md · Needs: F-294 to F-296 for its links · Touches: d
 - [ ] idea pages that the site doesn't have yet: what a query engine is, why columns, exact numbers against floats; CPU or GPU links to the page that exists
 - [ ] says Windows isn't supported and that Colab works from it; every link and code sample tested
 
-## F-299 the everyday functions SQL here doesn't have [todo] (found 2026-12-29 by notebook 1: "function `round` is not supported")
+## F-299 the everyday functions SQL here doesn't have [done 2026-12-29, Neon PASS in round 2] (found 2026-12-29 by notebook 1: "function `round` is not supported")
 Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/omxcore/{sql,sqlexec}.mojo, kernels, docs/reference.md
 Evidence (wheel 1.0.0): ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, `ts - ts` are errors; DuckDB runs them all
 - [ ] ROUND(x), ROUND(x, n), FLOOR, CEIL, ABS, SQRT, GREATEST, LEAST on INT, DECIMAL and FLOAT, NULLs, in SELECT, WHERE and GROUP BY; equal to DuckDB, halves and negatives included
