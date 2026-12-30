@@ -2814,7 +2814,7 @@ Design (Carbon, 2026-12-29, adopted): not the lazy scan (it refuses device="gpu"
 - [ ] `conn.register(name, "file.csv")` takes a CSV or TSV file, as FROM does (today: FormatError, "not a Parquet file")
 - [ ] none of those slower than before by more than 10% (medians, 2 and 12 cores); the taxi group-by at most 60 ms on 2 cores
 
-## F-294 notebook 1, Start here [review]
+## F-294 notebook 1, Start here [done 2026-12-29, Neon PASS in round 2; linked once F-293 is released]
 Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked · Touches: notebooks/, scripts/build_notebooks.py, tests/test_notebooks.py
 - [x] five rows and one question; the real file; three questions a person would ask of it (when, where, who tips); reading `notes`; "now try your file"
 - [x] no jargon that isn't explained in the same cell; under 20 cells

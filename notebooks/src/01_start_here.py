@@ -69,6 +69,7 @@ from urllib.request import urlretrieve
 CITY = "https://d37ci6vzurychx.cloudfront.net/"
 if not Path("taxi.parquet").exists():
     urlretrieve(CITY + "trip-data/yellow_tripdata_2024-01.parquet", "taxi.parquet")
+if not Path("zones.csv").exists():
     urlretrieve(CITY + "misc/taxi_zone_lookup.csv", "zones.csv")
 
 omxcore.sql("SELECT COUNT(*) AS rides FROM 'taxi.parquet'").to_pandas()

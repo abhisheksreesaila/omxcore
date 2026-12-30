@@ -22,7 +22,7 @@ def test_notebooks_are_built_from_their_sources():
 
 
 def _run(name, folder, extra=()):
-    """The notebook's cells run in `folder`, then `extra` ones that print its variables: (nb, [each code cell's output text])."""
+    """The notebook's cells run in `folder`, then `extra` ones that print its variables: (number of cells, [each code cell's output text], number of charts)."""
     for want, have in FILES.items():
         if not (CACHE / have).is_file():
             pytest.skip(f"{have} is not in {CACHE}")
