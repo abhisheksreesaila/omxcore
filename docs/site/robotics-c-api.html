@@ -262,7 +262,7 @@ int32_t     omx_device_table_is_resident(const omx_device_table *dt);
 void        omx_close(omx_conn *c);
 </pre>
 <span class="anchor" id="omx_conn_register_result"></span><span class="anchor" id="omx_conn_register_scan"></span><span class="anchor" id="omx_conn_register_device_table"></span><span class="anchor" id="omx_conn_register_parquet"></span><span class="anchor" id="omx_conn_register_arrow_stream"></span><span class="anchor" id="omx_conn_unregister"></span>
-<div class="hprose"><p>Register a table, scan, DeviceTable, Parquet file, or Arrow C stream under `name` (case-insensitive). Re-registering an existing name replaces the table and evicts any prior GPU pin for that name. When `pin != 0`, pins the table on the GPU atomically (returns <code>OMX_E_NO_GPU</code> without modifying the catalog if no GPU). `omx_conn_register_arrow_stream` always releases `stream` on both success and failure.</p></div>
+<div class="hprose"><p>Register a table, scan, DeviceTable, Parquet file (or CSV / TSV, by its extension), or Arrow C stream under `name` (case-insensitive). Re-registering an existing name replaces the table and evicts any prior GPU pin for that name. When `pin != 0`, pins the table on the GPU atomically (returns <code>OMX_E_NO_GPU</code> without modifying the catalog if no GPU). `omx_conn_register_arrow_stream` always releases `stream` on both success and failure.</p></div>
 <pre class="decl" data-header>omx_status  omx_conn_register_result(omx_conn *c, const char *name, const omx_result *r, int32_t pin);
 omx_status  omx_conn_register_scan(omx_conn *c, const char *name, const omx_scan *s, int32_t pin);
 omx_status  omx_conn_register_device_table(omx_conn *c, const char *name, const omx_device_table *dt);
