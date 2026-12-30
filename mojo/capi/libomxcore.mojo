@@ -953,7 +953,7 @@ def _omx_video_frames_device(h: Int, times: Int, n: Int, out_handle: Int) -> Int
     var d = ptr_at[_DecP](h)
     if not on_gpu(d[].ctx):
         return _set_error(OMX_E_NO_GPU, "omx_video_frames_device: frames in device memory need a GPU; this video decodes on the CPU "
-                          "(decoder `" + d[].name + "`)", "use omx_video_frames (host memory)")
+                          "(decoder `" + d[].name + "`)" + old_gpu_note(), "use omx_video_frames (host memory)")
     rc = _fits_device(d, n, "omx_video_frames_device")
     if rc != OMX_OK:
         return rc

@@ -2757,7 +2757,7 @@ def _run_cuda_jit_cols(
     mask: List[UInt8], set_bytes: List[UInt8], set_meta: List[Int64],
     col_dtypes: List[Int32], piece: Int, mut fallback: String,
 ) raises -> Optional[QueryResult]:
-    """Wave 7B: Direct Program -> PTX 7.0 (sm_80) JIT on NVIDIA GPUs via libcuda.so.1.
+    """Wave 7B: Direct Program -> PTX 7.0 (sm_75) JIT on NVIDIA GPUs via libcuda.so.1.
     Returns None on unsupported program or fallback so `_run_gpu_cols` falls through cleanly."""
     if n_rows <= 0 or p.mat or p.has_float or p.repro or not cuda_jit_available():
         return None

@@ -2220,7 +2220,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 stages_host[base_s + 20] = Int64(p2_sp1)
                 stages_host[base_s + 21] = Int64(p2_sp0)
 
-            # Wave 7C.1: Direct PTX 7.0 (sm_80) JIT for fused joins (zero interpreter loop,
+            # Wave 7C.1: Direct PTX 7.0 (sm_75) JIT for fused joins (zero interpreter loop,
             # specialized per-stage probes, static SSA accumulators or shared-mem dense G<=2048).
             if not p.has_float and not p.repro and cuda_jit_available():
                 var col_addrs_j = List[UInt64](capacity=len(cols))

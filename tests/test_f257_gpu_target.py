@@ -1,5 +1,5 @@
-"""F-257: GPU code is built for the oldest NVIDIA GPU omxcore supports (sm_80, A100) as PTX, never for the build machine's own GPU.
-Mojo's default target is the local GPU: a 3090 build embedded sm_86 cubins and no PTX, and 7,205 tests failed on an A100. PTX for sm_80
+"""F-257: GPU code is built for the oldest NVIDIA GPU omxcore supports (sm_75, the T4) as PTX, never for the build machine's own GPU.
+Mojo's default target is the local GPU: a 3090 build embedded sm_86 cubins and no PTX, and 7,205 tests failed on an A100. PTX for sm_75
 is compiled by the driver for every newer GPU. scripts/gpu_target.sh picks the flag (OMX_GPU_TARGET overrides it; macOS gets
 metal:1, every Apple Silicon Mac) and every script that runs `mojo build` on GPU code passes it."""
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-WANT = b"sm_80"
+WANT = b"sm_75"
 MAC = "--target-cpu apple-m1 --target-triple arm64-apple-macosx15.0"
 SCRIPTS = ["scripts/build_mx.sh", "scripts/build_capi.sh", "scripts/mojo_build.sh",
            "scripts/robotics/build_vector_probe.sh"]
@@ -28,7 +28,7 @@ def _check_gpu_binary(path: Path):
 
 
 @pytest.mark.skipif(os.uname().sysname == "Darwin", reason="libomxcore on a Mac targets Metal")
-def test_the_built_libomxcore_carries_sm80_ptx_only():
+def test_the_built_libomxcore_carries_sm75_ptx_only():
     lib = ROOT / "build" / "libomxcore.so"
     if not lib.exists():
         pytest.skip("build/libomxcore.so is not built")
@@ -36,7 +36,7 @@ def test_the_built_libomxcore_carries_sm80_ptx_only():
 
 
 @pytest.mark.skipif(os.uname().sysname == "Darwin", reason="mx on a Mac targets Metal")
-def test_the_built_mx_carries_sm80_ptx_only():
+def test_the_built_mx_carries_sm75_ptx_only():
     mx = ROOT / "build" / "mx"
     if not mx.exists():
         pytest.skip("build/mx is not built")
@@ -56,8 +56,8 @@ def _flag(env_extra, fake_uname=None, tmp=None):
     return out.stdout.strip()
 
 
-def test_linux_builds_for_sm80(tmp_path):
-    assert _flag({}, "Linux", tmp_path) == "2 --target-accelerator sm_80"
+def test_linux_builds_for_sm75(tmp_path):
+    assert _flag({}, "Linux", tmp_path) == "2 --target-accelerator sm_75"
 
 
 def test_macos_names_the_oldest_apple_gpu(tmp_path):

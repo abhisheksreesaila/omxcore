@@ -76,7 +76,7 @@ comptime OP_MAX: Int = 3
 # as pipeline_gpu's APPLE_GPU / SMEM_LIMIT (`-D OMXCORE_APPLE_GPU_SHAPE` gives any GPU Apple's limits). F-195.
 comptime GROUP_SMEM_LIMIT: Int = (32 if default_accelerator().is_apple_gpu() or is_defined["OMXCORE_APPLE_GPU_SHAPE"]() else 48) * 1024
 comptime SHARED_MAX_GROUPS: Int = GROUP_SMEM_LIMIT // 4   # Float32 slots: 12288 on NVIDIA, 8192 on Apple
-comptime SM_SHARED_BYTES: Int = 96 * 1024     # usable per SM on sm_80/86
+comptime SM_SHARED_BYTES: Int = 96 * 1024     # usable per SM on sm_80/86; 64 KB on a T4: this only sets how many blocks are launched, and one block asks for at most GROUP_SMEM_LIMIT
 comptime MAX_BLOCKS_PER_SM: Int = 6           # global path: 1536 threads / 256
 comptime SHARED_BLOCKS_PER_SM: Int = 3        # shared path: more resident blocks made shared-memory
                                               # float atomics contend (measured 1.5 ms vs 0.5 ms at 1000 groups)

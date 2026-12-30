@@ -1,5 +1,5 @@
 """
-Wave 7B: Direct `Program` -> NVIDIA PTX 7.0 (`sm_80`) JIT backend via CUDA Driver API (`libcuda.so.1`).
+Wave 7B: Direct `Program` -> NVIDIA PTX 7.0 (`sm_75`) JIT backend via CUDA Driver API (`libcuda.so.1`).
 
 Eliminates both NVIDIA GPU interpreter bottlenecks in one general framework upgrade:
   1. Direct 1-pass `Program` -> PTX compilation into SSA hardware registers (compact grid-stride loop,
@@ -10,7 +10,7 @@ Eliminates both NVIDIA GPU interpreter bottlenecks in one general framework upgr
   3. Hardware `mul.lo.s64` + `mul.hi.s64` signed 64-bit overflow detection, exact floor `OP_IDIV`/`OP_IMOD`.
 
 Uses `libcuda.so.1` via `OwnedDLHandle` (already present on every NVIDIA system; zero NVRTC or C shim
-dependency) and forward-compatible `sm_80` PTX (runs natively on Ampere RTX 3090/A100, Hopper H100, and
+dependency) and forward-compatible `sm_75` PTX (runs natively on Ampere RTX 3090/A100, Hopper H100, and
 Blackwell G4). Zero effect on macOS or `-D MXFRAME_NO_GPU` builds.
 """
 
@@ -817,7 +817,7 @@ def emit_ptx_agg(
     pred_reg: Int, n_regs: Int, dtypes: List[Int32],
     col_has_data: List[Bool], n_groups: Int, n_slots: Int, keyed: Bool,
 ) -> String:
-    """Generates a compact, self-contained PTX 7.0 (`sm_80`) kernel for any supported integer Program.
+    """Generates a compact, self-contained PTX 7.0 (`sm_75`) kernel for any supported integer Program.
     Uses a rolled grid-stride loop (fast ~20 ms ptxas JIT) and runtime `consts` buffer for cache reuse."""
     var n_cols = len(dtypes)
     var G = n_groups
@@ -842,7 +842,7 @@ def emit_ptx_agg(
     var n_pred = len(pred) // 5
     var n_body = len(body) // 5
 
-    var s = String(".version 7.0\n.target sm_80\n.address_size 64\n\n")
+    var s = String(".version 7.0\n.target sm_75\n.address_size 64\n\n")
     s += ".visible .entry omx_agg(\n"
     for i in range(n_cols):
         s += "    .param .u64 p_c" + String(i) + ",\n"
@@ -1545,7 +1545,7 @@ def emit_ptx_join_agg(
     n_stages: Int, stages_host: List[Int64],
     n_groups: Int, n_slots: Int, keyed: Bool,
 ) -> String:
-    """Wave 7C.1: Direct PTX 7.0 (`sm_80`) JIT for dense/global fused joins (1..4 stages, G=1..2048)."""
+    """Wave 7C.1: Direct PTX 7.0 (`sm_75`) JIT for dense/global fused joins (1..4 stages, G=1..2048)."""
     var n_cols = len(dtypes)
     var G = n_groups
     var A = n_slots
@@ -1579,7 +1579,7 @@ def emit_ptx_join_agg(
     for st in range(n_stages):
         _emit_ptx_stage_decls_and_loads(st_decls, st_loads, st, stages_host)
 
-    var s = String(".version 7.0\n.target sm_80\n.address_size 64\n\n")
+    var s = String(".version 7.0\n.target sm_75\n.address_size 64\n\n")
     s += ".visible .entry omx_jagg(\n"
     for i in range(n_cols):
         s += "    .param .u64 p_c" + String(i) + ",\n"
@@ -1882,7 +1882,7 @@ def emit_ptx_hashed(
     n_stages: Int, stages_host: List[Int64],
     nkw: Int, n_slots: Int,
 ) -> String:
-    """Wave 7C.2: Direct PTX 7.0 (`sm_80`) JIT for lock-free GPU hashed group-by (plain or fused join)."""
+    """Wave 7C.2: Direct PTX 7.0 (`sm_75`) JIT for lock-free GPU hashed group-by (plain or fused join)."""
     var n_cols = len(dtypes)
     var A = n_slots
     var uid = 0
@@ -1913,7 +1913,7 @@ def emit_ptx_hashed(
     for st in range(n_stages):
         _emit_ptx_stage_decls_and_loads(st_decls, st_loads, st, stages_host)
 
-    var s = String(".version 7.0\n.target sm_80\n.address_size 64\n\n")
+    var s = String(".version 7.0\n.target sm_75\n.address_size 64\n\n")
     s += ".visible .entry omx_hagg(\n"
     for i in range(n_cols):
         s += "    .param .u64 p_c" + String(i) + ",\n"

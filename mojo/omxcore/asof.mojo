@@ -962,14 +962,14 @@ def _run_search(l_time_i64_a: Int, l_time_f64_a: Int, is_float: Bool, l_valid: L
             raise Error(NO_GPU_MESSAGE)
     elif device == AUTO:
         comptime if HAS_GPU:
-            if gpu_available() and nl >= ASOF_GPU_MIN_ROWS and not (is_float and is_apple_gpu()):
-                try_gpu = True
+            if nl < ASOF_GPU_MIN_ROWS:                        # first: a small join must not start CUDA (F-292)
+                matches.gpu_why = "left side has " + commas(nl) + " rows, under the " + commas(ASOF_GPU_MIN_ROWS) + " AUTO runs on the GPU"
             elif not gpu_available():
                 matches.gpu_why = "no GPU found" + old_gpu_note()
             elif is_float and is_apple_gpu():
                 matches.gpu_why = "FLOAT ASOF keys run on the CPU on Apple Metal"
             else:
-                matches.gpu_why = "left side has " + commas(nl) + " rows, under the " + commas(ASOF_GPU_MIN_ROWS) + " AUTO runs on the GPU"
+                try_gpu = True
         else:
             matches.gpu_why = NO_GPU_MESSAGE
 

@@ -1,5 +1,4 @@
-"""F-292: an NVIDIA GPU older than the one omxcore's kernels are compiled for. MAX counts it (a T4 on Colab's free machines), and the
-first kernel then failed with CUDA_ERROR_INVALID_PTX. `gpu_available()` asks here, and such a GPU counts as none.
+"""F-292: an NVIDIA GPU older than the one omxcore's kernels are compiled for. MAX counts it, and the first kernel then fails with CUDA_ERROR_INVALID_PTX (a T4 did, on Colab's free machines, while the kernels were built for sm_80). `gpu_available()` asks here, and such a GPU counts as none.
 
 The driver is asked through libcuda.so.1 for the first GPU's compute capability (a T4 is 7.5, "sm_75"). That starts CUDA in this process,
 and a process that has done so can't use CUDA in a fork: so it's asked only by code that already asked MAX for the number of GPUs, never
@@ -22,7 +21,7 @@ comptime _STATE_BYTES = 16 + 128
 
 
 def _built_for() -> Int:
-    """The compute capability x 10 the kernels are compiled for: scripts/gpu_target.sh's sm_80 is 80. 0 when not an NVIDIA build."""
+    """The compute capability x 10 the kernels are compiled for: scripts/gpu_target.sh's sm_75 is 75. 0 when not an NVIDIA build."""
     comptime arch = default_accelerator()._arch()
     var a = String(arch)
     if not a.startswith("sm_"):
@@ -119,4 +118,4 @@ def old_gpu_note() -> String:
     var oldest = _built_for()
     return (": the " + (name if name.byte_length() > 0 else String("NVIDIA GPU")) + " here (sm_" + String(Int(st.unsafe_bitcast[Int32]()[0])) +
             ") is older than omxcore can use (it needs sm_" + String(oldest) + " or newer" +
-            (", an A100 or an RTX 30 series card" if oldest == 80 else "") + ")")
+            (", a T4 or an RTX 20 series card" if oldest == 75 else "") + ")")

@@ -20,11 +20,14 @@ out = {"auto": [r.device, r.fetchall() == [(n - 11, n * (n - 1) // 2 - 55)]], "c
 out |= {"available": omxcore.gpu_available(), "info": str(omxcore.device_info()), "errors": []}
 for f in (lambda: c.sql(q, device="gpu"), lambda: c.register("p", t, pin=True)):
     try:
-        f().close(); out["errors"].append("")
+        f(); out["errors"].append("")
     except omxcore.NoGPUError as e:
         out["errors"].append(str(e))
-import ctypes
 from omxcore._lib import load_lib
+small = pa.table({"at": pa.array(range(70_000), pa.int64())})
+c.register("l", small); c.register("r", small)
+j = c.sql("SELECT COUNT(*) AS n FROM l ASOF JOIN r ON l.at >= r.at")
+out["asof"] = [j.fetchall() == [(70_000,)], j.notes]
 out["nvdec"] = bool(load_lib().omx_nvdec_available())
 print(json.dumps(out))
 """
@@ -53,7 +56,8 @@ def test_an_old_gpu_counts_as_none_and_is_named():
     card, got = _card(), _run("60")
     assert got["available"] is False and got["info"] in ("", "None") and got["nvdec"] is False
     assert got["auto"] == ["cpu", True]
-    assert all(card in e and "sm_60" in e and "older than omxcore can use" in e for e in got["errors"]), got["errors"]
+    said = got["errors"] + [got["asof"][1]]                       # the errors, and the notes of a join AUTO would have sent to the GPU
+    assert got["asof"][0] and all(f"the {card} here (sm_60) is older than omxcore can use (it needs sm_75 or newer, a T4 or an RTX 20 series card)" in e for e in said), said
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="NVIDIA GPUs only")
