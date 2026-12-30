@@ -34,7 +34,7 @@ def cells(src: str, name: str):
 def build(src: Path):
     nb = nbformat.v4.new_notebook(cells=cells(src.read_text(), src.stem))
     nb.metadata = {"kernelspec": {"name": "python3", "display_name": "Python 3"}, "language_info": {"name": "python"},
-                   "colab": {"provenance": []}, **({"accelerator": "GPU"} if "gpu" in src.stem else {})}
+                   "colab": {"provenance": []}}
     return nb
 
 

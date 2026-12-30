@@ -2838,6 +2838,13 @@ Brief: docs/briefs/learn.md · Needs: F-294 to F-296 for its links · Touches: d
 - [ ] idea pages that the site doesn't have yet: what a query engine is, why columns, exact numbers against floats; CPU or GPU links to the page that exists
 - [ ] says Windows isn't supported and that Colab works from it; every link and code sample tested
 
+## F-299 the everyday functions SQL here doesn't have [todo] (found 2026-12-29 by notebook 1: "function `round` is not supported")
+Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/omxcore/{sql,sqlexec}.mojo, kernels, docs/reference.md
+Evidence (wheel 1.0.0): ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, `ts - ts` are errors; DuckDB runs them all
+- [ ] ROUND(x), ROUND(x, n), FLOOR, CEIL, ABS, SQRT, GREATEST, LEAST on INT, DECIMAL and FLOAT, NULLs, in SELECT, WHERE and GROUP BY; equal to DuckDB, halves and negatives included
+- [ ] the minutes between two timestamps (EXTRACT(EPOCH FROM a - b) or DATE_DIFF), equal to DuckDB
+- [ ] docs/reference.md lists them
+
 ## F-298 release 1.0.1 [todo]
-Needs: F-292, F-293 · Blocked at the end: the owner's yes for PyPI and for pushing main
+Needs: F-292, F-293, F-299 · Blocked at the end: the owner's yes for PyPI and for pushing main
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel
