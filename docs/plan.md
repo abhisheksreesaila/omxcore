@@ -2798,10 +2798,10 @@ Branch: `learn` (from origin/main 93d01a06) · Ship: direct, but pushing main an
 Data: each notebook downloads the city's own taxi file (yellow_tripdata_2024-01, 48 MB, 2,964,624 trips). No copy of ours on Hugging Face: the city states no licence to redistribute (checked 2026-12-29), and one download is as quick.
 
 ## F-292 Colab's free GPU, the T4 [doing] (found 2026-12-29: `gpu_available()` says True, then CUDA_ERROR_INVALID_PTX, also on AUTO with a pinned table)
-Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-support` · Touches: scripts/gpu_target.sh, mojo/omxcore/{gpu,cuda_jit}.mojo, mojo/omxcore/kernels/, tests/test_f257_gpu_target.py, docs
+Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-default` (it holds `t4-support`, the guard alone) · Touches: scripts/gpu_target.sh, mojo/omxcore/{gpu,cuda_jit}.mojo, mojo/omxcore/kernels/, tests/test_f257_gpu_target.py, docs
 - [x] experiment: everything built as sm_75 PTX. On the 3090 scripts/smoke_wheel.py passes 8 of 8 and six GPU queries (1 to 1M groups, 10M rows) equal the CPU and DuckDB
-- [ ] the same two scripts on a real T4 (18 asks refused on 2026-12-29: two sessions is the account's limit or the cards are out)
-- [ ] passes: sm_75 is the default target; full suites green on the 3090; speed on the 3090 and an L4 within noise of the sm_80 build (medians, alternating processes); shared memory asks fit the T4's 64 KB
+- [x] the same two scripts on a real T4 (free Colab, 2026-12-29 16:53): 8 of 8, and all six queries equal to the CPU and DuckDB. 10M rows, ms, GPU / our CPU (2 cores) / DuckDB: total 0.8 / 31 / 25, 10 groups 18 / 138 / 93, 1,000 groups 18 / 117 / 101, 5,000 25 / 155 / 337, 100,000 48 / 230 / 488, 1M groups 119 / 485 / 1,514
+- [ ] passes: sm_75 is the default target; full suites green on the 3090; speed on the 3090 and an L4 within noise of the sm_80 build (medians, alternating processes); shared memory asks fit the T4's 64 KB (checked: a block asks for at most 48 KB)
 - [ ] fails after two days of work: stay on sm_80
 - [ ] first, and enough for 1.0.1: a GPU older than the target makes `gpu_available()` False, queries run on the CPU, and `notes` and NoGPUError name the card and the oldest one supported
 
