@@ -2823,7 +2823,7 @@ Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked �
 
 ## F-295 notebook 2, Why is it fast? [doing: written 2026-12-29; its test fails on "one column is quicker than nineteen" until F-293 is in, then the Colab run and the review]
 Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: notebooks/
-- [ ] one idea a section, each with a measurement the reader runs: fewer columns, more cores, loading once
+- [ ] one idea a section, each with a measurement the reader runs: several numbers at once, fewer columns, more cores
 - [ ] the race: pandas, DuckDB, Polars, omxcore; the same data in memory for all, answers checked equal, medians after a first run, every query shown, ours losing included
 - [ ] same Colab check as F-294
 
@@ -2852,6 +2852,10 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 - [ ] every shape in the test equals DuckDB in SELECT, HAVING and ORDER BY, on the CPU and the GPU, also with totals past int64
 - [ ] in 1.0.1's changelog, by name: people may have had wrong numbers
 - [ ] Neon's review (2026-12-29, NEEDS WORK): a REAL is 32 bits past int64 too, a NULL cast to DOUBLE makes the branch a DOUBLE, an alias keeps its type, UNION of REALs stays REAL
+
+## F-302 a machine with one physical core uses both its threads [doing] (found 2026-12-29 by Neon's review of notebook 2; measured on a free Colab CPU machine: omxcore kept 1.0 of 2 processors busy, DuckDB 1.9)
+Needs: - · Touches: mojo/omxcore/kernels/_fpenv.mojo (`core_count`)
+- [ ] on a free Colab machine more than one processor is busy and no query is slower than before; a computer with two or more cores is unchanged
 
 ## F-301 leftovers of F-300's review [todo, after 1.0.1] (all older than F-300; errors or a last digit, no wild numbers)
 - [ ] a cast that fails in a branch no row takes raises when a total passes int64 (`CASE WHEN g = 2 THEN CAST(SUM(b) AS INTEGER) ELSE AVG(f) END`): the 128-bit stage evaluates every branch

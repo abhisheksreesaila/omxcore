@@ -2381,7 +2381,12 @@ struct _Binder(Movable):
             if self.at(id).op == B_NULL:
                 continue
             acc = id if acc < 0 else self.mk(op, t[0], t[1], acc, id, 1, "", ast)
-        return acc if acc >= 0 else self.null_of(t[0], t[1], ast)
+        if acc < 0:
+            return self.null_of(t[0], t[1], ast)
+        var ax = self.at(acc)
+        if t[0] == FLOAT.value and ax.kind != FLOAT.value:            # one value next to a DOUBLE's NULL, after aggregation: nothing above reads it as a FLOAT
+            return self.mk(B_I2F, FLOAT.value, t[1], acc, -1, Int64(ax.scale), "", ast)
+        return acc
 
     def scalar_call(mut self, ast: Int) raises -> Int:
         var x = self.st.exprs[ast].copy()

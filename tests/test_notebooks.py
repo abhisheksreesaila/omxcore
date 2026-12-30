@@ -68,14 +68,22 @@ def test_every_lesson_has_a_test():
 
 
 def test_lesson_2(tmp_path):
-    """All four tools agree, and each idea shows: the loop is far slower, one column is quicker to read than nineteen."""
-    n, said, _ = _run("02_why_is_it_fast", tmp_path, ("print('MS', python_ms, omxcore_ms, one_column, all_columns, one_core, all_cores)", "print('TABLE', table.shape, (table > 0).all().all())"))
+    """All four tools agree, and each idea shows: the loop is far slower for the same sum, one column is quicker to read than nineteen, many cores beat one."""
+    n, said, _ = _run("02_why_is_it_fast", tmp_path, (
+        "print('MS', python_ms, omxcore_ms, one_column, all_columns, one_core, all_cores)", "print('TABLE', table.shape, (table > 0).all().all())",
+        "print('NOTES', *[omxcore.sql(f\"SELECT {c} FROM 'taxi.parquet'\").notes for c in ('total_amount', '*')])",
+        "print('ANSWERS', omx.sql(race['Average tip by payment type'][0]).fetchall()[1], omx.sql(race['The ten biggest tips'][0]).fetchall()[0], sum(r[0] for r in omx.sql('SELECT COUNT(*) AS n FROM taxi GROUP BY payment_type').fetchall()))"))
     assert n < 20
+    python, ours = re.search(r"Python says (\S+) +omxcore says (\S+)", _output(said, "Python says")).groups()
+    assert float(python.replace(",", "")) == pytest.approx(float(ours.replace(",", "")), abs=0.011)
     agree = _output(said, "same answer")
     assert agree.count("same answer") == 6 and "DIFFERENT" not in agree
+    assert [int(x) for x in re.findall(r"(\d+) rows", agree)] == [1, 1, 5, 24, 26335, 10]
+    assert "(1 of 19)" in _output(said, "NOTES") and "(19 of 19)" in _output(said, "NOTES")
     loop, omx, one, every, core1, cores = map(float, _output(said, "MS ").split()[1:])
     assert loop > 5 * omx and every > 2 * one and core1 > cores
     assert "TABLE (6, 4) True" in _output(said, "TABLE")
+    assert "2964624" in _output(said, "ANSWERS")
 
 
 def test_lesson_3(tmp_path):

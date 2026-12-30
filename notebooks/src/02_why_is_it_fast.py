@@ -10,7 +10,7 @@
 # About eight minutes. Run each box with **Shift + Enter**, top to bottom.
 
 # %%
-#! %pip install -q omxcore duckdb polars
+#! %pip install -q "omxcore>=1.0.1" duckdb polars
 from pathlib import Path
 from urllib.request import urlretrieve
 import time
@@ -20,7 +20,8 @@ if not Path("taxi.parquet").exists():
     urlretrieve("https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2024-01.parquet", "taxi.parquet")
 
 def stopwatch(job, tries=7):
-    """Run a job several times and return its usual time, in milliseconds (thousandths of a second)."""
+    """Run a job once to warm up, then several times. Return the middle time, in milliseconds (thousandths of a second)."""
+    job()
     times = []
     for _ in range(tries):
         start = time.perf_counter()
@@ -31,7 +32,7 @@ def stopwatch(job, tries=7):
 print("ready")
 
 # %% [markdown]
-# `stopwatch` runs a job seven times and keeps the middle time, because any single run can be unlucky.
+# `stopwatch` runs a job once to warm up, then seven times, and keeps the middle time, because any single run can be unlucky.
 #
 # ## Idea 1: work in handfuls, not one by one
 #
@@ -50,24 +51,27 @@ def one_by_one():
 
 python_ms = stopwatch(one_by_one, tries=3)
 omxcore_ms = stopwatch(lambda: db.sql("SELECT SUM(total_amount) AS total FROM taxi").fetchall())
+print(f"Python says {one_by_one():,.2f}     omxcore says {db.sql('SELECT SUM(total_amount) AS total FROM taxi').fetchall()[0][0]:,.2f}")
 print(f"Python loop: {python_ms:.0f} ms     omxcore: {omxcore_ms:.1f} ms     that is {python_ms / omxcore_ms:.0f} times faster")
 
 # %% [markdown]
 # Same sum, same computer. Python stops at every number to ask "what is this, and how do I add it?" omxcore already knows the whole column holds numbers, so it adds several at once with a single instruction. Modern chips can do that; most programs don't ask them to.
 #
+# (To be exact: omxcore also shared this job between the parts of your chip. That's idea 3, and you'll measure it by itself.)
+#
 # ## Idea 2: read only what you need
 #
 # Picture the file as a spreadsheet with 19 columns. A Parquet file stores each column on its own, so a program can pick up one and leave the rest on the shelf.
 #
-# Here is one question that needs one column, and one that needs them all.
+# So let's read all three million rides from the file twice: first one column of them, then all 19.
 
 # %%
-one_column = stopwatch(lambda: omxcore.sql("SELECT SUM(total_amount) AS total FROM 'taxi.parquet'").fetchall(), tries=5)
-all_columns = stopwatch(lambda: omxcore.sql("SELECT * FROM 'taxi.parquet' LIMIT 1").fetchall(), tries=5)
+one_column = stopwatch(lambda: omxcore.sql("SELECT total_amount FROM 'taxi.parquet'"), tries=5)
+all_columns = stopwatch(lambda: omxcore.sql("SELECT * FROM 'taxi.parquet'"), tries=5)
 print(f"One column: {one_column:.0f} ms     all 19: {all_columns:.0f} ms")
 
 # %% [markdown]
-# That's why it pays to name the columns you want instead of writing `SELECT *`.
+# The same rides both times; only the number of columns changed. That's why it pays to name the columns you want instead of writing `SELECT *`.
 #
 # ## Idea 3: share the work
 #
@@ -80,7 +84,7 @@ Path("ask.py").write_text("""
 import time, omxcore
 db = omxcore.connect()
 db.register("taxi", "taxi.parquet")
-question = "SELECT PULocationID, DOLocationID, COUNT(*) AS rides FROM taxi GROUP BY PULocationID, DOLocationID"
+question = "SELECT PULocationID, DOLocationID, COUNT(*) AS rides FROM taxi GROUP BY PULocationID, DOLocationID ORDER BY rides DESC LIMIT 5"
 times = []
 for _ in range(7):
     start = time.perf_counter()
@@ -88,9 +92,9 @@ for _ in range(7):
     times.append(1000 * (time.perf_counter() - start))
 print(sorted(times)[3])
 """)
-one_core = float(subprocess.run(["taskset", "-c", "0", sys.executable, "ask.py"], capture_output=True, text=True).stdout)
-all_cores = float(subprocess.run([sys.executable, "ask.py"], capture_output=True, text=True).stdout)
-print(f"1 core: {one_core:.0f} ms     {os.cpu_count()} cores: {all_cores:.0f} ms")
+one_core = float(subprocess.run(["taskset", "-c", "0", sys.executable, "ask.py"], capture_output=True, text=True, check=True).stdout)
+all_cores = float(subprocess.run([sys.executable, "ask.py"], capture_output=True, text=True, check=True).stdout)
+print(f"One core: {one_core:.1f} ms     the whole chip ({os.cpu_count()} by the computer's count): {all_cores:.1f} ms")
 
 # %% [markdown]
 # A free Colab machine has only two cores, so the gain is small here. Your laptop probably has eight or more.
@@ -103,7 +107,7 @@ print(f"1 core: {one_core:.0f} ms     {os.cpu_count()} cores: {all_cores:.0f} ms
 # - **Polars** and **DuckDB**, two of the fastest there are
 # - **omxcore**
 #
-# To be fair, each one gets the same rides, already loaded in memory, and does each job once before the clock starts. Don't worry about reading the pandas and Polars lines: they ask the same six questions in their own language.
+# To be fair, each one gets the same rides, already loaded in memory, does each job once before the clock starts, and hands back a table rather than Python lists. Don't worry about reading the pandas and Polars lines: they ask the same six questions in their own language.
 
 # %%
 import duckdb, polars as pl
@@ -143,39 +147,37 @@ race = {
 }
 
 # %% [markdown]
-# A fast wrong answer is worth nothing. So before timing anything, this box checks that all four agree on all six.
+# A fast wrong answer is worth nothing. So before timing anything, this box checks that all four agree on all six: every row, every column.
 
 # %%
 import numpy as np
+import pandas as pd
 
-def last_column(answer):
-    if hasattr(answer, "to_series"):                      # Polars
-        return answer.to_numpy()[:, -1]
-    if isinstance(answer, list):                          # omxcore and DuckDB: a list of rows
-        return [row[-1] for row in answer]
-    return np.atleast_1d(answer)                          # pandas
+def as_numbers(answer):
+    """Any tool's answer as a plain grid of numbers."""
+    if isinstance(answer, pd.Series) and any(answer.index.names):
+        answer = answer.reset_index()                      # pandas keeps the groups beside the numbers
+    if hasattr(answer, "to_pandas"):                       # Polars, DuckDB and omxcore
+        answer = answer.to_pandas()
+    grid = np.array(answer, float)
+    return grid.reshape(len(grid), -1) if grid.ndim else grid.reshape(1, 1)
 
 for name, (sql, pandas_job, polars_job) in race.items():
-    answers = [last_column(a) for a in (omx.sql(sql).fetchall(), duck.execute(sql).fetchall(), pandas_job(), polars_job())]
-    agree = all(len(a) == len(answers[0]) and np.allclose(np.array(a, float), np.array(answers[0], float)) for a in answers)
-    print("same answer" if agree else "DIFFERENT!", "|", name)
+    answers = [as_numbers(a) for a in (omx.sql(sql).to_arrow(), duck.execute(sql).to_arrow_table(), pandas_job(), polars_job())]
+    agree = all(a.shape == answers[0].shape and np.allclose(a, answers[0]) for a in answers)
+    print("same answer" if agree else "DIFFERENT!", "|", name, "|", len(answers[0]), "rows")
 
 # %% [markdown]
 # Now the clock. Times are in milliseconds, so smaller is better, and the fastest in each row is marked.
 
 # %%
-import pandas as pd
-
 results = {}
 for name, (sql, pandas_job, polars_job) in race.items():
     jobs = {"pandas": pandas_job, "Polars": polars_job,
-            "DuckDB": lambda: duck.execute(sql).fetchall(), "omxcore": lambda: omx.sql(sql).fetchall()}
-    for job in jobs.values():
-        job()
+            "DuckDB": lambda: duck.execute(sql).to_arrow_table(), "omxcore": lambda: omx.sql(sql).to_arrow()}
     results[name] = {tool: stopwatch(job) for tool, job in jobs.items()}
 
 table = pd.DataFrame(results).T
-print(table.round(1).to_string())
 table.style.format("{:.1f}").highlight_min(axis=1, color="#9fe0c4")
 
 # %% [markdown]

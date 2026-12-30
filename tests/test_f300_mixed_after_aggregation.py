@@ -32,17 +32,16 @@ VALUES = [
     # a NULL that is a DOUBLE makes the whole a DOUBLE
     "COALESCE(CAST(NULL AS DOUBLE), SUM(e))", "COALESCE(CAST(NULL AS DOUBLE), SUM(b))", "CASE WHEN g = 1 THEN CAST(NULL AS DOUBLE) ELSE SUM(e) END",
     "GREATEST(SUM(e), CAST(NULL AS DOUBLE))", "COALESCE((SELECT AVG(f) FROM t WHERE 1 = 0), SUM(e))", "COALESCE(NULL + AVG(f), SUM(e))", "COALESCE(CAST(NULL AS DECIMAL(18, 4)), SUM(e))",
-    "GREATEST(CAST(NULL AS DOUBLE), CAST(NULL AS INTEGER))",
     "CASE WHEN AVG(f) > 2 THEN COUNT(*) ELSE SUM(x) END", "COALESCE(CASE WHEN g = 1 THEN SUM(x) END, AVG(f))",
 ]
 
 
 def _family(t):
-    return "float32" if pa.types.is_float32(t) else "float64" if pa.types.is_floating(t) else "number"
+    return "float" if pa.types.is_floating(t) else "number"             # (a REAL comes back as a double holding the 32-bit value: docs/reference.md)
 
 
 def _same(sql, device="cpu", t=T, rel=None):
-    """The rows, and whether each column is a REAL, a DOUBLE or an exact number (3 == 3.0 in Python, so the rows alone don't tell)."""
+    """The rows, and whether each column is a float or an exact number (3 == 3.0 in Python, so the rows alone don't tell)."""
     con = oracle_connection()
     con.register("t", t)
     ours, duck = omxcore.sql(sql, tables={"t": t}, device=device), con.execute(sql).to_arrow_table()
@@ -70,7 +69,7 @@ def test_select_having_and_order(v):
 @pytest.mark.parametrize("q", [
     "SELECT g, SUM(x) AS s, s + 1 AS s1, COALESCE(s, AVG(f)) AS c FROM t GROUP BY g ORDER BY g",
     "SELECT g, CAST(NULL AS INTEGER) AS n, COALESCE(n, AVG(f)) AS c FROM t GROUP BY g ORDER BY g",      # n stays an INTEGER
-    "SELECT CAST(NULL AS INTEGER) AS n, COALESCE(n, f) AS c FROM t",
+    "SELECT g, GREATEST(CAST(NULL AS DOUBLE), CAST(NULL AS INTEGER)) AS c FROM t", "SELECT CASE WHEN x > 1 THEN CAST(NULL AS DOUBLE) END AS c FROM t",
     "SELECT COALESCE(CAST(NULL AS DOUBLE), e) AS c, CASE WHEN x > 1 THEN CAST(NULL AS DOUBLE) ELSE x END AS d FROM t",
     "SELECT r AS v FROM t UNION ALL SELECT m AS v FROM t", "SELECT e AS v FROM t UNION ALL SELECT r AS v FROM t", "SELECT r AS v FROM t UNION ALL SELECT r AS v FROM t",
     "SELECT r AS v FROM t UNION ALL SELECT f AS v FROM t", "SELECT x AS v FROM t UNION ALL SELECT f AS v FROM t",

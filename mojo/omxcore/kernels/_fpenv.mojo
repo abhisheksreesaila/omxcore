@@ -17,7 +17,7 @@ another (a barrier, a spin on another task's flag): in the serial build the wait
 
 from max.algorithm import parallelize, sync_parallelize
 from std.sys import CompilationTarget, is_defined
-from std.sys.info import num_physical_cores
+from std.sys.info import num_logical_cores, num_physical_cores
 from std.ffi import external_call
 from std.sys._assembly import inlined_assembly
 from std.memory import Pointer
@@ -27,11 +27,13 @@ comptime SERIAL = is_defined["MXFRAME_SERIAL"]()
 
 
 def core_count() -> Int:
-    """The workers a kernel should start: the physical cores, or 1 on a serial build (no thread pool)."""
+    """The workers a kernel should start: the physical cores, or 1 on a serial build (no thread pool). With one physical core its two threads
+    count (F-302: a free Colab machine is one core with two threads; the second was never used)."""
     comptime if SERIAL:
         return 1
     else:
-        return num_physical_cores()
+        var cores = num_physical_cores()
+        return cores if cores > 1 else max(num_logical_cores(), 1)
 
 
 def start_pool():
