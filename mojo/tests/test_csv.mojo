@@ -433,6 +433,12 @@ def test_times_past_the_window() raises:
     expect(far.table.kind(0) == TIMESTAMP and far.table.is_null(0, 0) and far.columns[0].failed_count == 2, "a day a TIMESTAMP cannot hold is a failed cell")
     expect(far.columns[0].failed[0].message() == "row 1: `9999-12-31` is outside what a timestamp holds (1677-09-22 to 2262-04-11)", far.columns[0].failed[0].message())
     expect(far.columns[0].failed[1].row == 3, "failed cells stay in file order")
+    var words = read_csv(write_file("latefar2.csv", "t\n2024-01-01\n9999-12-31 00:00:00\n2024-01-01 10:00\n"), CsvOptions(infer_rows=1))
+    expect(words.columns[0].failed[0].text == "9999-12-31 00:00:00", "a failed cell says what the file says: " + words.columns[0].failed[0].text)
+    var kept = read_csv(write_file("latefar3.csv", "t\n2024-01-01\n9999-12-31\n9999-12-31 10:00:00\n"), CsvOptions(infer_rows=1))
+    expect(kept.table.kind(0) == DATE and kept.table.get(0, 1) == 2932896 and kept.columns[0].failed_count == 1, "a time on a day no TIMESTAMP holds leaves the dates alone")
+    var half = read("halfzone.csv", "t\n2026-05-01 09:05:00+02:\n")
+    expect(half.table.kind(0) == TEXT, "`+02:` is no zone")
 
 
 def test_times_a_timestamp_cannot_hold() raises:

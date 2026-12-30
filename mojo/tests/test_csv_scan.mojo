@@ -346,6 +346,8 @@ def test_awkward_files() raises:
     # F-305: times: chosen from the first rows, met after them (with and without a zone, with a day a TIMESTAMP cannot hold)
     same_in_shapes("times.csv", "a,t\n1,2024-01-01 10:30\n2,2024-01-02\n3,\n4,2024-01-03T04:05:06.789Z\n5,x\n6,9999-12-31\n", CsvOptions(infer_rows=2))
     same_in_shapes("latetimes.csv", "a,t\n1,2024-01-01\n2,9999-12-31\n3,2024-01-02 10:30:00\n4,\n5,2024-01-03T04:05:06+01:00\n6,x\n", CsvOptions(infer_rows=2))
+    same_in_shapes("latefar.csv", "a,t\n1,2024-01-01\n2,9999-12-31 00:00:00\n3,0001-01-01\n4,x\n5,2024-01-02 10:00:00\n6,9999-12-31 10:00\n", CsvOptions(infer_rows=1))
+    same_in_shapes("lonefar.csv", "a,t\n1,2024-01-01\n2,9999-12-31 00:00:00\n3,9999-12-31 10:00:00\n", CsvOptions(infer_rows=1))
     same_in_shapes("latezone.csv", "a,t\n1,2024-01-01 01:00\n2,2024-01-02 02:00\n3,2024-01-02 10:30:00Z\n", CsvOptions(infer_rows=2))
     same_in_shapes("exponent_late.csv", "a,b\n1,1\n2,2\n3,3e5\n4,4\n", CsvOptions(infer_rows=2))
     same_in_shapes("dates_bools.csv", "d,f\n2024-01-05,true\n2024-02-30,FALSE\nx,maybe\n2024-03-01,\n", CsvOptions(infer_rows=1))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 import duckdb
+import pyarrow as pa
 import pytest
 
 import omxcore
@@ -49,15 +50,16 @@ def ways(path):
 @pytest.mark.parametrize("form", FORMS)
 def test_every_form_equals_duckdb(form, tmp_path, duck):
     path = tmp_path / "f.csv"
-    path.write_text(f"id,t,u\n1,{FORMS[form]},{FORMS[form]}\n2,,{FORMS[form]}\n3,{FORMS[form].replace('09:', '00:').replace('-05-', '-12-')},{FORMS[form]}\n")
+    path.write_text(f"id,t,u\n1,{FORMS[form]},{FORMS[form]}\n2,,{FORMS[form]}\n3,{FORMS[form].replace('09:', '00:').replace('-05-', '-12-').replace('02-29 23', '03-01 04')},{FORMS[form]}\n")
     want = plain(rows_of(duck.sql(ASK.format(src=f"'{path}'"))))
-    assert any(r[4] for r in want)
+    assert any(r[4] for r in want) and want[2][6] != 0
     for name, con, src in ways(path):
         assert plain(con.sql(ASK.format(src=src)).fetchall()) == want, name
+        kind = pa.table(con.sql(f"SELECT t FROM {src}")).schema.field("t").type
+        assert kind == pa.timestamp("ns", "UTC" if form in ("Z", "zone", "short_zone") else None), (name, kind)
 
 
 def test_types_a_program_sees(tmp_path):
-    import pyarrow as pa
     path = tmp_path / "f.csv"
     path.write_text("day,naive,utc,mixed\n2026-05-01,2026-05-01 09:05:00,2026-05-01T09:05:00Z,2026-05-01\n2026-05-02,2026-05-02 00:00:00,2026-05-01T09:05:00Z,2026-05-01 10:00:00\n")
     got = pa.table(omxcore.sql(f"SELECT * FROM '{path}'")).schema
@@ -65,18 +67,19 @@ def test_types_a_program_sees(tmp_path):
     assert got.field("utc").type == pa.timestamp("ns", "UTC")
 
 
-def test_a_time_after_the_first_100_000_rows(tmp_path, duck):
+@pytest.mark.parametrize("late,kind", [(" 17:45:00", "TIMESTAMP"), ("T17:45:00-02:00", "TIMESTAMPTZ")])
+def test_a_time_after_the_first_100_000_rows(tmp_path, duck, late, kind):
     """The kinds come from the first rows; a time after them turns the whole column into timestamps."""
     path = tmp_path / "late.csv"
     n = 100_500
     with open(path, "w") as f:
         f.write("id,t\n")
         for i in range(n):
-            f.write(f"{i},{dt.date(2020, 1, 1) + dt.timedelta(days=i % 900)}{' 17:45:00' if i == n - 3 else ''}\n")
-    duck.sql(f"CREATE OR REPLACE TABLE late AS SELECT * FROM read_csv('{path}', header = true, columns = {{'id': 'BIGINT', 't': 'TIMESTAMP'}})")
+            f.write(f"{i},{dt.date(2020, 1, 1) + dt.timedelta(days=i % 900)}{late if i == n - 3 else ''}\n")
+    duck.sql(f"CREATE OR REPLACE TABLE late AS SELECT * FROM read_csv('{path}', header = true, columns = {{'id': 'BIGINT', 't': '{kind}'}})")
     ask = "SELECT EXTRACT(HOUR FROM t) AS h, COUNT(*) AS n, MIN(t) AS lo, MAX(t) AS hi FROM {} GROUP BY 1 ORDER BY 1"
     want = plain(rows_of(duck.sql(ask.format("late"))))
-    assert [r[0] for r in want] == [0.0, 17.0]
+    assert [r[0] for r in want] == [0.0, 17.0 if kind == "TIMESTAMP" else 19.0]
     for name, con, src in ways(path):
         assert plain(con.sql(ask.format(src)).fetchall()) == want, name
 

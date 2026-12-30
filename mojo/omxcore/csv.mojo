@@ -64,7 +64,8 @@ File format decisions:
   - Also: a file truncated while it is mapped can crash the reader (SIGBUS); the delimiter is chosen by file
     extension only; leading zeros are lost in numbers (`007` is 7).
   - Past the window, a DATE column that meets a time (not midnight, or with a zone) becomes TIMESTAMP as a whole, and a TIMESTAMP
-    column that meets a zone TIMESTAMPTZ; a day a timestamp cannot hold is then a failed cell.
+    column that meets a zone TIMESTAMPTZ; a day a timestamp cannot hold is then a failed cell. A time on such a day
+    (`9999-12-31 10:00`) is a failed cell and does not turn a DATE column into TIMESTAMP: its dates stay readable.
   - Past the window, an exponent in an INT or DECIMAL column is a failed cell (its kind is already chosen).
   - Not supported yet: thousands separators, a lone `\\r` as a line end, a
     non-UTF-8 encoding. The parsed columns are held twice for a moment while the chunks are stitched together.
@@ -80,7 +81,6 @@ from std.collections import Dict
 from .job import JobCtl, STAGE_READ, STAGE_FINISH      # F-175
 from .utf8 import utf8_seq_len
 from .table import Table, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, TS_UTC
-from .output import civil_date
 from .kernels._fpenv import par_n, core_count
 
 comptime BP = Pointer[UInt8, MutUntrackedOrigin]
@@ -466,6 +466,7 @@ def _days_in_month(y: Int, m: Int) -> Int:
 
 comptime _DAY_NS = 86_400_000_000_000
 comptime _TS_SECONDS = 9_223_372_035        # whole seconds either side of 1970 whose nanoseconds fit int64
+comptime _TS_DAYS = _TS_SECONDS // 86400     # and whole days
 comptime _TS_RANGE = "is outside what a timestamp holds (1677-09-22 to 2262-04-11)"
 
 
@@ -550,9 +551,10 @@ def _parse_moment(p: BP, n: Int, mut m: _Moment) -> Bool:
                 var om = 0
                 var sign = 1 if p[i] == 43 else -1
                 i += 3
-                if i < n and p[i] == 58:
+                var colon = i < n and p[i] == 58
+                if colon:
                     i += 1
-                if i < n:
+                if i < n or colon:                                    # (`+02:` is no zone)
                     om = _two(p, i) if i + 2 == n else -1
                     if om < 0 or om > 59:
                         return False
@@ -1010,6 +1012,7 @@ struct ChunkCol(Movable):
     var fail_count: Int
     var wide_rows: List[Int]  # DECIMAL at scale 2: cells with 3 or 4 places, kept at scale 4 here (the column widens); DATE: cells with a time, as nanoseconds
     var wide_vals: List[Int64]
+    var far: List[_Fail]  # DATE: the days no TIMESTAMP holds, failed cells if the column becomes one (the first `_MAX_FAILED`)
     var utc: Bool  # a date or time cell with a zone was kept: the column is a TIMESTAMPTZ
     var rounded: Int  # cells with more than 4 decimal places
     var active: Bool  # False: the column is not read at all (a scan reads the columns a query uses)
@@ -1029,6 +1032,7 @@ struct ChunkCol(Movable):
         self.fail_count = 0
         self.wide_rows = List[Int]()
         self.wide_vals = List[Int64]()
+        self.far = List[_Fail]()
         self.utc = False
         self.rounded = 0
 
@@ -1093,6 +1097,8 @@ struct ChunkSink(CellSink, Movable):
             ok = _parse_moment(p, n, m)
             if ok and c.kind == DATE.value and not m.more_than_a_day():
                 v = Int64(m.day)
+                if abs(m.day) > _TS_DAYS and len(c.far) < _MAX_FAILED:
+                    c.far.append(_Fail(self.rows, _clip(p, n, 200), _TS_RANGE))
             elif ok:
                 ok = m.ns(v)
                 if not ok:
@@ -1492,13 +1498,14 @@ def _stitch(mut sinks: List[ChunkSink], names: List[String], kinds: List[Int], m
                     if cc.fails[k].reason == _reason(DATE.value):
                         cc.fails[k].reason = _reason(TIMESTAMP.value)
                 for r in range(n):
-                    if abs(src[r]) > _TS_SECONDS // 86400:  # a day a timestamp cannot hold: a failed cell
+                    if abs(src[r]) > _TS_DAYS:  # a failed cell
                         dst[r] = 0
                         cc.nulls.append(r)
                         cc.fail_count += 1
-                        _add_fail_in_order(cc.fails, _Fail(r, civil_date(Int(src[r])), _TS_RANGE))
                     else:
                         dst[r] = src[r] * _DAY_NS
+                for k in range(len(cc.far)):
+                    _add_fail_in_order(cc.fails, cc.far[k].copy())
                 for k in range(len(cc.wide_rows)):
                     dst[cc.wide_rows[k]] = cc.wide_vals[k]
             elif widen[c]:

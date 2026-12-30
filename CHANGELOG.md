@@ -16,8 +16,9 @@ Times in CSV files were lost (F-305 below): upgrade from 1.0.0 or 1.0.1 if your 
   `GROUP BY t` grouped whole days, and `t >= TIMESTAMP '...'` compared midnights. 1.0.0 and 1.0.1 have this: run such queries again. Such a column is now a
   TIMESTAMP (with a zone or a `Z`, a TIMESTAMPTZ in UTC), in `FROM 'f.csv'`, `register`, `mx`, `read_csv` and `scan_csv`; a column of plain dates is a DATE as before.
   Parquet, Arrow, pandas and Polars tables were always right.
-  A time that first appears far down a column of dates turns the whole column into timestamps. A timestamp holds the years 1677 to 2262: a column with `9999-12-31 00:00:00`
-  stays a DATE if all its times are midnight, else it is TEXT. For the Mojo API: `ColumnKind` TIMESTAMP can now come out of `read_csv`.
+  The first 100,000 rows choose the kind; a time after them (other than midnight, or with a zone) still turns the whole column into timestamps. A timestamp holds 1677 to
+  2262: a column with `9999-12-31 00:00:00` among those rows stays a DATE if all its times are midnight without a zone, else it is TEXT; after them, such a cell in a column
+  of timestamps is an empty one, named in `read_csv`'s report. For the Mojo API: `ColumnKind` TIMESTAMP can now come out of `read_csv`.
 - **`to_polars()` with Polars 2 gives the result's columns (F-306)**, where it gave one column of structs.
 
 ## [1.0.1] · 2026-12-30
