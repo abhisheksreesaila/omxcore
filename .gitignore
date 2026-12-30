@@ -65,3 +65,4 @@ NUL
 docs/archive/
 .claude/worktrees/
 scratch/
+.agent.lock
