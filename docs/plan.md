@@ -2792,3 +2792,51 @@ Brief: docs/briefs/data-plane-proofs.md item 4b · Needs: F-253 · Touches: docs
 - [x] 4b against 4a on the same files (docs/bench/robotics/decode-mac.md, frames/s, frames on the GPU / in host memory): 9,521 / 12,226, 10,238 / 18,017, 4,766 / 10,876, 4,935 / 6,131, 5,508 / 10,693. So on a Mac host memory is the fast way, and it is a loader's default there
 - Not built, on purpose: reading `on_device = 1` pictures in the decoder contract. Nothing could use it: on Apple MAX refuses the buffer, and NVDEC is built in. Built when a plugin needs it
 - Not built: finished frames converted on the CPU and copied up whole. One copy of 16 SO-100 frames is 1.5 ms against about 2.9 for today's GPU path, so at best 1.7x, only for a program that wants its frames on Metal, and still slower than host frames
+
+# Learn: lessons and Colab notebooks (docs/briefs/learn.md, approved 2026-12-29)
+Branch: `learn` (from origin/main 93d01a06) · Ship: direct, but pushing main and releasing to PyPI each need the owner's yes. Order: F-293 and F-294 now, side by side; F-292 when Colab gives a T4; F-298 before the notebooks are linked anywhere.
+Data: each notebook downloads the city's own taxi file (yellow_tripdata_2024-01, 48 MB, 2,964,624 trips). No copy of ours on Hugging Face: the city states no licence to redistribute (checked 2026-12-29), and one download is as quick.
+
+## F-292 Colab's free GPU, the T4 [doing] (found 2026-12-29: `gpu_available()` says True, then CUDA_ERROR_INVALID_PTX, also on AUTO with a pinned table)
+Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-support` · Touches: scripts/gpu_target.sh, mojo/omxcore/{gpu,cuda_jit}.mojo, mojo/omxcore/kernels/, tests/test_f257_gpu_target.py, docs
+- [x] experiment: everything built as sm_75 PTX. On the 3090 scripts/smoke_wheel.py passes 8 of 8 and six GPU queries (1 to 1M groups, 10M rows) equal the CPU and DuckDB
+- [ ] the same two scripts on a real T4 (18 asks refused on 2026-12-29: two sessions is the account's limit or the cards are out)
+- [ ] passes: sm_75 is the default target; full suites green on the 3090; speed on the 3090 and an L4 within noise of the sm_80 build (medians, alternating processes); shared memory asks fit the T4's 64 KB
+- [ ] fails after two days of work: stay on sm_80
+- [ ] either way: a GPU older than the target makes `gpu_available()` False, queries run on the CPU, and `notes` and NoGPUError name the card and the oldest one supported
+
+## F-293 a Parquet file named in FROM is loaded whole for every query [todo] (found 2026-12-29 while writing notebook 1)
+Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/capi/_core_impl.mojo (`_load_query_files`), perhaps mojo/omxcore/parquet.mojo, tests
+Evidence (2 cores of the 3090 PC, wheel 1.0.0, 3M taxi trips, 19 columns): `SELECT COUNT(*) FROM 'f.parquet'` 230 to 275 ms (DuckDB 1), a group-by on 2 columns 250 to 300 (DuckDB about 20). The kernel takes 1 to 6 ms of it; the rest decodes 19 columns. The same query on a registered `scan_parquet` is 45 ms, on a registered table 7. The scan is used only when the file is over a quarter of memory.
+- [ ] a query on a file reads only the columns it names; COUNT(*) reads none. Reached by `omxcore.sql`, `conn.sql`, and `mx sql`
+- [ ] answers equal to the registered table's for: the notebooks' queries, all 22 TPC-H queries at SF1 with every table as a file, SELECT *, a CSV joined to a Parquet file, subqueries, CTEs, UNION, a file named twice, windows
+- [ ] none of those slower than before by more than 10% (medians, 2 and 12 cores); the taxi group-by at most 60 ms on 2 cores
+
+## F-294 notebook 1, Start here [todo]
+Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked · Touches: notebooks/, scripts/build_notebooks.py, tests/test_notebooks.py
+- [ ] five rows and one question; the real file; three questions a person would ask of it (when, where, who tips); reading `notes`; "now try your file"
+- [ ] no jargon that isn't explained in the same cell; under 20 cells
+- [ ] runs top to bottom on a fresh free Colab machine with no edits, under 2 minutes, install included; its saved outputs are that run's
+- [ ] a test runs every notebook's code here against the local build and checks the numbers it states in its text
+
+## F-295 notebook 2, Why is it fast? [todo]
+Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: notebooks/
+- [ ] one idea a section, each with a measurement the reader runs: fewer columns, more cores, loading once
+- [ ] the race: pandas, DuckDB, Polars, omxcore; the same data in memory for all, answers checked equal, medians after a first run, every query shown, ours losing included
+- [ ] same Colab check as F-294
+
+## F-296 notebook 3, Meet the GPU [todo]
+Brief: docs/briefs/learn.md · Needs: F-292's answer, F-294 · Touches: notebooks/
+- [ ] converts fares to exact decimals and says why; the same query on both chips; a query and a size where the GPU doesn't help; sizes growing to what the card holds, with a chart
+- [ ] a reader without a suitable GPU sees the saved results and a sentence on what to do
+- [ ] run on the card it names and on an L4
+
+## F-297 the Learn section [todo]
+Brief: docs/briefs/learn.md · Needs: F-294 to F-296 for its links · Touches: docs/site/learn*.html, scripts/site_shell.py, README.md, docs/site/index.html, docs/site/llms.txt
+- [ ] the designer skill first; phone and desktop; the first page makes step 1 obvious
+- [ ] idea pages that the site doesn't have yet: what a query engine is, why columns, exact numbers against floats; CPU or GPU links to the page that exists
+- [ ] says Windows isn't supported and that Colab works from it; every link and code sample tested
+
+## F-298 release 1.0.1 [todo]
+Needs: F-292, F-293 · Blocked at the end: the owner's yes for PyPI and for pushing main
+- [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel
