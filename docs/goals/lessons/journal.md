@@ -5,3 +5,4 @@
 - 2026-12-30 · Bug F-305 found by lesson 9: a CSV's time stamps are read as dates, the hour is lost silently.
 - 2026-12-30 · The GPU join in the race (1.6 ms for 9.5M rides) looked like a cached answer: five different filters take the same 1 ms, with right totals. It is real.
 - 2026-12-30 · The checker's one failure was a true fault: lesson 10's `plan()` cut off the "19 of 19" its exercise asks for.
+- 2026-12-30 · Review of lessons 4 to 10 (Neon), round 1: about 30 wording points, most taken. Two true faults: lesson 7 left a doubled Ana in the table its exercise uses (34 instead of 17), lesson 9 said only Bo was missing from the `LIKE` answer (Ana was too). Rejected: its exercise for lesson 4 ("all six tools agree" after adding a city) is false for DuckDB, which reads the file; that became the exercise's question.

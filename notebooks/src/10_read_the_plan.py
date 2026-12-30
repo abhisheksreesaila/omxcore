@@ -28,7 +28,11 @@ def plan(question):
         print(line if len(line) < 150 else line[:100] + " ... " + line[-40:])      # a long line loses its middle
 
 # %% [markdown]
+# `plan` is a helper of ours: it puts the word `EXPLAIN` in front of a question and prints the answer line by line.
+#
 # ## `EXPLAIN`: show me, don't run it
+#
+# Nothing is worked out yet, so some choices are left open and some row counts are guesses.
 
 # %%
 plan("SELECT payment_type, COUNT(*) AS rides FROM taxi WHERE trip_distance > 5 GROUP BY payment_type")
@@ -40,7 +44,7 @@ plan("SELECT payment_type, COUNT(*) AS rides FROM taxi WHERE trip_distance > 5 G
 #
 # ## It moves your filter
 #
-# Here the `WHERE` stands at the very end. Look where the planner puts the two filters.
+# Here the `WHERE` is written after the join. Look where the planner puts the two filters.
 
 # %%
 plan("""
@@ -55,7 +59,7 @@ plan("""
 #
 # ## It picks the order
 #
-# Three tables can be joined in several orders. Here the small table is written first.
+# Three tables can be joined in several orders. Here the small table is written first. (`PU` in a column name is the pick-up, `DO` the drop-off.)
 
 # %%
 plan("""
@@ -71,7 +75,7 @@ plan("""
 #
 # ## `EXPLAIN ANALYZE`: run it, and show the times
 #
-# This one really does the work, so it can say how long it took and how many rows came out.
+# This one really does the work, so on a slow question you wait. In return it knows how long it took and how many rows came out: look at the last lines, under `Actual`.
 
 # %%
 plan("ANALYZE SELECT PULocationID, COUNT(*) AS rides FROM taxi GROUP BY PULocationID ORDER BY rides DESC LIMIT 3")
@@ -79,7 +83,7 @@ plan("ANALYZE SELECT PULocationID, COUNT(*) AS rides FROM taxi GROUP BY PULocati
 # %% [markdown]
 # ## The same story, after any question
 #
-# Every answer carries it in `notes`. When something is slower than you expected, look here first.
+# Every answer carries the physical half, with the times, in `notes`. When something is slower than you expected, look here first.
 
 # %%
 answer = db.sql("SELECT AVG(tip_amount) AS tip FROM taxi WHERE payment_type = 1")

@@ -3,7 +3,7 @@
 #
 # COLAB_BUTTON
 #
-# SQL is a way to describe the answer you want. You don't say how to find it. This page builds up one question, **one new word at a time**, on a table small enough to check by eye.
+# SQL is a way to describe the answer you want. You don't say how to find it. This page shows the seven parts of a question, **a word or two at a time**, on a table small enough to check by eye.
 #
 # About five minutes.
 
@@ -73,9 +73,11 @@ ask("""
 #
 # ## 6. Decide row by row: `CASE`
 #
+# `CASE WHEN ... THEN ... ELSE ... END` is SQL's `if` and `else`. The box below calls each order big or small.
+#
 # ## 7. Handle the unknown: `NULL`
 #
-# "Unknown" is never equal to anything, not even to another unknown. So `customer = NULL` finds nothing. Ask `customer IS NULL`, or fill the hole with `COALESCE`, which takes the first value that is known.
+# "Unknown" is never equal to anything, not even to another unknown. So `customer = NULL` finds nothing, and neither does `customer != NULL`. Ask `customer IS NULL` or `customer IS NOT NULL`, or fill the hole with `COALESCE`, which takes the first value that is known.
 
 # %%
 print("= NULL finds ", len(ask("SELECT id FROM 'orders.csv' WHERE customer = NULL")), "rows")
@@ -94,6 +96,8 @@ ask("""
 # You write `SELECT` first, but it is worked out nearly last:
 #
 # `FROM` → `WHERE` → `GROUP BY` → `HAVING` → `SELECT` → `ORDER BY` → `LIMIT`
+#
+# That's why `WHERE paid >= 10` fails in step 1: `paid` gets its name later, in `SELECT`. Write `WHERE qty * price >= 10`.
 #
 # **Your turn:** which customer spent the most? Make one pile for each customer, and leave out the unknown one. Change any box above to try it.
 #

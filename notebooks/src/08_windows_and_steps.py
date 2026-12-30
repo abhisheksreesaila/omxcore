@@ -24,7 +24,7 @@ def ask(question):
 # %% [markdown]
 # ## A running total
 #
-# `OVER (...)` is what makes a window. `PARTITION BY shop` says: only look at rows of your own shop. `ORDER BY day` says: from the first day up to this one.
+# `OVER (...)` is what makes a window. `PARTITION BY shop` says: only look at rows of your own shop. `ORDER BY day` puts those rows in order, so `SUM` can add from the first day up to this one, and `LAG` knows which row came before.
 
 # %%
 ask("""
@@ -40,7 +40,7 @@ ask("""
 #
 # ## The best row of each group
 #
-# `ROW_NUMBER()` counts the rows 1, 2, 3... in the order you give. `QUALIFY` then keeps the rows you want. It is to windows what `HAVING` is to groups.
+# `ROW_NUMBER()` counts the rows 1, 2, 3... in the order you give. If two rows tie for first place, one of them gets the 1. `QUALIFY` then keeps the rows you want. It is to windows what `HAVING` is to groups.
 
 # %%
 ask("""
@@ -72,7 +72,7 @@ ask("""
 #
 # ## Now with three million taxi rides
 #
-# The same words, on New York's January 2024. Step 1 counts the rides of each day. Step 2 takes the average of each day and the six before it, which smooths out the week. (The download is about 50 MB.)
+# The same words, on New York's January 2024. Step 1 counts the rides of each day: `DATE_TRUNC('day', ...)` drops the clock time, and the `WHERE` drops a few rides with a wrong date. Step 2 averages each day with the six rows before it (`6 PRECEDING`), which smooths out the week. The first six days have fewer to average. (The download is about 50 MB.)
 
 # %%
 from pathlib import Path
@@ -103,4 +103,4 @@ days.plot(x="day", y=["rides", "week_average"], ylim=0, title="Taxi rides a day,
 # - `LAG` looks one row back. `ROW_NUMBER` with `QUALIFY` picks the best row of each group.
 # - `WITH` cuts a long question into named steps.
 #
-# **Your turn:** in the second box, find each shop's **worst** day. One word changes.
+# **Your turn:** in the box under *The best row of each group*, find each shop's **worst** day. You only have to remove one word.

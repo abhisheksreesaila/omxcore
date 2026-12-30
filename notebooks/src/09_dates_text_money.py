@@ -9,7 +9,7 @@
 
 # %%
 #! %pip install -q "omxcore>=1.0.1"
-from decimal import Decimal
+from decimal import Decimal          # Python's exact numbers, for the money further down
 import omxcore
 import pandas as pd
 
@@ -55,7 +55,7 @@ ask("""
 """)
 
 # %% [markdown]
-# Careful: `EPOCH` measures the time that went by. `DATE_DIFF('day', ...)` counts **midnights passed**. Bo stayed 30 minutes and gets a 1.
+# Careful: `EPOCH` measures the time that went by, in seconds. That's why there is a `/ 60`. `DATE_DIFF('day', ...)` counts **midnights passed**. Bo stayed 30 minutes and gets a 1.
 #
 # To pick a period, compare with a date: `WHERE arrived >= TIMESTAMP '2026-06-01'`.
 #
@@ -63,17 +63,17 @@ ask("""
 #
 # ## Text
 #
-# In `LIKE`, `%` stands for any letters, or none.
+# `SUBSTRING(name, 1, 3)` takes three letters from the first one on (SQL counts from 1, Python from 0). `||` glues texts together. In `LIKE`, `%` stands for any letters, or none.
 
 # %%
 ask("""
-    SELECT UPPER(name) AS shout, LENGTH(name) AS letters, SUBSTRING(name, 1, 3) AS start, name || '!' AS hey
+    SELECT UPPER(name) AS shout, LENGTH(name) AS length, SUBSTRING(name, 1, 3) AS start, name || '!' AS hey
     FROM visits
     WHERE name LIKE '%r%'
 """)
 
 # %% [markdown]
-# Bo has no `r`, so Bo is not in the list. (`LIKE` tells capitals apart: `R` wouldn't have found Cy.)
+# Only Cy has a small `r`. Ana Ruiz has a capital `R`, and `LIKE` tells the two apart. To find both, write `UPPER(name) LIKE '%R%'`.
 #
 # ## Money: exact, or nearly exact?
 #
@@ -90,8 +90,7 @@ print(db.sql("SELECT SUM(paid) AS total FROM visits").fetchall())
 
 # %%
 ask("""
-    SELECT paid, ROUND(paid, 1) AS one_digit, ROUND(paid) AS whole, FLOOR(paid) AS down, CEIL(paid) AS up,
-           GREATEST(paid, 10) AS at_least_10
+    SELECT paid, ROUND(paid, 1) AS one_digit, ROUND(paid) AS whole, FLOOR(paid) AS down, CEIL(paid) AS up
     FROM visits
 """)
 

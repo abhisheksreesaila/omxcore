@@ -3,7 +3,7 @@
 #
 # COLAB_BUTTON
 #
-# Your data is already somewhere: a file, a pandas table, a database. This page shows how to hand each kind to omxcore. **It is always the same one step.**
+# Your data is already somewhere: a file, a pandas table, a database. This page shows how to hand each kind to omxcore. **A file goes straight after `FROM`. A table from another tool takes one line: `register`.**
 #
 # About four minutes. If SQL is new to you, do [Start here](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/01_start_here.ipynb) first.
 
@@ -19,7 +19,7 @@ os.environ["HF_HUB_VERBOSITY"] = "error"               # and no messages about o
 # %% [markdown]
 # ## A file: put its name in quotes
 #
-# CSV, TSV and Parquet files need no preparation. `FROM 'cities.csv'` is enough.
+# CSV, TSV (columns split by tabs) and Parquet files need no preparation. `FROM 'cities.csv'` is enough.
 #
 # (One exception in omxcore 1.0.1: if a CSV has dates **with a time**, the time gets lost. Read that file with pandas and register it, as below.)
 
@@ -37,7 +37,7 @@ omxcore.sql("SELECT SUM(people) AS thousands FROM 'cities.parquet'").to_pandas()
 # %% [markdown]
 # ## A table from another tool: give it a name
 #
-# `register("cities", table)` tells omxcore: when I say `cities`, I mean this table. Here are the same three rows, held by six different tools.
+# `register("cities", table)` tells omxcore: when I say `cities`, I mean this table. Here are the same three rows, held by six different tools. (`fetchall()` gives the answer as plain Python rows.)
 
 # %%
 import sqlite3
@@ -62,11 +62,13 @@ for tool, table in sources.items():
     print(f"{tool:8}", db.sql("SELECT COUNT(*) AS cities, SUM(people) AS thousands FROM cities").fetchall())
 
 # %% [markdown]
-# Six tools, one answer. They can all do this because they share a way to lay out a table in memory, called **Apache Arrow**. A tool that speaks Arrow can pass its table to omxcore.
+# Six tools, one answer. pandas, Polars, PyArrow and DuckDB can pass their tables straight over, because they all speak **Apache Arrow**, a shared way to lay out a table in memory. NumPy and SQLite don't, so PyArrow and pandas carried those two.
 #
 # ## Other kinds of file: let PyArrow open them
 #
 # omxcore doesn't read JSON, Feather or ORC files itself. PyArrow does, and hands the table over. It also reads a **whole folder** of Parquet files as one table.
+#
+# (PyArrow wants JSON with one `{...}` on each line. If your file is one long list, `[{...}, {...}]`, use `pd.read_json` instead.)
 
 # %%
 import pyarrow.dataset, pyarrow.feather, pyarrow.json, pyarrow.orc
@@ -103,7 +105,9 @@ db.sql("SELECT Species, COUNT(*) AS flowers, ROUND(AVG(PetalLengthCm), 2) AS pet
 # %% [markdown]
 # ## What won't fit
 #
-# A cell has to hold **one** value: a number, a text, a date, a time stamp, true or false. If it holds a small table of its own, omxcore says which column is the problem. PyArrow's `flatten()` often fixes it, by giving each inner value its own column.
+# A cell has to hold **one** value: a number, a text, a date, a time stamp, true or false. If it holds named values, like a Python dictionary, omxcore says which column is the problem. PyArrow's `flatten()` fixes that one, by giving each inner value its own column: `country` inside `place` becomes `place.country`. A name with a dot in it needs double quotes.
+#
+# A cell with a **list** of texts or whole numbers doesn't fit either, and `flatten()` doesn't help there.
 
 # %%
 nested = pa.table({"city": ["Oslo"], "place": [{"country": "Norway", "north": 59.9}]})
@@ -122,6 +126,11 @@ db.sql('SELECT city, "place.country" AS country FROM places').to_pandas()
 # - A table from pandas, Polars, PyArrow, DuckDB: `db.register("name", table)`.
 # - Anything else: open it with PyArrow or pandas first, then register that.
 #
-# **Your turn:** click the folder icon on the left, drop in a file of your own, and ask for its first five rows.
+# **Your turn:** click the folder icon on the left, drop in a file of your own, and ask for its first five rows. No file at hand? Add a city to `names` and `people` above and run that box again. Which one of the six tools doesn't notice, and why?
+#
+# <details><summary>Show the answer</summary>
+#
+# DuckDB: its table comes from `cities.csv`, which still has three cities.
+# </details>
 #
 # Next: [Take your answer with you](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/05_take_your_answer.ipynb).

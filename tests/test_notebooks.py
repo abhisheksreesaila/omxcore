@@ -124,11 +124,14 @@ def test_small_lessons_stay_small(name):
 
 def test_lesson_4(tmp_path):
     """Every kind of source gives the same three cities; the flowers arrive from Hugging Face; a nested column is refused by name and flatten() helps."""
-    n, said, _ = _run("04_bring_your_data", tmp_path, ("print('IRIS', db.sql('SELECT COUNT(*) AS n FROM iris').fetchall())",), {})
+    n, said, _ = _run("04_bring_your_data", tmp_path, (
+        "print('IRIS', db.sql('SELECT COUNT(*) AS n FROM iris').fetchall())",
+        "for kind in (['x'], [1]):\n    try: db.register('l', pa.table({'a': [kind]}).flatten()); print('NOW WORKS')\n    except omxcore.OmxError as e: print('LIST', e)"), {})
     six, files = _output(said, "SQLite"), _output(said, "a folder")
     assert six.count("[(3, 17500)]") == 6 and files.count("[(3, 17500)]") == 4
     assert "[(150,)]" in _output(said, "IRIS") and _output(said, "Species").count(" 50 ") == 3
     assert "column `place`" in _output(said, "Norway")
+    assert _output(said, "LIST").count("is not imported") == 2
 
 
 def test_lesson_5(tmp_path):
@@ -145,9 +148,12 @@ def test_lesson_5(tmp_path):
 
 def test_lesson_6(tmp_path):
     n, said, _ = _run("06_sql_basics", tmp_path, (
+        "try: omxcore.sql(\"SELECT id, qty * price AS paid FROM 'orders.csv' WHERE paid >= 10\"); print('NOW WORKS')\nexcept omxcore.OmxError as e: print('LATER', e)",
+        "print('NOT', omxcore.sql(\"SELECT id FROM 'orders.csv' WHERE customer != NULL\").fetchall())",
         "print('SPENT', omxcore.sql(\"SELECT customer, SUM(qty * price) AS spent FROM 'orders.csv' WHERE customer IS NOT NULL GROUP BY customer ORDER BY spent DESC LIMIT 1\").fetchall())",
         "print('TOP', omxcore.sql(\"SELECT id FROM 'orders.csv' ORDER BY qty * price DESC LIMIT 1\").fetchall(), 'PILES', omxcore.sql(\"SELECT item FROM 'orders.csv' GROUP BY item HAVING COUNT(*) > 1 ORDER BY item\").fetchall())"), {})
     assert "('Bo', Decimal('42.00'))" in _output(said, "SPENT") and "Bo, with 42" in (NB / "src" / "06_sql_basics.py").read_text()
+    assert "`paid` not found" in _output(said, "LATER") and "NOT []" in _output(said, "NOT ")
     assert "[(6,)]" in _output(said, "TOP") and "[('mug',), ('tea',)]" in _output(said, "PILES")      # the teapot is gone
     nulls = _output(said, "= NULL finds")
     assert "= NULL finds  0 rows" in nulls and "IS NULL finds 1 row" in nulls and nulls.count("someone") == 1
@@ -155,16 +161,18 @@ def test_lesson_6(tmp_path):
 
 def test_lesson_7(tmp_path):
     n, said, _ = _run("07_joining_tables", tmp_path, (
-        "db.register('early', pd.DataFrame({'at': clock('08:00', '09:01'), 'pieces': [9, 1]}))",
+        "db.register('early', pd.DataFrame({'at': clock(['08:00', '09:01']), 'pieces': [9, 1]}))",
         "print('EARLY', db.sql('SELECT pieces, price FROM early ASOF JOIN prices ON early.at >= prices.since').fetchall())",
         "print('ASOF', db.sql('SELECT price FROM sales ASOF JOIN prices ON sales.at >= prices.since ORDER BY at').fetchall())",
+        "print('SPENT', db.sql('SELECT name, SUM(paid) AS spent FROM customers LEFT JOIN orders ON customers.name = orders.customer GROUP BY name ORDER BY name').fetchall())",
         "for kind in ('RIGHT', 'FULL'):\n    try: db.sql(f'SELECT id FROM orders {kind} JOIN customers ON customer = name'); print('NOW WORKS')\n    except omxcore.OmxError as e: print('REFUSED', e)"), {})
     inner, left = [s for s in said if "town" in s and "paid" in s][:2]
     assert "Cy" not in inner and "Cy" in left and "Dee" not in left
     ordered = _output(said, "Never ordered")
     assert "[('Ana',), ('Bo',)]" in ordered and "[('Dee',)]" in ordered
-    twice = _output(said, "before:")
-    assert "before: [(39,)]" in twice and "after:  [(56,)]" in twice
+    twice = _output(said, "careless [")
+    assert "customers [(39,)]" in twice and "careless [(56,)]" in twice
+    assert "SPENT [('Ana', 17), ('Bo', 12), ('Dee', None)]" in _output(said, "SPENT")
     assert "[(1, 100)]" in _output(said, "EARLY")                                      # a sale before the first price disappears
     assert "[(100,), (101,), (99,)]" in _output(said, "ASOF")
     assert sum("REFUSED" in s and "not supported" in s for s in said) == 1 and not any("NOW WORKS" in s for s in said)
@@ -186,14 +194,14 @@ def test_lesson_9(tmp_path):
     n, said, _ = _run("09_dates_text_money", tmp_path, (
         "print('WEEKEND', db.sql('SELECT name FROM visits WHERE EXTRACT(DOW FROM arrived) IN (0, 6) ORDER BY name').fetchall())",
         "print('STAY', db.sql(\"SELECT EXTRACT(EPOCH FROM left_at - arrived) / 60 AS m, DATE_DIFF('day', arrived, left_at) AS d FROM visits WHERE name = 'Bo Lind'\").fetchall())",
-        "print('HALF', db.sql('SELECT ROUND(paid, 1) AS r FROM visits').fetchall()[0], db.sql(\"SELECT name FROM visits WHERE name LIKE '%R%'\").fetchall())",
+        "print('HALF', db.sql('SELECT ROUND(paid, 1) AS r FROM visits').fetchall()[0], db.sql(\"SELECT name FROM visits WHERE UPPER(name) LIKE '%R%' ORDER BY name\").fetchall())",
         "visits.to_csv('v.csv', index=False)\nprint('TRAP', omxcore.sql(\"SELECT EXTRACT(HOUR FROM arrived) AS h FROM 'v.csv'\").fetchall())"), {})
     assert "(Decimal('0.3'), 0.30000000000000004)" in _output(said, "0.30000000000000004") and "Decimal('60.70')" in _output(said, "0.30000000000000004")
     assert "[('Bo Lind',), ('Cy Adler',)]" in _output(said, "WEEKEND")
     assert "[(30.0, 1)]" in _output(said, "STAY")
-    assert "HALF (Decimal('12.4'),) [('Ana Ruiz',)]" in _output(said, "HALF")
+    assert "HALF (Decimal('12.4'),) [('Ana Ruiz',), ('Cy Adler',)]" in _output(said, "HALF")
     assert "TRAP [(0,), (0,), (0,)]" in _output(said, "TRAP")
-    assert "CY ADLER" in _output(said, "shout") and "BO LIND" not in _output(said, "shout")
+    assert "CY ADLER" in _output(said, "shout") and "LIND" not in _output(said, "shout") and "RUIZ" not in _output(said, "shout")
 
 
 def test_lesson_10(tmp_path):

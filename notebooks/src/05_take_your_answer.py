@@ -3,7 +3,7 @@
 #
 # COLAB_BUTTON
 #
-# omxcore found the answer. Now you want it in a chart, in a machine learning model, or in a file for a colleague. **One line for each.**
+# omxcore found the answer. Now you want it in Python, in another table tool, in a machine learning model, or in a file for a colleague. **Most of these take one line.**
 #
 # About four minutes.
 
@@ -43,6 +43,8 @@ print(answer.to_pydict())
 # `Decimal('22.40')` is Python's exact kind of number. omxcore keeps money exact, so no cent gets lost to rounding.
 #
 # ## pandas, Polars and PyArrow
+#
+# Three Python tools for tables. Each one can take over `answer`.
 
 # %%
 import polars as pl
@@ -56,7 +58,9 @@ in_pandas
 # %% [markdown]
 # ## NumPy, and from there to machine learning
 #
-# NumPy and PyTorch want plain numbers, not exact decimals. So change the type **in the question**, with `CAST(... AS DOUBLE)`, then take each column.
+# NumPy and PyTorch want plain numbers, not exact decimals. So do charts: pandas refuses to plot a `Decimal`. So change the type **in the question**: `CAST(... AS DOUBLE)` gives an ordinary Python-style number, very slightly rounded. NumPy calls it `float64`.
+#
+# Then take each column, and set the two side by side: five rows, two columns.
 
 # %%
 import numpy as np
@@ -74,11 +78,11 @@ except ImportError:
 # %% [markdown]
 # ## A file
 #
-# Parquet is the best choice for data you'll read again: small, quick, and it remembers that a price is a price. CSV is for people and spreadsheets.
+# Parquet is the best choice for data you'll read again: small, quick, and it remembers that a price is a price. CSV is for people and spreadsheets: it is only text, so the kinds of value are forgotten.
 
 # %%
 answer.write_parquet("answer.parquet")                    # omxcore writes this one itself
-answer.to_pandas().to_csv("answer.csv", index=False)      # pandas writes CSV, Excel, JSON and more
+answer.to_pandas().to_csv("answer.csv", index=False)      # pandas writes CSV, Excel, JSON and more; index=False leaves out its row numbers
 
 print(Path("answer.csv").read_text())
 print(omxcore.sql("SELECT * FROM 'answer.parquet'").fetchall() == answer.fetchall())
@@ -106,7 +110,7 @@ print("DuckDB: ", duckdb.sql("SELECT item FROM answer WHERE money > 10 ORDER BY 
 # | Python values | `answer.fetchall()` or `answer.to_pydict()` |
 # | pandas, Arrow | `answer.to_pandas()`, `answer.to_arrow()` |
 # | Polars | `pl.DataFrame(answer)` |
-# | NumPy, PyTorch | `answer.to_arrow()["column"].to_numpy()` |
+# | NumPy, PyTorch, a chart | `CAST(... AS DOUBLE)` in the question; then `answer.to_arrow()["column"].to_numpy()` |
 # | a Parquet file | `answer.write_parquet("name.parquet")` |
 # | another question | `db.register("name", answer)` |
 # | DuckDB | `duckdb.sql("... FROM answer")` |
