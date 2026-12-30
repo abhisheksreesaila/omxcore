@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- **A query on a Parquet file reads only the columns it names (F-293).** `omxcore.sql("... FROM 'f.parquet'")`, `conn.sql` and `mx sql` used to decode
+  the whole file for every query; `COUNT(*)` now decodes no column. `SELECT *` and an ASOF join still read them all. `mx sql` says
+  how many it read ("2 of 19 columns").
+- **`conn.register(name, "file.csv")`** takes a CSV or TSV file, as `FROM` does (F-293).
+
 ## [1.0.0] · 2026-12-27
 
 The first release under the name omxcore: `pip install omxcore`. Everything below that was unreleased since 0.6.0 is in it.

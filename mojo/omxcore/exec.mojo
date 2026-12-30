@@ -10,7 +10,7 @@ generic helpers at the end of this file (`_order_rows`, `_top_rows`, `_to_table`
 from .addr import ptr_at
 from std.memory import ArcPointer
 from .joincore import _fill_column_owned
-from .table import Table, SharedTable, Column, ColumnKind, ColumnView, WordDict, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, COL_DT_I32, COL_DT_I64, COL_DT_U8
+from .table import undecoded_refusal, Table, SharedTable, Column, ColumnKind, ColumnView, WordDict, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, COL_DT_I32, COL_DT_I64, COL_DT_U8
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .query import Program, _ScanMask, _group_mask, resolve_program_dtypes
 from .kernels._fpenv import core_count, par_n
@@ -22,7 +22,7 @@ from .sqleval import ValCol
 from .holistic import float_key
 
 
-def _table_addresses(t: SharedTable, p: Program, mask_addr: Int, row0: Int = 0, rows: Int = -1) -> List[Int64]:
+def _table_addresses(t: SharedTable, p: Program, mask_addr: Int, row0: Int = 0, rows: Int = -1) raises -> List[Int64]:
     """The program's column table: a pointer per program column. A column the table does not have (a join's build-side column, which the
     fused front stage supplies per block) is a placeholder 0."""
     var tbl: List[Int64] = [0, Int64(t.rows() if rows < 0 else rows)]
@@ -33,6 +33,8 @@ def _table_addresses(t: SharedTable, p: Program, mask_addr: Int, row0: Int = 0, 
     for c in p.cols:
         if c >= 0:
             if c < n:
+                if not t.is_decoded(c):                           # (the binder refuses it first: `bind._refuse_undecoded`)
+                    raise Error(undecoded_refusal(t.name(c)))
                 var v = t.col_view(c)
                 tbl.append(Int64(v.addr) + Int64(v.elem_bytes() * row0))
             else:
@@ -987,11 +989,13 @@ def _inputs(src: SqlSource, q: BoundQuery, trust: Bool = True) raises -> _Inputs
     inp.pos = List[Int](length=n_cols, fill=-1)
     inp.chunk_cols = n_cols
     if inp.scan_mode:
-        if len(inp.used) == 0 and n_cols > 0:
+        # F-293: COUNT(*) over an unedited Parquet scan reads no column (`ParquetScan.read_group` of none gives the rows)
+        var count_only = trust and not q.rows and not q.joined and len(src.overlay.mask) == 0 and len(src.overlay.delta) == 0 and src.scan.value().states_rows()
+        if len(inp.used) == 0 and n_cols > 0 and not count_only:
             inp.used.append(0)
         for k in range(len(inp.used)):
             inp.pos[inp.used[k]] = k
-        inp.chunk_cols = len(inp.used)
+        inp.chunk_cols = max(len(inp.used), 1)
         for c in inp.used:
             if src.table.kind(c) == TEXT:
                 src.scan.value().ensure_words(c)

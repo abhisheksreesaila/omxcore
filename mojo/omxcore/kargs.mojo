@@ -34,7 +34,7 @@ struct KernelRun(Movable):
     var ctl_const: Int                   # the constant that holds its address
     var repro: Bool
 
-    def __init__(out self, p: Program, set_bytes: List[UInt8], set_meta: List[Int64], t: SharedTable, mask_addr: Int, groups: Int = 1, row0: Int = 0, rows: Int = -1):
+    def __init__(out self, p: Program, set_bytes: List[UInt8], set_meta: List[Int64], t: SharedTable, mask_addr: Int, groups: Int = 1, row0: Int = 0, rows: Int = -1) raises:
         self.code = cpu_code(p)
         self.consts = List[Float64]()
         for v in p.consts:

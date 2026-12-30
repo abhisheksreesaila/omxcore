@@ -1109,7 +1109,7 @@ def read_csv(path: String, options: CsvOptions = CsvOptions(), job: JobCtl = Job
 
 def _delimiter(path: String, requested: String) raises -> UInt8:
     if requested == "":
-        return 9 if path.endswith(".tsv") or path.endswith(".tab") else 44
+        return 9 if path.lower().endswith(".tsv") or path.lower().endswith(".tab") else 44
     if len(requested.as_bytes()) != 1:
         raise Error("the delimiter must be one character, not `" + requested + "`")
     var b = requested.as_bytes()[0]

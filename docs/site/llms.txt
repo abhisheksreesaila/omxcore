@@ -28,7 +28,7 @@ With pixi, put `libc = "2.35"` (Linux) or `macos = "15.0"` (Mac) under `[system-
 Keep tables between queries with a connection:
 
     conn = omxcore.connect()
-    conn.register("orders", "orders.parquet")          # a Parquet path, or a pyarrow, polars or pandas table
+    conn.register("orders", "orders.parquet")          # a Parquet, CSV or TSV path, or a pyarrow, polars or pandas table
     conn.register("events", df, pin=True)              # pin=True also keeps it on the GPU
     conn.register("sales", omxcore.sql("SELECT * FROM 'sales.csv'"))   # a CSV goes through a query first
     conn.sql("SELECT COUNT(*) AS n FROM orders").fetchone()

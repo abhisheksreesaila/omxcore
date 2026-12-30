@@ -220,6 +220,8 @@ def _table_bytes(table: SharedTable) -> Int:
     """Device bytes of a whole upload: each column's int64 values and its validity bitmap."""
     var n = 0
     for c in range(table.columns()):
+        if not table.is_decoded(c):
+            continue
         n += 8 * max(table.rows(), 1) + len(table._table[].cols[c].validity)
         n += 4 * len(table._table[].cols[c].vecs)            # F-224: a VECTOR column's float32 values, one buffer
     return n
@@ -664,6 +666,9 @@ struct DeviceTable(ImplicitlyCopyable):
                 var cv = table.col_view(c)
                 var dt: Int32 = (COL_DT_F64 if table.kind(c) == FLOAT else COL_DT_I64) if compact == 0 else cv.dtype
                 var elem_sz = col_elem_bytes(dt)
+                if not table.is_decoded(c):                  # F-293: a file's column no query reads has nothing to upload
+                    plan_dt.append(dt)
+                    continue
                 if do_compact and n > 0 and dt == COL_DT_I64 and table.kind(c) != FLOAT:
                     var mm = _col_minmax(cv.addr, n)
                     if mm[0] >= 0 and mm[1] <= 255:
@@ -689,6 +694,8 @@ struct DeviceTable(ImplicitlyCopyable):
                         for c in range(table.columns()):
                             var cv = table.col_view(c)
                             var eb = col_elem_bytes(cv.dtype)
+                            if not table.is_decoded(c):
+                                continue
                             p_addrs.append(UInt64(cv.addr))
                             p_bytes.append(UInt64(n * eb))
                             p_aligns.append(Int32(eb))
@@ -719,6 +726,12 @@ struct DeviceTable(ImplicitlyCopyable):
                 for c in range(table.columns()):
                     var cv = table.col_view(c)
                     var dt = plan_dt[c]
+                    if not table.is_decoded(c):
+                        s.data_addr.append(0)
+                        s.col_dtype.append(dt)
+                        s.valid_addr.append(0)
+                        s.vec_addr.append(0)
+                        continue
                     if dt == COL_DT_U8 and n > 0:
                         var buf = ctx.enqueue_create_buffer[DType.uint8](n)
                         if cv.dtype == COL_DT_U8:

@@ -41,7 +41,7 @@ A connection keeps tables between queries. It is safe to use from several thread
 import polars as pl
 
 conn = omxcore.connect()
-conn.register("orders", omxcore.sql("SELECT * FROM 'orders.csv'"))           # a result, a table or a Parquet path
+conn.register("orders", omxcore.sql("SELECT * FROM 'orders.csv'"))           # a result, a table or a file's path
 conn.register("regions", pl.DataFrame({"region": ["East", "West"], "head": ["Ana", "Bo"]}))
 joined = conn.sql("SELECT head, SUM(revenue) AS total FROM orders JOIN regions ON orders.region = regions.region GROUP BY head ORDER BY head")
 joined.to_pydict()["head"]        # -> ['Ana', 'Bo']
@@ -50,7 +50,7 @@ joined.to_polars().shape          # -> (2, 2)
 
 | Call | What it does |
 |---|---|
-| `register(name, obj, *, pin=False)` | Name a Parquet file, a result, or a pyarrow, Polars or pandas table. `pin=True` also keeps it on the GPU |
+| `register(name, obj, *, pin=False)` | Name a Parquet, CSV or TSV file, a result, or a pyarrow, Polars or pandas table. `pin=True` also keeps it on the GPU |
 | `pin(name)`, `unpin(name)`, `is_pinned(name)` | Move a table to the GPU, take it off, ask |
 | `unregister(name)` | Forget a table |
 | `sql(query, *, device="auto", params=None)` | Run a query |

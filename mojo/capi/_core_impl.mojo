@@ -21,7 +21,8 @@ from omxcore.bind import Catalog, SRC_SCAN
 from omxcore.csv import read_csv, CsvOptions
 from omxcore.gpu import DeviceTable, gpu_available, gpu_device
 from omxcore.job import JobCtl, W_CANCEL, CANCEL_NONE, CANCEL_ASKED, WORDS as _JOB_WORDS
-from omxcore.parquet import read_parquet, scan_parquet, write_parquet, ParquetScan, physical_memory
+from omxcore.filecols import names_in
+from omxcore.parquet import read_parquet, read_parquet_named, scan_parquet, write_parquet, ParquetScan, physical_memory
 from omxcore.planner import PlannerOptions
 from omxcore.query import CPU, GPU, AUTO
 from omxcore.robot.errors import (
@@ -145,13 +146,55 @@ def _rows_fit(r: Int, c: Int, n: Int, per_row: Int, what: String) -> Int32:
     return OMX_OK
 
 
+struct _DataFile(Movable):
+    """A file as the catalog takes it: a scan (a Parquet file over a quarter of memory) or a table."""
+    var scan: Optional[ParquetScan]
+    var table: Optional[SharedTable]
+
+    def __init__(out self):
+        self.scan = None
+        self.table = None
+
+
+def _extension(path: String) -> String:
+    var dot = path.rfind(".").or_else(-1)
+    return lower_ascii(String(path[byte=dot + 1:])) if dot >= 0 else String()
+
+
+def _is_text_file(ext: String) -> Bool:
+    return ext == "csv" or ext == "tsv" or ext == "tab" or ext == "txt"
+
+
+def _open_data_file(path: String, names: Optional[List[String]] = None, job: JobCtl = JobCtl()) raises -> _DataFile:
+    """Reads a CSV / TSV file (by its extension) or a Parquet file. `names` (F-293): the only Parquet columns to decode; None: all."""
+    var out = _DataFile()
+    if _is_text_file(_extension(path)):
+        var rc = read_csv(path, CsvOptions(), job)
+        out.table = rc.take_table().share()
+        return out^
+    try:
+        out.scan = scan_parquet(path)
+    except:
+        out.scan = None                                  # (a VECTOR column: read whole; a broken file: read_parquet says what is wrong)
+    if out.scan:
+        var mem = physical_memory()
+        if mem > 0 and out.scan.value().file_bytes() * 4 > mem:
+            return out^
+        out.scan = None
+    var rp = read_parquet_named(path, names, job)
+    out.table = rp.take_table().share()
+    return out^
+
+
 def _load_query_files(mut cat: Catalog, text: String, what: String, job: JobCtl = JobCtl()) -> Int32:
-    """Loads any unregistered Parquet/CSV/TSV file paths referenced in `FROM`/`JOIN` into `cat`."""
+    """Loads any unregistered Parquet/CSV/TSV file paths referenced in `FROM`/`JOIN` into `cat`: of a Parquet file, only the columns the
+    statement names (F-293)."""
     var files = List[String]()
     try:
         files = query_files(parse_query(text))
     except:
         pass
+    var names = names_in(text)
     for f in files:
         if job.cancelled():
             return _set_error(OMX_E_FAILED, what + ": cancelled")
@@ -159,40 +202,19 @@ def _load_query_files(mut cat: Catalog, text: String, what: String, job: JobCtl 
             continue
         if not _readable(f):
             return _set_error(OMX_E_IO, what + ": `" + f + "` cannot be opened for reading (missing, not a regular file, or no permission)")
-        var dot = f.rfind(".").or_else(-1)
-        var ext = lower_ascii(String(f[byte=dot + 1:])) if dot >= 0 else String()
-        if ext == "parquet" or ext == "pq":
-            try:
-                var scan_or: Optional[ParquetScan] = None
-                try:
-                    scan_or = scan_parquet(f)
-                except:
-                    scan_or = None
-                if scan_or:
-                    var scan = scan_or.take()
-                    var mem = physical_memory()
-                    if mem > 0 and scan.file_bytes() * 4 > mem:
-                        cat.add_scan(f, scan)
-                    else:
-                        var rp = read_parquet(f, job)
-                        cat.add_table(f, rp.take_table().share())
-                else:
-                    var rv = read_parquet(f, job)
-                    cat.add_table(f, rv.take_table().share())
-            except e:
-                if job.cancelled():
-                    return _set_error(OMX_E_FAILED, what + ": cancelled")
-                return _fail(e, OMX_E_FORMAT, what)
-        elif ext == "csv" or ext == "tsv" or ext == "tab" or ext == "txt":
-            try:
-                var rc = read_csv(f, CsvOptions(), job)
-                cat.add_table(f, rc.take_table().share())
-            except e:
-                if job.cancelled():
-                    return _set_error(OMX_E_FAILED, what + ": cancelled")
-                return _fail(e, OMX_E_FORMAT, what)
-        else:
+        var ext = _extension(f)
+        if ext != "parquet" and ext != "pq" and not _is_text_file(ext):
             return _set_error(OMX_E_FORMAT, what + ": cannot tell the format of `" + f + "`: use a .parquet, .csv or .tsv file")
+        try:
+            var d = _open_data_file(f, names, job)
+            if d.scan:
+                cat.add_scan(f, d.scan.take())
+            else:
+                cat.add_table(f, d.table.take())
+        except e:
+            if job.cancelled():
+                return _set_error(OMX_E_FAILED, what + ": cancelled")
+            return _fail(e, OMX_E_FORMAT, what)
     return OMX_OK
 
 
@@ -599,40 +621,28 @@ def _conn_register_parquet_impl(c: Int, name: Int, path: Int, pin: Int32) -> Int
     _runtime()
     if pin != 0 and not gpu_available():
         return _set_error(OMX_E_NO_GPU, "omx_conn_register_parquet: pin requested, and no GPU is available")
-    var use_scan = False
-    var scan_opt: Optional[ParquetScan] = None
-    var tbl_opt: Optional[SharedTable] = None
+    var d = _DataFile()
     var dt_opt: Optional[DeviceTable] = None
     try:
-        try:
-            scan_opt = scan_parquet(p)
-        except:
-            scan_opt = None
-        if scan_opt:
-            var mem = physical_memory()
-            if mem > 0 and scan_opt.value().file_bytes() * 4 > mem:
-                use_scan = True
-        if not use_scan:
-            var rp = read_parquet(p)
-            tbl_opt = rp.take_table().share()
+        d = _open_data_file(p)
     except e:
         return _fail(e, OMX_E_FORMAT, "omx_conn_register_parquet")
     if pin != 0:
         try:
-            if use_scan:
-                dt_opt = DeviceTable(scan_opt.value())
+            if d.scan:
+                dt_opt = DeviceTable(d.scan.value())
             else:
-                dt_opt = DeviceTable(tbl_opt.value())
+                dt_opt = DeviceTable(d.table.value())
         except e:
             return _fail(e, OMX_E_FAILED, "omx_conn_register_parquet")
     var key = lower_ascii(nm)
     var mu = ptr_at[_ConnP](c)[].mu
     _mutex_lock(mu)
     var conn = ptr_at[_ConnP](c)
-    if use_scan:
-        conn[].cat.add_scan(nm, scan_opt.take())
+    if d.scan:
+        conn[].cat.add_scan(nm, d.scan.take())
     else:
-        conn[].cat.add_table(nm, tbl_opt.take())
+        conn[].cat.add_table(nm, d.table.take())
     if dt_opt:
         conn[]._set_pin(key, dt_opt.take())
     else:

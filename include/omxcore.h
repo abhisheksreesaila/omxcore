@@ -210,7 +210,7 @@ int32_t     omx_device_table_is_resident(const omx_device_table *dt);
 omx_status  omx_connect(omx_conn **out);
 void        omx_close(omx_conn *c);
 
-/* Register a table, scan, DeviceTable, Parquet file, or Arrow C stream under `name` (case-insensitive).
+/* Register a table, scan, DeviceTable, Parquet file (or CSV / TSV, by its extension), or Arrow C stream under `name` (case-insensitive).
  * Re-registering an existing name replaces the table and evicts any prior GPU pin for that name.
  * When `pin != 0`, pins the table on the GPU atomically (returns OMX_E_NO_GPU without modifying the catalog if no GPU).
  * `omx_conn_register_arrow_stream` always releases `stream` on both success and failure. */

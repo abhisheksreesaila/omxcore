@@ -176,6 +176,7 @@ struct Column(Movable):
     var vecs64: List[Float64]          # VECTOR with scale VEC_F64 / VEC_I64 / VEC_F64_C11: the same values exactly (empty otherwise)
     var ordered_rows: Int              # F-249: row_count() when verified non-decreasing & null-free, -1 when known unsorted/nullable, else unknown
     var ndv_cache: Int64               # cached column_ndv on immutable SharedTable (-1: uncomputed); reset on mutation
+    var undecoded: Int                 # F-293: the rows of a file's column that was left undecoded (it holds no values, and no query may read it); 0 for every other column
 
     def __init__(out self, name: String, kind: ColumnKind, scale: Int, dim: Int = 0):
         self.name = name
@@ -195,14 +196,15 @@ struct Column(Movable):
         var track = kind == INT or kind == DECIMAL or kind == DATE or kind == TIMESTAMP or kind == BOOL
         self.ordered_rows = 0 if track else -2
         self.ndv_cache = -1
+        self.undecoded = 0
 
     def row_count(self) -> Int:
-        """Number of rows stored in this column."""
+        """Number of rows of this column (stored, or left in the file: `undecoded`)."""
         if self.storage_dt == COL_DT_U8:
             return len(self.values_u8)
         if self.storage_dt == COL_DT_I32:
             return len(self.values_i32)
-        return len(self.values)
+        return len(self.values) + self.undecoded
 
     def data_dtype(self) -> Int32:
         """Physical dtype code of this column's value buffer (COL_DT_*)."""
@@ -217,7 +219,9 @@ struct Column(Movable):
         return self.values[row]
 
     def view(self) -> ColumnView:
-        """Physical descriptor of this column's data buffer and validity bitmap."""
+        """Physical descriptor of this column's data buffer and validity bitmap (address 0 for an undecoded column)."""
+        if self.undecoded > 0:
+            return ColumnView(0, self.storage_dt, self.undecoded, 0)
         if self.storage_dt == COL_DT_U8:
             return ColumnView(Int(self.values_u8.unsafe_ptr()), COL_DT_U8, len(self.values_u8), self.validity_address())
         if self.storage_dt == COL_DT_I32:
@@ -260,6 +264,7 @@ struct Column(Movable):
     def copy_values_from(mut self, src: Column):
         """W6.3b: copies `src`'s physical value buffer (preserving compact UInt8/Int32 storage) into this unshared column."""
         self.storage_dt = src.storage_dt
+        self.undecoded = src.undecoded
         if src.storage_dt == COL_DT_U8:
             self.values = List[Int64]()
             self.values_i32 = List[Int32]()
@@ -306,7 +311,7 @@ struct Column(Movable):
 
     def byte_size(self) -> Int:
         """W6.3a: resident byte footprint of this column's values and validity bitmap."""
-        return self.row_count() * col_elem_bytes(self.data_dtype()) + len(self.validity)
+        return (self.row_count() - self.undecoded) * col_elem_bytes(self.data_dtype()) + len(self.validity)
 
     def push(mut self, value: Int64, valid: Bool):
         if self.storage_dt == COL_DT_U8 or self.storage_dt == COL_DT_I32:
@@ -469,7 +474,7 @@ struct Table(Movable):
         """Raises when the columns do not all have the same number of rows (or a wide column's upper words are not one per row, or a VECTOR's values are not dim a row)."""
         for c in range(len(self.cols)):
             var nr = self.cols[c].row_count()
-            if self.cols[c].kind == VECTOR and len(self.cols[c].vecs) != nr * self.cols[c].dim:
+            if self.cols[c].kind == VECTOR and self.cols[c].undecoded == 0 and len(self.cols[c].vecs) != nr * self.cols[c].dim:
                 raise Error("column `" + self.cols[c].name + "` has " + _rows(nr) + " but " + String(len(self.cols[c].vecs)) +
                             " values (a VECTOR of " + String(self.cols[c].dim) + " holds that many a row)")
             if len(self.cols[c].high) != 0 and len(self.cols[c].high) != nr:
@@ -730,6 +735,10 @@ struct SharedTable(ImplicitlyCopyable):
         if self._table[].is_wide(c):
             raise Error(wide_refusal(self.name(c)))
 
+    def is_decoded(self, c: Int) -> Bool:
+        """F-293: False for a file's column no query may read (`read_parquet_named` left it in the file)."""
+        return self._table[].cols[c].undecoded == 0
+
     def refuse_any_wide(self) raises:
         for c in range(self.columns()):
             self.refuse_wide(c)
@@ -785,6 +794,12 @@ struct SharedTable(ImplicitlyCopyable):
         return self._table[].code_of(c, word)
 
 
+def undecoded_refusal(name: String) -> String:
+    """F-293: what a query that would read a column left in its file is told. The loader decodes every column a statement names, so this says the loader was wrong."""
+    return ("column `" + name + "` was not read from its file, because the statement does not name it, and this query needs it: " +
+            "this is a bug in omxcore; name the column in the query, or register the file as a table")
+
+
 def wide_refusal(name: String) -> String:
     return ("column `" + name + "` holds values past int64 (128 bits), which a query cannot read yet: leave it out of the query, " +
             "or store it as DOUBLE or with fewer digits first")
@@ -801,6 +816,7 @@ def take_rows(t: SharedTable, rows: List[Int], cols: List[Int] = List[Int]()) ra
     for r in rows:
         if r < 0 or r >= n:
             raise Error("take_rows: row " + String(r) + " is outside the table's " + _rows(n))
+    var n_out = len(rows)
     var out = Table()
     for c in which:
         ref src = t._table[].cols[c]
@@ -808,6 +824,9 @@ def take_rows(t: SharedTable, rows: List[Int], cols: List[Int] = List[Int]()) ra
         ref dst = out.cols[oc]
         if src.kind == TEXT:
             dst.dict = src.dict
+        if src.undecoded > 0:                            # F-293: a column left in its file stays so
+            dst.undecoded = n_out
+            continue
         var wide = len(src.high) > 0
         for r in rows:
             dst.push(src.get(r), not src.is_null(r))

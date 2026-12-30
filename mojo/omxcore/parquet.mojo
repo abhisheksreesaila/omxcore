@@ -64,6 +64,7 @@ from .mapped import _Mapped, _MAP_ALIGN, file_seek
 from .csv import CsvOptions
 from .fdio import write_all, write_error             # F-231d: a failed write is an error, never an abort or a cut file
 from .csvscan import CsvSource, CsvReport, csv_open, csv_parse_group, csv_table
+from .sql import lower_ascii
 from .thrift import ThriftWriter, ThriftReader, T_I32, T_I64, T_BINARY, T_LIST, T_STRUCT, T_TRUE, T_FALSE, T_STOP, _valid_utf8
 
 # Parquet enums (parquet.thrift)
@@ -1467,6 +1468,10 @@ struct _ChunkMeta(Copyable, Movable):
     var min_be: Int64
     var max_be: Int64
 
+    def rows_stated(self) -> Int:
+        """Its row group's rows as the footer states them; its value count when the footer has none."""
+        return self.group_rows if self.group_rows >= 0 else self.values
+
 
 struct _Bytes(Copyable, Movable):
     """A cursor over `n` bytes at `base`."""
@@ -1714,6 +1719,12 @@ def read_parquet(path: String, columns: List[String], job: JobCtl = JobCtl(), co
     return _read_parquet(path, columns, True, job, False, compact)
 
 
+def read_parquet_named(path: String, names: Optional[List[String]], job: JobCtl = JobCtl()) raises -> ParquetResult:
+    """F-293: the file as a table of all its columns, of which only those in `names` (lower case, `filecols.names_in`) are decoded; the
+    others have the rows the footer states and no values (`Column.undecoded`), and SQL refuses to read one. None: every column."""
+    return _read_parquet(path, List[String](), False, job, False, True, names)
+
+
 def read_parquet_exact(path: String, columns: List[String]) raises -> ParquetResult:
     """F-229 review: `read_parquet(path, columns)`, except that a list column of numbers is held exactly (VECTOR with scale VEC_F64 for
     float leaves, VEC_I64 for integer leaves: `vecs64` beside the float32 `vecs`) and may be a list of lists (each row flattened in order:
@@ -1802,7 +1813,7 @@ def parquet_schema(path: String, mut into: Table, hint_names: List[String] = Lis
             raise Error("`" + path + "`: row group " + String(g) + " has " + String(len(footer.groups[g])) +
                         " columns, the schema " + String(plan.n_leaves))
         if plan.n_leaves > 0:
-            var n_g = footer.groups[g][0].group_rows if footer.groups[g][0].group_rows >= 0 else footer.groups[g][0].values
+            var n_g = footer.groups[g][0].rows_stated()
             if len(plan.flat) > 0:
                 n_g = footer.groups[g][plan.flat_chunk[0]].values
             _check_claim("`" + path + "` row group " + String(g), n_g, plan.table.columns())
@@ -1848,7 +1859,7 @@ def _plan_compact_dtype(kind: ColumnKind, leaf: _Leaf, groups: List[List[_ChunkM
             all_stats = False
             break
         ref ch = groups[g][ch_idx]
-        var nr = ch.group_rows if ch.group_rows >= 0 else ch.values
+        var nr = ch.rows_stated()
         if nr == 0 or (ch.nulls >= 0 and ch.nulls == nr):
             continue
         if ch.stat_n != want_stat:
@@ -1970,7 +1981,8 @@ def _shrink_i32_to_u8(src_addr: Int, dst_addr: Int, n: Int):
     par_n(work, nw, nw)
 
 
-def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl, exact: Bool = False, compact: Bool = True) raises -> ParquetResult:
+def _read_parquet(path: String, columns: List[String], projected: Bool, job: JobCtl, exact: Bool = False, compact: Bool = True,
+                  names: Optional[List[String]] = None) raises -> ParquetResult:
     var file = _open_file(path)
     var n = _file_size(file, path)
     if n < 12:
@@ -2001,6 +2013,8 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
         except:
             pass                                                # (a schema we cannot read only loses the stated sizes)
     var plan = _plan_columns(path, leaves, fixed_names, fixed_sizes, columns, projected, exact)
+    var undecoded = _leave_undecoded(plan, groups, names.value()) if names else List[Int]()
+    var n_decoded = plan.table.columns() - len(undecoded)
     var t = Table.empty()
     swap(t, plan.table)
     ref cols = plan.flat
@@ -2022,14 +2036,14 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
     var max_rg_rows = 0
     for g in range(len(groups)):
         if plan.n_leaves > 0 and len(groups[g]) == plan.n_leaves:
-            var n_g = groups[g][0].group_rows if groups[g][0].group_rows >= 0 else groups[g][0].values
+            var n_g = groups[g][0].rows_stated()
             if len(cols) > 0:
                 n_g = groups[g][plan.flat_chunk[0]].values
-            _check_claim("`" + path + "` row group " + String(g), n_g, t.columns())
+            _check_claim("`" + path + "` row group " + String(g), n_g, n_decoded)
             if n_g > max_rg_rows:
                 max_rg_rows = n_g
             total += n_g                                        # each part checked, so the sum cannot wrap
-            _check_claim("`" + path + "`", total, t.columns())
+            _check_claim("`" + path + "`", total, n_decoded)
     job.stage(STAGE_READ)
     job.add_total(total)
     # W6.3b: choose compact physical column widths up front and allocate compact host storage directly
@@ -2099,6 +2113,8 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
                 g_rows = got
             elif got != g_rows:
                 raise Error("column `" + nd.name + "` has " + String(got) + " rows in row group " + String(g) + ", the others " + String(g_rows) + " (corrupt file)")
+        if g_rows < 0 and len(undecoded) > 0:                   # (no column decoded: the row group's own count)
+            g_rows = groups[g][0].group_rows
         g_starts.append(row0)
         g_counts.append(max(g_rows, 0))
         if g_rows > 0:
@@ -2120,6 +2136,8 @@ def _read_parquet(path: String, columns: List[String], projected: Bool, job: Job
             col.storage_dt = COL_DT_U8
     for v in range(len(plan.nested)):
         _finish_vector(t.cols[plan.nested[v].out], plan.nested[v], vstate[v])
+    for c in undecoded:
+        t.cols[c].undecoded = row0
     t.check()
     for c in range(len(cols)):                                  # F-249: preserve footer sorting_columns sortedness without rescanning
         var out_c = outs[c]
@@ -2317,6 +2335,41 @@ def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], 
             raise Error("column `" + keep[k] + "` not found in `" + path + "`")
     p.n_leaves = chunk
     return p^
+
+
+def _leave_undecoded(mut p: _Plan, groups: List[List[_ChunkMeta]], names: List[String]) -> List[Int]:
+    """F-293: takes the columns whose names are not in `names` out of what the plan decodes, and returns them. None are taken out when the footer
+    contradicts itself about the rows (a flat column states one value a row), so a wrong count is found by decoding, as before."""
+    var out = List[Int]()
+    for group in groups:
+        if len(group) != p.n_leaves:
+            return out^
+        for k in p.flat_chunk:
+            if group[k].values != group[k].group_rows:
+                return out^
+        if len(group) > 0 and group[0].group_rows < 0:
+            return out^
+    var flat = List[_Leaf]()
+    var flat_out = List[Int]()
+    var flat_chunk = List[Int]()
+    for k in range(len(p.flat)):
+        if lower_ascii(p.table.name(p.flat_out[k])) in names:
+            flat.append(p.flat[k].copy())
+            flat_out.append(p.flat_out[k])
+            flat_chunk.append(p.flat_chunk[k])
+        else:
+            out.append(p.flat_out[k])
+    var nested = List[_Nested]()
+    for nd in p.nested:
+        if lower_ascii(nd.name) in names:
+            nested.append(nd.copy())
+        else:
+            out.append(nd.out)
+    p.flat = flat^
+    p.flat_out = flat_out^
+    p.flat_chunk = flat_chunk^
+    p.nested = nested^
+    return out^
 
 
 struct _VecState(Movable):
@@ -4468,6 +4521,15 @@ struct ParquetScan(Copyable, Movable):
     def group_rows(self, g: Int) -> Int:
         return self._info[].rows_of[g]
 
+    def states_rows(self) -> Bool:
+        """F-293: whether COUNT(*) can take the footer's word: every row group states its rows, and its first column as many values."""
+        if self._info[].is_csv or self.columns() == 0:
+            return False
+        for g in range(self.row_groups()):
+            if self._info[].groups[g][0].group_rows != self._info[].rows_of[g]:
+                return False
+        return True
+
     def metadata(self) -> String:
         """The file's "omx" key-value metadata, "" when there is none."""
         return self._info[].metadata
@@ -4752,6 +4814,10 @@ struct ParquetScan(Copyable, Movable):
             var sink = csv_parse_group(info.csv, fd_of(info.file), info.path, g, want, True)
             return csv_table(sink, cols, self.schema, info.dicts, ext)
         var t = Table.empty()
+        if len(cols) == 0:                               # F-293: only the row count is asked for: one column of it, undecoded
+            _ = t.add_column(self.schema.name(0), self.schema.kind(0), scale=self.schema.scale(0))
+            t.cols[0].undecoded = info.rows_of[g]
+            return t^
         var maps = List[_Mapped]()
         var bases = List[Int]()
         var ns = List[Int]()
