@@ -70,11 +70,11 @@ print(f"GPU, already there:            {stays_there:6.1f} ms")
 # %% [markdown]
 # Look at the first line against the last: at least half of the time was the trip, not the work. So pin a table if you'll ask it more than one question.
 #
-# And the CPU? On Colab's small one, even the GPU **with** the trip was quicker. On a desktop computer with 12 cores, the CPU beat the trip. Auto mode can't know that beforehand, so it leaves tables where they are and waits for you to pin them.
+# And the CPU? On Colab's small one, even the GPU **with** the trip was quicker. On a desktop computer with a bigger CPU, the CPU beat the trip. And omxcore can't know how many questions you still have. So if you leave `device` out (**auto mode**), it never copies a table by itself: it waits for you to pin.
 #
 # ## Make room again
 #
-# A connection can pin by name, and let go by name. After `unpin`, auto mode goes back to the CPU.
+# `db` can pin a table by its name, and let it go again. After `unpin`, auto mode goes back to the CPU.
 
 # %%
 db.pin("loose")
@@ -121,6 +121,7 @@ for size in ("the real size", "20M"):
 #
 # - The trip over is the expensive part. The answer coming back is tiny.
 # - `pin` a table you'll ask again, `unpin` it to make room.
-# - A table too big for the GPU still works, in slices.
+# - A file can go straight to the GPU, piece by piece: `scan_parquet(file).pin()`.
+# - A table too big for the GPU still works, in slices, but pays for the trip each time.
 #
 # **Your turn:** ask a question with a **big** answer: `SELECT PULocationID, tip, COUNT(*) AS n FROM rides GROUP BY PULocationID, tip`. How many rows come back now?

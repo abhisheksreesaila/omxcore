@@ -62,7 +62,7 @@ who("SELECT SUM(trip_distance) AS miles FROM rides")               # adds up sli
 who("SELECT tip FROM rides ORDER BY tip DESC LIMIT 3")             # sorts, and adds nothing up
 
 # %% [markdown]
-# - **Rounded numbers** (`FLOAT`, `DOUBLE`): added in a different order, they give a slightly different sum, and a GPU never adds in the same order twice. omxcore prefers the same answer every time. Exact `DECIMAL`s and whole numbers are fine.
+# - **Rounded numbers** (`FLOAT`, `DOUBLE`): added in a different order, they give a slightly different sum, and thousands of GPU workers don't keep to one order. omxcore prefers the same answer every time. Exact `DECIMAL`s and whole numbers are fine.
 # - **No adding up:** the GPU part of omxcore is made for totals, counts and averages.
 #
 # ## You can insist
@@ -97,7 +97,7 @@ for name, question in {
     print(f"{name:38} CPU {cpu:6.2f} ms   GPU {gpu:6.2f} ms   auto picked the {picked.upper()}")
 
 # %% [markdown]
-# Auto mode follows simple rules, not a stopwatch. A table counts as big from **one million rows** on. So somewhere below that line there are tables where the GPU would have won, and you can insist.
+# Auto mode follows simple rules, not a stopwatch. A table counts as big from **one million rows** on. So close to that line it can be wrong, both ways: the GPU may win on a smaller table, and a strong CPU on a bigger one. Time it, and insist with `device`.
 #
 # ## What you learned
 #

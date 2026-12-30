@@ -55,7 +55,7 @@ print([line for line in answer.notes.splitlines() if line.startswith(("ran", "co
 answer.to_pandas()
 
 # %% [markdown]
-# `ran:` tells the story. omxcore took the pieces (**row groups**) a few at a time, added each to the running result, and let it go. And of 19 columns it read two.
+# `ran:` tells the story. omxcore went through all the pieces (**row groups**), added each to the running result, and let it go. And of 19 columns it read two.
 #
 # ## How much memory did that save?
 #
@@ -86,14 +86,16 @@ for questions in (1, 50):
         print(f"{questions:2} question{'s' * (questions > 1):1}   {words:15} {memory:5} MB of memory   {ms:6} ms")
 
 # %% [markdown]
+# Notice how the file grew: it is packed tightly on disk, and takes several times as much room once it is loaded.
+#
 # For one question, piece by piece wins twice: far less memory, and quicker too, because it never loads the 17 columns it doesn't need.
 #
-# For fifty questions, loading pays off. Piece by piece goes back to the disk every single time.
+# For fifty questions, loading pays off. Piece by piece has to read and unpack the file again every single time.
 #
 # ## What you learned
 #
-# - `omxcore.scan_parquet(file)` opens a file of any size at once and reads it in pieces.
-# - Use it when the file is big, or you have only a question or two.
-# - Load the file when it fits and you'll ask a lot. `db.register("rides", "file.parquet")` decides for you: it scans a Parquet file that is bigger than a quarter of your memory, and loads a smaller one.
+# - `omxcore.scan_parquet(file)` opens a Parquet file of any size at once and reads it in pieces. (Only Parquet: a CSV file is always loaded.)
+# - Use it when the file is big, or you have only a question or two. The **answer** still has to fit: a million groups are a million rows in memory.
+# - Load the file when it fits and you'll ask a lot. `db.register("rides", "file.parquet")` decides for you: it scans a Parquet file that is bigger, on disk, than a quarter of your memory, and loads a smaller one.
 #
-# **Your turn:** change the `50` to `5` and find out where loading starts to pay.
+# **Your turn:** change `(1, 50)` to `(1, 5, 20, 50)`. After about how many questions does loading start to pay?

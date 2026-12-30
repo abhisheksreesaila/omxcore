@@ -3,7 +3,7 @@
 #
 # COLAB_BUTTON
 #
-# Which tool is fastest? **It depends on the size of the table and on the question.** So we race five ways of working over five questions and three sizes, and keep every result, also the ones we lose.
+# Which tool is fastest? **It depends on the size of the table and on the question.** So we race four tools over five questions and three sizes, and keep every result, also the ones we lose. pandas and Polars are asked in Python, DuckDB and omxcore in SQL. omxcore runs twice: on the CPU, and on the GPU.
 #
 # **First, switch the GPU on. It's free.** In Colab's menu choose **Runtime → Change runtime type → T4 GPU → Save**. About eight minutes, most of it waiting for the race.
 
@@ -31,7 +31,7 @@ rides = pa.concat_tables([omxcore.sql(f"""
 print(f"{rides.num_rows:,} rides")
 
 # %% [markdown]
-# Money is in whole **cents** here, so that every tool works with the kind of number it likes best, and nobody rounds.
+# Money is in whole **cents** here, so nobody rounds and the answers can be compared exactly. It helps us too: the file's own amounts are slightly rounded numbers, and omxcore's GPU [leaves those to the CPU](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/12_auto_mode.ipynb).
 #
 # ## The five questions
 #
@@ -46,15 +46,15 @@ questions = {
         lambda p, z: p.select(c("total").sum())),
     "tips by payment type": (
         "SELECT payment_type, SUM(tip) AS tip FROM rides GROUP BY payment_type",
-        lambda p, z: p.groupby("payment_type").tip.sum(),
+        lambda p, z: p.groupby("payment_type", sort=False).tip.sum(),
         lambda p, z: p.group_by("payment_type").agg(c("tip").sum())),
     "money of every route": (
         "SELECT pickup, dropoff, SUM(total) AS total FROM rides GROUP BY pickup, dropoff",
-        lambda p, z: p.groupby(["pickup", "dropoff"]).total.sum(),
+        lambda p, z: p.groupby(["pickup", "dropoff"], sort=False).total.sum(),
         lambda p, z: p.group_by("pickup", "dropoff").agg(c("total").sum())),
     "money by borough (a join)": (
         "SELECT Borough, SUM(total) AS total FROM rides JOIN zones ON pickup = LocationID GROUP BY Borough",
-        lambda p, z: p.merge(z, left_on="pickup", right_on="LocationID").groupby("Borough", observed=True).total.sum(),
+        lambda p, z: p[["pickup", "total"]].merge(z, left_on="pickup", right_on="LocationID").groupby("Borough", sort=False, observed=True).total.sum(),
         lambda p, z: p.join(z, left_on="pickup", right_on="LocationID").group_by("Borough").agg(c("total").sum())),
     "ten biggest tips": (
         "SELECT tip FROM rides ORDER BY tip DESC LIMIT 10",
@@ -67,8 +67,9 @@ questions = {
 #
 # - The table is in memory before the clock starts, and for the GPU it is on the GPU.
 # - Each job runs once to warm up, then five times. We keep the middle time.
-# - Each tool hands back a table of its own kind.
-# - **Before any timing, all answers must be equal.** A fast wrong answer is worth nothing.
+# - Each tool has to finish its answer in memory: pandas and Polars in their own kind of table, DuckDB and omxcore as an Arrow table.
+# - No tool is asked to sort, or to carry columns it doesn't need.
+# - **Before any timing, all answers must have the same number of rows and the same total.** A fast wrong answer is worth nothing.
 
 # %%
 def ms(job):
@@ -149,6 +150,6 @@ large.plot.barh(title="9.5 million rides: milliseconds, shorter is faster", logx
 # - **Large table:** the GPU wins four of the five. DuckDB is quickest at the ten biggest tips.
 # - **Large table, without the GPU:** DuckDB is quickest at three questions, Polars at one, omxcore at one.
 #
-# Two things to keep in mind. The GPU had its table before the clock started; [the trip there](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/13_to_the_gpu_and_back.ipynb) costs time too. And this is a small rented computer with one CPU core. With more cores, the four that use the CPU get closer to the GPU, except pandas, which mostly uses one.
+# Three things to keep in mind. The GPU had its table before the clock started; [the trip there](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/13_to_the_gpu_and_back.ipynb) costs time too. pandas and Polars have GPU add-ons of their own, which don't race here. And this is a small rented computer, whose CPU does two things at a time. With a bigger CPU, the others get closer to the GPU, except pandas, which mostly does one thing at a time.
 #
-# **Your own data on your own computer is the race that counts.** Put your question in the list above and run it.
+# **Your turn:** somewhere between 10,000 and a million rides the GPU starts to win. Change `race(10_000)` to `race(100_000)`, then go on from there, until you've found it. And if you like to write code: the race that counts is your own question on your own data. Add it to the list.
