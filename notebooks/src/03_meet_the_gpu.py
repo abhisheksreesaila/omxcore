@@ -25,7 +25,7 @@ else:
 # Two things to know before we start:
 #
 # 1. **A GPU has its own memory.** The table has to be copied there first. omxcore calls that *pinning* it.
-# 2. **omxcore's GPU adds exact numbers only.** The city stores a fare as a *float*, a number that is very slightly rounded. Add rounded numbers in a different order and the last digits change, and thousands of workers never add in the same order twice. Money shouldn't do that. So we first turn each fare into an exact `DECIMAL`: dollars with two digits after the point.
+# 2. **omxcore's GPU works on exact numbers only.** The city stores a fare as a *float*, a number that is very slightly rounded. Add rounded numbers in a different order and the last digits change, and thousands of workers never add in the same order twice. Money shouldn't do that. So we first turn each fare into an exact `DECIMAL`: dollars with two digits after the point.
 
 # %%
 from pathlib import Path
@@ -77,7 +77,7 @@ for name, sql in questions.items():
     assert on_cpu.fetchall() == on_gpu.fetchall() and on_gpu.device == "gpu"          # same answer, and it really ran there
     cpu_ms = stopwatch(lambda: db.sql(sql, device="cpu").fetchall())
     gpu_ms = stopwatch(lambda: db.sql(sql, device="gpu").fetchall())
-    print(f"{name:42} CPU {cpu_ms:6.1f} ms   GPU {gpu_ms:5.1f} ms   {cpu_ms / gpu_ms:4.0f} times faster")
+    print(f"{name:42} CPU {cpu_ms:6.1f} ms   GPU {gpu_ms:5.1f} ms   the GPU is {cpu_ms / gpu_ms:.1f} times as fast")
 
 # %% [markdown]
 # Every answer is checked: both chips agree to the cent.
@@ -91,7 +91,7 @@ for name, sql in questions.items():
 # **Floats.** `trip_distance` is still a float, so a question that adds it up goes to the CPU, even if you ask for the GPU. omxcore doesn't hide that: `notes` says so.
 
 # %%
-db.register("few", january.slice(0, 1000), pin=True)
+db.register("few", january.slice(0, 1000), pin=True)      # the first 1,000 rides
 small = "SELECT payment_type, SUM(tip) AS tips FROM few GROUP BY payment_type"
 small_cpu = stopwatch(lambda: db.sql(small, device="cpu").fetchall())
 small_gpu = stopwatch(lambda: db.sql(small, device="gpu").fetchall())
@@ -100,8 +100,11 @@ print(f"1,000 rides:   CPU {small_cpu:.2f} ms   GPU {small_gpu:.2f} ms")
 miles = db.sql("SELECT SUM(trip_distance) AS miles FROM taxi", device="gpu")
 print("Adding up floats:", miles.notes.splitlines()[-1])
 
+# and without device=, omxcore picks the chip
+print("Left to choose:   1,000 rides on the", db.sql(small).device + ", three million on the", db.sql(questions["How much did all riders pay?"]).device)
+
 # %% [markdown]
-# You don't have to remember any of this. Leave `device` out, and omxcore chooses: small tables go to the CPU, big pinned ones to the GPU.
+# You don't have to remember any of this. As the last line shows, leave `device` out and omxcore chooses: small tables go to the CPU, big pinned ones to the GPU.
 #
 # ## Now make it bigger
 #
@@ -115,13 +118,13 @@ import duckdb, pyarrow as pa
 hard = "SELECT PULocationID, DOLocationID, COUNT(*) AS rides, SUM(total) AS money FROM taxi GROUP BY PULocationID, DOLocationID ORDER BY money DESC, PULocationID, DOLocationID LIMIT 10"
 results = []
 for months in (1, 3, 6):
-    rides = pa.concat_tables(month(m) for m in range(1, months + 1))
+    rides = pa.concat_tables(month(m) for m in range(1, months + 1))      # the months, one after another
     db.register("taxi", rides, pin=True)
     duck = duckdb.connect()
     duck.execute("CREATE TABLE taxi AS SELECT * FROM rides")
     answers = [db.sql(hard, device="cpu").fetchall(), db.sql(hard, device="gpu").fetchall(), duck.execute(hard).fetchall()]
     assert answers[0] == answers[1] == answers[2]
-    results.append({"million rides": rides.num_rows / 1e6,
+    results.append({"million rides": round(rides.num_rows / 1e6, 1),
                     "DuckDB": stopwatch(lambda: duck.execute(hard).fetchall(), 5),
                     "omxcore on the CPU": stopwatch(lambda: db.sql(hard, device="cpu").fetchall(), 5),
                     "omxcore on the GPU": stopwatch(lambda: db.sql(hard, device="gpu").fetchall(), 5)})

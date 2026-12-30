@@ -12,7 +12,8 @@ from capi_common import ROOT
 
 NB = ROOT / "notebooks"
 CACHE = Path.home() / ".cache" / "omxcore-learn"      # the city's files, so a test run doesn't download them
-FILES = {"taxi.parquet": "yellow_tripdata_2024-01.parquet", "zones.csv": "taxi_zone_lookup.csv", **{f"taxi_{m:02}.parquet": f"yellow_tripdata_2024-{m:02}.parquet" for m in range(1, 7)}}
+FILES = {"taxi.parquet": "yellow_tripdata_2024-01.parquet", "zones.csv": "taxi_zone_lookup.csv"}
+MONTHS = {f"taxi_{m:02}.parquet": f"yellow_tripdata_2024-{m:02}.parquet" for m in range(1, 7)}      # lesson 3's
 NAMES = sorted(p.stem for p in (NB / "src").glob("*.py"))
 
 
@@ -21,9 +22,9 @@ def test_notebooks_are_built_from_their_sources():
     assert r.returncode == 0, r.stdout + r.stderr + "run scripts/build_notebooks.py"
 
 
-def _run(name, folder, extra=()):
+def _run(name, folder, extra=(), files=FILES):
     """The notebook's cells run in `folder`, then `extra` ones that print its variables: (number of cells, [each code cell's output text], number of charts)."""
-    for want, have in FILES.items():
+    for want, have in files.items():
         if not (CACHE / have).is_file():
             pytest.skip(f"{have} is not in {CACHE}")
         (folder / want).symlink_to(CACHE / have)
@@ -78,17 +79,21 @@ def test_lesson_2(tmp_path):
 
 
 def test_lesson_3(tmp_path):
-    """The GPU answers the four questions and the hard one faster than the CPU, and does not win on 1,000 rows."""
+    """The GPU answers the four questions faster than the CPU, and the hard one faster than the CPU and DuckDB by more and more; it does not win on 1,000 rows."""
     import omxcore
     if not omxcore.gpu_available():
         pytest.skip("no GPU here")
-    n, said, charts = _run("03_meet_the_gpu", tmp_path, ("print('SMALL', small_cpu, small_gpu)", "print('GAP', *(table['omxcore on the CPU'] - table['omxcore on the GPU']))", "print('AUTO', db.sql(hard).device, db.sql(small).device)"))
+    n, said, charts = _run("03_meet_the_gpu", tmp_path, (
+        "print('SMALL', small_cpu, small_gpu, db.sql(small, device='gpu').device)",
+        "print('TABLE', *table.to_numpy().ravel())"), MONTHS)
     assert n < 20 and charts == 1
-    times = [int(x) for x in re.findall(r"(\d+) times faster", _output(said, "times faster"))]
-    assert len(times) == 4 and min(times) >= 1
-    small_cpu, small_gpu = map(float, _output(said, "SMALL").split()[1:])
-    assert small_cpu < small_gpu
-    assert "Adding up floats: device: CPU" in _output(said, "Adding up floats")
-    one, three, six = map(float, _output(said, "GAP").split()[1:])
-    assert min(one, three, six) > 0 and one < six                                      # the more rides, the wider the gap (ends only: a busy machine shuffles the middle)
-    assert "AUTO gpu cpu" in _output(said, "AUTO")
+    four = re.findall(r"CPU +([\d.]+) ms   GPU +([\d.]+) ms   the GPU is ([\d.]+) times as fast", _output(said, "times as fast"))
+    assert len(four) == 4 and all(float(cpu) > float(gpu) for cpu, gpu, _ in four), four
+    small_cpu, small_gpu, where = _output(said, "SMALL").split()[1:]
+    assert float(small_cpu) < float(small_gpu) and where == "gpu"
+    chosen = _output(said, "Left to choose")
+    assert "Adding up floats: device: CPU" in chosen and "1,000 rides on the cpu, three million on the gpu" in chosen
+    ms = [float(x) for x in _output(said, "TABLE").split()[1:]]
+    duck, cpu, gpu = ms[0::3], ms[1::3], ms[2::3]
+    assert len(ms) == 9 and all(g < min(d, c) for d, c, g in zip(duck, cpu, gpu)), ms
+    assert cpu[2] - gpu[2] > cpu[0] - gpu[0]      # the more rides, the wider the gap (the ends: a busy machine shuffles the middle)
