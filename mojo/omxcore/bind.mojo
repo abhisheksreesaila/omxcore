@@ -575,7 +575,7 @@ def reads_floats(pool: List[BExpr], x: BExpr) -> Bool:
         return True
     if x.op == B_CMP or x.op == B_DISTINCT:
         return pool[x.a].kind == FLOAT.value or pool[x.b].kind == FLOAT.value
-    return x.kind == FLOAT.value and (x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_FN or x.op == B_LEAST or x.op == B_GREATEST)
+    return x.kind == FLOAT.value and (x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or (x.op == B_FN and Int(x.value) != FN_EPOCH) or x.op == B_LEAST or x.op == B_GREATEST)
 
 
 def float_items(x: BExpr) -> List[Int]:
@@ -2336,7 +2336,10 @@ struct _Binder(Movable):
         if ax.op == B_NULL or no_places:
             if as_double or (ax.kind == K_NULL and (code == FN_FLOOR or code == FN_CEIL)):
                 return self.null_of(FLOAT.value, 0, ast)
-            return self.null_of(INT.value if ax.kind == K_NULL else ax.kind, 0 if ax.kind == K_NULL else ax.scale, ast)
+            var null_scale = 0 if ax.kind == K_NULL else ax.scale
+            if ax.kind == DECIMAL.value and code != FN_ABS and not no_places:      # the decimals the result has, as for a value
+                null_scale = min(ax.scale, max(places, 0))
+            return self.null_of(INT.value if ax.kind == K_NULL else ax.kind, null_scale, ast)
         if as_double:
             return self.mk(B_FN, FLOAT.value, 0, self.to_float(a, ast), -1, Int64(code), "", ast)
         if ax.kind == FLOAT.value:
@@ -2346,9 +2349,9 @@ struct _Binder(Movable):
         if code != FN_ABS:
             if places >= scale:                                       # nothing to drop
                 return a
-            value |= min(scale - places, 20) << 8 | min(max(-places, 0), 20) << 16
+            value |= min(scale - places, 39) << 8 | min(max(-places, 0), 39) << 16
             scale = max(places, 0)
-        if ax.op == B_LIT and (value >> 8) & 0xFF <= 18:
+        if ax.op == B_LIT:
             var r = number_fn(value, Int128(ax.value))
             if fits_int64(r):
                 return self.mk(B_LIT, ax.kind, scale, -1, -1, Int64(r), "", ast)

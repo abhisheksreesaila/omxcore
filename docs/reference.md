@@ -93,7 +93,7 @@ Functions of numbers and times, with DuckDB's answers and types:
 
 | Function | What it gives |
 |---|---|
-| `ROUND(x)`, `ROUND(x, n)` | Halves go away from zero. `n` is a constant, and may be negative: `ROUND(1250, -2)` is 1300. A DECIMAL stays exact, with `n` places |
+| `ROUND(x)`, `ROUND(x, n)` | Halves go away from zero. `n` is a constant, and may be negative: `ROUND(1250, -2)` is 1300. A DECIMAL stays exact, with up to `n` places |
 | `FLOOR(x)`, `CEIL(x)` or `CEILING(x)` | A whole number: a DECIMAL for a DECIMAL, else a DOUBLE |
 | `ABS(x)` | The type of `x` |
 | `SQRT(x)` | A DOUBLE. A negative number is an error |

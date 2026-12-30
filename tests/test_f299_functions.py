@@ -8,12 +8,12 @@ import random
 import struct
 from decimal import Decimal
 
-import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 import omxcore
+from conftest import oracle_connection
 
 N = 4000
 FLOATS = [0.0, -0.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 0.49999999999999994, 1.005, -1.005, 2.675, 15.0, -25.0, 1e300, -1e300, 5e-324, 4503599627370497.5,
@@ -52,7 +52,7 @@ def make_table(n=N, seed=1):
 @pytest.fixture(scope="module", params=["arrow", "parquet"])
 def both(request, tmp_path_factory):
     t = make_table()
-    mx, dk = omxcore.connect(), duckdb.connect()
+    mx, dk = omxcore.connect(), oracle_connection()
     own_table(dk, "t", t)
     if request.param == "parquet":
         path = tmp_path_factory.mktemp("f299") / "t.parquet"
@@ -226,7 +226,7 @@ def test_what_cannot_be_right_says_so(both, e, says):
     assert says.lower() in str(err.value).lower()
 
 
-@pytest.mark.parametrize("e", ["ROUND(x, -1)", "ROUND(x, -2)", "ABS(y)", "ROUND(y, -1)", "SUM(ABS(y))"])
+@pytest.mark.parametrize("e", ["ROUND(x, -1)", "ROUND(x, -1)", "ABS(y)", "ROUND(y, -1)", "SUM(ABS(y))"])
 def test_past_int64_is_an_error(both, e):
     """DuckDB wraps ROUND(9223372036854775807, -1) to a negative number; here it is an error, as ABS of the lowest integer is in both."""
     both[0].register("m", pa.table({"x": pa.array([1, 2**63 - 1], pa.int64()), "y": pa.array([1, -(2**63)], pa.int64())}))
@@ -239,7 +239,7 @@ def pinned():
     if not omxcore.gpu_available():
         pytest.skip("no GPU")
     t = make_table(400_000, 3)
-    mx, dk = omxcore.connect(), duckdb.connect()
+    mx, dk = omxcore.connect(), oracle_connection()
     mx.register("t", t)
     own_table(dk, "t", t)
     mx.pin("t")
@@ -271,3 +271,50 @@ def test_doubles_go_to_the_cpu_and_the_notes_say_why(pinned, q):
     same(pinned, q, types=False, device="gpu")
     r = pinned[0].sql(q, device="gpu")
     assert r.device == "cpu" and "float arithmetic runs on the CPU" in r.notes, r.notes
+
+
+def test_rounding_huge_totals_away(tmp_path):
+    """The review of F-299: 19 or more digits dropped from a total past int64, and from one that still fits."""
+    n = 3000
+    t = pa.table({"g": pa.array([i % 2 for i in range(n)], pa.int64()), "big": pa.array([(2**62 // 700) * (1 if i % 2 == 0 else -1) for i in range(n)], pa.int64()),
+                  "x": pa.array([Decimal("99999999999999.5555") * (1 if i % 2 == 0 else -1) for i in range(n)], pa.decimal128(18, 4))})
+    mx, dk = omxcore.connect(), oracle_connection()
+    mx.register("t", t)
+    own_table(dk, "t", t)
+    for e in [f"ROUND(SUM({c}), -{k})" for c in ("x", "big") for k in (1, 14, 15, 16, 17, 18, 19, 20, 21, 30, 38)] + ["FLOOR(SUM(x))", "CEIL(SUM(x))"]:
+        q = f"SELECT g, {e} AS v FROM t GROUP BY g ORDER BY g"
+        assert mx.sql(q).fetchall() == dk.execute(q).fetchall(), e
+
+
+def test_rounding_near_the_ends_of_int64():
+    """A rounded value that fits int64 is given, however close to the end its argument is (DuckDB wraps around here): Python's integers are the check."""
+    M, m = 2**63 - 1, -(2**63)
+    xs = [M, M - 1, M - 3, m, m + 1, m + 8, 9 * 10**18, 88 * 10**17, -88 * 10**17, 85 * 10**17, -85 * 10**17, 5 * 10**18 - 1, -(5 * 10**18) + 1, 5, -5, 4, 15, -15, 0, None]
+    for places in range(1, 22):
+        p = 10**places
+        want = [None if x is None else (abs(x) + p // 2) // p * p * (1 if x >= 0 else -1) for x in xs]
+        ok = [(x, w) for x, w in zip(xs, want) if w is None or m <= w <= M]
+        t = pa.table({"x": pa.array([x for x, _ in ok], pa.int64())})
+        assert [r[0] for r in omxcore.sql(f"SELECT ROUND(x, -{places}) AS v FROM t", tables={"t": t}).fetchall()] == [w for _, w in ok], places
+        for x, w in zip(xs, want):
+            if w is not None and not m <= w <= M:
+                with pytest.raises(E, match="int64"):
+                    omxcore.sql(f"SELECT ROUND(x, -{places}) AS v FROM t", tables={"t": pa.table({"x": pa.array([x], pa.int64())})})
+
+
+@pytest.mark.parametrize("e", ["FLOOR({})", "CEIL({})", "ROUND({})", "ROUND({}, 1)", "ROUND({}, 5)", "ROUND({}, -1)", "ABS({})"])
+def test_a_typed_null_has_the_results_decimals(both, e):
+    same(both, f"SELECT {e.format('CAST(NULL AS DECIMAL(12, 2))')} AS v FROM t WHERE k = 0 UNION ALL SELECT {e.format('d')} AS v FROM t WHERE k = 3")
+
+
+def test_the_prebuilt_gpu_kernels_too(pinned):
+    q = "SELECT i % 5000 AS k, SUM(ROUND(d, 1)) AS v, SUM(ROUND(i, -2)) AS w, MIN(FLOOR(d)) AS x, MAX(GREATEST(i, j)) AS y FROM t WHERE i >= 0 GROUP BY 1 ORDER BY 1"
+    same(pinned, q, types=False, device="gpu")
+    assert pinned[0].sql(q, device="gpu").device == "gpu"
+
+
+def test_float_constants_go_to_the_cpu_too(pinned):
+    for q in ("SELECT g, COUNT(*) AS n FROM t WHERE GREATEST(1.5e0, 2.5e0) > 2.0e0 GROUP BY g ORDER BY g", "SELECT g, MAX(LEAST(1.5e0, 2.5e0)) AS v FROM t GROUP BY g ORDER BY g"):
+        same(pinned, q, types=False, device="gpu")
+        r = pinned[0].sql(q, device="gpu")
+        assert r.device == "cpu" and "float arithmetic runs on the CPU" in r.notes, r.notes

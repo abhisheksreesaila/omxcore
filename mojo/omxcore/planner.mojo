@@ -21,6 +21,7 @@ from .plan import LogicalPlan, P_SORT, P_LIMIT
 from .bind import (BoundQuery, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_NULL, B_ADD, B_SUB, B_MUL, B_IDIV, B_IMOD,
                    B_NEG, B_RESCALE, B_CASE, B_COALESCE, B_DISTINCT, B_BOOLIS, B_CAST, B_TFN, B_CONCAT, B_STR,
                    B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_QBIN, B_FN, B_LEAST, B_GREATEST)
+from .wide import fits_int64
 from .sqlfn import (FN_ABS, number_fn, date_part, date_trunc_days, add_months, timestamp_part, timestamp_trunc,
                     DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_WEEK, DP_ISOYEAR, DP_DECADE, DP_CENTURY, DP_MILLENNIUM,
                     DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND)
@@ -356,12 +357,16 @@ def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
         return Interval(True, Int64(add_months(Int(da.lo), Int(n.value))), Int64(add_months(Int(da.hi), Int(n.value))))
     if x.op == B_QBIN:
         return Interval(True, 1, x.value)
-    if x.op == B_FN and x.kind != FLOAT.value and (Int(x.value) >> 8) & 0xFF <= 18:
+    if x.op == B_FN and x.kind != FLOAT.value:
         var a = interval(q, x.a, st)
         if not a.ok:
             return Interval(False)
-        var u = Int64(number_fn(Int(x.value), Int128(a.lo)))
-        var v = Int64(number_fn(Int(x.value), Int128(a.hi)))
+        var wu = number_fn(Int(x.value), Int128(a.lo))
+        var wv = number_fn(Int(x.value), Int128(a.hi))
+        if not (fits_int64(wu) and fits_int64(wv)) or not (_in_bound(Int64(wu)) and _in_bound(Int64(wv))):
+            return Interval(False)
+        var u = Int64(wu)
+        var v = Int64(wv)
         if Int(x.value) == FN_ABS:
             return Interval(True, 0 if a.lo <= 0 <= a.hi else min(u, v), max(u, v))
         return Interval(True, u, v)
