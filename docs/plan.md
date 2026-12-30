@@ -2854,9 +2854,9 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 - [ ] in 1.0.1's changelog, by name: people may have had wrong numbers
 - [ ] Neon's review (2026-12-29, NEEDS WORK): a REAL is 32 bits past int64 too, a NULL cast to DOUBLE makes the branch a DOUBLE, an alias keeps its type, UNION of REALs stays REAL
 
-## F-302 a machine with one physical core uses both its threads [doing] (found 2026-12-29 by Neon's review of notebook 2; measured on a free Colab CPU machine: omxcore kept 1.0 of 2 processors busy, DuckDB 1.9)
-Needs: - · Touches: mojo/omxcore/kernels/_fpenv.mojo (`core_count`)
-- [ ] on a free Colab machine more than one processor is busy and no query is slower than before; a computer with two or more cores is unchanged
+## F-302 a machine with one physical core uses both its threads [dropped 2026-12-29, measured] (found by Neon's review of notebook 2)
+A free Colab machine is one core with two threads, and omxcore uses one of them. Using both was tried on one (6 rounds each, old and new in turn): 5M rows 6 to 26% quicker, 600,000 rows the same,
+100,000 rows up to 1.5 times slower (0.6 -> 1.0 ms: the hand-over between threads). Not worth it as it is. Worth another look only with a rule that keeps small inputs on one thread.
 
 ## F-303 EXISTS (SELECT * ...) names no columns [todo, after 1.0.1] (found 2026-12-29 by F-293's builder)
 On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), because the `*` inside EXISTS counts as all of them. It means none.

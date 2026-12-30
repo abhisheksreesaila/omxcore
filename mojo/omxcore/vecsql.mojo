@@ -598,6 +598,7 @@ def _rewrite(mut st: SqlStatement, sh: _Shape, t: SharedTable, mut vec_items: Li
         var xname = lower_ascii(st.exprs[items[i].expr].text)
         for c in range(t.columns()):
             if t.kind(c) == VECTOR and lower_ascii(t.name(c)) == xname:
+                t.refuse_unreadable(c)                                  # (its vectors are copied from the table below, past the binder)
                 vec_items.append(i)
                 vec_cols.append(c)
                 if not items[i].has_alias:

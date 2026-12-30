@@ -78,13 +78,14 @@ print(f"One column: {one_column:.0f} ms     all 19: {all_columns:.0f} ms")
 # A chip has several **cores**, and each can work on its own part of the table. This box asks the same question twice, in a fresh program each time: first allowed one core, then all of them.
 
 # %%
-import os, subprocess, sys
+import subprocess, sys
 
 Path("ask.py").write_text("""
 import time, omxcore
 db = omxcore.connect()
 db.register("taxi", "taxi.parquet")
 question = "SELECT PULocationID, DOLocationID, COUNT(*) AS rides FROM taxi GROUP BY PULocationID, DOLocationID ORDER BY rides DESC LIMIT 5"
+db.sql(question).fetchall()
 times = []
 for _ in range(7):
     start = time.perf_counter()
@@ -94,10 +95,12 @@ print(sorted(times)[3])
 """)
 one_core = float(subprocess.run(["taskset", "-c", "0", sys.executable, "ask.py"], capture_output=True, text=True, check=True).stdout)
 all_cores = float(subprocess.run([sys.executable, "ask.py"], capture_output=True, text=True, check=True).stdout)
-print(f"One core: {one_core:.1f} ms     the whole chip ({os.cpu_count()} by the computer's count): {all_cores:.1f} ms")
+print(f"One core: {one_core:.1f} ms     every core: {all_cores:.1f} ms")
 
 # %% [markdown]
-# A free Colab machine has only two cores, so the gain is small here. Your laptop probably has eight or more.
+# On a free Colab machine the two times come out about the same, because that machine has just one core. Your laptop probably has eight or more. On a desktop computer with 12 cores, this box said 19 ms for one core and 8 ms for all of them.
+#
+# Why not 12 times faster? The cores have to split the work up and put their answers together at the end, and that takes time too.
 #
 # ## The race
 #

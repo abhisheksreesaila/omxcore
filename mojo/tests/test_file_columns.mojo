@@ -73,6 +73,22 @@ def main() raises:
     var near = PlannerOptions()
     near.params.append([Float32(1), Float32(0)])
     refused_with(cat, "SELECT a FROM t ORDER BY dot(v, ?) DESC LIMIT 1", "v", near)
+    refused_with(cat, "SELECT a, b FROM t ORDER BY dot(v, ?) DESC LIMIT 1", "v", near)
+    var two = Table.empty()                          # two vector columns, one decoded: the other is refused as a select item too
+    var id = two.add_column("a", INT)
+    var v1 = two.add_vector_column("v", 2)
+    var v2 = two.add_vector_column("v2", 2)
+    for i in range(10):
+        two.append(id, Int64(i))
+        var row: List[Float32] = [Float32(i), 1]
+        two.append_vector(v1, row)
+        two.append_vector(v2, row)
+    write_parquet("two.parquet", two, "")
+    var vc = Catalog()
+    vc.add_table("t", load("two.parquet", ["a", "v"]))
+    check(sql(vc, "SELECT a, v FROM t ORDER BY dot(v, ?) DESC LIMIT 1", near).table.get(0, 0) == 9, "nearest-k over the decoded vector")
+    refused_with(vc, "SELECT a, v2 FROM t ORDER BY dot(v, ?) DESC LIMIT 1", "v2", near)
+    refused_with(vc, "SELECT * FROM t ORDER BY dot(v, ?) DESC LIMIT 1", "v2", near)
     refused(cat, "SELECT whole.a FROM whole ASOF JOIN t ON whole.a >= t.b", "b")
     refused(cat, "SELECT t.a FROM t ASOF JOIN whole ON t.b >= whole.a", "b")
     refused(cat, "SELECT whole.a FROM whole ASOF JOIN t ON whole.b = t.b AND whole.a >= t.a", "b")
