@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.1] · 2026-12-30
+
+Colab's free GPU works, files are read by the column, and wrong numbers after some GROUP BY queries are fixed: upgrade from 1.0.0.
+
 ### Added
 - **ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, LEAST in SQL, and `EXTRACT(EPOCH FROM a - b)` for the seconds between two timestamps (F-299).** DuckDB's
   answers and types on INT, DECIMAL and FLOAT, everywhere an expression can stand.

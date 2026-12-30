@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+import omxcore
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -16,7 +18,7 @@ def test_pyproject_metadata_is_zero_dependency_omxcore_v1():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     proj = data["project"]
     assert proj["name"] == "omxcore"
-    assert proj["version"] == "1.0.0"
+    assert proj["version"] == omxcore.__version__ and f"## [{omxcore.__version__}]" in (ROOT / "CHANGELOG.md").read_text()
     assert proj["dependencies"] == []
     assert proj["license"] == "MIT AND LicenseRef-Modular-MAX-License"      # the wheels carry Modular's libraries too
     assert set(proj["license-files"]) == {"LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"}
@@ -92,7 +94,7 @@ def test_licence_gate_passes_here_and_refuses_older_or_edited_terms():
 
 
 def test_verify_wheel_passes_on_built_dist_wheel():
-    whls = sorted((ROOT / "dist").glob("omxcore-1.0.0-py3-none-*.whl"))
+    whls = sorted((ROOT / "dist").glob(f"omxcore-{omxcore.__version__}-py3-none-*.whl"))
     if not whls:
         pytest.skip("no built wheel in dist/; run scripts/build_wheel.sh")
     for whl in whls:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omxcore"
-version = "1.0.0"
+version = "1.0.1"
 description = "omxcore: native Mojo SQL, Arrow, and GPU compute engine (CUDA & Apple Metal) with a zero-dependency Python front-end."
 readme = "README.md"
 requires-python = ">=3.10"

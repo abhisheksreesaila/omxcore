@@ -23,7 +23,7 @@ reviewer.
    gh workflow run publish.yml -f target=testpypi -f confirm_modular_max_license=true
    gh workflow run publish.yml -f target=pypi -f confirm_modular_max_license=true
    ```
-6. In a new environment, `pip install omxcore` and run `examples/start/first_query.py`. Then tag: `git tag v1.0.0`, and a GitHub release with
+6. In a new environment, `pip install omxcore` and run `examples/start/first_query.py`. Then tag: `git tag v<version>`, and a GitHub release with
    the changelog entry.
 
 A version can't be replaced on PyPI, only yanked: a mistake means a new version.

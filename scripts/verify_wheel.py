@@ -3,7 +3,7 @@
 
 Checks:
   1. Wheel tag (`py3-none-manylinux_2_35_x86_64` or `py3-none-macosx_15_0_arm64`) and size (< 25 MiB)
-  2. METADATA: Name == omxcore, Version == 1.0.0, ZERO unconditional Requires-Dist (extras only)
+  2. METADATA: Name == omxcore, Version == pyproject.toml's, ZERO unconditional Requires-Dist (extras only)
   3. Required files: omxcore/__init__.py, py.typed, robot/py.typed, LICENSE, THIRD_PARTY_NOTICES.md,
      libomxcore + the 7 Modular Mojo runtime libs (+ libomxmetal.dylib on macOS)
   4. Linux ELF audit: RPATH/RUNPATH == $ORIGIN on every .so, raw binary string scan for leaked
@@ -16,7 +16,7 @@ Checks:
   6. Runs `twine check` if twine is installed.
 
 Usage:
-    python3 scripts/verify_wheel.py dist/omxcore-1.0.0-py3-none-*.whl
+    python3 scripts/verify_wheel.py dist/omxcore-*-py3-none-*.whl
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = re.search(r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.M).group(1)
 MAX_WHEEL_MB = 25.0
 MAX_GLIBC = (2, 35)
 MAX_GLIBCXX = (3, 4, 30)
@@ -181,8 +182,8 @@ def main() -> int:
         meta = zf.read(meta_path).decode("utf-8")
         if "Name: omxcore\n" not in meta:
             fail("METADATA missing 'Name: omxcore'")
-        if "Version: 1.0.0\n" not in meta:
-            fail("METADATA missing 'Version: 1.0.0'")
+        if f"Version: {VERSION}\n" not in meta:
+            fail(f"METADATA missing 'Version: {VERSION}'")
         for ln in meta.splitlines():
             if ln.startswith("Requires-Dist:") and "; extra ==" not in ln:
                 fail(f"unconditional dependency in METADATA: {ln}")
