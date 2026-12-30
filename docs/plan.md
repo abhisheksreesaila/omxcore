@@ -2810,14 +2810,15 @@ Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/capi/_core_impl.mojo
 Evidence (2 cores of the 3090 PC, wheel 1.0.0, 3M taxi trips, 19 columns): `SELECT COUNT(*) FROM 'f.parquet'` 230 to 275 ms (DuckDB 1), a group-by on 2 columns 250 to 300 (DuckDB about 20). The kernel takes 1 to 6 ms of it; the rest decodes 19 columns. The same query on a registered `scan_parquet` is 45 ms, on a registered table 7. The scan is used only when the file is over a quarter of memory.
 - [ ] a query on a file reads only the columns it names; COUNT(*) reads none. Reached by `omxcore.sql`, `conn.sql`, and `mx sql`
 - [ ] answers equal to the registered table's for: the notebooks' queries, all 22 TPC-H queries at SF1 with every table as a file, SELECT *, a CSV joined to a Parquet file, subqueries, CTEs, UNION, a file named twice, windows
+- [ ] `conn.register(name, "file.csv")` takes a CSV or TSV file, as FROM does (today: FormatError, "not a Parquet file")
 - [ ] none of those slower than before by more than 10% (medians, 2 and 12 cores); the taxi group-by at most 60 ms on 2 cores
 
-## F-294 notebook 1, Start here [todo]
+## F-294 notebook 1, Start here [review]
 Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked · Touches: notebooks/, scripts/build_notebooks.py, tests/test_notebooks.py
-- [ ] five rows and one question; the real file; three questions a person would ask of it (when, where, who tips); reading `notes`; "now try your file"
-- [ ] no jargon that isn't explained in the same cell; under 20 cells
-- [ ] runs top to bottom on a fresh free Colab machine with no edits, under 2 minutes, install included; its saved outputs are that run's
-- [ ] a test runs every notebook's code here against the local build and checks the numbers it states in its text
+- [x] five rows and one question; the real file; three questions a person would ask of it (when, where, who tips); reading `notes`; "now try your file"
+- [x] no jargon that isn't explained in the same cell; under 20 cells
+- [x] runs top to bottom on a fresh free Colab machine with no edits, under 2 minutes, install included (2026-12-29: 20 s on a free CPU machine, PyPI's 1.0.0); its saved outputs are that run's
+- [x] a test runs every notebook's code here against the local build and checks the numbers it states in its text
 
 ## F-295 notebook 2, Why is it fast? [todo]
 Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: notebooks/
