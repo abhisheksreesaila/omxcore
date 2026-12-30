@@ -128,7 +128,7 @@ def _resolve_col_single(st: SqlStatement, t: SharedTable, ce: Int) raises -> Int
             c = i
     if c < 0:
         raise _err(st, ce, "column `" + cname + "` not found in table `" + st.table + "`")
-    t.refuse_wide(c)
+    t.refuse_unreadable(c)
     return c
 
 
@@ -927,6 +927,7 @@ def _resolve_vec_entry(catalog: Catalog, st: SqlStatement, t_names: List[String]
     if matches == 1:
         var si = catalog.find(t_names[hit_e])
         if catalog.sources[si].table.kind(hit_c) == VECTOR:
+            catalog.sources[si].table.refuse_unreadable(hit_c)
             return (hit_e, hit_c)
     return (-1, -1)
 

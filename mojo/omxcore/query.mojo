@@ -325,7 +325,7 @@ def refuse_vector_reads(t: SharedTable, nodes: List[PlanNode], windows: List[Win
         if c >= 0 and t.kind(c) == VECTOR:
             raise Error(vector_refusal(t.name(c)))
         if c >= 0:
-            t.refuse_wide(c)
+            t.refuse_unreadable(c)
 
 
 struct Query(Movable, ViewSource):

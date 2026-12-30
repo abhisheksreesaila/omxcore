@@ -8,12 +8,12 @@ import sys
 from decimal import Decimal
 from pathlib import Path
 
-import duckdb
 import pyarrow as pa
 import pyarrow.compute
 import pyarrow.parquet as pq
 import pytest
 
+from conftest import oracle_connection
 from mx_oracle import mx_binary, run_mx
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -93,7 +93,7 @@ def test_the_garbage_is_seen_when_its_column_is_named(omx, files):
 
 def test_only_the_named_columns_are_decoded(ask, files):
     got = ask(f"SELECT ZONE, SUM(fare) AS total FROM '{files['fare_zone']}' GROUP BY zone ORDER BY zone LIMIT 2")
-    want = duckdb.sql(f"SELECT zone, SUM(\"Fare\") FROM '{files['whole']}' GROUP BY zone ORDER BY zone LIMIT 2").fetchall()
+    want = oracle_connection().execute(f"SELECT zone, SUM(\"Fare\") FROM '{files['whole']}' GROUP BY zone ORDER BY zone LIMIT 2").fetchall()
     assert got == want
 
 
@@ -106,7 +106,7 @@ def test_only_the_named_columns_are_decoded(ask, files):
     "SELECT COUNT(*) FROM '{f}' WHERE zone IN (SELECT zone FROM '{f}' WHERE Fare > 20)",
 ])
 def test_a_star_that_is_not_every_column_reads_no_more(omx, files, q):
-    assert omx.sql(q.format(f=files["fare_zone"])).fetchall() == duckdb.sql(q.format(f=files["whole"])).fetchall()
+    assert omx.sql(q.format(f=files["fare_zone"])).fetchall() == oracle_connection().execute(q.format(f=files["whole"])).fetchall()
 
 
 def test_a_quoted_name_is_a_name(ask, files):
@@ -145,7 +145,7 @@ def test_a_file_answers_as_the_registered_table(omx, files, trips, q):
         want = c.sql(q.format(t="t"), device="cpu").to_pydict()
     file = q.format(t=f"'{files['whole']}'")
     assert omx.sql(file, device="cpu").to_pydict() == want
-    assert duckdb.sql(file.replace("t.*", "*")).fetchall() == [tuple(r) for r in zip(*want.values())]
+    assert oracle_connection().execute(file.replace("t.*", "*")).fetchall() == [tuple(r) for r in zip(*want.values())]
     if omx.gpu_available():
         assert omx.sql(file, device="auto").to_pydict() == want
 
@@ -155,7 +155,7 @@ def test_the_gpu_uploads_a_table_with_undecoded_columns(omx, files):
         pytest.skip("no GPU")
     r = omx.sql(f"SELECT zone, COUNT(*), SUM(Fare) FROM '{files['fare_zone']}' GROUP BY zone ORDER BY zone", device="gpu")
     assert r.device == "gpu"
-    assert r.fetchall() == duckdb.sql(f"SELECT zone, COUNT(*), SUM(\"Fare\") FROM '{files['whole']}' GROUP BY zone ORDER BY zone").fetchall()
+    assert r.fetchall() == oracle_connection().execute(f"SELECT zone, COUNT(*), SUM(\"Fare\") FROM '{files['whole']}' GROUP BY zone ORDER BY zone").fetchall()
     assert omx.sql(f"SELECT COUNT(*) FROM '{files['none']}'", device="gpu").fetchall() == [(N,)]
 
 
@@ -237,8 +237,8 @@ def test_a_join_that_samples_a_big_files_filter(omx, tmp_path):
     small = str(tmp_path / "small.parquet")
     pq.write_table(pa.table({"unread": range(4), "k": range(4), "name": ["a", "b", "c", "d"]}), small)
     q = "SELECT s.name, SUM(b.v) AS total FROM {} AS b JOIN {} AS s ON b.k = s.k WHERE b.v < 9 AND s.name <> 'd' GROUP BY s.name ORDER BY s.name"
-    want = duckdb.sql(q.format(f"'{big}'", f"'{small}'")).fetchall()
-    assert [tuple(map(int, r[1:])) for r in omx.sql(q.format(f"'{big}'", f"'{small}'"), device="cpu").fetchall()] == [tuple(map(int, r[1:])) for r in want]
+    want = oracle_connection().execute(q.format(f"'{big}'", f"'{small}'")).fetchall()
+    assert omx.sql(q.format(f"'{big}'", f"'{small}'"), device="cpu").fetchall() == [(name, int(total)) for name, total in want]
 
 
 def test_the_22_tpch_queries_over_files_equal_the_registered_tables(omx, tpch):

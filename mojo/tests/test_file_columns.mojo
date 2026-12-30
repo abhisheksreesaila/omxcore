@@ -16,6 +16,10 @@ def load(path: String, var names: List[String]) raises -> SharedTable:
 def refused(mut cat: Catalog, text: String, column: String, device: Int = CPU) raises:
     var o = PlannerOptions()
     o.device = device
+    refused_with(cat, text, column, o)
+
+
+def refused_with(mut cat: Catalog, text: String, column: String, o: PlannerOptions) raises:
     try:
         _ = sql(cat, text, o)
     except e:
@@ -63,6 +67,17 @@ def main() raises:
     refused(cat, "SELECT COUNT(*) FROM whole x, whole y, t WHERE x.a = y.a AND y.a = t.b", "b")
     refused(cat, "SELECT a, SUM(b) OVER (ORDER BY a) FROM t", "b")
     refused(cat, "SELECT COUNT(*) FROM whole WHERE EXISTS (SELECT 1 FROM t WHERE t.b = whole.a)", "b")
+    # what runs outside the binder: vector functions, nearest-k and ASOF JOIN
+    for q in ["SELECT v[1] FROM t", "SELECT v[a] FROM t LIMIT 3", "SELECT length(v) FROM t", "SELECT list_avg(v) FROM t", "SELECT avg(v) FROM t", "SELECT a, max(v) FROM t GROUP BY a",
+              "SELECT v FROM t LIMIT 1"]:
+        refused(cat, q, "v")
+    var near = PlannerOptions()
+    near.params.append([Float32(1), Float32(0)])
+    refused_with(cat, "SELECT a FROM t ORDER BY dot(v, ?) DESC LIMIT 1", "v", near)
+    refused(cat, "SELECT whole.a FROM whole ASOF JOIN t ON whole.a >= t.b", "b")
+    refused(cat, "SELECT t.a FROM t ASOF JOIN whole ON t.b >= whole.a", "b")
+    refused(cat, "SELECT whole.a FROM whole ASOF JOIN t ON whole.b = t.b AND whole.a >= t.a", "b")
+    refused(cat, "SELECT whole.a, t.b FROM whole ASOF JOIN t ON whole.a >= t.a", "b")
     if gpu_available():
         refused(cat, "SELECT SUM(b) FROM t", "b", GPU)
         var dt = DeviceTable(part)

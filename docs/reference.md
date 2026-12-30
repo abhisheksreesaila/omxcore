@@ -41,7 +41,7 @@ A connection keeps tables between queries. It is safe to use from several thread
 import polars as pl
 
 conn = omxcore.connect()
-conn.register("orders", omxcore.sql("SELECT * FROM 'orders.csv'"))           # a result, a table or a file's path
+conn.register("orders", "orders.csv")                                        # a Parquet, CSV or TSV file, a table, or a query's result
 conn.register("regions", pl.DataFrame({"region": ["East", "West"], "head": ["Ana", "Bo"]}))
 joined = conn.sql("SELECT head, SUM(revenue) AS total FROM orders JOIN regions ON orders.region = regions.region GROUP BY head ORDER BY head")
 joined.to_pydict()["head"]        # -> ['Ana', 'Bo']

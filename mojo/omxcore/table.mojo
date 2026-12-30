@@ -730,10 +730,13 @@ struct SharedTable(ImplicitlyCopyable):
     def is_wide(self, c: Int) -> Bool:
         return self._table[].is_wide(c)
 
-    def refuse_wide(self, c: Int) raises:
-        """F-288: what reads a column's int64 slots says no to one of 128-bit values, whose slots are only their lower halves."""
+    def refuse_unreadable(self, c: Int) raises:
+        """What reads a column's slots calls this first: it says no to a column of 128-bit values, whose int64 slots are only their lower halves (F-288),
+        and to a file's column that was never decoded, which has no slots at all (F-293)."""
         if self._table[].is_wide(c):
             raise Error(wide_refusal(self.name(c)))
+        if not self.is_decoded(c):
+            raise Error(undecoded_refusal(self.name(c)))
 
     def is_decoded(self, c: Int) -> Bool:
         """F-293: False for a file's column no query may read (`read_parquet_named` left it in the file)."""
@@ -741,7 +744,8 @@ struct SharedTable(ImplicitlyCopyable):
 
     def refuse_any_wide(self) raises:
         for c in range(self.columns()):
-            self.refuse_wide(c)
+            if self._table[].is_wide(c):
+                raise Error(wide_refusal(self.name(c)))
 
     def get_high(self, c: Int, row: Int) -> Int64:
         return self._table[].get_high(c, row)

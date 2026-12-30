@@ -31,7 +31,7 @@ Keep tables between queries with a connection:
     conn = omxcore.connect()
     conn.register("orders", "orders.parquet")          # a Parquet, CSV or TSV path, or a pyarrow, polars or pandas table
     conn.register("events", df, pin=True)              # pin=True also keeps it on the GPU
-    conn.register("sales", omxcore.sql("SELECT * FROM 'sales.csv'"))   # a CSV goes through a query first
+    conn.register("sales", omxcore.sql("SELECT * FROM 'sales.csv' WHERE qty > 0"))   # or a query's result
     conn.sql("SELECT COUNT(*) AS n FROM orders").fetchone()
 
 `omxcore.sql(query, tables={"t": df})` does the same for a single query.

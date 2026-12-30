@@ -664,9 +664,9 @@ def run_asof_sql[P: Planner](mut catalog: Catalog, var st: SqlStatement, text: S
     for ast in col_ast_list:
         var loc = _lookup_two(st, lt, rt, l_name, l_alias, r_name, r_alias, using_cols, ast, False)
         if loc[0] == 0:
-            lt.refuse_wide(loc[1])
+            lt.refuse_unreadable(loc[1])
         else:
-            rt.refuse_wide(loc[1])
+            rt.refuse_unreadable(loc[1])
         if loc[0] == 0 and use_l[loc[1]] < 0:
             use_l[loc[1]] = 0
             l_cols.append(loc[1])
