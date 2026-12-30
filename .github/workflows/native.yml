@@ -40,7 +40,7 @@ jobs:
 
       - name: Build mx CLI (no Python)
         run: |
-          OMX_GPU_TARGET=sm_80 pixi run bash scripts/build_mx.sh
+          OMX_GPU_TARGET=sm_75 pixi run bash scripts/build_mx.sh
           ./build/mx sql "SELECT 40 + 2 AS answer" --device cpu
 
       - name: Build C-ABI shared library & verify symbols

@@ -47,6 +47,7 @@ from .jfront import EXPAND_MAX_REP, pred_reads_probe_only, pred_splits, FusedJoi
 from std.memory import ArcPointer
 from max.gpu.host import DeviceContext, DeviceBuffer
 from .gpu import DeviceTable, HAS_GPU, gpu_available, gpu_free_bytes
+from .gpu_age import old_gpu_note
 from .cuda_jit import (cuda_jit_available, cuda_jit_join_supported, run_cuda_jit_join_agg,
                        cuda_jit_hashed_supported, run_cuda_jit_hashed,
                        CUDA_JIT_BLOCK_DIM, CUDA_JIT_RPT)
@@ -1111,7 +1112,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
                 return g^
             comptime if HAS_GPU:
                 if not gpu_available():
-                    g.why = "no GPU found"
+                    g.why = "no GPU found" + old_gpu_note()
                     return g^
                 g.use = True
                 g.uploaded = False
@@ -1141,7 +1142,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
                     g.metal_zero_copy = True
                 return g^
             if not gpu_available():
-                g.why = "no GPU found"
+                g.why = "no GPU found" + old_gpu_note()
                 return g^
             g.use = True
             g.uploaded = False
@@ -1182,7 +1183,7 @@ def _pick_device(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, sp: SqlProgr
             g.metal_zero_copy = True
         else:
             if not gpu_available():
-                g.why = "no GPU found"
+                g.why = "no GPU found" + old_gpu_note()
                 return g^
             g.use = True
             g.uploaded = not attached
@@ -2219,7 +2220,7 @@ def _run_dense_fused_gpu(probe: SharedTable, sp: SqlProgram, fj: FusedJoin,
                 stages_host[base_s + 20] = Int64(p2_sp1)
                 stages_host[base_s + 21] = Int64(p2_sp0)
 
-            # Wave 7C.1: Direct PTX 7.0 (sm_80) JIT for fused joins (zero interpreter loop,
+            # Wave 7C.1: Direct PTX 7.0 (sm_75) JIT for fused joins (zero interpreter loop,
             # specialized per-stage probes, static SSA accumulators or shared-mem dense G<=2048).
             if not p.has_float and not p.repro and cuda_jit_available():
                 var col_addrs_j = List[UInt64](capacity=len(cols))

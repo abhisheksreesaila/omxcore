@@ -289,6 +289,37 @@ def test_a_codec_the_decoder_does_not_take(dav1d, tmp_path):
     assert got["no_such_decoder"][0] == "PluginError" and "no decoder `no_such_decoder`" in got["no_such_decoder"][1], got
 
 
+def test_a_gpu_without_an_av1_decoder(dav1d, so100, nvdec_frames, lib, tmp_path):
+    """F-292: a T4 (or an A100) has NVDEC, but not for AV1. "auto" then decodes through dav1d, the same bytes; "nvdec" by name is
+    UnsupportedError in plain words; and with no plugin "auto" says so, its hint naming the plugin to build."""
+    code = """
+import json
+import numpy as np
+import omxcore.robot as robot
+from omxcore.robot import plugins
+def tried(ds, which):
+    try:
+        return ["ok", ds.decode(%r, camera=%r, decoder=which, device="cpu").numpy()]
+    except robot.OmxError as e:
+        return [type(e).__name__, str(e), e.hint]
+with robot.open(%r) as ds:
+    auto, named = tried(ds, "auto"), tried(ds, "nvdec")
+if auto[0] == "ok":
+    np.save(%r, auto.pop())
+print(json.dumps({"auto": auto, "named": named, "decoders": [p.name for p in plugins.list("decoder")]}))
+""" % (ROWS, CAM, str(so100), str(tmp_path / "auto.npy"))
+    lacks = {"OMX_FAKE_NVDEC_LACKS": "av01"}
+    got = _last_json(_py(code, env=lacks))
+    assert got["auto"] == ["ok"] and (np.load(tmp_path / "auto.npy") == nvdec_frames).all(), got
+    assert got["named"][0] == "UnsupportedError" and "cannot decode `av01`" in got["named"][1] and "dav1d" in got["named"][2], got
+    (tmp_path / "build").mkdir()                                   # an installed library, with no plugins beside it
+    shutil.copy2(LIB, tmp_path / "build" / LIB.name)
+    os.symlink(ROOT / ".pixi", tmp_path / ".pixi")
+    got = _last_json(_py(code, env=lacks | {"OMXCORE_ROBOT_LIB": str(tmp_path / "build" / LIB.name), "OMXCORE_PLUGIN_PATH": ""}))
+    assert got["decoders"] == ["nvdec"] and got["auto"][0] == "UnsupportedError", got
+    assert "cannot decode `av01`" in got["auto"][1] and "plugins/dav1d" in got["auto"][2], got
+
+
 def test_no_decoder_at_all_is_no_gpu_with_the_hint(lib, so100, tmp_path):
     """An installed library (no checkout beside it, so no plugins/*/build) with the GPU hidden has no decoder that can run:
     NoGPUError before any file is opened, its hint naming the plugin to build (dav1d; on a Mac videotoolbox)."""

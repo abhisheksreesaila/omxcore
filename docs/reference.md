@@ -11,7 +11,7 @@ pip install "omxcore[robot]"     # robot datasets: adds numpy, pyarrow, huggingf
 
 | Runs on | Needs | GPU |
 |---|---|---|
-| Linux, x86-64 | glibc 2.35 or newer (Ubuntu 22.04+), a CPU with AVX2 | optional: NVIDIA A100, RTX 30 series or newer |
+| Linux, x86-64 | glibc 2.35 or newer (Ubuntu 22.04+), a CPU with AVX2 | optional: NVIDIA RTX 20 series, T4 or newer |
 | macOS, M-series | macOS 15 or newer | the chip's own |
 
 Python 3.10 or newer. There is no Windows, Intel Mac or Linux on ARM package.

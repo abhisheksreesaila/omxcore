@@ -1122,8 +1122,8 @@ def test_wave7_jit_codegen_and_parity() raises:
         fail("Wave 7A: expected consts buffer & conjunctive short-circuiting in MSL:\n" + msl)
     if msl.find("mulhi(_x, _y)").or_else(-1) < 0 or msl.find("(uint64_t)_x * (uint64_t)_y").or_else(-1) < 0:
         fail("Wave 7A: expected unsigned wrap + mulhi overflow check for OP_IMUL")
-    if ptx.find(".target sm_80").or_else(-1) < 0 or ptx.find("mul.hi.s64").or_else(-1) < 0 or ptx.find("shfl.sync.down.b32").or_else(-1) < 0:
-        fail("Wave 7B: expected sm_80 PTX with mul.hi.s64 and warp-shuffle reduction:\n" + ptx)
+    if ptx.find(".target sm_75").or_else(-1) < 0 or ptx.find("mul.hi.s64").or_else(-1) < 0 or ptx.find("shfl.sync.down.b32").or_else(-1) < 0:
+        fail("Wave 7B: expected sm_75 PTX with mul.hi.s64 and warp-shuffle reduction:\n" + ptx)
 
     # Reused-register + trailing OP_IMAX copy (Q6 shape) must short-circuit after each conjunct
     var p_reuse: List[Int32] = [

@@ -419,7 +419,7 @@
       </div>
       <div class="arch-b cuda">
         <h3>NVIDIA CUDA (PTX JIT)</h3>
-        <p>Pure Mojo in <code>cuda_jit.mojo</code> emits PTX 7.0 (<code>sm_80</code>) text directly into <code>cuModuleLoadData</code> — hardware registers, short-circuiting, warp shuffles.</p>
+        <p>Pure Mojo in <code>cuda_jit.mojo</code> emits PTX 7.0 (<code>sm_75</code>) text directly into <code>cuModuleLoadData</code> — hardware registers, short-circuiting, warp shuffles.</p>
         <div class="meta">mojo/omxcore/cuda_jit.mojo · zero C/C++</div>
       </div>
       <div class="arch-b cpu">
@@ -513,7 +513,7 @@
 
   <h2>5. Honest scope &amp; what comes next</h2>
   <ul>
-    <li><strong>What uses the JIT today (Wave 7A + 7B + 7C):</strong> Single-table scans, complex <code>WHERE</code> filters (including dictionary <code>LIKE</code> / <code>IN</code>), 1..4-stage fused joins (<code>INNER</code>, <code>LEFT</code>, <code>SEMI</code>, <code>ANTI</code>, <code>ANTI_NA</code>, 2-key packing, CSR multi-match expansion), dense grouped aggregations (up to 2,048–4,096 groups), and lock-free coherent hashed group-by on both Apple Silicon (Metal 3.2 unified memory) and NVIDIA GPUs (PTX 7.0 <code>sm_80</code>).</li>
+    <li><strong>What uses the JIT today (Wave 7A + 7B + 7C):</strong> Single-table scans, complex <code>WHERE</code> filters (including dictionary <code>LIKE</code> / <code>IN</code>), 1..4-stage fused joins (<code>INNER</code>, <code>LEFT</code>, <code>SEMI</code>, <code>ANTI</code>, <code>ANTI_NA</code>, 2-key packing, CSR multi-match expansion), dense grouped aggregations (up to 2,048–4,096 groups), and lock-free coherent hashed group-by on both Apple Silicon (Metal 3.2 unified memory) and NVIDIA GPUs (PTX 7.0 <code>sm_75</code>).</li>
     <li><strong>What's next:</strong> Datacenter Wave 7C sweeps (Colab A100, H100, Blackwell G4) are queued, followed by shipping <strong><code>omxcore 1.0</code></strong> directly behind a zero-copy Python Arrow wheel (retiring the legacy <code>mxframe</code> wrapper).</li>
     <li><strong>Upstream Modular watch list:</strong> We track three Mojo/MAX gaps in <code>docs/lessons.md</code> — native Apple unified-memory zero-copy in <code>DeviceContext</code>, macOS 26 <code>MTLCompilerService</code> stability on large AOT Metal shaders, and a native runtime GPU JIT API — so we can retire <code>c/omx_metal_jit.m</code> as soon as Modular ships them.</li>
   </ul>

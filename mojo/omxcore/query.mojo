@@ -43,7 +43,8 @@ from .kernels.pipeline_gpu import run_pipeline_gpu, _choose_mode, scratch_rows, 
 from .metal_jit import metal_jit_available, metal_jit_supported, run_metal_jit_agg
 from .cuda_jit import (cuda_jit_available, cuda_jit_supported, run_cuda_jit_agg, CUDA_JIT_BLOCK_DIM, CUDA_JIT_RPT)
 from max.gpu.host import DeviceContext, DeviceBuffer
-from .gpu import (DeviceTable, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanContext, _scan_context, _stage_load, _stage_range, _stage_data, _stage_valid,
+from .gpu_age import old_gpu_note
+from .gpu import (DeviceTable, no_gpu_message, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanContext, _scan_context, _stage_load, _stage_range, _stage_data, _stage_valid,
                   _pinned_prepare, _res_open, _res_begin, _res_resident, _res_stage, gpu_budget, gpu_capacity, gpu_free_bytes, human_bytes, gpu_fail_piece, INJECTED_OOM, GPU_RETRY_FACTOR_PERCENT)
 from .holistic import (HolStates, HolSpec, HolResult, window_blocks, heap_offer, float_key, A_DISTINCT, A_PCT, A_TOPK, A_MEDIAN,
                        A_VAR_POP, A_VAR_SAMP, A_STDDEV_POP, A_STDDEV_SAMP, A_QEDGE, is_spread, spread_needs)
@@ -2756,7 +2757,7 @@ def _run_cuda_jit_cols(
     mask: List[UInt8], set_bytes: List[UInt8], set_meta: List[Int64],
     col_dtypes: List[Int32], piece: Int, mut fallback: String,
 ) raises -> Optional[QueryResult]:
-    """Wave 7B: Direct Program -> PTX 7.0 (sm_80) JIT on NVIDIA GPUs via libcuda.so.1.
+    """Wave 7B: Direct Program -> PTX 7.0 (sm_75) JIT on NVIDIA GPUs via libcuda.so.1.
     Returns None on unsupported program or fallback so `_run_gpu_cols` falls through cleanly."""
     if n_rows <= 0 or p.mat or p.has_float or p.repro or not cuda_jit_available():
         return None
@@ -3820,13 +3821,17 @@ def _compute_scan(scan: ParquetScan, nodes: List[PlanNode], device: Int, orig: L
         comptime if not HAS_GPU:
             raise Error("device GPU: " + NO_GPU_MESSAGE)
         if not gpu_available():
-            raise Error("device GPU: no GPU found")
+            raise Error(no_gpu_message())
         if shape.mat:
             raise Error("device GPU: count_distinct / percentile / top_k run on the CPU")
         if shape.has_float:
             raise Error("device GPU: a FLOAT column or float arithmetic runs on the CPU (a float64 sum has one defined order there)")
         use_gpu = True
-    elif device == AUTO and gpu_available():
+    elif device == AUTO and not gpu_available():
+        var old = old_gpu_note()                              # nothing to explain where there is no GPU at all
+        if old.byte_length() > 0:
+            why = "no GPU" + old
+    elif device == AUTO:
         if shape.has_float:
             why = "a FLOAT column or float arithmetic runs on the CPU (a float64 sum has one defined order there)"
         elif shape.mat:

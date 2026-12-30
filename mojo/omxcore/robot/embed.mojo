@@ -31,6 +31,7 @@ from std.memory.alloc import unsafe_alloc
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
 from ..gpu import human_bytes
+from ..gpu_age import old_gpu_note
 from ..gpu_turn import gpu_turn_down
 from .video.decoder import on_gpu, memory_budget, decoder_possible
 from .dataset import Dataset, frames_of_files, frames_that_fit, _peak_of
@@ -183,7 +184,7 @@ def _wants_device(e: PluginEntry, device: Int, gpu: Bool) raises -> Bool:
             raise fail(OMX_E_PLUGIN, _who(e) + " reads host frames only (no OMX_CAP_DEVICE_INPUT): device GPU cannot hand it device frames",
                        hint="leave device AUTO (or CPU) for this plugin")
         if not gpu:
-            raise fail(OMX_E_NO_GPU, "embed: device GPU (device frames) needs a GPU whose memory a plugin can read (NVIDIA); this process has none",
+            raise fail(OMX_E_NO_GPU, "embed: device GPU (device frames) needs a GPU whose memory a plugin can read (NVIDIA); this process has none" + old_gpu_note(),
                        hint="leave device AUTO (or CPU): host frames")
         return True
     if device == DEVICE_CPU:
@@ -194,7 +195,7 @@ def _wants_device(e: PluginEntry, device: Int, gpu: Bool) raises -> Bool:
     if dev_ok and not gpu:
         if not host_ok:
             raise fail(OMX_E_NO_GPU, _who(e) + " reads device frames only (OMX_CAP_DEVICE_INPUT without OMX_CAP_HOST_INPUT) and this " +
-                       "process has no NVIDIA GPU", hint="run it on a machine with a GPU, or use a plugin that reads host frames")
+                       "process has no NVIDIA GPU omxcore can use" + old_gpu_note(), hint="run it on a machine with a GPU, or use a plugin that reads host frames")
         return False
     return dev_ok
 

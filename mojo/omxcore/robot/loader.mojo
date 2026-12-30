@@ -30,6 +30,7 @@ from ..gpu_turn import gpu_turn
 from ..fan import start_thread
 from ..kernels._fpenv import start_pool
 from ..gpu import gpu_available, human_bytes
+from ..gpu_age import old_gpu_note
 from ..asof import ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
 from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
@@ -1329,7 +1330,7 @@ def _check_deltas(deltas: List[Float64], label: String) raises -> List[Float64]:
 def _make_loader_context(device: Int) raises -> DeviceContext[]:
     if device == DEVICE_GPU:
         if not gpu_available():
-            raise fail(OMX_E_NO_GPU, "loader: device GPU requested, and this process has no usable GPU",
+            raise fail(OMX_E_NO_GPU, "loader: device GPU requested, and this process has no usable GPU" + old_gpu_note(),
                        hint="pass device CPU or AUTO")
         return DeviceContext()
     if device == DEVICE_CPU:

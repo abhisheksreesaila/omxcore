@@ -39,13 +39,15 @@ offsets were taken with `offsetof` over those headers, and the session checks th
 """
 from ...fdio import fd_of
 from ...addr import ptr_at
-from std.ffi import OwnedDLHandle
+from std.ffi import OwnedDLHandle, _get_global
+from std.os import getenv
 from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host import CUDA
-from ...gpu import HAS_GPU, human_bytes
+from ...gpu import HAS_GPU, human_bytes, gpu_available
+from ...gpu_age import old_gpu_note
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_to_annexb
 from ...mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
@@ -100,6 +102,7 @@ comptime _DISP_INDEX = 0              # CUVIDPARSERDISPINFO
 comptime _DISP_TIMESTAMP = 16
 comptime _PROC_OUTPUT_STREAM = 56     # CUVIDPROCPARAMS.output_stream (CUstream)
 comptime _CAPS_SIZE = 88              # CUVIDDECODECAPS: codec, chroma format, bit depth - 8 in; the rest out
+comptime _CAPS_SUPPORTED = 24         # bIsSupported (a byte)
 comptime _CAPS_ENGINES = 25           # nNumNVDECs (a byte)
 comptime _OUTPUT_SURFACES = 4        # pictures mapped at once: converted together, then one sync and unmap for the lot
 comptime _DISPLAY_DELAY = 2
@@ -111,7 +114,7 @@ def nvdec_available() -> Bool:
     comptime if NVDEC:
         try:
             _ = OwnedDLHandle("libnvcuvid.so.1")
-            return DeviceContext.number_of_devices() > 0
+            return gpu_available()                                     # not a card older than the kernels that convert its pictures (F-292)
         except:
             return False
     else:
@@ -138,6 +141,60 @@ def _sym[FT: TrivialRegisterPassable](lib: OwnedDLHandle, name: String) raises -
         raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + ": the driver's libnvcuvid has no `" + name + "`")
     var addr: Int = Int(opt.value())
     return Pointer(to=addr).unsafe_bitcast[FT]()[]   # lifetime: ok (read here, at once)
+
+
+# ---- the codecs this card's decoder lacks (F-292) --------------------------------------------------------------------
+
+comptime _OPQ = Optional[Pointer[NoneType, MutUntrackedOrigin]]
+comptime _FnCaps = def(Pointer[UInt8, MutAnyOrigin]) thin abi("C") -> Int32
+
+
+def _lacks_init() -> _OPQ:
+    var by_codec = unsafe_alloc[UInt8](16)                             # by cudaVideoCodec: 0 not asked yet, 1 decodes it, 2 doesn't
+    for i in range(16):
+        by_codec[i] = 0
+    return _OPQ(by_codec.unsafe_bitcast[NoneType]())
+
+
+def _lacks_keep(p: _OPQ):
+    pass
+
+
+def nvdec_lacks(codec: String, ctx: DeviceContext[]) -> Bool:
+    """Does the driver say this card's NVDEC cannot decode `codec`? A T4, an RTX 20 series card and an A100 have no AV1 decoder. Asked once
+    a process and codec, and only after `nvdec_available()`; False when the driver doesn't say (the decoder then reports for itself).
+    OMX_FAKE_NVDEC_LACKS=av01 makes a card that has the decoder pass for one that doesn't (tests)."""
+    comptime if not NVDEC:
+        return False
+    var id = _cuvid_codec(codec)
+    if id < 0:
+        return False
+    if getenv("OMX_FAKE_NVDEC_LACKS") == codec:
+        return True
+    try:
+        var known = _get_global["omxcore.nvdec_lacks", _lacks_init, _lacks_keep]().value().unsafe_bitcast[UInt8]()
+        if known[Int(id)] == 0:
+            var cuvid = OwnedDLHandle("libnvcuvid.so.1")
+            var ask = _sym[_FnCaps](cuvid, "cuvidGetDecoderCaps")
+            var caps = _zeroed(_CAPS_SIZE)
+            caps.unsafe_bitcast[Int32]()[0] = id
+            caps.unsafe_bitcast[Int32]()[1] = _CHROMA_420
+            var rc = Int32(-1)
+            try:
+                with ctx.push_context():
+                    rc = ask(caps)
+            except:
+                pass
+            known[Int(id)] = 2 if rc == 0 and caps[_CAPS_SUPPORTED] == 0 else 1
+            caps.unsafe_free()
+        return known[Int(id)] == 2
+    except:
+        return False
+
+
+def lacks_message(codec: String) -> String:
+    return "this GPU's video decoder (NVDEC) cannot decode `" + codec + "`" + (
+        " (AV1 needs an RTX 30 series, an L4 or newer; not a T4 or an A100)" if codec == CODEC_AV1 else "")
 
 
 # ---- the session's state (on the heap: the parser's callbacks reach it by address) ---------------------------------
@@ -472,6 +529,8 @@ struct VideoDecoder(Movable):
     def __init__(out self, path: String, ctx: DeviceContext[]) raises:
         comptime if not NVDEC:
             raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + " (not on this build)")
+        if not gpu_available():
+            raise fail(OMX_E_NO_GPU, NO_NVDEC_MESSAGE + old_gpu_note())
         var cuvid: OwnedDLHandle
         try:
             cuvid = OwnedDLHandle("libnvcuvid.so.1")
@@ -488,6 +547,9 @@ struct VideoDecoder(Movable):
                        hint="re-encode the video as AV1, H.264, or HEVC (e.g. ffmpeg -c:v libsvtav1 or libx264)")
         if self.video.samples() == 0:
             raise fail(OMX_E_FORMAT, "`" + path + "`: the video track has no frames")
+        if nvdec_lacks(self.video.codec, ctx):
+            raise fail(OMX_E_UNSUPPORTED, "`" + path + "`: " + lacks_message(self.video.codec), hint="decode it on the CPU: decoder \"auto\" takes a decoder plugin for `" +
+                       self.video.codec + "` when one is registered (AV1: `bash plugins/dav1d/build.sh`)")
         self.ctx = ctx
         self._annexb = List[UInt8]()
         self.seeks = 0

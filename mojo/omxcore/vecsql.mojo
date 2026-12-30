@@ -21,7 +21,8 @@ from .sql import (SqlStatement, SqlExpr, SelectItem, OrderItem, sql_error, lower
 from .bind import Catalog, SqlSource, SRC_TABLE, SRC_FRAME, SRC_SCAN, bind_statement, parse_number, DOT_REFUSAL
 from .planner import Planner, PlannerOptions, RulePlanner, commas
 from .query import CPU, GPU, AUTO
-from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable
+from .gpu_age import old_gpu_note
+from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable, no_gpu_message
 from .vector import (Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, search_host, search_host_group_mean, search_device,
                      search_device_grouped, search_device_group_mean, search_device_group_mean_host_groups, upload_vectors, check_query)
 from .vgroups import GroupLayout
@@ -469,12 +470,14 @@ def _device_for(t: SharedTable, vcol: Int, opts: PlannerOptions) raises -> Tuple
         return (CPU, "CPU (asked)")
     if opts.device == GPU:
         if not gpu_available():
-            raise Error(NO_GPU_MESSAGE if not HAS_GPU else "device GPU: no GPU found")
+            raise Error(no_gpu_message())
         return (GPU, "the attached DeviceTable's vectors" if attached else "vectors uploaded for this query (attach a DeviceTable to keep them on the GPU)")
     if attached and gpu_available():
         return (GPU, "AUTO: the attached DeviceTable's vectors")
-    if gpu_available() and t.rows() >= opts.gpu_min_rows:
-        return (GPU, "AUTO: " + _commas(t.rows()) + " rows, vectors uploaded for this query")
+    if t.rows() >= opts.gpu_min_rows:
+        if gpu_available():
+            return (GPU, "AUTO: " + _commas(t.rows()) + " rows, vectors uploaded for this query")
+        return (CPU, "AUTO: no GPU" + (old_gpu_note() if HAS_GPU else String(" on this build")))
     return (CPU, "AUTO: " + _commas(t.rows()) + " rows (the GPU is used from " + _commas(opts.gpu_min_rows) + " rows, or with a DeviceTable attached)")
 
 
