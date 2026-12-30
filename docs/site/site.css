@@ -115,7 +115,7 @@ svg text { font-family: var(--oq-font-mono); font-size: 10px; fill: var(--oq-ink
 .steps .go { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
 .steps .go .btn { justify-content: center; min-height: 48px; }
 .steps .go .btn:not(.fill) { border: 1px solid var(--oq-ink-2); color: var(--oq-ink); }
-.tbl td.r { white-space: nowrap; }
+.sizes td.r { white-space: nowrap; }
 .steps .go a:not(.btn) { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
 .bars { margin: 22px 0 12px; max-width: 820px; display: grid; gap: 10px; }
 .bars div { display: grid; grid-template-columns: 118px minmax(0, 1fr) 72px; gap: 14px; align-items: center; }
@@ -132,6 +132,7 @@ svg text { font-family: var(--oq-font-mono); font-size: 10px; fill: var(--oq-ink
   .follow, .follow.two { grid-template-columns: minmax(0, 1fr); gap: 28px; }
   .steps li { grid-template-columns: 40px minmax(0, 1fr); gap: 14px 14px; padding: 24px 14px 24px 8px; }
   .steps .no { font-size: 40px; } .steps .go { grid-column: 1 / -1; }
+  .sizes :is(th, td) { padding-inline: 6px; } .sizes td:first-child, .sizes th:first-child { padding-left: 0; }
   .ideas tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--oq-line); } .ideas td, .ideas td:first-child { display: block; width: auto; padding: 4px 0; border: 0; }
   .ideas a { display: inline-flex; min-height: 44px; align-items: center; }
 }
