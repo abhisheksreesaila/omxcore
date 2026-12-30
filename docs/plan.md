@@ -2805,7 +2805,7 @@ Brief: docs/briefs/learn.md · Needs: none · Branch: `t4-default` (it holds `t4
 - [ ] fails after two days of work: stay on sm_80
 - [ ] first, and enough for 1.0.1: a GPU older than the target makes `gpu_available()` False, queries run on the CPU, and `notes` and NoGPUError name the card and the oldest one supported
 
-## F-293 a Parquet file named in FROM is loaded whole for every query [built 2026-12-29; Neon: no wrong answers in 180+ probes, two findings about direct Mojo callers fixed, last re-check running] (found 2026-12-29 while writing notebook 1)
+## F-293 a Parquet file named in FROM is loaded whole for every query [done 2026-12-29, Neon PASS, in 1.0.1] (found 2026-12-29 while writing notebook 1)
 Brief: docs/briefs/learn.md · Needs: none · Touches: mojo/capi/_core_impl.mojo, mojo/cli/mx.mojo, mojo/omxcore/{parquet,table,exec,gpu}.mojo, tests
 Evidence (2 cores of the 3090 PC, wheel 1.0.0, 3M taxi trips, 19 columns): `SELECT COUNT(*) FROM 'f.parquet'` 230 to 275 ms (DuckDB 1), a group-by on 2 columns 250 to 300 (DuckDB about 20). The kernel takes 1 to 6 ms of it; the rest decodes 19 columns. The same query on a registered `scan_parquet` is 45 ms, on a registered table 7. The scan is used only when the file is over a quarter of memory.
 Design (Carbon, 2026-12-29, adopted): not the lazy scan (it refuses device="gpu", VECTOR columns, and loses the table fast paths), and not a table of fewer columns (`notes` would say 2 of 2). Files up to a quarter of memory stay a full-schema Table with the footer's row count, and only the columns whose names occur anywhere in the statement are decoded (all of them on `*`, a column-list alias or any doubt; none for COUNT(*)). An undecoded column is marked, and reading one is an error naming it, never zeros. Places: `_load_query_files`, parquet.mojo's read_parquet, gpu.mojo's upload (skips them), exec.mojo `inp.used.append(0)`, and `mx sql`'s own loader in mojo/cli/mx.mojo.
@@ -2822,13 +2822,13 @@ Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked �
 - [x] runs top to bottom on a fresh free Colab machine with no edits, under 2 minutes, install included (2026-12-29: 20 s on a free CPU machine, PyPI's 1.0.0); its saved outputs are that run's
 - [x] a test runs every notebook's code here against the local build and checks the numbers it states in its text
 
-## F-295 notebook 2, Why is it fast? [done 2026-12-29, Neon PASS in round 2; runs on free Colab with the 1.0.1 wheel; saved outputs come from PyPI's 1.0.1]
+## F-295 notebook 2, Why is it fast? [done 2026-12-30, saved outputs from PyPI's 1.0.1 on a free CPU machine]
 Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: notebooks/
 - [ ] one idea a section, each with a measurement the reader runs: several numbers at once, fewer columns, more cores
 - [ ] the race: pandas, DuckDB, Polars, omxcore; the same data in memory for all, answers checked equal, medians after a first run, every query shown, ours losing included
 - [ ] same Colab check as F-294
 
-## F-296 notebook 3, Meet the GPU [done 2026-12-29 but for the L4 (none to be had); runs on a real T4 with the 1.0.1 wheel; saved outputs come from PyPI's 1.0.1]
+## F-296 notebook 3, Meet the GPU [done 2026-12-30, saved outputs from PyPI's 1.0.1 on a T4; never tried on an L4, none to be had]
 Brief: docs/briefs/learn.md · Needs: F-292's answer, F-294 · Touches: notebooks/
 - [ ] converts fares to exact decimals and says why; the same query on both chips; a query and a size where the GPU doesn't help; sizes growing to what the card holds, with a chart
 - [ ] a reader without a suitable GPU sees the saved results and a sentence on what to do
@@ -2871,7 +2871,7 @@ On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), be
 - [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
 - [ ] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering
 
-## F-298 release 1.0.1 [doing: version set, Linux green (8,930 Python tests, 70 Mojo programs), lessons 1 to 3 run on Colab with the wheel, no regressions on the M4 Mac; left: the owner's yes]
+## F-298 release 1.0.1 [done 2026-12-30: on PyPI, tag v1.0.1, GitHub release; a clean install from PyPI runs the first example; stable f3908df]
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main
 - M4 Mac, 1.0.1 against 1.0.0 (each built and run with the project's scripts): Python has no failure 1.0.0 does not have, once the F-299 tests allow for macOS's `pow` and for a query the Apple GPU leaves to the CPU. Mojo: 63 ok, 7 fail, the same 7 on 1.0.0: `test_gpu_oom`, `test_gpu_scan` (Apple's shader compiler, F-291), `test_gpu` ("many groups": asked for the GPU, ran on the CPU), `test_jobs`, `test_lerobot_waves`, `test_parquet_fd`, `test_robot_trust` (reads `/proc`). `test_sql_gpu` expected hashed groups and fused joins on the CPU, which Apple runs on the GPU since f438b29b: fixed, its rows equal the CPU's.
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel

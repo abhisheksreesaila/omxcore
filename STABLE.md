@@ -8,9 +8,64 @@ green. Anything newer on `main` may still be in review: don't vendor it.
 
 ## Current stable
 
+**`f3908df`** (2026-12-30, **omxcore 1.0.1**, tag `v1.0.1`, on PyPI): **wrong numbers in some queries with totals fixed, which `ad0a461` and 1.0.0 still have**
+(first table below), the everyday SQL functions, and queries on a Parquet file that read only the columns they name. Includes everything in `ad0a461` and
+earlier. Coming from `a1bf8b3` or before, read "In ad0a461" below too.
+
+**It needs Mojo 1.3 / MAX 26.8** (`ad0a461` was Mojo 1.1): a `.mojoc` loads only in the Mojo version that built it, so move the app's Mojo first.
+
+```sh
+git -C <omxcore> archive f3908df | tar -x -C <scratch>
+cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/omxcore.mojoc
+cp build/omxcore.mojoc <app>/vendor/ && echo f3908df > <app>/vendor/OMXCORE_COMMIT
+pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh   # build/mx, build/libomxcore.so (libomxcore_robot.so is a link to it)
+```
+
+Python apps: `pip install omxcore==1.0.1`.
+
+Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL`. A Mac build that uses the GPU must be given `--target-accelerator metal:1`; the scripts do it
+(`scripts/gpu_target.sh`), a bare `mojo build` does not and fails at its first kernel.
+
+### Wrong answers fixed (also in `ad0a461`, 1.0.0 and before)
+
+| What | Ticket |
+|---|---|
+| in a query with `SUM`, `AVG`, `COUNT` and the like, a `CASE`, `COALESCE`, `IFNULL` or `IS DISTINCT FROM` that mixed an INT or DECIMAL with a DOUBLE or REAL could return nonsense: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3 | F-300 |
+
+### Breaking, since `ad0a461`
+
+| Area | What changes |
+|---|---|
+| Toolchain | Mojo 1.3 / MAX 26.8 |
+| Mojo code that loads a file for a query itself | a column the query does not name can be left undecoded; reading it is an error that names it, never zeros. `read_parquet()` still decodes every column |
+
+### New since `ad0a461`
+
+| Area | What you get | Ticket |
+|---|---|---|
+| SQL | `ROUND`, `FLOOR`, `CEIL`, `ABS`, `SQRT`, `GREATEST`, `LEAST`, `EXTRACT(EPOCH FROM a - b)` | F-299 |
+| Files | `FROM 'f.parquet'` decodes only the columns it names, `COUNT(*)` none; `register` takes a CSV or TSV file | F-293 |
+| GPUs | NVIDIA's T4 and RTX 20 series; an older card is called too old by name and the CPU answers | F-292 |
+
+### Known open issues
+
+- On a Mac, Mojo code that uses the GPU from several threads must hold `with gpu_turn():` around each use (the C and Python calls do it themselves): a Metal bug in Mojo, reported as modular/modular#8165.
+- RTX PRO 6000 (Blackwell): not cleared. A run on it in December had 28 failing tests (F-258).
+- A damaged picture inside a video decodes to a flat colour without an error (F-265).
+- When the GPU gives up in the middle of a query, a few error paths do not wait for a copy that already started (F-289): found by reading, never seen.
+- `median` of a DECIMAL column returns another type than DuckDB (F-208).
+- On a Mac, a GPU query that Apple's run-time compiler can't take runs on the CPU, or fails if `libomxmetal.dylib` is not beside the library (F-291). GitHub's `apple-gpu` check is red for this reason: it asks for 12 of 12 queries on the GPU and gets 10; the answers are right.
+- `EXISTS (SELECT * ...)` over a file still reads every column (F-303).
+
+
+
+## In ad0a461, for apps
+
+**Known to give wrong answers (F-300): move to the current version.**
+
 **`ad0a461`** (2026-12-23): **two SQL wrong-answer bugs fixed that `a1bf8b3` still has** (first rows of the table below), one C library
 and Python API over Arrow, training loader, ROS 2 bags, ASOF joins, video on the Mac's own decoder, and faster vector search. Includes everything in
-`a1bf8b3` and earlier. Read "Breaking" below before you move.
+`a1bf8b3` and earlier. 
 
 ```sh
 git -C <omxcore> archive ad0a461 | tar -x -C <scratch>
@@ -54,17 +109,9 @@ Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL` (no new libSystem s
 | Robot data | training loader (`ds.loader`), ROS 2 `.mcap` bags, time windows | F-251, F-250, F-249 |
 | GPUs | kernels run on the A100's family, not only the 3090's | F-257 |
 
-### Known open issues
+## In a1bf8b3, for apps
 
-- On a Mac, Mojo code that uses the GPU from several threads must hold `with gpu_turn():` around each use (the C and Python calls do it themselves): a Metal bug in Mojo, reported as modular/modular#8165.
-- RTX PRO 6000 (Blackwell): not cleared. A run on it in December had 28 failing tests (F-258).
-- A damaged picture inside a video decodes to a flat colour without an error (F-265).
-- When the GPU gives up in the middle of a query, a few error paths do not wait for a copy that already started (F-289): found by reading, never seen.
-- `median` of a DECIMAL column returns another type than DuckDB (F-208).
-
-## Previous stable
-
-**Known to give wrong answers: move to the current version.** See "Wrong answers fixed" above.
+**Known to give wrong answers: move to the current version.** See the lists above.
 
 **`a1bf8b3`** (2026-12-02): **robot data in the engine** (search by example, GPU video decode, LeRobot export), plus
 `mx --out` ACL/descriptor hardening (`F-231i`) and the Arrow import that copies each batch on arrival while refcounting
@@ -229,6 +276,8 @@ and a repro for a bug. Needs that are generic go into the engine; app-specific o
 ## History
 | Stable | Date | Highlights |
 |---|---|---|
+| `ad0a461` | 2026-12-23 | wrong answers of `a1bf8b3` fixed; one C and Python API over Arrow, ASOF joins, ROS 2 bags, training loader |
+| `a1bf8b3` | 2026-12-02 | robot data in the engine, `mx --out` hardening |
 | `5194d77` | 2026-11-15 | robot data in the engine (search by example, GPU video decode, LeRobot export, plugins); Arrow C import copy-on-arrival |
 | `834ef9a` | 2026-10-29 | SQL CTEs, views, subqueries, set operations, QUALIFY; GPU shared memory bounded by the device |
 | `5e4cdb1` | 2026-10-28 | window functions; sort bigger than memory (SQL and `permutation`); the GPU never fails on data bigger than it |
