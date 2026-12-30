@@ -2851,6 +2851,12 @@ Evidence (wheel 1.0.0): ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, `ts - ts` are e
 Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests/test_f300_mixed_after_aggregation.py
 - [ ] every shape in the test equals DuckDB in SELECT, HAVING and ORDER BY, on the CPU and the GPU, also with totals past int64
 - [ ] in 1.0.1's changelog, by name: people may have had wrong numbers
+- [ ] Neon's review (2026-12-29, NEEDS WORK): a REAL is 32 bits past int64 too, a NULL cast to DOUBLE makes the branch a DOUBLE, an alias keeps its type, UNION of REALs stays REAL
+
+## F-301 leftovers of F-300's review [todo, after 1.0.1] (all older than F-300; errors or a last digit, no wild numbers)
+- [ ] a cast that fails in a branch no row takes raises when a total passes int64 (`CASE WHEN g = 2 THEN CAST(SUM(b) AS INTEGER) ELSE AVG(f) END`): the 128-bit stage evaluates every branch
+- [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
+- [ ] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering
 
 ## F-298 release 1.0.1 [todo]
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main

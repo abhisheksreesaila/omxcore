@@ -20,7 +20,8 @@ from .bind import (reads_floats, float_items, B_FN, B_LEAST, B_GREATEST, BoundQu
                    C_LT, C_LE, C_GT, C_GE, C_EQ, C_NE, decimal_to_float)
 from .sqleval import ValCol, float_bits
 from .query import OVERFLOW_MESSAGE, WIDE_LITERAL_MESSAGE
-from .wide import pow10_wide, wide_make, wide_lo, wide_hi, fits_int64, wide_mul, wide_add, wide_sub, wide_to_float, wide_text, within_decimal
+from .wide import pow10_wide, wide_make, wide_lo, wide_hi, fits_int64, wide_mul, wide_add, wide_sub, wide_to_float, wide_text, within_decimal, wide_to_float32
+from .table import F32_COLUMN
 
 
 def _is_number(kind: Int) -> Bool:
@@ -332,21 +333,21 @@ def _visit(mut q: BoundQuery, q0: List[BExpr], i: Int, can_point: Bool, nk: Int,
 
 
 def _float_operand(mut q: BoundQuery, q0: List[BExpr], operand: Int, nk: Int, keys: List[ValCol], aggs: List[ValCol], n: Int, s: _Scan,
-                   mut rw: WideRewrite) raises -> Int:
+                   mut rw: WideRewrite, scale: Int = 0) raises -> Int:
     """The node to read where a FLOAT meets the number `operand`: when it reads a total (or is one that does not fit int64), a new column holding
-    the value as a double; else the operand itself (the stage's own shadow columns convert it)."""
+    the value as a double (as a REAL when `scale` is F32_COLUMN); else the operand itself (the stage's own shadow columns convert it)."""
     if s.ok[operand] != 1 or not s.leaf[operand]:
         return operand
     var x = q0[operand].copy()
     if x.op == B_COL and not aggs[Int(x.value) - nk].is_wide():
         return operand
     var w = _eval(q0, operand, nk, keys, aggs, n)
-    var col = ValCol(FLOAT.value, 0, n)
+    var col = ValCol(FLOAT.value, scale, n)
     col.nul = w.nul.copy()
     for r in range(n):
         if not w.is_null(r):
-            col.v[r] = float_bits(wide_to_float(w.v[r], x.scale))
-    return _hidden_node(q, rw, FLOAT.value, 0, col^, x)
+            col.v[r] = float_bits(wide_to_float32(w.v[r], x.scale) if scale == F32_COLUMN else wide_to_float(w.v[r], x.scale))
+    return _hidden_node(q, rw, FLOAT.value, scale, col^, x)
 
 
 def wide_prepass(mut q: BoundQuery, nk: Int, keys: List[ValCol], aggs: List[ValCol], n: Int, mut rw: WideRewrite) raises:
@@ -361,8 +362,8 @@ def wide_prepass(mut q: BoundQuery, nk: Int, keys: List[ValCol], aggs: List[ValC
     # a FLOAT meeting a total
     for i in range(len(q0)):
         var x = q0[i].copy()
-        if x.op == B_I2F:                                             # CAST(total AS DOUBLE): the node itself becomes the column of doubles
-            var f = _float_operand(q, q0, x.a, nk, keys, aggs, n, s, rw)
+        if x.op == B_I2F:                                             # CAST(total AS DOUBLE or REAL): the node itself becomes the column of floats
+            var f = _float_operand(q, q0, x.a, nk, keys, aggs, n, s, rw, x.scale)
             if f != x.a:
                 q.rexprs[i] = q.rexprs[f].copy()
             continue

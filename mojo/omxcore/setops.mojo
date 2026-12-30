@@ -1,10 +1,10 @@
 """UNION ALL (F-159): two result tables as one. The columns are matched by position and named by the first table; a column the two tables type alike is
-copied; INT with DECIMAL is a DECIMAL, DECIMALs of two scales the larger scale, a number with a FLOAT a FLOAT (DuckDB's rule); any other pair raises. A TEXT
+copied; INT with DECIMAL is a DECIMAL, DECIMALs of two scales the larger scale, a number with a FLOAT a FLOAT, 32-bit when no side is a DOUBLE (DuckDB's rules); any other pair raises. A TEXT
 column keeps the first table's dictionary and adds the second's new words to it, so the codes of the first table stay and the second's are mapped once per word."""
-from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, ColumnKind
+from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, TIMESTAMP, ColumnKind
 from .sql import sql_error
 from .query import OVERFLOW_MESSAGE
-from .bind import pow10_checked, decimal_to_float, kind_name
+from .bind import pow10_checked, decimal_to_float, decimal_to_f32, kind_name
 
 
 def _numeric(k: ColumnKind) -> Bool:
@@ -17,7 +17,7 @@ def _result_kind(ka: ColumnKind, sa: Int, kb: ColumnKind, sb: Int, c: Int, line:
         if ka == DECIMAL:
             return (DECIMAL.value, max(sa, sb))
         if ka == FLOAT:
-            return (FLOAT.value, 0)
+            return (FLOAT.value, F32_COLUMN if sa == F32_COLUMN and sb == F32_COLUMN else 0)
         if ka == TIMESTAMP:
             if sa == sb:
                 return (TIMESTAMP.value, sa)
@@ -25,7 +25,7 @@ def _result_kind(ka: ColumnKind, sa: Int, kb: ColumnKind, sb: Int, c: Int, line:
             return (ka.value, 0)
     if _numeric(ka) and _numeric(kb):
         if ka == FLOAT or kb == FLOAT:
-            return (FLOAT.value, 0)
+            return (FLOAT.value, sa if ka == FLOAT else sb)
         return (DECIMAL.value, sa if ka == DECIMAL else sb)
     raise sql_error(line, col, "the operands of the set operation cannot be combined: column " + String(c + 1) + " is " + kind_name(ka.value, sa) +
                     " in one and " + kind_name(kb.value, sb) + " in the other")
@@ -37,7 +37,8 @@ def _convert(v: Int64, kind: ColumnKind, scale: Int, to_kind: Int, to_scale: Int
     if to_kind == FLOAT.value:
         if kind == FLOAT:
             return v
-        var f = Float64(v) if kind == INT else decimal_to_float(v, scale)
+        var places = scale if kind == DECIMAL else 0
+        var f = decimal_to_f32(v, places) if to_scale == F32_COLUMN else decimal_to_float(v, places)
         return Int64(f.to_bits())
     if to_kind != DECIMAL.value:
         return v

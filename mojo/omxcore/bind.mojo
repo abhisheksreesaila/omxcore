@@ -10,7 +10,7 @@ DATE) and raises with the position of the offending text. Nothing here reads dat
 """
 from .table import SharedTable, ColumnKind, wide_refusal, undecoded_refusal, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
 from .output import timestamp_text
-from .wide import parse_wide, fits_int64, wide_lo, wide_hi, wide_make, wide_text
+from .wide import parse_wide, fits_int64, wide_lo, wide_hi, wide_make, wide_text, wide_to_float32
 from .parquet import ParquetScan
 from .frame import Frame, Overlay, Formula
 from .expr import MAX_QUANTILE_BINS, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST, N_SCALE_TO
@@ -610,14 +610,8 @@ def decimal_to_float(v: Int64, scale: Int) -> Float64:
 
 
 def decimal_to_f32(v: Int64, scale: Int) -> Float64:
-    """A stored decimal as a 32-bit float (widened), as DuckDB casts DECIMAL to REAL: the integer as a float32 divided by the power
-    of ten in float32 (exact for up to ten places and 24 bits of integer), else the float64 value rounded to float32."""
-    if scale <= 10 and v > -16777216 and v < 16777216:
-        var p = Float32(1.0)
-        for _ in range(scale):
-            p *= 10.0
-        return Float64(Float32(Float64(v)) / p)
-    return Float64(Float32(decimal_to_float(v, scale)))
+    """A stored decimal as a 32-bit float (widened), as DuckDB casts INT and DECIMAL to REAL."""
+    return wide_to_float32(Int128(v), scale)
 
 
 def date_problem(s: String) -> String:
@@ -1716,13 +1710,18 @@ struct _Binder(Movable):
         else:
             self.q.rexprs[e].src = src
 
-    def retype(mut self, e: Int, kind: Int, scale: Int):
+    def retyped(mut self, e: Int, kind: Int, scale: Int, ast: Int) -> Int:
+        """The node `e` with another type, as a new node: `e` itself may be read elsewhere (an alias, a shared column)."""
+        var x = self.at(e)
+        if x.op == B_NULL:
+            return self.null_of(kind, scale, ast)
+        x.kind = kind
+        x.scale = scale
         if self.in_post:
-            self.q.pexprs[e].kind = kind
-            self.q.pexprs[e].scale = scale
-        else:
-            self.q.rexprs[e].kind = kind
-            self.q.rexprs[e].scale = scale
+            self.q.pexprs.append(x^)
+            return len(self.q.pexprs) - 1
+        self.q.rexprs.append(x^)
+        return len(self.q.rexprs) - 1
 
     def mk_text(mut self, op: Int, a: Int, b: Int, value: Int64, text: String, ast: Int) -> Int:
         """A node whose value is a word of a dictionary of its own (a TEXT function's answer, a CASE over words): `src` says which."""
@@ -1744,7 +1743,9 @@ struct _Binder(Movable):
 
     def common_type(mut self, mut ids: List[Int], ast: Int, what: String) raises -> Tuple[Int, Int]:
         """The type the values of a CASE or COALESCE share, as DuckDB gives it: a DECIMAL with the most decimal places, a FLOAT when one value is (an INT or DECIMAL
-        is converted: 32-bit when every float is REAL), a string next to DATEs/TIMESTAMPs is read as one. Converts `ids` in place; a NULL takes the type. Returns (kind, scale)."""
+        is converted: 32-bit when every float is REAL), a string next to DATEs/TIMESTAMPs is read as one. Converts `ids` in place; a NULL takes the type (a new node: the
+        old one may be read elsewhere, through an alias). A NULL that is a number already, such as CAST(NULL AS DOUBLE), counts among numbers
+        (F-300 review). Returns (kind, scale)."""
         var has_text = False
         var has_float = False
         var has_num = False
@@ -1758,9 +1759,15 @@ struct _Binder(Movable):
         var num_kind = INT.value
         var any_value = False
         var all_str = True
+        for id in ids:                                                 # do the values decide the kind, or are numbers' NULLs all there is to go by?
+            any_value = any_value or self.at(id).op != B_NULL
+        var numbers = not any_value
         for id in ids:
             var x = self.at(id)
-            if x.op == B_NULL:
+            numbers = numbers or (x.op != B_NULL and _is_num(x.kind))
+        for id in ids:
+            var x = self.at(id)
+            if x.op == B_NULL and not (numbers and _is_num(x.kind)):
                 continue
             any_value = True
             if x.kind == TEXT.value:
@@ -1820,7 +1827,7 @@ struct _Binder(Movable):
             for k in range(len(ids)):
                 var x = self.at(ids[k])
                 if x.op == B_NULL:
-                    self.retype(ids[k], FLOAT.value, F32_COLUMN if real else 0)
+                    ids[k] = self.retyped(ids[k], FLOAT.value, F32_COLUMN if real else 0, ast)
                 elif x.kind != FLOAT.value:
                     ids[k] = self.to_float(ids[k], ast, real)
             return (FLOAT.value, F32_COLUMN if real else 0)
@@ -1828,7 +1835,7 @@ struct _Binder(Movable):
             for k in range(len(ids)):
                 var x = self.at(ids[k])
                 if x.op == B_NULL:
-                    self.retype(ids[k], num_kind, max_scale)
+                    ids[k] = self.retyped(ids[k], num_kind, max_scale, ast)
                 else:
                     ids[k] = self.rescale(ids[k], max_scale, ast)
             return (num_kind, max_scale)
@@ -1837,14 +1844,12 @@ struct _Binder(Movable):
             for k in range(len(ids)):
                 var x = self.at(ids[k])
                 if x.op == B_NULL or x.scale != sc:
-                    self.retype(ids[k], TIMESTAMP.value, sc)
+                    ids[k] = self.retyped(ids[k], TIMESTAMP.value, sc, ast)
             return (TIMESTAMP.value, sc)
         var kind = TEXT.value if has_text else DATE.value if has_date else BOOL.value
         for k in range(len(ids)):
             if self.at(ids[k]).op == B_NULL:
-                self.retype(ids[k], kind, 0)
-                if kind == TEXT.value:
-                    self.set_src(ids[k], DERIVED_BASE + ids[k])
+                ids[k] = self.retyped(ids[k], kind, 0, ast)
         return (kind, 0)
 
     def make_case(mut self, conds: List[Int], vals: List[Int], else_: Int, ast: Int) raises -> Int:
@@ -2376,7 +2381,7 @@ struct _Binder(Movable):
             if self.at(id).op == B_NULL:
                 continue
             acc = id if acc < 0 else self.mk(op, t[0], t[1], acc, id, 1, "", ast)
-        return acc
+        return acc if acc >= 0 else self.null_of(t[0], t[1], ast)
 
     def scalar_call(mut self, ast: Int) raises -> Int:
         var x = self.st.exprs[ast].copy()
