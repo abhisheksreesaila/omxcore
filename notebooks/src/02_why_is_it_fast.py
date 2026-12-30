@@ -10,7 +10,7 @@
 # About eight minutes. Run each box with **Shift + Enter**, top to bottom.
 
 # %%
-#! %pip install -q "omxcore>=1.0.1" duckdb polars
+#! %pip install -q "omxcore>=1.0.1" "duckdb>=1.5" polars
 from pathlib import Path
 from urllib.request import urlretrieve
 import time
@@ -166,7 +166,7 @@ def as_numbers(answer):
     return grid.reshape(len(grid), -1) if grid.ndim else grid.reshape(1, 1)
 
 for name, (sql, pandas_job, polars_job) in race.items():
-    answers = [as_numbers(a) for a in (omx.sql(sql).to_arrow(), duck.execute(sql).to_arrow_table(), pandas_job(), polars_job())]
+    answers = [as_numbers(a) for a in (omx.sql(sql).to_arrow(), duck.sql(sql).to_arrow_table(), pandas_job(), polars_job())]
     agree = all(a.shape == answers[0].shape and np.allclose(a, answers[0]) for a in answers)
     print("same answer" if agree else "DIFFERENT!", "|", name, "|", len(answers[0]), "rows")
 
@@ -177,7 +177,7 @@ for name, (sql, pandas_job, polars_job) in race.items():
 results = {}
 for name, (sql, pandas_job, polars_job) in race.items():
     jobs = {"pandas": pandas_job, "Polars": polars_job,
-            "DuckDB": lambda: duck.execute(sql).to_arrow_table(), "omxcore": lambda: omx.sql(sql).to_arrow()}
+            "DuckDB": lambda: duck.sql(sql).to_arrow_table(), "omxcore": lambda: omx.sql(sql).to_arrow()}
     results[name] = {tool: stopwatch(job) for tool, job in jobs.items()}
 
 table = pd.DataFrame(results).T
@@ -186,7 +186,7 @@ table.style.format("{:.1f}").highlight_min(axis=1, color="#9fe0c4")
 # %% [markdown]
 # ## What to make of it
 #
-# Look at who is marked in each row. On a small free machine it's a close race between tools that all use the three ideas, and different questions suit different tools. If yours came out differently from a friend's, that's normal: it depends on the chip and on who else is using it.
+# Look at who is marked in each row. When we ran this on a free Colab machine, DuckDB won three rows, Polars two and omxcore one. They all use the three ideas, and different questions suit different tools: DuckDB was far ahead on the ten biggest tips and on the hours of the day. If yours came out differently from a friend's, that's normal: it depends on the chip and on who else is using it.
 #
 # So why another tool? Because omxcore was built for a fourth idea, one that this race leaves out: **handing the whole question to a graphics chip**, with thousands of small workers instead of two or eight. That's lesson 3.
 #

@@ -2858,6 +2858,10 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 A free Colab machine is one core with two threads, and omxcore uses one of them. Using both was tried on one (6 rounds each, old and new in turn): 5M rows 6 to 26% quicker, 600,000 rows the same,
 100,000 rows up to 1.5 times slower (0.6 -> 1.0 ms: the hand-over between threads). Not worth it as it is. Worth another look only with a rule that keeps small inputs on one thread.
 
+## F-304 two everyday queries slow on one core [todo, after 1.0.1] (found 2026-12-29 by notebook 2 on a free Colab machine, 3M taxi rides)
+`ORDER BY tip DESC LIMIT 10` took 46 to 97 ms (DuckDB 7 to 13, Polars 16) and `GROUP BY EXTRACT(HOUR FROM ts)` 128 ms (DuckDB 45).
+- [ ] both within 1.5 times DuckDB on one core, no TPC-H or random-suite query more than 5% slower
+
 ## F-303 EXISTS (SELECT * ...) names no columns [todo, after 1.0.1] (found 2026-12-29 by F-293's builder)
 On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), because the `*` inside EXISTS counts as all of them. It means none.
 - [ ] those three read only the columns their conditions name, with the same answers
