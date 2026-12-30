@@ -12,7 +12,7 @@ from capi_common import ROOT
 
 NB = ROOT / "notebooks"
 CACHE = Path.home() / ".cache" / "omxcore-learn"      # the city's files, so a test run doesn't download them
-FILES = {"taxi.parquet": "yellow_tripdata_2024-01.parquet", "zones.csv": "taxi_zone_lookup.csv"}
+FILES = {"taxi.parquet": "yellow_tripdata_2024-01.parquet", "zones.csv": "taxi_zone_lookup.csv", **{f"taxi_{m:02}.parquet": f"yellow_tripdata_2024-{m:02}.parquet" for m in range(1, 7)}}
 NAMES = sorted(p.stem for p in (NB / "src").glob("*.py"))
 
 
@@ -75,3 +75,20 @@ def test_lesson_2(tmp_path):
     loop, omx, one, every, core1, cores = map(float, _output(said, "MS ").split()[1:])
     assert loop > 5 * omx and every > 2 * one and core1 > cores
     assert "TABLE (6, 4) True" in _output(said, "TABLE")
+
+
+def test_lesson_3(tmp_path):
+    """The GPU answers the four questions and the hard one faster than the CPU, and does not win on 1,000 rows."""
+    import omxcore
+    if not omxcore.gpu_available():
+        pytest.skip("no GPU here")
+    n, said, charts = _run("03_meet_the_gpu", tmp_path, ("print('SMALL', small_cpu, small_gpu)", "print('GAP', *(table['omxcore on the CPU'] - table['omxcore on the GPU']))", "print('AUTO', db.sql(hard).device, db.sql(small).device)"))
+    assert n < 20 and charts == 1
+    times = [int(x) for x in re.findall(r"(\d+) times faster", _output(said, "times faster"))]
+    assert len(times) == 4 and min(times) >= 1
+    small_cpu, small_gpu = map(float, _output(said, "SMALL").split()[1:])
+    assert small_cpu < small_gpu
+    assert "Adding up floats: device: CPU" in _output(said, "Adding up floats")
+    one, three, six = map(float, _output(said, "GAP").split()[1:])
+    assert min(one, three, six) > 0 and one < six                                      # the more rides, the wider the gap (ends only: a busy machine shuffles the middle)
+    assert "AUTO gpu cpu" in _output(said, "AUTO")
