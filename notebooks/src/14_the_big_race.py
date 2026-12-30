@@ -147,6 +147,7 @@ large.plot.barh(title="9.5 million rides: milliseconds, shorter is faster", logx
 # When we ran it on Colab's free T4 machine:
 #
 # - **Small table:** pandas, Polars and omxcore's CPU side share the wins. The GPU wins nothing.
+# - **Medium table:** the GPU wins three. pandas is quickest at the total of one column, omxcore's CPU side at the ten biggest tips.
 # - **Large table:** the GPU wins four of the five. DuckDB is quickest at the ten biggest tips.
 # - **Large table, without the GPU:** DuckDB is quickest at three questions, Polars at one, omxcore at one.
 #
