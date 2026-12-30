@@ -2871,6 +2871,7 @@ On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), be
 - [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
 - [ ] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering
 
-## F-298 release 1.0.1 [doing: version set, Linux green (8,930 Python tests, 70 Mojo programs), lessons 1 to 3 run on Colab with the wheel; left: the Mac, then the owner's yes]
+## F-298 release 1.0.1 [doing: version set, Linux green (8,930 Python tests, 70 Mojo programs), lessons 1 to 3 run on Colab with the wheel, no regressions on the M4 Mac; left: the owner's yes]
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main
+- M4 Mac, 1.0.1 against 1.0.0 (each built and run with the project's scripts): Python has no failure 1.0.0 does not have, once the F-299 tests allow for macOS's `pow` and for a query the Apple GPU leaves to the CPU. Mojo: 63 ok, 7 fail, the same 7 on 1.0.0: `test_gpu_oom`, `test_gpu_scan` (Apple's shader compiler, F-291), `test_gpu` ("many groups": asked for the GPU, ran on the CPU), `test_jobs`, `test_lerobot_waves`, `test_parquet_fd`, `test_robot_trust` (reads `/proc`). `test_sql_gpu` expected hashed groups and fused joins on the CPU, which Apple runs on the GPU since f438b29b: fixed, its rows equal the CPU's.
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel

@@ -224,3 +224,4 @@ Claude reads this at the start of each session. -->
 - 2026-12-29 · `common_type` changed a NULL's type in place, and an alias elsewhere read that same node: the binder makes a new node when a type changes (`retyped`, F-300 review).
 - 2026-12-29 · A check that guards "who may read a column" belongs where the slots are read (`refuse_unreadable`), not in the binder: three executors read columns without it (F-293 review).
 - 2026-12-29 · The PC stopped dead twice under full suites. Run them in small pieces, one after another, each result saved to disk (~/.cache/omxcore-suite/run.sh), with power and temperature logged.
+- 2026-12-29 · On a Mac, build a Mojo test with `scripts/mojo_test.sh`, never a bare `mojo build`: without `--target-accelerator metal:1` every GPU test dies in Apple's shader compiler, which looks like F-291 and hides the real failure. Two versions failing with the same message prove nothing until each was built the right way.
