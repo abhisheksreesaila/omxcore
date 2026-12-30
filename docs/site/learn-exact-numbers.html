@@ -66,7 +66,7 @@ print(r.fetchall()[0][0])
 
   <h2>Why this matters on a graphics card</h2>
   <p>A GPU adds with thousands of workers at once, and nobody controls who finishes first. With floats, the last digits could change from one run to the next. With decimals the order doesn’t matter.</p>
-  <p>So omxcore uses the GPU for whole numbers and decimals, and keeps floats on the CPU, where it always adds them in the same order. The result’s <code>notes</code> tell you when that happened.</p>
+  <p>So omxcore uses the GPU for whole numbers and decimals, and keeps floats on the CPU, where it always adds them in the same order. Every result carries a short report, <code>r.notes</code>, that says which chip ran it and why.</p>
   <p>If your money is stored as floats, turn it into decimals with <code>CAST(fare AS DECIMAL(10, 2))</code>: up to ten digits, two of them after the point.</p>
 
   <h2>When floats are the right choice</h2>

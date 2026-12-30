@@ -24,9 +24,12 @@ def test_pages_show_the_files_and_link_the_lessons():
         for src, body in re.findall(r'<pre class="[^"]*" data-src="([^"]+)">(.*?)</pre>', text, re.S):
             assert html.unescape(re.sub(r"<[^>]+>", "", body)) == (ROOT / src).read_text(), (page, src)
             shown += 1
-        for lesson in re.findall(r"colab\.research\.google\.com/github/abhisheksreesaila/omxcore/blob/main/(notebooks/\w+\.ipynb)", text):
-            assert (ROOT / lesson).is_file(), lesson
     assert shown == 4
+    links = [u for p in [*(SITE / page for page in PAGES), ROOT / "README.md"] for u in re.findall(r"https://colab\.research[^\s\")]+", p.read_text())]
+    assert len(links) == 9
+    for u in links:
+        repo = "https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/"
+        assert u.startswith(repo) and (ROOT / u.removeprefix(repo)).is_file(), u
     first = (SITE / PAGES[0]).read_text()
     lessons = re.findall(r"blob/main/(notebooks/\w+\.ipynb)", first)
     assert lessons == sorted(str(p.relative_to(ROOT)) for p in (ROOT / "notebooks").glob("*.ipynb"))      # all of them, in order

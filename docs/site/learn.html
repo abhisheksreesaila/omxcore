@@ -31,16 +31,16 @@
   <div class="read"><b>How a lesson works</b>It opens in Google Colab, a page of text and boxes of code. Sign in with a free Google account, then press the ▶ beside each box, from top to bottom. Google first warns that the page isn’t its own: choose “Run anyway”. Nothing you change can break it.</div>
 
   <ol class="steps">
-  <li class="first"><span class="no" aria-hidden="true">1</span><div><h3>Start here</h3><p>Ask five rows a question, then ask three million rides the same kind of question. You’ll read your first SQL and see what omxcore did to answer it.</p><p class="meta">5 minutes · any computer with a browser · a free Google account</p></div>
+  <li class="first"><span class="no" aria-hidden="true">1</span><div><h2>Start here</h2><p>Ask five rows a question, then ask three million rides the same kind of question. You’ll read your first SQL and see what omxcore did to answer it.</p><p class="meta">5 minutes · any computer with a browser · a free Google account</p></div>
     <div class="go"><a data-press class="btn fill" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/01_start_here.ipynb">Start in Colab</a><a href="learn-query-engine.html">What is a query engine?</a></div></li>
-  <li><span class="no" aria-hidden="true">2</span><div><h3>Why is it fast?</h3><p>Find the two tricks behind every fast tool like this one. Then race omxcore against pandas, Polars and DuckDB. It doesn’t win them all.</p><p class="meta">8 minutes · any computer with a browser</p></div>
+  <li><span class="no" aria-hidden="true">2</span><div><h2>Why is it fast?</h2><p>Find the three tricks behind every fast tool like this one. Then race omxcore against pandas, Polars and DuckDB, three popular tools for the same job. It doesn’t win them all.</p><p class="meta">8 minutes · any computer with a browser</p></div>
     <div class="go"><a data-press class="btn" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/02_why_is_it_fast.ipynb">Open in Colab</a><a href="learn-columns.html">Why columns?</a></div></li>
-  <li><span class="no" aria-hidden="true">3</span><div><h3>Meet the GPU</h3><p>Give the same questions to a graphics card. See where it helps, where it doesn’t, and what happens as the data grows to 20 million rides.</p><p class="meta">8 minutes · pick the free T4 GPU in Colab’s menu</p></div>
+  <li><span class="no" aria-hidden="true">3</span><div><h2>Meet the GPU</h2><p>Give the same questions to a graphics card. See where it helps, where it doesn’t, and what happens as the data grows to 20 million rides.</p><p class="meta">8 minutes · a free GPU from Google; the lesson shows how to switch it on</p></div>
     <div class="go"><a data-press class="btn" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/03_meet_the_gpu.ipynb">Open in Colab</a><a href="learn-exact-numbers.html">Why exact numbers?</a></div></li>
   </ol>
 
   <h2>What lesson 3 builds up to</h2>
-  <p>One question, “how many rides and how much money for every route?”, asked of 20 million rides on the graphics card Google lends you for free.</p>
+  <p>One question, “how many rides and how much money for every route?”, asked of 20 million rides on a free Colab machine: twice on its ordinary chip, the CPU, then on the graphics card Google lends you. DuckDB is a popular, very quick free tool for questions like this.</p>
   <figure class="bars" role="img" aria-label="DuckDB 561 milliseconds, omxcore on the CPU 291 milliseconds, omxcore on the GPU 69 milliseconds">
     <div><span>DuckDB</span><i style="width:100%;background:var(--dk)"></i><b>561 ms</b></div>
     <div><span>omxcore, CPU</span><i style="width:51.9%;background:var(--d-cpu)"></i><b>291 ms</b></div>

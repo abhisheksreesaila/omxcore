@@ -43,7 +43,8 @@
   <div class="card codecard"><div class="card-h"><b>question.py</b></div>
     <pre class="code" data-src="examples/learn/question.py">import omxcore
 
-open("rides.csv", "w").write("""paid_by,miles,total
+with open("rides.csv", "w") as f:
+    f.write("""paid_by,miles,total
 card,1.2,14.40
 cash,0.4,8.00
 card,3.0,24.50
@@ -55,7 +56,8 @@ r = omxcore.sql("""
     SELECT paid_by, SUM(total) AS money
     FROM 'rides.csv'
     WHERE miles &gt;= 1
-    GROUP BY paid_by ORDER BY money DESC
+    GROUP BY paid_by
+    ORDER BY money DESC
 """)
 for paid_by, money in r.fetchall():
     print(paid_by, money)
@@ -63,7 +65,7 @@ for paid_by, money in r.fetchall():
     <pre class="code out" data-src="examples/learn/output/question.py.txt">card 38.90
 cash 19.00
 </pre></div>
-  <p>Nothing in the question says how to do it. That’s the point: the same five lines work on five rides or five hundred million, and the engine is free to find a quicker way.</p>
+  <p>Nothing in the question says how to do it. That’s the point: the same question works on five rides or five hundred million, and the engine is free to find a quicker way.</p>
 
   <h2>What about a spreadsheet?</h2>
   <p>A spreadsheet is lovely until the table gets big. An Excel sheet stops at 1,048,576 rows. One month of New York’s yellow taxis is nearly three million.</p>
