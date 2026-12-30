@@ -1823,7 +1823,7 @@ def _effects(op: Int) -> Int:
         return _W | _R2 | _R3 | _PURE
     if op == 15 or op == 16 or op == 17 or op == 42 or op == 43:
         return _W | _R2 | _R3                                    # integer + - * / %: an overflow sets the error flag, so they stay
-    if op == 18 or op == 32 or op == 33 or op == 34 or op == 37 or op == 47 or op == 48:
+    if op == 18 or op == 32 or op == 33 or op == 34 or op == 37 or op == 47 or op == 48 or op == 58:
         return _W | _R2 | _PURE
     if op == 19:
         return _W | _R2                                          # int to float: sets the overflow flag
@@ -2462,7 +2462,7 @@ def _reg_fields(op: Int) -> Int:
         return 15                                         # d = a ? b : c, all four are registers
     if op == OP_LOAD_CONST or op == OP_LOADI or op == OP_ISNULL or op == 56 or op == 38 or op == 1:  # OP_ICMPCOL=56, OP_CMPC=38, OP_LOAD_COL=1
         return 1
-    if op == OP_F2I or op == 19 or op == OP_NOT or op == 37 or op == 47 or op == 48:  # OP_I2F=19, OP_IN_SET=37, OP_TAB=47, OP_ISET=48
+    if op == OP_F2I or op == 19 or op == OP_NOT or op == 37 or op == 47 or op == 48 or op == 58:  # OP_I2F=19, OP_IN_SET=37, OP_TAB=47, OP_ISET=48, OP_SQRT=58
         return 3
     if op == 49:                                          # OP_FLAG: only a is a register
         return 2

@@ -10,7 +10,7 @@ DATE) and raises with the position of the offending text. Nothing here reads dat
 """
 from .table import SharedTable, ColumnKind, wide_refusal, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
 from .output import timestamp_text
-from .wide import parse_wide, wide_lo, wide_hi, wide_make, wide_text
+from .wide import parse_wide, fits_int64, wide_lo, wide_hi, wide_make, wide_text
 from .parquet import ParquetScan
 from .frame import Frame, Overlay, Formula
 from .expr import MAX_QUANTILE_BINS, N_COL, N_LIT, N_LITF, N_DIV, N_I2F, N_ADD, N_SUB, N_MUL, N_FLOORDIV, N_MOD, N_NEG, N_LEAST, N_GREATEST, N_SCALE_TO
@@ -19,7 +19,7 @@ from .sql import (SqlStatement, parse_sql, sql_error, closest, lower_ascii, X_IN
                   X_DATE, X_TIMESTAMP, X_COL, X_NEG, X_BIN, X_NOT, X_ISNULL, X_BETWEEN, X_IN, X_CALL, X_FLT, EXPLAIN_NONE, SqlExpr, SelectItem,
                   X_SUBIN, X_EXISTS, JK_INNER, JK_LEFT, JK_SEMI, JK_ANTI, JK_ANTI_NA,
                   X_CASE, X_CAST, X_LIKE, X_DISTINCT, X_INTERVAL, X_ISBOOL, X_PARAM)
-from .sqlfn import (TFn, CaseTables, parse_text, ascii_case, tf_kind, char_count, decimal_text, date_text, date_part, date_trunc_days, date_diff_days, add_months, part_code,
+from .sqlfn import (FN_ROUND, FN_FLOOR, FN_CEIL, FN_ABS, FN_SQRT, FN_EPOCH, FN_BIAS, number_fn, TFn, CaseTables, parse_text, ascii_case, tf_kind, char_count, decimal_text, date_text, date_part, date_trunc_days, date_diff_days, add_months, part_code,
                     DP_DAY, DP_EPOCH, DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND,
                     NS_PER_US, NS_PER_MS, NS_PER_SEC, NS_PER_MIN, NS_PER_HOUR, NS_PER_DAY,
                     days_to_ns_checked, timestamp_part, timestamp_trunc, timestamp_add_months, timestamp_diff, parse_timestamp_text,
@@ -274,8 +274,8 @@ comptime B_I2F = 28          # an INT or DECIMAL as a FLOAT (a = the operand, va
 comptime B_RESCALE = 17      # a times 10^value: the same number with `value` more decimal places
 comptime B_FDIV = 18         # a frame formula's `//`: floor division, x // 0 is 0 (the builder's rule, not SQL's)
 comptime B_FMOD = 19         # a frame formula's `%`: the divisor's sign, x % 0 is 0
-comptime B_LEAST = 26        # a frame formula's min(a, b)
-comptime B_GREATEST = 27     # a frame formula's max(a, b)
+comptime B_LEAST = 26        # a frame formula's min(a, b); value 1 (F-299): SQL's LEAST, which skips a NULL
+comptime B_GREATEST = 27     # a frame formula's max(a, b); value 1: SQL's GREATEST
 comptime B_CMP = 20          # value: 20 <, 21 <=, 22 >, 23 >=, 24 =, 25 <> (the kernel's own codes)
 comptime B_AND = 30
 comptime B_OR = 31
@@ -298,6 +298,7 @@ comptime B_TFN = 60          # a function of a TEXT value and constants (`items`
 comptime B_CONCAT = 61       # a || b over TEXT; value 1: concat() (a NULL reads as '')
 comptime B_WLIT = 63         # F-192: a number past int64 (a scalar subquery's total, a literal of up to 38 digits): value = its lower 64 bits, `hi` the upper 64, kind INT or DECIMAL. Only the stage after aggregation reads it (post.mojo)
 comptime B_QBIN = 62         # F-177 quantile_bin(a, n): INT 1 .. n; value: n; items: the n - 1 edge literals (the executor fills them from an exact pass: `b` is -1 until then, -2 while it does)
+comptime B_FN = 64            # F-299: ROUND, FLOOR, CEIL, ABS, SQRT of a, the seconds of a - b: value = FN_* and its digits (sqlfn.mojo)
 comptime DERIVED_BASE = 1 << 20      # a `src` from here on names the dictionary of node (src - DERIVED_BASE) of the pool it is in
 
 comptime C_LT = 20
@@ -566,6 +567,15 @@ def _is_numeric(kind: Int) -> Bool:
 def _is_num(kind: Int) -> Bool:
     """A number the arithmetic takes: INT, DECIMAL or FLOAT."""
     return kind == INT.value or kind == DECIMAL.value or kind == FLOAT.value
+
+
+def reads_floats(pool: List[BExpr], x: BExpr) -> Bool:
+    """Whether the node reads its operands `a` and `b` as FLOATs: after aggregation the binder leaves an INT or DECIMAL operand of these unconverted."""
+    if x.op == B_DIV:
+        return True
+    if x.op == B_CMP:
+        return pool[x.a].kind == FLOAT.value or pool[x.b].kind == FLOAT.value
+    return x.kind == FLOAT.value and (x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_FN or x.op == B_LEAST or x.op == B_GREATEST)
 
 
 def decimal_to_float(v: Int64, scale: Int) -> Float64:
@@ -1539,6 +1549,8 @@ struct _Binder(Movable):
         if x.op == B_NULL or y.op == B_NULL:
             var other = y.copy() if x.op == B_NULL else x.copy()
             return self.mk(B_NULL, other.kind, other.scale, -1, -1, 0, "", ast)
+        if op == "-" and (x.kind == TIMESTAMP.value or y.kind == TIMESTAMP.value) and (x.kind == DATE.value or x.kind == y.kind or y.kind == DATE.value):
+            raise self.err(ast, "the difference of two timestamps is an INTERVAL, which is not a type here: write EXTRACT(EPOCH FROM a - b) for its seconds or DATE_DIFF('minute', b, a)")
         # DATE arithmetic: date +- days, date - date
         if x.kind == DATE.value or y.kind == DATE.value:
             if op == "-" and x.kind == DATE.value and y.kind == DATE.value:
@@ -1576,18 +1588,19 @@ struct _Binder(Movable):
             return self.mk(B_IDIV, INT.value, 0, a, b, 0, "", ast)
         if op == "*":
             var scale = x.scale + y.scale
+            var kind = DECIMAL.value if x.kind == DECIMAL.value or y.kind == DECIMAL.value else INT.value       # (a DECIMAL of 0 places stays one: ROUND(d) * 2)
             if scale > 18:
                 raise self.err(ast, "the product has " + String(scale) + " decimal places; the most a value can hold is 18")
             if x.op == B_LIT and y.op == B_LIT:
                 var v = x.value * y.value
                 if (x.value != 0 and v // x.value != y.value) or (x.value == -1 and y.value == Int64.MIN):
                     raise self.err(ast, "the product passes the int64 range")
-                return self.mk(B_LIT, DECIMAL.value if scale > 0 else INT.value, scale, -1, -1, v, "", ast)
-            return self.mk(B_MUL, DECIMAL.value if scale > 0 else INT.value, scale, a, b, 0, "", ast)
+                return self.mk(B_LIT, kind, scale, -1, -1, v, "", ast)
+            return self.mk(B_MUL, kind, scale, a, b, 0, "", ast)
+        var kind = DECIMAL.value if x.kind == DECIMAL.value or y.kind == DECIMAL.value else INT.value
         self.align(a, b, ast)
         x = self.at(a)
         y = self.at(b)
-        var kind = DECIMAL.value if x.scale > 0 else INT.value
         if op == "%":
             return self.mk(B_IMOD, kind, x.scale, a, b, 0, "", ast)
         if x.op == B_LIT and y.op == B_LIT:
@@ -1731,6 +1744,7 @@ struct _Binder(Movable):
         var any_real = False
         var any_double = False
         var max_scale = 0
+        var num_kind = INT.value
         var any_value = False
         var all_str = True
         for id in ids:
@@ -1749,6 +1763,8 @@ struct _Binder(Movable):
                     any_double = True
             elif x.kind == INT.value or x.kind == DECIMAL.value:
                 has_num = True
+                if x.kind == DECIMAL.value:
+                    num_kind = DECIMAL.value
                 max_scale = max(max_scale, x.scale)
             elif x.kind == DATE.value:
                 has_date = True
@@ -1801,10 +1817,10 @@ struct _Binder(Movable):
             for k in range(len(ids)):
                 var x = self.at(ids[k])
                 if x.op == B_NULL:
-                    self.retype(ids[k], DECIMAL.value if max_scale > 0 else INT.value, max_scale)
+                    self.retype(ids[k], num_kind, max_scale)
                 else:
                     ids[k] = self.rescale(ids[k], max_scale, ast)
-            return (DECIMAL.value if max_scale > 0 else INT.value, max_scale)
+            return (num_kind, max_scale)
         if has_ts:
             var sc = TS_UTC if ts_utc else 0
             for k in range(len(ids)):
@@ -2230,7 +2246,36 @@ struct _Binder(Movable):
             raise self.err(arg, "`" + name + "` is not a date part " + what + " takes (" + allowed.replace(" ", ", ") + ")")
         return code
 
+    def seconds_between(mut self, ast: Int, diff: Int) raises -> Int:
+        """F-299: EXTRACT(EPOCH FROM a - b) where a or b is a TIMESTAMP; -1 when `diff` is not such a difference."""
+        ref x = self.st.exprs[diff]
+        if x.kind != X_BIN or x.text != "-":
+            return -1
+        var left = x.a
+        var right = x.b
+        if self.st.exprs[left].kind == X_INTERVAL or self.st.exprs[right].kind == X_INTERVAL:
+            return -1
+        var a = self.value(left)
+        var b = self.value(right)
+        var ka = self.at(a).kind
+        var kb = self.at(b).kind
+        if ka != TIMESTAMP.value and kb != TIMESTAMP.value:
+            return -1
+        if self.at(a).op == B_NULL or self.at(b).op == B_NULL:
+            return self.null_of(FLOAT.value, 0, ast)
+        if ka == DATE.value:
+            a = self.date_as_timestamp(a, 0, left)
+        elif kb == DATE.value:
+            b = self.date_as_timestamp(b, 0, right)
+        elif ka != kb:
+            return -1
+        return self.mk(B_FN, FLOAT.value, 0, a, b, FN_EPOCH, "", ast)
+
     def date_part_expr(mut self, ast: Int, part: Int, date_arg: Int, what: String) raises -> Int:
+        if part == DP_EPOCH:
+            var seconds = self.seconds_between(ast, date_arg)
+            if seconds >= 0:
+                return seconds
         var d = self.date_operand(date_arg, what)
         var dx = self.at(d)
         if dx.op == B_NULL:
@@ -2253,6 +2298,72 @@ struct _Binder(Movable):
             return self.lit_int(date_part(Int(dx.value), part), ast)
         return self.mk(B_DATEPART, INT.value, 0, d, -1, Int64(part), "", ast)
 
+    # -- numbers (F-299)
+    def number_call(mut self, ast: Int, code: Int) raises -> Int:
+        """ROUND, FLOOR, CEIL, ABS, SQRT with DuckDB's types: a DECIMAL keeps to decimals (ROUND's places are its scale), FLOOR and CEIL of an INT and every SQRT
+        are DOUBLEs, the rest keep their argument's type."""
+        var x = self.st.exprs[ast].copy()
+        var name = x.text.lower() + "()"
+        var n = len(x.items)
+        if code == FN_ROUND and n != 1 and n != 2:
+            raise self.err(ast, "round() takes a number and the decimal places to keep, found " + String(n) + " arguments")
+        if code != FN_ROUND and n != 1:
+            raise self.err(ast, name + " takes one number, found " + String(n) + " arguments")
+        var a = self.value(x.items[0])
+        var ax = self.at(a)
+        var as_double = code == FN_SQRT or (ax.kind == INT.value and (code == FN_FLOOR or code == FN_CEIL))
+        if ax.kind != K_NULL and not _is_num(ax.kind):
+            raise self.err(x.items[0], name + " needs a number, found " + kind_name(ax.kind, ax.scale))
+        var places = 0
+        var no_places = False
+        if n == 2:
+            var px = self.at(self.value(x.items[1]))
+            no_places = px.op == B_NULL
+            if not no_places and (px.op != B_LIT or px.kind != INT.value):
+                raise self.err(x.items[1], "the decimal places of round() must be a whole number constant")
+            places = max(-FN_BIAS, min(FN_BIAS, Int(px.value)))
+        if ax.op == B_NULL or no_places:
+            if as_double or (ax.kind == K_NULL and (code == FN_FLOOR or code == FN_CEIL)):
+                return self.null_of(FLOAT.value, 0, ast)
+            return self.null_of(INT.value if ax.kind == K_NULL else ax.kind, 0 if ax.kind == K_NULL else ax.scale, ast)
+        if as_double:
+            return self.mk(B_FN, FLOAT.value, 0, self.to_float(a, ast), -1, Int64(code), "", ast)
+        if ax.kind == FLOAT.value:
+            return self.mk(B_FN, FLOAT.value, ax.scale, a, -1, Int64(code | (places + FN_BIAS) << 8), "", ast)
+        var value = code
+        var scale = ax.scale
+        if code != FN_ABS:
+            if places >= scale:                                       # nothing to drop
+                return a
+            value |= min(scale - places, 20) << 8 | min(max(-places, 0), 20) << 16
+            scale = max(places, 0)
+        if ax.op == B_LIT and (value >> 8) & 0xFF <= 18:
+            var r = number_fn(value, Int128(ax.value))
+            if fits_int64(r):
+                return self.mk(B_LIT, ax.kind, scale, -1, -1, Int64(r), "", ast)
+        return self.mk(B_FN, ax.kind, scale, a, -1, Int64(value), "", ast)
+
+    def pick_call(mut self, ast: Int, op: Int) raises -> Int:
+        """GREATEST and LEAST: a NULL is skipped, NaN is above every number, of two equal values the first."""
+        var x = self.st.exprs[ast].copy()
+        var name = x.text.lower() + "()"
+        if len(x.items) == 0:
+            raise self.err(ast, name + " needs at least one argument")
+        var ids = List[Int]()
+        for it in x.items:
+            ids.append(self.value(it))
+        if len(ids) == 1 and self.at(ids[0]).op == B_NULL:
+            return ids[0]
+        var t = self.common_type(ids, ast, name)
+        if t[0] == TEXT.value or t[0] == BOOL.value:
+            raise self.err(ast, name + " of " + kind_name(t[0], t[1]) + " is not supported: it takes numbers, dates and timestamps")
+        var acc = -1
+        for id in ids:
+            if self.at(id).op == B_NULL:
+                continue
+            acc = id if acc < 0 else self.mk(op, t[0], t[1], acc, id, 1, "", ast)
+        return acc
+
     def scalar_call(mut self, ast: Int) raises -> Int:
         var x = self.st.exprs[ast].copy()
         var name = x.text
@@ -2271,6 +2382,18 @@ struct _Binder(Movable):
             return self.coalesce_expr(ast)
         if name == "NULLIF":
             return self.nullif_expr(ast)
+        if name == "ROUND":
+            return self.number_call(ast, FN_ROUND)
+        if name == "FLOOR":
+            return self.number_call(ast, FN_FLOOR)
+        if name == "CEIL" or name == "CEILING":
+            return self.number_call(ast, FN_CEIL)
+        if name == "ABS":
+            return self.number_call(ast, FN_ABS)
+        if name == "SQRT":
+            return self.number_call(ast, FN_SQRT)
+        if name == "GREATEST" or name == "LEAST":
+            return self.pick_call(ast, B_GREATEST if name == "GREATEST" else B_LEAST)
         if name == "LOWER" or name == "LCASE":
             return self.text_function(ast, TF_LOWER, 0, 0, 0, "lower")
         if name == "UPPER" or name == "UCASE":
@@ -2759,7 +2882,7 @@ def _aggregate_names() -> List[String]:
 
 
 def _scalar_names() -> List[String]:
-    return ["coalesce", "ifnull", "nvl", "nullif", "lower", "upper", "trim", "ltrim", "rtrim", "substr", "substring", "length", "starts_with", "ends_with", "contains",
+    return ["coalesce", "ifnull", "nvl", "nullif", "round", "floor", "ceil", "ceiling", "abs", "sqrt", "greatest", "least", "lower", "upper", "trim", "ltrim", "rtrim", "substr", "substring", "length", "starts_with", "ends_with", "contains",
             "strpos", "instr", "left", "right", "reverse", "replace", "concat", "extract", "date_part", "year", "month", "day", "hour", "minute", "second", "quarter", "dayofweek", "isodow",
             "dayofyear", "date_trunc", "datediff", "date_diff", "week", "weekofyear", "isoyear", "quantile_bin",
             "array_extract", "array_length", "vector_dim", "list_avg", "list_mean", "list_min", "list_max", "list_sum"]
