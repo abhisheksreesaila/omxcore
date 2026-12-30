@@ -2882,7 +2882,7 @@ Touches: mojo/omxcore/csv.mojo (its header says so: "YYYY-MM-DD, or an ISO times
 `pl.from_arrow(result)` picks `__arrow_c_array__` in Polars 2.2 and returns one struct column. `pl.DataFrame(result)` is right in 1.34 and 2.2.
 - [ ] `to_polars()` is a DataFrame with the result's columns in both; the docs' `to_polars()` examples unchanged
 
-## F-307 lessons 4 to 14 [doing] (owner, 2026-12-30: "atleast 10 notebooks 10-15"; goal: docs/goals/lessons/GOAL.md)
+## F-307 lessons 4 to 14 [built 2026-12-30 on `lessons-2`: checks, two outside reads and Colab runs done; blocked: the owner's yes to push `main` and publish the Learn page] (owner, 2026-12-30: "atleast 10 notebooks 10-15"; goal: docs/goals/lessons/GOAL.md)
 
 ## F-298 release 1.0.1 [done 2026-12-30: on PyPI, tag v1.0.1, GitHub release; a clean install from PyPI runs the first example; stable f3908df]
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main

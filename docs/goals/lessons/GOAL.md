@@ -1,6 +1,6 @@
 # Goal: small, educational notebooks for everything omxcore does
 
-Status: running since 2026-12-30 · Mode: autopilot (the owner is asleep) · Branch `lessons-2`, worktree `~/Projects/mxframe.worktrees/lessons-2`
+Status: ready to push (2026-12-30; report.md) · Mode: autopilot (the owner is asleep) · Branch `lessons-2`, worktree `~/Projects/mxframe.worktrees/lessons-2`
 
 ## North star (the owner's words)
 "We need at least notebook[s], very small, but educational notebooks. Basic usage, SQL operations, performance (vs pandas, vs Polars, vs DuckDB), auto mode,

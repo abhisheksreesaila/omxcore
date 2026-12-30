@@ -11,3 +11,4 @@
 - 2026-12-30 · Colab answered HTTP 503 for CPU machines after three lessons; retried with pauses.
 - 2026-12-30 · Second read of 4 to 10: 7 and 8 pass; nine wording points on the others, all true (two tested against the engine: `EXPLAIN` runs `WITH` steps; `left_at - arrived` is refused) and taken.
 - 2026-12-30 · Second read of 11 to 14: 12 passes, the race is called fair in all three tools; five points on the others taken. Tested: a pinned scan too big for the GPU runs on the CPU, even with `device="gpu"` (a table in memory goes in slices).
+- 2026-12-30 · Last Colab runs with PyPI's 1.0.1: 4, 5, 6, 10, 11 on CPU machines, 7, 8, 9 on a T4 machine (no CPU machine was free; those three never name the chip), 12, 13, 14 on a T4. All 14 pass the check.
