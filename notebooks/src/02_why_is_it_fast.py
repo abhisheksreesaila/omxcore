@@ -188,7 +188,7 @@ table.style.format("{:.1f}").highlight_min(axis=1, color="#9fe0c4")
 #
 # Look at who is marked in each row. When we ran this on a free Colab machine, DuckDB won three rows, Polars two and omxcore one. They all use the three ideas, and different questions suit different tools: DuckDB was far ahead on the ten biggest tips and on the hours of the day. If yours came out differently from a friend's, that's normal: it depends on the chip and on who else is using it.
 #
-# So why another tool? Because omxcore was built for a fourth idea, one that this race leaves out: **handing the whole question to a graphics chip**, with thousands of small workers instead of two or eight. That's lesson 3.
+# So why another tool? Because omxcore was built for a fourth idea, one that this race leaves out: **handing the whole question to a graphics chip**, with thousands of small workers instead of a handful. That's lesson 3.
 #
 # ## What you learned
 #

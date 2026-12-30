@@ -9,7 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [1.0.1] · 2026-12-30
 
-Colab's free GPU works, files are read by the column, and wrong numbers after some GROUP BY queries are fixed: upgrade from 1.0.0.
+Colab's free GPU works, files are read by the column, and wrong numbers in some queries with totals are fixed (F-300 below): upgrade from 1.0.0.
 
 ### Added
 - **ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, LEAST in SQL, and `EXTRACT(EPOCH FROM a - b)` for the seconds between two timestamps (F-299).** DuckDB's
@@ -23,9 +23,10 @@ Colab's free GPU works, files are read by the column, and wrong numbers after so
   AV1 video: decoder "auto" then uses a CPU decoder plugin.
 
 ### Fixed
-- **Wrong numbers after GROUP BY (F-300).** A `CASE`, `COALESCE` or `IS DISTINCT FROM` over aggregates that mixed a whole number or DECIMAL with a DOUBLE could
-  return nonsense: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3, and `CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END` was wrong too. 1.0.0 has
-  this. Run such queries again.
+- **Wrong numbers when an expression mixed whole-number and decimal-point totals (F-300).** In a query with `SUM`, `AVG`, `COUNT` and the like, with or without
+  `GROUP BY`, a `CASE`, `COALESCE`, `IFNULL` or `IS DISTINCT FROM` that mixed an INT or DECIMAL with a DOUBLE or REAL could return nonsense, in the select list,
+  `HAVING` or `ORDER BY`: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3, and `CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END` was wrong too.
+  1.0.0 has this: run such queries again.
 
 ## [1.0.0] · 2026-12-27
 

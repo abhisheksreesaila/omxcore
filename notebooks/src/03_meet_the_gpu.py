@@ -20,7 +20,7 @@ else:
 # %% [markdown]
 # ## What is a GPU?
 #
-# A CPU has a few very clever workers. A free Colab machine has two. A GPU has **thousands of simple ones**. It was made to colour millions of dots on a screen at once, and it turns out that adding up millions of taxi fares is much the same kind of job.
+# A CPU has a few very clever workers. Even a big one has a few dozen. A GPU has **thousands of simple ones**. It was made to colour millions of dots on a screen at once, and it turns out that adding up millions of taxi fares is much the same kind of job.
 #
 # Two things to know before we start:
 #
