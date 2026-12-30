@@ -43,7 +43,7 @@ from .kernels.pipeline_gpu import run_pipeline_gpu, _choose_mode, scratch_rows, 
 from .metal_jit import metal_jit_available, metal_jit_supported, run_metal_jit_agg
 from .cuda_jit import (cuda_jit_available, cuda_jit_supported, run_cuda_jit_agg, CUDA_JIT_BLOCK_DIM, CUDA_JIT_RPT)
 from max.gpu.host import DeviceContext, DeviceBuffer
-from .gpu import (DeviceTable, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanContext, _scan_context, _stage_load, _stage_range, _stage_data, _stage_valid,
+from .gpu import (DeviceTable, _old_note, HAS_GPU, NO_GPU_MESSAGE, gpu_available, _ScanContext, _scan_context, _stage_load, _stage_range, _stage_data, _stage_valid,
                   _pinned_prepare, _res_open, _res_begin, _res_resident, _res_stage, gpu_budget, gpu_capacity, gpu_free_bytes, human_bytes, gpu_fail_piece, INJECTED_OOM, GPU_RETRY_FACTOR_PERCENT)
 from .holistic import (HolStates, HolSpec, HolResult, window_blocks, heap_offer, float_key, A_DISTINCT, A_PCT, A_TOPK, A_MEDIAN,
                        A_VAR_POP, A_VAR_SAMP, A_STDDEV_POP, A_STDDEV_SAMP, A_QEDGE, is_spread, spread_needs)
@@ -3820,7 +3820,7 @@ def _compute_scan(scan: ParquetScan, nodes: List[PlanNode], device: Int, orig: L
         comptime if not HAS_GPU:
             raise Error("device GPU: " + NO_GPU_MESSAGE)
         if not gpu_available():
-            raise Error("device GPU: no GPU found")
+            raise Error("device GPU: no GPU found" + _old_note())
         if shape.mat:
             raise Error("device GPU: count_distinct / percentile / top_k run on the CPU")
         if shape.has_float:

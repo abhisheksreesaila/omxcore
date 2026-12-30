@@ -21,7 +21,7 @@ from .sql import (SqlStatement, SqlExpr, SelectItem, OrderItem, sql_error, lower
 from .bind import Catalog, SqlSource, SRC_TABLE, SRC_FRAME, SRC_SCAN, bind_statement, parse_number, DOT_REFUSAL
 from .planner import Planner, PlannerOptions, RulePlanner, commas
 from .query import CPU, GPU, AUTO
-from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable
+from .gpu import HAS_GPU, NO_GPU_MESSAGE, gpu_available, DeviceTable, _old_note
 from .vector import (Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, search_host, search_host_group_mean, search_device,
                      search_device_grouped, search_device_group_mean, search_device_group_mean_host_groups, upload_vectors, check_query)
 from .vgroups import GroupLayout
@@ -469,7 +469,7 @@ def _device_for(t: SharedTable, vcol: Int, opts: PlannerOptions) raises -> Tuple
         return (CPU, "CPU (asked)")
     if opts.device == GPU:
         if not gpu_available():
-            raise Error(NO_GPU_MESSAGE if not HAS_GPU else "device GPU: no GPU found")
+            raise Error(NO_GPU_MESSAGE if not HAS_GPU else "device GPU: no GPU found" + _old_note())
         return (GPU, "the attached DeviceTable's vectors" if attached else "vectors uploaded for this query (attach a DeviceTable to keep them on the GPU)")
     if attached and gpu_available():
         return (GPU, "AUTO: the attached DeviceTable's vectors")

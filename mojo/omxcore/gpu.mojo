@@ -38,6 +38,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
 from .table import Table, SharedTable, FLOAT, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_F64, COL_DT_U8, col_elem_bytes
 from .parquet import ParquetScan
 from .vgroups import GroupLayout
+from .gpu_age import gpu_too_old, no_gpu_why
 from .kernels._fpenv import par_n, core_count
 from .metal_jit import metal_jit_available, metal_jit_pin_buffers, metal_jit_unpin_buffers
 
@@ -48,14 +49,20 @@ comptime NO_GPU_MESSAGE = "no GPU on this build"
 
 def gpu_available() -> Bool:
     """Is there a GPU omxcore can use? (Creating a DeviceContext with none present crashes: ask first.) Always False
-    on a build without GPU code."""
+    on a build without GPU code, and for an NVIDIA GPU older than the kernels are built for (F-292)."""
     comptime if HAS_GPU:
         try:
-            return DeviceContext.number_of_devices() > 0
+            return DeviceContext.number_of_devices() > 0 and gpu_too_old().byte_length() == 0
         except:
             return False
     else:
         return False
+
+
+def _old_note() -> String:
+    """": <why>" when there is a GPU and it is too old, for an error that starts with "no GPU found"."""
+    var why = gpu_too_old()
+    return ": " + why if why.byte_length() > 0 else String()
 
 
 def gpu_device() -> String:
@@ -638,7 +645,7 @@ struct DeviceTable(ImplicitlyCopyable):
         """Uploads `table` to the default GPU (device 0)."""
         comptime if HAS_GPU:
             if not gpu_available():
-                raise Error("DeviceTable: no GPU found")
+                raise Error("DeviceTable: no GPU found" + _old_note())
             self = Self(table, DeviceContext(), compact)
         else:
             raise Error(NO_GPU_MESSAGE)
@@ -803,7 +810,7 @@ struct DeviceTable(ImplicitlyCopyable):
         without materializing the full host table."""
         comptime if HAS_GPU:
             if not gpu_available():
-                raise Error("DeviceTable: no GPU found")
+                raise Error("DeviceTable: no GPU found" + _old_note())
             self = Self(scan, DeviceContext(), compact)
         else:
             raise Error(NO_GPU_MESSAGE)
