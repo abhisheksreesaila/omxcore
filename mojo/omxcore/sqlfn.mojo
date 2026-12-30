@@ -9,6 +9,48 @@ from .csv import days_from_civil, _days_in_month, parse_float_text, F_OK, F_RANG
 from .output import timestamp_text
 from .table import TEXT, INT, DECIMAL, DATE, BOOL, FLOAT, F32_COLUMN, TIMESTAMP
 from .unicase import LOWER_RUNS, UPPER_RUNS
+from .wide import magnitude, divmod_small
+
+# ── numbers (F-299) ──────────────────────────────────────────────────────────────────────────────────
+# What a B_FN node computes. Its `value` is the code, and above it: for whole numbers and decimals `down` << 8 | `up` << 16 (the decimal digits it drops, then
+# the zeros it puts back: ROUND(DECIMAL(_, 2), -1) is 3 and 1); for ROUND of a FLOAT the decimal places + FN_BIAS, << 8.
+comptime FN_ROUND = 0
+comptime FN_FLOOR = 1
+comptime FN_CEIL = 2
+comptime FN_ABS = 3
+comptime FN_SQRT = 4
+comptime FN_EPOCH = 5            # two timestamps a, b: the seconds of a - b (a DOUBLE)
+comptime FN_BIAS = 400
+
+
+def number_fn(value: Int, v: Int128) -> Int128:
+    """ROUND (halves away from zero), FLOOR, CEIL or ABS of the integer `v` a number is stored as. `down` is at most 18."""
+    var code = value & 0xFF
+    var m = magnitude(v)
+    if code == FN_ABS:
+        return Int128(m)
+    var neg = v < Int128(0)
+    var p = UInt64(1)
+    for _ in range((value >> 8) & 0xFF):
+        p *= 10
+    var qr = divmod_small(m, p)
+    var q = Int128(qr[0])
+    var r = qr[1]
+    if (r >= p - r) if code == FN_ROUND else (r != 0 and neg == (code == FN_FLOOR)):
+        q += 1
+    for _ in range(value >> 16):
+        q *= 10
+    return -q if neg else q
+
+
+def power_of_ten(n: Int) raises -> Float64:
+    """pow(10, n) for n in 0 .. 308, the double DuckDB's ROUND multiplies and divides by: C's pow, which is one unit off the nearest double at 23 and 210."""
+    var f = Float64(0.0)
+    _ = parse_float_text("1e" + String(n), f)
+    if n == 23 or n == 210:
+        f = Float64(from_bits=f.to_bits() + 1)
+    return f
+
 
 # ── UTF-8 ────────────────────────────────────────────────────────────────────────────────────────────
 

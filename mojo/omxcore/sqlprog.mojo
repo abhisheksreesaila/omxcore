@@ -30,8 +30,8 @@ from .frame import _text_less, text_ranks
 from .bind import (BoundQuery, BExpr, B_WLIT, B_DIV, B_I2F, B_FDIV, B_FMOD, B_LEAST, B_GREATEST, B_COL, B_LIT, B_NULL, B_ADD, B_SUB, B_MUL,
                    B_IDIV, B_IMOD, B_NEG, B_RESCALE, B_CMP, B_AND, B_OR, B_NOT, B_ISNULL, B_IN, C_LT, C_GE, C_LE, C_GT, C_EQ,
                    C_NE, F_SUM, F_MIN, F_MAX, F_AVG, pow10_checked,
-                   B_STR, B_CASE, B_COALESCE, B_DISTINCT, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_BOOLIS, B_TFN, B_CONCAT, B_QBIN, DERIVED_BASE)
-from .sqlfn import (TFn, CaseTables, parse_text, reverse_is_exact, date_text, decimal_text, date_part, date_trunc_days, add_months, date_diff_days, TF_LOWER, TF_UPPER, TF_LIKE, TF_REVERSE, TF_SUBSTR, TF_TRIM, TF_LEFT, TF_RIGHT, TF_REPLACE, DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_EPOCH,
+                   B_STR, B_CASE, B_COALESCE, B_DISTINCT, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_BOOLIS, B_TFN, B_CONCAT, B_QBIN, B_FN, DERIVED_BASE)
+from .sqlfn import (FN_ROUND, FN_FLOOR, FN_CEIL, FN_ABS, FN_SQRT, FN_EPOCH, FN_BIAS, power_of_ten, TFn, CaseTables, parse_text, reverse_is_exact, date_text, decimal_text, date_part, date_trunc_days, add_months, date_diff_days, TF_LOWER, TF_UPPER, TF_LIKE, TF_REVERSE, TF_SUBSTR, TF_TRIM, TF_LEFT, TF_RIGHT, TF_REPLACE, DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_EPOCH,
                     DP_DECADE, DP_WEEK, DP_ISOYEAR, DP_CENTURY, DP_MILLENNIUM,
                     DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND,
                     NS_PER_US, NS_PER_MS, NS_PER_SEC, NS_PER_MIN, NS_PER_HOUR, NS_PER_DAY)
@@ -43,6 +43,7 @@ comptime OP_I2F = 19
 comptime OP_SELECT = 35
 comptime OP_IN_SET = 37
 comptime OP_FLOOR = 33
+comptime OP_SQRT = 58
 comptime OP_TAB = 47            # F-156: dst = table[a - lo] (a TEXT function's answer per dictionary word)
 comptime OP_ISET = 48           # F-156: dst = 1.0 when the int64 is in a hash set (an IN list of any length)
 comptime OP_FLAG = 49           # F-156: the error flag, set where a cast met a value it cannot convert
@@ -669,6 +670,10 @@ struct _Emitter(Movable):
             return V(a.reg, self.or_nul(a.nul, b.nul), False)
         if x.op == B_IDIV or x.op == B_IMOD:
             return self.divmod(x)
+        if x.op == B_FN:
+            return self.fn_value(x)
+        if (x.op == B_LEAST or x.op == B_GREATEST) and x.value != 0:
+            return self.pick_value(x)
         if (x.op == B_LEAST or x.op == B_GREATEST) and x.kind == FLOAT.value:         # NaN is above every number: least skips it, greatest is it
             var a = self.value(x.a)
             var b = self.value(x.b)
@@ -1585,7 +1590,9 @@ struct _Emitter(Movable):
         var one = self.const_f(1.0)
         self.ins(OP_ADD, a, f, one)
         self.ins(OP_SELECT, f, up, a, f)                         # |r| rounded
-        self.ins(OP_SUBF, a, zero, f)
+        var m1 = self.const_f(-1.0)
+        self.ins(OP_MUL, a, f, m1)                               # (times -1, not 0 - f: -0.2 rounds to -0.0)
+        self.free(m1)
         self.ins(OP_SELECT, r, neg, a, f)
         self.free(neg)
         self.free(zero)
@@ -1630,6 +1637,180 @@ struct _Emitter(Movable):
         self.free(two)
         self.free(odd)
         self.free(one)
+
+    def negate_f(mut self, r: Int) raises:
+        var m1 = self.const_f(-1.0)
+        self.ins(OP_MUL, r, r, m1)
+        self.free(m1)
+
+    def pick_value(mut self, x: BExpr) raises -> V:
+        """SQL's GREATEST and LEAST of two: b where it is beyond a, or where a is NULL; else a. NULL where both are."""
+        var a = self.value(x.a)
+        var b = self.value(x.b)
+        var beyond = self.tmp()
+        var cmp = C_LT if x.op == B_LEAST else C_GT
+        if x.kind == FLOAT.value:
+            self.ins(cmp, beyond, b.reg, a.reg, NAN_AWARE)
+        else:
+            self.ins(OP_ICMP, beyond, b.reg, a.reg, cmp)
+        if b.nul >= 0:
+            var there = self.tmp()
+            self.ins(OP_NOT, there, b.nul)
+            self.ins(OP_AND, beyond, beyond, there)
+            self.free(there)
+        if a.nul >= 0:
+            self.ins(OP_OR, beyond, beyond, a.nul)
+        self.ins(OP_SELECT, a.reg, beyond, b.reg, a.reg)
+        self.free(beyond)
+        self.free(b.reg)
+        var nul = -1
+        if a.nul >= 0 and b.nul >= 0:
+            nul = a.nul
+            self.ins(OP_AND, nul, nul, b.nul)
+        else:
+            self.free(a.nul)
+        self.free(b.nul)
+        return V(a.reg, nul, False, x.kind == FLOAT.value)
+
+    def fn_value(mut self, x: BExpr) raises -> V:
+        """F-299: a B_FN node, with DuckDB's arithmetic."""
+        var code = Int(x.value) & 0xFF
+        var v = self.value(x.a)
+        if code == FN_EPOCH:
+            return self.seconds_value(v^, self.value(x.b))
+        var r = v.reg
+        if x.kind != FLOAT.value:
+            if code == FN_ABS:                                       # (the lowest int64 has no positive: 0 - it sets the overflow flag)
+                var zero = self.const_i(0)
+                self.ins(OP_ISUB, zero, zero, r)
+                self.ins(OP_IMAX, r, r, zero)
+                self.free(zero)
+                return v^
+            var down = (Int(x.value) >> 8) & 0xFF
+            if down > 18:                                            # every int64 rounds to 0, except to 10^19 from half of it on, which no int64 holds
+                if down == 19:
+                    var bad = self.out_of_range(r, -4999999999999999999, 4999999999999999999)
+                    self.flag_errors(bad, v.nul, "round() to a power of ten past int64")
+                    self.free(bad)
+                self.ins(OP_ISUB, r, r, r)
+                return v^
+            var p = pow10_checked(down)
+            if code == FN_ROUND:
+                self.idiv_round_away(r, p)
+                if (Int(x.value) >> 16) > 0:
+                    var back = self.const_i(pow10_checked(Int(x.value) >> 16))
+                    self.ins(OP_IMUL, r, r, back)
+                    self.free(back)
+                return v^
+            var pc = self.const_i(p)
+            if code == FN_FLOOR:
+                self.ins(OP_IDIV, r, r, pc)
+            else:                                                    # one more than the floor where digits are dropped
+                var rest = self.tmp()
+                self.ins(OP_IMOD, rest, r, pc)
+                var zero = self.const_i(0)
+                self.ins(OP_ICMP, rest, rest, zero, C_NE)
+                self.free(zero)
+                self.ins(OP_F2I, rest, rest)
+                self.ins(OP_IDIV, r, r, pc)
+                self.ins(OP_IADD, r, r, rest)
+                self.free(rest)
+            self.free(pc)
+            return v^
+        self.p.has_float = True
+        if code == FN_FLOOR:
+            self.ins(OP_FLOOR, r, r)
+        elif code == FN_CEIL:                                        # -floor(-x): the ceiling of -0.5 is -0.0
+            self.negate_f(r)
+            self.ins(OP_FLOOR, r, r)
+            self.negate_f(r)
+        elif code == FN_ABS:                                         # 0 - x also where x is -0.0
+            var zero = self.const_f(0.0)
+            var low = self.tmp()
+            self.ins(C_LE, low, r, zero, 0)
+            self.ins(OP_SUBF, zero, zero, r)
+            self.ins(OP_SELECT, r, low, zero, r)
+            self.free(zero)
+            self.free(low)
+        elif code == FN_SQRT:
+            var zero = self.const_f(0.0)
+            var bad = self.tmp()
+            self.ins(C_LT, bad, r, zero, 0)
+            self.free(zero)
+            self.flag_errors(bad, v.nul, "cannot take the square root of a negative number")
+            self.free(bad)
+            self.ins(OP_SQRT, r, r)
+        else:
+            self.round_places(r, (Int(x.value) >> 8) - FN_BIAS)
+            if x.scale == F32_COLUMN:
+                self.ins(OP_F32, r, r)
+        return V(r, v.nul, False, True)
+
+    def round_places(mut self, r: Int, places: Int) raises:
+        """The float r rounded to `places` decimal places as DuckDB does: round(r * 10^p) / 10^p (r itself where that is not finite), and for p < 0
+        round(r / 10^-p) * 10^-p (0 where that is not finite)."""
+        if places == 0:
+            self.round_half_away(r)
+            return
+        if places > 308:
+            return
+        if places < -308:
+            var zero = self.const_f(0.0)
+            self.ins(OP_FLOOR, r, zero)
+            self.free(zero)
+            return
+        var power = self.const_f(power_of_ten(abs(places)))
+        var t = self.tmp()
+        self.ins(OP_MUL if places > 0 else OP_DIV, t, r, power)
+        self.round_half_away(t)
+        self.ins(OP_DIV if places > 0 else OP_MUL, t, t, power)
+        self.free(power)
+        var zero = self.const_f(0.0)
+        var finite = self.tmp()
+        self.ins(OP_SUBF, finite, t, t)                              # 0, or NaN from an infinity or a NaN
+        self.ins(C_EQ, finite, finite, zero, 0)
+        self.ins(OP_SELECT, r, finite, t, r if places > 0 else zero)
+        self.free(zero)
+        self.free(finite)
+        self.free(t)
+
+    def seconds_value(mut self, var a: V, var b: V) raises -> V:
+        """The seconds of a - b (nanosecond timestamps) as DuckDB's EXTRACT(EPOCH FROM interval): each side cut to microseconds, the difference as whole days
+        and a rest of the day's sign, days * 86400 + rest / 1e6 in doubles."""
+        var pc = self.const_i(1000)
+        for r in [a.reg, b.reg]:                                     # toward zero
+            var ab = self.iabs_into(r)
+            self.ins(OP_IDIV, ab[0], ab[0], pc)
+            var zero = self.const_i(0)
+            self.ins(OP_ISUB, zero, zero, ab[0])
+            self.ins(OP_SELECT, r, ab[1], zero, ab[0])
+            self.free(zero)
+            self.free(ab[0])
+            self.free(ab[1])
+        self.free(pc)
+        self.ins(OP_ISUB, a.reg, a.reg, b.reg)
+        self.free(b.reg)
+        self.p.has_float = True
+        var size = self.iabs_into(a.reg)
+        var day = self.const_i(86_400_000_000)
+        self.ins(OP_IMOD, a.reg, size[0], day)
+        self.ins(OP_I2F, a.reg, a.reg, 0, 1)
+        var million = self.const_f(1000000.0)
+        self.ins(OP_DIV, a.reg, a.reg, million)
+        self.free(million)
+        self.ins(OP_IDIV, size[0], size[0], day)
+        self.free(day)
+        var secs = self.const_i(86400)
+        self.ins(OP_IMUL, size[0], size[0], secs)
+        self.free(secs)
+        self.ins(OP_I2F, size[0], size[0], 0, 1)
+        self.ins(OP_ADD, a.reg, size[0], a.reg)
+        self.p.emit(OP_IMAX, size[0], a.reg, a.reg)
+        self.negate_f(size[0])
+        self.ins(OP_SELECT, a.reg, size[1], size[0], a.reg)
+        self.free(size[0])
+        self.free(size[1])
+        return V(a.reg, self.or_nul(a.nul, b.nul), False, True)
 
     def iabs_into(mut self, r: Int) raises -> Tuple[Int, Int]:
         """(|r|, the register that is 1.0 where r is negative): new registers; r stays."""

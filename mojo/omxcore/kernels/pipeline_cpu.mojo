@@ -52,7 +52,7 @@ from std.memory import Pointer, unsafe_memset_zero
 from ._fpenv import par, par_n, start_pool
 from std.sys import simd_width_of, CompilationTarget, prefetch, PrefetchOptions
 from std.atomic import Atomic
-from std.math import floor
+from std.math import floor, sqrt
 from std.ffi import external_call
 
 comptime F64 = DType.float64
@@ -133,6 +133,7 @@ comptime OP_AGG_MAX = 52
 comptime OP_AGG_ISUM = 53   # sum of an "int" register, accumulated in int64 (F-060, F-060b); the slot holds int64 bits
 comptime OP_AGG_IMIN = 54   # min / max of an "int" register, accumulated in int64 (F-060c); the slot holds int64 bits
 comptime OP_AGG_IMAX = 55
+comptime OP_SQRT = 58        # F-299: dst = sqrt(a), IEEE (the CPU kernel only: the GPU's lists of instructions do not have it, so its query runs here)
 comptime OP_ICMPCOL = 56    # F-210: dst = 1.0 if column ins[2] <cmp in ins[4]> the int64 constant consts[ins[3]] else 0.0: OP_LOADI + OP_LOAD_CONST + OP_ICMP in one pass over the column (made by the host, query.cpu_code)
 comptime E_OVERFLOW = -21   # an int64 sum or result passed its range, or an int64 value past 2^53 met a float op (the caller's exact path answers)
 comptime LIM53 = Int64(1) << 53
@@ -803,6 +804,12 @@ def _floor(d: FP, a: FP, n: Int):
         d.unsafe_store(i, floor(a.unsafe_load[width=W](i)))
         i += W
 
+def _sqrt(d: FP, a: FP, n: Int):
+    var i = 0
+    while i < n:
+        d.unsafe_store(i, sqrt(a.unsafe_load[width=W](i)))
+        i += W
+
 def _f32(d: FP, a: FP, n: Int):
     var i = 0
     while i < n:
@@ -1248,7 +1255,7 @@ def _read_reg_mask(op: Int, ins: IP) -> UInt64:
     """Bitmask of register indices read by instruction `ins`."""
     if op == OP_LOAD_COL or op == OP_LOADI or op == OP_LOAD_CONST or op == OP_ICMPCOL or op == OP_CMPC or op == OP_STR or op == OP_ISNULL or op == OP_ROWID:
         return 0
-    if op == OP_NOT or op == OP_FLOOR or op == OP_F32 or op == OP_F2I or op == OP_I2F or op == OP_IN_SET or op == OP_TAB or op == OP_ISET or op == OP_FLAG:
+    if op == OP_NOT or op == OP_FLOOR or op == OP_SQRT or op == OP_F32 or op == OP_F2I or op == OP_I2F or op == OP_IN_SET or op == OP_TAB or op == OP_ISET or op == OP_FLAG:
         var r2 = Int(ins[2])
         return (UInt64(1) << UInt64(r2)) if (r2 >= 0 and r2 < 64) else 0
     var m = UInt64(0)
@@ -1425,6 +1432,8 @@ def _run_ops(p: Prog, regs: FP, cols: LP, base: Int, count: Int, i0: Int, sel: I
             _not(d, regs + Int(ins[2]) * VEC, npad)
         elif op == OP_FLOOR:
             _floor(d, regs + Int(ins[2]) * VEC, npad)
+        elif op == OP_SQRT:
+            _sqrt(d, regs + Int(ins[2]) * VEC, npad)
         elif op == OP_F32:
             _f32(d, regs + Int(ins[2]) * VEC, npad)
         elif op == OP_SELECT:

@@ -11,7 +11,7 @@ column (its value converted to a double here, exactly as DuckDB casts it), so an
 integer-to-float conversion.
 """
 from .table import Table, SharedTable, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT
-from .bind import (decimal_to_float, BoundQuery, BExpr, SqlSource, SortKey, B_COL, B_LIT, B_KEY, B_AGG, B_ADD, B_SUB, B_MUL, B_DIV, B_CMP, B_NEG, B_I2F, B_WLIT, F_SUM)
+from .bind import (decimal_to_float, reads_floats, BoundQuery, BExpr, SqlSource, SortKey, B_COL, B_LIT, B_KEY, B_AGG, B_ADD, B_SUB, B_MUL, B_DIV, B_CMP, B_NEG, B_I2F, B_WLIT, F_SUM)
 from .plan import build_plan
 from .planner import RulePlanner, PlannerOptions, commas, Stats, plan_sinks
 from .sqlprog import DictAccess
@@ -168,16 +168,9 @@ def _run_post(q: BoundQuery, keys: List[ValCol], aggs: List[ValCol], dicts: Dict
     var sh = _Shadows()
     for i in range(len(q2.rexprs)):                                  # numbers that meet a FLOAT are read as doubles
         var x = q2.rexprs[i].copy()
-        var float_ctx = False
-        if x.op == B_DIV:
-            float_ctx = True
-        elif (x.op == B_ADD or x.op == B_SUB or x.op == B_MUL) and x.kind == FLOAT.value:
-            float_ctx = True
-        elif x.op == B_CMP and (q2.rexprs[x.a].kind == FLOAT.value or q2.rexprs[x.b].kind == FLOAT.value):
-            float_ctx = True
-        if float_ctx:
+        if reads_floats(q2.rexprs, x):
             var a = _shadow(q2, sh, ncols + nh, x.a)
-            var b = _shadow(q2, sh, ncols + nh, x.b)
+            var b = _shadow(q2, sh, ncols + nh, x.b) if x.b >= 0 else -1
             q2.rexprs[i].a = a
             q2.rexprs[i].b = b
     q2.out_names = q.out_names.copy()

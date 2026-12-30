@@ -15,7 +15,8 @@ module to take those expressions out of the kernel's hands first:
 What the kernel cannot be given (a wide number inside CASE, COALESCE, a CAST ...) is refused with the int64 message, as before.
 """
 from .table import Table, INT, DECIMAL, BOOL, FLOAT
-from .bind import (BoundQuery, BExpr, B_COL, B_LIT, B_NULL, B_WLIT, B_ADD, B_SUB, B_MUL, B_NEG, B_RESCALE, B_CMP, B_ISNULL, B_CAST, B_DIV, B_I2F, B_AND, B_OR, B_NOT,
+from .sqlfn import number_fn
+from .bind import (reads_floats, B_FN, B_LEAST, B_GREATEST, BoundQuery, BExpr, B_COL, B_LIT, B_NULL, B_WLIT, B_ADD, B_SUB, B_MUL, B_NEG, B_RESCALE, B_CMP, B_ISNULL, B_CAST, B_DIV, B_I2F, B_AND, B_OR, B_NOT,
                    C_LT, C_LE, C_GT, C_GE, C_EQ, C_NE, decimal_to_float)
 from .sqleval import ValCol, float_bits
 from .query import OVERFLOW_MESSAGE, WIDE_LITERAL_MESSAGE
@@ -88,13 +89,13 @@ def _scan(q0: List[BExpr], i: Int, nk: Int, mut s: _Scan):
         good = _is_number(x.kind)
     elif x.op == B_NULL:
         good = True
-    elif x.op == B_ADD or x.op == B_SUB or x.op == B_MUL:
+    elif x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_LEAST or x.op == B_GREATEST:
         if _is_number(x.kind):
             _scan(q0, x.a, nk, s)
             _scan(q0, x.b, nk, s)
             good = s.ok[x.a] == 1 and s.ok[x.b] == 1
             lf = s.leaf[x.a] or s.leaf[x.b]
-    elif x.op == B_NEG or x.op == B_RESCALE:
+    elif x.op == B_NEG or x.op == B_RESCALE or x.op == B_FN:
         if _is_number(x.kind):
             _scan(q0, x.a, nk, s)
             good = s.ok[x.a] == 1
@@ -165,6 +166,16 @@ def _eval(q0: List[BExpr], i: Int, nk: Int, keys: List[ValCol], aggs: List[ValCo
         for r in range(n):
             out.v[r] = Int128(1 if a.is_null(r) else 0)
         return out^
+    if x.op == B_FN:
+        var a = _eval(q0, x.a, nk, keys, aggs, n)
+        if (Int(x.value) >> 8) & 0xFF > 18:
+            raise Error(OVERFLOW_MESSAGE)
+        for r in range(n):
+            if a.is_null(r):
+                out.set_null(r)
+            else:
+                out.v[r] = number_fn(Int(x.value), a.v[r])
+        return out^
     if x.op == B_NEG or x.op == B_RESCALE:
         var a = _eval(q0, x.a, nk, keys, aggs, n)
         var m = pow10_wide(Int(x.value)) if x.op == B_RESCALE else Int128(-1)
@@ -176,6 +187,15 @@ def _eval(q0: List[BExpr], i: Int, nk: Int, keys: List[ValCol], aggs: List[ValCo
         return out^
     var a = _eval(q0, x.a, nk, keys, aggs, n)
     var b = _eval(q0, x.b, nk, keys, aggs, n)
+    if x.op == B_LEAST or x.op == B_GREATEST:                         # (of one scale; a NULL is skipped)
+        for r in range(n):
+            if a.is_null(r) and b.is_null(r):
+                out.set_null(r)
+            elif a.is_null(r) or (not b.is_null(r) and ((b.v[r] < a.v[r]) if x.op == B_LEAST else (b.v[r] > a.v[r]))):
+                out.v[r] = b.v[r]
+            else:
+                out.v[r] = a.v[r]
+        return out^
     var sa = q0[x.a].scale
     var sb = q0[x.b].scale
     if x.op == B_CMP:
@@ -283,7 +303,8 @@ def _materialize(mut q: BoundQuery, i: Int, w: WCol, can_point: Bool, mut rw: Wi
 
 
 def _is_op(x: BExpr) -> Bool:
-    return x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_NEG or x.op == B_RESCALE or x.op == B_CMP or x.op == B_ISNULL or x.op == B_CAST
+    return x.op == B_ADD or x.op == B_SUB or x.op == B_MUL or x.op == B_NEG or x.op == B_RESCALE or x.op == B_CMP or x.op == B_ISNULL or x.op == B_CAST or \
+           x.op == B_FN or x.op == B_LEAST or x.op == B_GREATEST
 
 
 def _visit(mut q: BoundQuery, q0: List[BExpr], i: Int, can_point: Bool, nk: Int, keys: List[ValCol], aggs: List[ValCol], n: Int,
@@ -344,12 +365,9 @@ def wide_prepass(mut q: BoundQuery, nk: Int, keys: List[ValCol], aggs: List[ValC
             if f != x.a:
                 q.rexprs[i] = q.rexprs[f].copy()
             continue
-        var float_ctx = x.op == B_DIV or ((x.op == B_ADD or x.op == B_SUB or x.op == B_MUL) and x.kind == FLOAT.value)
-        if x.op == B_CMP and (q0[x.a].kind == FLOAT.value or q0[x.b].kind == FLOAT.value):
-            float_ctx = True
-        if float_ctx:
+        if reads_floats(q0, x):
             var a = _float_operand(q, q0, x.a, nk, keys, aggs, n, s, rw)
-            var b = _float_operand(q, q0, x.b, nk, keys, aggs, n, s, rw)
+            var b = _float_operand(q, q0, x.b, nk, keys, aggs, n, s, rw) if x.b >= 0 else -1
             q.rexprs[i].a = a
             q.rexprs[i].b = b
     for r in q.routs:

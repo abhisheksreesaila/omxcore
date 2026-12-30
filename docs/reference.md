@@ -89,9 +89,25 @@ Also: `read_parquet(path)` reads a file into memory, `scan_parquet(path)` opens 
 `SELECT` and `EXPLAIN SELECT`: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `UNION`, joins (inner, left, semi, anti, `ASOF`), subqueries,
 CTEs, window functions, `CASE`, `COALESCE`, `CAST`, `LIKE`, `COUNT(DISTINCT x)`, dates and intervals. All 22 TPC-H queries run.
 
+Functions of numbers and times, with DuckDB's answers and types:
+
+| Function | What it gives |
+|---|---|
+| `ROUND(x)`, `ROUND(x, n)` | Halves go away from zero. `n` is a constant, and may be negative: `ROUND(1250, -2)` is 1300. A DECIMAL stays exact, with `n` places |
+| `FLOOR(x)`, `CEIL(x)` or `CEILING(x)` | A whole number: a DECIMAL for a DECIMAL, else a DOUBLE |
+| `ABS(x)` | The type of `x` |
+| `SQRT(x)` | A DOUBLE. A negative number is an error |
+| `GREATEST(a, b, ...)`, `LEAST(a, b, ...)` | Numbers, dates and timestamps. A NULL is skipped |
+| `EXTRACT(EPOCH FROM a - b)` | The seconds between two timestamps, a DOUBLE |
+| `DATE_DIFF('minute', a, b)` | The minute marks passed from `a` to `b`, a whole number. Also `hour`, `day`, `second` and the rest |
+
+A result past int64 is an error, where DuckDB's `ROUND` of a very large BIGINT wraps around. `ROUND(DECIMAL, -n)` always rounds; DuckDB gives 0 when `n` reaches
+the digits its declared type has before the point (`ROUND(99.99, -2)` is 100 here, 0 there).
+
 Not there:
 - statements that change data: `INSERT`, `CREATE`, `COPY`, `DESCRIBE`;
 - globs and folders as a table: one quoted path is one file;
+- the difference of two timestamps as a value (an INTERVAL): use one of the two functions above;
 - values as parameters: `params=` is for vectors, one for each `?` in `dot(column, ?)`.
 
 ## Errors

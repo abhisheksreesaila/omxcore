@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, LEAST in SQL, and `EXTRACT(EPOCH FROM a - b)` for the seconds between two timestamps (F-299).** DuckDB's
+  answers and types on INT, DECIMAL and FLOAT, everywhere an expression can stand.
+
 ## [1.0.0] · 2026-12-27
 
 The first release under the name omxcore: `pip install omxcore`. Everything below that was unreleased since 0.6.0 is in it.

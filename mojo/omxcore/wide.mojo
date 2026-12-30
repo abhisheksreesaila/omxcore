@@ -38,7 +38,7 @@ def fits_int64(v: Int128) -> Bool:
     return v >= Int128(Int64.MIN) and v <= Int128(Int64.MAX)
 
 
-def _magnitude(v: Int128) -> UInt128:
+def magnitude(v: Int128) -> UInt128:
     return UInt128(-(v + Int128(1))) + UInt128(1) if v < Int128(0) else UInt128(v)
 
 
@@ -69,8 +69,8 @@ def wide_mul(a: Int128, b: Int128) raises -> Int128:
     """a * b, exactly, or an error when the product has more than 38 digits."""
     if a == Int128(0) or b == Int128(0):
         return Int128(0)
-    var ma = _magnitude(a)
-    var mb = _magnitude(b)
+    var ma = magnitude(a)
+    var mb = magnitude(b)
     if bit_length(ma) + bit_length(mb) > 128:                       # (the product is at least 2^127: more than 38 digits)
         raise Error("a value passed the 38 digits a DECIMAL holds")
     var p = ma * mb                                                 # (below 2^128: no wrap)
@@ -91,7 +91,7 @@ def wide_sub(a: Int128, b: Int128) raises -> Int128:
 def wide_text(v: Int128, scale: Int) -> String:
     """The value as DuckDB prints a HUGEINT / DECIMAL(38, scale): 12345 at scale 2 is 123.45."""
     var neg = v < Int128(0)
-    var m = _magnitude(v)
+    var m = magnitude(v)
     var limbs = List[UInt64](length=4, fill=0)
     for i in range(4):
         limbs[i] = UInt64(m & UInt128(0xFFFFFFFF))
@@ -185,7 +185,7 @@ def hug(v: Int128) -> Float64:
     return Float64(upper) * 18446744073709551616.0 + Float64(lower)
 
 
-def _divmod_small(m: UInt128, p: UInt64) -> Tuple[UInt128, UInt64]:
+def divmod_small(m: UInt128, p: UInt64) -> Tuple[UInt128, UInt64]:
     """m / p and m % p by shifting and subtracting (no 128-bit division: docs/lessons.md)."""
     var q = UInt128(0)
     var rem = UInt128(0)
@@ -207,13 +207,13 @@ def wide_to_float(v: Int128, scale: Int) -> Float64:
     if scale == 0:
         return hug(v)
     var neg = v < Int128(0)
-    var m = _magnitude(v)
+    var m = magnitude(v)
     var pu = UInt64(1)
     var pf = Float64(1.0)
     for _ in range(scale):
         pu *= 10
         pf *= 10.0
-    var qr = _divmod_small(m, pu)
+    var qr = divmod_small(m, pu)
     var q = Int128(qr[0])
     var r = Int128(qr[1])
     if neg:
