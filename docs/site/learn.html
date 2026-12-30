@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learn omxcore: three lessons in your browser, from nothing</title>
+<meta name="description" content="Three short lessons that run in your browser on Google’s free computers. Ask three million taxi rides a question, find out why the answer came so fast, then meet the GPU.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="start.html">Get started</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="learn.html" aria-current="page">Learn</a><a href="start.html">Get started</a><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html">CPU or GPU</a><a href="internals.html">Internals</a><a href="how-it-got-fast.html">How it got fast</a></nav>
+<!-- /shell:head -->
+<main class="main" id="main">
+
+  <span class="kick">omxcore · learn</span>
+  <h1>Learn it by playing, <span class="tone2">starting from nothing</span></h1>
+  <p class="lede">Three short lessons about real New York taxi rides. Each one is a page of code you can run and change. They run on Google’s computers for free, so there’s nothing to install, and Windows is fine.</p>
+  <div class="read"><b>How a lesson works</b>It opens in Google Colab, a page of text and boxes of code. Sign in with a free Google account, then press the ▶ beside each box, from top to bottom. Google first warns that the page isn’t its own: choose “Run anyway”. Nothing you change can break it.</div>
+
+  <ol class="steps">
+  <li class="first"><span class="no" aria-hidden="true">1</span><div><h3>Start here</h3><p>Ask five rows a question, then ask three million rides the same kind of question. You’ll read your first SQL and see what omxcore did to answer it.</p><p class="meta">5 minutes · any computer with a browser · a free Google account</p></div>
+    <div class="go"><a data-press class="btn fill" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/01_start_here.ipynb">Start in Colab</a><a href="learn-query-engine.html">What is a query engine?</a></div></li>
+  <li><span class="no" aria-hidden="true">2</span><div><h3>Why is it fast?</h3><p>Find the two tricks behind every fast tool like this one. Then race omxcore against pandas, Polars and DuckDB. It doesn’t win them all.</p><p class="meta">8 minutes · any computer with a browser</p></div>
+    <div class="go"><a data-press class="btn" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/02_why_is_it_fast.ipynb">Open in Colab</a><a href="learn-columns.html">Why columns?</a></div></li>
+  <li><span class="no" aria-hidden="true">3</span><div><h3>Meet the GPU</h3><p>Give the same questions to a graphics card. See where it helps, where it doesn’t, and what happens as the data grows to 20 million rides.</p><p class="meta">8 minutes · pick the free T4 GPU in Colab’s menu</p></div>
+    <div class="go"><a data-press class="btn" href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/03_meet_the_gpu.ipynb">Open in Colab</a><a href="learn-exact-numbers.html">Why exact numbers?</a></div></li>
+  </ol>
+
+  <h2>What lesson 3 builds up to</h2>
+  <p>One question, “how many rides and how much money for every route?”, asked of 20 million rides on the graphics card Google lends you for free.</p>
+  <figure class="bars" role="img" aria-label="DuckDB 561 milliseconds, omxcore on the CPU 291 milliseconds, omxcore on the GPU 69 milliseconds">
+    <div><span>DuckDB</span><i style="width:100%;background:var(--dk)"></i><b>561 ms</b></div>
+    <div><span>omxcore, CPU</span><i style="width:51.9%;background:var(--d-cpu)"></i><b>291 ms</b></div>
+    <div><span>omxcore, GPU</span><i style="width:12.3%;background:var(--d-gpu)"></i><b>69 ms</b></div>
+  </figure>
+  <p class="note">Milliseconds, so shorter is faster. Middle of five runs on a free Colab machine: two CPU cores and an NVIDIA T4, 29 December 2026. The data was already in memory. All three gave the same answer.</p>
+
+  <h2>The ideas, in plain words</h2>
+  <p>Each takes about three minutes to read. None of them needs the lessons.</p>
+  <table class="tbl ideas"><tbody>
+    <tr><td><a href="learn-query-engine.html">What is a query engine?</a></td><td>You say what you want to know. It works out how to find it.</td></tr>
+    <tr><td><a href="learn-columns.html">Why columns?</a></td><td>To add up one column, don’t read the other eighteen.</td></tr>
+    <tr><td><a href="learn-exact-numbers.html">Exact numbers, or nearly exact?</a></td><td>Ten coins of 10 cents can add up to 0.9999999999999999.</td></tr>
+    <tr><td><a href="auto-mode.html">CPU or GPU?</a></td><td>How omxcore picks the chip for you. This one goes deeper.</td></tr>
+  </tbody></table>
+
+  <h2>On your own computer</h2>
+  <p>omxcore runs on Linux and on Macs with an M-series chip. It doesn’t run on Windows yet, but the lessons above work there.</p>
+  <p><a href="start.html">Install it and ask your own file a question</a>. After that, the <a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">Python reference</a> lists every call, and <a href="internals.html">How a query runs</a> opens the engine up.</p>
+</main>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">Python API</a><a href="llms.txt">For agents</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under the MIT licence. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
+</body>
+</html>

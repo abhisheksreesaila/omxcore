@@ -12,6 +12,16 @@
 - **Open & reproducible.** Exact typed Parquet datasets (SF1 & SF10 + `SHA256SUMS`) and a 1-file verification script live at [`omxlabs/omxcore-benchmarks`](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks). Run it on your hardware — if any answer disagrees with DuckDB, open an issue.
 - **Zero-dependency Python + Arrow PyCapsule.** Pure stdlib `ctypes`, zero mandatory `numpy`/`pyarrow`/`modular` deps, two-way zero-copy Arrow interop with Polars, PyArrow, DuckDB, and Pandas.
 
+## Try it in your browser
+
+Nothing to install, and it works from Windows too. Three short lessons about real taxi rides, on Google's free computers:
+
+1. **[Start here](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/01_start_here.ipynb)**: ask three million rides a question.
+2. **[Why is it fast?](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/02_why_is_it_fast.ipynb)**: race it against pandas, Polars and DuckDB. It doesn't win them all.
+3. **[Meet the GPU](https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/03_meet_the_gpu.ipynb)**: the same questions on a graphics card Google lends you for free.
+
+The ideas behind them, in plain words: [Learn omxcore](https://omxlabs.tech/omxcore/learn.html).
+
 ## Install
 
 ```sh

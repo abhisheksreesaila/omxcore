@@ -12,6 +12,7 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parent.parent / "docs" / "site"
 REPO = "https://github.com/abhisheksreesaila/omxcore"
 PAGES = [
+    ["learn.html", "Learn"],         # learn-*.html light this item too
     ["start.html", "Get started"],
     ["story.html", "The story"],
     ["engine.html", "Engine"],

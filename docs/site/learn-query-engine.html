@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What is a query engine? · Learn omxcore</title>
+<meta name="description" content="A query engine answers questions about tables. You say what you want to know, it works out how. Followed step by step on five taxi rides.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="start.html">Get started</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="learn.html" aria-current="page">Learn</a><a href="start.html">Get started</a><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html">CPU or GPU</a><a href="internals.html">Internals</a><a href="how-it-got-fast.html">How it got fast</a></nav>
+<!-- /shell:head -->
+<main class="main" id="main">
+
+  <span class="kick">learn · the ideas</span>
+  <h1>What is a query engine? <span class="tone2">You ask, it works out how</span></h1>
+  <p class="lede">It’s a program that answers questions about tables. You say what you want to know. It decides which rows to read, in what order, and how to split the work.</p>
+
+  <h2>Follow one question</h2>
+  <p>Here are five taxi rides. How much money came in from rides of a mile or more, by how people paid?</p>
+  <div class="follow">
+    <figure><figcaption><b>1. Read</b> the three columns the question names</figcaption><table class="tbl"><thead><tr><th>paid_by</th><th class="r">miles</th><th class="r">total</th></tr></thead><tbody>
+      <tr><td>card</td><td class="r">1.2</td><td class="r">14.40</td></tr><tr class="off"><td>cash</td><td class="r">0.4</td><td class="r">8.00</td></tr><tr><td>card</td><td class="r">3.0</td><td class="r">24.50</td></tr><tr class="off"><td>card</td><td class="r">0.2</td><td class="r">6.10</td></tr><tr><td>cash</td><td class="r">2.5</td><td class="r">19.00</td></tr></tbody></table></figure>
+    <figure><figcaption><b>2. Keep</b> the rides of a mile or more</figcaption><table class="tbl"><thead><tr><th>paid_by</th><th class="r">total</th></tr></thead><tbody>
+      <tr><td>card</td><td class="r">14.40</td></tr><tr><td>card</td><td class="r">24.50</td></tr><tr><td>cash</td><td class="r">19.00</td></tr></tbody></table></figure>
+    <figure><figcaption><b>3. Add up</b> each kind of payment</figcaption><table class="tbl"><thead><tr><th>paid_by</th><th class="r">money</th></tr></thead><tbody>
+      <tr><td>card</td><td class="r">38.90</td></tr><tr><td>cash</td><td class="r">19.00</td></tr></tbody></table></figure>
+  </div>
+  <p>In SQL, the language for asking tables questions, it looks like this. <code>WHERE</code> is step 2 and <code>GROUP BY</code> is step 3.</p>
+  <div class="card codecard"><div class="card-h"><b>question.py</b></div>
+    <pre class="code" data-src="examples/learn/question.py">import omxcore
+
+open("rides.csv", "w").write("""paid_by,miles,total
+card,1.2,14.40
+cash,0.4,8.00
+card,3.0,24.50
+card,0.2,6.10
+cash,2.5,19.00
+""")
+
+r = omxcore.sql("""
+    SELECT paid_by, SUM(total) AS money
+    FROM 'rides.csv'
+    WHERE miles &gt;= 1
+    GROUP BY paid_by ORDER BY money DESC
+""")
+for paid_by, money in r.fetchall():
+    print(paid_by, money)
+</pre>
+    <pre class="code out" data-src="examples/learn/output/question.py.txt">card 38.90
+cash 19.00
+</pre></div>
+  <p>Nothing in the question says how to do it. That’s the point: the same five lines work on five rides or five hundred million, and the engine is free to find a quicker way.</p>
+
+  <h2>What about a spreadsheet?</h2>
+  <p>A spreadsheet is lovely until the table gets big. An Excel sheet stops at 1,048,576 rows. One month of New York’s yellow taxis is nearly three million.</p>
+
+  <h2>What about a database?</h2>
+  <p>A database usually keeps your data for you, often on a server that many people share. omxcore doesn’t. It’s a library inside your own program, and it reads the files you already have. DuckDB works this way too.</p>
+
+  <div class="read"><b>Try it</b><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/01_start_here.ipynb">Lesson 1</a> asks this kind of question of three million rides. Next idea: <a href="learn-columns.html">why columns?</a></div>
+</main>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">Python API</a><a href="llms.txt">For agents</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under the MIT licence. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
+</body>
+</html>

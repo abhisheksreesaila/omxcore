@@ -2827,13 +2827,13 @@ Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: not
 - [ ] the race: pandas, DuckDB, Polars, omxcore; the same data in memory for all, answers checked equal, medians after a first run, every query shown, ours losing included
 - [ ] same Colab check as F-294
 
-## F-296 notebook 3, Meet the GPU [todo]
+## F-296 notebook 3, Meet the GPU [doing: written and run on a real Colab T4 2026-12-29 with an unreleased build; Neon is reviewing; its saved outputs come from PyPI's 1.0.1]
 Brief: docs/briefs/learn.md · Needs: F-292's answer, F-294 · Touches: notebooks/
 - [ ] converts fares to exact decimals and says why; the same query on both chips; a query and a size where the GPU doesn't help; sizes growing to what the card holds, with a chart
 - [ ] a reader without a suitable GPU sees the saved results and a sentence on what to do
 - [ ] run on the card it names and on an L4
 
-## F-297 the Learn section [todo]
+## F-297 the Learn section [doing: built 2026-12-29, in review; goes live with the push, after 1.0.1]
 Brief: docs/briefs/learn.md · Needs: F-294 to F-296 for its links · Touches: docs/site/learn*.html, scripts/site_shell.py, README.md, docs/site/index.html, docs/site/llms.txt
 - [ ] the designer skill first; phone and desktop; the first page makes step 1 obvious
 - [ ] idea pages that the site doesn't have yet: what a query engine is, why columns, exact numbers against floats; CPU or GPU links to the page that exists

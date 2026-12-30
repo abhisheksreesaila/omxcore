@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" class="oq-root oq-light oq-paper px-core oq-family-dev oq-app-core" data-theme="light">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="favicon-core.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exact numbers, or nearly exact? · Learn omxcore</title>
+<meta name="description" content="Computers keep most fractions slightly rounded, so the order you add them in changes the answer. Why omxcore gives money to the GPU as exact decimals.">
+<link rel="stylesheet" href="omxqua/src/fonts.css">
+<link rel="stylesheet" href="omxqua/src/tokens.css">
+<link rel="stylesheet" href="omxqua/src/components.css">
+<link rel="stylesheet" href="brand.css">
+<link rel="stylesheet" href="paper-skin.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="reading/reading.css">
+<script src="omxqua/src/omxqua.js" defer></script>
+<script src="site.js"></script>
+</head>
+<body>
+<div class="screen">
+<!-- shell:head (scripts/site_shell.py) -->
+<a class="pskip" href="#main">Skip to content</a>
+<header class="pmast"><a class="pbrand" href="https://omxlabs.tech/">omxlabs</a><nav aria-label="omxcore"><a href="index.html">omxcore</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></nav><button type="button" id="theme-btn" aria-label="Night colours" aria-pressed="false" hidden>Night</button><a class="pcta" href="start.html">Get started</a></header>
+<nav class="ppages" aria-label="omxcore docs"><a href="learn.html" aria-current="page">Learn</a><a href="start.html">Get started</a><a href="story.html">The story</a><a href="engine.html">Engine</a><a href="gpu-jit.html">GPU JIT</a><a href="robotics.html">Robotics</a><a href="benchmarks.html">Benchmarks</a><a href="auto-mode.html">CPU or GPU</a><a href="internals.html">Internals</a><a href="how-it-got-fast.html">How it got fast</a></nav>
+<!-- /shell:head -->
+<main class="main" id="main">
+
+  <span class="kick">learn · the ideas</span>
+  <h1>Exact numbers, <span class="tone2">or nearly exact?</span></h1>
+  <p class="lede">Computers have two ways to write 0.10. One is exact. The other is off by a hair, and when you add up millions of hairs, you can see it.</p>
+
+  <h2>Ten coins</h2>
+  <p>Add ten coins of 10 cents, first the way most programs do it, then with omxcore reading them from a file.</p>
+  <div class="card codecard"><div class="card-h"><b>coins.py</b></div>
+    <pre class="code" data-src="examples/learn/coins.py">import omxcore
+
+# ten coins of 10 cents, as floats
+total = 0.0
+for coin in [0.10] * 10:
+    total += coin
+print(total)
+
+# the same coins, as exact decimals
+with open("coins.csv", "w") as f:
+    f.write("coin\n" + "0.10\n" * 10)
+r = omxcore.sql("""
+    SELECT SUM(coin) AS total
+    FROM 'coins.csv'
+""")
+print(r.fetchall()[0][0])
+</pre>
+    <pre class="code out" data-src="examples/learn/output/coins.py.txt">0.9999999999999999
+1.00
+</pre></div>
+  <p>The first kind is called a <strong>float</strong>. A computer counts in halves, quarters and eighths, and 0.10 can’t be made from those exactly, just as a third can’t be written out in full as 0.333. The second kind is a <strong>decimal</strong>. It counts whole cents, so nothing is lost.</p>
+
+  <h2>The order changes the answer</h2>
+  <p>Here’s what riders paid New York’s yellow taxis in January 2024, 2,964,624 rides, added up as floats in three different orders:</p>
+  <table class="tbl"><thead><tr><th>Added</th><th class="r">Total in dollars</th></tr></thead><tbody>
+    <tr><td>First ride to last</td><td class="r">79,456,384.27989309</td></tr>
+    <tr><td>Last ride to first</td><td class="r">79,456,384.27990107</td></tr>
+    <tr><td>Smallest fare to largest</td><td class="r">79,456,384.27988084</td></tr>
+    <tr><td><b>As decimals, in any order</b></td><td class="r"><b>79,456,384.28</b></td></tr>
+  </tbody></table>
+  <p>The error is far less than a cent. But two runs that don’t match make it hard to trust either one.</p>
+
+  <h2>Why this matters on a graphics card</h2>
+  <p>A GPU adds with thousands of workers at once, and nobody controls who finishes first. With floats, the last digits could change from one run to the next. With decimals the order doesn’t matter.</p>
+  <p>So omxcore uses the GPU for whole numbers and decimals, and keeps floats on the CPU, where it always adds them in the same order. The result’s <code>notes</code> tell you when that happened.</p>
+  <p>If your money is stored as floats, turn it into decimals with <code>CAST(fare AS DECIMAL(10, 2))</code>: up to ten digits, two of them after the point.</p>
+
+  <h2>When floats are the right choice</h2>
+  <p>For anything measured, such as distance, temperature or a sensor reading. The measurement itself is less exact than the float.</p>
+
+  <div class="read"><b>Try it</b><a href="https://colab.research.google.com/github/abhisheksreesaila/omxcore/blob/main/notebooks/03_meet_the_gpu.ipynb">Lesson 3</a> turns three million fares into decimals and gives them to a GPU. Next: <a href="auto-mode.html">how omxcore picks the chip</a>.</div>
+</main>
+
+<!-- shell:foot (scripts/site_shell.py) -->
+<footer class="pfoot"><div class="row"><a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a><a href="index.html">omxcore</a><a href="story.html">The story</a><a href="visualize/omxcore_pipeline.html">Kernel visualizer</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/reference.md">Python API</a><a href="llms.txt">For agents</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/docs/omxcore-mojo-api.md">Mojo API</a><a href="https://github.com/abhisheksreesaila/omxcore/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/abhisheksreesaila/omxcore">GitHub</a></div><p>omxcore is open source under the MIT licence. Mojo is a trademark of Modular Inc. omxlabs is independent and not affiliated with or endorsed by Modular.</p></footer>
+<!-- /shell:foot --></div>
+</body>
+</html>
