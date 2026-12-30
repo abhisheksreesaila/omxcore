@@ -2821,7 +2821,7 @@ Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked �
 - [x] runs top to bottom on a fresh free Colab machine with no edits, under 2 minutes, install included (2026-12-29: 20 s on a free CPU machine, PyPI's 1.0.0); its saved outputs are that run's
 - [x] a test runs every notebook's code here against the local build and checks the numbers it states in its text
 
-## F-295 notebook 2, Why is it fast? [todo]
+## F-295 notebook 2, Why is it fast? [doing: written 2026-12-29; its test fails on "one column is quicker than nineteen" until F-293 is in, then the Colab run and the review]
 Brief: docs/briefs/learn.md · Needs: F-293, F-294 (the builder) · Touches: notebooks/
 - [ ] one idea a section, each with a measurement the reader runs: fewer columns, more cores, loading once
 - [ ] the race: pandas, DuckDB, Polars, omxcore; the same data in memory for all, answers checked equal, medians after a first run, every query shown, ours losing included

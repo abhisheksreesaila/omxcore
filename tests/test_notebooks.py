@@ -64,3 +64,14 @@ def test_lesson_1(tmp_path):
 def test_every_lesson_has_a_test():
     here = Path(__file__).read_text()
     assert NAMES and all(f'_run("{n}"' in here for n in NAMES)
+
+
+def test_lesson_2(tmp_path):
+    """All four tools agree, and each idea shows: the loop is far slower, one column is quicker to read than nineteen."""
+    n, said, _ = _run("02_why_is_it_fast", tmp_path, ("print('MS', python_ms, omxcore_ms, one_column, all_columns, one_core, all_cores)", "print('TABLE', table.shape, (table > 0).all().all())"))
+    assert n < 20
+    agree = _output(said, "same answer")
+    assert agree.count("same answer") == 6 and "DIFFERENT" not in agree
+    loop, omx, one, every, core1, cores = map(float, _output(said, "MS ").split()[1:])
+    assert loop > 5 * omx and every > 2 * one and core1 > cores
+    assert "TABLE (6, 4) True" in _output(said, "TABLE")
