@@ -877,6 +877,8 @@ def test_plugins_lists_the_registry(mx, fixture_plugins):
 ])
 def test_malformed_npy_vectors_are_refused_never_crash(mx, tmp_path, name, data, word):
     """A malformed --vector .npy exits 1 with the error, as a subprocess: never a signal."""
+    if not INDEX.exists():
+        pytest.skip("no build/robotics/index.parquet (scripts/robotics/build_index.sh)")
     import numpy as np
     f = tmp_path / name
     if data is None:

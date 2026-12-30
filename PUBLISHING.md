@@ -25,6 +25,8 @@ reviewer.
    ```
 6. In a new environment, `pip install omxcore` and run `examples/start/first_query.py`. Then tag: `git tag v<version>`, and a GitHub release with
    the changelog entry.
+7. After the release has its two wheels: add them to `docs/site/wheels/index.html` with their sha256 (`tests/test_start_examples.py` is red from the version bump
+   until then; 1.0.1 was left out), push `main`, then STABLE.md and the issue for the app.
 
 A version can't be replaced on PyPI, only yanked: a mistake means a new version.
 
