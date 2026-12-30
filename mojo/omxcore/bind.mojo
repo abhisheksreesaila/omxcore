@@ -8,7 +8,7 @@ The binder turns a parsed statement (`sql.mojo`) into a `BoundQuery`:
 It checks types the way DuckDB does for the subset (decimal scales aligned, a string literal read as a DATE next to a
 DATE) and raises with the position of the offending text. Nothing here reads data: the planner and the executor do.
 """
-from .table import SharedTable, ColumnKind, wide_refusal, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
+from .table import SharedTable, ColumnKind, wide_refusal, undecoded_refusal, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP, TS_UTC
 from .output import timestamp_text
 from .wide import parse_wide, fits_int64, wide_lo, wide_hi, wide_make, wide_text
 from .parquet import ParquetScan
@@ -3035,6 +3035,27 @@ def bind_sql(catalog: Catalog, text: String) raises -> BoundQuery:
 
 def bind_statement(catalog: Catalog, var st: SqlStatement, text: String) raises -> BoundQuery:
     """Binds a parsed statement (`text` is what EXPLAIN and the error positions refer to)."""
+    var q = _bind_statement(catalog, st^, text)
+    _refuse_undecoded(catalog, q)
+    return q^
+
+
+def _refuse_undecoded(catalog: Catalog, q: BoundQuery) raises:
+    """F-293: every column the bound query reads was decoded: the ones in its expressions and its join keys, which is what a scan decodes too."""
+    for t in range(len(q.sources)):
+        ref table = catalog.sources[q.sources[t]].table
+        var lo = q.tab_start[t]
+        for c in range(table.columns()):
+            if table.is_decoded(c):
+                continue
+            var read = (lo + c) in q.jk_l or (lo + c) in q.jk_r or (lo + c) in q.edge_a or (lo + c) in q.edge_b
+            for x in q.rexprs:
+                read = read or (x.op == B_COL and Int(x.value) == lo + c)
+            if read:
+                raise Error(undecoded_refusal(table.name(c)))
+
+
+def _bind_statement(catalog: Catalog, var st: SqlStatement, text: String) raises -> BoundQuery:
     _lift_subquery(st, catalog)
     var src = catalog.find(st.table)
     if src < 0:

@@ -74,6 +74,7 @@ for c in r.columns: c.name, c.kind, c.scale, c.empty, c.distinct, c.sample   # t
 write_parquet(path, table, metadata: String)    # metadata: one JSON string under a key ("omx")
 var p = read_parquet(path); p.table; p.metadata -> String
 var p = read_parquet(path, columns)     # F-228: only these top-level columns (the file's order); a name it lacks raises
+var p = read_parquet_named(path, names_in(text))   # F-293: every column in the schema, only those the SQL `text` names decoded (the others: SQL refuses to read them)
 var shared = r.take_table().share()             # moves the table out; the report / metadata stay readable
 ```
 
@@ -798,8 +799,8 @@ mx schema <file> [--rows N]
 ```
 
 - **Files.** `FROM 'orders.parquet'` and `FROM 'orders.csv'` open the file named in the query; `-t name=path` registers a file under a name (`FROM name`). A Parquet file is streamed a row group at a
-  time when it is over a quarter of the machine's memory (or `--stream always`; `--stream never` reads it whole; `--memory BYTES` changes the memory it compares with), otherwise read into memory.
-  The notes say which. A CSV is read whole, and as UTF-8 only: a file with a byte that is not UTF-8 (Latin-1 `caf\xe9`) or a UTF-16 byte order mark is an error naming the byte and line, with a hint to re-save it (`iconv -f LATIN1 -t UTF-8`); a UTF-8 byte order mark is skipped. The result is therefore always valid UTF-8. The advanced switches `--group auto|dense|hashed`, `--dense-limit N` and `--threads N` are F-150's `PlannerOptions`.
+  time when it is over a quarter of the machine's memory (or `--stream always`; `--stream never` reads it whole; `--memory BYTES` changes the memory it compares with), otherwise read into memory, only the columns whose
+  names occur in the query (F-293; every one for `*` and an ASOF join). The notes say which. A CSV is read whole, and as UTF-8 only: a file with a byte that is not UTF-8 (Latin-1 `caf\xe9`) or a UTF-16 byte order mark is an error naming the byte and line, with a hint to re-save it (`iconv -f LATIN1 -t UTF-8`); a UTF-8 byte order mark is skipped. The result is therefore always valid UTF-8. The advanced switches `--group auto|dense|hashed`, `--dense-limit N` and `--threads N` are F-150's `PlannerOptions`.
 - **Device (F-191).** `--device auto` (the default) answers on the CPU unless the table has `--gpu-min-rows` rows (default 1,000,000, the builder's AUTO rule) and the GPU programs run the query; `--device cpu` never touches
   the GPU; `--device gpu` runs what it can and says what fell back. What runs on the GPU is the aggregate stage of a query over one table (or over the rows a join materialized) whose instructions are the integer / DECIMAL
   / DATE ones the builder's GPU kernel runs (filters, CASE, sums, counts, min / max, dense or no groups), through the builder's own `_run_gpu` and, for a table over the GPU budget, its pieces (F-196), so results equal the CPU's

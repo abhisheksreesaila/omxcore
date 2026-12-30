@@ -991,7 +991,7 @@ omx_loader_free(ldr);
 | `omx_device_table_rows(dt)`, `omx_device_table_bytes(dt)`, `omx_device_table_is_resident(dt)` | inspect a `DeviceTable`'s row count, device bytes, and residency state |
 | `omx_connect(&c)`, `omx_close(c)` | open/close a thread-safe persistent `Catalog` connection (internal per-connection mutex) |
 | `omx_conn_register_result(c, name, r, pin)`, `omx_conn_register_scan(c, name, s, pin)`, `omx_conn_register_device_table(c, name, dt)` | register an in-memory table, lazy scan, or `DeviceTable` under `name` (case-insensitive; replaces existing entry and evicts stale pin) |
-| `omx_conn_register_parquet(c, name, path, pin)`, `omx_conn_register_arrow_stream(c, name, stream, pin)` | load/import Parquet or an Arrow C stream directly into `c` (always releases `stream` on both success and failure) |
+| `omx_conn_register_parquet(c, name, path, pin)`, `omx_conn_register_arrow_stream(c, name, stream, pin)` | load/import a Parquet file (or CSV / TSV, by its extension) or an Arrow C stream directly into `c` (always releases `stream` on both success and failure) |
 | `omx_conn_unregister(c, name)` | remove `name` from `c`'s catalog and drop any GPU pin for it |
 | `omx_conn_pin(c, name)`, `omx_conn_unpin(c, name)`, `omx_conn_is_pinned(c, name)` | pin/unpin/query GPU residency for a registered table (`PlannerOptions.device_tables` wired automatically into `omx_conn_sql*`) |
 | `omx_conn_sql(c, query, device, &out)`, `omx_conn_sql_params(c, query, params, param_lens, n_params, device, &out)` | run SQL over registered tables (and ad-hoc file paths) with pinned `DeviceTable`s attached |

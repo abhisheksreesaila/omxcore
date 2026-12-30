@@ -666,7 +666,7 @@ class Connection(_Handle):
 
         raise ArgError(
             f"cannot register object of type {type(obj).__name__}: expected omxcore.Table, omxcore.Scan, "
-            f"DeviceTable, Parquet path, or Arrow PyCapsule object (__arrow_c_stream__ / __arrow_c_array__)"
+            f"DeviceTable, a Parquet, CSV or TSV path, or Arrow PyCapsule object (__arrow_c_stream__ / __arrow_c_array__)"
         )
 
     def pin(self, name: str) -> Connection:

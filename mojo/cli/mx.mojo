@@ -16,7 +16,7 @@ from std.os.path import dirname, isdir, isfile, exists, islink, realpath
 from std.ffi import external_call
 from std.memory import Pointer
 from omxcore import (Catalog, PlannerOptions, CPU, GPU, GROUP_AUTO, GROUP_DENSE, GROUP_HASHED, GROUP_RUNS, BUILD_LEFT, BUILD_RIGHT, sql, SqlResult, Table, SharedTable, read_csv, CsvOptions,
-                     read_parquet, scan_parquet, ParquetScan, write_parquet, sql_to_parquet, ZSTD, parse_query, query_files, TEXT, INT, DECIMAL, DATE, BOOL, FLOAT)
+                     read_parquet, read_parquet_named, names_in, scan_parquet, ParquetScan, write_parquet, sql_to_parquet, ZSTD, parse_query, query_files, TEXT, INT, DECIMAL, DATE, BOOL, FLOAT)
 from omxcore.sql import lex_sql, Token, T_STR, T_IDENT, T_SYM
 from omxcore.output import (json_string, columns_json, rows_json, rows_json_one, row_jsonl, csv_header, csv_row, cell_json, kind_text)
 from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
@@ -254,8 +254,17 @@ def extension(path: String) -> String:
     return e^
 
 
-def load_file(mut cat: Catalog, name: String, path: String, stream: String, memory_bytes: Int, mut notes: List[String]) raises -> Bool:
-    """Registers the file `path` as table `name`; True when it was read whole for its VECTOR column (an index)."""
+def columns_note(t: SharedTable) -> String:
+    """F-293: ", 2 of 19 columns" when the statement needs only some of the file's."""
+    var n = 0
+    for c in range(t.columns()):
+        n += 1 if t.is_decoded(c) else 0
+    return ", " + String(n) + " of " + String(t.columns()) + " columns" if n < t.columns() else String()
+
+
+def load_file(mut cat: Catalog, name: String, path: String, stream: String, memory_bytes: Int, names: Optional[List[String]], mut notes: List[String]) raises -> Bool:
+    """Registers the file `path` as table `name`, a Parquet file with only the columns in `names` decoded (F-293; None: all); True when it was
+    read into memory for its VECTOR column (an index)."""
     var t0 = perf_counter_ns()
     var ext = extension(path)
     if ext == "parquet" or ext == "pq":
@@ -266,9 +275,9 @@ def load_file(mut cat: Catalog, name: String, path: String, stream: String, memo
             if stream == "always" or "does not stream VECTOR" not in String(e):
                 raise e^
         if not scan_or:
-            var rv = read_parquet(path)
+            var rv = read_parquet_named(path, names)
             var vt = rv.take_table().share()
-            notes.append("file " + path + ": read into memory (" + String(vt.rows()) + " rows, " + String(Int(Float64(perf_counter_ns() - t0) / 1e6)) + " ms; it holds a VECTOR column)")
+            notes.append("file " + path + ": read into memory (" + String(vt.rows()) + " rows" + columns_note(vt) + ", " + String(Int(Float64(perf_counter_ns() - t0) / 1e6)) + " ms; it holds a VECTOR column)")
             cat.add_table(name, vt)
             return True
         var scan = scan_or.take()
@@ -279,9 +288,9 @@ def load_file(mut cat: Catalog, name: String, path: String, stream: String, memo
             cat.add_scan(name, scan)
             notes.append("file " + path + ": streamed a row group at a time (" + String(scan.row_groups()) + " row groups, " + String(scan.rows()) + " rows)")
         else:
-            var rp = read_parquet(path)
+            var rp = read_parquet_named(path, names)
             var table = rp.take_table().share()
-            notes.append("file " + path + ": read into memory (" + String(table.rows()) + " rows, " + String(Int(Float64(perf_counter_ns() - t0) / 1e6)) + " ms)")
+            notes.append("file " + path + ": read into memory (" + String(table.rows()) + " rows" + columns_note(table) + ", " + String(Int(Float64(perf_counter_ns() - t0) / 1e6)) + " ms)")
             cat.add_table(name, table)
     elif ext == "csv" or ext == "tsv" or ext == "tab" or ext == "txt":
         var r = read_csv(path, CsvOptions())
@@ -363,15 +372,16 @@ def file_as_name(text: String, path: String) -> String:
 
 
 def open_tables(mut cat: Catalog, args: Args, text: String, mut notes: List[String]) raises -> String:
-    """Registers the -t tables and the files the query names; the query to run (files read whole as names: file_as_name)."""
+    """Registers the -t tables and the files the query names; the query to run (files with a VECTOR column as names: file_as_name)."""
+    var names = names_in(text)
     for spec in args.tables:
         var eq = spec.find("=").or_else(-1)
-        _ = load_file(cat, String(spec[byte=:eq]), String(spec[byte=eq + 1:]), args.stream, args.memory, notes)
+        _ = load_file(cat, String(spec[byte=:eq]), String(spec[byte=eq + 1:]), args.stream, args.memory, names, notes)
     var run = text
     try:
         for f in query_files(parse_query(text)):
             if cat.find(f) < 0:
-                if load_file(cat, f, f, args.stream, args.memory, notes):
+                if load_file(cat, f, f, args.stream, args.memory, names, notes):
                     run = file_as_name(run, f)
     except e:
         _ = query_error(String(e))

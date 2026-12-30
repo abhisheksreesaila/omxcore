@@ -62,7 +62,7 @@ cpu
 device: CPU (AUTO: the table has 5 rows, under the 1000000 AUTO runs on the GPU)
 </pre></div>
   <p>The last line says which chip answered and why. Five rows are too few to bother a graphics card with.</p>
-  <p>To ask several questions of the same data, keep a connection open and give the table a name: <code>conn = omxcore.connect()</code>, then <code>conn.register("orders", df)</code>. It takes a Parquet file, or a table from pyarrow, Polars or pandas.</p>
+  <p>To ask several questions of the same data, keep a connection open and give the table a name: <code>conn = omxcore.connect()</code>, then <code>conn.register("orders", df)</code>. It takes a Parquet or CSV file, or a table from pyarrow, Polars or pandas.</p>
 
   <h2 id="robot">Your robot data</h2>
   <pre class="code boxed" data-src="examples/start/install_robot.sh">pip install "omxcore[robot]"

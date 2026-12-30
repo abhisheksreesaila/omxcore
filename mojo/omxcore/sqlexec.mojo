@@ -3694,6 +3694,9 @@ def _sample_table(t: SharedTable, need: List[Bool]) -> Optional[SharedTable]:
             var oc = out.add_column(t.name(c), kind, scale=t.scale(c))
             if kind == TEXT:
                 out.share_dictionary(oc, t, c)
+            if not t.is_decoded(c):                      # F-293: nothing to sample (the row count is still the sample's)
+                out.cols[oc].undecoded = m
+                continue
             if len(need) > 0 and not need[c]:
                 continue
             var vals = List[Int64](unsafe_uninit_length=m)

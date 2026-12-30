@@ -7,7 +7,7 @@ from .expr import Expr, col, lit, lit_float, lit_f32, least, greatest
 from .query import (Query, QueryResult, QuantileBins, Agg, sum, count, mean, min_of, max_of, count_distinct, percentile, median, top_k,
                     stddev, stddev_pop, variance, var_pop,
                     CPU, GPU, AUTO, MORSELS_AUTO, MORSELS_ON, MORSELS_OFF)
-from .parquet import write_parquet, ParquetStyle, read_parquet, parquet_columns, parquet_schema, scan_parquet, scan_csv, CsvScan, ParquetResult, ParquetScan, ParquetWriter, UNCOMPRESSED, SNAPPY, ZSTD
+from .parquet import write_parquet, ParquetStyle, read_parquet, read_parquet_named, parquet_columns, parquet_schema, scan_parquet, scan_csv, CsvScan, ParquetResult, ParquetScan, ParquetWriter, UNCOMPRESSED, SNAPPY, ZSTD
 from .csv import read_csv, CsvOptions, CsvResult, CsvColumn, FailedRow
 from .csvscan import CsvReport, CsvFailure
 from .frame import Frame, Formula
@@ -22,6 +22,7 @@ from .plan import LogicalPlan, PlanNode, build_plan
 from .sqlexec import SqlResult
 from .sqlquery import sql, sql_with, sql_params, sql_to_parquet, sql_to_parquet_with, preview
 from .sql import parse_query, query_files, SqlQuery
+from .filecols import names_in      # F-293
 from .window import (Window, WindowFn, UNBOUNDED_PRECEDING, UNBOUNDED_FOLLOWING, CURRENT_ROW, row_number, rank, dense_rank, percent_rank, cume_dist, ntile, lag, lead,
                      first_value, last_value, nth_value)      # F-168
 from .winquery import compute_windows, window_sql

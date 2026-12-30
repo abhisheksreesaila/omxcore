@@ -10,6 +10,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 - **ROUND, FLOOR, CEIL, ABS, SQRT, GREATEST, LEAST in SQL, and `EXTRACT(EPOCH FROM a - b)` for the seconds between two timestamps (F-299).** DuckDB's
   answers and types on INT, DECIMAL and FLOAT, everywhere an expression can stand.
+- **A query on a Parquet file reads only the columns it names (F-293).** `omxcore.sql("... FROM 'f.parquet'")`, `conn.sql` and `mx sql` used to decode
+  the whole file for every query; `COUNT(*)` now decodes no column. `SELECT *` and an ASOF join still read them all. `mx sql` says
+  how many it read ("2 of 19 columns").
+- **`conn.register(name, "file.csv")`** takes a CSV or TSV file, as `FROM` does (F-293).
+- **NVIDIA's T4 and RTX 20 series work (F-292)**, Colab's free GPU among them; the kernels were built for the RTX 30 series and newer. An older card is now
+  called too old by name and queries run on the CPU, where they used to fail with CUDA_ERROR_INVALID_PTX. These cards, the A100 and the H100 can't decode
+  AV1 video: decoder "auto" then uses a CPU decoder plugin.
+
+### Fixed
+- **Wrong numbers after GROUP BY (F-300).** A `CASE`, `COALESCE` or `IS DISTINCT FROM` over aggregates that mixed a whole number or DECIMAL with a DOUBLE could
+  return nonsense: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3, and `CASE WHEN g = 1 THEN SUM(x) / 2 ELSE SUM(x) END` was wrong too. 1.0.0 and
+  earlier versions have this. Run such queries again.
 
 ## [1.0.0] · 2026-12-27
 
