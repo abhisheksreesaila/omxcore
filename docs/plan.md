@@ -2813,6 +2813,7 @@ Design (Carbon, 2026-12-29, adopted): not the lazy scan (it refuses device="gpu"
 - [ ] answers equal to the registered table's for: the notebooks' queries, all 22 TPC-H queries at SF1 with every table as a file, SELECT *, a CSV joined to a Parquet file, subqueries, CTEs, UNION, a file named twice, windows
 - [ ] `conn.register(name, "file.csv")` takes a CSV or TSV file, as FROM does (today: FormatError, "not a Parquet file")
 - [ ] none of those slower than before by more than 10% (medians, 2 and 12 cores); the taxi group-by at most 60 ms on 2 cores
+Built 2026-12-29 on branch `f-293`, waiting for review. Medians in ms, before > after, machine shared (load about 9): taxi on 2 cores COUNT(*) 299 > 2, group-by of 2 columns 300 > 53, tips by mile (3 columns) 340 > 70 (over the 60 ms target), zones join 371 > 38, SELECT * 293 > 314; on 12 cores 118 > 1, 121 > 28, 129 > 32, 121 > 23, 121 > 131. The 22 TPC-H queries as files, sum: 106,432 > 21,436 on 2 cores, 94,914 > 14,664 on 12. Q4 and Q21 stay at about 5 s (Q22 about 2): `EXISTS (SELECT * ...)` counts as `*` and reads every column, comments included.
 
 ## F-294 notebook 1, Start here [review]
 Brief: docs/briefs/learn.md · Needs: none to write; F-293 before it is linked · Touches: notebooks/, scripts/build_notebooks.py, tests/test_notebooks.py
