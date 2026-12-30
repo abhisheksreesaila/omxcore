@@ -226,7 +226,7 @@ def test_what_cannot_be_right_says_so(both, e, says):
     assert says.lower() in str(err.value).lower()
 
 
-@pytest.mark.parametrize("e", ["ROUND(x, -1)", "ROUND(x, -1)", "ABS(y)", "ROUND(y, -1)", "SUM(ABS(y))"])
+@pytest.mark.parametrize("e", ["ROUND(x, -1)", "ROUND(x, -19)", "ABS(y)", "ROUND(y, -1)", "SUM(ABS(y))"])
 def test_past_int64_is_an_error(both, e):
     """DuckDB wraps ROUND(9223372036854775807, -1) to a negative number; here it is an error, as ABS of the lowest integer is in both."""
     both[0].register("m", pa.table({"x": pa.array([1, 2**63 - 1], pa.int64()), "y": pa.array([1, -(2**63)], pa.int64())}))
