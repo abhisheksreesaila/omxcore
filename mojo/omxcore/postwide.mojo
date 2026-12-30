@@ -168,13 +168,11 @@ def _eval(q0: List[BExpr], i: Int, nk: Int, keys: List[ValCol], aggs: List[ValCo
         return out^
     if x.op == B_FN:
         var a = _eval(q0, x.a, nk, keys, aggs, n)
-        if (Int(x.value) >> 8) & 0xFF > 18:
-            raise Error(OVERFLOW_MESSAGE)
         for r in range(n):
             if a.is_null(r):
                 out.set_null(r)
             else:
-                out.v[r] = number_fn(Int(x.value), a.v[r])
+                out.v[r] = within_decimal(number_fn(Int(x.value), a.v[r]))
         return out^
     if x.op == B_NEG or x.op == B_RESCALE:
         var a = _eval(q0, x.a, nk, keys, aggs, n)

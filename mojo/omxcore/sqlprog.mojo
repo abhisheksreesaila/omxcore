@@ -1650,6 +1650,7 @@ struct _Emitter(Movable):
         var beyond = self.tmp()
         var cmp = C_LT if x.op == B_LEAST else C_GT
         if x.kind == FLOAT.value:
+            self.p.has_float = True
             self.ins(cmp, beyond, b.reg, a.reg, NAN_AWARE)
         else:
             self.ins(OP_ICMP, beyond, b.reg, a.reg, cmp)
@@ -1687,18 +1688,33 @@ struct _Emitter(Movable):
                 self.free(zero)
                 return v^
             var down = (Int(x.value) >> 8) & 0xFF
-            if down > 18:                                            # every int64 rounds to 0, except to 10^19 from half of it on, which no int64 holds
-                if down == 19:
-                    var bad = self.out_of_range(r, -4999999999999999999, 4999999999999999999)
-                    self.flag_errors(bad, v.nul, "round() to a power of ten past int64")
-                    self.free(bad)
-                self.ins(OP_ISUB, r, r, r)
+            var up = Int(x.value) >> 16
+            if down > 18:                                            # every int64 rounds to 0, except to 10^19 from half of it on: +-1 there
+                if down > 19:
+                    self.ins(OP_ISUB, r, r, r)
+                    return v^
+                var least = self.const_i(5000000000000000000)
+                var above = self.tmp()
+                self.ins(OP_ICMP, above, r, least, C_GE)
+                self.free(least)
+                self.ins(OP_F2I, above, above)
+                var lowest = self.const_i(-5000000000000000000)
+                self.ins(OP_ICMP, r, r, lowest, C_LE)
+                self.free(lowest)
+                self.ins(OP_F2I, r, r)
+                self.ins(OP_ISUB, r, above, r)
+                self.free(above)
+                while up > 0:                                        # 10^19 itself is past int64: it sets the overflow flag, and a total runs again in 128 bits
+                    var tens = self.const_i(pow10_checked(min(up, 18)))
+                    self.ins(OP_IMUL, r, r, tens)
+                    self.free(tens)
+                    up -= min(up, 18)
                 return v^
             var p = pow10_checked(down)
             if code == FN_ROUND:
                 self.idiv_round_away(r, p)
-                if (Int(x.value) >> 16) > 0:
-                    var back = self.const_i(pow10_checked(Int(x.value) >> 16))
+                if up > 0:
+                    var back = self.const_i(pow10_checked(up))
                     self.ins(OP_IMUL, r, r, back)
                     self.free(back)
                 return v^
@@ -1825,23 +1841,27 @@ struct _Emitter(Movable):
 
     def idiv_round_away(mut self, r: Int, p: Int64) raises:
         """r = r / p rounded to the nearest whole number, halves away from zero (in place; int registers)."""
-        var ab = self.iabs_into(r)
-        var a = ab[0]
-        var neg = ab[1]
+        if p == 1:
+            return
+        # from the floor and the rest (0 .. p - 1), so that no step leaves int64: one more from half of p on, and below 0 only past the half
+        var zero = self.const_i(0)
+        var least = self.tmp()
+        self.ins(OP_ICMP, least, r, zero, C_LT)
+        self.free(zero)
+        self.ins(OP_F2I, least, least)
         var half = self.const_i(p // 2)
-        self.ins(OP_IADD, a, a, half)
+        self.ins(OP_IADD, least, least, half)
         self.free(half)
         var pc = self.const_i(p)
-        self.ins(OP_IDIV, a, a, pc)
+        var rest = self.tmp()
+        self.ins(OP_IMOD, rest, r, pc)
+        self.ins(OP_IDIV, r, r, pc)
         self.free(pc)
-        var zero = self.const_i(0)
-        var na = self.tmp()
-        self.ins(OP_ISUB, na, zero, a)
-        self.ins(OP_SELECT, r, neg, na, a)
-        self.free(zero)
-        self.free(na)
-        self.free(a)
-        self.free(neg)
+        self.ins(OP_ICMP, rest, rest, least, C_GE)
+        self.free(least)
+        self.ins(OP_F2I, rest, rest)
+        self.ins(OP_IADD, r, r, rest)
+        self.free(rest)
 
     def out_of_range(mut self, r: Int, lo: Int64, hi: Int64) raises -> Int:
         """A new register: 1.0 where the int register r is below lo or above hi."""

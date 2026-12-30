@@ -24,19 +24,28 @@ comptime FN_BIAS = 400
 
 
 def number_fn(value: Int, v: Int128) -> Int128:
-    """ROUND (halves away from zero), FLOOR, CEIL or ABS of the integer `v` a number is stored as. `down` is at most 18."""
+    """ROUND (halves away from zero), FLOOR, CEIL or ABS of the integer `v` a number is stored as. Any number of digits may be dropped (39 or more leave 0:
+    a stored number has at most 38), in steps of 18 as `divmod_small` divides by a 64-bit number."""
     var code = value & 0xFF
     var m = magnitude(v)
     if code == FN_ABS:
         return Int128(m)
     var neg = v < Int128(0)
+    var down = (value >> 8) & 0xFF
     var p = UInt64(1)
-    for _ in range((value >> 8) & 0xFF):
-        p *= 10
-    var qr = divmod_small(m, p)
-    var q = Int128(qr[0])
-    var r = qr[1]
-    if (r >= p - r) if code == FN_ROUND else (r != 0 and neg == (code == FN_FLOOR)):
+    var r = UInt64(0)                                                  # the last step's rest: its first digit decides ROUND
+    var dropped = False                                                # a digit that isn't 0 was dropped: it decides FLOOR and CEIL
+    while down > 0:
+        p = UInt64(1)
+        for _ in range(min(down, 18)):
+            p *= 10
+        down -= min(down, 18)
+        var qr = divmod_small(m, p)
+        m = qr[0]
+        r = qr[1]
+        dropped = dropped or r != 0
+    var q = Int128(m)
+    if (p > 1 and r >= p - r) if code == FN_ROUND else (dropped and neg == (code == FN_FLOOR)):
         q += 1
     for _ in range(value >> 16):
         q *= 10
