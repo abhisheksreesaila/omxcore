@@ -465,6 +465,7 @@ def _div_const[MOD: Bool](dd: LP, xa: LP, y: Int64, n: Int):
             dd[i] = q
 
 
+@no_inline                                                          # (a call per block; inlined, its code slows `_run_ops` for queries without a division: F-304)
 def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
     """OP_IDIV / OP_IMOD / OP_IMIN / OP_IMAX / OP_ICMP over the first n lanes of two "int" registers. INT64_MIN // -1
     does not fit: *ovf is set (the caller's exact path or error answers)."""
