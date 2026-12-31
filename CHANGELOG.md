@@ -7,8 +7,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-## [Unreleased]
-
 ### Fixed
 - **`EXTRACT(EPOCH FROM t)` works for every timestamp (F-309).** For a time after April 1970 it was an error.
 
