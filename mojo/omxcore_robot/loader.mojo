@@ -12,33 +12,32 @@ Streams shuffled or sequential policy training batches directly from a `Dataset`
   5. Prefetches up to `prefetch` batches ahead on a dedicated background `pthread` (`start_pool()` + isolated `DeviceContext`
      and `FrameDecoder` cache: zero shared mutable state with `Dataset`), bounded up front by `gpu_budget` (`OMX_E_BUDGET`).
 """
-from .._libc import pthread_join as _libc_pthread_join
-from ..addr import ptr_at
+from omxcore.addr import ptr_at
 from std.collections import Dict
 from std.ffi import c_int, external_call
 from std.math import ceildiv
 from std.memory import ArcPointer, Pointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
-from ..table import Table, SharedTable, INT, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP
-from ..bind import Catalog
-from ..sql import SqlQuery, parse_query, query_files, SET_NONE, EXPLAIN_NONE, lower_ascii
-from ..sqlquery import sql
-from ..vecsql import where_mask
-from ..job import SERIAL, THREADS
-from ..gpu_turn import gpu_turn
-from ..fan import start_thread
-from ..kernels._fpenv import start_pool
-from ..gpu import gpu_available, human_bytes
-from ..gpu_age import old_gpu_note
-from ..asof import ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
+from omxcore.table import Table, SharedTable, INT, FLOAT, F32_COLUMN, VECTOR, TIMESTAMP
+from omxcore.bind import Catalog
+from omxcore.sql import SqlQuery, parse_query, query_files, SET_NONE, EXPLAIN_NONE, lower_ascii
+from omxcore.sqlquery import sql
+from omxcore.vecsql import where_mask
+from omxcore.job import SERIAL, THREADS
+from omxcore.gpu_turn import gpu_turn
+from omxcore.fan import start_thread
+from omxcore.threads import start_pool, join_thread
+from omxcore.gpu import gpu_available, human_bytes
+from omxcore.gpu_age import old_gpu_note
+from omxcore.asof import ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
 from .dataset import Dataset, MAX_DECODERS, OwnSource, own_frames_from_source
 from .index import DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
-from ..trust import FileTrust, reword, close_quietly
-from ..video.nvdec import nvdec_available
-from ..video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, cpu_context, engine_context, host_context, on_gpu, memory_budget, check_decoder_name
-from ..video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, _BLOCK)
-from ..errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
+from omxcore.trust import FileTrust, reword, close_quietly
+from omxcore.video.nvdec import nvdec_available
+from omxcore.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, decoder_bytes, PART_ROWS, LOADER_PART_ROWS, cpu_context, engine_context, host_context, on_gpu, memory_budget, check_decoder_name
+from omxcore.video.convert import (DTYPE_F32, DTYPE_BF16, pack_f32_pair, rgb_transform_kernel, rgb_transform_cpu, GPU_BLOCK)
+from omxcore.errors import fail, budget_fail, code_of, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_BUDGET
 
 comptime LOADER_DTYPE_F32 = 0
 comptime LOADER_DTYPE_BF16 = 1
@@ -842,8 +841,8 @@ def _produce_batch(plan: _LoaderPlan, mut dec: _DecoderPool, ctx: DeviceContext[
                 pack_f32_pair(plan.m0, plan.m1),
                 pack_f32_pair(plan.m2, plan.s0),
                 pack_f32_pair(plan.s1, plan.s2),
-                grid_dim=ceildiv(n_out * out_h * out_w, _BLOCK),
-                block_dim=_BLOCK,
+                grid_dim=ceildiv(n_out * out_h * out_w, GPU_BLOCK),
+                block_dim=GPU_BLOCK,
             )
             ctx.synchronize()
             _ = idx_map^
@@ -1768,7 +1767,7 @@ struct Loader(Movable):
                 st[].stop = True
                 _ = external_call["pthread_cond_signal", c_int](st[].cv_prod)
                 _ = external_call["pthread_mutex_unlock", c_int](st[].mutex)
-                _ = _libc_pthread_join(self._tid)
+                _ = join_thread(self._tid)
                 self._joined = True
 
     def __del__(deinit self):

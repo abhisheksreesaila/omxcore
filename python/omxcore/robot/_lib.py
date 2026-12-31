@@ -353,7 +353,7 @@ def _c_direction(direction) -> int:
 
 # F-241c: a KeyboardInterrupt or SystemExit raised inside a plugin callback cannot cross the C call that ran the callback; the
 # callback fails the call (OMX_E_PLUGIN) and holds the exception, and _check raises it, not the C error, once the call returns.
-# F-241d: held per thread. The engine starts no thread (nothing in mojo/omxcore/robot or mojo/capi does): a callback runs on the
+# F-241d: held per thread. The engine starts no thread (nothing in mojo/omxcore_robot or mojo/capi does): a callback runs on the
 # thread that made the C call, so that thread's _check is the one to raise it, and another thread's calls never see it.
 _held = threading.local()
 

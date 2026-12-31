@@ -2904,18 +2904,18 @@ Needs: none · Touches: mojo/omxcore/{json,trust,plugins}.mojo, mojo/omxcore/vid
 - [x] every name `omxcore` and `omxcore.robot` export today is still there
 - [x] the Mojo and Python suites give the same results as before the move
 
-## F-310 the plugin registry names no robot format [review: suites green, round 2's three small fixes made, confirmed with F-311's review]
+## F-310 the plugin registry names no robot format [done 2026-12-30, Neon PASS]
 Needs: F-309 · Touches: mojo/omxcore/plugins.mojo, robot/readers/
 - [x] `lerobot` and `mcap` are registered by the robotics code, not written in the registry; the listing (`mx robot plugins`, C, Python) holds the same plugins with the same facts, in the same order within each kind (across kinds `mcap` now comes before `nvdec`)
 - [x] today's embedder, reader and decoder plugins load unchanged (plugin ABI 1)
 
-## F-311 the core builds and passes without robotics [doing]
+## F-311 the core builds and passes without robotics [done 2026-12-30, Neon PASS in round 2; same instruction count as 548d1224 on all 22 TPC-H queries]
 Needs: F-310 · Touches: scripts/build_mojo_pkg.sh, mojo/omxcore/__init__.mojo, mojo/capi/, scripts/mojo_test.sh
-- [ ] a core-only build (no `robot/` in it) compiles, and the core's Mojo tests pass against it, in the suite
-- [ ] robotics is its own package on top, using the core's public names; for one release the bundle under the old names is built too
-- [ ] TPC-H and the robotics benchmarks are no slower than 548d1224
+- [x] a core-only build (no `robot/` in it) compiles, and the core's Mojo tests pass against it, in the suite
+- [x] robotics is its own package on top, using the core's public names; for one release the bundle under the old names is built too
+- [x] TPC-H and the robotics benchmarks are no slower than 548d1224
 
-## F-312 public Parquet names for what Om Explorer reaches into [todo]
+## F-312 public Parquet names for what Om Explorer reaches into [doing]
 Needs: none · Touches: mojo/omxcore/parquet.mojo
 `lerobotfleet.mojo` and `hfdataset.mojo` import `_read_footer`, `_VecState`, `_plan_columns` and others.
 - [ ] public functions cover both files' uses, with tests; the private names stay for one release

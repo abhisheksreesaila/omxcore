@@ -22,24 +22,24 @@ descriptor and its open source (`own_reader`, `own_source`, closed by `__del__`)
 planar RGB in host memory (its `frame_size` first, one size a call, checked against the budget), then copies it onto `ctx`. Every call
 into the plugin holds its call lock (plugin_call_begin / end, F-238).
 """
-from ..addr import ptr_at
+from omxcore.addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import external_call
 from std.memory import ArcPointer, Pointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
-from ..table import Table, SharedTable
-from ..bind import Catalog
-from ..sql import lex_sql, T_IDENT, T_QIDENT, T_SYM
-from ..job import THREADS
-from ..gpu import gpu_budget, human_bytes
-from ..query import AUTO
-from ..asof import asof_windows, ASOF_NEAREST
-from ..trust import FileTrust, reword, close_quietly
-from ..video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
-from ..errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
-from ..gpu_turn import gpu_turn_down
-from ..plugins import plugin_call_begin, plugin_call_end, plugin_check
+from omxcore.table import Table, SharedTable
+from omxcore.bind import Catalog
+from omxcore.sql import lex_sql, T_IDENT, T_QIDENT, T_SYM
+from omxcore.job import THREADS
+from omxcore.gpu import gpu_budget, human_bytes
+from omxcore.query import AUTO
+from omxcore.asof import asof_windows, ASOF_NEAREST
+from omxcore.trust import FileTrust, reword, close_quietly
+from omxcore.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
+from omxcore.errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
+from omxcore.gpu_turn import gpu_turn_down
+from omxcore.plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
 comptime _DecP = Pointer[FrameDecoder, MutAnyOrigin]

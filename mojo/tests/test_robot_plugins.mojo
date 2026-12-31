@@ -11,7 +11,7 @@ from omxcore.plugins import (plugin_register, plugin_load, plugin_count, plugin_
                                    plugin_registry_json, KIND_EMBEDDER, KIND_READER, KIND_DECODER, CAP_TEXT, CAP_OWN_FRAMES,
                                    HEADER_SIZE, EMBEDDER_SIZE, PLUGIN_ABI_VERSION, cap_names, CAP_THREAD_SAFE, plugin_call_begin,
                                    plugin_call_end, is_checkout, utf8_clean, plugin_builtin, plugin_call_token_known)
-from omxcore.robot import register_readers
+from omxcore_robot import register_readers
 from std.os import makedirs
 from omxcore.errors import code_of, OMX_E_PLUGIN, OMX_E_IO, OMX_E_ARG
 

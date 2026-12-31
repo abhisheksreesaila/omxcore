@@ -72,14 +72,14 @@ comptime _OFF_KIND = 12
 comptime _OFF_NAME = 16
 comptime _OFF_VERSION = 24
 comptime _OFF_CAPS = 32
-comptime _OFF_SELF = 40
-comptime _OFF_LAST_ERROR = 48
+comptime OFF_SELF = 40
+comptime OFF_LAST_ERROR = 48
 comptime EMBEDDER_SIZE = 112       # sizeof(omx_embedder): header, omx_embedder_info (model_id 56, dim 64, normalized 72, plugin 80,
 comptime _OFF_MODEL_ID = 56        #   plugin_version 88: the 40-byte info F-237 made), embed_frames 96, embed_text 104
 comptime _OFF_DIM = 64
 comptime _OFF_NORMALIZED = 72
-comptime _OFF_EMBED_FRAMES = 96
-comptime _OFF_EMBED_TEXT = 104
+comptime OFF_EMBED_FRAMES = 96
+comptime OFF_EMBED_TEXT = 104
 comptime READER_SIZE = 112         # sizeof(omx_reader): probe 56, open 64, info 72, table 80, decode 88, frame_size 96, close 104
 comptime DECODER_SIZE = 104        # sizeof(omx_decoder): codecs 56, open 64, send 72, receive 80, flush 88, close 96
 
@@ -318,9 +318,9 @@ def _check_descriptor(addr: Int, source: String, path: String) raises -> PluginE
             normalized = _word(addr + _OFF_NORMALIZED)
             if normalized != 0 and normalized != 1:
                 raise fail(OMX_E_PLUGIN, who + ": info.normalized must be 0 or 1, not " + String(normalized))
-            _need(addr, _OFF_EMBED_FRAMES, "embed_frames", who)
+            _need(addr, OFF_EMBED_FRAMES, "embed_frames", who)
             if caps & CAP_TEXT != 0:
-                _need(addr, _OFF_EMBED_TEXT, "embed_text", who, " (it declares OMX_CAP_TEXT)")
+                _need(addr, OFF_EMBED_TEXT, "embed_text", who, " (it declares OMX_CAP_TEXT)")
         elif kind == KIND_READER:
             _need(addr, 56, "probe", who)
             _need(addr, 64, "open", who)
@@ -1116,11 +1116,11 @@ comptime MAX_PLUGIN_MESSAGE = 4096   # bytes of a plugin's last_error read (its 
 def plugin_message(addr: Int) -> String:
     """The plugin's last_error(self) after a failing call: at most MAX_PLUGIN_MESSAGE bytes, made valid UTF-8, one line; "" when
     it gives none. Call it inside the same plugin_call_begin / end as the failing call (another call may replace it)."""
-    var f = _word(addr + _OFF_LAST_ERROR)
+    var f = _word(addr + OFF_LAST_ERROR)
     if f == 0:
         return String()
     var a = f
-    var p = Pointer(to=a).unsafe_bitcast[_FnLastError]()[](_word(addr + _OFF_SELF))   # lifetime: ok (read at once)
+    var p = Pointer(to=a).unsafe_bitcast[_FnLastError]()[](_word(addr + OFF_SELF))   # lifetime: ok (read at once)
     if p == 0:
         return String()
     var n = external_call["strnlen", Int](p, MAX_PLUGIN_MESSAGE)

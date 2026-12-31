@@ -1,6 +1,7 @@
 """omxcore: a compute engine (CPU and GPU) with persistence to open Parquet files, usable with no Python (docs/omxcore-mojo-api.md, docs/briefs/mojo-api.md).
 
-Build: `bash scripts/build_mojo_pkg.sh` -> build/omxcore.mojoc (and build/mxframe.mojoc, the same source under the old name, for one stable release). Tests: `pixi run mojo-test`.
+Build: `bash scripts/build_mojo_pkg.sh` -> build/packages/omxcore.mojoc. Robotics is a package on top (mojo/omxcore_robot); for one stable release
+build/omxcore.mojoc and build/mxframe.mojoc hold both under the old names. Tests: `pixi run mojo-test`.
 """
 from .table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, F32_COLUMN, VECTOR, VECTOR_MAX_DIM, VEC_F64, VEC_I64, VEC_F64_C11, TIMESTAMP, TS_UTC, take_rows
 from .expr import Expr, col, lit, lit_float, lit_f32, least, greatest
@@ -37,5 +38,3 @@ from .video.mp4 import Mp4Video, open_mp4_video
 from .video.nvdec import VideoDecoder, nvdec_available
 from .video.decode import decode_frames
 from .json import parse_json, JsonDoc
-# F-227: the robot names, re-exported for one release (write `from omxcore.robot import ...`). The core's only import of robot/.
-from .robot import LeRobotDataset, open_lerobot, frames, frames_at

@@ -46,7 +46,7 @@ from ..fan import ParTask, run_threads
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from .nvdec import VideoDecoder, nvdec_available, nvdec_lacks, lacks_message, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
 from .plan import want_frames, seek_plan, first_wanted, Wanted
-from .convert import yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, _BLOCK
+from .convert import yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, GPU_BLOCK
 from .colour import stream_colour
 from ..plugins import decoder_entries, decodes, DecoderEntry, CAP_HOST_OUTPUT, CAP_DEVICE_OUTPUT, CAP_THREAD_SAFE, NVDEC_CODECS, plugin_call_begin, plugin_call_end
 from ..errors import (fail, coded, budget_fail, code_of, code_name, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
@@ -672,7 +672,7 @@ struct PluginDecoder(Movable):
             var u = y + w * h
             self.ctx.enqueue_function[yuv420_to_rgb_kernel](
                 Int64(y), Int64(w), Int64(u), Int64(u + 1 if x.nv12 else u + cw * ch), Int64(2 * cw if x.nv12 else cw), Int64(2 if x.nv12 else 1),
-                Int64(x.dst), Int64(w), Int64(h), Int64(self.bt709), Int64(self.full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
+                Int64(x.dst), Int64(w), Int64(h), Int64(self.bt709), Int64(self.full), grid_dim=ceildiv(w * h, GPU_BLOCK), block_dim=GPU_BLOCK)
         self._pend.clear()
         self._pics = 0
 

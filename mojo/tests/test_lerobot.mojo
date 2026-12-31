@@ -9,8 +9,8 @@ from max.gpu.host import DeviceContext
 from omxcore import Catalog, sql, sql_params, TEXT, FLOAT, INT, VECTOR, nvdec_available, VideoDecoder
 from omxcore.table import Table
 from omxcore.parquet import write_parquet
-from omxcore.robot.readers.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
-from omxcore.robot.loader import Loader, LoaderOptions
+from omxcore_robot.readers.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
+from omxcore_robot.loader import Loader, LoaderOptions
 from omxcore.json import parse_json, J_OBJ, J_ARR, J_STR
 
 

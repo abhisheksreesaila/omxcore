@@ -10,10 +10,10 @@ from omxcore.errors import (fail, budget_fail, failure, within, code_of, code_na
                                   OMX_E_HANDLE, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET,
                                   OMX_E_MISMATCH, OMX_E_PLUGIN, OMX_E_NO_GPU)
 from omxcore.video.mp4 import open_mp4_video
-from omxcore.robot.readers.lerobot import open_lerobot
+from omxcore_robot.readers.lerobot import open_lerobot
 from omxcore.json import parse_json
 from omxcore.trust import reword
-from omxcore.robot.export import _write_new_parquet
+from omxcore_robot.export import _write_new_parquet
 from omxcore import Table, INT, ParquetStyle
 
 

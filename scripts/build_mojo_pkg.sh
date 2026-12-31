@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Build the Python-free Mojo package build/omxcore.mojoc (F-131, renamed F-165), and for one stable release the same
-# source again as build/mxframe.mojoc, so an app that still writes `from mxframe import ...` keeps building from the
-# command in STABLE.md. (A .mojoc is named by its package directory; a forwarding package would have to re-export
-# every module and name of the first one, so building the one source under two names is the plain way.)
-#
-# The API and native kernels live in mojo/omxcore/ (with subpackages omxcore/kernels/ and omxcore/robot/).
+# Build the Python-free Mojo packages (F-131, F-165, F-311):
+#   build/packages/omxcore.mojoc         the core alone (mojo/omxcore): no robot code in it
+#   build/packages/omxcore_robot.mojoc   robotics on top (mojo/omxcore_robot), which imports omxcore
+# and, for one stable release, the bundles an app that writes the old names builds from (STABLE.md):
+#   build/omxcore.mojoc                  core + robotics as `omxcore.robot`
+#   build/mxframe.mojoc                  the same under the name before F-165
+# A program uses `-I build/packages` (the packages) or `-I build` (the bundles), never both names of robotics.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build"
@@ -37,24 +38,55 @@ else
   trap 'rm -rf "$work" "$lockdir"' EXIT
 fi
 sha1() { if command -v sha1sum > /dev/null; then sha1sum; else shasum; fi; }
-# every .mojo of the package, subpackages too (omxcore/robot/, F-233), by path and content: a move changes the stamp
-pkg_sources() { (cd "$root/mojo/omxcore" && find . -name '*.mojo' | LC_ALL=C sort); }
-stamp="$( { mojo --version 2>/dev/null; pkg_sources; pkg_sources | while read -r f; do cat "$root/mojo/omxcore/$f"; done
-            cat "$0"; } | sha1 | cut -c1-40)"
-# build_one <package name>: stage the sources as <name>/, precompile, publish build/<name>.mojoc
+# every .mojo below a folder, by path and content: a move changes the hash
+sources() { (cd "$1" && find . -name '*.mojo' | LC_ALL=C sort); }
+hash_of() { local d; for d in "$@"; do sources "$d"; sources "$d" | while read -r f; do cat "$d/$f"; done; done; }
+core="$root/mojo/omxcore" robot="$root/mojo/omxcore_robot" pkgs="$root/build/packages"
+mkdir -p "$pkgs"
+base="$(mojo --version 2>/dev/null; cat "$0")"
+core_stamp="$({ echo "$base"; hash_of "$core"; } | sha1 | cut -c1-40)"
+full_stamp="$({ echo "$base"; hash_of "$core" "$robot"; } | sha1 | cut -c1-40)"   # robotics is compiled against the core
+
+short() { local r="$root/"; echo "${1#$r}"; }
+fresh() { [ -f "$1" ] && [ "$(cat "$1.stamp" 2>/dev/null)" = "$2" ]; }
+# publish <staged .mojoc> <output> <stamp>
+publish() { rm -f "$2.stamp"; mv -f "$1" "$2"; echo "$3" > "$2.stamp"; echo "built $(short "$2")"; }
+
+# The compiler names a package after its output file, so each is staged as <its own folder>/<name>.mojoc.
+# build_one <package name> <source folder> <stamp> [-I folder]: one package into build/packages/. The core gets no -I: it cannot
+# see robotics, even from an earlier build.
 build_one() {
-  local name="$1" out="$root/build/$1.mojoc"
-  if [ -f "$out" ] && [ "$(cat "$out.stamp" 2>/dev/null)" = "$stamp" ]; then
-    echo "build/$name.mojoc is up to date"
-    return
-  fi
-  local stage="$work/$name"
+  local name="$1" src="$2" stamp="$3" out="$pkgs/$1.mojoc" stage="$work/$1.src"; shift 3
+  if fresh "$out" "$stamp"; then echo "$(short "$out") is up to date"; return; fi
   mkdir -p "$stage"
-  pkg_sources | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$root/mojo/omxcore/$f" "$stage/$f"; done
-  (cd "$work" && mojo precompile --disable-warnings "$name" -o "$work/$name.mojoc")
-  mv -f "$work/$name.mojoc" "$out"
-  echo "$stamp" > "$out.stamp"
-  echo "built build/$name.mojoc"
+  cp -R "$src" "$stage/$name"
+  (cd "$stage" && mojo precompile --disable-warnings ${1+"$@"} "$name" -o "$stage/$name.mojoc")      # bash 3.2: an empty "$@" is unbound
+  publish "$stage/$name.mojoc" "$out" "$stamp"
 }
-build_one omxcore
-build_one mxframe
+# build_bundle <package name>: the core with robotics inside it as robot/. Its `from omxcore.x` lines become relative, so the
+# bundle works under either name, and the front page re-exports the four robot names it always had (F-227).
+build_bundle() {
+  local out="$root/build/$1.mojoc" stage="$work/bundle-$1/$1"
+  if fresh "$out" "$full_stamp"; then echo "$(short "$out") is up to date"; return; fi
+  mkdir -p "$(dirname "$stage")"
+  cp -R "$core" "$stage"
+  cp -R "$robot" "$stage/robot"
+  sources "$stage/robot" | while read -r f; do
+    local up=".." rest="${f#./}"
+    while [ "$rest" != "${rest#*/}" ]; do up="$up."; rest="${rest#*/}"; done
+    sed "s/^\([[:space:]]*\)from omxcore\./\1from $up/" "$stage/robot/$f" > "$work/$1.line" && cp "$work/$1.line" "$stage/robot/$f"
+  done
+  echo 'from .robot import LeRobotDataset, open_lerobot, frames, frames_at' >> "$stage/__init__.mojo"
+  (cd "$work/bundle-$1" && mojo precompile --disable-warnings "$1" -o "$work/bundle-$1/$1.mojoc")
+  publish "$work/bundle-$1/$1.mojoc" "$out" "$full_stamp"
+}
+build_one omxcore "$core" "$core_stamp"
+# A killed build takes its parallel parts with it: none may publish after the lock is gone.
+pids=()
+trap 'kill ${pids[@]+"${pids[@]}"} 2> /dev/null || true; wait 2> /dev/null || true; exit 143' INT TERM
+build_one omxcore_robot "$robot" "$full_stamp" -I "$pkgs" & pids+=($!)
+build_bundle omxcore & pids+=($!)
+build_bundle mxframe & pids+=($!)
+rc=0
+for p in "${pids[@]}"; do wait "$p" || rc=1; done
+exit $rc

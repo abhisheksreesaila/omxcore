@@ -1,5 +1,6 @@
 """F-165: `scripts/build_mojo_pkg.sh` builds `build/omxcore.mojoc` (and compatibility `build/mxframe.mojoc`),
 and engine source checks track both `mojo/omxcore/` and `mojo/omxcore/kernels/`."""
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,8 @@ def test_mojo_program_compiles_and_runs_against_each_package_name(pkg, tmp_path)
     src = tmp_path / f"prog_{pkg}.mojo"
     src.write_text(PROGRAM.format(pkg=pkg))
     exe = tmp_path / f"prog_{pkg}"
-    subprocess.run(["bash", str(ROOT / "scripts/mojo_build.sh"), str(src), str(exe)], check=True, capture_output=True, text=True)
+    subprocess.run(["bash", str(ROOT / "scripts/mojo_build.sh"), str(src), str(exe)], check=True, capture_output=True, text=True,
+                   env={**os.environ, "OMX_BUNDLE": "1"})
     assert (BUILD / f"{pkg}.mojoc").is_file()
     out = subprocess.run([str(exe), str(csv)], check=True, capture_output=True, text=True).stdout
     assert out.strip() == "sum 8 cores>0 True"

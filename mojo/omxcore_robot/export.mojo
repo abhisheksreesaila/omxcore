@@ -50,21 +50,21 @@ file that cannot be read) removes what this export wrote, leaving `out` as it wa
 Errors carry their code (errors.mojo `fail`, F-234): a refusal OMX_E_ARG, a file that could not be read or written OMX_E_IO, a
 dataset file the trust rule refuses OMX_E_FORMAT; the C binding maps by that code, never by the words.
 """
-from ..fdio import fd_of
+from omxcore.fdio import fd_of
 from std.os import listdir, makedirs, mkdir, rmdir, lstat
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.time import perf_counter_ns
 from std.ffi import external_call
 from std.math import sqrt
-from ..table import Table, SharedTable, INT, DECIMAL, TEXT, FLOAT, BOOL, VECTOR, TIMESTAMP, F32_COLUMN, take_rows
-from ..table import VEC_F64, VEC_I64, VEC_F64_C11
-from ..parquet import write_parquet, ParquetStyle
-from ..floatfmt import float_text
-from ..json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
+from omxcore.table import Table, SharedTable, INT, DECIMAL, TEXT, FLOAT, BOOL, VECTOR, TIMESTAMP, F32_COLUMN, take_rows
+from omxcore.table import VEC_F64, VEC_I64, VEC_F64_C11
+from omxcore.parquet import write_parquet, ParquetStyle
+from omxcore.floatfmt import float_text
+from omxcore.json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
 from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats, lerobot_episode_frames
-from ..trust import close_quietly
-from ..fdio import write_all, errno_text
-from ..errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
+from omxcore.trust import close_quietly
+from omxcore.fdio import write_all, errno_text
+from omxcore.errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
 comptime EXPORTED_BY = "omxcore.robot.export"

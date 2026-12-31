@@ -4,7 +4,7 @@ from std.math import ceildiv
 from std.memory import bitcast
 from max.gpu.host import DeviceContext
 from omxcore.video.convert import (yuv420_to_rgb_kernel, yuv420_to_rgb_cpu, rgb_transform_kernel, rgb_transform_cpu,
-                                         pack_f32_pair, DTYPE_F32, DTYPE_BF16, _BLOCK)
+                                         pack_f32_pair, DTYPE_F32, DTYPE_BF16, GPU_BLOCK)
 
 
 def expect(cond: Bool, what: String) raises:
@@ -45,7 +45,7 @@ def pictures(ctx: DeviceContext[], w: Int, h: Int) raises:
                 var d = Int(dsrc.unsafe_ptr())
                 ctx.enqueue_function[yuv420_to_rgb_kernel](
                     Int64(d), Int64(yp), Int64(d + yp * h), Int64(d + yp * h + v_off), Int64(cp), Int64(step), Int64(Int(dst.unsafe_ptr())),
-                    Int64(w), Int64(h), Int64(bt709), Int64(full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
+                    Int64(w), Int64(h), Int64(bt709), Int64(full), grid_dim=ceildiv(w * h, GPU_BLOCK), block_dim=GPU_BLOCK)
                 var got = List[UInt8](length=n + 8, fill=0)
                 ctx.enqueue_copy(dst_ptr=got.unsafe_ptr(), src_buf=dst)
                 ctx.synchronize()
@@ -83,7 +83,7 @@ def transforms(ctx: DeviceContext[]) raises:
             ctx.enqueue_function[rgb_transform_kernel](
                 Int64(Int(dsrc.unsafe_ptr())), Int64(Int(dmap.unsafe_ptr())), Int64(Int(dst.unsafe_ptr())), Int64(4), Int64(h), Int64(w),
                 Int64(2), Int64(3), Int64(9), Int64(11), Int64(out), Int64(11), Int64(dtype), pack_f32_pair(0.485, 0.456),
-                pack_f32_pair(0.406, 0.229), pack_f32_pair(0.224, 0.225), grid_dim=ceildiv(4 * plane, _BLOCK), block_dim=_BLOCK)
+                pack_f32_pair(0.406, 0.229), pack_f32_pair(0.224, 0.225), grid_dim=ceildiv(4 * plane, GPU_BLOCK), block_dim=GPU_BLOCK)
             var got = List[UInt8](length=n * el, fill=0)
             ctx.enqueue_copy(dst_ptr=got.unsafe_ptr(), src_buf=dst)
             ctx.synchronize()

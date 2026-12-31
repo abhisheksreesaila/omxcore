@@ -23,22 +23,22 @@ What it does, the reference's pipeline (`omx_embeddinggemma.embedding.embed` bef
      dataset's `repo`).
 The model never lives here (ADR 0001): the engine calls a function table and keeps the rows.
 """
-from ..addr import ptr_at
+from omxcore.addr import ptr_at
 from std.collections import Dict
 from std.ffi import external_call
 from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
-from ..gpu import human_bytes
-from ..gpu_age import old_gpu_note
-from ..gpu_turn import gpu_turn_down
-from ..video.decoder import on_gpu, memory_budget, decoder_possible
+from omxcore.gpu import human_bytes
+from omxcore.gpu_age import old_gpu_note
+from omxcore.gpu_turn import gpu_turn_down
+from omxcore.video.decoder import on_gpu, memory_budget, decoder_possible
 from .dataset import Dataset, frames_of_files, frames_that_fit, _peak_of
 from .index import MomentIndex, EmbedderInfo, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU, NORM_TOLERANCE
-from ..plugins import (PluginEntry, plugin_entry, plugin_call_begin, plugin_call_end, KIND_EMBEDDER, CAP_THREAD_SAFE, CAP_DEVICE_INPUT, CAP_HOST_INPUT, _OFF_SELF,
-                      _OFF_LAST_ERROR, _OFF_EMBED_FRAMES)
-from ..errors import fail, budget_fail, code_name, OMX_E_ARG, OMX_E_PLUGIN, OMX_E_MISMATCH, OMX_E_FORMAT, OMX_E_NO_GPU
+from omxcore.plugins import (PluginEntry, plugin_entry, plugin_call_begin, plugin_call_end, KIND_EMBEDDER, CAP_THREAD_SAFE, CAP_DEVICE_INPUT, CAP_HOST_INPUT, OFF_SELF,
+                      OFF_LAST_ERROR, OFF_EMBED_FRAMES)
+from omxcore.errors import fail, budget_fail, code_name, OMX_E_ARG, OMX_E_PLUGIN, OMX_E_MISMATCH, OMX_E_FORMAT, OMX_E_NO_GPU
 
 comptime DEFAULT_BATCH = 256        # frames a call of embed_frames (the reference's flush size)
 comptime MAX_BATCH = 65536
@@ -110,10 +110,10 @@ def _who(e: PluginEntry) -> String:
 
 def _plugin_message(addr: Int) -> String:
     """The plugin's last_error(self), copied at once (at most 4,096 bytes, non-printable bytes as `?`); "" without one."""
-    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](addr + _OFF_LAST_ERROR)[])
+    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](addr + OFF_LAST_ERROR)[])
     if fn_addr == 0:
         return String()
-    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](addr + _OFF_SELF)[])
+    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](addr + OFF_SELF)[])
     var f = Pointer(to=fn_addr).unsafe_bitcast[_ErrFn]()[]   # lifetime: ok (read at once)
     var p = f(self_)
     if p == 0:
@@ -226,8 +226,8 @@ def check_rows(e: PluginEntry, rows_addr: Int, n: Int, first_row: Int) raises:
 
 def _call_plugin(e: PluginEntry, view: Int, rows: Int) raises:
     var a = e.addr
-    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a + _OFF_SELF)[])
-    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a + _OFF_EMBED_FRAMES)[])
+    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a + OFF_SELF)[])
+    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](a + OFF_EMBED_FRAMES)[])
     var f = Pointer(to=fn_addr).unsafe_bitcast[_EmbedFn]()[]   # lifetime: ok (read at once)
     var st: Int32
     var msg = String()

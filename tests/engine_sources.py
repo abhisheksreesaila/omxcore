@@ -6,8 +6,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def engine_sources(*extra):
-    """Every Mojo source of the package (including kernels/ and robot/), plus `extra` paths; raises if a directory matched nothing."""
+    """Every Mojo source of the core (with kernels/) and of robotics, plus `extra` paths; raises if a directory matched nothing."""
     pkg = sorted((ROOT / "mojo/omxcore").rglob("*.mojo"))
-    if not pkg or not any(p.parent.name == "kernels" for p in pkg):
-        raise RuntimeError("engine_sources: mojo/omxcore or mojo/omxcore/kernels has no .mojo files; was the package moved?")
-    return pkg + [Path(p) for p in extra]
+    robot = sorted((ROOT / "mojo/omxcore_robot").rglob("*.mojo"))
+    if not robot or not pkg or not any(p.parent.name == "kernels" for p in pkg):
+        raise RuntimeError("engine_sources: mojo/omxcore, mojo/omxcore/kernels or mojo/omxcore_robot has no .mojo files; was the package moved?")
+    return pkg + robot + [Path(p) for p in extra]

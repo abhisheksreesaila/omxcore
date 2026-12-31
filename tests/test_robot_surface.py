@@ -102,4 +102,4 @@ def test_an_unlisted_public_name_fails(robot):
 
 def test_the_mojo_row_is_checked():
     assert S.check_mojo([{"verb": "Mojo", "python": "`from omxcore.robot import open_dataset, teleport`"}]) == [
-        "Mojo: `teleport` is not imported or defined by mojo/omxcore/robot/__init__.mojo"]
+        "Mojo: `teleport` is not imported or defined by mojo/omxcore_robot/__init__.mojo"]

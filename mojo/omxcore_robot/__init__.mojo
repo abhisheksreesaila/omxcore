@@ -1,4 +1,4 @@
-"""omxcore.robot: robot data in the engine (docs/design/robot-api.md 3.1, F-233).
+"""omxcore_robot: robot data on the omxcore engine, a package on top of it (docs/design/robot-api.md 3.1, F-233, F-311).
 
     dataset.mojo          Dataset (tables, cameras, video refs, decoders, budget; reader-agnostic): frames, frames_at
     readers/lerobot.mojo  the built-in LeRobot v3 reader: open_lerobot fills a Dataset (LeRobotDataset: its old name)
@@ -12,16 +12,16 @@
 In the core since F-309, as any field may need them: video/ (MP4, NVDEC, decoder plugins, colour), plugins.mojo (the registry),
 json.mojo and trust.mojo (which files a dataset may open).
 
-Dependencies point down docs/design/robot-api.md's diagram (scripts/check_robot_layers.py). The names below are the robot
-public surface; `from omxcore import ...` re-exports them for one release.
+Only the core's public names are used, and imports point down (scripts/check_robot_layers.py). The names below are the robot public
+surface. For one release the bundle build/omxcore.mojoc offers them as `omxcore.robot` (scripts/build_mojo_pkg.sh).
 """
-from ..video.mp4 import Mp4Video, open_mp4_video
-from ..video.nvdec import VideoDecoder, nvdec_available
-from ..video.decode import decode_frames
-from ..video.decoder import FrameDecoder, choose_decoder, engine_context, on_gpu, memory_budget, CPU_DECODER_HINT
-from ..json import parse_json, JsonDoc
+from omxcore.video.mp4 import Mp4Video, open_mp4_video
+from omxcore.video.nvdec import VideoDecoder, nvdec_available
+from omxcore.video.decode import decode_frames
+from omxcore.video.decoder import FrameDecoder, choose_decoder, engine_context, on_gpu, memory_budget, CPU_DECODER_HINT
+from omxcore.json import parse_json, JsonDoc
 from .dataset import Dataset, frames, frames_at, windows
-from ..asof import asof_windows, asof_join, AsofSpec, ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
+from omxcore.asof import asof_windows, asof_join, AsofSpec, ASOF_BACKWARD, ASOF_FORWARD, ASOF_NEAREST
 from .readers.lerobot import LeRobotDataset, open_lerobot
 from .readers import open_dataset, read_mcap_topic, register_readers
 from .export import export, export_moments, ExportResult

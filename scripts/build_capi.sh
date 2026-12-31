@@ -5,7 +5,7 @@
 #
 # Usage:  pixi run bash scripts/build_capi.sh [output_lib]
 #
-# Skipped when the library is newer than its sources and `build/omxcore.mojoc` (tracked by `<out>.stamp`).
+# Skipped when the library is newer than its sources and the packages (tracked by `<out>.stamp`).
 # Published atomically via rename, then verified by `scripts/check_capi_symbols.py` (100% header-to-nm parity,
 # zero Python linkage, and Mach-O minos <= 15.0 + __DATA_CONST.__const guard on macOS).
 set -euo pipefail
@@ -56,7 +56,7 @@ if [ "$uname_s" = "Darwin" ]; then
 fi
 
 sha1() { if command -v sha1sum > /dev/null; then sha1sum; else shasum; fi; }
-stamp="$( { mojo --version 2>/dev/null; cat "$root"/mojo/capi/*.mojo "$root/build/omxcore.mojoc.stamp" "$0" "$root/scripts/gpu_target.sh"; echo "${OMX_GPU_FLAG[*]:-}|${TARGET_CPU_FLAGS[*]:-}|${MACOSX_DEPLOYMENT_TARGET:-}"; } | sha1 | cut -c1-40 )"
+stamp="$( { mojo --version 2>/dev/null; cat "$root"/mojo/capi/*.mojo "$root/build/packages/omxcore_robot.mojoc.stamp" "$0" "$root/scripts/gpu_target.sh"; echo "${OMX_GPU_FLAG[*]:-}|${TARGET_CPU_FLAGS[*]:-}|${MACOSX_DEPLOYMENT_TARGET:-}"; } | sha1 | cut -c1-40 )"
 
 if [ -f "$out" ] && [ "$(cat "$out.stamp" 2>/dev/null)" = "$stamp" ]; then
   echo "$out is up to date"
@@ -70,7 +70,7 @@ else
   # -j 1: Mojo 1.3.0 compiles a shared library in parallel pieces and can lose functions between them (2026-12-27: five
   # undefined omxcore:: symbols, and the link still succeeded). One piece loses nothing; the load below proves it.
   # Compile from $root with relative paths so build-host directories (/home/..., /Users/...) do not leak into the binary.
-  (cd "$root" && mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} ${TARGET_CPU_FLAGS[@]+"${TARGET_CPU_FLAGS[@]}"} ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} -D MXFRAME_NO_CODECS -j 1 mojo/capi/libomxcore.mojo -I build --emit shared-lib -o "$tmp")
+  (cd "$root" && mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} ${TARGET_CPU_FLAGS[@]+"${TARGET_CPU_FLAGS[@]}"} ${EXTRA_LINK_FLAGS[@]+"${EXTRA_LINK_FLAGS[@]}"} -D MXFRAME_NO_CODECS -j 1 mojo/capi/libomxcore.mojo -I build/packages --emit shared-lib -o "$tmp")
   if [ "$uname_s" = "Linux" ]; then
     patchelf --set-rpath '$ORIGIN/../.pixi/envs/default/lib:$ORIGIN' "$tmp"
   elif [ "$uname_s" = "Darwin" ]; then

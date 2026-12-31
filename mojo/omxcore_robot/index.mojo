@@ -32,22 +32,22 @@ plugin_version) is read on open and written on save, byte for byte as read (a po
 as before). A query vector of another width, or a check against another model (`check_embedder`), is OMX_E_MISMATCH.
 Errors carry their code (errors.mojo `fail`): arguments OMX_E_ARG, a missing file OMX_E_IO, a malformed one OMX_E_FORMAT.
 """
-from ..addr import ptr_at
+from omxcore.addr import ptr_at
 from std.collections import Dict
 from std.math import ceildiv, sqrt
 from std.os.path import isfile, isdir, dirname
 from std.bit import pop_count
-from ..table import Table, SharedTable, INT, TEXT, FLOAT, VECTOR, F32_COLUMN
-from ..parquet import read_parquet, write_parquet, parquet_columns, ParquetResult
-from ..vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
-from ..vecsql import where_mask
-from ..sql import lower_ascii
-from ..bind import Catalog
-from ..gpu import gpu_available
-from ..gpu_age import old_gpu_note
-from ..json import parse_json, json_string, J_OBJ, J_STR, J_NUM, J_BOOL
+from omxcore.table import Table, SharedTable, INT, TEXT, FLOAT, VECTOR, F32_COLUMN
+from omxcore.parquet import read_parquet, write_parquet, parquet_columns, ParquetResult
+from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
+from omxcore.vecsql import where_mask
+from omxcore.sql import lower_ascii
+from omxcore.bind import Catalog
+from omxcore.gpu import gpu_available
+from omxcore.gpu_age import old_gpu_note
+from omxcore.json import parse_json, json_string, J_OBJ, J_STR, J_NUM, J_BOOL
 from .dataset import Dataset
-from ..errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_MISMATCH, OMX_E_NO_GPU
+from omxcore.errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_MISMATCH, OMX_E_NO_GPU
 
 comptime EMBEDDER_KEY = "omxcore.embedder"
 comptime MOMENTS_TABLE = "moments"

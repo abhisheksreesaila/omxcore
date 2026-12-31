@@ -3,8 +3,8 @@
 # Prints per setting the epochs' ms (six after one warm-up), and how long a batch takes in the last one: median, 90th percentile.
 from std.sys import argv
 from std.time import perf_counter_ns
-from omxcore.robot.readers.lerobot import open_lerobot
-from omxcore.robot.loader import Loader, LoaderOptions
+from omxcore_robot.readers.lerobot import open_lerobot
+from omxcore_robot.loader import Loader, LoaderOptions
 
 
 def main() raises:

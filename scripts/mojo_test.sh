@@ -44,12 +44,15 @@ limited() { local secs="$1"; shift
   if command -v timeout > /dev/null; then timeout "$secs" "$@"
   elif command -v gtimeout > /dev/null; then gtimeout "$secs" "$@"
   else perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$secs" "$@"; fi; }
+# The packages (F-311): the core alone and robotics on top. Only the test of the old names builds against the bundle.
+packages="$root/build/packages"
 # check_test <source> <name> [extra build flags...]: build one test against the package and run it in the private run directory.
 check_test() {
-  local t="$1" name="$2"; shift 2
+  local t="$1" name="$2" packages="$packages"; shift 2
+  [ "$name" != test_robot_reexports ] || packages="$root/build"
   # MOJO_TEST_FLAGS: extra build flags, e.g. "-D OMXCORE_APPLE_GPU_SHAPE" (the Apple GPU's plan on this machine's GPU)
   # shellcheck disable=SC2086
-  if ! mojo build --disable-warnings ${MOJO_TEST_FLAGS:-} "$@" "$t" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy -Xlinker -rpath -Xlinker "$lib" \
+  if ! mojo build --disable-warnings ${MOJO_TEST_FLAGS:-} "$@" "$t" -I "$packages" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy -Xlinker -rpath -Xlinker "$lib" \
        -o "$out/$name" > "$out/$name.build.log" 2>&1; then
     echo "FAIL (build) $name"; tail -20 "$out/$name.build.log"; fail=1; return
   fi
@@ -76,10 +79,10 @@ done
 # the default of every non-Linux target; the app adds -D MXFRAME_SERIAL, F-210; all forced here with -D). Its inputs are a zstd and a snappy file from the normal build.
 if [ $# -eq 0 ] && [ "$shard_i" -eq 1 ]; then
   sw="$root/mojo/tests/switches/test_switches"
-  if mojo build --disable-warnings "$root/mojo/tools/pq_write_sample.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
+  if mojo build --disable-warnings "$root/mojo/tools/pq_write_sample.mojo" -I "$packages" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
        -Xlinker -rpath -Xlinker "$lib" -o "$out/pq_write_sample" > "$out/pq_write_sample.build.log" 2>&1 \
      && "$out/pq_write_sample" "$out/switches-zstd.parquet" zstd 500 200 && "$out/pq_write_sample" "$out/switches-snappy.parquet" snappy 500 200 \
-     && mojo build --disable-warnings "$sw.mojo" -I "$root/build" -D MXFRAME_NO_GPU -D MXFRAME_SERIAL -D MXFRAME_NO_CODECS \
+     && mojo build --disable-warnings "$sw.mojo" -I "$packages" -D MXFRAME_NO_GPU -D MXFRAME_SERIAL -D MXFRAME_NO_CODECS \
        -o "$out/test_switches" > "$out/test_switches.build.log" 2>&1; then
     if nm "$out/test_switches" | grep -E "ZSTD_|snappy_|AsyncRT_Device" > /dev/null; then
       echo "FAIL test_switches links a codec or GPU symbol (the Linux main() still brings the CPU runtime; the Mac check proves none)"; fail=1
@@ -87,7 +90,7 @@ if [ $# -eq 0 ] && [ "$shard_i" -eq 1 ]; then
       echo "ok   test_switches (no GPU, serial, no codecs)"
     else echo "FAIL test_switches"; tail -20 "$out/test_switches.log"; fail=1; fi
     # F-175: the same build with job threads (-D MXFRAME_JOB_THREADS): a job on its own pthread whose kernels run in a loop
-    if mojo build --disable-warnings "$sw.mojo" -I "$root/build" -D MXFRAME_NO_GPU -D MXFRAME_SERIAL -D MXFRAME_NO_CODECS -D MXFRAME_JOB_THREADS \
+    if mojo build --disable-warnings "$sw.mojo" -I "$packages" -D MXFRAME_NO_GPU -D MXFRAME_SERIAL -D MXFRAME_NO_CODECS -D MXFRAME_JOB_THREADS \
          -o "$out/test_switches_threads" > "$out/test_switches_threads.build.log" 2>&1; then
       if nm "$out/test_switches_threads" | grep -E "ZSTD_|snappy_|AsyncRT_Device" > /dev/null; then
         echo "FAIL test_switches_threads links a codec or GPU symbol"; fail=1
@@ -101,7 +104,7 @@ fi
 if [ $# -eq 0 ] && [ "$shard_i" -eq 1 ]; then
   printf 'region,qty,revenue\nWest,3,12.50\nEast,1,4.00\nWest,5,20.25\nNorth,4,9.99\nEast,7,30.00\n' > "$out/readme-orders.csv"
   want=$'West 3275 2\nEast 3000 1\nNorth 999 1\nnet 14324 edits 2'
-  if mojo build --disable-warnings "$root/mojo/tools/readme_example.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd \
+  if mojo build --disable-warnings "$root/mojo/tools/readme_example.mojo" -I "$packages" -Xlinker -L"$lib" -Xlinker -lzstd \
        -Xlinker -lsnappy -Xlinker -rpath -Xlinker "$lib" -o "$out/readme_example" > "$out/readme_example.build.log" 2>&1 \
      && [ "$("$out/readme_example" "$out/readme-orders.csv")" == "$want" ]; then
     echo "ok   readme_example"

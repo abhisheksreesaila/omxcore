@@ -1,4 +1,5 @@
-# F-233 review: the names F-233 promised stay importable from both `omxcore` (re-exports, one release) and `omxcore.robot`,
+# F-233 review: the names F-233 promised stay importable from both `omxcore` (re-exports, one release) and `omxcore.robot`
+# in the bundle build/omxcore.mojoc (F-311: mojo_test.sh builds this one test against it),
 # and both routes reach the same code. Compiling this file is most of the test: drop a re-export and the build fails.
 from omxcore import open_lerobot, frames, frames_at, LeRobotDataset, VideoDecoder, Mp4Video, decode_frames, nvdec_available, parse_json
 from omxcore.robot import (open_lerobot as r_open_lerobot, frames as r_frames, frames_at as r_frames_at, LeRobotDataset as RLeRobotDataset,

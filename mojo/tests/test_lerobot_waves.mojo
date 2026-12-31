@@ -1,4 +1,4 @@
-from omxcore.robot.readers.lerobot import _wave_end, _file_bytes
+from omxcore_robot.readers.lerobot import _wave_end, _file_bytes
 
 def ends(sizes: List[Int], most: Int, budget: Int) raises -> String:
     var s = String()

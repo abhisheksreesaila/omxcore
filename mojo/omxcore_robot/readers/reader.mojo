@@ -30,18 +30,18 @@ neither cap and cameras in its info is refused.
 Every call into a plugin goes between plugin_call_begin / end (one thread at a time unless OMX_CAP_THREAD_SAFE, F-238), the stream's
 callbacks too (they are the plugin's code). The source is closed on every failure after open.
 """
-from ...addr import ptr_at
+from omxcore.addr import ptr_at
 from std.ffi import external_call
 from std.memory import Pointer
 from std.os.path import isdir, isfile
-from ...table import Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, BOOL, DATE, TIMESTAMP
-from ...arrowc import import_stream, IMPORT_MALFORMED, IMPORT_PRODUCER, IMPORT_UNSUPPORTED, STREAM_BYTES
+from omxcore.table import Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, BOOL, DATE, TIMESTAMP
+from omxcore.arrowc import import_stream, IMPORT_MALFORMED, IMPORT_PRODUCER, IMPORT_UNSUPPORTED, STREAM_BYTES
 from ..dataset import Dataset
-from ...trust import FileTrust
-from ...json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR, J_NULL
-from ...plugins import (ReaderEntry, reader_entries, plugin_call_begin, plugin_call_end, plugin_check, plugin_message, utf8_clean,
+from omxcore.trust import FileTrust
+from omxcore.json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR, J_NULL
+from omxcore.plugins import (ReaderEntry, reader_entries, plugin_call_begin, plugin_call_end, plugin_check, plugin_message, utf8_clean,
                        CAP_OWN_FRAMES, CAP_VIDEO_REFS, CAP_THREAD_SAFE, KIND_READER, plugin_builtin)
-from ...errors import fail, within, code_of, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_PLUGIN
+from omxcore.errors import fail, within, code_of, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_PLUGIN
 from .mcap import probe_mcap
 
 comptime MAX_INFO_BYTES = 1 << 20      # a reader's info JSON

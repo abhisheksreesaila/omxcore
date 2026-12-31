@@ -7,6 +7,9 @@ comptime _PAGE = 4096 if CompilationTarget.is_x86() else 65536      # the page s
 comptime _MAP_ALIGN = 16384          # mmap offsets must be page multiples: 4 KB (Linux x86), 16 KB (Apple arm64)
 
 
+comptime MappedFile = _Mapped      # the public name (F-311)
+
+
 struct _Mapped(Movable):
     """A read-only mapping of `length` bytes of a file from `offset`; unmapped when released or dropped, so a
     chunk's pages are in the process only while it is decoded."""

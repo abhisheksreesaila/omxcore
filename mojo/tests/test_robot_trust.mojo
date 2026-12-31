@@ -12,7 +12,7 @@ from max.gpu.host import DeviceContext
 from omxcore import nvdec_available
 from omxcore.trust import FileTrust
 from omxcore.errors import code_of, OMX_E_FORMAT
-from omxcore.robot.readers.lerobot import open_lerobot, frames, _parquet_files
+from omxcore_robot.readers.lerobot import open_lerobot, frames, _parquet_files
 
 
 def expect(cond: Bool, what: String) raises:

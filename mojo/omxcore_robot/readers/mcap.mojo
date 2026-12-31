@@ -7,7 +7,7 @@
 Container layout (MCAP v0, magic `\\x89MCAP0\\r\\n` at byte 0 and `size - 8`):
   - Summary-first in place: reads the 29-byte Footer (`0x02`) at `size - 37`, verifies `summary_crc32` (IEEE CRC-32) when
     non-zero, and parses `Schema` (`0x03`), `Channel` (`0x04`), `ChunkIndex` (`0x08`) and `Metadata` (`0x0C`) from the
-    Summary section without touching unindexed chunk pages (`_Mapped`, virtual memory only). Falls back to a streaming scan
+    Summary section without touching unindexed chunk pages (`MappedFile`, virtual memory only). Falls back to a streaming scan
     when `summary_start == 0`.
   - Chunk & `MessageIndex` (`0x07`) pruning: skips chunks disjoint from `[start_ns, end_ns)`, skips chunks whose indexed
     channel map omits the requested topic(s), and checks per-channel `MessageIndex` `(log_time, offset)` records before
@@ -16,22 +16,22 @@ Container layout (MCAP v0, magic `\\x89MCAP0\\r\\n` at byte 0 and `size - 8`):
     `sensor_msgs/JointState`, `sensor_msgs/Imu`, `geometry_msgs/Twist`, `geometry_msgs/TwistStamped`,
     `sensor_msgs/CompressedImage`, and `std_msgs/String`.
 """
-from ...fdio import fd_of
-from ...addr import ptr_at
+from omxcore.fdio import fd_of
+from omxcore.addr import ptr_at
 from std.collections import Dict
 from std.os import listdir
 from std.os.path import isdir, isfile, islink, realpath
 from std.time import perf_counter_ns
 from std.memory import Pointer
-from ...table import Table, SharedTable, INT, FLOAT, TEXT, VECTOR, VECTOR_MAX_DIM, TIMESTAMP, TS_UTC, F32_COLUMN, take_rows
-from ...asof import AsofSpec, asof_join, parse_asof_direction, ASOF_BACKWARD
-from ...codec import zstd_decompress
-from ...mapped import _Mapped, file_seek
-from ...query import CPU
+from omxcore.table import Table, SharedTable, INT, FLOAT, TEXT, VECTOR, VECTOR_MAX_DIM, TIMESTAMP, TS_UTC, F32_COLUMN, take_rows
+from omxcore.asof import AsofSpec, asof_join, parse_asof_direction, ASOF_BACKWARD
+from omxcore.codec import zstd_decompress
+from omxcore.mapped import MappedFile, file_seek
+from omxcore.query import CPU
 from ..dataset import Dataset
-from ...trust import FileTrust, close_quietly
-from ...json import parse_json, JsonDoc, json_string, J_OBJ, J_ARR, J_STR, J_NUM, J_BOOL
-from ...errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
+from omxcore.trust import FileTrust, close_quietly
+from omxcore.json import parse_json, JsonDoc, json_string, J_OBJ, J_ARR, J_STR, J_NUM, J_BOOL
+from omxcore.errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 
 comptime _OP_HEADER: UInt8 = 0x01
@@ -1468,9 +1468,9 @@ def _read_bag_topics(trust: FileTrust, path: String, requested_topics: List[Stri
         _ = small^
         raise fail(OMX_E_FORMAT, "`" + path + "` is truncated")
 
-    var mapped: _Mapped
+    var mapped: MappedFile
     try:
-        mapped = _Mapped(fd, 0, size, path)
+        mapped = MappedFile(fd, 0, size, path)
     except e:
         close_quietly(f^)
         raise fail(OMX_E_IO, "couldn't map `" + path + "`: " + String(e))

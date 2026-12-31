@@ -20,7 +20,7 @@ if [[ "$(uname)" == "Darwin" && "$(uname -m)" == "arm64" && -f "$root/c/omx_meta
     echo "warning: could not build optional libomxmetal.dylib; Metal JIT disabled" >&2
   fi
 fi
-mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} "$root/mojo/cli/mx.mojo" -I "$root/build" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
+mojo build --disable-warnings ${OMX_GPU_FLAG[@]+"${OMX_GPU_FLAG[@]}"} "$root/mojo/cli/mx.mojo" -I "$root/build/packages" -Xlinker -L"$lib" -Xlinker -lzstd -Xlinker -lsnappy \
   -Xlinker -rpath -Xlinker "$lib" ${MAC_RPATH[@]+"${MAC_RPATH[@]}"} -o "$out"
 # The same guard as scripts/mojo_test.sh: no libpython, no Mojo Python interop symbols.
 # ldd is GNU only; macOS lists a binary's libraries with otool -L.

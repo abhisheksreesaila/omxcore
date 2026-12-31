@@ -34,8 +34,9 @@ jobs:
         run: |
           python3 scripts/check_list_lifetimes.py
           python3 scripts/check_column_views.py --strict
+          python3 scripts/check_robot_layers.py
 
-      - name: Build omxcore.mojoc package
+      - name: Build the Mojo packages (the core alone, robotics on top, the old-name bundles)
         run: pixi run bash scripts/build_mojo_pkg.sh
 
       - name: Build mx CLI (no Python)
@@ -97,8 +98,9 @@ jobs:
         run: |
           python3 scripts/check_list_lifetimes.py
           python3 scripts/check_column_views.py --strict
+          python3 scripts/check_robot_layers.py
 
-      - name: Build omxcore.mojoc package
+      - name: Build the Mojo packages (the core alone, robotics on top, the old-name bundles)
         run: pixi run bash scripts/build_mojo_pkg.sh
 
       - name: Build mx CLI (macOS arm64, no Python)

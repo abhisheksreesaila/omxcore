@@ -12,7 +12,7 @@ What it checks:
      design's gaps: each must be *absent* from the header (when one lands, the table moves it out of `planned:`);
    - `mx robot`: the cell's verb is a verb of `mx robot --help` and its flags are in that verb's usage line (a cell with no
      verb: anywhere in the help);
-   - the Mojo row: every name of `from omxcore.robot import ...` is imported or defined by mojo/omxcore/robot/__init__.mojo;
+   - the Mojo row: every name of `from omxcore.robot import ...` is imported or defined by mojo/omxcore_robot/__init__.mojo;
 2. the other way: every verb of `mx robot --help` is a row's CLI verb, and every public name in `__all__` (deprecated names
    and the OmxError classes aside) is named by a row;
 3. every `omx_*` function the header declares is named in docs/c-api.md.
@@ -39,7 +39,7 @@ DESIGN = ROOT / "docs/design/robot-api.md"
 HEADER = ROOT / "include/omxcore_robot.h"
 CAPI_DOC = ROOT / "docs/c-api.md"
 MX_SOURCE = ROOT / "mojo/cli/mx.mojo"
-MOJO_ROBOT = ROOT / "mojo/omxcore/robot/__init__.mojo"
+MOJO_ROBOT = ROOT / "mojo/omxcore_robot/__init__.mojo"
 COLUMNS = ("verb", "python", "c", "cli", "sql")
 
 
@@ -252,7 +252,7 @@ def check_mojo(rows) -> list[str]:
                 continue
             for name in re.findall(r"\w+", m.group(1)):
                 if not re.search(r"(?:import [^\n]*\b|(?:fn|def|struct) )" + name + r"\b", src):
-                    errs.append(f"Mojo: `{name}` is not imported or defined by mojo/omxcore/robot/__init__.mojo")
+                    errs.append(f"Mojo: `{name}` is not imported or defined by mojo/omxcore_robot/__init__.mojo")
     return errs
 
 

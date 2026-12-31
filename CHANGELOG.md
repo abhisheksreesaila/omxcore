@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Robotics is its own Mojo package, `omxcore_robot`, on top of a core with no robot code in it (F-309, F-310, F-311).** `scripts/build_mojo_pkg.sh`
+  now builds both into `build/packages/`. Nothing breaks: `build/omxcore.mojoc` and `build/mxframe.mojoc` still hold everything, with robotics as
+  `omxcore.robot`, for one release. New Mojo code writes `from omxcore_robot import ...` with `-I build/packages`. Python, C and `mx` are unchanged.
+
 ## [1.0.2] · 2026-12-30
 
 Times in CSV files were lost (F-305 below): upgrade from 1.0.0 or 1.0.1 if your CSV files have a time beside the date.

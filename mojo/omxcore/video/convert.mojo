@@ -14,7 +14,7 @@ from max.gpu import thread_idx, block_idx
 from std.memory import Pointer
 from std.sys import is_apple_gpu
 
-comptime _BLOCK = 256
+comptime GPU_BLOCK = 256
 comptime DTYPE_F32 = 0
 comptime DTYPE_BF16 = 1
 
@@ -37,7 +37,7 @@ def nv12_to_rgb_kernel(src_i: Int64, pitch_i: Int64, chroma_i: Int64, dst_i: Int
     swscale's unscaled yuv420p -> rgb24 converter does."""
     var w = Int(w_i)
     var h = Int(h_i)
-    var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    var i = Int(block_idx.x) * GPU_BLOCK + Int(thread_idx.x)
     if i >= w * h:
         return
     var y = i // w
@@ -114,7 +114,7 @@ def yuv420_to_rgb_kernel(y_i: Int64, y_pitch_i: Int64, u_i: Int64, v_i: Int64, c
     RGB uint8 at dst (3 planes of h x w). The chroma sample of each 2 x 2 block is used as is, as `nv12_to_rgb_kernel` does."""
     var w = Int(w_i)
     var h = Int(h_i)
-    var i = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    var i = Int(block_idx.x) * GPU_BLOCK + Int(thread_idx.x)
     if i >= w * h:
         return
     var y = i // w
@@ -292,7 +292,7 @@ def rgb_transform_kernel(src_i: Int64, idx_map_i: Int64, dst_i: Int64,
     var out_w = Int(out_w_i)
     var out_plane = out_h * out_w
     var total = n_out * out_plane
-    var tid = Int(block_idx.x) * _BLOCK + Int(thread_idx.x)
+    var tid = Int(block_idx.x) * GPU_BLOCK + Int(thread_idx.x)
     if tid >= total:
         return
     var f = tid // out_plane

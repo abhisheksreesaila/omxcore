@@ -2,11 +2,13 @@
 
 omxcore's Python-free API (`docs/omxcore-mojo-api.md`, brief `docs/briefs/mojo-api.md`).
 
-- **Source:** the core engine in `mojo/omxcore/` (video in `video/`, the plugin registry in `plugins.mojo`), native compute
-  kernels in `mojo/omxcore/kernels/`, and robot data code (datasets, LeRobot and MCAP readers, moments, export, loader) in
-  `mojo/omxcore/robot/` (`from omxcore.robot import ...`). The core never imports `robot/`.
-- **Build:** `pixi run bash scripts/build_mojo_pkg.sh` -> `build/omxcore.mojoc`. A program uses it with
-  `mojo build app.mojo -I build`; on Linux also `-Xlinker -lzstd -Xlinker -lsnappy` (the Parquet codecs, C libraries) and
+- **Source, two packages:** the core engine in `mojo/omxcore/` (video in `video/`, the plugin registry in `plugins.mojo`, native
+  compute kernels in `kernels/`), and robotics on top of it in `mojo/omxcore_robot/` (datasets, LeRobot and MCAP readers, moments,
+  export, loader). The core never imports robotics, and robotics uses only the core's public names (`scripts/check_robot_layers.py`).
+- **Build:** `pixi run bash scripts/build_mojo_pkg.sh` -> `build/packages/omxcore.mojoc` (the core alone) and
+  `build/packages/omxcore_robot.mojoc`. A program uses them with `mojo build app.mojo -I build/packages`, and writes
+  `from omxcore import ...` and `from omxcore_robot import ...`. For one release the same script also builds the old single package,
+  `build/omxcore.mojoc` (`-I build`), where robotics is `omxcore.robot`: use one or the other, not both. On Linux also `-Xlinker -lzstd -Xlinker -lsnappy` (the Parquet codecs, C libraries) and
   their `-L` / `-rpath` (the pixi env's `lib/` here). Every other target, and Linux with `-D MXFRAME_NO_CODECS`, needs
   no library: it uses the Mojo codecs in `mojo/omxcore/codec.mojo` (below). GPU code: pass
   `--target-accelerator sm_75` on Linux (what `scripts/gpu_target.sh` gives the build scripts; `OMX_GPU_TARGET` overrides it),

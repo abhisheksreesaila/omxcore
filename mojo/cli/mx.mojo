@@ -23,13 +23,13 @@ from omxcore.parquet import physical_memory, DEFAULT_ROW_GROUP
 from omxcore.fdio import write_all, write_error, sync_fd, last_errno
 from omxcore.gpu_age import old_gpu_note
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
-from omxcore.robot import Dataset, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
-from omxcore.robot.readers import register_readers, open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
+from omxcore_robot import Dataset, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
+from omxcore_robot.readers import register_readers, open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
 from omxcore.json import J_ARR, J_OBJ, J_STR, J_NUM
-from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
+from omxcore_robot.embed import embed_into, EmbedOptions, embedder_info
 from omxcore.plugins import (plugin_find, plugin_entry, plugin_registry_json, plugin_call_begin, plugin_call_end, plugin_check, PluginEntry,
-                                   KIND_EMBEDDER, CAP_TEXT, PATH_VAR, _OFF_SELF, _OFF_EMBED_TEXT)
-from omxcore.robot.index import MomentIndex, EmbedderInfo, parse_embedder, EMBEDDER_KEY, NORM_TOLERANCE, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
+                                   KIND_EMBEDDER, CAP_TEXT, PATH_VAR, OFF_SELF, OFF_EMBED_TEXT)
+from omxcore_robot.index import MomentIndex, EmbedderInfo, parse_embedder, EMBEDDER_KEY, NORM_TOLERANCE, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
 from omxcore.video.nvdec import NO_NVDEC_MESSAGE
 from omxcore.video.decoder import cpu_context, engine_context, on_gpu, decoder_possible
 from omxcore.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
@@ -2848,8 +2848,8 @@ def embed_phrase(e: PluginEntry, phrase: String) raises -> List[Float32]:
     for i in range(dim):                                 # F-231c: NaN until written (embed.mojo's rule): a row left unwritten is refused
         out[i] = not_written
     var who = "embedder plugin `" + e.name + "`: embed_text"
-    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + _OFF_SELF)[])
-    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + _OFF_EMBED_TEXT)[])
+    var self_ = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + OFF_SELF)[])
+    var fn_addr = Int(ptr_at[Pointer[Int64, MutUntrackedOrigin]](e.addr + OFF_EMBED_TEXT)[])
     if fn_addr == 0:
         raise fail(OMX_E_PLUGIN, who + " is NULL")
     var f = Pointer(to=fn_addr).unsafe_bitcast[_TextFn]()[]   # lifetime: ok (read at once)

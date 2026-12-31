@@ -1,0 +1,55 @@
+old | cpu: 88 of 88 runs on the cpu | gpu: 56 of 88 runs on the gpu
+new | cpu: 88 of 88 runs on the cpu | gpu: 56 of 88 runs on the gpu
+twin | cpu: 88 of 88 runs on the cpu | gpu: 56 of 88 runs on the gpu
+case                    old ms    new ms  new/old  twin/old   (each its best run)
+tpch-cpu Q01             15.56     17.11    1.100     0.965
+tpch-cpu Q02              3.99      4.37    1.095     1.138
+tpch-cpu Q03             16.06     17.72    1.103     0.990
+tpch-cpu Q04             13.58     13.97    1.029     0.815
+tpch-cpu Q05             10.63     12.01    1.130     0.951
+tpch-cpu Q06              2.81      3.35    1.193     1.138
+tpch-cpu Q07              9.83     10.78    1.096     1.064
+tpch-cpu Q08             10.40     12.44    1.196     1.101
+tpch-cpu Q09             34.79     37.88    1.089     1.020
+tpch-cpu Q10             15.69     16.44    1.048     1.037
+tpch-cpu Q11              2.98      3.11    1.041     1.017
+tpch-cpu Q12             17.59     18.28    1.039     0.960
+tpch-cpu Q13             23.98     24.58    1.025     0.979
+tpch-cpu Q14              6.16      6.14    0.996     1.003
+tpch-cpu Q15              5.61      5.50    0.980     0.992
+tpch-cpu Q16             23.59     26.27    1.114     1.053
+tpch-cpu Q17              8.93     10.64    1.191     0.988
+tpch-cpu Q18             64.34     75.54    1.174     1.084
+tpch-cpu Q19              6.81      6.53    0.960     0.873
+tpch-cpu Q20             10.67     10.08    0.945     0.938
+tpch-cpu Q21             43.89     50.22    1.144     1.012
+tpch-cpu Q22              3.63      3.48    0.960     1.376
+tpch-gpu Q01              1.06      1.05    0.992     1.020
+tpch-gpu Q02              4.59      4.18    0.911     0.944
+tpch-gpu Q03             12.68     11.48    0.905     0.857
+tpch-gpu Q04              4.42      5.13    1.161     1.003
+tpch-gpu Q05              6.42      7.50    1.168     0.972
+tpch-gpu Q06              0.39      0.36    0.926     0.970
+tpch-gpu Q07              8.85      6.96    0.786     0.808
+tpch-gpu Q08             12.16     12.21    1.004     0.894
+tpch-gpu Q09             38.86     35.87    0.923     0.918
+tpch-gpu Q10              8.26      8.68    1.051     0.919
+tpch-gpu Q11              1.84      2.05    1.113     0.955
+tpch-gpu Q12             10.99     10.16    0.925     0.889
+tpch-gpu Q13             24.05     22.17    0.922     0.973
+tpch-gpu Q14              1.28      1.21    0.942     0.905
+tpch-gpu Q15              2.15      2.35    1.093     1.046
+tpch-gpu Q16             24.49     24.62    1.006     1.015
+tpch-gpu Q17              5.07      5.04    0.994     0.953
+tpch-gpu Q18             69.34     64.59    0.931     0.916
+tpch-gpu Q19              1.79      1.59    0.888     0.834
+tpch-gpu Q20              5.37      6.02    1.121     1.049
+tpch-gpu Q21             27.64     24.28    0.879     0.925
+tpch-gpu Q22              5.12      3.98    0.777     0.826
+robot open                1.32      1.26    0.954     0.962
+robot sql                 0.25      0.23    0.914     0.925
+robot decode 64          29.09     28.99    0.997     0.994
+robot loader 8x16       107.13    110.16    1.028     1.075
+TOTAL tpch-cpu       old   351.5 ms, new   386.4 ms; geometric mean new/old 1.072, twin/old 1.017
+TOTAL tpch-gpu       old   276.8 ms, new   261.5 ms; geometric mean new/old 0.968, twin/old 0.934
+TOTAL robot          old   137.8 ms, new   140.6 ms; geometric mean new/old 0.972, twin/old 0.987

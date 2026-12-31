@@ -16,7 +16,7 @@ echo "== probe"
 pixi run mojo run --disable-warnings "${accel[@]}" probe_metal.mojo > "$out/probe.txt" 2>&1 || echo "PROBE EXIT: $?" >> "$out/probe.txt"
 cat "$out/probe.txt"
 
-echo "== package"   # precompile mojo/omxcore (including kernels/ and robot/ subpackages)
+echo "== package"   # precompile mojo/omxcore (the core; robotics is its own package)
 pixi run mojo precompile --disable-warnings "$root/mojo/omxcore" -o "$root/build/omxcore.mojoc" > "$out/package.txt" 2>&1 \
   && echo "PACKAGE: ok" >> "$out/package.txt" || echo "PACKAGE: failed" >> "$out/package.txt"
 tail -3 "$out/package.txt"

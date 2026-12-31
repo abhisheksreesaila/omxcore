@@ -120,10 +120,10 @@ def test_descriptor_layout_agrees_in_c_ctypes_and_the_engine(c_prog):
     const = {m.group(1): int(m.group(2)) for m in re.finditer(r"^comptime (\w+) = (\d+)\b", src, flags=re.M)}
     assert const["HEADER_SIZE"] == lay["sizeof.omx_plugin"] and const["EMBEDDER_SIZE"] == lay["sizeof.omx_embedder"]
     assert const["READER_SIZE"] == lay["sizeof.omx_reader"] and const["DECODER_SIZE"] == lay["sizeof.omx_decoder"]
-    assert (const["_OFF_ABI"], const["_OFF_KIND"], const["_OFF_NAME"], const["_OFF_VERSION"], const["_OFF_CAPS"], const["_OFF_SELF"],
-            const["_OFF_LAST_ERROR"]) == tuple(lay[f"omx_plugin.{f}"] for f in ("abi", "kind", "name", "version", "caps", "self",
+    assert (const["_OFF_ABI"], const["_OFF_KIND"], const["_OFF_NAME"], const["_OFF_VERSION"], const["_OFF_CAPS"], const["OFF_SELF"],
+            const["OFF_LAST_ERROR"]) == tuple(lay[f"omx_plugin.{f}"] for f in ("abi", "kind", "name", "version", "caps", "self",
                                                                                  "last_error"))
-    assert (const["_OFF_MODEL_ID"], const["_OFF_EMBED_FRAMES"], const["_OFF_EMBED_TEXT"]) == (
+    assert (const["_OFF_MODEL_ID"], const["OFF_EMBED_FRAMES"], const["OFF_EMBED_TEXT"]) == (
         lay["omx_embedder.info"], lay["omx_embedder.embed_frames"], lay["omx_embedder.embed_text"])
     for kind, fields in (("reader", ("probe", "open", "info", "table", "decode", "frame_size", "close")),
                          ("decoder", ("codecs", "open", "send", "receive", "flush", "close"))):

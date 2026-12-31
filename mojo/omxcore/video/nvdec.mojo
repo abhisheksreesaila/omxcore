@@ -51,7 +51,7 @@ from ..gpu import HAS_GPU, human_bytes, gpu_available
 from ..gpu_age import old_gpu_note
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_to_annexb
 from ..mapped import _Mapped, file_seek
-from .convert import nv12_to_rgb_kernel, _BLOCK
+from .convert import nv12_to_rgb_kernel, GPU_BLOCK
 from .colour import stream_colour
 from .plan import Wanted, SeekPlan, want_frames, seek_plan
 from ..errors import fail, coded, budget_fail, OMX_E_ARG, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED
@@ -488,7 +488,7 @@ def _on_display(user: Int, info: Int) -> Int32:
                 break
             st[].ctx.enqueue_function[nv12_to_rgb_kernel](
                 Int64(dptr), Int64(pitch), Int64(chroma), Int64(st[].out + slot * frame), Int64(w), Int64(h),
-                Int64(st[].bt709), Int64(st[].full), grid_dim=ceildiv(w * h, _BLOCK), block_dim=_BLOCK)
+                Int64(st[].bt709), Int64(st[].full), grid_dim=ceildiv(w * h, GPU_BLOCK), block_dim=GPU_BLOCK)
             st[].filled[k] = True
             k += 1
     except e:

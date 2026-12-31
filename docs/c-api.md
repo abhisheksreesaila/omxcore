@@ -15,7 +15,7 @@ anything that can call C) connects through the same documented interface. Models
 | The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
 | The quick start (open, SQL, decode, embed, search, export) | `examples/robot/quickstart.c`, `pixi run robot-quickstart-c` (the same flow in Python and `mx robot` beside it; F-242) |
 | Example plugins | `plugins/embeddinggemma/` (EmbeddingGemma 2, Python, package `omx_embeddinggemma`), `plugins/meancolor/` (a native C embedder with no model: [The embed pipeline](#the-embed-pipeline-f-239)) |
-| The embed pipeline (F-239) | `mojo/omxcore/robot/embed.mojo`, `omx_dataset_embed` (header section "the embed pipeline") |
+| The embed pipeline (F-239) | `mojo/omxcore_robot/embed.mojo`, `omx_dataset_embed` (header section "the embed pipeline") |
 | Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py`, `tests/c/test_robot_plugins.c` + `tests/c/plugin_fixture.c` (run by `tests/test_robot_plugin_registry.py`), `tests/c/test_robot_embed.c` (run by `tests/test_robot_embed.py`) |
 
 What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), MP4 video decoded

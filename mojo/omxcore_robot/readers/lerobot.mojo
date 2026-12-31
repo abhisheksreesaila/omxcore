@@ -32,19 +32,19 @@ snapshot, in its own repo's blob store; the file that was opened is checked agai
 that resolves to `/` is refused.
 
 """
-from ...addr import ptr_at
+from omxcore.addr import ptr_at
 from std.os import listdir, stat
 from std.os.path import isdir, isfile, exists, islink, realpath
 from std.memory import Pointer
 from std.time import perf_counter_ns
-from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
-from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
+from omxcore.table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, VECTOR, take_rows
+from omxcore.parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
 from std.math import ceildiv
-from ...kernels._fpenv import core_count, par_n, start_pool
-from ...json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
-from ...trust import FileTrust, reword, close_quietly
+from omxcore.threads import core_count, par_n, start_pool
+from omxcore.json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
+from omxcore.trust import FileTrust, reword, close_quietly
 from ..dataset import Dataset, _LazyState, frames, frames_at      # frames / frames_at: re-exported (F-233b: the old names keep working)
-from ...errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
+from omxcore.errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 
 comptime LeRobotDataset = Dataset   # the name before F-233b, kept for a release

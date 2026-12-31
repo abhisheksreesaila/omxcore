@@ -303,7 +303,9 @@ The table is checked against the code by scripts/check_robot_surface.py (tests/t
 ### 3.1 Mojo (D-W14)
 
 > Since F-309 (2026-12-30) `video/`, `plugins.mojo`, `json.mojo` and `trust.mojo` sit in the core, `mojo/omxcore/`, not in `robot/`:
-> any field may need them. The core never imports `robot/`; `scripts/check_robot_layers.py` holds the current layers. The diagram below is the older layout.
+> any field may need them. Since F-311 the robot code is its own package on top, `mojo/omxcore_robot/` (`from omxcore_robot import ...`), and the
+> core builds without it; for one release a bundle still offers it as `omxcore.robot`. `scripts/check_robot_layers.py` holds the current layers. The
+> text and diagram below are the older layout.
 
 The robot code becomes a Mojo subpackage `mojo/omxcore/robot/` with small public surfaces; the core (tables, Parquet, SQL, vectors)
 stays where it is. `omxcore/__init__.mojo` keeps re-exporting today's names (`open_lerobot`, `frames`, `frames_at`, `LeRobotDataset`,

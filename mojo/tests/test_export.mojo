@@ -12,8 +12,8 @@ from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from omxcore import Table, INT, TEXT, FLOAT, VECTOR, F32_COLUMN, VEC_F64, VEC_I64, VEC_F64_C11, write_parquet, read_parquet, ParquetStyle, nvdec_available
 from omxcore.parquet import read_parquet_exact
-from omxcore.robot.readers.lerobot import open_lerobot, frames, LeRobotDataset
-from omxcore.robot.export import export, export_moments, ExportResult, _export_ctx
+from omxcore_robot.readers.lerobot import open_lerobot, frames, LeRobotDataset
+from omxcore_robot.export import export, export_moments, ExportResult, _export_ctx
 from omxcore.errors import fail, code_of, OMX_E_ARG, OMX_E_IO
 from omxcore.json import parse_json, json_string, J_OBJ
 

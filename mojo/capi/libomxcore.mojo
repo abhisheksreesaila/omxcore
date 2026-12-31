@@ -38,16 +38,16 @@ from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USA
 from omxcore.gpu_age import old_gpu_note
 from std.os.path import isfile, isdir
 from std.sys import CompilationTarget
-from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
-from omxcore.robot.readers.lerobot import open_lerobot
-from omxcore.robot.readers import open_dataset, read_mcap_topic, register_readers
+from omxcore_robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
+from omxcore_robot.readers.lerobot import open_lerobot
+from omxcore_robot.readers import open_dataset, read_mcap_topic, register_readers
 from omxcore.bind import Catalog
 from omxcore.planner import PlannerOptions
 from omxcore.query import CPU, GPU, AUTO
 from omxcore.asof import asof_windows
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
-from omxcore.robot.dataset import frames_that_fit
+from omxcore_robot.dataset import frames_that_fit
 from omxcore.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                                   OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN,
                                   sql_failure, budget_hint)
@@ -1890,7 +1890,7 @@ def omx_result_word(r: Int, c: Int, code: Int) abi("C") -> Int:
 
 # ---- export (F-229): kept in its own block at the end of the file (F-233b moves the handle helpers above; this block only uses them) ----
 
-from omxcore.robot.export import export as _export_episodes, export_moments as _export_ranges
+from omxcore_robot.export import export as _export_episodes, export_moments as _export_ranges
 
 comptime _EXPORT_MAX = 1 << 24          # episodes or ranges one export call takes
 
@@ -2099,7 +2099,7 @@ def omx_result_column_data(r: Int, c: Int) abi("C") -> Int:
 #            VectorIndex that ranks it (built on the first search), plus one C copy of each embedder string, made on first use.
 #            One handle is not for two threads at once (a search may build the ranking); two handles are independent.
 
-from omxcore.robot.index import (MomentIndex, EmbedderInfo, SearchQuery, MOMENTS_TABLE, QUERY_VECTOR, QUERY_LIKE, UNIT_EPISODE,
+from omxcore_robot.index import (MomentIndex, EmbedderInfo, SearchQuery, MOMENTS_TABLE, QUERY_VECTOR, QUERY_LIKE, UNIT_EPISODE,
                                  UNIT_MOMENT)
 
 comptime _QUERY_BYTES = 112             # sizeof(omx_search_query) in ABI 2 (the header's layout; tests/c checks offsetof)
@@ -2639,10 +2639,10 @@ def omx_video_decoder(h: Int) abi("C") -> Int:
 # omx_dataset_embed: sample, decode, batch, call a registered embedder's table, check its rows, add them to an omx_index (a new one
 # when *into is NULL). omx_embed_options and omx_embed_stats are read and written at the header's offsets (tests/c checks offsetof).
 
-from omxcore.robot.embed import embed_into as _embed_into, EmbedOptions as _EmbedOptions, EmbedStats as _EmbedStats
-from omxcore.robot.embed import embedder_info as _embedder_info
+from omxcore_robot.embed import embed_into as _embed_into, EmbedOptions as _EmbedOptions, EmbedStats as _EmbedStats
+from omxcore_robot.embed import embedder_info as _embedder_info
 from omxcore.plugins import plugin_entry as _plugin_entry, KIND_EMBEDDER as _KIND_EMBEDDER
-from omxcore.robot.index import DEVICE_AUTO as _DEVICE_AUTO, DEVICE_CPU as _DEVICE_CPU, DEVICE_GPU as _DEVICE_GPU
+from omxcore_robot.index import DEVICE_AUTO as _DEVICE_AUTO, DEVICE_CPU as _DEVICE_CPU, DEVICE_GPU as _DEVICE_GPU
 from _handles import _box
 
 comptime _EMBED_OPTIONS_BYTES = 72      # sizeof(omx_embed_options) in ABI 2: size, fps, camera, episodes, n_episodes, per_task, batch, device, dataset
@@ -2763,7 +2763,7 @@ def _omx_dataset_embed(h: Int, embedder: Int, opts: Int, into: Int, stats: Int) 
 # omx_dataset_frame_size above.
 
 from omxcore.arrowc import import_stream as _arrow_import, release_stream as _arrow_release_stream, IMPORT_UNSUPPORTED as _IMPORT_UNSUPPORTED, IMPORT_PRODUCER as _IMPORT_PRODUCER
-from omxcore.robot.dataset import own_frames_at
+from omxcore_robot.dataset import own_frames_at
 
 
 def _dataset_open_impl(who: String, path: Int, reader: Int, options_json: Int, out_handle: Int) -> Int32:
@@ -2975,7 +2975,7 @@ def omx_plugin_call_end(token: Int) abi("C") -> Int32:
 
 # ---- streaming training DataLoader (F-251): its own block (omxcore/robot/loader.mojo does the work) ----------------------
 
-from omxcore.robot.loader import (Loader as _MojoLoader, LoaderOptions as _LoaderOptions, LoaderBatch as _LoaderBatch,
+from omxcore_robot.loader import (Loader as _MojoLoader, LoaderOptions as _LoaderOptions, LoaderBatch as _LoaderBatch,
                                   DEFAULT_LOADER_BATCH as _DEFAULT_LOADER_BATCH, DEFAULT_LOADER_PREFETCH as _DEFAULT_LOADER_PREFETCH,
                                   MAX_LOADER_DELTAS as _MAX_LOADER_DELTAS)
 
