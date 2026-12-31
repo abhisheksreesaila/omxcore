@@ -2,7 +2,7 @@
 enter the heap is dropped by a cheap pass over that one column, before the WHERE reads its columns and before the other sort keys are loaded
 (`top-N front` in the notes). Every answer is DuckDB's through a table read whole, an edited Frame and a Parquet file streamed as row groups, including ties
 at the LIMIT boundary (a first key with 40 distinct values, LIMIT 10: the later keys decide), OFFSET, a filter that keeps nothing, a LIMIT larger than the rows
-that pass, DESC, NULLS FIRST / LAST. A first key that is nullable, an expression, TEXT or a float takes the plain heap path (no front).
+that pass, DESC, NULLS FIRST / LAST. A first key that is an expression or TEXT takes the plain heap path (no front).
 """
 import pytest
 
@@ -69,7 +69,7 @@ def has(res, text):
 MODES = ["table", "frame", "scan"]
 W = "where d < date '2021-06-01'"
 
-# (name, sql): the first key is a plain column that is never NULL in the file: the front applies to the file's rows
+# (name, sql): the first key is a plain column of numbers (F-304: a float and one with NULLs too): the front applies to the file's rows
 FRONT_CASES = [
     ("asc, ties at the limit", f"select id, ln, q, k from t {W} order by q, id, ln limit 10"),
     ("desc, ties at the limit", f"select id, ln, q, k from t {W} order by q desc, id, ln limit 10"),
@@ -82,6 +82,9 @@ FRONT_CASES = [
     ("a text key after the first", f"select id, s, q from t {W} order by q, s, id limit 12"),
     ("a filter on the key column too", "select id, q, k from t where q < 12 and d < date '2021-01-01' order by q desc, k, id limit 9"),
     ("a first key past 2^53", f"select id, h, q from t {W} order by h desc, id limit 11"),
+    ("a nullable first key, nulls last", f"select id, qn, k from t {W} order by qn, k, id limit 10"),
+    ("a nullable first key, nulls first desc", f"select id, qn, k from t {W} order by qn desc nulls first, k, id limit 10"),
+    ("a float first key", f"select id, f, k from t {W} order by f desc, k, id limit 10"),
     ("every row passes", "select id, q, k from t order by q desc, id desc limit 10"),
 ]
 
@@ -97,17 +100,21 @@ def test_the_heap_threshold_filters_before_the_where(probe, world, name, sql, mo
         assert has(res, FRONT), res["notes"]
 
 
+@pytest.mark.parametrize("way", ["", " desc"])
+@pytest.mark.parametrize("col", ["id", "k", "q", "d"])
+def test_an_edited_frame_without_a_where(probe, world, col, way):
+    """F-304: the look at a table's two ends is not taken where rows were changed or deleted: a deleted row's key would set the bar too high."""
+    run(probe, world, f"select id, {col} as x from t order by {col}{way}, id limit 12", "frame")
+
+
 def test_a_frame_uses_the_front_on_its_shared_rows(probe, world):
     res = run(probe, world, f"select id, q, k from t {W} order by q, id, k limit 10", "frame")
     assert has(res, FRONT), res["notes"]
 
 
 PLAIN_CASES = [
-    ("a nullable first key, nulls last", f"select id, qn, k from t {W} order by qn, k, id limit 10"),
-    ("a nullable first key, nulls first desc", f"select id, qn, k from t {W} order by qn desc nulls first, k, id limit 10"),
     ("an expression as first key", f"select id, q, k from t {W} order by q + k % 3, id limit 10"),
     ("a text first key", f"select id, s, k from t {W} order by s, k, id limit 10"),
-    ("a float first key", f"select id, f, k from t {W} order by f desc, k, id limit 10"),
 ]
 
 

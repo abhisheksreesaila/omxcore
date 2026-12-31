@@ -7,12 +7,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.3] · 2026-12-31
+
 ### Added
 - **Two Parquet functions for Mojo apps (F-312).** `read_parquet_text(path, column)` reads a column of string lists where some rows have no string, those rows
   as NULL (`read_parquet` refuses such a column). `parquet_column_ranges(footer, footer_at, columns, path)` says which bytes of a file hold some columns, so an app
   can fetch only those from a server. They replace the private names Om Explorer used, which still work for one release.
 
+### Fixed
+- **`EXTRACT(EPOCH FROM t)` works for every timestamp (F-314).** For a time after April 1970 it was an error.
+
 ### Changed
+- **Everyday questions about times and "the top ten" are much faster, most of all on a computer with one core (F-304).** On 3 million taxi rides and one core:
+  the ten biggest tips 12 times faster, the latest ten rides 5 times, rides by month 5 times, fares by hour 2 times. This covers `ORDER BY ... LIMIT` on a DOUBLE
+  column and on columns with NULLs, `GROUP BY` on the hour, minute, weekday, day, month or year of a timestamp, `DATE_TRUNC` and `CAST(t AS DATE)`.
 - **Robotics is its own Mojo package, `omxcore_robot`, on top of a core with no robot code in it (F-309, F-310, F-311).** `scripts/build_mojo_pkg.sh`
   now builds both into `build/packages/`. Nothing breaks: `build/omxcore.mojoc` and `build/mxframe.mojoc` still hold everything, with robotics as
   `omxcore.robot`, for one release. New Mojo code writes `from omxcore_robot import ...` with `-I build/packages`. Python, C and `mx` are unchanged.

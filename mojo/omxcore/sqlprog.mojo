@@ -238,6 +238,19 @@ struct SqlProgram(Movable):
         self.row_nregs = List[Int]()
 
 
+def day_of_time(rx: List[BExpr], e: Int) -> Bool:
+    """F-304: whether expression e reads a TIMESTAMP column's day alone: its year, month, weekday ..., DATE_TRUNC to a day or longer, or its CAST to DATE."""
+    ref x = rx[e]
+    if x.a < 0 or rx[x.a].op != B_COL or rx[x.a].kind != TIMESTAMP.value:
+        return False
+    if x.op == B_CAST:
+        return x.kind == DATE.value
+    var part = Int(x.value)
+    if x.op == B_DATEPART:
+        return part < DP_HOUR and part != DP_EPOCH
+    return x.op == B_DATETRUNC and part < DP_HOUR and part != DP_MILLENNIUM       # (the year 1001 does not fit nanoseconds)
+
+
 def bkey(rexprs: List[BExpr], e: Int) -> String:
     """A string that is equal for equal row-level expressions: to tell which aggregates read the same argument."""
     ref x = rexprs[e]
@@ -2291,9 +2304,17 @@ struct _Emitter(Movable):
         return v^
 
     def day_leaf(self, e: Int, mut col: Int, mut leaf: Int) -> Bool:
-        """Whether expression e is a function of the days of one DATE column and constants (date functions, + and - of days): then its answer can be made once per
-        day of the column's range. `col` is the column, `leaf` the node that reads it."""
+        """Whether expression e is a function of the days of one DATE or TIMESTAMP column and constants (date functions, + and - of days): then its answer can be
+        made once per day of the column's range. `col` is the column, `leaf` the node that reads it."""
         var x = self.rx[e].copy()
+        if day_of_time(self.rx, e):
+            var c = Int(self.rx[x.a].value)
+            if col < 0:
+                col = c
+                leaf = x.a
+            return col == c
+        if (x.a >= 0 and self.rx[x.a].kind == TIMESTAMP.value) or (x.b >= 0 and self.rx[x.b].kind == TIMESTAMP.value):
+            return False                                             # (nanoseconds under another function are not days)
         if x.op == B_COL:
             if x.kind != DATE.value:
                 return False
@@ -2312,7 +2333,7 @@ struct _Emitter(Movable):
     def day_eval(self, e: Int, day: Int) -> Int64:
         """The value of a day_leaf expression for one day: the same functions the constants are folded with (`sqlfn.mojo`)."""
         var x = self.rx[e].copy()
-        if x.op == B_COL:
+        if x.op == B_COL or x.op == B_CAST:                          # (the only cast a day_leaf expression holds is a timestamp's to DATE)
             return Int64(day)
         if x.op == B_LIT:
             return x.value
@@ -2322,7 +2343,8 @@ struct _Emitter(Movable):
             var v = date_part(Int(self.day_eval(x.a, day)), Int(x.value))
             return Int64(Float64(v).to_bits()) if x.kind == FLOAT.value else Int64(v)
         if x.op == B_DATETRUNC:
-            return Int64(date_trunc_days(Int(self.day_eval(x.a, day)), Int(x.value)))
+            var first = Int64(date_trunc_days(Int(self.day_eval(x.a, day)), Int(x.value)))
+            return first * NS_PER_DAY if x.kind == TIMESTAMP.value else first
         if x.op == B_ADDMONTHS:
             return Int64(add_months(Int(self.day_eval(x.a, day)), Int(self.day_eval(x.b, day))))
         if x.op == B_DATEDIFF:
@@ -2332,7 +2354,7 @@ struct _Emitter(Movable):
         return self.day_eval(x.a, day) - self.day_eval(x.b, day)
 
     def day_table(mut self, e: Int) raises -> Optional[V]:
-        """A date function of one DATE column, answered once per day of the column's range (a table the kernel looks the day up in) instead of in civil-date
+        """A date function of one DATE or TIMESTAMP column, answered once per day of the column's range (a table the kernel looks the day up in) instead of in civil-date
         arithmetic on every row, when the range is short against the rows (the table costs about what 20 rows do). A footer's range is a hint: a row outside
         it is the footer lying (the query then runs again without statistics)."""
         var col = -1
@@ -2342,14 +2364,25 @@ struct _Emitter(Movable):
         var r = self.dicts.range_of(col)
         if not r[0]:
             return None
-        var span = Int(r[2]) - Int(r[1]) + 1
+        var lo = r[1]
+        var hi = r[2]
+        var is_ts = self.rx[leaf].kind == TIMESTAMP.value
+        if is_ts:                                                    # (years 1823 to 2116: the first day of a century or of a week still fits nanoseconds)
+            if lo < -(Int64(1) << 62) or hi > Int64(1) << 62:
+                return None
+            lo = lo // NS_PER_DAY
+            hi = hi // NS_PER_DAY
+        var span = Int(hi) - Int(lo) + 1
         if span <= 0 or span > CAST_TEXT_LIMIT or span * 20 > self.dicts.rows:
             return None
-        var lo = r[1]
         var ents = List[Int64](length=span, fill=0)
         for k in range(span):
             ents[k] = self.day_eval(e, Int(lo) + k)
         var v = self.value(leaf)
+        if is_ts:
+            var kday = self.const_i(NS_PER_DAY)
+            self.ins(OP_IDIV, v.reg, v.reg, kday)
+            self.free(kday)
         var lc = self.const_i(lo)
         self.ins(OP_ISUB, v.reg, v.reg, lc)
         self.free(lc)
@@ -2394,9 +2427,12 @@ struct _Emitter(Movable):
         var v = self.date_operand_value(x.a)
         if is_ts:
             if part == DP_EPOCH:
-                self.p.has_float = True
-                self.ins(OP_I2F, v.reg, v.reg)
-                var k = self.const_f(1_000_000_000.0)
+                self.p.has_float = True                              # F-314: microseconds over a million, rounded down as DuckDB 2 does (1.5 cut toward zero before 1970); the nanoseconds themselves pass 2^53
+                var us = self.const_i(NS_PER_US)
+                self.ins(OP_IDIV, v.reg, v.reg, us)
+                self.free(us)
+                self.ins(OP_I2F, v.reg, v.reg, 0, 1)
+                var k = self.const_f(1_000_000.0)
                 self.ins(OP_DIV, v.reg, v.reg, k)
                 self.free(k)
                 return V(v.reg, v.nul, False, True)

@@ -16,7 +16,7 @@ from .job import JobCtl                                   # F-175
 from .query import AUTO, AUTO_GPU_MIN_ROWS                # F-191: the SQL path's device
 from .gpu import DeviceTable
 from .sink import ResultSink                              # F-167
-from .table import TEXT, BOOL, FLOAT, TIMESTAMP
+from .table import TEXT, BOOL, FLOAT, DATE, TIMESTAMP
 from .plan import LogicalPlan, P_SORT, P_LIMIT
 from .bind import (BoundQuery, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_NULL, B_ADD, B_SUB, B_MUL, B_IDIV, B_IMOD,
                    B_NEG, B_RESCALE, B_CASE, B_COALESCE, B_DISTINCT, B_BOOLIS, B_CAST, B_TFN, B_CONCAT, B_STR,
@@ -24,7 +24,7 @@ from .bind import (BoundQuery, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_N
 from .wide import fits_int64
 from .sqlfn import (FN_ABS, number_fn, date_part, date_trunc_days, add_months, timestamp_part, timestamp_trunc,
                     DP_YEAR, DP_MONTH, DP_DAY, DP_DOW, DP_ISODOW, DP_DOY, DP_QUARTER, DP_WEEK, DP_ISOYEAR, DP_DECADE, DP_CENTURY, DP_MILLENNIUM,
-                    DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND)
+                    DP_HOUR, DP_MINUTE, DP_SECOND, DP_MILLISECOND, DP_MICROSECOND, DP_NANOSECOND, NS_PER_DAY)
 
 comptime BUILD_AUTO = 0
 comptime BUILD_LEFT = 1
@@ -273,6 +273,15 @@ def _in_bound(x: Int64) -> Bool:
     return -_BOUND < x < _BOUND
 
 
+def _timestamps(q: BoundQuery, e: Int, st: Stats) -> Interval:
+    """The range of a TIMESTAMP operand. A column's own range is used whole: nanoseconds pass `_BOUND` in 2006, and the parts and days made of them are small."""
+    ref x = q.rexprs[e]
+    if x.op == B_COL:
+        ref cs = st.cols[Int(x.value)]
+        return Interval(cs.has_range, cs.lo, cs.hi)
+    return interval(q, e, st)
+
+
 def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
     """Interval arithmetic over a row-level expression from the columns' ranges: a key such as `x % 10`, `x // 100` or `a + 1` then
     has a known domain and can use the dense strategy. Not ok when a column has no range, or the expression is a division by a
@@ -289,12 +298,9 @@ def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
         return Interval(cs.has_range and _in_bound(cs.lo) and _in_bound(cs.hi), cs.lo, cs.hi)
     if x.op == B_DATEPART or x.op == B_DATETRUNC or x.op == B_ADDMONTHS:
         # F-156 / F-249: a date or timestamp function of a column whose range is known stays in a range
-        var da = interval(q, x.a, st)
-        if not da.ok:
-            return Interval(False)
         var part = Int(x.value)
         if q.rexprs[x.a].kind == TIMESTAMP.value:
-            if x.op == B_DATEPART:
+            if x.op == B_DATEPART:                                    # F-304: most parts have a range whatever the timestamps are (no statistics needed)
                 if part == DP_MONTH:
                     return Interval(True, 1, 12)
                 if part == DP_DAY:
@@ -319,6 +325,10 @@ def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
                     return Interval(True, 0, 59999999)
                 if part == DP_NANOSECOND:
                     return Interval(True, 0, 59999999999)
+            var da = _timestamps(q, x.a, st)
+            if not da.ok:
+                return Interval(False)
+            if x.op == B_DATEPART:
                 if part == DP_YEAR or part == DP_ISOYEAR or part == DP_DECADE or part == DP_CENTURY or part == DP_MILLENNIUM:
                     return Interval(True, timestamp_part(da.lo, part), timestamp_part(da.hi, part))
                 return Interval(False)
@@ -329,7 +339,8 @@ def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
                     return Interval(False)
                 return Interval(_in_bound(tlo[1]) and _in_bound(thi[1]), tlo[1], thi[1])
             return Interval(False)
-        if da.lo < -719162 or da.hi > 2932896:
+        var da = interval(q, x.a, st)
+        if not da.ok or da.lo < -719162 or da.hi > 2932896:
             return Interval(False)
         if x.op == B_DATEPART:
             if part == DP_MONTH:
@@ -355,6 +366,9 @@ def interval(q: BoundQuery, e: Int, st: Stats) -> Interval:
         if n.op != B_LIT or n.value > 1000000 or n.value < -1000000:
             return Interval(False)
         return Interval(True, Int64(add_months(Int(da.lo), Int(n.value))), Int64(add_months(Int(da.hi), Int(n.value))))
+    if x.op == B_CAST and x.kind == DATE.value and q.rexprs[x.a].kind == TIMESTAMP.value:      # F-304: the day of a timestamp
+        var ta = _timestamps(q, x.a, st)
+        return Interval(ta.ok, ta.lo // NS_PER_DAY, ta.hi // NS_PER_DAY)
     if x.op == B_QBIN:
         return Interval(True, 1, x.value)
     if x.op == B_FN and x.kind != FLOAT.value:

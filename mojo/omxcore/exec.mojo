@@ -17,7 +17,7 @@ from .kernels._fpenv import core_count, par_n
 from .kernels.pipeline_cpu import IP, LP, FP, BP
 from .bind import Catalog, SqlSource, BoundQuery, SortKey, SRC_TABLE, SRC_FRAME, SRC_SCAN, B_COL, B_LIT, B_STR, B_AND, B_CMP, C_EQ, B_CAST, B_DATEPART, B_DATETRUNC, B_ADDMONTHS, B_DATEDIFF, B_NEG, B_ADD, B_SUB, DERIVED_BASE
 from .planner import Stats, ColStat
-from .sqlprog import DictAccess, collect_columns
+from .sqlprog import DictAccess, collect_columns, day_of_time
 from .sqleval import ValCol
 from .holistic import float_key
 
@@ -188,6 +188,8 @@ def _date_leaves(q: BoundQuery, e: Int, mut out: List[Int]):
     ref x = q.rexprs[e]
     if x.op == B_COL and x.kind == DATE.value:
         out.append(Int(x.value))
+    elif day_of_time(q.rexprs, e):                                       # F-304: a day function of a TIMESTAMP column: answered per day too
+        out.append(Int(q.rexprs[x.a].value))
     elif x.op == B_DATEPART or x.op == B_DATETRUNC or x.op == B_NEG:
         _date_leaves(q, x.a, out)
     elif x.op == B_ADDMONTHS or x.op == B_DATEDIFF or x.op == B_ADD or x.op == B_SUB:
@@ -250,15 +252,19 @@ def prepare_ranges(mut catalog: Catalog, q: BoundQuery) raises:
     var cols = List[Int]()
     for k in q.keys:
         _key_columns(q, k.expr, cols)
-    for x in q.rexprs:                                     # F-156: a CAST of a column to text writes the words of its range; a date function of a column answers once per day of it
+    for i in range(len(q.rexprs)):
+        ref x = q.rexprs[i]                                # F-156: a CAST of a column to text writes the words of its range; a date function of a column answers once per day of it
         var cc = -1
         if x.op == B_CAST and x.kind == TEXT.value and q.rexprs[x.a].op == B_COL and (q.rexprs[x.a].kind == INT.value or q.rexprs[x.a].kind == DECIMAL.value or q.rexprs[x.a].kind == DATE.value):
             cc = Int(q.rexprs[x.a].value)
         elif x.op == B_DATEPART or x.op == B_DATETRUNC or x.op == B_ADDMONTHS or x.op == B_DATEDIFF:
             var leaves = List[Int]()
-            _date_leaves(q, x.a, leaves)
-            if x.b >= 0:
-                _date_leaves(q, x.b, leaves)
+            if day_of_time(q.rexprs, i):
+                leaves.append(Int(q.rexprs[x.a].value))
+            else:
+                _date_leaves(q, x.a, leaves)
+                if x.b >= 0:
+                    _date_leaves(q, x.b, leaves)
             for lc in leaves:
                 var seen_leaf = False
                 for k in cols:

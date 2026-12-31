@@ -2858,9 +2858,18 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 A free Colab machine is one core with two threads, and omxcore uses one of them. Using both was tried on one (6 rounds each, old and new in turn): 5M rows 6 to 26% quicker, 600,000 rows the same,
 100,000 rows up to 1.5 times slower (0.6 -> 1.0 ms: the hand-over between threads). Not worth it as it is. Worth another look only with a rule that keeps small inputs on one thread.
 
-## F-304 two everyday queries slow on one core [todo, after 1.0.1] (found 2026-12-29 by notebook 2 on a free Colab machine, 3M taxi rides)
+## F-314 EXTRACT(EPOCH FROM a timestamp) was an error after April 1970 [built 2026-12-30 on `f-304-one-core`] (found 2026-12-30 by F-304's tests)
+The program made a DOUBLE of the nanoseconds, which refuses a number past 2^53. Now DuckDB's rule: whole microseconds, rounded down, over a million. In 1.0.2 and before it is an error, never a wrong number.
+- [x] every timestamp from 1677 to 2262, NULLs and constants equal DuckDB's (`tests/test_f304_one_core.py`)
+
+## F-304 two everyday queries slow on one core [built 2026-12-30 on `f-304-one-core`] (found 2026-12-29 by notebook 2 on a free Colab machine, 3M taxi rides)
 `ORDER BY tip DESC LIMIT 10` took 46 to 97 ms (DuckDB 7 to 13, Polars 16) and `GROUP BY EXTRACT(HOUR FROM ts)` 128 ms (DuckDB 45).
-- [ ] both within 1.5 times DuckDB on one core, no TPC-H or random-suite query more than 5% slower
+- [x] both within 1.5 times DuckDB on one core
+- [ ] no TPC-H or random-suite query more than 5% slower: of 122, two read past it when repeated 20 times (random 76: 1.2 to 1.3 ms, x1.08; Q14: 21.7 to 22.7 ms, x1.06); all 122 together x1.00, every answer the same
+- Causes: (1) the top-N front (F-207) took whole numbers without NULLs only; (2) `planner.interval` dropped a column range past 2^60, which nanoseconds pass in July 2006, so every part of a time was hashed; (3) a 64-bit division per row; (4) a month or a year of a timestamp in 62 steps a row, where a DATE's is looked up per day.
+- One core of a Ryzen 5900X, 3M rides, 1.0.2 / now / DuckDB 1.5.1, ms: ten biggest tips 21 / 1.6 / 6.2; latest ten rides 6.7 / 1.4 / 1.9; fares by hour 36 / 18 / 28; rides by month 93 / 17.5 / 13.6; by DATE_TRUNC('month') 134 / 26 / 87.
+- [x] full suites at `ffd35c2d`: 9,439 Python tests and every Mojo test pass; reviewed by Gemini Neon (PASS); 456 F-304 tests on the M4
+- Left: a top-10 on a column with one repeated largest value (2 ms, DuckDB 0.9 from its block minimums); an expression as the sort key (16 ms, DuckDB 12); `x % 7` as a key (24 ms, DuckDB 15.5).
 
 ## F-303 EXISTS (SELECT * ...) names no columns [todo, after 1.0.1] (found 2026-12-29 by F-293's builder)
 On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), because the `*` inside EXISTS counts as all of them. It means none.
@@ -2869,7 +2878,7 @@ On a file, TPC-H Q4, Q21 and Q22 still read every column (Q21 at SF1: 4.9 s), be
 ## F-301 leftovers of F-300's review [todo, after 1.0.1] (all older than F-300; errors or a last digit, no wild numbers)
 - [ ] a cast that fails in a branch no row takes raises when a total passes int64 (`CASE WHEN g = 2 THEN CAST(SUM(b) AS INTEGER) ELSE AVG(f) END`): the 128-bit stage evaluates every branch
 - [ ] `CAST(d AS REAL)` of a DECIMAL past 2^24 units (168,102.53) can be off in the 32-bit float's last digit: the kernel divides once, DuckDB adds the whole part and the fraction (`wide_to_float32` has the exact rule)
-- [ ] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering
+- [x] `EXTRACT(EPOCH FROM ts)` on nanosecond timestamps past 2^53 raises an overflow instead of answering (F-314)
 
 ## F-305 a time stamp in a CSV file is read as the date alone [done 2026-12-30: in 1.0.2] (found 2026-12-30 by lesson 9)
 Touches: mojo/omxcore/csv.mojo (its header says so: "YYYY-MM-DD, or an ISO timestamp: DATE", from before SQL had TIMESTAMP), scan_csv, tests

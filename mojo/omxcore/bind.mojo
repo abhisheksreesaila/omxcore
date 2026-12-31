@@ -2299,7 +2299,7 @@ struct _Binder(Movable):
         if dx.kind == TIMESTAMP.value:
             if part == DP_EPOCH:
                 if dx.op == B_LIT:
-                    return self.mk(B_LIT, FLOAT.value, 0, -1, -1, Int64((Float64(dx.value) / 1_000_000_000.0).to_bits()), "", ast)
+                    return self.mk(B_LIT, FLOAT.value, 0, -1, -1, Int64((Float64(dx.value // NS_PER_US) / 1_000_000.0).to_bits()), "", ast)
                 return self.mk(B_DATEPART, FLOAT.value, 0, d, -1, Int64(part), "", ast)
             if dx.op == B_LIT:
                 return self.mk(B_LIT, INT.value, 0, -1, -1, timestamp_part(dx.value, part), "", ast)
