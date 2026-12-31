@@ -16,7 +16,8 @@ best rows in per-worker heaps inside the hook and never materializes the rest.
 """
 from .addr import ptr_at
 from std.time import perf_counter_ns
-from std.memory import ArcPointer, bitcast
+from std.memory import ArcPointer, bitcast, pack_bits
+from std.bit import pop_count
 from std.atomic import Atomic
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
@@ -891,8 +892,8 @@ def _may_enter(v: SIMD[DType.int64, 8], thr: Int64, is_float: Bool, desc: Bool, 
 
 
 def _keep_keys[T: DType](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool,
-                         nulls: Bool, values: Bool, sel: IP) -> Int:
-    """Lists the rows i0 .. i0 + n whose key may enter the heap: a value by `_may_enter` when `values`, a NULL (`valid_a`, the validity bitmap's address, or 0) when `nulls`."""
+                         nulls: Bool, values: Bool, packed: LP, sel: IP) -> Int:
+    """Lists the rows i0 .. i0 + n whose key may enter the heap: a value by `_may_enter` when `values`, a NULL (`valid_a`, the validity bitmap's address, or 0) when `nulls`. `packed`: `_packed_lanes`."""
     var kept = 0
     comptime LANE_BIT = SIMD[DType.uint8, 8](1, 2, 4, 8, 16, 32, 64, 128)
     var j = 0
@@ -919,7 +920,12 @@ def _keep_keys[T: DType](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int
                     var r = i0 + j + l
                     there[l] = (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0
             ok = (ok & there) | (~there & SIMD[DType.bool, 8](fill=nulls))
-        if any(ok):
+        if m == 8:                                                   # the kept lanes' numbers from a table, no branch: ties make every eight rows a guess
+            var mask = Int(pack_bits[DType.uint8](ok))
+            var lanes = bitcast[DType.uint8, 8](SIMD[DType.int64, 1](packed[mask]))
+            sel.unsafe_store(kept, lanes.cast[DType.int32]() + Int32(j))
+            kept += Int(pop_count(UInt8(mask)))
+        else:
             for l in range(m):
                 sel[kept] = Int32(j + l)
                 kept += 1 if ok[l] else 0
@@ -927,12 +933,24 @@ def _keep_keys[T: DType](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int
     return kept
 
 
-def _keep(a: Int, qdt: Int32, valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool, nulls: Bool, values: Bool, sel: IP) -> Int:
+def _keep(a: Int, qdt: Int32, valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool, nulls: Bool, values: Bool, packed: LP, sel: IP) -> Int:
     if qdt == COL_DT_U8:
-        return _keep_keys[DType.uint8](ptr_at[BP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, sel)
+        return _keep_keys[DType.uint8](ptr_at[BP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, packed, sel)
     if qdt == COL_DT_I32:
-        return _keep_keys[DType.int32](ptr_at[IP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, sel)
-    return _keep_keys[DType.int64](ptr_at[LP](a), valid_a, i0, n, thr, is_float, desc, strict, nulls, values, sel)
+        return _keep_keys[DType.int32](ptr_at[IP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, packed, sel)
+    return _keep_keys[DType.int64](ptr_at[LP](a), valid_a, i0, n, thr, is_float, desc, strict, nulls, values, packed, sel)
+
+
+def _packed_lanes(table: LP):
+    """For each of the 256 masks of eight lanes, the numbers of its set lanes first, a byte each in one word."""
+    for m in range(256):
+        var w = UInt64(0)
+        var at = 0
+        for l in range(8):
+            if (m >> l) & 1 != 0:
+                w |= UInt64(l) << UInt64(8 * at)
+                at += 1
+        table[m] = Int64(w)
 
 
 comptime SEED_ROWS = 1024              # rows looked at from each end of a table
@@ -986,7 +1004,7 @@ def _topn_front(seed: LP, ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: I
                 s = float_key(s)
             seeded = s > w if desc else s < w
     if seeded:
-        return _keep(a, qdt, valid_a, i0, n, seed[1], is_float, desc, False, ctl[12] != 0, True, sel)
+        return _keep(a, qdt, valid_a, i0, n, seed[1], is_float, desc, False, ctl[12] != 0, True, seed + 2, sel)
     if me < 0 or K == 0 or Int(ptr_at[LP](Int(ctl[9]))[me]) < K:
         for j in range(n):
             sel[j] = Int32(j)
@@ -1002,7 +1020,7 @@ def _topn_front(seed: LP, ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: I
         for j in range(n):
             sel[j] = Int32(j)
         return n
-    return _keep(a, qdt, valid_a, i0, n, thr, is_float, desc, strict, nulls, not worst_null, sel)
+    return _keep(a, qdt, valid_a, i0, n, thr, is_float, desc, strict, nulls, not worst_null, seed + 2, sel)
 
 
 def _front_column(q: BoundQuery, sp: SqlProgram, inp: _Inputs, chunk: SharedTable) -> Int:
@@ -1075,8 +1093,9 @@ def _run_topk(t: SharedTable, sp: SqlProgram, mask_addr: Int, K: Int, key_slot: 
         var tbl_a = run.table_address()
         var nwords = len(p.cols)
         var qdt = run.dtypes[fq] & 255
-        var seed_r = run.region(2)
+        var seed_r = run.region(2 + 256)                             # [0] whether a seed was found, [1] it, [2 ..] `_packed_lanes`
         var seed_w = run.i64(seed_r)
+        _packed_lanes(seed_w + 2)
         if all_rows and mask_addr == 0:
             var sd = _topk_seed(t, p.cols[fq], K, key_rank[0] == -1, key_desc[0])
             seed_w[0] = Int64(1 if sd[0] else 0)

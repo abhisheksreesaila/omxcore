@@ -213,3 +213,15 @@ def test_epoch_of_a_time(world, col):
 @pytest.mark.parametrize("v", ["2024-05-01 09:05:07.123456", "2024-05-01 09:05:07.000001", "1960-02-29 23:59:59.5", "1969-12-31 23:59:59.999999", "2200-01-01 00:00:00.7"])
 def test_epoch_of_a_constant(world, v):
     ask(world, f"select extract(epoch from timestamp '{v}') as s")
+
+
+@pytest.mark.skipif(not omxcore.gpu_available(), reason="no GPU")
+@pytest.mark.parametrize("col", ["ts", "tn", "old", "edge"])
+def test_the_gpu_answers_the_same(world, col):
+    o, _ = world
+    for part in BOUNDED + ["year"]:
+        for q in (f"select extract({part} from {col}) as k, count(*) as n, sum(i) as s, min(i3) as m from t group by k order by k nulls last",
+                  f"select count(*) as n, sum(i) as s from t where extract({part} from {col}) = 3"):
+            assert o.sql(q, device="gpu").fetchall() == o.sql(q, device="cpu").fetchall(), q
+    q = f"select cast({col} as date) as k, count(*) as n from t group by k order by k nulls last"
+    assert o.sql(q, device="gpu").fetchall() == o.sql(q, device="cpu").fetchall()
