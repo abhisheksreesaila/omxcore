@@ -427,6 +427,42 @@ def _icmp_col_run(d: FP, addr: Int, dtype: Int, i0: Int, sel: IP, use_sel: Bool,
     else:                                                           # 1: int64, 8: int64 read only here
         _icmp_col_t[DType.int64](d, addr, i0, n, k, cmp)
 
+def _one_divisor(b: LP, n: Int) -> Bool:
+    """Whether the first n lanes hold one value (a constant's register)."""
+    var y = b[0]
+    var i = 0
+    while i + W <= n:
+        if not all(b.unsafe_load[width=W](i).eq(y)):
+            return False
+        i += W
+    while i < n:
+        if b[i] != y:
+            return False
+        i += 1
+    return True
+
+
+def _div_const[MOD: Bool](dd: LP, xa: LP, y: Int64, n: Int):
+    """dd = xa // y (or xa % y) for one y > 1, floored, by a multiplication (F-304: a 64-bit division costs 10 times as much). With l = ceil(log2 y) and
+    m = ceil(2^(63 + l) / y), which fits 64 bits, u // y is (u * m) >> (63 + l) for every u below 2^63: m * y passes 2^(63 + l) by less than 2^l, so the
+    product is too large by less than 1 / y. A negative x goes through its complement: x // y = ~(~x // y)."""
+    var l = 0
+    while l < 63 and (Int64(1) << Int64(l)) < y:
+        l += 1
+    var uy = y.cast[DType.uint128]()
+    var m = (((UInt128(1) << UInt128(63 + l)) + uy - 1) // uy).cast[DType.uint64]()
+    var sh = UInt64(l - 1)
+    for i in range(n):
+        var x = xa[i]
+        var s = x >> 63
+        var hi = ((x ^ s).cast[DType.uint64]().cast[DType.uint128]() * m.cast[DType.uint128]() >> 64).cast[DType.uint64]()
+        var q = (hi >> sh).cast[DType.int64]() ^ s
+        comptime if MOD:
+            dd[i] = x - q * y
+        else:
+            dd[i] = q
+
+
 def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
     """OP_IDIV / OP_IMOD / OP_IMIN / OP_IMAX / OP_ICMP over the first n lanes of two "int" registers. INT64_MIN // -1
     does not fit: *ovf is set (the caller's exact path or error answers)."""
@@ -470,6 +506,9 @@ def _int_op2[OP: Int](d: FP, a: FP, b: FP, cmp: Int, n: Int, ovf: LP):
             while i < n:
                 dd[i] = (xa[i] >> sh) if OP == OP_IDIV else (xa[i] & m)
                 i += 1
+            return
+        if n > 8 and xb[0] > 1 and _one_divisor(xb, n):
+            _div_const[OP == OP_IMOD](dd, xa, xb[0], n)
             return
     for i in range(n):
         var x = xa[i]

@@ -16,7 +16,7 @@ best rows in per-worker heaps inside the hook and never materializes the rest.
 """
 from .addr import ptr_at
 from std.time import perf_counter_ns
-from std.memory import ArcPointer
+from std.memory import ArcPointer, bitcast
 from std.atomic import Atomic
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
@@ -39,7 +39,7 @@ from .sqlprog import SqlProgram, DictAccess, lower_rows, bkey, collect_columns
 from .sqleval import ValCol
 from .kargs import KernelRun
 from .jfront import FusedJoin, ProbeStream, chunk_join, front_spec, jf_front
-from .holistic import float_key
+from .holistic import float_key, float_unkey
 from .exec import (_put_column_owned, _put_rows_owned, _read_ahead, _table_addresses, _alias_lists, _Chunks, _open_chunks, _load_chunk, chunk_rows_total, _check_footer, _Inputs, _inputs, _gather,
                    _order_rows, _to_table)
 
@@ -808,14 +808,22 @@ def _topk_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     var sv = vals + K * ns
     var sn = nuls + K * ns
     # the first key decides almost every row once the heap is full: read it straight from its register and drop a row that is
-    # strictly worse than the heap's worst before anything is copied
+    # strictly worse than the heap's worst before anything is copied (F-304: eight rows at a time while all of them are)
     var k0 = ctl + 10
     var k0_slot = Int(k0[0])
     var k0_v = ptr_at[LP](Int(regs + Int(slots[2 * k0_slot]) * VEC))
     var k0_has_null = slots[2 * k0_slot + 1] >= 0
     var k0_n = ptr_at[LP](Int(regs + Int(slots[2 * k0_slot + 1]) * VEC)) if k0_has_null else k0_v
     var k0_rank = ptr_at[LP](Int(k0[3])) if k0[3] > 0 else k0_v
-    for j in range(nsel):
+    var wide = k0[3] <= 0 and not k0_has_null
+    var j = -1
+    while j + 1 < nsel:
+        j += 1
+        if wide and Int(size_p[0]) == K and nuls[k0_slot] == 0:
+            while j + 8 <= nsel and not any(_may_enter(k0_v.unsafe_load[width=8](j), vals[k0_slot], k0[3] == -1, k0[1] != 0, False)):
+                j += 8
+            if j >= nsel:
+                break
         var row = row0 + (Int(sel[j]) if use_sel else j)
         if Int(size_p[0]) == K and not (k0_has_null and k0_n[j] != 0) and nuls[k0_slot] == 0:
             var x = k0_v[j]
@@ -865,11 +873,97 @@ def _topk_hook(chunk: Int, row0: Int, sel: IP, nsel: Int, use_sel: Bool, dst: IP
     return True
 
 
-def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, k: Int, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
-    """F-207 / W6.3b: the top-N dynamic filter, a fused front stage (supports UInt8, Int32, and Int64 sort key columns).
-    Once the calling worker's heap is full, a row whose first sort key is strictly worse than the heap's worst cannot enter
-    it: this pass reads that one column and lists the rows that can, so the program's predicate and other keys are read for
-    those rows alone. Ties stay (the later keys decide). The block's column table is the chunk's own."""
+@always_inline
+def _may_enter(v: SIMD[DType.int64, 8], thr: Int64, is_float: Bool, desc: Bool, strict: Bool) -> SIMD[DType.bool, 8]:
+    """Which of eight keys can still enter a full heap whose worst kept first key is `thr` (both not NULL). `strict`: an equal key cannot (it is a later row and
+    there is no second key). A float compares as numbers: a NaN is the largest value, and only a NaN is not below a NaN."""
+    if is_float:
+        var f = bitcast[DType.float64, 8](v)
+        var t = Float64(from_bits=UInt64(thr))
+        if t != t:
+            return (f.ne(f) if not strict else SIMD[DType.bool, 8](fill=False)) if desc else (f.eq(f) if strict else SIMD[DType.bool, 8](fill=True))
+        if desc:                                                     # (not below it: a NaN passes)
+            return ~(f.le(t) if strict else f.lt(t))
+        return f.lt(t) if strict else f.le(t)
+    if desc:
+        return v.gt(thr) if strict else v.ge(thr)
+    return v.lt(thr) if strict else v.le(thr)
+
+
+def _keep_keys[T: DType](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool,
+                         nulls: Bool, values: Bool, sel: IP) -> Int:
+    """Lists the rows i0 .. i0 + n whose key may enter the heap: a value by `_may_enter` when `values`, a NULL (`valid_a`, the validity bitmap's address, or 0) when `nulls`."""
+    var kept = 0
+    comptime LANE_BIT = SIMD[DType.uint8, 8](1, 2, 4, 8, 16, 32, 64, 128)
+    var j = 0
+    while j < n:
+        var m = min(8, n - j)
+        var ok: SIMD[DType.bool, 8]
+        if not values:
+            ok = SIMD[DType.bool, 8](fill=False)
+        elif m == 8:
+            ok = _may_enter(x.unsafe_load[width=8](i0 + j).cast[DType.int64](), thr, is_float, desc, strict)
+        else:
+            var v = SIMD[DType.int64, 8](0)
+            for l in range(m):
+                v[l] = Int64(x[i0 + j + l])
+            ok = _may_enter(v, thr, is_float, desc, strict)
+        if valid_a != 0:
+            var bits = ptr_at[BP](valid_a)
+            var there: SIMD[DType.bool, 8]
+            if (i0 + j) & 7 == 0:
+                there = (SIMD[DType.uint8, 8](bits[(i0 + j) >> 3]) & LANE_BIT).ne(0)
+            else:
+                there = SIMD[DType.bool, 8](fill=False)
+                for l in range(m):
+                    var r = i0 + j + l
+                    there[l] = (bits[r >> 3] >> UInt8(r & 7)) & 1 != 0
+            ok = (ok & there) | (~there & SIMD[DType.bool, 8](fill=nulls))
+        if any(ok):
+            for l in range(m):
+                sel[kept] = Int32(j + l)
+                kept += 1 if ok[l] else 0
+        j += 8
+    return kept
+
+
+def _keep(a: Int, qdt: Int32, valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool, nulls: Bool, values: Bool, sel: IP) -> Int:
+    if qdt == COL_DT_U8:
+        return _keep_keys[DType.uint8](ptr_at[BP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, sel)
+    if qdt == COL_DT_I32:
+        return _keep_keys[DType.int32](ptr_at[IP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, sel)
+    return _keep_keys[DType.int64](ptr_at[LP](a), valid_a, i0, n, thr, is_float, desc, strict, nulls, values, sel)
+
+
+comptime SEED_ROWS = 1024              # rows looked at from each end of a table
+
+
+def _topk_seed(t: SharedTable, c: Int, K: Int, is_float: Bool, desc: Bool) raises -> Tuple[Bool, Int64]:
+    """F-304: the K-th best first key among the first and the last rows of a table that no WHERE thins out: at least K rows are as good, so a worse one is not in the
+    answer. The latest rows of a table in time order are then found without every row entering a heap. (False, 0) when it would not pay."""
+    var n = t.rows()
+    if n < 64 * SEED_ROWS or K < 1 or K > SEED_ROWS // 2:
+        return (False, Int64(0))
+    var cv = t.col_view(c)
+    var keys = List[Int64](capacity=2 * SEED_ROWS)
+    for i in range(2 * SEED_ROWS):
+        var row = i if i < SEED_ROWS else n - 2 * SEED_ROWS + i
+        if cv.validity != 0 and cv.is_null(row):
+            continue
+        var v = ptr_at[LP](cv.addr)[row] if is_float else Int64(cv.get(row))
+        keys.append(float_key(v) if is_float else v)
+    if len(keys) < K:
+        return (False, Int64(0))
+    sort(keys)
+    var k = keys[len(keys) - K] if desc else keys[K - 1]
+    return (True, float_unkey(k) if is_float else k)
+
+
+def _topn_front(seed: LP, ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, valid_a: Int, k: Int, i0: Int, n: Int, sel: IP, ws: BP) -> Int:
+    """F-207 / W6.3b / F-304: the top-N dynamic filter, a fused front stage over a UInt8, Int32, Int64 or Float64 sort key column, with or without NULLs.
+    Once the calling worker's heap is full, a row whose first sort key is strictly worse than the heap's worst cannot enter it: this pass reads that one column and
+    lists the rows that can, so the program's predicate and other keys are read for those rows alone. Ties stay (the later keys decide), unless there is one key and
+    the heap's worst is an earlier row than this block's. The block's column table is the chunk's own."""
     var cols = ptr_at[LP](tbl_a) + (k * (2 + nwords) + 2)
     var lc = ptr_at[LP](Int(ws))
     for q in range(nwords):
@@ -877,66 +971,62 @@ def _topn_front(ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: Int32, k: I
     var ctl = ptr_at[LP](ctl_a)
     var me = _topk_worker(ctl, Int(sel))
     var K = Int(ctl[2])
+    var ns = Int(ctl[0])
+    var seeded = me >= 0 and seed[0] != 0
+    var desc = ctl[11] != 0
+    var is_float = ctl[13] == -1
+    var a = Int(cols[qcol])
+    if seeded and Int(ptr_at[LP](Int(ctl[9]))[me]) == K:             # a full heap whose worst is at least as good says more
+        var at = me * (K + 1) * ns + Int(ctl[10])
+        if ptr_at[BP](Int(ctl[7]))[at] == 0:
+            var w = ptr_at[LP](Int(ctl[6]))[at]
+            var s = seed[1]
+            if is_float:
+                w = float_key(w)
+                s = float_key(s)
+            seeded = s > w if desc else s < w
+    if seeded:
+        return _keep(a, qdt, valid_a, i0, n, seed[1], is_float, desc, False, ctl[12] != 0, True, sel)
     if me < 0 or K == 0 or Int(ptr_at[LP](Int(ctl[9]))[me]) < K:
         for j in range(n):
             sel[j] = Int32(j)
         return n
-    var ns = Int(ctl[0])
-    var thr = ptr_at[LP](Int(ctl[6]))[me * (K + 1) * ns + Int(ctl[10])]       # the worst kept row's first key
-    var kept = 0
-    var base_a = Int(cols[qcol])
-    if qdt == COL_DT_U8:
-        var x = ptr_at[BP](base_a) + i0
-        if ctl[11] != 0:
-            for j in range(n):
-                sel[kept] = Int32(j)
-                kept += 1 if Int64(x[j]) >= thr else 0
-        else:
-            for j in range(n):
-                sel[kept] = Int32(j)
-                kept += 1 if Int64(x[j]) <= thr else 0
-    elif qdt == COL_DT_I32:
-        var x = ptr_at[IP](base_a) + i0
-        if ctl[11] != 0:
-            for j in range(n):
-                sel[kept] = Int32(j)
-                kept += 1 if Int64(x[j]) >= thr else 0
-        else:
-            for j in range(n):
-                sel[kept] = Int32(j)
-                kept += 1 if Int64(x[j]) <= thr else 0
-    else:
-        var x = ptr_at[LP](base_a) + i0
-        if ctl[11] != 0:                                                                   # descending: strictly smaller is worse
-            for j in range(n):
-                sel[kept] = Int32(j)
-                kept += 1 if x[j] >= thr else 0
-        else:
-            for j in range(n):
-                sel[kept] = Int32(j)
-                kept += 1 if x[j] <= thr else 0
-    return kept
+    var top = me * (K + 1) * ns + Int(ctl[10])                       # the worst kept row's first key
+    var thr = ptr_at[LP](Int(ctl[6]))[top]
+    var worst_null = ptr_at[BP](Int(ctl[7]))[top] != 0
+    var strict = ctl[1] == 1 and i0 > Int(ptr_at[IP](Int(ctl[8]))[me * (K + 1)])
+    var nulls_first = ctl[12] != 0
+    # a NULL enters over a value only where NULLs come first, over a NULL by a later key; a value enters over a NULL only where NULLs come last
+    var nulls = (not strict) if worst_null else nulls_first
+    if worst_null and not nulls_first:                               # every value beats the NULL
+        for j in range(n):
+            sel[j] = Int32(j)
+        return n
+    return _keep(a, qdt, valid_a, i0, n, thr, is_float, desc, strict, nulls, not worst_null, sel)
 
 
 def _front_column(q: BoundQuery, sp: SqlProgram, inp: _Inputs, chunk: SharedTable) -> Int:
-    """The program column of the first sort key's data when the top-N front applies to this chunk, else -1: the key is a plain whole-number column (INT, DATE,
-    DECIMAL: its register holds the stored value) with no NULL in the chunk."""
+    """The program column of the first sort key's data when the top-N front applies to this chunk, else -1: the key is a plain INT, DATE, DECIMAL, TIMESTAMP or
+    FLOAT column (its register holds the stored value, a float's bits)."""
     if len(q.rorder) == 0:
         return -1
     ref x = q.rexprs[q.rorder[0].expr]
-    if x.op != B_COL or (x.kind != INT.value and x.kind != DATE.value and x.kind != DECIMAL.value and x.kind != TIMESTAMP.value):
+    if x.op != B_COL or (x.kind != INT.value and x.kind != DATE.value and x.kind != DECIMAL.value and x.kind != TIMESTAMP.value and x.kind != FLOAT.value):
         return -1
     var pos = inp.pos[Int(x.value)]
-    if pos < 0 or chunk.null_count(pos) != 0:
+    if pos < 0:
+        return -1
+    if x.kind == FLOAT.value and chunk.col_view(pos).elem_bytes() != 8:
         return -1
     for c in range(len(sp.p.cols)):
-        if sp.p.cols[c] == pos and (Int(sp.p.dtypes[c]) & 255) == 1:
+        var dt = Int(sp.p.dtypes[c]) & 255
+        if sp.p.cols[c] == pos and dt == (Int(DT_F64) if x.kind == FLOAT.value else Int(DT_I64)):
             return c
     return -1
 
 
 def _run_topk(t: SharedTable, sp: SqlProgram, mask_addr: Int, K: Int, key_slot: List[Int], key_desc: List[Bool], key_nf: List[Bool],
-              key_rank: List[Int], threads: Int, fj: Optional[ArcPointer[FusedJoin]], fq: Int = -1) raises -> RowChunk:
+              key_rank: List[Int], threads: Int, fj: Optional[ArcPointer[FusedJoin]], fq: Int = -1, all_rows: Bool = False) raises -> RowChunk:
     """The kernel over the whole chunk with each worker keeping its best K rows; the union of the heaps (at most workers x K rows,
     unordered), as the row numbers and the values of every slot."""
     check_row_id_limit(t.rows(), "top-k query")
@@ -985,9 +1075,16 @@ def _run_topk(t: SharedTable, sp: SqlProgram, mask_addr: Int, K: Int, key_slot: 
         var tbl_a = run.table_address()
         var nwords = len(p.cols)
         var qdt = run.dtypes[fq] & 255
+        var seed_r = run.region(2)
+        var seed_w = run.i64(seed_r)
+        if all_rows and mask_addr == 0:
+            var sd = _topk_seed(t, p.cols[fq], K, key_rank[0] == -1, key_desc[0])
+            seed_w[0] = Int64(1 if sd[0] else 0)
+            seed_w[1] = sd[1]
+        var valid_a = t.col_view(p.cols[fq]).validity if t.null_count(p.cols[fq]) != 0 else 0
 
         def topn(k: Int, i0: Int, n: Int, sel: IP, ws: BP) {imm} -> Int:
-            return _topn_front(ctl_a, tbl_a, nwords, fq, qdt, k, i0, n, sel, ws)
+            return _topn_front(seed_w, ctl_a, tbl_a, nwords, fq, qdt, valid_a, k, i0, n, sel, ws)
 
         rc = run.fused(_topk_hook, topn, nwords * 8 + 64, True, 1, 0, t.rows(), threads)
     else:
@@ -1397,7 +1494,7 @@ def run_topk_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: Plan
         var fq = _front_column(q, sp, inp, chunk) if not fji else -1
         if fq >= 0:
             fronts += 1
-        var rc = _run_topk(chunk, sp, ch.mask_addr, K, key_slot, key_desc, key_nf, key_rank, opts.threads, fji, fq)
+        var rc = _run_topk(chunk, sp, ch.mask_addr, K, key_slot, key_desc, key_nf, key_rank, opts.threads, fji, fq, q.where < 0)
         opts.job.advance(chunk.rows())
         if rc.n == 0:
             continue
