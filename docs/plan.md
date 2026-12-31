@@ -2868,6 +2868,7 @@ The program made a DOUBLE of the nanoseconds, which refuses a number past 2^53. 
 - [ ] no TPC-H or random-suite query more than 5% slower: of 122, two read past it when repeated 20 times (random 76: 1.2 to 1.3 ms, x1.08; Q14: 21.7 to 22.7 ms, x1.06); all 122 together x1.00, every answer the same
 - Causes: (1) the top-N front (F-207) took whole numbers without NULLs only; (2) `planner.interval` dropped a column range past 2^60, which nanoseconds pass in July 2006, so every part of a time was hashed; (3) a 64-bit division per row; (4) a month or a year of a timestamp in 62 steps a row, where a DATE's is looked up per day.
 - One core of a Ryzen 5900X, 3M rides, 1.0.2 / now / DuckDB 1.5.1, ms: ten biggest tips 21 / 1.6 / 6.2; latest ten rides 6.7 / 1.4 / 1.9; fares by hour 36 / 18 / 28; rides by month 93 / 17.5 / 13.6; by DATE_TRUNC('month') 134 / 26 / 87.
+- [x] full suites at `ffd35c2d`: 9,439 Python tests and every Mojo test pass; reviewed by Gemini Neon (PASS); 456 F-304 tests on the M4
 - Left: a top-10 on a column with one repeated largest value (2 ms, DuckDB 0.9 from its block minimums); an expression as the sort key (16 ms, DuckDB 12); `x % 7` as a key (24 ms, DuckDB 15.5).
 
 ## F-303 EXISTS (SELECT * ...) names no columns [todo, after 1.0.1] (found 2026-12-29 by F-293's builder)
