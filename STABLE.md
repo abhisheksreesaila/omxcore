@@ -8,23 +8,32 @@ green. Anything newer on `main` may still be in review: don't vendor it.
 
 ## Current stable
 
-**`548d1224`** (2026-12-30, **omxcore 1.0.2**, tag `v1.0.2`, on PyPI): **a time in a CSV file is kept; `f3908df` (1.0.1) and everything before read it as the date alone**
-(first table below). Since `ad0a461` also: wrong numbers in some queries with totals fixed, the everyday SQL functions, and queries on a Parquet file that read only the columns they name. Includes everything in `ad0a461` and
-earlier. Coming from `a1bf8b3` or before, read "In ad0a461" below too.
+**`d59d3d51`** (2026-12-31, **omxcore 1.0.3**, tag `v1.0.3`, on PyPI): **no wrong answers fixed since `548d1224` (1.0.2); faster top-N and time queries, and robotics is a package of its own.**
+Includes everything in `548d1224` and earlier. Coming from `f3908df` (1.0.1) or before, read the tables below: a time in a CSV file was read as the date alone. Coming from `a1bf8b3` or before, read "In ad0a461" too.
 
-**It needs Mojo 1.3 / MAX 26.8** (`ad0a461` was Mojo 1.1): a `.mojoc` loads only in the Mojo version that built it, so move the app's Mojo first.
+**It needs Mojo 1.3 / MAX 26.8**, as `548d1224` (`ad0a461` was Mojo 1.1): a `.mojoc` loads only in the Mojo version that built it, so move the app's Mojo first.
 
 ```sh
-git -C <omxcore> archive 548d1224 | tar -x -C <scratch>
-cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/omxcore.mojoc
-cp build/omxcore.mojoc <app>/vendor/ && echo 548d1224 > <app>/vendor/OMXCORE_COMMIT
+git -C <omxcore> archive d59d3d51 | tar -x -C <empty scratch>
+cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/packages/{omxcore,omxcore_robot}.mojoc, and the old bundle build/omxcore.mojoc
+cp build/packages/omxcore.mojoc build/packages/omxcore_robot.mojoc <app>/vendor/ && echo d59d3d51 > <app>/vendor/OMXCORE_COMMIT
 pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh   # build/mx, build/libomxcore.so (libomxcore_robot.so is a link to it)
 ```
 
-Python apps: `pip install omxcore==1.0.2`.
+Python apps: `pip install omxcore==1.0.3`.
 
-Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL`. A Mac build that uses the GPU must be given `--target-accelerator metal:1`; the scripts do it
+Mac: `scripts/check_mac_link.sh` with `-D MXFRAME_SERIAL`. A Mac build that uses the GPU must be given `--target-accelerator metal:1`; the scripts do it
 (`scripts/gpu_target.sh`), a bare `mojo build` does not and fails at its first kernel.
+
+### Changed since `548d1224`
+
+| Area | What to do, or what you get | Ticket |
+|---|---|---|
+| Mojo packages | the core (`omxcore`) and robotics (`omxcore_robot`) are two files. Vendor both and write `from omxcore_robot import ...` for `from omxcore.robot import ...`. **Nothing breaks yet:** the old bundle `build/omxcore.mojoc`, with `omxcore.robot` in it, is still built for this release. An app without robots needs the core alone | F-309, F-310, F-311 |
+| Parquet | `read_parquet_text(path, column)` and `parquet_column_ranges(footer, footer_at, columns, path)`, for apps that used `_read_footer`, `_VecState` and other private names; those go after this release | F-312 |
+| Parquet, damaged files | more of them are refused; a damaged list of strings could put a word into the next row | F-312 |
+| Speed | `ORDER BY ... LIMIT` on a DOUBLE or a column with NULLs, and `GROUP BY` on parts of a time: 2 to 12 times faster on one core | F-304 |
+| SQL | `EXTRACT(EPOCH FROM t)` for a time after April 1970, an error before | F-314 |
 
 ### Wrong answers fixed (also in `ad0a461`, 1.0.0 and before)
 
@@ -33,7 +42,7 @@ Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL`. A Mac build that u
 | a date with a time in a CSV or TSV file (`2026-05-01 09:05:00`) was read as the date alone: hours were 0, `GROUP BY` and comparisons used whole days. `f3908df` has this too | F-305 |
 | in a query with `SUM`, `AVG`, `COUNT` and the like, a `CASE`, `COALESCE`, `IFNULL` or `IS DISTINCT FROM` that mixed an INT or DECIMAL with a DOUBLE or REAL could return nonsense: `COALESCE(SUM(x), AVG(f))` gave 1.5e-323 for a sum of 3 | F-300 |
 
-### Breaking, since `ad0a461`
+### Breaking, since `ad0a461` (already in `548d1224`)
 
 | Area | What changes |
 |---|---|
@@ -41,7 +50,7 @@ Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL`. A Mac build that u
 | `read_csv`, `scan_csv`, `FROM 'f.csv'` (since `f3908df`) | a column with times is TIMESTAMP (nanoseconds; scale `TS_UTC` when a value has a zone), where it was DATE (days). Code that switches on a CSV column's kind needs the TIMESTAMP case; a DATE column can also become one when a time appears after the first 100,000 rows |
 | Mojo code that loads a file for a query itself | a column the query does not name can be left undecoded; reading it is an error that names it, never zeros. `read_parquet()` still decodes every column |
 
-### New since `ad0a461`
+### New since `ad0a461` (already in `548d1224`)
 
 | Area | What you get | Ticket |
 |---|---|---|
