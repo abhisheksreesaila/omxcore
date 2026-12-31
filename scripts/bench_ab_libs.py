@@ -42,7 +42,7 @@ def race(libs, queries, folder, core, reps):
     """{query: (fastest ms of libs[0], of libs[1])}, libs[0]'s process started first; and the queries whose answers differ."""
     procs = []
     for lib in libs:
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMXCORE_LIB=os.path.abspath(lib))
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMXCORE_LIB=os.path.abspath(lib), LD_LIBRARY_PATH=str(Path(sys.prefix) / "lib"))     # (a copy finds its companions there)
         p = subprocess.Popen(["taskset", "-c", core, sys.executable, __file__, "--worker", folder], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
         assert p.stdout.readline() == "ready\n", lib
         procs.append(p)

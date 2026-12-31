@@ -891,8 +891,8 @@ def _may_enter(v: SIMD[DType.int64, 8], thr: Int64, is_float: Bool, desc: Bool, 
     return v.lt(thr) if strict else v.le(thr)
 
 
-def _keep_keys[T: DType](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool,
-                         nulls: Bool, values: Bool, packed: LP, sel: IP) -> Int:
+def _keep_keys[T: DType, is_float: Bool, desc: Bool, strict: Bool](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int, i0: Int, n: Int, thr: Int64,
+                                                                   nulls: Bool, values: Bool, packed: LP, sel: IP) -> Int:
     """Lists the rows i0 .. i0 + n whose key may enter the heap: a value by `_may_enter` when `values`, a NULL (`valid_a`, the validity bitmap's address, or 0) when `nulls`. `packed`: `_packed_lanes`."""
     var kept = 0
     comptime LANE_BIT = SIMD[DType.uint8, 8](1, 2, 4, 8, 16, 32, 64, 128)
@@ -933,12 +933,35 @@ def _keep_keys[T: DType](x: Pointer[Scalar[T], MutUntrackedOrigin], valid_a: Int
     return kept
 
 
+def _keep_as[T: DType, is_float: Bool](a: Int, valid_a: Int, i0: Int, n: Int, thr: Int64, desc: Bool, strict: Bool, nulls: Bool, values: Bool, packed: LP,
+                                       sel: IP) -> Int:
+    var x = ptr_at[Pointer[Scalar[T], MutUntrackedOrigin]](a)
+    if desc:
+        if strict:
+            return _keep_keys[T, is_float, True, True](x, valid_a, i0, n, thr, nulls, values, packed, sel)
+        return _keep_keys[T, is_float, True, False](x, valid_a, i0, n, thr, nulls, values, packed, sel)
+    if strict:
+        return _keep_keys[T, is_float, False, True](x, valid_a, i0, n, thr, nulls, values, packed, sel)
+    return _keep_keys[T, is_float, False, False](x, valid_a, i0, n, thr, nulls, values, packed, sel)
+
+
 def _keep(a: Int, qdt: Int32, valid_a: Int, i0: Int, n: Int, thr: Int64, is_float: Bool, desc: Bool, strict: Bool, nulls: Bool, values: Bool, packed: LP, sel: IP) -> Int:
+    """`_keep_keys` for the column's type. When most of the block stays (a WHERE on the sort key itself: `WHERE x < 9 ORDER BY x DESC`) the whole block does: the
+    program is faster over whole columns than over a long list of rows."""
+    var kept: Int
     if qdt == COL_DT_U8:
-        return _keep_keys[DType.uint8](ptr_at[BP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, packed, sel)
-    if qdt == COL_DT_I32:
-        return _keep_keys[DType.int32](ptr_at[IP](a), valid_a, i0, n, thr, False, desc, strict, nulls, values, packed, sel)
-    return _keep_keys[DType.int64](ptr_at[LP](a), valid_a, i0, n, thr, is_float, desc, strict, nulls, values, packed, sel)
+        kept = _keep_as[DType.uint8, False](a, valid_a, i0, n, thr, desc, strict, nulls, values, packed, sel)
+    elif qdt == COL_DT_I32:
+        kept = _keep_as[DType.int32, False](a, valid_a, i0, n, thr, desc, strict, nulls, values, packed, sel)
+    elif is_float:
+        kept = _keep_as[DType.int64, True](a, valid_a, i0, n, thr, desc, strict, nulls, values, packed, sel)
+    else:
+        kept = _keep_as[DType.int64, False](a, valid_a, i0, n, thr, desc, strict, nulls, values, packed, sel)
+    if 2 * kept > n:
+        for j in range(n):
+            sel[j] = Int32(j)
+        return n
+    return kept
 
 
 def _packed_lanes(table: LP):

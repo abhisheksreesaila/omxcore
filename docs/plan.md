@@ -2858,7 +2858,7 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 A free Colab machine is one core with two threads, and omxcore uses one of them. Using both was tried on one (6 rounds each, old and new in turn): 5M rows 6 to 26% quicker, 600,000 rows the same,
 100,000 rows up to 1.5 times slower (0.6 -> 1.0 ms: the hand-over between threads). Not worth it as it is. Worth another look only with a rule that keeps small inputs on one thread.
 
-## F-309 EXTRACT(EPOCH FROM a timestamp) was an error after April 1970 [built 2026-12-30 on `f-304-one-core`] (found 2026-12-30 by F-304's tests)
+## F-314 EXTRACT(EPOCH FROM a timestamp) was an error after April 1970 [built 2026-12-30 on `f-304-one-core`] (found 2026-12-30 by F-304's tests)
 The program made a DOUBLE of the nanoseconds, which refuses a number past 2^53. Now DuckDB's rule: whole microseconds, rounded down, over a million. In 1.0.2 and before it is an error, never a wrong number.
 - [x] every timestamp from 1677 to 2262, NULLs and constants equal DuckDB's (`tests/test_f304_one_core.py`)
 

@@ -8,7 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
-- **`EXTRACT(EPOCH FROM t)` works for every timestamp (F-309).** For a time after April 1970 it was an error.
+- **`EXTRACT(EPOCH FROM t)` works for every timestamp (F-314).** For a time after April 1970 it was an error.
 
 ### Changed
 - **Everyday questions about times and "the top ten" are much faster, most of all on a computer with one core (F-304).** On 3 million taxi rides and one core:

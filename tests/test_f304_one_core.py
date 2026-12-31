@@ -205,7 +205,7 @@ def test_dividing_by_a_column(world):
 
 @pytest.mark.parametrize("col", ["ts", "tn", "old", "edge"])
 def test_epoch_of_a_time(world, col):
-    """F-309: the seconds since 1970 of any timestamp (past 2^53 nanoseconds, April 1970, it was an error)."""
+    """F-314: the seconds since 1970 of any timestamp (past 2^53 nanoseconds, April 1970, it was an error)."""
     ask(world, f"select id, extract(epoch from {col}) as s from t order by id")
     ask(world, f"select extract(epoch from date_trunc('month', {col})) as s, count(*) as n from t where extract(epoch from {col}) > 0 group by s order by s limit 50")
 

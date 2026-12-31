@@ -2427,7 +2427,7 @@ struct _Emitter(Movable):
         var v = self.date_operand_value(x.a)
         if is_ts:
             if part == DP_EPOCH:
-                self.p.has_float = True                              # F-309: microseconds over a million, rounded down as DuckDB 2 does (1.5 cut toward zero before 1970); the nanoseconds themselves pass 2^53
+                self.p.has_float = True                              # F-314: microseconds over a million, rounded down as DuckDB 2 does (1.5 cut toward zero before 1970); the nanoseconds themselves pass 2^53
                 var us = self.const_i(NS_PER_US)
                 self.ins(OP_IDIV, v.reg, v.reg, us)
                 self.free(us)
