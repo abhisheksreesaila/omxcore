@@ -22,7 +22,7 @@ pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh  
 
 Python apps: `pip install omxcore==1.0.3`.
 
-Mac: `scripts/check_mac_link.sh` with `-D MXFRAME_SERIAL`. A Mac build that uses the GPU must be given `--target-accelerator metal:1`; the scripts do it
+Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL`. **An app linked on Linux against its own `libSystem.tbd` must add `___udivti3` to it** (new since `548d1224`; macOS has it). A Mac build that uses the GPU must be given `--target-accelerator metal:1`; the scripts do it
 (`scripts/gpu_target.sh`), a bare `mojo build` does not and fails at its first kernel.
 
 ### Changed since `548d1224`

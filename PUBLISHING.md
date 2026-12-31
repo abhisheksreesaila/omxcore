@@ -11,7 +11,7 @@ reviewer.
 ## Each release
 
 1. The version in `pyproject.toml`, `omxcore.__version__` and `CHANGELOG.md` agree.
-2. `pixi run test` and `pixi run mojo-test` pass, and native, apple-gpu and tests are green on GitHub.
+2. `pixi run test`, `pixi run mojo-test` and `pixi run bash scripts/check_mac_link.sh` pass, and native, apple-gpu and tests are green on GitHub.
 3. Build only, for both platforms. Each wheel is checked (`scripts/verify_wheel.py`), then installed in an empty environment, where the first example must
    print what the site shows:
    ```sh
