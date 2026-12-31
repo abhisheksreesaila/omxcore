@@ -175,12 +175,12 @@
     <div class="hero-stat">
       <div class="k-lbl">Apple M4 · All 22 TPC-H SF10</div>
       <div class="k-num acc">4.88× SUM</div>
-      <div class="k-sub">22/22 vs DuckDB · 5.01× geo mean</div>
+      <div class="k-sub">vs DuckDB · 5.01× geo mean · Dec 2026</div>
     </div>
     <div class="hero-stat">
       <div class="k-lbl">RTX 3090 · All 22 TPC-H SF10</div>
       <div class="k-num ok">2.46× SUM</div>
-      <div class="k-sub">22/22 vs DuckDB · 3.55× geo mean</div>
+      <div class="k-sub">vs DuckDB · 3.55× geo mean · Dec 2026</div>
     </div>
     <div class="hero-stat">
       <div class="k-lbl">Apple M4 · Q19 / Q14 Joins</div>
@@ -346,13 +346,13 @@
           <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:36%"></div></div><span class="b-val hi">12.6 ms</span></div>
         </div>
         <div class="b-group">
-          <div class="b-qtitle"><span>All 22 TPC-H SF10 (SUM)</span><span style="color:var(--oq-ok)">22/22 wins · 4.88× SUM</span></div>
+          <div class="b-qtitle"><span>All 22 TPC-H SF10 (SUM)</span><span style="color:var(--oq-ok)">4.88× SUM</span></div>
           <div class="b-row"><span class="b-lbl">DuckDB 1.5.6</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">7,010 ms</span></div>
           <div class="b-row"><span class="b-lbl">omxcore M4 CPU</span><div class="b-track"><div class="b-fill cpu" style="width:74%"></div></div><span class="b-val">2,013 ms</span></div>
           <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:65%"></div></div><span class="b-val hi">1,438 ms</span></div>
         </div>
       </div>
-      <div class="src note">Zero-copy pin of all 8 SF10 tables: 45.8 ms, 0 bytes copied · 22/22 bit-exact · Wave 7C (2026-12-16)</div>
+      <div class="src note">Zero-copy pin of all 8 SF10 tables: 45.8 ms, 0 bytes copied · 22/22 bit-exact · Wave 7C (2026-12-16), own Mojo test program; being re-run on the current release</div>
     </div>
 
     <div class="card">
@@ -377,13 +377,13 @@
           <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:38%"></div></div><span class="b-val hi">9.7 ms</span></div>
         </div>
         <div class="b-group">
-          <div class="b-qtitle"><span>All 22 TPC-H SF10 (SUM)</span><span style="color:var(--oq-ok)">22/22 wins · 2.46× SUM</span></div>
+          <div class="b-qtitle"><span>All 22 TPC-H SF10 (SUM)</span><span style="color:var(--oq-ok)">2.46× SUM</span></div>
           <div class="b-row"><span class="b-lbl">DuckDB 1.5.1</span><div class="b-track"><div class="b-fill dk" style="width:100%"></div></div><span class="b-val">3,182 ms</span></div>
           <div class="b-row"><span class="b-lbl">omxcore 24c CPU</span><div class="b-track"><div class="b-fill cpu" style="width:86%"></div></div><span class="b-val">1,957 ms</span></div>
           <div class="b-row"><span class="b-lbl hi">omxcore PTX JIT</span><div class="b-track"><div class="b-fill jit" style="width:72%"></div></div><span class="b-val hi">1,294 ms</span></div>
         </div>
       </div>
-      <div class="src note">Zero libnvrtc / zero CUDA SDK — pure Mojo emits PTX straight to libcuda.so · 22/22 bit-exact · Wave 7C (2026-12-16)</div>
+      <div class="src note">Zero libnvrtc / zero CUDA SDK — pure Mojo emits PTX straight to libcuda.so · 22/22 bit-exact · Wave 7C (2026-12-16), own Mojo test program; being re-run on the current release</div>
     </div>
   </div>
 
