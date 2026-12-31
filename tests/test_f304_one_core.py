@@ -201,3 +201,15 @@ def test_dividing_by_a_constant(world, d):
 def test_dividing_by_a_column(world):
     ask(world, "select id, big // (i % 5) as q, big % (i % 5) as m from t order by id")
     ask(world, "select id, big // (id - id + 7) as q from t order by id")
+
+
+@pytest.mark.parametrize("col", ["ts", "tn", "old", "edge"])
+def test_epoch_of_a_time(world, col):
+    """F-309: the seconds since 1970 of any timestamp (past 2^53 nanoseconds, April 1970, it was an error)."""
+    ask(world, f"select id, extract(epoch from {col}) as s from t order by id")
+    ask(world, f"select extract(epoch from date_trunc('month', {col})) as s, count(*) as n from t where extract(epoch from {col}) > 0 group by s order by s limit 50")
+
+
+@pytest.mark.parametrize("v", ["2024-05-01 09:05:07.123456", "2024-05-01 09:05:07.000001", "1960-02-29 23:59:59.5", "1969-12-31 23:59:59.999999", "2200-01-01 00:00:00.7"])
+def test_epoch_of_a_constant(world, v):
+    ask(world, f"select extract(epoch from timestamp '{v}') as s")
