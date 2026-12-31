@@ -2974,6 +2974,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             _ensure_fj_probe_keys(fj, chunk, threads)
             var cut = max(MORSEL_ROWS, n // 32) // 8 * 8                  # that passes the limit the pair set of the holistic path is cheaper; else the partial is kept and the rest is a second range
             var first = _run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, cut, runs, job=job.quiet())
+            job.check()
             var passed = 0
             for c in first.counts:
                 passed += c

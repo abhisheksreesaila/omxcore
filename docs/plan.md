@@ -2867,6 +2867,14 @@ Now the kernel runs once and its workers look at the job at each morsel: `Prog.j
 - [ ] `reproduce.py` old against new on quiet Colab machines; README, site and STATUS.md quote what it gives
 - [ ] the published check is run on the wheel before every release
 
+## F-318 a GROUP BY with millions of different keys held a Mac's GPU for minutes [doing] (found 2026-12-31 by F-315's guard on the M4)
+In 1.0.3 and probably every version with the Metal group-by. The GPU's table holds 4M slots; once full, every row left still walked 256 of them before the pass was thrown away. `GROUP BY v HAVING count(*) > 5` on whole numbers up to a billion, on the M4: 1M rows 3.7 s (CPU 0.02), 4M 8.9 s (0.05), 16M still going after 4 minutes. NVIDIA cards are not affected (16M rows: 1.4 s on a 3090).
+Now each block of rows looks at the "full" flag first and stops.
+- [ ] M4: the same three sizes finish within a second or two; the same answers as the CPU (`tests/test_f318_gpu_table_full.py`)
+
+## F-319 `reproduce.py` at SF10 does not fit a 16 GB laptop [todo] (found 2026-12-31)
+It keeps DuckDB's tables and ours in one process; the M4 (16 GB) killed it. With one engine per process and without the seven columns no TPC-H query reads, both fit.
+
 ## F-316 loading a Parquet file into memory is 10 times slower than DuckDB [todo] (found 2026-12-31, not new)
 SF10's eight tables: 44 to 74 s against 5 (the text columns' dictionaries). The README says loading is outside the clock; anyone who runs the check waits for it.
 

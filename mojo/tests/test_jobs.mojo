@@ -762,7 +762,7 @@ def test_job_is_as_fast_as_plain() raises:
         t.append(v, Int64(rng.int(0, 1_000_000_000)))
     var cat = Catalog()
     cat.add_table("t", t^.share())
-    var texts: List[String] = ["SELECT k, sum(d) FROM t GROUP BY k HAVING sum(d) > 3990 ORDER BY k",
+    var texts: List[String] = ["SELECT k, sum(d) FROM t GROUP BY k HAVING sum(d) >= 3990 ORDER BY k",
                                "SELECT d, count(DISTINCT v) FROM t GROUP BY d ORDER BY d",
                                "SELECT k, v + 1 FROM t WHERE d < 40"]
     for text in texts:

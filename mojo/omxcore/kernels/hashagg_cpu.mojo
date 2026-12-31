@@ -936,7 +936,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         offs[i] = Int64(total)
         total += Int(pres[i * PR_N + PR_G])
     offs[nparts] = Int64(total)
-    var G = max(total, 1)
+    var G = max(total, 1) if rc == 0 else 1               # (a cancelled run hands back no groups)
     var vals = unsafe_alloc[Float64](max(A, 1) * G)
     var cnt = unsafe_alloc[Int64](G)
     var kw = unsafe_alloc[Int64](nk)
