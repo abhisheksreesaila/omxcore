@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Two Parquet functions for Mojo apps (F-312).** `read_parquet_text(path, column)` reads a column of string lists where some rows have no string, those rows
+  as NULL (`read_parquet` refuses such a column). `parquet_column_ranges(footer, footer_at, columns, path)` says which bytes of a file hold some columns, so an app
+  can fetch only those from a server. They replace the private names Om Explorer used, which still work for one release.
+
 ### Changed
 - **Robotics is its own Mojo package, `omxcore_robot`, on top of a core with no robot code in it (F-309, F-310, F-311).** `scripts/build_mojo_pkg.sh`
   now builds both into `build/packages/`. Nothing breaks: `build/omxcore.mojoc` and `build/mxframe.mojoc` still hold everything, with robotics as

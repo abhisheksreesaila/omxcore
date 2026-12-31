@@ -3,3 +3,8 @@
 - F-312 design: `read_parquet_text(path, column)` (list of one string as TEXT, an empty list or a NULL string as a NULL row; replaces the app's `_some_words`) and `parquet_column_ranges(footer, columns, ...)` (which bytes of a remote file hold these columns; replaces its use of `_read_footer` / `_subtree_end`). Start once the F-311 suites are done: engine sources must not change under them.
 - 23:28 F-311 full suites green: 8,998 Python passed, 0 failed; 70 Mojo ok. Neon PASS in round 2.
 - 23:50 Speed against 548d1224: wall-clock runs disagreed (CPU 0.93, 1.18, 1.07; other projects were building), so instructions were counted instead: 0.9999 over the 22 queries, each within 0.1 %. Robotics (open, SQL, decode, loader): 0.97 to 1.03, inside the control's spread. The engine's code is the same; the swings were the machine.
+- 23:58 F-312 built, 13 new tests ok; suites (res/f312) and Neon's review running. Next: F-313 edits once build/before-robotdata.log ends with rc=.
+- 00:20 Neon round 1 on F-312: NEEDS WORK (hostile files: bounds, a claim over many row groups, a word leaking into the next row after a damaged NULL or empty list, also in read_parquet). All fixed with 27 tests; suites restarted.
+- 00:15 F-312: Neon PASS in round 2; full suites running on the final tree.
+- 00:25 F-313: `test_robot_import` hung. Not the engine: it was built with `mxbuild.sh`, and a program with Flare needs `mojo_flare.sh` (its shims). The untouched branch, built the same wrong way, hangs too (6 of 6).
+- 01:03 F-312 full suites green: 9,037 Python passed, 0 failed, 223 skipped; 70 Mojo ok. Instructions against 548d1224: 1.0001 over the 22 queries.

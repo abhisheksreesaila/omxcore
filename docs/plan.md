@@ -2915,11 +2915,11 @@ Needs: F-310 · Touches: scripts/build_mojo_pkg.sh, mojo/omxcore/__init__.mojo, 
 - [x] robotics is its own package on top, using the core's public names; for one release the bundle under the old names is built too
 - [x] TPC-H and the robotics benchmarks are no slower than 548d1224
 
-## F-312 public Parquet names for what Om Explorer reaches into [doing]
+## F-312 public Parquet names for what Om Explorer reaches into [done 2026-12-31, Neon PASS in round 2]
 Needs: none · Touches: mojo/omxcore/parquet.mojo
 `lerobotfleet.mojo` and `hfdataset.mojo` import `_read_footer`, `_VecState`, `_plan_columns` and others.
-- [ ] public functions cover both files' uses, with tests; the private names stay for one release
+- [x] public functions (`read_parquet_text`, `parquet_column_ranges`) cover both files' uses, with tests; the private names stay for one release
 
-## F-313 Om Explorer on the clean engine [todo]
+## F-313 Om Explorer on the clean engine [doing]
 Needs: F-311, F-312 · In the app's repo: Mojo 1.2 to 1.3, the new engine (it runs 10bf4b8, 2026-12-18), public names only
 - [ ] it builds, its tests pass, and it opens a robot dataset

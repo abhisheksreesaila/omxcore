@@ -1468,9 +1468,12 @@ struct _ChunkMeta(Copyable, Movable):
     var min_be: Int64
     var max_be: Int64
 
+    def value_count(self) -> Int:
+        return self.values
+
     def rows_stated(self) -> Int:
         """Its row group's rows as the footer states them; its value count when the footer has none."""
-        return self.group_rows if self.group_rows >= 0 else self.values
+        return self.group_rows if self.group_rows >= 0 else self.value_count()
 
 
 struct _Bytes(Copyable, Movable):
@@ -1732,14 +1735,19 @@ def read_parquet_exact(path: String, columns: List[String]) raises -> ParquetRes
     return _read_parquet(path, columns, True, JobCtl(), True, False)
 
 
-def parquet_columns(path: String) raises -> List[String]:
-    """F-227: the top-level column names of a Parquet file, in order, from its footer (no page is read; nested columns included)."""
+def _mapped_file(path: String) raises -> Tuple[_Mapped, Int]:
+    """The whole file mapped, and its size."""
     var file = _open_file(path)
     var n = _file_size(file, path)
     if n < 12:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
     var map = _Mapped(fd_of(file), 0, n, path)
     file^.close()
+    return (map^, n)
+
+
+def _footer_of(map: _Mapped, n: Int, path: String) raises -> _Footer:
+    """The footer of a file mapped whole."""
     var data = ptr_at[Pointer[UInt8, MutAnyOrigin]](map.data)
     if data[n - 4] != 0x50 or data[n - 3] != 0x41 or data[n - 2] != 0x52 or data[n - 1] != 0x31:
         raise Error("`" + path + "` is not a Parquet file (no PAR1 magic)")
@@ -1747,14 +1755,106 @@ def parquet_columns(path: String) raises -> List[String]:
     if flen <= 0 or flen > n - 12:
         raise Error("`" + path + "`: the Parquet footer length is wrong (corrupt file)")
     var r = ThriftReader(map.data + n - 8 - flen, flen)
-    var footer = _read_footer(r)
+    return _read_footer(r)
+
+
+def parquet_columns(path: String) raises -> List[String]:
+    """F-227: the top-level column names of a Parquet file, in order, from its footer (no page is read; nested columns included)."""
+    var file = _mapped_file(path)
+    var footer = _footer_of(file[0], file[1], path)
+    file[0].release()
     var names = List[String]()
     var i = 1
     while i < len(footer.leaves):
         names.append(footer.leaves[i].name)
         i = _subtree_end(path, footer.leaves, i, 0)
-    map.release()
     return names^
+
+
+def read_parquet_text(path: String, column: String) raises -> Table:
+    """F-312: one column of lists of strings as a TEXT column, for files where some rows have no string: a row whose list is NULL, empty or holds
+    one NULL string is NULL. `read_parquet` refuses such a column. A list of two strings or more is refused here too."""
+    var file = _mapped_file(path)
+    var footer = _footer_of(file[0], file[1], path)
+    var plan = _plan_columns(path, footer.leaves, List[String](), List[Int](), [column], True)
+    if len(plan.nested) != 1 or plan.nested[0].vtype != LV_TEXT:
+        raise Error("column `" + column + "` is not a list of strings")
+    var nd = plan.nested[0].copy()
+    nd.gaps = True
+    var state = _VecState()
+    var t = Table.empty()
+    _ = t.add_column(column, TEXT)
+    var claim = 0                                            # over all row groups: many of them may name one small page
+    for g in range(len(footer.groups)):
+        if len(footer.groups[g]) != plan.n_leaves:
+            raise Error("`" + path + "`: row group " + String(g) + " has " + String(len(footer.groups[g])) + " column chunks, the schema " +
+                        String(plan.n_leaves) + " (corrupt file)")
+        ref chunk = footer.groups[g][nd.chunk]
+        for n in [chunk.value_count(), chunk.rows_stated()]:
+            _check_claim("column `" + column + "`", n, 1)
+        claim += max(chunk.value_count(), chunk.rows_stated())
+        _check_claim("column `" + column + "`", claim, 1)
+    for g in range(len(footer.groups)):
+        ref chunk = footer.groups[g][nd.chunk]
+        var got = _read_vector_chunk(file[0].data, file[1], chunk, nd, t.cols[0], state)
+        if chunk.group_rows >= 0 and got != chunk.group_rows:
+            raise Error("column `" + column + "` has " + String(got) + " rows in row group " + String(g) + ", the footer says " +
+                        String(chunk.group_rows) + " (corrupt file)")
+    _finish_vector(t.cols[0], nd, state)
+    file[0].release()
+    t.check()
+    return t^
+
+
+struct ParquetRanges(Movable):
+    """Where some columns of a Parquet file are (`parquet_column_ranges`): bytes [starts[i], ends[i]) of the file, one range a column chunk."""
+    var row_groups: Int              # the file's row groups
+    var starts: List[Int]
+    var ends: List[Int]
+
+    def __init__(out self):
+        self.row_groups = 0
+        self.starts = List[Int]()
+        self.ends = List[Int]()
+
+
+def parquet_column_ranges(footer: List[UInt8], footer_at: Int, columns: List[String], path: String) raises -> ParquetRanges:
+    """F-312: the bytes `read_parquet(path, columns)` needs, for a file that is not on this machine yet. `footer` is the file's footer (the bytes
+    before its last 8), `footer_at` where in the file it starts, `path` a name for the messages. With these ranges, the footer and the file's
+    first and last bytes in place, the columns read as from the whole file. A name the file does not have is passed over."""
+    if footer_at < 4:
+        raise Error("`" + path + "`: a Parquet footer starts after the file's first 4 bytes, not at " + String(footer_at))
+    var r = ThriftReader(Int(footer.unsafe_ptr()), len(footer))
+    var f = _read_footer(r)
+    _ = len(footer)                                          # (read by address above)
+    if len(f.leaves) == 0:
+        raise Error("`" + path + "`: the Parquet schema is empty")
+    var wanted = List[Bool]()                                # one a leaf, as a row group lists its chunks
+    var i = 1
+    while i < len(f.leaves):
+        var end = _subtree_end(path, f.leaves, i, 0)
+        var yes = f.leaves[i].name in columns
+        for k in range(i, end):
+            if f.leaves[k].children == 0:
+                wanted.append(yes)
+        i = end
+    var out = ParquetRanges()
+    out.row_groups = len(f.groups)
+    for g in range(len(f.groups)):
+        ref group = f.groups[g]
+        if len(group) != len(wanted):
+            raise Error("`" + path + "`: row group " + String(g) + " has " + String(len(group)) + " column chunks, the schema " +
+                        String(len(wanted)) + " (corrupt file)")
+        for c in range(len(group)):
+            ref m = group[c]
+            if not wanted[c] or (m.size == 0 and m.value_count() == 0):
+                continue
+            var lo = m.dict_off if 0 < m.dict_off < m.data_off else m.data_off
+            if m.value_count() < 0 or m.size <= 0 or lo < 4 or lo > footer_at or m.size > footer_at - lo:
+                raise Error("`" + path + "`: a column chunk of row group " + String(g) + " is outside the file (corrupt file)")
+            out.starts.append(lo)
+            out.ends.append(lo + m.size)
+    return out^
 
 
 def parquet_schema(path: String, mut into: Table, hint_names: List[String] = List[String](),
@@ -2182,6 +2282,7 @@ struct _Nested(Copyable, Movable):
     var dim: Int                     # from Arrow's schema, 0 when the file does not state it
     var vtype: Int                   # LV_*: the leaf's values
     var exact: Bool                  # F-229 review (read_parquet_exact): the values also kept exactly, in `vecs64`
+    var gaps: Bool                   # F-312 (read_parquet_text): a row whose list is empty or holds one NULL string is NULL, not refused
 
 
 struct _Plan(Movable):
@@ -2327,7 +2428,7 @@ def _plan_columns(path: String, leaves: List[_Leaf], fixed_names: List[String], 
             out = p.table.add_vector_column(name, max(dim, 1), VEC_I64 if vtype == LV_I32 or vtype == LV_I64 else VEC_F64)
         else:
             out = p.table.add_vector_column(name, max(dim, 1))
-        p.nested.append(_Nested(name, out, chunk, def_, rep_, def_at_rep, leaves[j].copy(), dim, vtype, exact and vtype != LV_TEXT))
+        p.nested.append(_Nested(name, out, chunk, def_, rep_, def_at_rep, leaves[j].copy(), dim, vtype, exact and vtype != LV_TEXT, False))
         chunk += 1                                           # (one leaf in the subtree)
         i = end
     for k in range(len(keep)):
@@ -2379,8 +2480,10 @@ struct _VecState(Movable):
     var cur: List[Float32]           # the values of the row being read
     var cur64: List[Float64]         # ... exactly (read_parquet_exact)
     var words: List[String]          # (a list of strings: the row's strings)
+    var missing: Int                 # ... and its NULL ones (`_Nested.gaps`)
     var open: Bool
     var cur_null: Bool
+    var bare: Bool                   # the open row began as NULL or an empty list: no entry may follow
     var row: Int                     # the open row's number in the file (rows started so far, minus one)
 
     def __init__(out self):
@@ -2389,8 +2492,10 @@ struct _VecState(Movable):
         self.cur = List[Float32]()
         self.cur64 = List[Float64]()
         self.words = List[String]()
+        self.missing = 0
         self.open = False
         self.cur_null = False
+        self.bare = False
         self.row = -1
 
 
@@ -2399,7 +2504,11 @@ def _close_text_row(mut col: Column, nd: _Nested, mut st: _VecState) raises:
     if st.cur_null:
         col.push(0, False)
         return
-    var n = len(st.words)
+    var n = len(st.words) + st.missing
+    if nd.gaps and n < 2 and len(st.words) == 0:
+        st.missing = 0
+        col.push(0, False)
+        return
     if n != 1:
         if n == 0:
             raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds an empty list: a list of strings is read as TEXT only when every row holds exactly one")
@@ -2626,6 +2735,7 @@ def _dense_page(reps: _Bytes, defs: _Bytes, c: _Bytes, dw: Int, nvals: Int, enco
         col.finish_dense_i64(first, n - 1)
     st.open = True
     st.cur_null = False
+    st.bare = False
     st.row += n
     return n
 
@@ -2832,10 +2942,11 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
                 st.open = True
                 st.row += 1
                 st.cur_null = d < nd.def_at_rep - 1
+                st.bare = d < nd.def_at_rep
                 rows += 1
             elif not st.open:
                 raise Error("column `" + nd.name + "`: a page starts inside a row (corrupt file)")
-            elif d < nd.def_at_rep:
+            elif st.bare or d < nd.def_at_rep:
                 raise Error("column `" + nd.name + "`: a NULL or empty list goes on past its first entry (corrupt file)")
             if d == nd.max_def:
                 if text:
@@ -2852,11 +2963,15 @@ def _read_vector_chunk(base: Int, n: Int, meta: _ChunkMeta, nd: _Nested, mut col
                         st.cur.append(_list_value(nd, vals[vi], st.row))
                 vi += 1
             elif d >= nd.def_at_rep:
+                if text and nd.gaps:
+                    st.missing += 1
+                    continue
                 if text:
                     raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds a NULL string inside its list")
                 raise Error("column `" + nd.name + "`: row " + String(st.row) + " holds a NULL value inside a vector: a VECTOR's values are never NULL")
         _ = owner^
         done += nvals
+    _close_row(col, nd, st)                                  # a row never goes on in the next row group
     return rows
 
 

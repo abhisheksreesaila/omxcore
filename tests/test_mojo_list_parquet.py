@@ -401,6 +401,239 @@ def test_the_writer_writes_a_read_list_back_as_float32_vectors(tmp_path, tool):
     assert back.column("tasks").to_pylist() == [f"t{i % 3}" for i in range(50)]
 
 
+def text_column(tool, path, column):
+    """`read_parquet_text`'s words (None: a NULL row), or its refusal."""
+    p = subprocess.run([str(tool), "--text", column, str(path)], capture_output=True, text=True)
+    lines = [json.loads(x) for x in p.stdout.splitlines()]
+    if "error" in lines[0]:
+        assert p.returncode == 1
+        return lines[0]["error"]
+    assert p.returncode == 0 and [c[:2] for c in lines[0]["columns"]] == [[column, "TEXT"]] and lines[0]["rows"] == len(lines) - 1, lines[0]
+    return [r[0] for r in lines[1:]]
+
+
+@pytest.mark.parametrize("kind", ["list", "large_list"])
+@pytest.mark.parametrize("version", ["1.0", "2.0"])
+def test_read_parquet_text_gives_a_row_with_no_string_as_null(tool, tmp_path, kind, version):
+    """F-312: a NULL list, an empty list and a list of one NULL are NULL rows; `read_parquet` refuses the same column. Pages and row groups
+    end anywhere among them."""
+    rng = np.random.default_rng(5)
+    rows = [[None, [], [None], ["put the cube away"], ["b"], [""]][int(k)] for k in rng.integers(0, 6, 3000)]
+    ty = (pa.list_ if kind == "list" else pa.large_list)(pa.string())
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"n": list(range(3000)), "deep": [[[1]]] * 3000, "tasks": pa.array(rows, ty)}), path,
+                   row_group_size=701, data_page_size=64, write_batch_size=16, data_page_version=version)
+    assert text_column(tool, path, "tasks") == [r[0] if r else None for r in rows]
+    refuses(tool, path, "column `tasks`", columns=["tasks"])
+
+
+@pytest.mark.parametrize("bad, says", [([["a"], ["b", "c"]], "row 1 holds 2 strings"), ([["a", None]], "row 0 holds 2 strings"),
+                                       ([[None, "a"]], "row 0 holds 2 strings"), ([[None, None]], "row 0 holds 2 strings"),
+                                       ([[], ["a", "b", "c"]], "row 1 holds 3 strings")])
+def test_read_parquet_text_refuses_several_strings_in_a_row(tool, tmp_path, bad, says):
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"tasks": pa.array(bad, pa.list_(pa.string()))}), path)
+    assert says in text_column(tool, path, "tasks")
+
+
+def test_read_parquet_text_refuses_what_is_no_list_of_strings(tool, tmp_path):
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"s": ["a"], "v": pa.array([[1.0]], pa.list_(pa.float32()))}), path)
+    assert "`s` is not a list of strings" in text_column(tool, path, "s")
+    assert "`v` is not a list of strings" in text_column(tool, path, "v")
+    assert "`nope` not found" in text_column(tool, path, "nope")
+
+
+def column_ranges(tool, path, columns):
+    p = subprocess.run([str(tool), "--ranges", ",".join(columns), str(path)], capture_output=True, text=True)
+    got = json.loads(p.stdout)
+    assert p.returncode == (1 if "error" in got else 0), p.stderr[-800:]                  # a signal is a crash, never a refusal
+    return got
+
+
+def test_the_column_ranges_are_all_a_read_of_those_columns_needs(tool, tmp_path):
+    """F-312: a file with only the ranges, its first 4 bytes and its footer in place (zeros elsewhere) reads those columns the same."""
+    rng = np.random.default_rng(6)
+    n = 5000
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"a": rng.integers(0, 9, n), "deep": [[[1]]] * n, "s": pa.array([{"x": 1, "y": 2.0}] * n), "w": [f"w{i % 40}" for i in range(n)],
+                             "v": pa.array(rng.random((n, 3)).tolist(), pa.list_(pa.float32())), "big": rng.random(n)}), path, row_group_size=1200)
+    raw = path.read_bytes()
+    footer_at = len(raw) - 8 - int.from_bytes(raw[-8:-4], "little")
+    for columns in (["w"], ["v", "a"], ["s"], ["a", "w", "v", "not there"]):
+        got = column_ranges(tool, path, columns)
+        assert got["row_groups"] == 5 and len(got["ranges"]) == 5 * (2 if columns == ["s"] else len(set(columns) - {"not there"}))      # (a struct of two leaves)
+        md = pq.ParquetFile(path).metadata
+        want = sorted((c.dictionary_page_offset or c.data_page_offset, (c.dictionary_page_offset or c.data_page_offset) + c.total_compressed_size)
+                      for g in range(5) for c in map(md.row_group(g).column, range(md.num_columns)) if c.path_in_schema.split(".")[0] in columns)
+        assert sorted(map(tuple, got["ranges"])) == want
+        part = bytearray(len(raw))
+        part[:4], part[footer_at:] = raw[:4], raw[footer_at:]
+        for lo, hi in got["ranges"]:
+            part[lo:hi] = raw[lo:hi]
+        sparse = tmp_path / "sparse.parquet"
+        sparse.write_bytes(bytes(part))
+        there = [c for c in columns if c != "not there"]
+        if there == ["s"]:                                    # (the engine reads no struct; pyarrow does)
+            assert pq.read_table(sparse, columns=there).equals(pq.read_table(path, columns=there))
+            continue
+        assert read_one(tool, sparse, there) == read_one(tool, path, there)
+    assert column_ranges(tool, path, ["not there"])["ranges"] == []
+
+
+def test_a_range_outside_the_file_is_refused(tool, tmp_path):
+    """The same footer behind fewer bytes: a chunk would end past where the footer starts."""
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"a": np.random.default_rng(7).random(2000)}), path)
+    raw = path.read_bytes()
+    footer_at = len(raw) - 8 - int.from_bytes(raw[-8:-4], "little")
+    cut = tmp_path / "cut.parquet"
+    cut.write_bytes(raw[:100] + raw[footer_at:])
+    assert "outside the file" in column_ranges(tool, cut, ["a"])["error"]
+
+
+@pytest.mark.parametrize("rows", [[], [[]], [None] * 40, [[None], [], None] * 700], ids=["no-rows", "one-empty", "all-null", "all-without"])
+@pytest.mark.parametrize("dictionary", [True, False])
+def test_read_parquet_text_without_a_word(tool, tmp_path, rows, dictionary):
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"tasks": pa.array(rows, pa.list_(pa.string()))}), path, use_dictionary=dictionary, row_group_size=500)
+    assert text_column(tool, path, "tasks") == [None] * len(rows)
+
+
+def test_read_parquet_text_on_plain_pages(tool, tmp_path):
+    rows = [[f"task {i}"] if i % 3 else [None, [], [None]][i // 3 % 3] for i in range(2000)]
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"tasks": pa.array(rows, pa.list_(pa.string()))}), path, use_dictionary=False, row_group_size=333, data_page_size=100, write_batch_size=8)
+    assert text_column(tool, path, "tasks") == [r[0] if r else None for r in rows]
+
+
+def _patched_levels(path, rows, which, n, reps, **kw):
+    """Writes `rows`, then sets the repetition levels of its page number `which` (`n` entries, one bit each)."""
+    pq.write_table(pa.table({"tasks": pa.array(rows, pa.list_(pa.string()))}), path, use_dictionary=False, compression="none", write_statistics=False, **kw)
+    raw = bytearray(path.read_bytes())
+    at = -1
+    for _ in range(which + 1):
+        at = raw.index(b"\x02\0\0\0" + bytes([n << 1, 0]), at + 1)     # 2 bytes of levels: a run of n zeros
+    raw[at + 4:at + 6] = bytes([3, reps])                      # one bit-packed group of 8
+    path.write_bytes(bytes(raw))
+
+
+@pytest.mark.parametrize("first", [None, []], ids=["null", "empty"])
+def test_an_entry_after_a_null_or_empty_list_is_refused(tool, tmp_path, first):
+    """A damaged page said a row that began NULL or empty goes on with "evil": the word went into the next row."""
+    path = tmp_path / "t.parquet"
+    _patched_levels(path, [first, ["evil"], []], 0, 3, 0b010)
+    assert "goes on past its first entry" in text_column(tool, path, "tasks")
+    refuses(tool, path, "goes on past its first entry")
+
+
+def test_a_row_does_not_go_on_in_the_next_row_group(tool, tmp_path):
+    path = tmp_path / "t.parquet"
+    rows = [["a"], ["b"], ["evil"], ["c"]]
+    _patched_levels(path, rows, 1, 2, 0b01, row_group_size=2)
+    assert "starts inside a row" in text_column(tool, path, "tasks")
+    refuses(tool, path, "starts inside a row")
+
+
+# A footer written by hand (Thrift's compact protocol), for what no writer writes.
+def _uv(n):
+    out = bytearray()
+    while n > 127:
+        out.append(n & 127 | 128)
+        n >>= 7
+    return bytes(out + bytes([n]))
+
+
+def _struct(*fields):
+    """(field id, type, bytes) in order of their ids."""
+    out, last = b"", 0
+    for fid, ty, body in fields:
+        out, last = out + bytes([(fid - last) << 4 | ty]) + body, fid
+    return out + b"\0"
+
+
+def _int(fid, n, ty=5):
+    return fid, ty, _uv((n << 1 ^ n >> 63) & (1 << 64) - 1)
+
+
+def _text(fid, s):
+    return fid, 8, _uv(len(s)) + s.encode()
+
+
+def _list(fid, ty, items):
+    return fid, 9, (bytes([len(items) << 4 | ty]) if len(items) < 15 else bytes([0xF0 | ty]) + _uv(len(items))) + b"".join(items)
+
+
+SCHEMA = [_struct(_text(4, "root"), _int(5, 1)), _struct(_int(3, 1), _text(4, "tasks"), _int(5, 1), _int(6, 3)),
+          _struct(_int(3, 2), _text(4, "list"), _int(5, 1)), _struct(_int(1, 6), _int(3, 1), _text(4, "element"), _int(6, 0))]
+
+
+def _chunk(values=1, size=10, at=4):
+    return _struct(_int(2, 0, 6), (3, 12, _struct(_int(1, 6), _list(2, 5, []), _list(3, 8, []), _int(4, 0), _int(5, values, 6), _int(6, size, 6),
+                                                    _int(7, size, 6), _int(9, at, 6))))
+
+
+def _file(path, groups, schema=SCHEMA, body=b"PAR1" + b"\0" * 100):
+    """`groups`: (rows, [chunks]) each."""
+    footer = _struct(_int(1, 1), _list(2, 12, schema), _int(3, 0, 6),
+                     _list(4, 12, [_struct(_list(1, 12, chunks), _int(2, 0, 6), _int(3, rows, 6)) for rows, chunks in groups]))
+    path.write_bytes(body + footer + len(footer).to_bytes(4, "little") + b"PAR1")
+    return path
+
+
+BIG = 2**63 - 1
+
+
+@pytest.mark.parametrize("groups, more, says", [
+    ([(1, [_chunk(size=-5)])], {}, "outside the file"),
+    ([(1, [_chunk(size=0)])], {}, "outside the file"),
+    ([(1, [_chunk(values=-1)])], {}, "outside the file"),
+    ([(1, [_chunk(at=3)])], {}, "outside the file"),
+    ([(1, [_chunk(at=-BIG)])], {}, "outside the file"),
+    ([(1, [_chunk(at=BIG)])], {}, "outside the file"),
+    ([(1, [_chunk(size=BIG)])], {}, "outside the file"),
+    ([(1, [_chunk(size=101)])], {}, "outside the file"),
+    ([(1, [])], {}, "0 column chunks, the schema 1"),
+    ([(1, [_chunk(), _chunk()])], {}, "2 column chunks, the schema 1"),
+    ([], {"schema": []}, "schema is empty"),
+    ([(1, [_chunk()])], {"body": b""}, "first 4 bytes"),
+])
+def test_ranges_of_a_hostile_footer_are_refused(tool, tmp_path, groups, more, says):
+    assert says in column_ranges(tool, _file(tmp_path / "t.parquet", groups, **more), ["tasks"])["error"]
+
+
+def test_ranges_of_a_footer_written_by_hand(tool, tmp_path):
+    """The hand-written footer is a good one when nothing is wrong with it (so the refusals above are about what they say)."""
+    got = column_ranges(tool, _file(tmp_path / "t.parquet", [(1, [_chunk()]), (1, [_chunk(size=100)]), (0, [_chunk(values=0, size=0, at=0)])]), ["tasks"])
+    assert got["row_groups"] == 3 and got["ranges"] == [[4, 14], [4, 104]]
+
+
+def test_many_row_groups_over_one_page_are_refused_before_any_is_read(tool, tmp_path):
+    """Each row group claims a third of the memory: together they do not fit."""
+    third = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 8 // 3
+    path = _file(tmp_path / "t.parquet", [(third, [_chunk(values=third)])] * 5)
+    assert "more than this machine's memory" in text_column(tool, path, "tasks")
+
+
+def test_a_damaged_footer_never_crashes_the_ranges(tool, tmp_path):
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"a": list(range(50)), "tasks": pa.array([["x"]] * 50, pa.list_(pa.string()))}), path, row_group_size=20)
+    raw = path.read_bytes()
+    n = int.from_bytes(raw[-8:-4], "little")
+    rng = np.random.default_rng(12)
+    refused = 0
+    for k in range(150):
+        b = bytearray(raw)
+        for _ in range(1 + k % 3):
+            b[int(rng.integers(len(raw) - 8 - n, len(raw) - 8))] = int(rng.integers(0, 256))
+        bad = tmp_path / "bad.parquet"
+        bad.write_bytes(bytes(b))
+        got = column_ranges(tool, bad, ["a", "tasks"])
+        refused += "error" in got
+        assert all(4 <= lo < hi <= len(raw) - 8 - n for lo, hi in got.get("ranges", []))
+    assert refused > 10
+
+
 def _page_ranges(path):
     """(start, end) of every data page body in the file (where corruption is interesting)."""
     md = pq.ParquetFile(path).metadata

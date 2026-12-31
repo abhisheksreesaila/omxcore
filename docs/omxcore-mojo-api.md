@@ -75,6 +75,8 @@ write_parquet(path, table, metadata: String)    # metadata: one JSON string unde
 var p = read_parquet(path); p.table; p.metadata -> String
 var p = read_parquet(path, columns)     # F-228: only these top-level columns (the file's order); a name it lacks raises
 var p = read_parquet_named(path, names_in(text))   # F-293: every column in the schema, only those the SQL `text` names decoded (the others: SQL refuses to read them)
+var t = read_parquet_text(path, "tasks")     # F-312: a column of string lists as TEXT; a NULL list, an empty one or [NULL] is a NULL row (read_parquet refuses it); two strings in a row raise
+var need = parquet_column_ranges(footer, footer_at, columns, path)   # F-312: need.starts[i] .. need.ends[i] are the bytes these columns take in the file, to fetch only those from a server; need.row_groups
 var shared = r.take_table().share()             # moves the table out; the report / metadata stay readable
 ```
 

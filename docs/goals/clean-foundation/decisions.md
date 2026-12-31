@@ -3,3 +3,4 @@
 - D-CF3 · the app work goes to a new worktree and branch, unmerged · other agents are active in that repo · reversible: yes
 - D-CF4 · the app branch starts from `omx-e1-engine`, not the app's main · main is still on Mojo 1.2 and engine 10bf4b8, that branch did the migration and is on current origin/main · reversible: yes
 - D-CF5 · speed is judged by instruction counts (`scripts/bench/instr_libs.py`), wall clock (`ab_libs.py`) beside it · on a busy machine a copy of the same library differed from itself by up to 7 % · reversible: yes
+- D-CF6 · `parquet_column_ranges` does not demand the leading `PAR1` bytes (Neon's round 2 suggestion) · Om Explorer reads remote files sparsely, footer first, before byte 0 has arrived · reversible: yes
