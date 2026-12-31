@@ -1,4 +1,4 @@
-"""F-238: the plugin registry (include/omxcore_robot.h "plugins", mojo/omxcore/robot/plugins.mojo, robot/plugins.py).
+"""F-238: the plugin registry (include/omxcore_robot.h "plugins", mojo/omxcore/plugins.mojo, robot/plugins.py).
 
 - the descriptor layout: C's offsetof, the ctypes mirror and the engine's offsets agree;
 - a test plugin library built here from C (tests/c/plugin_fixture.c: one plugin of each kind, plus one variant per refusal)
@@ -115,8 +115,8 @@ def test_descriptor_layout_agrees_in_c_ctypes_and_the_engine(c_prog):
             assert ctypes.sizeof(mirror[f]) == off, key
         else:
             assert getattr(mirror[struct], f).offset == off, key
-    # the offsets the engine reads (robot/plugins.mojo's constants)
-    src = (ROOT / "mojo/omxcore/robot/plugins.mojo").read_text()
+    # the offsets the engine reads (plugins.mojo's constants)
+    src = (ROOT / "mojo/omxcore/plugins.mojo").read_text()
     const = {m.group(1): int(m.group(2)) for m in re.finditer(r"^comptime (\w+) = (\d+)\b", src, flags=re.M)}
     assert const["HEADER_SIZE"] == lay["sizeof.omx_plugin"] and const["EMBEDDER_SIZE"] == lay["sizeof.omx_embedder"]
     assert const["READER_SIZE"] == lay["sizeof.omx_reader"] and const["DECODER_SIZE"] == lay["sizeof.omx_decoder"]

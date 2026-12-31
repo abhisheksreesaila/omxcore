@@ -11,7 +11,7 @@ from omxcore.table import Table
 from omxcore.parquet import write_parquet
 from omxcore.robot.readers.lerobot import open_lerobot, frames, frames_at, video_relpath, LeRobotDataset
 from omxcore.robot.loader import Loader, LoaderOptions
-from omxcore.robot.json import parse_json, J_OBJ, J_ARR, J_STR
+from omxcore.json import parse_json, J_OBJ, J_ARR, J_STR
 
 
 def expect(cond: Bool, what: String) raises:

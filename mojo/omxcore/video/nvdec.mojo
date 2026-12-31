@@ -37,8 +37,8 @@ How it fits the engine:
 Struct layouts are written here from the public NVDEC API (nvcuvid.h / cuviddec.h, Video Codec SDK 12-13); the byte
 offsets were taken with `offsetof` over those headers, and the session checks the parser's own sizes where it can.
 """
-from ...fdio import fd_of
-from ...addr import ptr_at
+from ..fdio import fd_of
+from ..addr import ptr_at
 from std.atomic import Atomic
 from std.ffi import OwnedDLHandle, _get_global
 from std.os import getenv
@@ -47,10 +47,10 @@ from std.math import ceildiv
 from std.sys import CompilationTarget
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.host import CUDA
-from ...gpu import HAS_GPU, human_bytes, gpu_available
-from ...gpu_age import old_gpu_note
+from ..gpu import HAS_GPU, human_bytes, gpu_available
+from ..gpu_age import old_gpu_note
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1, is_h264, is_hevc, sample_to_annexb
-from ...mapped import _Mapped, file_seek
+from ..mapped import _Mapped, file_seek
 from .convert import nv12_to_rgb_kernel, _BLOCK
 from .colour import stream_colour
 from .plan import Wanted, SeekPlan, want_frames, seek_plan

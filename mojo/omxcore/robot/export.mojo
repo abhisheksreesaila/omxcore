@@ -36,7 +36,7 @@ frame's end, at most the source's). The same episode may appear in several range
 Refused before anything is written: no episodes, an episode listed twice (whole form), an episode the dataset does not have, a range
 whose t0 or t1 is NaN, t1 <= t0, or that holds no rows; an `out` that exists and is not an empty folder, or that is inside the dataset's
 folder (links resolved), or whose part after the last existing folder holds a `..`; an input file (info.json, stats.json, tasks.parquet,
-the episodes files, each video file) that is missing or outside the dataset folder (the trust rule, robot/trust.mojo: each is read
+the episodes files, each video file) that is missing or outside the dataset folder (the trust rule, trust.mojo: each is read
 through the file that was checked); paths the export would write that are not its own (F-229 review): a video path (video_path with a
 camera filled in, `.` and empty parts dropped) that is not an `.mp4` file or is under `meta/`, a data path that is not a `.parquet` file
 or is under `meta/`, two cameras whose video paths are one output file made from different source files.
@@ -47,7 +47,7 @@ name and renamed into place (its link count checked to be 1), a video is hard-li
 (`/proc/self/fd/N` on Linux), else copied the same way; at the end each top-level entry is renamed into `out`. Any error (disk full, a
 file that cannot be read) removes what this export wrote, leaving `out` as it was (a folder it created is removed again).
 
-Errors carry their code (robot/errors.mojo `fail`, F-234): a refusal OMX_E_ARG, a file that could not be read or written OMX_E_IO, a
+Errors carry their code (errors.mojo `fail`, F-234): a refusal OMX_E_ARG, a file that could not be read or written OMX_E_IO, a
 dataset file the trust rule refuses OMX_E_FORMAT; the C binding maps by that code, never by the words.
 """
 from ..fdio import fd_of
@@ -60,11 +60,11 @@ from ..table import Table, SharedTable, INT, DECIMAL, TEXT, FLOAT, BOOL, VECTOR,
 from ..table import VEC_F64, VEC_I64, VEC_F64_C11
 from ..parquet import write_parquet, ParquetStyle
 from ..floatfmt import float_text
-from .json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
+from ..json import parse_json, JsonDoc, json_string, J_OBJ, J_STR
 from .readers.lerobot import LeRobotDataset, video_relpath, check_relpath, episode_stats, lerobot_episode_frames
-from .trust import close_quietly
+from ..trust import close_quietly
 from ..fdio import write_all, errno_text
-from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
+from ..errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 comptime COPY_CHUNK = 16 << 20       # bytes a copied video file is read and written at a time
 comptime EXPORTED_BY = "omxcore.robot.export"

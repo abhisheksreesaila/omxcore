@@ -7,7 +7,7 @@ color_range is 1 (AV1 spec 5.5, sequence_header_obu and color_config). Every rea
 raises (OMX_E_FORMAT), and bytes holding no sequence header give the defaults (BT.601, limited range: what NVDEC reads for an
 unspecified stream).
 """
-from ...addr import ptr_at
+from ..addr import ptr_at
 from ..errors import fail, OMX_E_FORMAT
 from .bits import Bits, StreamColour, no_colour
 

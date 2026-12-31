@@ -1146,7 +1146,7 @@ per-thread last-error string. **The full guide, with a worked C example and a wo
 | --- | --- |
 | `omx_vec_create / add_rows / build / search / group_vector / free` | `VectorIndex` (`vector.mojo`) |
 | `omx_vec_set_embedder / model_id / normalized` | the embedder metadata recorded with an index (the plugin contract) |
-| `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`) |
+| `omx_video_open / width / height / frame_count / duration / frames / free` | `VideoDecoder` (`video/nvdec.mojo`, `video/mp4.mojo`) |
 | `omx_video_frames_device`, `omx_frames_*` | the decoded `DeviceBuffer`, kept on the GPU for zero-copy readers |
 | `omx_dataset_open / sql / table / frames / frames_device / frame_size / decoders_open / free`, `omx_result_*` | `LeRobotDataset` (`robot/readers/lerobot.mojo`, section 8f), `sql_params`, a result table read column by column |
 | `omx_dataset_export / export_moments` | `export` / `export_moments` (`robot/export.mojo`, section 8f, "Export") |
@@ -1176,7 +1176,7 @@ exported. Every exported node's `private_data` holds the blocks it allocated and
 `SharedTable` (an atomic reference), so the arrays outlive every engine handle and a moved child outlives its parent; `release_schema` /
 `release_array` free a node and its unreleased children and set `release` to NULL (again: nothing). The core module imports nothing of
 robot/; the C binding codes its errors. The rules for C callers: docs/c-api.md, "Tables through the Arrow C Data Interface".
-## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `robot/json.mojo`)
+## 8f. LeRobot datasets (F-227: `robot/readers/lerobot.mojo`, `robot/dataset.mojo`, `json.mojo`)
 
 A LeRobot v3 dataset opened where it sits, natively: the engine's Parquet reader (F-228 for the list columns) and a small JSON reader, no
 Python. The Python reference `open_lerobot` in tests/reference/robot_ref/dataset.py (the tests' oracle, not packaged) is what these tables equal; the
@@ -1211,7 +1211,7 @@ as pyarrow does, and must agree in kind and dimension; a missing or extra column
 `meta/info.json`, malformed JSON (a `\u0000` too: C strings would end at it) or bad UTF-8, a `codebase_version` other than v3, no tasks /
 episodes / data files, missing columns, an episode listed twice.
 
-**The folder is untrusted** (`robot/trust.mojo`, `FileTrust`; F-227 S1). The trust model, plainly: anyone may have made the folder
+**The folder is untrusted** (`trust.mojo`, `FileTrust`; F-227 S1). The trust model, plainly: anyone may have made the folder
 (an extracted tarball, a download), and the engine reads from it only files that belong to it. `video_path` (filled in with every camera
 key) and `data_path` must be relative with no `..` part, backslash or NUL (`check_relpath`; open raises). Every file the reader opens
 (`meta/info.json`, `meta/tasks.parquet`, each episodes and data file, each MP4 before its decoder opens) must, with every link resolved,
@@ -1250,7 +1250,7 @@ the folder and malformed JSON `OMX_E_FORMAT`, unknown episodes or cameras and Na
 `OMX_E_BUDGET` (with its numbers), a codec other than AV1 `OMX_E_UNSUPPORTED`, no NVDEC `OMX_E_NO_GPU`
 (`mojo/tests/test_robot_errors.mojo`).
 
-**JSON** (`robot/json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
+**JSON** (`json.mojo`): `parse_json(text)` into a flat store of nodes (an object keeps its keys in the text's order), `get`, `keys`,
 `child`, `string`, `number`, `boolean`; depth capped at 64, escapes and surrogate pairs checked, `\u0000` refused, a malformed text raises
 naming the byte.
 

@@ -5,9 +5,9 @@ from omxcore.addr import ptr_at
 from std.ffi import external_call
 from std.memory import Pointer
 from omxcore.robot.embed import sample_times, embedder_info, EmbedOptions, DEFAULT_BATCH
-from omxcore.robot.plugins import plugin_register, plugin_entry, plugin_find, KIND_EMBEDDER, KIND_READER, EMBEDDER_SIZE, PLUGIN_ABI_VERSION
+from omxcore.plugins import plugin_register, plugin_entry, plugin_find, KIND_EMBEDDER, KIND_READER, EMBEDDER_SIZE, PLUGIN_ABI_VERSION
 from omxcore.robot.index import DEVICE_AUTO
-from omxcore.robot.errors import code_of, OMX_E_PLUGIN
+from omxcore.errors import code_of, OMX_E_PLUGIN
 
 
 def expect(cond: Bool, what: String) raises:

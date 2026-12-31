@@ -21,7 +21,7 @@ final location only: the link-hop rule above is checked before the open), and th
 names the very file that was checked even if the path was swapped since. Where `/proc/self/fd` does not exist (macOS) the check
 before the open is the only one (a later ticket can use fcntl F_GETPATH there).
 """
-from ..fdio import fd_of
+from .fdio import fd_of
 from std.os.path import realpath, isdir, islink, exists
 from std.os import getenv
 from std.ffi import external_call

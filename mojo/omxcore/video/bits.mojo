@@ -1,5 +1,5 @@
 """A bit reader for video headers, and what the engine takes from them (F-240, F-253): AV1 in av1.mojo, H.264 / HEVC in h26x.mojo."""
-from ...addr import ptr_at
+from ..addr import ptr_at
 from ..errors import fail, OMX_E_FORMAT
 
 

@@ -1,8 +1,9 @@
-"""F-233: the robot subpackage's imports point down docs/design/robot-api.md 3.1's diagram.
+"""F-233, F-309: the core knows no field. Imports between the core and the robot package point one way: robot/ imports the core.
 
-Rules (each import of a `.mojo` module under mojo/omxcore/robot/, and every core module's imports of robot/):
-  - a module imports only modules of a lower layer (LAYERS below, top of the diagram first) or the core;
-  - the core (mojo/omxcore/*.mojo but __init__.mojo) never imports robot/, except robot/json.mojo (the design allows it);
+Rules (every `.mojo` module under mojo/omxcore/):
+  - the core (everything outside robot/) never imports robot/; only the package's front page (__init__.mojo) re-exports its names;
+  - the modules in LAYERS (robot/, video/, and the plugin registry, json and trust under them) import only lower layers, or core
+    modules with no layer;
   - `dataset.mojo` never imports a reader; a reader never imports `video/` (readers hand back reference columns).
 An import the design forbids but today's code still needs is listed in PENDING with the ticket that removes it; an entry that
 is no longer needed fails the check too, so the list only shrinks.
@@ -13,15 +14,17 @@ import os
 import re
 import sys
 
-# layer of each robot module (path below robot/, without .mojo); a higher number sits higher in the diagram
+# layer of each module (path below mojo/omxcore/, without .mojo); a higher number sits higher in the diagram
 LAYERS = {
-    "__init__": 9,
-    "embed": 7, "export": 7, "loader": 7,
-    "index": 6,
-    "readers/__init__": 5, "readers/reader": 5, "readers/lerobot": 5,   # a reader fills a Dataset: it imports dataset.mojo
-    "readers/mcap": 4.5,              # F-250: built-in ROS 2 MCAP reader & shredder (probed by reader.mojo, opened by readers/__init__.mojo)
-    "dataset": 4,
-    "video/__init__": 4, "video/decode": 4,
+    "robot/__init__": 9,
+    "robot/embed": 7, "robot/export": 7, "robot/loader": 7,
+    "robot/index": 6,
+    "robot/readers/__init__": 5, "robot/readers/reader": 5, "robot/readers/lerobot": 5,   # a reader fills a Dataset: it imports dataset.mojo
+    "robot/readers/mcap": 4.5,        # F-250: built-in ROS 2 MCAP reader & shredder (probed by reader.mojo, opened by readers/__init__.mojo)
+    "robot/dataset": 4,
+    "robot/errors": -1,               # the old name of the core's errors.mojo: imports nothing else
+    # the core's side
+    "video/__init__": 4, "video/decode": 4,      # not for dataset.mojo, which sits beside them
     "video/decoder": 3.5,             # F-240: the one decode path, over nvdec or a decoder plugin
     "video/nvdec": 3,
     "video/plan": 2.5,                # the plan every decoder runs (over mp4's sample table)
@@ -30,16 +33,15 @@ LAYERS = {
     "video/mp4": 2, "video/convert": 2,
     "plugins": 1,
     "json": 0, "trust": 0,
-    "errors": -1,                     # below everything: every robot module raises through it
 }
+LAYERED_FOLDERS = ("robot/", "video/")      # every module in these needs a layer
 # (importer, imported) the design forbids, still needed by today's code: the ticket that removes each
 PENDING = {}        # empty since F-233b (the reader -> video/nvdec import went with the Dataset / reader split)
-CORE_MAY_IMPORT = {"json"}
 
-# relative `from .x import`, absolute `from omxcore[.robot[.x]] import`, bare `import omxcore.robot[.x]`; group "names" is what follows import
+# relative `from .x import`, absolute `from omxcore[.x] import`, bare `import omxcore.x`; group "names" is what follows import
 IMPORT = re.compile(r"^\s*from\s+(?P<dots>\.+)(?P<rel>[\w.]*)\s+import\s+(?P<names>.*)"
-                    r"|^\s*from\s+omxcore(?P<robot>\.robot(?:\.(?P<abs>[\w.]+))?)?\s+import\s+(?P<anames>.*)"
-                    r"|^\s*import\s+omxcore\.robot(?:\.(?P<bare>[\w.]+))?\b")
+                    r"|^\s*from\s+omxcore(?:\.(?P<abs>[\w.]+))?\s+import\s+(?P<anames>.*)"
+                    r"|^\s*import\s+omxcore(?:\.(?P<bare>[\w.]+)|(?P<root>)\b(?!\.))")
 
 
 def _resolve(pkg_root, here_dir, dots, rest):
@@ -71,12 +73,12 @@ def imports(pkg_root, path):
         if m.group("dots"):
             mod = _resolve(pkg_root, here, m.group("dots"), m.group("rel"))
             names = m.group("names")
-        elif m.group("anames") is not None and not m.group("robot"):
+        elif m.group("anames") is not None and not m.group("abs"):
             mod, names = "__init__", m.group("anames")           # `from omxcore import X`: the package root
-        elif m.group("anames") is not None:
-            mod, names = _resolve(pkg_root, os.path.join(pkg_root, "robot"), ".", m.group("abs") or ""), ""
+        elif m.group("root") is not None:
+            mod, names = "__init__", ""                          # `import omxcore`
         else:
-            mod, names = _resolve(pkg_root, os.path.join(pkg_root, "robot"), ".", m.group("bare") or ""), ""
+            mod, names = _resolve(pkg_root, pkg_root, ".", m.group("abs") or m.group("bare")), ""
         if mod == "__init__" and re.search(r"\brobot\b", names or ""):
             mod = "robot/__init__"                               # `from . import robot` (or `from omxcore import robot`)
         if mod is not None:
@@ -86,7 +88,6 @@ def imports(pkg_root, path):
 
 def check(pkg_root):
     pkg_root = os.path.abspath(pkg_root)
-    robot = os.path.join(pkg_root, "robot")
     problems = []
     used = set()
     for dirpath, _, files in os.walk(pkg_root):
@@ -95,40 +96,39 @@ def check(pkg_root):
                 continue
             path = os.path.join(dirpath, f)
             me = os.path.relpath(path, pkg_root)[:-5].replace(os.sep, "/")
-            in_robot = me.startswith("robot/")
-            if in_robot and me[len("robot/"):] not in LAYERS:   # every robot module needs a layer, whatever it imports
-                problems.append(f"{os.path.relpath(path)}: robot/{me[len('robot/'):]}.mojo has no layer in scripts/check_robot_layers.py (add it from the design's diagram)")
+            if me.startswith(LAYERED_FOLDERS) and me not in LAYERS:      # whatever it imports
+                problems.append(f"{os.path.relpath(path)}: {me}.mojo has no layer in scripts/check_robot_layers.py")
+                continue
+            if me == "__init__":                                          # the front page: re-exports only
                 continue
             for line, mod in imports(pkg_root, path):
-                if mod == "__init__" and me != "__init__":            # robot/ or core: the package root re-exports robot/
-                    problems.append(f"{os.path.relpath(path)}:{line}: {me}.mojo imports the package root, which re-exports robot/ (import the module itself)")
-                    continue
-                if not mod.startswith("robot/") and mod != "robot":
-                    continue                                        # the core: anyone may import it
-                target = mod[len("robot/"):] if mod != "robot" else "__init__"
                 where = f"{os.path.relpath(path)}:{line}"
-                if not in_robot:
-                    if me != "__init__" and target not in CORE_MAY_IMPORT:
-                        problems.append(f"{where}: core module {me}.mojo imports robot/{target}.mojo (the core sits below robot/)")
+                if mod == "__init__":
+                    problems.append(f"{where}: {me}.mojo imports the package root, which re-exports robot/ (import the module itself)")
                     continue
-                src = me[len("robot/"):]
-                if target not in LAYERS:                              # src is layered: checked above, before its imports
-                    problems.append(f"{where}: robot/{target}.mojo has no layer in scripts/check_robot_layers.py (add it from the design's diagram)")
+                target = "robot/__init__" if mod == "robot" else mod
+                if target.startswith("robot/") and not me.startswith("robot/"):
+                    problems.append(f"{where}: core module {me}.mojo imports {target}.mojo (the core sits below robot/)")
                     continue
-                forbidden = (src == "dataset" and target.startswith("readers/")) or \
-                            (src.startswith("readers/") and target.startswith("video/"))
-                if (src, target) in PENDING and (forbidden or LAYERS[target] >= LAYERS[src]):
-                    used.add((src, target))
+                if target.startswith(LAYERED_FOLDERS) and target not in LAYERS:
+                    problems.append(f"{where}: {target}.mojo has no layer in scripts/check_robot_layers.py")
                     continue
-                if forbidden:
-                    problems.append(f"{where}: robot/{src}.mojo imports robot/{target}.mojo, which the design forbids")
-                elif LAYERS[target] >= LAYERS[src] and not (src.endswith("__init__") and target.startswith(src[:-len("__init__")])):
-                    problems.append(f"{where}: robot/{src}.mojo (layer {LAYERS[src]}) imports robot/{target}.mojo (layer {LAYERS[target]}): imports point down")
+                if me not in LAYERS or target not in LAYERS:
+                    continue                                              # a plain core module: robot/ and video/ may import it
+                forbidden = (me == "robot/dataset" and target.startswith("robot/readers/")) or \
+                            (me.startswith("robot/readers/") and target.startswith("video/"))
+                up = LAYERS[target] >= LAYERS[me] and not (me.endswith("__init__") and target.startswith(me[:-len("__init__")]))
+                if (me, target) in PENDING and (forbidden or up):
+                    used.add((me, target))
+                elif forbidden:
+                    problems.append(f"{where}: {me}.mojo imports {target}.mojo, which the design forbids")
+                elif up:
+                    problems.append(f"{where}: {me}.mojo (layer {LAYERS[me]}) imports {target}.mojo (layer {LAYERS[target]}): imports point down")
     for pair, ticket in PENDING.items():
         if pair not in used:
-            problems.append(f"PENDING entry robot/{pair[0]}.mojo -> robot/{pair[1]}.mojo is no longer needed ({ticket}): remove it")
-    if not os.path.isdir(robot):
-        problems.append(f"{robot}: no robot subpackage")
+            problems.append(f"PENDING entry {pair[0]}.mojo -> {pair[1]}.mojo is no longer needed ({ticket}): remove it")
+    if not os.path.isdir(os.path.join(pkg_root, "robot")):
+        problems.append(f"{os.path.join(pkg_root, 'robot')}: no robot subpackage")
     return problems
 
 

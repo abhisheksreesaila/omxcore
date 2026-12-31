@@ -10,7 +10,7 @@ LeRobot reader opens it and says why it is not a LeRobot dataset (the errors omx
 its tables meet the same checks (`check_tables`: the columns every reader hands over).
 """
 from ..dataset import Dataset
-from ..errors import fail, OMX_E_ARG
+from ...errors import fail, OMX_E_ARG
 from .lerobot import open_lerobot
 from .mcap import open_mcap, read_mcap_topic
 from .reader import open_with_plugin, pick_reader, find_reader, check_episodes_meta, check_tables

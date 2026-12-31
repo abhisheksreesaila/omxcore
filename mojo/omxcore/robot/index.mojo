@@ -45,9 +45,9 @@ from ..sql import lower_ascii
 from ..bind import Catalog
 from ..gpu import gpu_available
 from ..gpu_age import old_gpu_note
-from .json import parse_json, json_string, J_OBJ, J_STR, J_NUM, J_BOOL
+from ..json import parse_json, json_string, J_OBJ, J_STR, J_NUM, J_BOOL
 from .dataset import Dataset
-from .errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_MISMATCH, OMX_E_NO_GPU
+from ..errors import fail, within, code_of, OMX_OK, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_MISMATCH, OMX_E_NO_GPU
 
 comptime EMBEDDER_KEY = "omxcore.embedder"
 comptime MOMENTS_TABLE = "moments"

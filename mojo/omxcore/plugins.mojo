@@ -1,4 +1,4 @@
-"""omxcore.robot.plugins: the one plugin registry for embedders, dataset readers and video decoders (F-238, docs/design/robot-api.md
+"""omxcore.plugins: the one plugin registry for embedders, dataset readers and video decoders (F-238, docs/design/robot-api.md
 4.1-4.2, D-W07).
 
 The registry is keyed by (kind, name) and holds the address of each plugin's descriptor: a C struct that starts with the common
@@ -35,15 +35,15 @@ Calls into a plugin: a plugin without OMX_CAP_THREAD_SAFE is called by one threa
 table goes between `plugin_call_begin(addr)` and `plugin_call_end(token)`, which hold that plugin's own mutex unless it declares
 OMX_CAP_THREAD_SAFE (Python's NativePlugin does the same with a lock of its own per descriptor).
 """
-from .._libc import pthread_mutex_init as _mutex_init, pthread_mutex_lock as _mutex_lock, pthread_mutex_unlock as _mutex_unlock, pthread_mutexattr_init as _mutexattr_init, pthread_mutexattr_settype as _mutexattr_settype
-from ..addr import ptr_at
+from ._libc import pthread_mutex_init as _mutex_init, pthread_mutex_lock as _mutex_lock, pthread_mutex_unlock as _mutex_unlock, pthread_mutexattr_init as _mutexattr_init, pthread_mutexattr_settype as _mutexattr_settype
+from .addr import ptr_at
 from std.ffi import external_call, _get_global, OwnedDLHandle, RTLD
 from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.sys import CompilationTarget
 from std.os import getenv, listdir, stat, lstat
 from std.os.path import realpath, isdir, isfile, exists
-from ..gpu_turn import gpu_turn_down
+from .gpu_turn import gpu_turn_down
 from .errors import fail, failure, OMX_E_ARG, OMX_E_IO, OMX_E_PLUGIN
 from .json import json_string
 
@@ -992,7 +992,7 @@ def plugin_call_token_known(token: Int) raises -> Bool:
 
 @fieldwise_init
 struct DecoderEntry(Copyable, Movable):
-    """A registered decoder, as the engine's decode path chooses among them (robot/video/decoder.mojo)."""
+    """A registered decoder, as the engine's decode path chooses among them (video/decoder.mojo)."""
     var addr: Int           # the descriptor (const omx_decoder *)
     var name: String
     var codecs: String      # comma-separated sample entries ("av01")

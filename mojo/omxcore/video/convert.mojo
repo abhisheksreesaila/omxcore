@@ -9,7 +9,7 @@
 
 The YUV->RGB paths spell out one formula (`_rgb`), and the RGB transform paths share `_rgb_transform_pixel` + `_f32_to_bf16_bits`
 (IEEE-754 RNE `float32 -> bfloat16`; unresized `(px / 255 - mean) / std` is bit-identical to PyTorch, and bilinear resize is within 1 ULP)."""
-from ...addr import ptr_at
+from ..addr import ptr_at
 from max.gpu import thread_idx, block_idx
 from std.memory import Pointer
 from std.sys import is_apple_gpu

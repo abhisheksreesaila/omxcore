@@ -26,7 +26,7 @@ from omxcore.filecols import names_in
 from omxcore.parquet import read_parquet, read_parquet_named, scan_parquet, write_parquet, ParquetScan, physical_memory
 from omxcore.planner import PlannerOptions
 from omxcore.query import CPU, GPU, AUTO
-from omxcore.robot.errors import (
+from omxcore.errors import (
     OMX_OK,
     OMX_E_ARG,
     OMX_E_HANDLE,

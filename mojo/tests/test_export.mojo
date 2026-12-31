@@ -14,8 +14,8 @@ from omxcore import Table, INT, TEXT, FLOAT, VECTOR, F32_COLUMN, VEC_F64, VEC_I6
 from omxcore.parquet import read_parquet_exact
 from omxcore.robot.readers.lerobot import open_lerobot, frames, LeRobotDataset
 from omxcore.robot.export import export, export_moments, ExportResult, _export_ctx
-from omxcore.robot.errors import fail, code_of, OMX_E_ARG, OMX_E_IO
-from omxcore.robot.json import parse_json, json_string, J_OBJ
+from omxcore.errors import fail, code_of, OMX_E_ARG, OMX_E_IO
+from omxcore.json import parse_json, json_string, J_OBJ
 
 
 def expect(cond: Bool, what: String) raises:

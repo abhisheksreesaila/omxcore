@@ -7,12 +7,12 @@ from std.os import getenv, listdir
 from std.os.path import exists
 from std.math import ceildiv
 from max.gpu.host import DeviceContext, DeviceBuffer
-from omxcore.robot.video.mp4 import open_mp4_video
-from omxcore.robot.video.nvdec import VideoDecoder, nvdec_available
-from omxcore.robot.video.decode import decode_frames
-from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, cpu_context, engine_context
-from omxcore.robot.plugins import decoder_entries, decodes
-from omxcore.robot.video.convert import nv12_to_rgb_kernel
+from omxcore.video.mp4 import open_mp4_video
+from omxcore.video.nvdec import VideoDecoder, nvdec_available
+from omxcore.video.decode import decode_frames
+from omxcore.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, cpu_context, engine_context
+from omxcore.plugins import decoder_entries, decodes
+from omxcore.video.convert import nv12_to_rgb_kernel
 
 
 def expect(cond: Bool, what: String) raises:

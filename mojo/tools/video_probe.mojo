@@ -3,14 +3,14 @@
 #   video_probe frames <file.mp4> <times.txt> <out.raw>        -> frames played at each time (seconds, one a line) as raw uint8 (N, 3, H, W); prints "w h n"
 #   video_probe bench  <file.mp4> <times.txt> <rounds>         -> decodes the times `rounds` times on one session; prints frames/s per round
 # The decoder: OMX_PROBE_DECODER (default "nvdec"; "dav1d" or another registered decoder plugin, "auto"), through the engine's one
-# decode path (robot/video/decoder.mojo, F-240); "NO_NVDEC" is printed when nvdec is asked for and this machine has none.
+# decode path (video/decoder.mojo, F-240); "NO_NVDEC" is printed when nvdec is asked for and this machine has none.
 from std.sys import argv
 from std.os import getenv
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
-from omxcore.robot.video.mp4 import open_mp4_video
-from omxcore.robot.video.nvdec import nvdec_available
-from omxcore.robot.video.decoder import FrameDecoder, engine_context, memory_budget
+from omxcore.video.mp4 import open_mp4_video
+from omxcore.video.nvdec import nvdec_available
+from omxcore.video.decoder import FrameDecoder, engine_context, memory_budget
 
 
 def _times(path: String) raises -> List[Float64]:

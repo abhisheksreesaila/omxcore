@@ -22,7 +22,7 @@ a frame with a `<camera>.file` has a present, finite `<camera>.ts`.
 Video: a VIDEO_REFS reader's `<camera>.file` paths become the Dataset's video refs (one file per episode and camera; the span from
 `<camera>.ts - timestamp` of the episode's first frame, for length / fps seconds), decoded by the engine's decoders like LeRobot's.
 Every path a reader reports must be relative without a `..` part, a backslash or a NUL, or absolute; either way, links resolved, it
-must be inside the dataset folder (`FileTrust`, robot/trust.mojo, the LeRobot rule): anything else is refused at open (OMX_E_FORMAT).
+must be inside the dataset folder (`FileTrust`, trust.mojo, the LeRobot rule): anything else is refused at open (OMX_E_FORMAT).
 An OWN_FRAMES reader keeps its source open in the Dataset, whose frames calls ask its `decode` (robot/dataset.mojo) with the
 caller's times as given (not clamped into the episode: the reader picks a frame for any time, as aloha_hdf5 clamps). A reader with
 neither cap and cameras in its info is refused.
@@ -37,11 +37,11 @@ from std.os.path import isdir, isfile
 from ...table import Table, SharedTable, ColumnKind, INT, TEXT, FLOAT, VECTOR, BOOL, DATE, TIMESTAMP
 from ...arrowc import import_stream, IMPORT_MALFORMED, IMPORT_PRODUCER, IMPORT_UNSUPPORTED, STREAM_BYTES
 from ..dataset import Dataset
-from ..trust import FileTrust
-from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR, J_NULL
-from ..plugins import (ReaderEntry, reader_entries, plugin_call_begin, plugin_call_end, plugin_check, plugin_message, utf8_clean,
+from ...trust import FileTrust
+from ...json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR, J_NULL
+from ...plugins import (ReaderEntry, reader_entries, plugin_call_begin, plugin_call_end, plugin_check, plugin_message, utf8_clean,
                        CAP_OWN_FRAMES, CAP_VIDEO_REFS, KIND_READER)
-from ..errors import fail, within, code_of, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_PLUGIN
+from ...errors import fail, within, code_of, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_PLUGIN
 from .mcap import probe_mcap
 
 comptime MAX_INFO_BYTES = 1 << 20      # a reader's info JSON

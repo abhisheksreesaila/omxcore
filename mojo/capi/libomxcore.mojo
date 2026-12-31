@@ -5,7 +5,7 @@ functions over opaque handles. No Python is linked. The header is the contract; 
 types behind handles and turns every raised error into a status code plus a message:
 
     omx_vec    a `VectorIndex` (vector.mojo) and the embedder metadata recorded with it (model id, normalisation)
-    omx_video  a `FrameDecoder` (robot/video/decoder.mojo: NVDEC, or a decoder plugin, F-240) on its own `DeviceContext`
+    omx_video  a `FrameDecoder` (video/decoder.mojo: NVDEC, or a decoder plugin, F-240) on its own `DeviceContext`
     omx_frames decoded frames kept in device memory (`omx_video_frames_device`), for zero-copy consumers
     omx_dataset a `Dataset` (robot/dataset.mojo, filled by robot/readers/lerobot.mojo, F-227) with a Catalog over its tables, and omx_result a result table
 
@@ -20,7 +20,7 @@ Errors (F-234, docs/design/robot-api.md 1.4): every call that fails returns a ne
 thread's last error (`omx_last_error()` the message, `omx_last_error_hint()` the fix when it is obvious, a budget refusal's
 numbers by `omx_last_error_budget`; a pthread key: per thread, never shared); a call that succeeds leaves it unchanged.
 Arguments are checked here before the engine sees them, so each status names its cause. The robot code raises through
-`robot/errors.mojo` `fail(code, message, hint)`, so an error it raises is mapped here by its code prefix (`_fail`), never by
+`errors.mojo` `fail(code, message, hint)`, so an error it raises is mapped here by its code prefix (`_fail`), never by
 its words; an error of the shared engine below robot/ (no prefix) gets the code the call names for it (OMX_E_FAILED past
 the checks, OMX_E_FORMAT while opening a file), and a query's errors are coded by `sql_failure`.
 """
@@ -31,9 +31,9 @@ from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.vector import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, check_query, check_device_vectors
-from omxcore.robot.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
+from omxcore.video.nvdec import nvdec_available, NO_NVDEC_MESSAGE
 from omxcore.gpu_turn import gpu_turn
-from omxcore.robot.video.decoder import FrameDecoder, engine_context, on_gpu, host_context, check_decoder_name, decoder_possible, CPU_DECODER_HINT
+from omxcore.video.decoder import FrameDecoder, engine_context, on_gpu, host_context, check_decoder_name, decoder_possible, CPU_DECODER_HINT
 from omxcore.gpu import gpu_available, gpu_budget_override, human_bytes, GPU_USABLE_PERCENT
 from omxcore.gpu_age import old_gpu_note
 from std.os.path import isfile, isdir
@@ -48,7 +48,7 @@ from omxcore.asof import asof_windows
 from omxcore.sqlquery import sql, sql_params
 from omxcore.table import SharedTable, TEXT, FLOAT, VECTOR
 from omxcore.robot.dataset import frames_that_fit
-from omxcore.robot.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
+from omxcore.errors import (OMX_OK, OMX_E_ARG, OMX_E_HANDLE, OMX_E_STATE, OMX_E_NO_GPU, OMX_E_IO, OMX_E_FORMAT,
                                   OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET, OMX_E_MISMATCH, OMX_E_PLUGIN,
                                   sql_failure, budget_hint)
 from _handles import (_I64, _U8, _owned, _c_string, _set_error, _fail, _runtime, _c_text,
@@ -92,12 +92,12 @@ from _core_impl import (
     _conn_sql_impl,
     _conn_cancel_impl,
 )
-from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
+from omxcore.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json)   # F-238
 
 comptime CORE_ABI_VERSION: Int32 = 1    # V1-002: unified core C-ABI version (`omx_abi_version`)
 comptime ABI_VERSION: Int32 = 2         # 2 (F-234): OMX_E_BUDGET / _MISMATCH / _PLUGIN, omx_status_name, omx_last_error_hint / _budget
-# the status codes (OMX_OK, OMX_E_*) are robot/errors.mojo's, imported above: one list for the engine and the header
+# the status codes (OMX_OK, OMX_E_*) are errors.mojo's, imported above: one list for the engine and the header
 
 comptime _NVDEC_HINT = "decode needs an NVIDIA GPU and its driver (libnvcuvid.so.1); ask omx_nvdec_available() first"
 
@@ -1896,7 +1896,7 @@ comptime _EXPORT_MAX = 1 << 24          # episodes or ranges one export call tak
 
 
 def _export_error(e: Error) -> Int32:
-    """What export raised, as a status: by the code export puts in front (robot/errors.mojo `fail`: OMX_E_IO for a file that could not be read
+    """What export raised, as a status: by the code export puts in front (errors.mojo `fail`: OMX_E_IO for a file that could not be read
     or written, OMX_E_FORMAT for a dataset that cannot be exported or a file outside its folder, OMX_E_ARG for a refused argument or output
     folder), never by the words; OMX_E_FAILED for anything else (F-234)."""
     return _fail(e, OMX_E_FAILED)
@@ -2485,7 +2485,7 @@ def _omx_dataset_attach_index(d: Int, h: Int, dataset: Int) -> Int32:
     except err:
         return _fail(err, OMX_E_FAILED, "omx_dataset_attach_index")
 # ---- plugins (F-238) --------------------------------------------------------------------------------------------------
-# The one registry for embedders, readers and decoders (robot/plugins.mojo; header section "plugins"). Thin: arguments checked,
+# The one registry for embedders, readers and decoders (plugins.mojo; header section "plugins"). Thin: arguments checked,
 # the registry's raised error mapped by its code (OMX_E_PLUGIN for a plugin that breaks the contract, OMX_E_IO for a missing
 # library, OMX_E_ARG for a bad kind or index).
 
@@ -2565,7 +2565,7 @@ def omx_plugin_registry_json() abi("C") -> Int:
 
 
 
-# ---- decoders (F-240): its own block (robot/video/decoder.mojo does the work; this block checks and codes) -------------
+# ---- decoders (F-240): its own block (video/decoder.mojo does the work; this block checks and codes) -------------
 # omx_dataset_set_decoder picks the decoder a dataset's frames calls use ("auto", "nvdec", or a decoder plugin's name);
 # omx_video_open_with opens one file with a chosen decoder; omx_video_decoder names the decoder a video handle runs.
 
@@ -2635,7 +2635,7 @@ def omx_video_decoder(h: Int) abi("C") -> Int:
 
 from omxcore.robot.embed import embed_into as _embed_into, EmbedOptions as _EmbedOptions, EmbedStats as _EmbedStats
 from omxcore.robot.embed import embedder_info as _embedder_info
-from omxcore.robot.plugins import plugin_entry as _plugin_entry, KIND_EMBEDDER as _KIND_EMBEDDER
+from omxcore.plugins import plugin_entry as _plugin_entry, KIND_EMBEDDER as _KIND_EMBEDDER
 from omxcore.robot.index import DEVICE_AUTO as _DEVICE_AUTO, DEVICE_CPU as _DEVICE_CPU, DEVICE_GPU as _DEVICE_GPU
 from _handles import _box
 
@@ -2929,11 +2929,11 @@ def _own_dataset_frames(d: _DsP, cam: String, episodes: Int, times: Int, n: Int,
         return OMX_OK
     except e:
         return _fail(e, OMX_E_PLUGIN, what)
-# ---- the per-plugin call guard (F-239b, D-W238-12): its own block (robot/plugins.mojo does the work) -------------------
+# ---- the per-plugin call guard (F-239b, D-W238-12): its own block (plugins.mojo does the work) -------------------
 # omx_plugin_call_begin / omx_plugin_call_end hand a caller outside the engine (Python's NativePlugin.lock()) the guard the
 # engine holds around its own calls into a plugin without OMX_CAP_THREAD_SAFE, so the two never overlap inside one plugin.
 
-from omxcore.robot.plugins import (plugin_call_begin as _plugin_call_begin, plugin_call_end as _plugin_call_end,
+from omxcore.plugins import (plugin_call_begin as _plugin_call_begin, plugin_call_end as _plugin_call_end,
                                    plugin_call_token_known as _plugin_call_token_known)
 
 

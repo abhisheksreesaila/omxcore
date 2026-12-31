@@ -1,8 +1,8 @@
 # F-253: the colour an H.264 / HEVC parameter set states. The sets are those of files written by x264, x265 and NVENC, and two built by
 # hand for the parts encoders leave out (scaling lists, order type 1, sub-layers, pcm, predicted reference sets, long-term references);
 # what each states was read from ffmpeg 8's `trace_headers`, which also accepts the two hand-built ones.
-from omxcore.robot.video.h26x import annexb_colour, sample_colour
-from omxcore.robot.video.bits import StreamColour
+from omxcore.video.h26x import annexb_colour, sample_colour
+from omxcore.video.bits import StreamColour
 
 
 def expect(cond: Bool, what: String) raises:

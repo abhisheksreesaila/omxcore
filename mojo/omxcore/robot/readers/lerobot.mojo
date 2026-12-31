@@ -25,7 +25,7 @@ columns (the reader's own decode is the only other copy). The folders are walked
 back up would read the same files again, or forever; the reference's `rglob` does not follow them either), at most PARQUET_MAX_DEPTH folders
 deep, PARQUET_MAX_FILES files of one kind and WALK_MAX_ENTRIES entries (files and folders) below each of data/ and meta/episodes/.
 
-Trust (robot/trust.mojo, F-227 S1): the folder is untrusted. Paths from info.json (video_path with each camera key filled in, data_path) must
+Trust (trust.mojo, F-227 S1): the folder is untrusted. Paths from info.json (video_path with each camera key filled in, data_path) must
 be relative without a `..` part, a backslash or a NUL (open raises otherwise). Every file read (meta/info.json, meta/tasks.parquet, the
 episodes and data files, each MP4 before its decoder opens) must be, links resolved, inside the dataset's folder or, for a Hugging Face
 snapshot, in its own repo's blob store; the file that was opened is checked again by its /proc/self/fd path and read through it. A root
@@ -41,10 +41,10 @@ from ...table import Table, SharedTable, Column, ColumnKind, INT, DECIMAL, TEXT,
 from ...parquet import read_parquet, read_parquet_exact, parquet_columns, parquet_schema, ParquetResult
 from std.math import ceildiv
 from ...kernels._fpenv import core_count, par_n, start_pool
-from ..json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
-from ..trust import FileTrust, reword, close_quietly
+from ...json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR
+from ...trust import FileTrust, reword, close_quietly
 from ..dataset import Dataset, _LazyState, frames, frames_at      # frames / frames_at: re-exported (F-233b: the old names keep working)
-from ..errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
+from ...errors import fail, within, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 
 
 comptime LeRobotDataset = Dataset   # the name before F-233b, kept for a release

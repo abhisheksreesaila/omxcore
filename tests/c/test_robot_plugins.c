@@ -23,7 +23,7 @@ static int checks = 0;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); \
     printf(" (last error: %s)\n", omx_last_error()); exit(1); } } while (0)
 
-/* the layout the engine reads (mojo/omxcore/robot/plugins.mojo's offsets), checked at compile time */
+/* the layout the engine reads (mojo/omxcore/plugins.mojo's offsets), checked at compile time */
 _Static_assert(sizeof(omx_plugin) == 56, "omx_plugin");
 _Static_assert(offsetof(omx_plugin, abi) == 8 && offsetof(omx_plugin, kind) == 12 && offsetof(omx_plugin, name) == 16 &&
                offsetof(omx_plugin, version) == 24 && offsetof(omx_plugin, caps) == 32 && offsetof(omx_plugin, self) == 40 &&

@@ -30,19 +30,19 @@ OMX_DECODER_AGAIN forever is a call with frames missing: an error, never a hang 
 trusted: the one thing the engine cannot check (as include/omxcore_robot.h says); the bytes it reads from them are exactly the
 checked width, height and pitches cover. A failed call leaves the session closed; the next call opens a fresh one.
 """
-from ...fdio import fd_of
-from ...addr import ptr_at
+from ..fdio import fd_of
+from ..addr import ptr_at
 from std.memory import Pointer, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.ffi import external_call
 from std.math import ceildiv
 from std.sys import CompilationTarget, size_of
 from max.gpu.host import DeviceContext, DeviceBuffer
-from ...gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
-from ...gpu_age import old_gpu_note
-from ...mapped import _Mapped, file_seek
-from ...gpu_turn import gpu_turn, gpu_turn_down
-from ...fan import ParTask, run_threads
+from ..gpu import gpu_available, gpu_budget, gpu_budget_override, GPU_USABLE_PERCENT, human_bytes
+from ..gpu_age import old_gpu_note
+from ..mapped import _Mapped, file_seek
+from ..gpu_turn import gpu_turn, gpu_turn_down
+from ..fan import ParTask, run_threads
 from .mp4 import Mp4Video, open_mp4_video, CODEC_AV1
 from .nvdec import VideoDecoder, nvdec_available, nvdec_lacks, lacks_message, NO_NVDEC_MESSAGE, RESIZED_MESSAGE
 from .plan import want_frames, seek_plan, first_wanted, Wanted

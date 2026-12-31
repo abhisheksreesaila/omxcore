@@ -1,4 +1,4 @@
-# F-234: the robot error model (omxcore/robot/errors.mojo). `fail` writes the code's name in front of the message (and the hint after
+# F-234: the robot error model (omxcore/errors.mojo). `fail` writes the code's name in front of the message (and the hint after
 # it); `failure` takes it apart again for the C boundary; `within` adds context and keeps the code in front; a budget refusal carries
 # its numbers; an error with no code gets the caller's default; the SQL front end's messages get their code from `sql_failure`.
 # Then the robot modules raise with their codes: a missing MP4 (IO), a file that is no MP4 (FORMAT), a time past the end (ARG),
@@ -6,13 +6,13 @@
 # malformed JSON (FORMAT). Review fixes: a user's text (a camera key, a path, quoted SQL) cannot fake a hint or budget numbers;
 # sql_failure codes a query's error by how the engine starts it, never by words in the user's SQL; export's Parquet writes are IO.
 from std.os import makedirs
-from omxcore.robot.errors import (fail, budget_fail, failure, within, code_of, code_name, sql_failure, one_line, OMX_OK, OMX_E_ARG,
+from omxcore.errors import (fail, budget_fail, failure, within, code_of, code_name, sql_failure, one_line, OMX_OK, OMX_E_ARG,
                                   OMX_E_HANDLE, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_FAILED, OMX_E_BUDGET,
                                   OMX_E_MISMATCH, OMX_E_PLUGIN, OMX_E_NO_GPU)
-from omxcore.robot.video.mp4 import open_mp4_video
+from omxcore.video.mp4 import open_mp4_video
 from omxcore.robot.readers.lerobot import open_lerobot
-from omxcore.robot.json import parse_json
-from omxcore.robot.trust import reword
+from omxcore.json import parse_json
+from omxcore.trust import reword
 from omxcore.robot.export import _write_new_parquet
 from omxcore import Table, INT, ParquetStyle
 

@@ -1,4 +1,4 @@
-# F-238: the plugin registry (omxcore/robot/plugins.mojo) from Mojo: the built-ins, in-process registration of descriptors made
+# F-238: the plugin registry (omxcore/plugins.mojo) from Mojo: the built-ins, in-process registration of descriptors made
 # here in memory (an embedder with its table, a header-only reader), every rule a descriptor is checked against, the duplicate
 # refusal, the facts as JSON, a missing library (OMX_E_IO); the call guard (a plugin without OMX_CAP_THREAD_SAFE is called by
 # one thread at a time: plugin_call_begin holds its mutex), the source-checkout test (needs a .git) and UTF-8 cleaning. Libraries (dlopen, omx_plugin_entry, OMXCORE_PLUGIN_PATH) are
@@ -7,12 +7,12 @@ from omxcore.addr import ptr_at
 from std.ffi import external_call
 from std.os import getenv
 from std.memory import Pointer
-from omxcore.robot.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
+from omxcore.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json, KIND_EMBEDDER, KIND_READER, KIND_DECODER, CAP_TEXT, CAP_OWN_FRAMES,
                                    HEADER_SIZE, EMBEDDER_SIZE, PLUGIN_ABI_VERSION, cap_names, CAP_THREAD_SAFE, plugin_call_begin,
                                    plugin_call_end, is_checkout, utf8_clean)
 from std.os import makedirs
-from omxcore.robot.errors import code_of, OMX_E_PLUGIN, OMX_E_IO, OMX_E_ARG
+from omxcore.errors import code_of, OMX_E_PLUGIN, OMX_E_IO, OMX_E_ARG
 
 
 def expect(cond: Bool, what: String) raises:

@@ -266,14 +266,14 @@ def test_no_gpu_from_a_real_call(tmp_path):
 # ---- the C binding maps by the code prefix only ----------------------------------------------------------------------
 
 def test_capi_maps_errors_by_prefix_only():
-    """F-234: no status is chosen from a message's words in the C binding (robot/errors.mojo's `fail` writes the code in
+    """F-234: no status is chosen from a message's words in the C binding (errors.mojo's `fail` writes the code in
     front; `failure` reads it). Error text may be built there, never tested."""
     src = CAPI.read_text()
     code = re.sub(r'"""(.|\n)*?"""', "", src)                                  # docstrings, then comments
     code = "\n".join(re.sub(r"#.*$", "", ln) for ln in code.splitlines())
     bad = [m.group(0) for m in re.finditer(r'"[^"\n]*"\s+in\s+\w+|\bNO_NVDEC_MESSAGE\s+in\b|\.startswith\(|\.find\(|\.endswith\(', code)]
     assert bad == [], bad
-    assert "_fail(e, " in src and "from omxcore.robot.errors import" in src
+    assert "_fail(e, " in src and "from omxcore.errors import" in src
 
 
 # ---- what changed for ABI 1 callers: the header and docs/c-api.md list exactly this ------------------------------------

@@ -8,9 +8,9 @@
 
 What a Dataset holds: its three tables, the cameras (and the frame size each states, 0 when unknown), fps, robot, the video refs (per
 camera and episode row: the MP4 file and the episode's span in it, which the reader fills), the files it may open (`FileTrust`,
-robot/trust.mojo) and the decoders it keeps. It never imports a reader; a reader imports it (scripts/check_robot_layers.py).
+trust.mojo) and the decoders it keeps. It never imports a reader; a reader imports it (scripts/check_robot_layers.py).
 
-Video is not touched until frames are asked for: a `FrameDecoder` (robot/video/decoder.mojo: NVDEC, or the decoder plugin
+Video is not touched until frames are asked for: a `FrameDecoder` (video/decoder.mojo: NVDEC, or the decoder plugin
 `set_decoder` chose, F-240) per MP4 file is opened on first use and kept, at most `max_decoders`
 (MAX_DECODERS, 16) at once: opening one more first closes the least recently used (`decoders_open()`). Each file is checked by the
 dataset's `FileTrust` before its decoder opens it, and the file that was opened is checked again. Each call is checked against the GPU's
@@ -35,11 +35,11 @@ from ..job import THREADS
 from ..gpu import gpu_budget, human_bytes
 from ..query import AUTO
 from ..asof import asof_windows, ASOF_NEAREST
-from .trust import FileTrust, reword, close_quietly
-from .video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
-from .errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
+from ..trust import FileTrust, reword, close_quietly
+from ..video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side, splits_a_file, on_gpu, check_decoder_name, memory_budget
+from ..errors import fail, budget_fail, OMX_E_ARG, OMX_E_FORMAT, OMX_E_NO_GPU, OMX_E_PLUGIN
 from ..gpu_turn import gpu_turn_down
-from .plugins import plugin_call_begin, plugin_call_end, plugin_check
+from ..plugins import plugin_call_begin, plugin_call_end, plugin_check
 
 
 comptime _DecP = Pointer[FrameDecoder, MutAnyOrigin]
@@ -242,7 +242,7 @@ struct Dataset(DecoderSource, Movable):
     var fps: Float64
     var robot: String
     var real_root: String            # `root` with links resolved (`trust.real_root`)
-    var trust: FileTrust             # which files the dataset may open (robot/trust.mojo)
+    var trust: FileTrust             # which files the dataset may open (trust.mojo)
     var cameras: List[String]        # the features whose dtype is "video", in info.json's order
     var cam_h: List[Int]             # each camera's frame height and width as info.json states them (0: not stated)
     var cam_w: List[Int]

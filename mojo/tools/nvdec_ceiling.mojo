@@ -6,7 +6,7 @@
 from std.sys import argv
 from std.ffi import external_call
 from max.gpu.host import DeviceContext
-from omxcore.robot.video.nvdec import VideoDecoder
+from omxcore.video.nvdec import VideoDecoder
 
 comptime PICTURES = 5000
 

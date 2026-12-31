@@ -2897,12 +2897,12 @@ Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyP
 ## Clean foundation: core, robotics, Om Explorer
 Brief: docs/briefs/plugin-kit.md (approved 2026-12-30) · Ship: direct · Rule for every ticket: same answers, no slower, nothing an app imports from `omxcore` or `omxcore.robot` disappears for one release
 
-## F-309 the general code leaves robot/ [doing]
+## F-309 the general code leaves robot/ [review: suites green, Neon round 1 fixed, the fixes go with F-310's review]
 Needs: none · Touches: mojo/omxcore/{json,trust,plugins}.mojo, mojo/omxcore/video/, robot/, scripts/check_robot_layers.py
-- [ ] `json`, `trust`, `plugins` and `video/` are core modules; `robot/` keeps only what knows episodes, frames and tasks
-- [ ] no core module imports `robot/` (no exception but the package's front page), checked by the suite
-- [ ] every name `omxcore` and `omxcore.robot` export today is still there
-- [ ] the Mojo and Python suites give the same results as before the move
+- [x] `json`, `trust`, `plugins` and `video/` are core modules; `robot/` keeps only what knows episodes, frames and tasks
+- [x] no core module imports `robot/` (no exception but the package's front page), checked by the suite
+- [x] every name `omxcore` and `omxcore.robot` export today is still there
+- [x] the Mojo and Python suites give the same results as before the move
 
 ## F-310 the plugin registry names no robot format [todo]
 Needs: F-309 · Touches: mojo/omxcore/plugins.mojo, robot/readers/

@@ -9,7 +9,7 @@ from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.os.path import isfile
 from std.sys import CompilationTarget
-from omxcore.robot.errors import code_name, failure
+from omxcore.errors import code_name, failure
 
 comptime _I64 = Pointer[Int64, MutUntrackedOrigin]
 comptime _U8 = Pointer[UInt8, MutUntrackedOrigin]

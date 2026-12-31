@@ -33,12 +33,12 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from ..gpu import human_bytes
 from ..gpu_age import old_gpu_note
 from ..gpu_turn import gpu_turn_down
-from .video.decoder import on_gpu, memory_budget, decoder_possible
+from ..video.decoder import on_gpu, memory_budget, decoder_possible
 from .dataset import Dataset, frames_of_files, frames_that_fit, _peak_of
 from .index import MomentIndex, EmbedderInfo, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU, NORM_TOLERANCE
-from .plugins import (PluginEntry, plugin_entry, plugin_call_begin, plugin_call_end, KIND_EMBEDDER, CAP_THREAD_SAFE, CAP_DEVICE_INPUT, CAP_HOST_INPUT, _OFF_SELF,
+from ..plugins import (PluginEntry, plugin_entry, plugin_call_begin, plugin_call_end, KIND_EMBEDDER, CAP_THREAD_SAFE, CAP_DEVICE_INPUT, CAP_HOST_INPUT, _OFF_SELF,
                       _OFF_LAST_ERROR, _OFF_EMBED_FRAMES)
-from .errors import fail, budget_fail, code_name, OMX_E_ARG, OMX_E_PLUGIN, OMX_E_MISMATCH, OMX_E_FORMAT, OMX_E_NO_GPU
+from ..errors import fail, budget_fail, code_name, OMX_E_ARG, OMX_E_PLUGIN, OMX_E_MISMATCH, OMX_E_FORMAT, OMX_E_NO_GPU
 
 comptime DEFAULT_BATCH = 256        # frames a call of embed_frames (the reference's flush size)
 comptime MAX_BATCH = 65536

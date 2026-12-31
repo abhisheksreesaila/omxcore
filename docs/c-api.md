@@ -12,14 +12,14 @@ anything that can call C) connects through the same documented interface. Models
 | Its source (Mojo, single `@export` root + helpers) | `mojo/capi/libomxcore.mojo` (`_core_impl.mojo`, `_handles.mojo`) |
 | Python over it (ctypes, no torch) | `omxcore.robot` (`robot.open`, the facade) over the ctypes layer `omxcore.robot._lib` (`robot/_lib.py`) |
 | The plugin contract in Python | `omxcore.robot.plugins` (`robot/plugins.py`) |
-| The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/robot/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
+| The plugin registry (embedders, readers, decoders; F-238) | `mojo/omxcore/plugins.mojo`, header section "plugins", [Plugins](#plugins-one-registry-for-embedders-readers-and-decoders-f-238) below |
 | The quick start (open, SQL, decode, embed, search, export) | `examples/robot/quickstart.c`, `pixi run robot-quickstart-c` (the same flow in Python and `mx robot` beside it; F-242) |
 | Example plugins | `plugins/embeddinggemma/` (EmbeddingGemma 2, Python, package `omx_embeddinggemma`), `plugins/meancolor/` (a native C embedder with no model: [The embed pipeline](#the-embed-pipeline-f-239)) |
 | The embed pipeline (F-239) | `mojo/omxcore/robot/embed.mojo`, `omx_dataset_embed` (header section "the embed pipeline") |
 | Tests | `tests/c/test_robot_capi.c` (run by `tests/test_robot_capi.py`), `tests/test_robot_native_capi.py`, `tests/test_robot_plugins.py`, `tests/c/test_robot_plugins.c` + `tests/c/plugin_fixture.c` (run by `tests/test_robot_plugin_registry.py`), `tests/c/test_robot_embed.c` (run by `tests/test_robot_embed.py`) |
 
 What it covers today: vector indexes with exact nearest-k on the GPU or the CPU (`vector.mojo`), MP4 video decoded
-on the GPU by NVDEC (`robot/video/nvdec.mojo`, `robot/video/mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
+on the GPU by NVDEC (`video/nvdec.mojo`, `video/mp4.mojo`; AV1), and LeRobot v3 datasets opened where they sit, with SQL over their
 tables and frames through their video reference columns (`robot/readers/lerobot.mojo`, F-227; below). Export (F-229) joins the same
 interface when it is native.
 
@@ -603,7 +603,7 @@ any plugin, a Python one too (`ds.embed("embeddinggemma")`: its adapter's table 
 
 ## Plugins: one registry for embedders, readers and decoders (F-238)
 
-One registry inside the engine (`mojo/omxcore/robot/plugins.mojo`) holds every plugin of three kinds, keyed by kind and
+One registry inside the engine (`mojo/omxcore/plugins.mojo`) holds every plugin of three kinds, keyed by kind and
 name: **embedders** (frames or text in, float32 rows out), **dataset readers** (a source in, the episodes / frames / tasks
 tables out) and **video decoders** (packets in, YUV pictures out). C, `mx` and Python see the same registry: C and `mx`
 directly (native plugins only: `mx` links no Python), Python through `omxcore.robot.plugins`, which also adapts Python

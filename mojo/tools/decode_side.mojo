@@ -4,8 +4,8 @@
 from std.sys import argv
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
-from omxcore.robot.errors import fail
-from omxcore.robot.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side
+from omxcore.errors import fail
+from omxcore.video.decoder import FrameDecoder, OpenDecoders, DecoderSource, frames_side_by_side
 
 struct Src(DecoderSource):
     var o: OpenDecoders

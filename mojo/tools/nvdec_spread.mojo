@@ -7,8 +7,8 @@
 from std.sys import argv
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
-from omxcore.robot.video.decoder import FrameDecoder
-from omxcore.robot.video.plan import want_frames
+from omxcore.video.decoder import FrameDecoder
+from omxcore.video.plan import want_frames
 
 comptime SAME = 1.5                      # a pair this much slower than one alone shares an engine
 

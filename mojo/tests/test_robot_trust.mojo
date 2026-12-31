@@ -1,4 +1,4 @@
-# F-227 S1: which files a dataset may open (omxcore/robot/trust.mojo). A file that is itself a link is read only when its real path is
+# F-227 S1: which files a dataset may open (omxcore/trust.mojo). A file that is itself a link is read only when its real path is
 # inside the dataset folder, or (a Hugging Face snapshot) in that repo's own blobs/ (or the hub-wide store, reached through the repo's
 # blobs/); a root of `/` is refused; the file that was opened is checked again by its /proc/self/fd path; the walk is capped in entries.
 # Then on a copy of SO-100 pick-place (hard links, so its files are inside the copy): a data file, tasks.parquet or info.json that links
@@ -10,8 +10,8 @@ from std.os.path import exists, isdir, realpath
 from std.ffi import external_call
 from max.gpu.host import DeviceContext
 from omxcore import nvdec_available
-from omxcore.robot.trust import FileTrust
-from omxcore.robot.errors import code_of, OMX_E_FORMAT
+from omxcore.trust import FileTrust
+from omxcore.errors import code_of, OMX_E_FORMAT
 from omxcore.robot.readers.lerobot import open_lerobot, frames, _parquet_files
 
 

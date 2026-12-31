@@ -302,6 +302,9 @@ The table is checked against the code by scripts/check_robot_surface.py (tests/t
 
 ### 3.1 Mojo (D-W14)
 
+> Since F-309 (2026-12-30) `video/`, `plugins.mojo`, `json.mojo` and `trust.mojo` sit in the core, `mojo/omxcore/`, not in `robot/`:
+> any field may need them. The core never imports `robot/`; `scripts/check_robot_layers.py` holds the current layers. The diagram below is the older layout.
+
 The robot code becomes a Mojo subpackage `mojo/omxcore/robot/` with small public surfaces; the core (tables, Parquet, SQL, vectors)
 stays where it is. `omxcore/__init__.mojo` keeps re-exporting today's names (`open_lerobot`, `frames`, `frames_at`, `LeRobotDataset`,
 `VideoDecoder`, `Mp4Video`, `decode_frames`, `nvdec_available`, `parse_json`) for one release.
@@ -371,7 +374,7 @@ plugins/<name>/   embeddinggemma (Python, exists), meancolor (C embedder), dav1d
 ### 3.3 What is not robot-specific
 
 Arrow C Data Interface (arrowc.mojo), Parquet key-value metadata, the WHERE mask (`vecsql.where_mask`) and the plugin registry are
-engine features; they sit in the core (or in `robot/plugins.mojo` with a neutral name) so `mx sql` and the Mojo API gain them too.
+engine features; they sit in the core (or in `plugins.mojo` with a neutral name) so `mx sql` and the Mojo API gain them too.
 
 ### 3.4 Python-only features the native API lacks today (each closed by the ticket named)
 
@@ -398,7 +401,7 @@ engine features; they sit in the core (or in `robot/plugins.mojo` with a neutral
 
 ### 4.1 One registry, three kinds
 
-There is **one registry, in the engine** (`robot/plugins.mojo`), keyed by (kind, name). Kinds: `embedder` (exists), `reader`,
+There is **one registry, in the engine** (`plugins.mojo`), keyed by (kind, name). Kinds: `embedder` (exists), `reader`,
 `decoder`. Every front end sees the same registry: Mojo and C directly, `mx` directly, Python through `omx_plugin_*`. Entries come
 from three sources, in this order of precedence (a later source with the same (kind, name) is refused with `OMX_E_PLUGIN`, listed by
 `mx robot plugins` with the reason):
@@ -449,7 +452,7 @@ its own pixels: images stored in arrays), `VECTORS` (tables carry precomputed em
 `HOST_OUTPUT`, `DEVICE_OUTPUT` (CUDA device pictures), plus a codecs string (`"av01"`, `"avc1,hvc1"`). Python plugins declare the same
 as `caps = {"text", "device_input"}`.
 
-**As built (F-238).** The registry is `mojo/omxcore/robot/plugins.mojo` (layer 1 of 3.1's diagram), its C calls a marked block
+**As built (F-238).** The registry is `mojo/omxcore/plugins.mojo` (layer 1 of 3.1's diagram), its C calls a marked block
 of the capi and the header's "plugins" section; docs/c-api.md, "Plugins", has the descriptor layout (byte offsets, checked with
 `offsetof` by `tests/c/test_robot_plugins.c`) and a minimal C plugin the docs test builds and loads. Decisions where the text
 above left room (D-W238-1..7, decisions.md):
@@ -518,7 +521,7 @@ L2-normalised, the definition above (D-W239-3); R-precision by example 0.47 over
 
 A decoder plugin is **codec-level: packets in, 8-bit YUV 4:2:0 pictures out**. The engine keeps the container (mp4.mojo), the seek
 plan (keyframes, GOP-aware batches), the batching per file, order, clamping, budgets and the YUV -> RGB conversion (one integer formula,
-`robot/video/convert.mojo`, the same on the CPU and GPU). So every decoder's frames are **bit-equal** for the same stream (AV1 decoding
+`video/convert.mojo`, the same on the CPU and GPU). So every decoder's frames are **bit-equal** for the same stream (AV1 decoding
 is bit-exact by the spec), and a plugin is small (dav1d's and VideoToolbox's APIs are exactly this shape).
 
 ```c
@@ -539,7 +542,7 @@ A picture is valid until the next `receive` or `flush` on that session; the engi
 `nvdec` when NVDEC works and supports the codec, else the registered decoder with the codec (`HOST_OUTPUT` decoders' frames are
 converted on the CPU and returned on the host, or uploaded when `device="cuda"` was asked), else `UnsupportedError` /
 `NoGPUError` with the hint "install a CPU decoder plugin (`plugins/dav1d`)". NVDEC is refactored behind the same table internally
-(`robot/video/nvdec.mojo`), so the engine has one decode path.
+(`video/nvdec.mojo`), so the engine has one decode path.
 
 **Example (to build, F-240): `plugins/dav1d/`**, a native C decoder of ~200 lines over libdav1d (conda-forge `dav1d`, added to the
 robotics env): codec `av01`, `HOST_OUTPUT | THREAD_SAFE` (one dav1d context a session). Acceptance: its frames equal NVDEC's bit for bit
@@ -616,7 +619,7 @@ other robot ticket in flight.
 | 3 | F-229 native export (existing ticket, design fitted) | F-236 | parallel-safe with F-237, F-238 |
 | 3 | F-238 the plugin registry (native + Python, versioning, caps) | F-234 | parallel-safe with F-237, F-229 |
 | 4 | F-239 the embed pipeline in the engine; meancolor example | F-237, F-238 | parallel-safe with F-240, F-241 |
-| 4 | F-240 the decoder contract; NVDEC behind it; dav1d example | F-238 | parallel-safe with F-239, F-241 (owns `robot/video/`) |
+| 4 | F-240 the decoder contract; NVDEC behind it; dav1d example | F-238 | parallel-safe with F-239, F-241 (owns `video/`) |
 | 4 | F-241 the reader contract; aloha_hdf5 example | F-235, F-238 | parallel-safe with F-239, F-240 (owns `robot/readers/`) |
 | 5 | F-231 `mx robot` (existing ticket, design fitted) | F-237, F-229, F-239 (decode / plugins verbs: F-240 when merged) | alone in `mojo/cli/mx.mojo` (no other ticket edits it) |
 | 6 | F-242 quick start, types, docstrings, the surface check | F-231 | parallel-safe with F-243 |

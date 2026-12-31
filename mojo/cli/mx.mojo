@@ -25,14 +25,14 @@ from omxcore.gpu_age import old_gpu_note
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
 from omxcore.robot import Dataset, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
 from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
-from omxcore.robot.json import J_ARR, J_OBJ, J_STR, J_NUM
+from omxcore.json import J_ARR, J_OBJ, J_STR, J_NUM
 from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
-from omxcore.robot.plugins import (plugin_find, plugin_entry, plugin_registry_json, plugin_call_begin, plugin_call_end, plugin_check, PluginEntry,
+from omxcore.plugins import (plugin_find, plugin_entry, plugin_registry_json, plugin_call_begin, plugin_call_end, plugin_check, PluginEntry,
                                    KIND_EMBEDDER, CAP_TEXT, PATH_VAR, _OFF_SELF, _OFF_EMBED_TEXT)
 from omxcore.robot.index import MomentIndex, EmbedderInfo, parse_embedder, EMBEDDER_KEY, NORM_TOLERANCE, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU
-from omxcore.robot.video.nvdec import NO_NVDEC_MESSAGE
-from omxcore.robot.video.decoder import cpu_context, engine_context, on_gpu, decoder_possible
-from omxcore.robot.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
+from omxcore.video.nvdec import NO_NVDEC_MESSAGE
+from omxcore.video.decoder import cpu_context, engine_context, on_gpu, decoder_possible
+from omxcore.errors import (fail, failure, sql_failure, code_name, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_STATE, OMX_E_NO_GPU,
                                   OMX_E_MISMATCH, OMX_E_PLUGIN, OMX_E_FAILED, OMX_E_UNSUPPORTED)
 from std.collections.string import atof
 from max.gpu.host import DeviceContext

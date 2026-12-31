@@ -8,8 +8,8 @@ from std.time import perf_counter_ns
 from std.memory import Pointer
 from max.gpu.host import DeviceContext, DeviceBuffer
 from omxcore.kernels._fpenv import par_n
-from omxcore.robot.video.decoder import FrameDecoder
-from omxcore.robot.video.plan import want_frames
+from omxcore.video.decoder import FrameDecoder
+from omxcore.video.plan import want_frames
 
 
 def run(mut decs: List[FrameDecoder], at: List[Float64], h: Int, w: Int, dst: DeviceBuffer[DType.uint8], ctx: DeviceContext[], threads: Int) raises -> Float64:

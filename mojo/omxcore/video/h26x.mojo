@@ -3,7 +3,7 @@
 ITU-T H.264 7.3.2.1.1 (seq_parameter_set_data) and E.1.1; ITU-T H.265 7.3.2.2 (seq_parameter_set_rbsp), 7.3.3, 7.3.4, 7.3.7 and
 E.2.1. Everything before the VUI has to be walked, as each field's length depends on the ones before it. Counts are checked against
 the standards' limits and every read against the end of the set, so a hostile one raises (OMX_E_FORMAT) after a bounded walk."""
-from ...addr import ptr_at
+from ..addr import ptr_at
 from ..errors import fail, OMX_E_FORMAT
 from .bits import Bits, StreamColour, no_colour
 

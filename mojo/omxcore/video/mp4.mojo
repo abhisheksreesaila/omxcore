@@ -19,9 +19,9 @@ cut short inside its media data is refused when it is opened, not when the decod
 
 Checked against PyAV's packet list (pts, size, keyframe) in tests/test_robot_frames_native.py.
 """
-from ...fdio import fd_of
-from ...addr import ptr_at
-from ...mapped import file_seek
+from ..fdio import fd_of
+from ..addr import ptr_at
+from ..mapped import file_seek
 from ..errors import fail, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED
 from std.collections import List
 from std.memory import unsafe_memcpy
