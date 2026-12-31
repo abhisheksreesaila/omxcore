@@ -130,7 +130,9 @@ struct JobCtl(ImplicitlyCopyable):
         """The `n` rows begun when `done()` was `before` are done: counts those the kernel did not (it was not the one that ran them, or it stopped early and
         another way answered)."""
         if self.words != 0:
-            self.advance(max(n - (self.done() - before), 0))
+            var left = n - (self.done() - before)
+            if left > 0:
+                self.advance(left)
 
     @always_inline
     def active(self) -> Bool:

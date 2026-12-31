@@ -137,6 +137,7 @@ comptime OP_AGG_IMAX = 55
 comptime OP_SQRT = 58        # F-299: dst = sqrt(a), IEEE (the CPU kernel only: the GPU's lists of instructions do not have it, so its query runs here)
 comptime OP_ICMPCOL = 56    # F-210: dst = 1.0 if column ins[2] <cmp in ins[4]> the int64 constant consts[ins[3]] else 0.0: OP_LOADI + OP_LOAD_CONST + OP_ICMP in one pass over the column (made by the host, query.cpu_code)
 comptime E_OVERFLOW = -21   # an int64 sum or result passed its range, or an int64 value past 2^53 met a float op (the caller's exact path answers)
+comptime E_CANCELLED = -9            # F-315: the job was cancelled while the kernel ran: no answer
 comptime LIM53 = Int64(1) << 53
 comptime B62 = 4611686018427387904.0     # 2^62 as a double: |a double product| below it proves an int64 product fits
 
@@ -1976,14 +1977,16 @@ def _pipeline[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
     start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, encode: E,
     front: FR, ws_bytes: Int, repro: Bool, job: JobCtl = JobCtl(),
 ) -> Int:
-    """`_pipeline_run`, then E_OVERFLOW when an integer sum (OP_AGG_ISUM) passed int64 anywhere on the way:
+    """`_pipeline_run`, then E_CANCELLED when the job was cancelled (the output may be partial), or E_OVERFLOW when an integer sum (OP_AGG_ISUM) passed int64 anywhere on the way:
     the totals are then wrong, and the caller's checked path (Arrow) answers or raises."""
     var ovf = unsafe_alloc[Int64](1)
     ovf[0] = 0
     var rc = _pipeline_run[keyed=keyed, fused=fused](
         code_a, consts_a, set_bytes_a, set_meta_a, tbl_a, n_chunks, dtypes_a, gids_a, n_groups, start, end,
         out_vals_a, out_cnt_a, threads, encode, front, ws_bytes, repro, ovf, job)
-    if rc == 0 and ovf[0] != 0:
+    if job.cancelled():
+        rc = E_CANCELLED
+    elif rc == 0 and ovf[0] != 0:
         rc = E_OVERFLOW
     ovf.unsafe_free()
     return rc
@@ -2176,7 +2179,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                         c += q[l]
                 out_cnt[g] = c
 
-        var merge_chunks = 0 if shared else (G + LEGACY_MERGE_GROUPS - 1) // LEGACY_MERGE_GROUPS
+        var merge_chunks = 0 if shared or p.job.cancelled() else (G + LEGACY_MERGE_GROUPS - 1) // LEGACY_MERGE_GROUPS
         if nthreads > 1 and merge_chunks > 1:
             par_n(lmerge, merge_chunks, nthreads)
         else:

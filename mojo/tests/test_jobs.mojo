@@ -757,13 +757,14 @@ def test_job_is_as_fast_as_plain() raises:
     var v = t.add_column("v", INT)
     var rng = Rng(3)
     for i in range(16_000_000):
-        t.append(k, Int64(i // 4))
+        t.append(k, Int64(i // 4) * 2)                   # (too sparse for a dense table: runs of equal keys)
         t.append(d, Int64(i % 1000))
         t.append(v, Int64(rng.int(0, 1_000_000_000)))
     var cat = Catalog()
     cat.add_table("t", t^.share())
     var texts: List[String] = ["SELECT k, sum(d) FROM t GROUP BY k HAVING sum(d) > 3990 ORDER BY k",
-                               "SELECT d, count(DISTINCT v) FROM t GROUP BY d ORDER BY d"]
+                               "SELECT d, count(DISTINCT v) FROM t GROUP BY d ORDER BY d",
+                               "SELECT k, v + 1 FROM t WHERE d < 40"]
     for text in texts:
         var plain = 1.0e18
         var asjob = 1.0e18
@@ -780,8 +781,28 @@ def test_job_is_as_fast_as_plain() raises:
             for n in b.notes:
                 two[1] += 1 if n.startswith("count(DISTINCT): two phases") else 0
             expect(two[0] == two[1] and len(a.notes) == len(b.notes), "a job takes the steps of the plain call: " + text)
+            if text == texts[0]:
+                expect("runs of equal keys" in a.notes[1] and "runs of equal keys" in b.notes[1], "the first query reads runs of a sorted key: " + b.notes[1])
         print("as a job", asjob, "ms, plain", plain, "ms:", text)
         expect(asjob < 1.6 * plain + 5.0, "a job is as fast as the plain call: " + String(asjob) + " ms against " + String(plain) + " ms: " + text)
+    # a cancel at any moment, the merge and the copy of millions of groups too, gives back all the kernel's memory
+    var many: List[String] = [texts[0], "SELECT v, count(*) FROM t GROUP BY v HAVING count(*) > 5"]
+    for text in many:
+        var whole = sql(cat, text).ms
+        var base = 0
+        var hit = 0
+        for i in range(48):
+            if i == 16:
+                base = rss_kb()
+            var j = sql_job(cat, text)
+            pause(Int(whole * 1000.0) * (1 + i % 16) // 16)
+            j.cancel()
+            hit += 1 if j.wait() == JOB_CANCELLED else 0
+        var grown = rss_kb() - base
+        print("cancelled", hit, "of 48, memory grew", grown, "KB:", text)
+        comptime if JOBS_ARE_THREADED:
+            expect(hit > 10, "the cancels reached running jobs (" + String(hit) + ")")
+        expect(grown < 400_000, "a cancelled group-by gives its memory back: grew " + String(grown) + " KB")
 
 
 def main() raises:

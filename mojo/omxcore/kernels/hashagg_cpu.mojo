@@ -771,7 +771,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     for w in range(nt):
         over = over or Int(hstate[w * S_N + S_OVER]) != 0
     var rc = -5 if Int(failed[0]) != 0 else (-6 if over else 0)
-    if rc == 0 and p.job.cancelled():                    # nothing is merged: the caller raises
+    if p.job.cancelled():                                # nothing is merged: the caller raises
         rc = -9
     if runs:
         if rc != -9 and Int(unsorted[0]) != 0:
@@ -800,7 +800,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
             var cur = unsafe_alloc[Int64](nt)
             while True:
                 var pi = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
-                if pi >= nparts:
+                if pi >= nparts or p.job.cancelled():
                     break
                 var nrec = 0
                 for w in range(nt):
@@ -924,6 +924,8 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
             start_pool()
             par(merge_part, nm)
 
+    if rc == 0 and p.job.cancelled():                     # (partitions left unmerged: from here on a cancel is the caller's to see, the result is whole)
+        rc = -9
     if rc == 0 and ovf[0] != 0:
         rc = -7                                           # an integer sum passed int64: the caller's checked path answers
 

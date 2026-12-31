@@ -911,8 +911,8 @@ struct Query(Movable, ViewSource):
                     done = True
                 else:
                     var g = _run_gpu(self.device.value(), self.base, prog, self.overlay.mask, device == GPU, fallback)
-                    job.advance(self.base.rows())
                     if g:
+                        job.advance(self.base.rows())
                         r = g.take()
                         r.device = GPU
                         r.pieces = 1
@@ -2023,7 +2023,7 @@ def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: In
     return r^
 
 
-def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) raises -> QueryResult:
+def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0, job: JobCtl = JobCtl()) raises -> QueryResult:
     """W6.0b: runs `p` over multiple contiguous chunks in ONE kernel call via pipeline_cpu's chunk table (avoids per-chunk output alloc & merge)."""
     var nc = len(chunks)
     var total_rows = 0
@@ -2064,7 +2064,7 @@ def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) rai
         var acc = _identity_partial(p.n_slots, p.groups, ops)
         for k in range(nc):
             if chunks[k].rows() > 0:
-                _merge_partial(acc, _run_cpu(chunks[k], p, 0, 0, -1, 0, workers), ops, workers)
+                _merge_partial(acc, _run_cpu(chunks[k], p, 0, 0, -1, 0, workers, job), ops, workers)
         return acc^
     var tbl = List[Int64](capacity=nc * (2 + len(p.cols)))
     var r0 = 0
@@ -2100,12 +2100,13 @@ def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) rai
         rc = pipeline_keyed[type_of(_key_from_reg0)](Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
                                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), active, Int(dtypes.unsafe_ptr()),
                                             p.groups, 0, total_rows, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()),
-                                            threads, _key_from_reg0, p.repro)
+                                            threads, _key_from_reg0, p.repro, job)
     else:
         rc = pipeline_plain(Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), active, Int(dtypes.unsafe_ptr()),
-                            0, 1, 0, total_rows, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), threads, p.repro)
+                            0, 1, 0, total_rows, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), threads, p.repro, job)
     _ = code^, consts^, set_bytes^, set_meta^, tbl^, dtypes^
+    job.check()
     if rc == E_OVERFLOW:
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:

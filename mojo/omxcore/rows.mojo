@@ -31,7 +31,7 @@ from .gpu import DeviceTable, HAS_GPU, gpu_available
 from .kernels.pipeline_gpu import run_filter_mask_gpu, int_word_program_ok, APPLE_GPU, HDR as GPU_HDR, MAX_CONSTS as GPU_MAX_CONSTS
 from .kernels._fpenv import core_count
 from .fan import ParTask, run_tasks
-from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, pipeline_keyed
+from .kernels.pipeline_cpu import IP, LP, FP, BP, VEC, E_OVERFLOW, E_CANCELLED, pipeline_keyed
 from .sql import sql_error
 from .bind import SqlSource, BoundQuery, SortKey, B_COL, B_LIT, SRC_FRAME, SRC_SCAN, pow10_checked
 from .joincore import JOIN_BUDGET_BYTES, build_budget_error, check_row_id_limit, extract_bitmask_ids, unpack_bitmask_to_flags, and_bitmask_bytes
@@ -47,7 +47,6 @@ from .exec import (_put_column_owned, _put_rows_owned, _read_ahead, _table_addre
 
 # ── the hook ─────────────────────────────────────────────────────────────────────────────────────────
 
-comptime JOB_SLICE_ROWS = 1 << 20      # F-175: rows a background job's row query runs between two cancel checks
 
 
 comptime ROW_SLAB_BYTES = 1 << 20      # 1 MiB per-worker slab for surviving rows (no n_rows-sized upfront allocation)
@@ -458,7 +457,7 @@ def _read_heaps(run: KernelRun, counter_r: Int, sizes_r: Int, vals_r: Int, nuls_
     out.n = len(out.ids)
 
 
-def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: Int, threads: Int, fj: Optional[ArcPointer[FusedJoin]]) raises -> RowChunk:
+def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: Int, threads: Int, fj: Optional[ArcPointer[FusedJoin]], job: JobCtl = JobCtl()) raises -> RowChunk:
     """The kernel over rows [start, stop) of one chunk; the selected rows and the computed values, in row order."""
     check_row_id_limit(stop, "row query")
     ref p = sp.p
@@ -511,9 +510,12 @@ def _run_rows(t: SharedTable, sp: SqlProgram, mask_addr: Int, start: Int, stop: 
         def front(k: Int, i0: Int, n: Int, sel: IP, ws: BP) {imm} -> Int:
             return jf_front(fs, i0, n, sel, ws)
 
-        rc = run.fused(_rows_hook, front, fs.ws_bytes, True, 1, start, stop, threads)
+        rc = run.fused(_rows_hook, front, fs.ws_bytes, True, 1, start, stop, threads, job)
     else:
-        rc = run.keyed(_rows_hook, 1, start, stop, threads)
+        rc = run.keyed(_rows_hook, 1, start, stop, threads, job)
+    if rc == E_CANCELLED:
+        _free_row_slabs(run, whead_r, maxw)
+        job.check()
     if rc == E_OVERFLOW:
         _free_row_slabs(run, whead_r, maxw)
         raise Error(overflow_message(p.conv_text()))
@@ -1283,8 +1285,6 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
         var step = n_rows
         if plan.early_stop:                                     # read the chunk in slices, so a LIMIT stops it early
             step = max(VEC * 16, ((need * 4) // VEC + 1) * VEC)
-        elif opts.job.active():                                 # a background job: slices, so a cancel is seen between them
-            step = max(VEC * 16, JOB_SLICE_ROWS)
         if sorting:
             step = min(step, max(VEC, (cap // VEC) * VEC))      # a slice never holds more rows than a run may
         var at = 0
@@ -1293,6 +1293,7 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
             if plan.early_stop and (base_in if has_delta else rows_in) >= need:
                 stop_early = True
                 break
+            var before = opts.job.done()
             var end = min(n_rows, at + step)
             if sorting and len(cols[0].v) > 0 and len(cols[0].v) + (end - at) > cap:
                 _spill_run(spill, cols, ords, rows_in, q, items, opts, dicts)
@@ -1309,9 +1310,9 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
                     rc.n = len(gids)
                     rc.ids = gids^
                 else:
-                    rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji)
+                    rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji, opts.job)
             else:
-                rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji)
+                rc = _run_rows(chunk, sp, ch.mask_addr, at, end, opts.threads, fji, opts.job)
             if has_delta:
                 var is_d = ch.is_delta(i)
                 var rb = 0 if is_d else ch.row_base(i)
@@ -1332,7 +1333,7 @@ def run_rows(src0: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOp
             var budget = opts.join_budget if opts.join_budget > 0 else JOIN_BUDGET_BYTES
             if q.is_side and rows_in * max(len(items), 1) * 8 > budget:
                 raise build_budget_error(src.name, rows_in, len(items), budget)
-            opts.job.advance(end - at)
+            opts.job.settle(before, end - at)
             at = end
     var ms_run = Float64(perf_counter_ns() - t_run) / 1e6
     if src.kind == SRC_FRAME:

@@ -447,7 +447,8 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
     if rc == -8:                                                  # F-222: the rows were not in key order: the groups are hashed
         unordered = True
         rc = run.hashed(keyw, nkw, n_rows, threads, res_r, job=job.quiet())
-    job.check()                                                   # F-315: a cancelled kernel stopped part way
+    if rc == -9:                                                  # F-315: cancelled part way: the kernel freed what it had (a cancel that comes later finds a whole
+        job.check()                                               # result, which is taken over below before anybody raises)
     if rc == -7 or rc == E_OVERFLOW:
         raise Error(overflow_message(sp.p.conv_text()))
     if rc != 0:
@@ -2981,10 +2982,12 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             pacc.add(first^, ops, threads)
             pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs, job=job), ops, threads)
             job.settle(before, n)
+            job.check()
             return
         _ensure_fj_probe_keys(fj, chunk, threads)
         pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs, having_a if runs else 0, n_having if runs else 0, job), ops, threads)
         job.settle(before, n)
+        job.check()
         return
     var r: QueryResult
     if fj:
@@ -3005,7 +3008,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
         var on_gpu = _gpu_chunk(chunk, sp, gpu, job) if ((gpu.dt or gpu.metal_zero_copy) and mask_addr == 0) else Optional[QueryResult](None)    # F-191; the GPU kernel takes no overlay mask: a masked chunk stays on the CPU
         if on_gpu:
             r = on_gpu.take()
-            job.advance(n)
+            job.settle(before, n)                                       # (the pieces of a table bigger than the GPU counted their own)
         else:
             r = _run_cpu(chunk, sp.p, mask_addr, 0, -1, 0, threads, job)
             job.settle(before, n)
@@ -3104,7 +3107,7 @@ def _absorb_window(run: KernelRun, mut hs: HolStates, s: Int, g_r: Int, v_r: Int
     hs.absorb(s, window_blocks(Int(run.i32(g_r)), Int(run.i64(v_r)), Int(run.i32(c_r)), nblk, VEC))
 
 
-def _run_hol_hashed(t: SharedTable, sp: SqlProgram, look: _GroupLookup, mask_addr: Int, mut hs: HolStates, threads: Int) raises:
+def _run_hol_hashed(t: SharedTable, sp: SqlProgram, look: _GroupLookup, mask_addr: Int, mut hs: HolStates, threads: Int, job: JobCtl = JobCtl()) raises:
     """Pass 2 over one chunk: the kernel runs the predicate and the key words, `_hmat_hook` finds each row's group and
     writes the holistic sources' (group, value) pairs, which the states take in windows (as query.mojo's `_run_mat`)."""
     ref p = sp.p
@@ -3142,7 +3145,8 @@ def _run_hol_hashed(t: SharedTable, sp: SqlProgram, look: _GroupLookup, mask_add
         tail[2] = Int64(look.mask)
         tail[3] = Int64(Int(look.kwp.unsafe_ptr()))
         run.control(ctl)
-        var rc = run.keyed(_hmat_hook, G, done, end, threads)
+        var rc = run.keyed(_hmat_hook, G, done, end, threads, job.quiet())
+        job.check()
         if rc == E_OVERFLOW:
             raise Error(overflow_message(p.conv_text()))
         if rc != 0:
@@ -3294,12 +3298,13 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
                 for k in range(b_cnt):
                     _check_footer(lsrc, ch, i + k, batch[k])
             ns_load += perf_counter_ns() - t_load
-            var br = _run_cpu_chunks(batch, sp.p, threads)
+            var before = opts.job.done()
+            var br = _run_cpu_chunks(batch, sp.p, threads, opts.job)
             _merge_partial(dense_acc, br, ops, threads)
             var b_rows = 0
             for k in range(b_cnt):
                 b_rows += batch[k].rows()
-            opts.job.advance(b_rows)
+            opts.job.settle(before, b_rows)
             batch = List[SharedTable]()
             i += b_cnt
             continue
@@ -3374,7 +3379,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
         for i in range(ch2.n()):
             opts.job.check()
             var chunk = _load_chunk(src, ch2, i)
-            _run_hol_hashed(chunk, sp2, look, ch2.mask_addr, hs2, threads)
+            _run_hol_hashed(chunk, sp2, look, ch2.mask_addr, hs2, threads, opts.job)
             opts.job.advance(chunk.rows())
         notes.append("ran: holistic second pass over the " + String(ch2.n()) + (" chunk" if ch2.n() == 1 else " chunks") + " mapped each row to one of " +
                      commas(acc.groups()) + " groups")
