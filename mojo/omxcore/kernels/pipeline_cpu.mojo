@@ -427,6 +427,7 @@ def _icmp_col_run(d: FP, addr: Int, dtype: Int, i0: Int, sel: IP, use_sel: Bool,
     else:                                                           # 1: int64, 8: int64 read only here
         _icmp_col_t[DType.int64](d, addr, i0, n, k, cmp)
 
+@no_inline
 def _one_divisor(b: LP, n: Int) -> Bool:
     """Whether the first n lanes hold one value (a constant's register)."""
     var y = b[0]
@@ -442,6 +443,7 @@ def _one_divisor(b: LP, n: Int) -> Bool:
     return True
 
 
+@no_inline
 def _div_const[MOD: Bool](dd: LP, xa: LP, y: Int64, n: Int):
     """dd = xa // y (or xa % y) for one y > 1, floored, by a multiplication (F-304: a 64-bit division costs 10 times as much). With l = ceil(log2 y) and
     m = ceil(2^(63 + l) / y), which fits 64 bits, u // y is (u * m) >> (63 + l) for every u below 2^63: m * y passes 2^(63 + l) by less than 2^l, so the

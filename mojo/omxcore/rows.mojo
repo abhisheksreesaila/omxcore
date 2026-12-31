@@ -996,7 +996,9 @@ def _topn_front(seed: LP, ctl_a: Int, tbl_a: Int, nwords: Int, qcol: Int, qdt: I
     var a = Int(cols[qcol])
     if seeded and Int(ptr_at[LP](Int(ctl[9]))[me]) == K:             # a full heap whose worst is at least as good says more
         var at = me * (K + 1) * ns + Int(ctl[10])
-        if ptr_at[BP](Int(ctl[7]))[at] == 0:
+        if ptr_at[BP](Int(ctl[7]))[at] != 0:
+            seeded = ctl[12] == 0                                    # (NULLs first and the heap full of them: no value enters any more)
+        else:
             var w = ptr_at[LP](Int(ctl[6]))[at]
             var s = seed[1]
             if is_float:
