@@ -1,0 +1,49 @@
+{
+ "title": "Your field, <em>one plugin</em>, written by your agent",
+ "subtitle": "We ship the engine, one small interface and a skill. People who know a field bring the rest.",
+ "caption": "proposal for discussion, nothing here is built yet", "fig": "Fig. 03",
+ "titleBlock": {"title": "plugin kit", "dwg": "OMX-CORE-003"},
+ "phases": {
+  "input": {"label": "Ask", "hue": "blue"},
+  "logic": {"label": "Write and check", "hue": "ochre"},
+  "gpu": {"label": "Engine", "hue": "red"},
+  "output": {"label": "Answer", "hue": "green"}
+ },
+ "nodes": [
+  {"id": "person", "label": "Field expert", "kind": "person", "at": [0, 0.2], "tech": "knows the data"},
+  {"id": "agent", "label": "Their agent", "kind": "agent", "at": [0, 1.9], "tech": "Claude, Gemini..."},
+  {"id": "skill", "label": "Plugin skill", "kind": "list", "at": [1.3, 0.2], "tech": "we ship this", "items": ["interface", "template", "checker"]},
+  {"id": "plugin", "label": "Their plugin", "kind": "list", "at": [1.3, 2.1], "tech": "their own repo", "items": ["opens files", "gives tables", "gives views", "explains them"], "dashed": true},
+  {"id": "ours", "label": "Robotics", "kind": "list", "at": [1.3, 4.0], "tech": "ours: the proof", "items": ["LeRobot, MCAP", "ALOHA"]},
+  {"id": "door", "label": "Plugin door", "kind": "service", "at": [2.75, 2.1], "tech": "checks everything", "icon": "key"},
+  {"id": "sql", "label": "Tables and SQL", "kind": "db", "at": [4.0, 1.2], "tech": "knows no field"},
+  {"id": "kernels", "label": "Kernels", "kind": "gpu", "at": [4.0, 3.0], "tech": "CPU and GPU"},
+  {"id": "app", "label": "Any app", "kind": "client", "at": [5.4, 2.1], "tech": "or an agent"}
+ ],
+ "zones": [
+  {"id": "core", "label": "omxcore · our focus", "nodes": ["door", "sql", "kernels"], "pad": 32, "style": "solid"}
+ ],
+ "edges": [
+  {"from": "person", "to": "agent", "label": "describes data"},
+  {"from": "skill", "to": "agent", "label": "teaches"},
+  {"from": "agent", "to": "plugin", "label": "writes"},
+  {"from": "skill", "to": "plugin", "label": "checks"},
+  {"from": "plugin", "to": "door"},
+  {"from": "ours", "to": "door"},
+  {"from": "door", "to": "sql"},
+  {"from": "sql", "to": "kernels"},
+  {"from": "kernels", "to": "app"}
+ ],
+ "flows": [
+  {"name": "Oil well logs, from nothing", "readouts": ["Who does it", "Core changes"], "steps": [
+   {"from": "person", "to": "agent", "phase": "input", "title": "Say what the data is", "note": "The expert hands over a sample file and says which questions they want answered.", "values": {"Who does it": "field expert", "Core changes": "0"}},
+   {"from": "skill", "to": "agent", "phase": "input", "title": "The skill teaches the interface", "note": "It carries the rules, a working template and the mistakes to avoid, so the agent does not have to read our engine.", "values": {"Who does it": "our skill"}},
+   {"from": "agent", "to": "plugin", "phase": "logic", "title": "The agent writes the plugin", "note": "It turns the file into tables such as wells and readings, and adds ready-made views in plain SQL.", "values": {"Who does it": "their agent"}},
+   {"from": "skill", "to": "plugin", "phase": "logic", "title": "The checker says pass or fail", "note": "It opens the sample, tries broken files and names each problem, so the agent can fix it without us."},
+   {"from": "plugin", "to": "door", "phase": "gpu", "title": "The engine loads it", "note": "Column types, names and views are checked before anything runs.", "values": {"Who does it": "omxcore"}},
+   {"from": "door", "to": "sql", "phase": "gpu", "title": "It is just tables now", "note": "The planner sees columns. It never learns what a well is."},
+   {"from": "sql", "to": "kernels", "phase": "gpu", "title": "Same speed for everyone", "note": "Each engine improvement reaches every plugin, with no change to the plugin."},
+   {"from": "kernels", "to": "app", "phase": "output", "title": "Ask questions", "note": "From Python, omxplorer or an agent."}
+  ]}
+ ]
+}

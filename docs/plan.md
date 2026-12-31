@@ -2893,3 +2893,33 @@ Needs: F-305, F-306 · Blocked at the end: the owner's yes for PyPI and for push
 Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyPI and for pushing main
 - M4 Mac, 1.0.1 against 1.0.0 (each built and run with the project's scripts): Python has no failure 1.0.0 does not have, once the F-299 tests allow for macOS's `pow` and for a query the Apple GPU leaves to the CPU. Mojo: 63 ok, 7 fail, the same 7 on 1.0.0: `test_gpu_oom`, `test_gpu_scan` (Apple's shader compiler, F-291), `test_gpu` ("many groups": asked for the GPU, ran on the CPU), `test_jobs`, `test_lerobot_waves`, `test_parquet_fd`, `test_robot_trust` (reads `/proc`). `test_sql_gpu` expected hashed groups and fused joins on the CPU, which Apple runs on the GPU since f438b29b: fixed, its rows equal the CPU's.
 - [ ] suites green on Linux and the Mac, the wheel check, STABLE.md; the three notebooks run on Colab against the released wheel
+
+## Clean foundation: core, robotics, Om Explorer
+Brief: docs/briefs/plugin-kit.md (approved 2026-12-30) · Ship: direct · Rule for every ticket: same answers, no slower, nothing an app imports from `omxcore` or `omxcore.robot` disappears for one release
+
+## F-309 the general code leaves robot/ [doing]
+Needs: none · Touches: mojo/omxcore/{json,trust,plugins}.mojo, mojo/omxcore/video/, robot/, scripts/check_robot_layers.py
+- [ ] `json`, `trust`, `plugins` and `video/` are core modules; `robot/` keeps only what knows episodes, frames and tasks
+- [ ] no core module imports `robot/` (no exception but the package's front page), checked by the suite
+- [ ] every name `omxcore` and `omxcore.robot` export today is still there
+- [ ] the Mojo and Python suites give the same results as before the move
+
+## F-310 the plugin registry names no robot format [todo]
+Needs: F-309 · Touches: mojo/omxcore/plugins.mojo, robot/readers/
+- [ ] `lerobot` and `mcap` are registered by the robotics code, not written in the registry; the listing (`mx robot plugins`, C, Python) is the same as today, order included
+- [ ] today's embedder, reader and decoder plugins load unchanged (plugin ABI 1)
+
+## F-311 the core builds and passes without robotics [todo]
+Needs: F-310 · Touches: scripts/build_mojo_pkg.sh, mojo/omxcore/__init__.mojo, mojo/capi/, scripts/mojo_test.sh
+- [ ] a core-only build (no `robot/` in it) compiles, and the core's Mojo tests pass against it, in the suite
+- [ ] robotics is its own package on top, using the core's public names; for one release the bundle under the old names is built too
+- [ ] TPC-H and the robotics benchmarks are no slower than 548d1224
+
+## F-312 public Parquet names for what Om Explorer reaches into [todo]
+Needs: none · Touches: mojo/omxcore/parquet.mojo
+`lerobotfleet.mojo` and `hfdataset.mojo` import `_read_footer`, `_VecState`, `_plan_columns` and others.
+- [ ] public functions cover both files' uses, with tests; the private names stay for one release
+
+## F-313 Om Explorer on the clean engine [todo]
+Needs: F-311, F-312 · In the app's repo: Mojo 1.2 to 1.3, the new engine (it runs 10bf4b8, 2026-12-18), public names only
+- [ ] it builds, its tests pass, and it opens a robot dataset

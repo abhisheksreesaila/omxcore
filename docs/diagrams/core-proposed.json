@@ -1,0 +1,59 @@
+{
+ "title": "Proposed: robotics becomes <em>just another plugin</em>",
+ "subtitle": "The general parts move down into the core. Robotics, medical and anyone else bring their own tables and use the same door.",
+ "caption": "proposal, nothing here is built yet", "fig": "Fig. 02",
+ "titleBlock": {"title": "omxcore, proposed", "dwg": "OMX-CORE-002"},
+ "phases": {
+  "input": {"label": "Data in", "hue": "blue"},
+  "logic": {"label": "Engine work", "hue": "ochre"},
+  "gpu": {"label": "CPU / GPU", "hue": "red"},
+  "output": {"label": "Answer", "hue": "green"}
+ },
+ "nodes": [
+  {"id": "robot", "label": "Robotics", "kind": "list", "at": [0, 0], "tech": "plugin pack", "items": ["LeRobot, MCAP", "episodes", "export"]},
+  {"id": "medical", "label": "Medical", "kind": "list", "at": [0, 1.7], "tech": "someone's plugin", "items": ["DICOM reader", "patients", "series"], "dashed": true},
+  {"id": "other", "label": "Your field", "kind": "external", "at": [0, 3.3], "tech": "maps, labs"},
+  {"id": "registry", "label": "Plugin door", "kind": "list", "at": [1.4, 1.7], "tech": "moved into core", "items": ["any tables", "decoder", "embedder"]},
+  {"id": "tables", "label": "Tables", "kind": "db", "at": [2.65, 0.6], "tech": "any names"},
+  {"id": "blocks", "label": "N-D blocks", "kind": "db", "at": [2.65, 2.8], "tech": "new: image, volume", "dashed": true},
+  {"id": "sql", "label": "SQL and planner", "kind": "service", "at": [3.9, 0.6], "tech": "unchanged"},
+  {"id": "media", "label": "Media, search", "kind": "service", "at": [3.9, 2.8], "tech": "moved into core", "icon": "ai"},
+  {"id": "kernels", "label": "Kernels", "kind": "gpu", "at": [5.1, 1.7], "tech": "CPU, NVIDIA, Apple"},
+  {"id": "view", "label": "App", "kind": "ui", "at": [6.5, 1.7], "tech": "draws it all", "items": ["Charts", "Clips", "3D view"]}
+ ],
+ "zones": [
+  {"id": "packs", "label": "plugins · know the field", "nodes": ["robot", "medical", "other"], "pad": 26, "style": "dashed"},
+  {"id": "core", "label": "core · knows no field", "nodes": ["registry", "tables", "blocks", "sql", "media", "kernels"], "pad": 32, "style": "solid"}
+ ],
+ "edges": [
+  {"from": "robot", "to": "registry"},
+  {"from": "medical", "to": "registry"},
+  {"from": "other", "to": "registry", "style": "async"},
+  {"from": "registry", "to": "tables"},
+  {"from": "registry", "to": "blocks"},
+  {"from": "tables", "to": "sql"},
+  {"from": "blocks", "to": "media"},
+  {"from": "sql", "to": "kernels"},
+  {"from": "media", "to": "kernels"},
+  {"from": "kernels", "to": "view"}
+ ],
+ "flows": [
+  {"name": "A medical scan", "readouts": ["Core changes needed", "Point depth"], "steps": [
+   {"from": "medical", "to": "registry", "phase": "input", "title": "The plugin states its own tables", "note": "Patients, studies and series, under those names. No episodes and no frame rate.", "values": {"Core changes needed": "0", "Point depth": "16 bit"}},
+   {"from": "registry", "to": "tables", "phase": "logic", "title": "The facts become tables", "note": "Age, scanner and date are ordinary columns, ready for SQL."},
+   {"from": "registry", "to": "blocks", "phase": "logic", "title": "The scan becomes a block", "note": "A block has a shape and a number type, for example 300 by 512 by 512 in 16 bits. It is loaded only when asked for."},
+   {"from": "tables", "to": "sql", "phase": "logic", "title": "Pick the scans", "note": "A normal query chooses which scans matter before any pixels are read."},
+   {"from": "blocks", "to": "media", "phase": "logic", "title": "Load the chosen blocks", "note": "Batching and memory limits are the same ones video uses."},
+   {"from": "media", "to": "kernels", "phase": "gpu", "title": "Work on the GPU", "note": "Slicing, scaling and nearest matches run on whatever chip is there."},
+   {"from": "kernels", "to": "view", "phase": "output", "light": ["view.3D view"], "title": "The app draws it", "note": "The core hands over the numbers in memory. The 3D picture is the app's job, so the core never learns what a lung is."}
+  ]},
+  {"name": "A robot recording", "readouts": ["Core changes needed", "Point depth"], "steps": [
+   {"from": "robot", "to": "registry", "phase": "input", "title": "Robotics uses the same door", "note": "Episodes, frames and tasks are now robotics' own choice of tables, checked by the robotics pack.", "values": {"Core changes needed": "0", "Point depth": "8 bit video"}},
+   {"from": "registry", "to": "tables", "phase": "logic", "title": "Tables, as before", "note": "The same three tables, so today's robot code keeps working."},
+   {"from": "registry", "to": "blocks", "phase": "logic", "title": "Depth and lidar fit too", "note": "Depth pictures need blocks with more than 8 bits, so robotics gains from this as much as medicine does."},
+   {"from": "blocks", "to": "media", "phase": "logic", "title": "Decode on demand", "note": "The video code is the same, moved out of the robot folder."},
+   {"from": "media", "to": "kernels", "phase": "gpu", "title": "Search and batch", "note": "Groups can be episodes, patients or anything else."},
+   {"from": "kernels", "to": "view", "phase": "output", "light": ["view.Clips"], "title": "omxplorer shows clips", "note": "The app stays in charge of the screen."}
+  ]}
+ ]
+}

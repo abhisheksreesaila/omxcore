@@ -1,0 +1,65 @@
+{
+ "title": "omxcore <em>today</em>: a general engine, a robot-shaped side door",
+ "subtitle": "Tables from any field go straight through. Anything that needs a plugin has to look like robot recordings.",
+ "caption": "omxcore 1.0.2 · as the code stands, 2026-12-30", "fig": "Fig. 01",
+ "titleBlock": {"title": "omxcore, today", "dwg": "OMX-CORE-001"},
+ "phases": {
+  "input": {"label": "Data in", "hue": "blue"},
+  "logic": {"label": "Engine work", "hue": "ochre"},
+  "gpu": {"label": "CPU / GPU", "hue": "red"},
+  "output": {"label": "Answer", "hue": "green"},
+  "stop": {"label": "Does not fit", "hue": "violet"}
+ },
+ "nodes": [
+  {"id": "robotdata", "label": "Robot recordings", "kind": "file", "at": [0, 0], "tech": "LeRobot, MCAP"},
+  {"id": "scan", "label": "Medical scan", "kind": "external", "at": [0, 1.5], "tech": "DICOM, 16-bit 3D"},
+  {"id": "tabledata", "label": "Any table", "kind": "file", "at": [0, 3.3], "tech": "Parquet, CSV, Arrow"},
+  {"id": "reader", "label": "Robot readers", "kind": "service", "at": [1.15, 0], "tech": "built in"},
+  {"id": "registry", "label": "Plugin registry", "kind": "list", "at": [1.15, 1.5], "tech": "general code", "items": ["reader", "decoder", "embedder"]},
+  {"id": "dataset", "label": "Dataset", "kind": "list", "at": [2.3, 0], "tech": "fixed shape", "items": ["episodes", "frames", "tasks"]},
+  {"id": "video", "label": "Video decoding", "kind": "gpu", "at": [3.45, 1.6], "tech": "general code"},
+  {"id": "moments", "label": "Search, training", "kind": "service", "at": [3.45, 0], "tech": "counts in episodes", "icon": "ai"},
+  {"id": "tables", "label": "Tables", "kind": "db", "at": [1.15, 3.3], "tech": "flat columns, vectors"},
+  {"id": "sql", "label": "SQL and planner", "kind": "service", "at": [2.3, 3.3], "tech": "general"},
+  {"id": "kernels", "label": "Kernels", "kind": "gpu", "at": [3.45, 3.3], "tech": "CPU, NVIDIA, Apple"},
+  {"id": "app", "label": "Any app", "kind": "client", "at": [4.7, 1.7], "tech": "Mojo, Python, C"}
+ ],
+ "zones": [
+  {"id": "robot", "label": "robot/ · 15k lines", "nodes": ["reader", "registry", "dataset", "video", "moments"], "pad": 30, "style": "dashed"},
+  {"id": "core", "label": "core · 74k lines · never imports robot/", "nodes": ["tables", "sql", "kernels"], "pad": 30, "style": "solid"}
+ ],
+ "edges": [
+  {"from": "robotdata", "to": "reader"},
+  {"from": "reader", "to": "dataset"},
+  {"from": "scan", "to": "registry", "style": "async"},
+  {"from": "registry", "to": "dataset"},
+  {"from": "dataset", "to": "video"},
+  {"from": "dataset", "to": "moments"},
+  {"from": "moments", "to": "app"},
+  {"from": "dataset", "to": "sql", "style": "data", "label": "its tables"},
+  {"from": "tabledata", "to": "tables"},
+  {"from": "tables", "to": "sql"},
+  {"from": "sql", "to": "kernels"},
+  {"from": "kernels", "to": "app"}
+ ],
+ "flows": [
+  {"name": "A table from any field", "readouts": ["Robot code used", "Fits?"], "steps": [
+   {"from": "tabledata", "to": "tables", "phase": "input", "title": "Load a table", "note": "Patients, trades or sensor logs: the core only sees named columns.", "values": {"Robot code used": "none", "Fits?": {"text": "yes", "cls": "on"}}},
+   {"from": "tables", "to": "sql", "phase": "logic", "title": "Plan the query", "note": "The planner picks a plan from the columns and their statistics. It knows nothing about the field the data came from."},
+   {"from": "sql", "to": "kernels", "phase": "gpu", "title": "Run it", "note": "The same query runs on the CPU, an NVIDIA GPU or an Apple GPU."},
+   {"from": "kernels", "to": "app", "phase": "output", "title": "Hand back the answer", "note": "Through Mojo, C or Python, as Arrow tables."}
+  ]},
+  {"name": "A robot recording", "readouts": ["Robot code used", "Fits?"], "steps": [
+   {"from": "robotdata", "to": "reader", "phase": "input", "title": "Open the recording", "note": "The built-in LeRobot or MCAP reader claims the path.", "values": {"Robot code used": "yes", "Fits?": {"text": "yes", "cls": "on"}}},
+   {"from": "reader", "to": "dataset", "phase": "logic", "title": "Fill three tables", "note": "Every reader must hand over episodes, frames and tasks, plus a frame rate."},
+   {"from": "dataset", "to": "video", "phase": "gpu", "title": "Decode pictures", "note": "Only the frames asked for are decoded, on the GPU when there is one."},
+   {"from": "dataset", "to": "moments", "phase": "logic", "title": "Search or train", "note": "The moments index and the training loader count in episodes and seconds."},
+   {"from": "moments", "to": "app", "phase": "output", "title": "Show the moments", "note": "omxplorer or any other app gets clips, rows and vectors."}
+  ]},
+  {"name": "A medical scan", "readouts": ["Robot code used", "Fits?"], "steps": [
+   {"from": "scan", "to": "registry", "phase": "input", "title": "Someone writes a reader plugin", "note": "The registry itself is fine: it finds the plugin, checks it and loads it.", "values": {"Robot code used": "yes", "Fits?": "so far"}},
+   {"from": "registry", "to": "dataset", "phase": "stop", "title": "It must pretend to be a robot", "note": "A study has no episodes, tasks or frame rate, but the engine refuses a reader that leaves them out.", "values": {"Fits?": {"text": "only by faking it", "cls": "hot"}}},
+   {"at": "dataset", "phase": "stop", "title": "The pixels lose their depth", "note": "Pictures a reader plugin decodes come out as 8-bit colour. A CT scan holds 12 to 16 bits a point, and there is no column for a 3D block.", "values": {"Fits?": {"text": "no", "cls": "hot"}}}
+  ]}
+ ]
+}
