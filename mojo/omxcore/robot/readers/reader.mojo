@@ -40,7 +40,7 @@ from ..dataset import Dataset
 from ...trust import FileTrust
 from ...json import parse_json, JsonDoc, J_STR, J_NUM, J_OBJ, J_ARR, J_NULL
 from ...plugins import (ReaderEntry, reader_entries, plugin_call_begin, plugin_call_end, plugin_check, plugin_message, utf8_clean,
-                       CAP_OWN_FRAMES, CAP_VIDEO_REFS, KIND_READER)
+                       CAP_OWN_FRAMES, CAP_VIDEO_REFS, CAP_THREAD_SAFE, KIND_READER, plugin_builtin)
 from ...errors import fail, within, code_of, OMX_E_ARG, OMX_E_IO, OMX_E_FORMAT, OMX_E_UNSUPPORTED, OMX_E_PLUGIN
 from .mcap import probe_mcap
 
@@ -544,10 +544,18 @@ def open_with_plugin(e: ReaderEntry, path: String, options_json: String) raises 
         raise err^
 
 
+def register_readers() raises:
+    """The robot package's own readers, declared to the core's plugin registry (F-310). Everything here that lists or picks readers calls
+    it first, and so does a front end before it lists plugins; calling it again does nothing."""
+    plugin_builtin(KIND_READER, "lerobot", "builtin (LeRobot v3)", CAP_VIDEO_REFS | CAP_THREAD_SAFE)
+    plugin_builtin(KIND_READER, "mcap", "builtin (ROS 2 MCAP v0)", CAP_THREAD_SAFE)
+
+
 def pick_reader(path: String) raises -> ReaderEntry:
     """The reader "auto" opens `path` with: the built-in lerobot (100 when `path`/meta/info.json is a file) or the reader plugin
     whose probe scores highest (ties to the earlier registered; a plugin answering outside 0 .. 100 is skipped). None above 0:
     the lerobot entry (its open then says why it is not a LeRobot dataset)."""
+    register_readers()
     var es = reader_entries()
     var best = -1
     var at = -1
@@ -575,6 +583,7 @@ def pick_reader(path: String) raises -> ReaderEntry:
 
 def find_reader(name: String) raises -> ReaderEntry:
     """The registered reader named `name` (OMX_E_PLUGIN naming the readers there are when none is)."""
+    register_readers()
     var es = reader_entries()
     var have = String()
     for e in es:

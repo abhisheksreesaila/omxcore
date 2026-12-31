@@ -6,6 +6,7 @@ from std.ffi import external_call
 from std.memory import Pointer
 from omxcore.robot.embed import sample_times, embedder_info, EmbedOptions, DEFAULT_BATCH
 from omxcore.plugins import plugin_register, plugin_entry, plugin_find, KIND_EMBEDDER, KIND_READER, EMBEDDER_SIZE, PLUGIN_ABI_VERSION
+from omxcore.robot import register_readers
 from omxcore.robot.index import DEVICE_AUTO
 from omxcore.errors import code_of, OMX_E_PLUGIN
 
@@ -68,5 +69,6 @@ def main() raises:
     # what the pipeline will not call
     refused(p + 8, KIND_EMBEDDER, "is not registered")
     refused(p, KIND_READER, "is not of kind reader")
+    register_readers()
     refused(plugin_find(KIND_READER, "lerobot"), KIND_READER, "has no function table")
     print("ok embed pipeline pieces")

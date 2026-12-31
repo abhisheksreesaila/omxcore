@@ -452,7 +452,7 @@ omx_status  omx_dataset_attach_index(omx_dataset *d, omx_index *idx, const char 
  *
  * Where plugins come from, in this order of precedence (a later plugin with a kind and name already registered is refused
  * with OMX_E_PLUGIN, and listed under "refused" by omx_plugin_registry_json):
- *   1. built in: reader "lerobot", decoder "nvdec" (header-only descriptors, size == sizeof(omx_plugin): the engine runs them);
+ *   1. built in: readers "lerobot" and "mcap", decoder "nvdec" (header-only descriptors, size == sizeof(omx_plugin): the engine runs them);
  *   2. libraries: on the registry's first use (any omx_plugin_* call), once a process, every *.so / *.dylib in the folders of
  *      OMXCORE_PLUGIN_PATH (colon-separated, in order, absolute folders only), then <the folder of libomxcore_robot.so>/
  *      omxcore/plugins/, then, in a source checkout (the library folder's parent holds include/omxcore_robot.h, plugins/ and

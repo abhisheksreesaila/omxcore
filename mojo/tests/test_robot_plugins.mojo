@@ -10,7 +10,8 @@ from std.memory import Pointer
 from omxcore.plugins import (plugin_register, plugin_load, plugin_count, plugin_at, plugin_find, plugin_info_json,
                                    plugin_registry_json, KIND_EMBEDDER, KIND_READER, KIND_DECODER, CAP_TEXT, CAP_OWN_FRAMES,
                                    HEADER_SIZE, EMBEDDER_SIZE, PLUGIN_ABI_VERSION, cap_names, CAP_THREAD_SAFE, plugin_call_begin,
-                                   plugin_call_end, is_checkout, utf8_clean)
+                                   plugin_call_end, is_checkout, utf8_clean, plugin_builtin, plugin_call_token_known)
+from omxcore.robot import register_readers
 from std.os import makedirs
 from omxcore.errors import code_of, OMX_E_PLUGIN, OMX_E_IO, OMX_E_ARG
 
@@ -70,6 +71,38 @@ def json_at(p: Int) -> String:
 
 
 def main() raises:
+    # F-310: the core's decoder can't be declared over, even before the registry's first use (this is it)
+    var own = False
+    try:
+        plugin_builtin(KIND_DECODER, "nvdec", "x", 0)
+    except e:
+        own = "one of the core's own names" in String(e) and code_of(e) == OMX_E_PLUGIN
+    expect(own, "nvdec is the core's")
+    expect("builtin (NVIDIA NVDEC" in json_at(plugin_info_json(plugin_find(KIND_DECODER, "nvdec"))), "the core's nvdec")
+    # F-310: the core's registry names no robot format until the robot package declares its readers
+    for name in ["lerobot", "mcap"]:
+        try:
+            _ = plugin_find(KIND_READER, name)
+        except e:
+            expect("no reader plugin `" + name + "` is registered" in String(e), String(e))
+            continue
+        raise Error("FAILED: the core knows " + name)
+    # a plugin that took the name first gives way to the built-in one, and the refusal is listed
+    var early = descriptor(HEADER_SIZE, KIND_READER, "lerobot", "0", 0)
+    plugin_register(early)
+    expect(plugin_find(KIND_READER, "lerobot") == early, "the name was free")
+    var held = plugin_call_begin(early)
+    register_readers()
+    expect(held != 0 and plugin_call_token_known(held), "a call begun before it was put out can still end")
+    plugin_call_end(held)
+    var n1 = plugin_count(0)
+    register_readers()
+    expect(plugin_count(0) == n1, "declared once")
+    expect(plugin_find(KIND_READER, "lerobot") != early, "the built-in reader wins")
+    expect("plugin `lerobot` from an in-process registration is a duplicate: the name is built in" in json_at(plugin_registry_json()), "the refusal is listed")
+    expect("\"version\": \"builtin (LeRobot v3)\"" in json_at(plugin_info_json(plugin_at(KIND_READER, 0))), "lerobot, then mcap")
+    expect("\"version\": \"builtin (ROS 2 MCAP v0)\"" in json_at(plugin_info_json(plugin_at(KIND_READER, 1))), "lerobot, then mcap")
+    refused(descriptor(HEADER_SIZE, KIND_READER, "mcap", "0", 0), "is a duplicate")
     # built-ins first, header-only
     expect(plugin_count(0) >= 2 and plugin_count(KIND_READER) >= 1 and plugin_count(KIND_DECODER) >= 1, "built-ins")
     var lr = plugin_find(KIND_READER, "lerobot")

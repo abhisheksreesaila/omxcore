@@ -7,8 +7,8 @@ The engine reads only the fields inside the descriptor's `size`, and keeps the f
 facts) as copies, so a listing never reads the plugin's memory again. Entries come from three sources, in this order of precedence;
 a later entry with a (kind, name) already registered is refused (OMX_E_PLUGIN), and the refusal is kept for the listing:
 
-  1. built in: reader `lerobot`, decoder `nvdec` (header-only entries: the engine runs them itself; their tables come with
-     F-240 / F-241);
+  1. built in: what a package on top of the core declares with `plugin_builtin` (robot/readers/ declares its readers), then the
+     core's decoder `nvdec`. Header-only entries: the declaring code runs them itself. The core names no field's format here;
   2. native shared libraries: `plugin_load(path)`, or found once a process, on the registry's first use, as `*.so` / `*.dylib` in
      the folders of OMXCORE_PLUGIN_PATH (colon-separated, absolute folders only), then `<this library's folder>/omxcore/plugins/`,
      then, in a source checkout (`<library folder>/..` holds include/omxcore_robot.h, plugins/ and a `.git`), `<checkout>/plugins/
@@ -90,6 +90,7 @@ comptime MAX_MODEL_ID = 4096
 comptime MAX_CODECS = 256
 comptime ENTRY_SYMBOL = "omx_plugin_entry"
 comptime NVDEC_CODECS = "av01,avc1,avc3,hvc1,hev1"  # what the built-in decoder decodes (F-240, F-248: listed among its facts)
+comptime NVDEC = "nvdec"                               # the core's own decoder
 comptime PATH_VAR = "OMXCORE_PLUGIN_PATH"
 
 
@@ -446,7 +447,9 @@ struct Registry(Movable):
     var refused: List[Refusal]
     var libraries: List[String]     # real paths of the libraries registered: each is read once (a refused one is read again)
     var dirs: List[String]          # the folders the scan read, in order
-    var ready: Bool                 # built-ins and the scan done
+    var ready: Bool                 # the core's built-ins and the scan done
+    var declared: Int               # entries [0, declared) came from plugin_builtin
+    var gone: List[Int]             # call mutexes of the plugins a late plugin_builtin put out: a call begun before may still hold one
     var busy: Bool                  # inside a library's dlopen / entry call (a re-entrant call is refused)
     var generation: Int             # bumped by every change: the cached report is rebuilt after one
     var report: Int                 # plugin_registry_json's C string (old ones are kept: a caller may still read them)
@@ -458,6 +461,8 @@ struct Registry(Movable):
         self.libraries = List[String]()
         self.dirs = List[String]()
         self.ready = False
+        self.declared = 0
+        self.gone = List[Int]()
         self.busy = False
         self.generation = 0
         self.report = 0
@@ -493,8 +498,8 @@ def _block() -> Int:
     return Int(_get_global["OMXCORE_PLUGIN_REGISTRY", _registry_init, _registry_keep]().value())
 
 
-def _enter() raises -> _RegP:
-    """Locks the registry, refuses a call made from inside a plugin library's load, and fills it on first use."""
+def _lock() raises -> _RegP:
+    """Locks the registry and refuses a call made from inside a plugin library's load."""
     var b = _block()
     var mutex = ptr_at[Pointer[Int, MutUntrackedOrigin]](b + 8)[]
     _ = _mutex_lock(mutex)
@@ -503,9 +508,15 @@ def _enter() raises -> _RegP:
         _ = _mutex_unlock(mutex)
         raise fail(OMX_E_PLUGIN, "the plugin registry was called from inside a plugin library while it is being loaded (its "
                    "constructor or omx_plugin_entry): refused", hint="return the entries from omx_plugin_entry instead")
+    return r
+
+
+def _enter() raises -> _RegP:
+    """`_lock`, and the registry filled on first use."""
+    var r = _lock()
     if not r[].ready:
         r[].ready = True
-        _add_builtins(r)
+        _add_nvdec(r)
         _scan(r)
     return r
 
@@ -528,17 +539,13 @@ def _builtin(kind: Int32, name: String, version: String, caps: UInt64) -> Int:
     return p
 
 
-def _add_builtins(r: _RegP):
+def _add_nvdec(r: _RegP):
     try:
-        _add(r, _check_descriptor(_builtin(KIND_READER, "lerobot", "builtin (LeRobot v3)", CAP_VIDEO_REFS | CAP_THREAD_SAFE),
-                                  "builtin", String()))
-        var nv = _check_descriptor(_builtin(KIND_DECODER, "nvdec", "builtin (NVIDIA NVDEC, av01,avc1,avc3,hvc1,hev1)", CAP_DEVICE_OUTPUT),
+        var nv = _check_descriptor(_builtin(KIND_DECODER, NVDEC, "builtin (NVIDIA NVDEC, av01,avc1,avc3,hvc1,hev1)", CAP_DEVICE_OUTPUT),
                                    "builtin", String())
         nv.codecs = _own(NVDEC_CODECS)                    # a header-only entry has no table to read it from (F-240)
         nv.json = _c_copy(_info_json(nv))
         _add(r, nv^)
-        _add(r, _check_descriptor(_builtin(KIND_READER, "mcap", "builtin (ROS 2 MCAP v0)", CAP_THREAD_SAFE),
-                                  "builtin", String()))
     except e:
         r[].refused.append(Refusal(String(), 0, String(), _reason(e)))
 
@@ -805,6 +812,42 @@ def _load(r: _RegP, path: String) raises:
 
 # ---- the public calls (each locks the registry) -----------------------------------------------------------------
 
+def plugin_builtin(kind: Int32, name: String, version: String, caps: UInt64) raises:
+    """Declares a plugin that code compiled into this program runs itself (F-310): listed as "builtin", ahead of the core's own, in the
+    order declared. Declaring it again does nothing. Declare before the registry's first use; declared later it still wins: the plugin
+    that took the name in the meantime leaves the registry then and is listed as refused (its descriptor stays valid; the other plugins
+    of its library stay)."""
+    if kind == KIND_DECODER and name == NVDEC:                  # before anything is made: the core adds it only on first use
+        raise fail(OMX_E_PLUGIN, "built-in plugin `" + name + "` is one of the core's own names")
+    var r = _lock()
+    try:
+        for i in range(r[].declared):
+            if r[].entries[i].kind == kind and r[].entries[i].name == name:
+                _leave()
+                return
+        var e = _check_descriptor(_builtin(kind, name, version, caps), "builtin", String())
+        if e.caps & CAP_THREAD_SAFE == 0:
+            e.lock = _new_mutex()
+            if e.lock == 0:
+                raise fail(OMX_E_PLUGIN, "built-in plugin `" + name + "`: out of memory")
+        for i in range(len(r[].entries)):
+            ref old = r[].entries[i]
+            if old.kind == kind and old.name == name:
+                if old.lock != 0:
+                    r[].gone.append(old.lock)
+                r[].refused.append(Refusal(_own(old.path), kind, _own(name), kind_name(kind) + " plugin `" + name + "` from " + _source_label(old) +
+                                           " is a duplicate: the name is built in: refused"))
+                _ = r[].entries.pop(i)
+                break
+        r[].entries.insert(r[].declared, e^)
+        r[].declared += 1
+        r[].generation += 1
+    except err:
+        _leave()
+        raise err^
+    _leave()
+
+
 def _check_kind(kind: Int32, any_ok: Bool, what: String) raises:
     if kind == 0 and any_ok:
         return
@@ -985,6 +1028,8 @@ def plugin_call_token_known(token: Int) raises -> Bool:
         if r[].entries[i].lock == token:
             known = True
             break
+    for i in range(len(r[].gone)):
+        known = known or r[].gone[i] == token
     _leave()
     return known
 
@@ -1048,12 +1093,12 @@ struct ReaderEntry(Copyable, Movable):
     var addr: Int           # the descriptor (const omx_reader *)
     var name: String
     var caps: UInt64
-    var table: Bool         # its size covers omx_reader's table (a header-only entry is run by a front end: the built-in lerobot)
+    var table: Bool         # its size covers omx_reader's table (a header-only entry is run by the code that declared it)
     var source: String
 
 
 def reader_entries() raises -> List[ReaderEntry]:
-    """Every registered reader in registration order (the built-in lerobot first), copied out."""
+    """Every registered reader in registration order (the built-in ones first), copied out."""
     var r = _enter()
     var out = List[ReaderEntry]()
     for i in range(len(r[].entries)):

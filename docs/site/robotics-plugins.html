@@ -41,7 +41,7 @@
     <tr><th>kind</th><th>in → out</th><th>built in</th><th>worked example</th></tr>
     <tr><td class="mono">embedder</td><td>frames (or text) → float32 rows</td><td>none: models stay outside</td><td><a href="#embedder">meancolor</a>, C, 79 lines</td></tr>
     <tr><td class="mono">decoder</td><td>packets → YUV 4:2:0 pictures</td><td><code>nvdec</code></td><td><a href="#decoder">dav1d</a>, C, AV1 on the CPU</td></tr>
-    <tr><td class="mono">reader</td><td>a source → episodes / frames / tasks</td><td><code>lerobot</code></td><td><a href="#reader">aloha_hdf5</a>, Python over h5py</td></tr>
+    <tr><td class="mono">reader</td><td>a source → episodes / frames / tasks</td><td><code>lerobot</code>, <code>mcap</code></td><td><a href="#reader">aloha_hdf5</a>, Python over h5py</td></tr>
   </table></div>
 
   <h2 id="descriptor">The descriptor</h2>

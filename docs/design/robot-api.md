@@ -405,7 +405,7 @@ There is **one registry, in the engine** (`plugins.mojo`), keyed by (kind, name)
 `decoder`. Every front end sees the same registry: Mojo and C directly, `mx` directly, Python through `omx_plugin_*`. Entries come
 from three sources, in this order of precedence (a later source with the same (kind, name) is refused with `OMX_E_PLUGIN`, listed by
 `mx robot plugins` with the reason):
-1. **built in**: reader `lerobot`, decoder `nvdec`.
+1. **built in**: readers `lerobot` and `mcap` (declared by `robot/readers/` through `plugin_builtin`, F-310), decoder `nvdec` (the core's).
 2. **native shared libraries**: `omx_plugin_load(path)`, or found lazily (on the first `find` / `count`) as `*.so` / `*.dylib` in the
    directories of `OMXCORE_PLUGIN_PATH` (colon-separated), then `<library dir>/omxcore/plugins/`, then, in a checkout,
    `plugins/*/build/`. A library exports one symbol, `const omx_plugin *const *omx_plugin_entry(int32_t host_abi, int64_t *count)`,

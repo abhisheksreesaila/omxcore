@@ -13,7 +13,7 @@ from ..dataset import Dataset
 from ...errors import fail, OMX_E_ARG
 from .lerobot import open_lerobot
 from .mcap import open_mcap, read_mcap_topic
-from .reader import open_with_plugin, pick_reader, find_reader, check_episodes_meta, check_tables
+from .reader import open_with_plugin, pick_reader, find_reader, register_readers, check_episodes_meta, check_tables
 
 
 def open_dataset(path: String, reader: String = "auto", options_json: String = "") raises -> Dataset:

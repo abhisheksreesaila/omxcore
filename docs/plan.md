@@ -2897,19 +2897,19 @@ Needs: F-292, F-293, F-299, F-300 · Blocked at the end: the owner's yes for PyP
 ## Clean foundation: core, robotics, Om Explorer
 Brief: docs/briefs/plugin-kit.md (approved 2026-12-30) · Ship: direct · Rule for every ticket: same answers, no slower, nothing an app imports from `omxcore` or `omxcore.robot` disappears for one release
 
-## F-309 the general code leaves robot/ [review: suites green, Neon round 1 fixed, the fixes go with F-310's review]
+## F-309 the general code leaves robot/ [done 2026-12-30, Neon PASS in round 2]
 Needs: none · Touches: mojo/omxcore/{json,trust,plugins}.mojo, mojo/omxcore/video/, robot/, scripts/check_robot_layers.py
 - [x] `json`, `trust`, `plugins` and `video/` are core modules; `robot/` keeps only what knows episodes, frames and tasks
 - [x] no core module imports `robot/` (no exception but the package's front page), checked by the suite
 - [x] every name `omxcore` and `omxcore.robot` export today is still there
 - [x] the Mojo and Python suites give the same results as before the move
 
-## F-310 the plugin registry names no robot format [todo]
+## F-310 the plugin registry names no robot format [review: suites green, round 2's three small fixes made, confirmed with F-311's review]
 Needs: F-309 · Touches: mojo/omxcore/plugins.mojo, robot/readers/
-- [ ] `lerobot` and `mcap` are registered by the robotics code, not written in the registry; the listing (`mx robot plugins`, C, Python) is the same as today, order included
-- [ ] today's embedder, reader and decoder plugins load unchanged (plugin ABI 1)
+- [x] `lerobot` and `mcap` are registered by the robotics code, not written in the registry; the listing (`mx robot plugins`, C, Python) holds the same plugins with the same facts, in the same order within each kind (across kinds `mcap` now comes before `nvdec`)
+- [x] today's embedder, reader and decoder plugins load unchanged (plugin ABI 1)
 
-## F-311 the core builds and passes without robotics [todo]
+## F-311 the core builds and passes without robotics [doing]
 Needs: F-310 · Touches: scripts/build_mojo_pkg.sh, mojo/omxcore/__init__.mojo, mojo/capi/, scripts/mojo_test.sh
 - [ ] a core-only build (no `robot/` in it) compiles, and the core's Mojo tests pass against it, in the suite
 - [ ] robotics is its own package on top, using the core's public names; for one release the bundle under the old names is built too

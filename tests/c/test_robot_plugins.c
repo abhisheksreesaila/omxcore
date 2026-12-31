@@ -182,10 +182,11 @@ int main(int argc, char **argv) {
     /* the counts before loading anything: the built-ins (+ any plugin a later ticket builds into plugins/<name>/build/) */
     int64_t b0 = omx_plugin_count(0), be = omx_plugin_count(OMX_PLUGIN_EMBEDDER), br = omx_plugin_count(OMX_PLUGIN_READER),
             bd = omx_plugin_count(OMX_PLUGIN_DECODER);
-    CHECK(b0 >= 2 && br >= 1 && bd >= 1 && be >= 0 && b0 == be + br + bd, "the built-ins, counted by kind");
+    CHECK(b0 >= 3 && br >= 2 && bd >= 1 && be >= 0 && b0 == be + br + bd, "the built-ins, counted by kind");
     const omx_plugin *lr = omx_plugin_find(OMX_PLUGIN_READER, "lerobot");
     const omx_plugin *nv = omx_plugin_find(OMX_PLUGIN_DECODER, "nvdec");
-    CHECK(lr != NULL && nv != NULL && lr == omx_plugin_at(0, 0) && nv == omx_plugin_at(0, 1), "lerobot and nvdec, in order");
+    CHECK(lr != NULL && nv != NULL && lr == omx_plugin_at(0, 0) && omx_plugin_find(OMX_PLUGIN_READER, "mcap") == omx_plugin_at(0, 1) &&
+          nv == omx_plugin_at(0, 2), "lerobot, mcap and nvdec, in order");
     CHECK(lr->size == (int64_t)sizeof(omx_plugin) && lr->abi == OMX_PLUGIN_ABI_VERSION && (lr->caps & OMX_CAP_VIDEO_REFS) &&
           (nv->caps & OMX_CAP_DEVICE_OUTPUT), "built-ins are header-only, with their caps");
     CHECK(has(omx_plugin_info_json(lr), "\"source\": \"builtin\"") && has(omx_plugin_info_json(nv), "\"table\": false"), "builtin info");

@@ -16,7 +16,7 @@ everything, one call gets a plugin by kind and name:
 ['decoder', 'embedder', 'reader']
 
 Where plugins come from:
-- native: the engine's built-ins (reader `lerobot`, decoder `nvdec`) and shared libraries exporting `omx_plugin_entry`,
+- native: the engine's built-ins (readers `lerobot` and `mcap`, decoder `nvdec`) and shared libraries exporting `omx_plugin_entry`,
   found in the folders of OMXCORE_PLUGIN_PATH, `<library folder>/omxcore/plugins/` and a checkout's `plugins/*/build/`
   (the C side scans them once a process, on the registry's first use), or loaded with `load_library(path)`;
 - Python: the entry point group **`omxcore.plugins`**. Each entry point loads to a factory `plugin(**options)` that returns a

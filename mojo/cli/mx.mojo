@@ -24,7 +24,7 @@ from omxcore.fdio import write_all, write_error, sync_fd, last_errno
 from omxcore.gpu_age import old_gpu_note
 from omxcore import VectorIndex, Hit, VEC_ROWS, VEC_GROUP_MAX, VEC_GROUP_MEAN, VEC_MAX_K, gpu_available, float_text, VECTOR
 from omxcore.robot import Dataset, frames_at, export, export_moments, nvdec_available, parse_json, JsonDoc
-from omxcore.robot.readers import open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
+from omxcore.robot.readers import register_readers, open_dataset as read_dataset      # F-241: --reader auto | lerobot | a native reader plugin
 from omxcore.json import J_ARR, J_OBJ, J_STR, J_NUM
 from omxcore.robot.embed import embed_into, EmbedOptions, embedder_info
 from omxcore.plugins import (plugin_find, plugin_entry, plugin_registry_json, plugin_call_begin, plugin_call_end, plugin_check, PluginEntry,
@@ -3283,6 +3283,7 @@ def cmd_robot_plugins() raises:
     if len(a.positional) > 0:
         robot_usage("mx robot plugins takes no arguments, found `" + a.positional[0] + "`", a.json)
     try:
+        register_readers()
         var doc = parse_json(c_text(plugin_registry_json()))
         var root = doc.root()
         var lists = ["plugins", "refused"]

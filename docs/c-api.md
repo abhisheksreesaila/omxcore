@@ -669,7 +669,7 @@ folder you own and keep `go-w` is what makes them mean anything.
 
 In this order of precedence (a later plugin with a kind and name already taken is refused, and listed with the reason):
 
-1. **Built in**: reader `lerobot`, decoder `nvdec`. Their descriptors are header-only (`size` 56: the engine runs them
+1. **Built in**: readers `lerobot` and `mcap` (declared by the robot code, `robot/readers/`, F-310), decoder `nvdec` (the core's). Their descriptors are header-only (`size` 56: the engine runs them
    itself; F-240 / F-241 put them behind the same tables).
 2. **Libraries**: on the registry's first use in a process (any `omx_plugin_*` call), every `*.so` / `*.dylib` in, in order,
    the folders of **`OMXCORE_PLUGIN_PATH`** (colon-separated, absolute), `<the folder of libomxcore_robot.so>/omxcore/plugins/`,

@@ -40,7 +40,7 @@ from std.os.path import isfile, isdir
 from std.sys import CompilationTarget
 from omxcore.robot.dataset import Dataset, frames_of_files, _peak_of, windows as _ds_windows
 from omxcore.robot.readers.lerobot import open_lerobot
-from omxcore.robot.readers import open_dataset, read_mcap_topic
+from omxcore.robot.readers import open_dataset, read_mcap_topic, register_readers
 from omxcore.bind import Catalog
 from omxcore.planner import PlannerOptions
 from omxcore.query import CPU, GPU, AUTO
@@ -2494,6 +2494,7 @@ def omx_plugin_register(p: Int) abi("C") -> Int32:
     if p == 0:
         return _set_error(OMX_E_ARG, "omx_plugin_register: the descriptor is NULL")
     try:
+        register_readers()
         plugin_register(p)
         return OMX_OK
     except e:
@@ -2505,6 +2506,7 @@ def omx_plugin_load(path: Int) abi("C") -> Int32:
     if path == 0:
         return _set_error(OMX_E_ARG, "omx_plugin_load: path is NULL")
     try:
+        register_readers()
         plugin_load(_c_text(path))
         return OMX_OK
     except e:
@@ -2514,6 +2516,7 @@ def omx_plugin_load(path: Int) abi("C") -> Int32:
 @export
 def omx_plugin_count(kind: Int32) abi("C") -> Int:
     try:
+        register_readers()
         return plugin_count(kind)
     except e:
         return Int(_fail(e, OMX_E_PLUGIN, "omx_plugin_count"))
@@ -2525,6 +2528,7 @@ def omx_plugin_at(kind: Int32, i: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_ARG, "omx_plugin_at: index " + String(i) + " is negative")
         return 0
     try:
+        register_readers()
         return plugin_at(kind, i)
     except e:
         _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_at")
@@ -2537,6 +2541,7 @@ def omx_plugin_find(kind: Int32, name: Int) abi("C") -> Int:
         _ = _set_error(OMX_E_ARG, "omx_plugin_find: name is NULL")
         return 0
     try:
+        register_readers()
         return plugin_find(kind, _c_text(name))
     except e:
         _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_find")
@@ -2558,6 +2563,7 @@ def omx_plugin_info_json(p: Int) abi("C") -> Int:
 @export
 def omx_plugin_registry_json() abi("C") -> Int:
     try:
+        register_readers()
         return plugin_registry_json()
     except e:
         _ = _fail(e, OMX_E_PLUGIN, "omx_plugin_registry_json")
