@@ -2,7 +2,7 @@
 
 **A small, fast SQL engine for your CPU and GPU.** Written in Mojo, about 13 MB, with no Python dependencies.
 
-On TPC-H SF10 with the data in memory, it beats DuckDB on **all 22 queries**, on an Apple M4 laptop and on a Linux PC with an RTX 3090, using the CPU or the GPU.
+With the data in memory, its GPU side answers most TPC-H queries faster than DuckDB. We're re-running the full benchmark on the current release; [see what we measured](#how-fast).
 
 [![PyPI](https://img.shields.io/pypi/v/omxcore?color=0e7c86)](https://pypi.org/project/omxcore/) [![License](https://img.shields.io/badge/license-MIT-5d6571)](https://github.com/abhisheksreesaila/omxcore/blob/main/LICENSE)
 
@@ -29,6 +29,8 @@ print(r.notes)          # what ran, and why it chose the CPU or the GPU
 ## How fast
 
 Total time for all 22 TPC-H queries at SF10 (60 million rows). Lower is better.
+
+> **These are December 2026 results from our own Mojo test program, not from the Python package.** Through Python, version 1.0.3 is slower on some queries and doesn't win all 22. We know why and are working on a fix. Then we'll run every machine again and update this table.
 
 | Machine | omxcore | DuckDB | Speedup | Queries won |
 |---|---:|---:|---:|---:|
