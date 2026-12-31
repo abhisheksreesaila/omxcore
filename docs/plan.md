@@ -2920,6 +2920,6 @@ Needs: none · Touches: mojo/omxcore/parquet.mojo
 `lerobotfleet.mojo` and `hfdataset.mojo` import `_read_footer`, `_VecState`, `_plan_columns` and others.
 - [x] public functions (`read_parquet_text`, `parquet_column_ranges`) cover both files' uses, with tests; the private names stay for one release
 
-## F-313 Om Explorer on the clean engine [doing]
+## F-313 Om Explorer on the clean engine [done 2026-12-31, Neon PASS in round 2; app branch omx-clean-engine 7aa6e261, not merged]
 Needs: F-311, F-312 · In the app's repo: Mojo 1.2 to 1.3, the new engine (it runs 10bf4b8, 2026-12-18), public names only
-- [ ] it builds, its tests pass, and it opens a robot dataset
+- [x] it builds, its robot, SQL and time tests pass on Linux, and it opens a robot dataset (not run: the Mac, the web host, the GPU half of its checks)

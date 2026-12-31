@@ -24,6 +24,6 @@ print("\n".join(bad))
 sys.exit(bool(bad))
 PY
 say $? "M3a Om Explorer uses only public engine names"
-(cd "$app" && bin=build/f313/test_robot_import && [ -x "$bin" ] && [ "$bin" -nt vendor/omxcore_robot.mojoc ] && "$bin")
+(cd "$app" && bin=build/f313/test_robot_import && [ -x "$bin" ] && [ "$bin" -nt vendor/omxcore_robot.mojoc ] && timeout 60 pixi run --manifest-path pixi.toml "$bin")  # (in the app's own environment: Flare finds its shims there)
 say $? "M3b a program of Om Explorer's, on the new packages, searches the pool and opens a robot dataset"
 exit $fail
