@@ -11,6 +11,7 @@ run (`region`, `bytes_region`, handed back as an index), the control block is on
 `u8` give a pointer to a region, valid while the run is). A function that must hand a region's address to a second function
 (such as `window_blocks`) takes the run as an argument, so the run is borrowed for that call too.
 """
+from .job import JobCtl
 from .addr import ptr_at
 from .table import SharedTable
 from .query import Program, MAGIC, cpu_code
@@ -82,30 +83,30 @@ struct KernelRun(Movable):
         self.ctl = r
 
     # -- the calls: methods, so the run is alive while the kernel reads it
-    def keyed[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool](mut self, encode: E, n_groups: Int, start: Int, stop: Int, threads: Int) -> Int:
+    def keyed[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool](mut self, encode: E, n_groups: Int, start: Int, stop: Int, threads: Int, job: JobCtl = JobCtl()) -> Int:
         """`pipeline_keyed` over rows [start, stop); the program's results are `out_vals` / `out_cnt`."""
         if self.ctl >= 0:
             self.consts[self.ctl_const] = Float64(from_bits=UInt64(Int(self.regions[self.ctl].unsafe_ptr())))
         return pipeline_keyed[E](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                  Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), n_groups,
                                  start, stop, Int(self.out_vals.unsafe_ptr()), Int(self.out_cnt.unsafe_ptr()),
-                                 threads if threads > 0 else core_count(), encode, False)
+                                 threads if threads > 0 else core_count(), encode, False, job)
 
     def hashed[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool](mut self, keyw: KW, nkw: Int, n_rows: Int, threads: Int, res: Int, runs: Bool = False,
-                                                                    having_a: Int = 0, n_having: Int = 0) -> Int:
+                                                                    having_a: Int = 0, n_having: Int = 0, job: JobCtl = JobCtl()) -> Int:
         """`hash_aggregate` (hashed groups); `res` is the region that receives the result's addresses. `runs` (F-222): the groups are runs of equal keys
         (the rows in key order); -8 when they are not."""
         return hash_aggregate[fused=False](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                            Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), nkw, n_rows,
                                            threads if threads > 0 else core_count(), self.repro, keyw, _no_front, 0,
-                                           ptr_at[LP](Int(self.regions[res].unsafe_ptr())), 0, runs, having_a, n_having)
+                                           ptr_at[LP](Int(self.regions[res].unsafe_ptr())), 0, runs, having_a, n_having, job)
 
     def table_address(self) -> Int:
         """The program's column table (valid while the run is)."""
         return Int(self.tbl.unsafe_ptr())
 
     def fused[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, FR: def(Int, Int, Int, IP, BP) -> Int](
-            mut self, encode: E, front: FR, ws_bytes: Int, keyed: Bool, n_groups: Int, start: Int, stop: Int, threads: Int) -> Int:
+            mut self, encode: E, front: FR, ws_bytes: Int, keyed: Bool, n_groups: Int, start: Int, stop: Int, threads: Int, job: JobCtl = JobCtl()) -> Int:
         """`pipeline_fused`: the program over the rows `front` lets through (a join probe: see jfront.mojo)."""
         if self.ctl >= 0:
             self.consts[self.ctl_const] = Float64(from_bits=UInt64(Int(self.regions[self.ctl].unsafe_ptr())))
@@ -113,16 +114,16 @@ struct KernelRun(Movable):
             return pipeline_fused[E, FR, True](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                                Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), n_groups,
                                                start, stop, Int(self.out_vals.unsafe_ptr()), Int(self.out_cnt.unsafe_ptr()),
-                                               threads if threads > 0 else core_count(), encode, front, ws_bytes, self.repro)
+                                               threads if threads > 0 else core_count(), encode, front, ws_bytes, self.repro, job)
         return pipeline_fused[E, FR, False](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                             Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), n_groups,
                                             start, stop, Int(self.out_vals.unsafe_ptr()), Int(self.out_cnt.unsafe_ptr()),
-                                            threads if threads > 0 else core_count(), encode, front, ws_bytes, self.repro)
+                                            threads if threads > 0 else core_count(), encode, front, ws_bytes, self.repro, job)
 
     def hashed_fused[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool, FR: def(Int, Int, Int, IP, BP) -> Int](
-            mut self, keyw: KW, front: FR, ws_bytes: Int, nkw: Int, n_rows: Int, threads: Int, res: Int) -> Int:
+            mut self, keyw: KW, front: FR, ws_bytes: Int, nkw: Int, n_rows: Int, threads: Int, res: Int, job: JobCtl = JobCtl()) -> Int:
         """`hash_aggregate` over the rows `front` lets through."""
         return hash_aggregate[fused=True](Int(self.code.unsafe_ptr()), Int(self.consts.unsafe_ptr()), Int(self.set_bytes.unsafe_ptr()),
                                           Int(self.set_meta.unsafe_ptr()), Int(self.tbl.unsafe_ptr()), 1, Int(self.dtypes.unsafe_ptr()), nkw, n_rows,
                                           threads if threads > 0 else core_count(), self.repro, keyw, front, ws_bytes,
-                                          ptr_at[LP](Int(self.regions[res].unsafe_ptr())), 0)
+                                          ptr_at[LP](Int(self.regions[res].unsafe_ptr())), 0, job=job)

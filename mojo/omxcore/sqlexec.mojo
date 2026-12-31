@@ -20,9 +20,9 @@ from std.bit import count_leading_zeros
 from .table import Table, SharedTable, Column, ColumnKind, ColumnView, INT, DECIMAL, TEXT, DATE, BOOL, FLOAT, TIMESTAMP, F32_COLUMN, VECTOR, COL_DT_I32, COL_DT_I64, COL_DT_U8, col_elem_bytes
 from .frame import NULL_EDIT, text_ranks, _radix_order
 from .job import JobCtl, STAGE_PLAN, STAGE_AGGREGATE, STAGE_FINISH      # F-175
-from .query import (Program, QueryResult, _run_cpu, _run_cpu_job, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
+from .query import (Program, QueryResult, _run_cpu, _run_cpu_chunks, _run_mat, _key_from_reg0, _make_result, _merge_partial, _identity_partial, _ScanMask, _group_mask,
                     OVERFLOW_MESSAGE, overflow_message, CPU, GPU, AUTO, MAGIC, DT_F64, OP_LOAD_CONST, OP_LOADI, OP_IADD, OP_ISUB, OP_IMUL, OP_AND, OP_OR, OP_NOT, OP_SELECT,
-                    OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, _run_metal_jit_table, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, JOB_RANGE_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
+                    OP_ISNULL, OP_IDIV, OP_IMOD, OP_IMIN, OP_IMAX, OP_ICMP, OP_AGG_ISUM, OP_AGG_MIN, OP_AGG_MAX, OP_AGG_IMIN, OP_AGG_IMAX, OP_F2I, _run_gpu, _run_gpu_pieces, _run_metal_jit_table, A_MIN, A_MAX, A_FSUM, MORSEL_ROWS, WINDOW_BYTES, SRC_WORDS, fold_float, slot_identity)
 from .metal_jit import (metal_jit_available, metal_jit_supported, metal_jit_join_supported,
                         run_metal_jit_join_agg, metal_jit_hashed_supported, run_metal_jit_hashed,
                         metal_jit_free_buf)
@@ -408,7 +408,7 @@ def _hashed_result(run: KernelRun, res_r: Int, n_slots: Int, nkw: Int) -> Partia
 
 
 def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, threads: Int, fj: Optional[ArcPointer[FusedJoin]],
-                row0: Int = 0, rows: Int = -1, runs: Bool = False, having_a: Int = 0, n_having: Int = 0) raises -> Partial:
+                row0: Int = 0, rows: Int = -1, runs: Bool = False, having_a: Int = 0, n_having: Int = 0, job: JobCtl = JobCtl()) raises -> Partial:
     """The kernel with hashed groups (hashagg_cpu.hash_aggregate): each worker numbers the key tuples of its rows in a local
     table, the partitions are merged in parallel, and the result is the groups with their key words, slots and counts."""
     var n_rows = t.rows() if rows < 0 else rows                   # F-175: rows row0 .. row0 + n_rows (a multiple of 8 from row0) of the chunk
@@ -440,13 +440,14 @@ def _run_hashed(t: SharedTable, sp: SqlProgram, mask_addr: Int, nkw: Int, thread
         def front(k: Int, i0: Int, n: Int, sel: IP, ws: BP) {imm} -> Int:
             return jf_front(fs, i0, n, sel, ws)
 
-        rc = run.hashed_fused(keyw, front, fs.ws_bytes, nkw, n_rows, threads, res_r)
+        rc = run.hashed_fused(keyw, front, fs.ws_bytes, nkw, n_rows, threads, res_r, job)
     else:
-        rc = run.hashed(keyw, nkw, n_rows, threads, res_r, runs, having_a, n_having)
+        rc = run.hashed(keyw, nkw, n_rows, threads, res_r, runs, having_a, n_having, job)
     var unordered = False
     if rc == -8:                                                  # F-222: the rows were not in key order: the groups are hashed
         unordered = True
-        rc = run.hashed(keyw, nkw, n_rows, threads, res_r)
+        rc = run.hashed(keyw, nkw, n_rows, threads, res_r, job=job.quiet())
+    job.check()                                                   # F-315: a cancelled kernel stopped part way
     if rc == -7 or rc == E_OVERFLOW:
         raise Error(overflow_message(sp.p.conv_text()))
     if rc != 0:
@@ -959,7 +960,7 @@ def _holistic_states(q: BoundQuery, groups: Int, sp: SqlProgram, dicts: DictAcce
     return HolStates(groups, specs^, ranks^, rows, sp.p.src_float.copy(), scales^)
 
 
-def _run_dense_fused(t: SharedTable, sp: SqlProgram, mask_addr: Int, threads: Int, fj: ArcPointer[FusedJoin], start: Int = 0, stop: Int = -1) raises -> QueryResult:
+def _run_dense_fused(t: SharedTable, sp: SqlProgram, mask_addr: Int, threads: Int, fj: ArcPointer[FusedJoin], start: Int = 0, stop: Int = -1, job: JobCtl = JobCtl()) raises -> QueryResult:
     """The dense / global aggregate over the rows the join's front stage lets through (the kernel call of query.mojo's `_run_cpu`, fused)."""
     ref p = sp.p
     var run = KernelRun(p, sp.set_bytes, sp.set_meta, t, mask_addr, p.groups)
@@ -971,9 +972,10 @@ def _run_dense_fused(t: SharedTable, sp: SqlProgram, mask_addr: Int, threads: In
     var rc: Int
     var end = t.rows() if stop < 0 else stop
     if p.keyed:
-        rc = run.fused(_key_from_reg0, front, fs.ws_bytes, True, p.groups, start, end, threads)
+        rc = run.fused(_key_from_reg0, front, fs.ws_bytes, True, p.groups, start, end, threads, job)
     else:
-        rc = run.fused(_no_keys, front, fs.ws_bytes, False, 1, start, end, threads)
+        rc = run.fused(_no_keys, front, fs.ws_bytes, False, 1, start, end, threads, job)
+    job.check()
     if rc == E_OVERFLOW:
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:
@@ -2946,11 +2948,7 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
           having_a: Int = 0, n_having: Int = 0) raises:
     """Runs the program over one chunk and folds its partial result into the accumulator. `job` (F-175) moves by the chunk's rows."""
     var n = chunk.rows()
-    var exact = job.active() and not sp.p.repro
-    for o in ops:
-        exact = exact and o < A_FSUM
-    var step = JOB_RANGE_ROWS // MORSEL_ROWS * MORSEL_ROWS
-    exact = exact and n > 2 * step
+    var before = job.done()
     if plan.group == G_HASHED:
         var runs = plan.runs and not fj                              # F-222 (a join's front stage may expand a row into several: not with runs)
         if (gpu.dt or gpu.metal_zero_copy) and mask_addr == 0 and not sp.p.mat and not runs and not trial:
@@ -2971,32 +2969,22 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
                 pacc.add(hgot.take(), ops, threads)
                 job.advance(n)
                 return
-        if exact:                                                    # F-175: row ranges whose groups are merged, as a scan's row groups are
-            _ensure_fj_probe_keys(fj, chunk, threads)
-            var at = 0
-            while at < n:
-                job.check()
-                var end = min(n, at + step)
-                pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, at, end - at, runs), ops, threads)
-                job.advance(end - at)
-                at = end
-            return
         if trial and n >= TWO_PHASE_MIN_ROWS:                # F-206: the first 1/32 of the rows say how many groups the whole will make (a clustered key's groups grow with the rows); when
             _ensure_fj_probe_keys(fj, chunk, threads)
             var cut = max(MORSEL_ROWS, n // 32) // 8 * 8                  # that passes the limit the pair set of the holistic path is cheaper; else the partial is kept and the rest is a second range
-            var first = _run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, cut, runs)
+            var first = _run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, cut, runs, job=job.quiet())
             var passed = 0
             for c in first.counts:
                 passed += c
             if _too_many_pairs(first.groups() * (n // cut), first.groups(), passed):
                 raise Error(TWO_PHASE_DECLINED)
             pacc.add(first^, ops, threads)
-            pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs), ops, threads)
-            job.advance(n)
+            pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, cut, n - cut, runs, job=job), ops, threads)
+            job.settle(before, n)
             return
         _ensure_fj_probe_keys(fj, chunk, threads)
-        pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs, having_a if runs else 0, n_having if runs else 0), ops, threads)
-        job.advance(n)
+        pacc.add(_run_hashed(chunk, sp, mask_addr, plan.key_words(), threads, fj, 0, -1, runs, having_a if runs else 0, n_having if runs else 0, job), ops, threads)
+        job.settle(before, n)
         return
     var r: QueryResult
     if fj:
@@ -3007,20 +2995,10 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
         if gpu_got:
             r = gpu_got.take()
             job.advance(n)
-        elif exact and not sp.p.mat:
-            _ensure_fj_probe_keys(fj, chunk, threads)
-            var at = 0
-            r = _identity_partial(sp.p.n_slots, sp.p.groups, ops)
-            while at < n:
-                job.check()
-                var end = min(n, at + step)
-                _merge_partial(r, _run_dense_fused(chunk, sp, mask_addr, threads, fj.value(), at, end), ops)
-                job.advance(end - at)
-                at = end
         else:
             _ensure_fj_probe_keys(fj, chunk, threads)
-            r = _run_dense_fused(chunk, sp, mask_addr, threads, fj.value())
-            job.advance(n)
+            r = _run_dense_fused(chunk, sp, mask_addr, threads, fj.value(), job=job)
+            job.settle(before, n)
     elif sp.p.mat:
         r = _run_mat(chunk, sp.p, mask_addr, hs, 0, 0, job)
     else:
@@ -3029,7 +3007,8 @@ def _fold(sp: SqlProgram, plan: PhysicalPlan, chunk: SharedTable, mask_addr: Int
             r = on_gpu.take()
             job.advance(n)
         else:
-            r = _run_cpu_job(chunk, sp.p, mask_addr, threads, job)          # (row ranges for a big table: a cancel is seen between them)
+            r = _run_cpu(chunk, sp.p, mask_addr, 0, -1, 0, threads, job)
+            job.settle(before, n)
     _merge_partial(dense_acc, r, ops, threads)
 
 
@@ -3302,7 +3281,7 @@ def _execute(src: SqlSource, q: BoundQuery, plan: PhysicalPlan, opts: PlannerOpt
     var batch_size = max(1, min(max_workers, min(cap_by_mem, 24)))
     var read_ahead = scan_mode and not ch.masked and (not fj or ps) and ch.n() > 1 and batch_size > 1
     var can_batch_cpu = (read_ahead and not fj and not ps and not sp.p.mat and plan.group != G_HASHED
-                         and not gpu.dt and not ch.masked and not sp.p.repro and not opts.job.active())
+                         and not gpu.dt and not ch.masked and not sp.p.repro)
     var i = ch.n() if resident_scan_done else 0
     while i < ch.n():
         opts.job.check()                                              # F-175: between chunks (a scan's row groups)

@@ -46,6 +46,7 @@ from std.memory.alloc import unsafe_alloc
 from std.memory import Pointer, bitcast
 from ._fpenv import par, par_n, start_pool
 from std.atomic import Atomic
+from ..job import JobCtl
 from std.ffi import external_call
 
 from .pipeline_cpu import Prog, _run_ops, _process_range, _worker_state, _no_front, _ibits, _iadd, _is_iext, _iext, _fill_identity, VEC, MORSEL, MAX_REGS, WS_BYTES_MASK, morsel_rows
@@ -548,13 +549,13 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                    FR: def(Int, Int, Int, IP, BP) -> Int, fused: Bool](
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int, tbl_a: Int, n_chunks: Int, dtypes_a: Int,
     nk: Int, n_rows: Int, threads: Int, repro: Bool, keyw: KW, front: FR, ws_arg: Int, res: LP,
-    rec_limit: Int, runs: Bool = False, having_a: Int = 0, n_having: Int = 0,
+    rec_limit: Int, runs: Bool = False, having_a: Int = 0, n_having: Int = 0, job: JobCtl = JobCtl(),
 ) -> Int:
     """`runs` (F-222): the rows come in key order, so a group is a run of equal keys: no hash table. Each morsel's runs are flushed to a buffer of its own,
     the morsels are then read in order (a run that crosses into the next morsel is folded into the open group) and copied side by side: the groups come
     out in key order. A key below the one before it (in a morsel, or from one morsel to the next) returns -8, and the caller answers with hashed groups.
     Return codes: 0; -1 not a program; -3 too many registers; -5 a block failed; -6 the record limit passed; -7 an integer sum passed int64; -8 (`runs`) the
-    rows are not in key order."""
+    rows are not in key order; -9 the job was cancelled (F-315)."""
     var code = _ip(code_a)
     if Int(code[0]) != 0x4d585031:
         return -1
@@ -570,6 +571,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         ovf.unsafe_free()
         return -3
     p.nl = lanes
+    p.job = job
     var A = p.n_aggs
     var rw = 3 + A + nk
     var morsels = (n_rows + MR - 1) // MR
@@ -731,7 +733,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
         while True:
             var m = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
             var lo = m * MR
-            if lo >= n_rows or Int(hs[S_OVER]) != 0 or Int(failed[0]) != 0:
+            if lo >= n_rows or Int(hs[S_OVER]) != 0 or Int(failed[0]) != 0 or p.job.cancelled():
                 break
             if repro:
                 hs[S_SEG] = Int64(m) << 20
@@ -745,6 +747,7 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
                 _flush_runs(p, hs, nk, cap, having_a, n_having)
             elif repro:
                 _flush(p, hs, nk, cap, lanes, nparts, pshift)
+            p.job.advance(min(MR, n_rows - lo))
         if not runs:
             _flush(p, hs, nk, cap, lanes, nparts, pshift)
         table.unsafe_free()
@@ -768,8 +771,10 @@ def hash_aggregate[KW: def(Int, Int, IP, Int, Bool, LP, FP, BP) -> Bool,
     for w in range(nt):
         over = over or Int(hstate[w * S_N + S_OVER]) != 0
     var rc = -5 if Int(failed[0]) != 0 else (-6 if over else 0)
+    if rc == 0 and p.job.cancelled():                    # nothing is merged: the caller raises
+        rc = -9
     if runs:
-        if Int(unsorted[0]) != 0:
+        if rc != -9 and Int(unsorted[0]) != 0:
             rc = -8
         rc = _runs_result(p, mbufs, morsels, nk, rw, nt, rc, counter, res, having_a, n_having)
         for i in range(morsels):

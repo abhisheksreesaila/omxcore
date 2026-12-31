@@ -926,7 +926,7 @@ struct Query(Movable, ViewSource):
             if prog.mat:
                 r = _run_mat(self.base, prog, mask_addr, hs, self._window_rows, self._threads, job)
             else:
-                r = _run_cpu_job(self.base, prog, mask_addr, self._threads, job)
+                r = _run_cpu(self.base, prog, mask_addr, 0, -1, 0, self._threads, job)
             r.fallback_reason = fallback^
         job.check()
         job.stage(STAGE_FINISH)
@@ -1968,7 +1968,7 @@ def resolve_program_dtypes(t: SharedTable, p: Program) -> List[Int32]:
     return dtypes^
 
 
-def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: Int = -1, ctl_addr: Int = 0, workers: Int = 0) raises -> QueryResult:
+def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: Int = -1, ctl_addr: Int = 0, workers: Int = 0, job: JobCtl = JobCtl()) raises -> QueryResult:
     """The kernel over rows [start, end) (all by default). `ctl_addr`: the control block of a holistic query
     (`_mat_hook`), whose pairs the kernel materializes while it aggregates."""
     var n = t.rows()
@@ -2002,17 +2002,18 @@ def _run_cpu(t: SharedTable, p: Program, mask_addr: Int, start: Int = 0, end: In
         rc = pipeline_keyed[type_of(_mat_hook)](Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
                                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), 1, Int(dtypes.unsafe_ptr()),
                                             p.groups, start, stop, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()),
-                                            threads, _mat_hook, p.repro)
+                                            threads, _mat_hook, p.repro, job)
     elif p.keyed:
         rc = pipeline_keyed[type_of(_key_from_reg0)](Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
                                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), 1, Int(dtypes.unsafe_ptr()),
                                             p.groups, start, stop, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()),
-                                            threads, _key_from_reg0, p.repro)
+                                            threads, _key_from_reg0, p.repro, job)
     else:
         rc = pipeline_plain(Int(code.unsafe_ptr()), Int(consts.unsafe_ptr()), Int(set_bytes.unsafe_ptr()),
                             Int(set_meta.unsafe_ptr()), Int(tbl.unsafe_ptr()), 1, Int(dtypes.unsafe_ptr()),
-                            0, 1, start, stop, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), threads, p.repro)
+                            0, 1, start, stop, Int(out_vals.unsafe_ptr()), Int(out_cnt.unsafe_ptr()), threads, p.repro, job)
     _ = code^, consts^, set_bytes^, set_meta^, tbl^, dtypes^      # the kernel read them: keep them past the call
+    job.check()                              # F-315: a cancelled kernel stopped part way
     if rc == E_OVERFLOW:
         raise Error(overflow_message(p.conv_text()))
     if rc != 0:
@@ -2112,50 +2113,6 @@ def _run_cpu_chunks(chunks: List[SharedTable], p: Program, workers: Int = 0) rai
     var r = _make_result(p, out_vals, out_cnt)
     _ = out_vals^
     return r^
-
-
-comptime JOB_RANGE_ROWS = 1 << 21        # F-175: rows a background job's plain query runs between two cancel checks
-
-
-def _run_cpu_job(t: SharedTable, p: Program, mask_addr: Int, threads: Int, job: JobCtl) raises -> QueryResult:
-    """`_run_cpu` over all rows; for a background job over a big table, in row ranges whose partial results are merged (as the
-    windows of `_run_mat` and the row groups of a scan are), so a cancel is seen between ranges and progress moves. Integer
-    sums, counts, min and max merge exactly, so the answer is the one call's. A query with a float sum or a reproducible plan
-    (`p.repro`) keeps its one call: its float64 sum has one defined order, which ranges would change. Any error from the ranges
-    (a partial total that passed int64 where the whole does not) is settled by the one call."""
-    var n = t.rows()
-    var ops = _slot_ops(p)
-    var exact = job.active() and not p.repro
-    for o in ops:
-        exact = exact and o < A_FSUM
-    var step = max(JOB_RANGE_ROWS, 8 * p.groups) // MORSEL_ROWS * MORSEL_ROWS
-    if not exact or n <= 2 * step:
-        var r = _run_cpu(t, p, mask_addr, 0, -1, 0, threads)
-        job.advance(n)
-        return r^
-    var at = 0
-    try:
-        var acc = QueryResult()
-        while at < n:
-            job.check()
-            var end = min(n, at + step)
-            var r = _run_cpu(t, p, mask_addr, at, end, 0, threads)
-            if at == 0:
-                acc = r^
-            else:
-                _merge_partial(acc, r, ops)
-            job.advance(end - at)
-            at = end
-        for i in range(len(acc.kinds)):
-            if acc.kinds[i] == A_SUM:
-                acc.sums = acc.slots[acc.slot_of[i]].copy()
-                break
-        return acc^
-    except e:
-        job.check()
-        var r = _run_cpu(t, p, mask_addr, 0, -1, 0, threads)
-        job.advance(n - at)
-        return r^
 
 
 def _make_result(p: Program, out_vals: List[Float64], out_cnt: List[Int64]) -> QueryResult:
@@ -2367,7 +2324,7 @@ def _run_mat(t: SharedTable, p: Program, mask_addr: Int, mut hs: HolStates, wind
             ctl.append(Int64(Int(sizes[s].unsafe_ptr())))
             ctl.append(Int64(hs.rank_of(s) if is_direct else 0))
             ctl.append(Int64(1 if p.src_float[s] else 0))
-        var rw = _run_cpu(t, p, mask_addr, done, end, Int(ctl.unsafe_ptr()), threads)
+        var rw = _run_cpu(t, p, mask_addr, done, end, Int(ctl.unsafe_ptr()), threads, job.quiet())
         var used_workers = min(Int(counter[0]), workers)
         for s in range(p.n_src):
             if direct[s] >= 0:
