@@ -1,0 +1,492 @@
+=== Q02 asked=cpu ran=cpu 13.4 ms
+
+    Steps (they ran first, to learn the columns the query reads)
+      outer tables read by a subquery: __t2 (6,351 rows, 9 columns, 5 ms)
+      correlated scalar subquery: __d1 (4,667 keys), a join (cut to the keys of the 6,351 outer rows), 6 ms
+    Query
+      Logical plan
+        Limit 100
+          Sort s_acctbal DESC, n_name, s_name, p_partkey
+            Project s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment
+              Filter ps_supplycost = (__d1.__v + 0)
+                Join (inner) on __t2.p_partkey = __d1.__k0
+                  Scan __t2
+                  Scan __d1
+      Physical plan
+        join: inner on p_partkey = __k0: 6,351 rows of __t2 and 4,667 rows of __d1 after their filters (__t2 read in place) (__d1 read in place)
+        join build side: __d1 (4,667 rows, the smaller side): hash table (1 partitions), unique keys
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.04 ms
+        join path: fused: 6,351 probe rows look their partner up in blocks of 1,024 and 2 build-side columns are gathered into per-worker scratch (no joined row is written)
+        source: join (table), 6,351 rows
+        sink: rows (the kernel's block hook writes the selected rows; text keeps its words)
+        order: top-100 by per-worker heaps in the hook (6,351 rows, 100 wanted)
+        columns read: s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment, ps_supplycost, __v (10 of 11)
+        kernel: 20 instructions a row, 4 computed values, 4 plain columns gathered
+        ran: table join: 1 chunk of 0 rows
+        rows: the best 100 of 6,351 rows kept in per-worker heaps, 4 keys
+        time: kernel and merge 0.13 ms, output 0.03 ms
+        device: CPU (device CPU was asked for)
+      Actual
+        join (inner): 6,351 rows of __t2 and 4,667 rows of __d1 after their filters: sides 0.0 ms, keys 0.0 ms, build on 4,667 rows 0.04 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.04 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel and merge 0.13 ms, output 0.03 ms
+        result: 100 rows in 0.78 ms
+=== Q11 asked=cpu ran=cpu 13.8 ms
+
+    Steps (they ran first, to learn the columns the query reads)
+      scalar subquery: 1 row, a constant, 4 ms
+    Query
+      Logical plan
+        Sort value DESC
+          Project ps_partkey, sum(ps_supplycost * ps_availqty)
+            Filter (HAVING) sum(ps_supplycost * ps_availqty) > 81029137.652468000000
+              Aggregate keys=[ps_partkey] aggs=[sum(ps_supplycost * ps_availqty)]
+                Join (inner) on supplier.s_nationkey = nation.n_nationkey
+                  Join (inner) on partsupp.ps_suppkey = supplier.s_suppkey
+                    Scan partsupp
+                    Scan supplier
+                  Filter n_name = 'GERMANY'
+                    Scan nation
+      Physical plan
+        statistics: partsupp.ps_suppkey has 99,454 distinct values in 8,000,000 rows, supplier.s_suppkey 100,000 in 100,000
+        statistics: supplier.s_nationkey has 25 distinct values in 100,000 rows, nation.n_nationkey 1 in 1
+        join order: supplier > nation > partsupp (greedy from every start table, cost 8,433,758, the written order costs 24,520,002)
+        join start: supplier (100,000 of 100,000 rows after its filter)
+        join 1: supplier (100,000 rows) with nation (1 of 25 rows): hash table on nation, the smaller side; estimated 4,000 rows, cost 104,002
+        join 2: supplier + nation (4,000 rows) with partsupp (8,000,000 of 8,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 321,756 rows, cost 8,329,756
+        join step 1: 100,000 rows with 1 rows of nation on 1 key (one key (the column itself)), hash table on 1 rows: direct array, unique keys, 4,049 rows out (estimated 4,000), 0.11 ms
+        last join: the rows joined so far (4,049) with partsupp (8,000,000 rows), estimated 321,756 rows out
+        join: inner on s_suppkey = ps_suppkey: 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters (rows joined so far read in place) (last table read in place)
+        join build side: rows joined so far (4,049 rows, forced by the options): presence bitmap: 4049 keys in 99955 values, one bit each (no hash table)
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+        join path: fused: 8,000,000 probe rows look their partner up in blocks of 1,024 and 1 build-side column is gathered into per-worker scratch (no joined row is written)
+        source: join (table), 8,000,000 rows
+        group: hashed on 1 key word: the domain of 2,000,000 slots is sparse for 321,756 rows (the join's estimate, of 8,000,000 probe rows)
+        columns read: ps_partkey, ps_availqty, ps_supplycost (3 of 5)
+        kernel: 7 instructions a row (1 slot)
+        ran: table join: 1 chunk of 0 rows
+        having: 0 of 304,774 groups kept (decided on the groups' partial slots, only the survivors' columns built)
+        order: sorted 0 groups by 1 key (stable radix passes)
+        having: 0 of 0 groups kept
+        finish: groups 0.56 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.04 ms
+        time: kernel 7.39 ms, holistic states 0.0 ms, finish 0.61 ms
+        device: CPU (device CPU was asked for)
+      Actual
+        scan partsupp: 8,000,000 rows, 8,000,000 after no filter (4 columns kept), 0.0 ms
+        scan supplier: 100,000 rows, 100,000 after no filter (2 columns kept), 0.0 ms
+        scan nation: 25 rows, 1 after its filter (1 columns kept), 0.02 ms
+        distinct counts of the join columns: 0.0 ms
+        join step 1 (nation): 100,000 x 1 -> 4,049 rows (estimated 4,000), build 1 rows, 0.12 ms
+        join (inner): 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters: sides 0.0 ms, keys 0.0 ms, build on 4,049 rows 0.02 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel 7.39 ms, holistic states 0.0 ms, finish 0.61 ms
+        result: 0 rows in 9.6 ms
+=== Q21 asked=cpu ran=cpu 196.1 ms
+
+    Steps (they ran first, to learn the columns the query reads)
+      outer tables read by a subquery: __t3 (734,523 rows, 3 columns, 58 ms)
+      subquery EXISTS: __d1 (698,530 keys with their min and max), a join (cut to the keys of the 734,523 outer rows), 57 ms
+      subquery step 1: __t4 (707,593 rows, 9 ms)
+      subquery NOT EXISTS: __d2 (671,600 keys with their min and max), a left join (cut to the keys of the 707,593 outer rows), 62 ms
+    Query
+      Logical plan
+        Limit 100
+          Sort numwait DESC, s_name
+            Project s_name, count(*)
+              Aggregate keys=[s_name] aggs=[count_star()]
+                Filter ((__d2.__lo <> l_suppkey) OR (__d2.__hi <> l_suppkey)) IS NOT TRUE
+                  Join (left) on __t4.l_orderkey = __d2.__k0
+                    Scan __t4
+                    Scan __d2
+      Physical plan
+        join: left on l_orderkey = __k0: 707,593 rows of __t4 and 671,600 rows of __d2 after their filters (__t4 read in place) (__d2 read in place)
+        join build side: __d2 (671,600 rows, the right side: a left join builds on it): hash table (128 partitions), unique keys
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 2.6 ms
+        join path: fused: 707,593 probe rows look their partner up in blocks of 1,024 and 3 build-side columns are gathered into per-worker scratch (no joined row is written) (a row without a partner stays: its build-side columns are NULL)
+        source: join (table), 707,593 rows
+        group: dense, 1 key s_name 4010 = 4,010 slots: the domain of 4,010 slots is small
+        columns read: s_name, l_suppkey, __lo, __hi (4 of 6)
+        kernel: 25 instructions a row (1 slot)
+        ran: table join: 1 chunk of 0 rows
+        order: top 100 found on the groups' partial slots, 166 of 4,009 groups kept
+        order: sorted 166 groups by 2 keys (stable radix passes)
+        finish: groups 0.02 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.1 ms
+        time: kernel 4.8 ms, holistic states 0.0 ms, finish 0.13 ms
+        device: CPU (device CPU was asked for)
+      Actual
+        join (left): 707,593 rows of __t4 and 671,600 rows of __d2 after their filters: sides 0.0 ms, keys 0.0 ms, build on 671,600 rows 2.6 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 2.6 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel 4.8 ms, holistic states 0.0 ms, finish 0.13 ms
+        result: 100 rows in 7.7 ms
+=== Q02 asked=auto ran=cpu 13.7 ms
+join: inner on p_partkey = __k0: 6,351 rows of __t2 and 4,667 rows of __d1 after their filters (__t2 read in place) (__d1 read in place)
+join build side: __d1 (4,667 rows, the smaller side): hash table (1 partitions), unique keys
+join keys: one key (the column itself)
+join time: sides 0.0 ms, keys 0.0 ms, build 0.04 ms
+join path: fused: 6,351 probe rows look their partner up in blocks of 1,024 and 2 build-side columns are gathered into per-worker scratch (no joined row is written)
+source: join (table), 6,351 rows
+sink: rows (the kernel's block hook writes the selected rows; text keeps its words)
+order: top-100 by per-worker heaps in the hook (6,351 rows, 100 wanted)
+columns read: s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment, ps_supplycost, __v (10 of 11)
+kernel: 20 instructions a row, 4 computed values, 4 plain columns gathered
+ran: table join: 1 chunk of 0 rows
+rows: the best 100 of 6,351 rows kept in per-worker heaps, 4 keys
+time: kernel and merge 0.13 ms, output 0.04 ms
+device: CPU (AUTO: a query without aggregates runs on the CPU)
+step: outer tables read by a subquery: __t2 (6,351 rows, 9 columns, 6 ms)
+step: correlated scalar subquery: __d1 (4,667 keys), a join (cut to the keys of the 6,351 outer rows), 6 ms
+    Steps (they ran first, to learn the columns the query reads)
+      outer tables read by a subquery: __t2 (6,351 rows, 9 columns, 6 ms)
+      correlated scalar subquery: __d1 (4,667 keys), a join (cut to the keys of the 6,351 outer rows), 8 ms
+    Query
+      Logical plan
+        Limit 100
+          Sort s_acctbal DESC, n_name, s_name, p_partkey
+            Project s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment
+              Filter ps_supplycost = (__d1.__v + 0)
+                Join (inner) on __t2.p_partkey = __d1.__k0
+                  Scan __t2
+                  Scan __d1
+      Physical plan
+        join: inner on p_partkey = __k0: 6,351 rows of __t2 and 4,667 rows of __d1 after their filters (__t2 read in place) (__d1 read in place)
+        join build side: __d1 (4,667 rows, the smaller side): hash table (1 partitions), unique keys
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.03 ms
+        join path: fused: 6,351 probe rows look their partner up in blocks of 1,024 and 2 build-side columns are gathered into per-worker scratch (no joined row is written)
+        source: join (table), 6,351 rows
+        sink: rows (the kernel's block hook writes the selected rows; text keeps its words)
+        order: top-100 by per-worker heaps in the hook (6,351 rows, 100 wanted)
+        columns read: s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment, ps_supplycost, __v (10 of 11)
+        kernel: 20 instructions a row, 4 computed values, 4 plain columns gathered
+        ran: table join: 1 chunk of 0 rows
+        rows: the best 100 of 6,351 rows kept in per-worker heaps, 4 keys
+        time: kernel and merge 0.18 ms, output 0.04 ms
+        device: CPU (AUTO: a query without aggregates runs on the CPU)
+      Actual
+        join (inner): 6,351 rows of __t2 and 4,667 rows of __d1 after their filters: sides 0.0 ms, keys 0.0 ms, build on 4,667 rows 0.03 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.03 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel and merge 0.18 ms, output 0.04 ms
+        result: 100 rows in 0.85 ms
+=== Q11 asked=auto ran=gpu 14.8 ms
+statistics: partsupp.ps_suppkey has 99,454 distinct values in 8,000,000 rows, supplier.s_suppkey 100,000 in 100,000
+statistics: supplier.s_nationkey has 25 distinct values in 100,000 rows, nation.n_nationkey 1 in 1
+join order: supplier > nation > partsupp (greedy from every start table, cost 8,433,758, the written order costs 24,520,002)
+join start: supplier (100,000 of 100,000 rows after its filter)
+join 1: supplier (100,000 rows) with nation (1 of 25 rows): hash table on nation, the smaller side; estimated 4,000 rows, cost 104,002
+join 2: supplier + nation (4,000 rows) with partsupp (8,000,000 of 8,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 321,756 rows, cost 8,329,756
+join step 1: 100,000 rows with 1 rows of nation on 1 key (one key (the column itself)), hash table on 1 rows: direct array, unique keys, 4,049 rows out (estimated 4,000), 0.18 ms
+last join: the rows joined so far (4,049) with partsupp (8,000,000 rows), estimated 321,756 rows out
+join: inner on s_suppkey = ps_suppkey: 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters (rows joined so far read in place) (last table read in place)
+join build side: rows joined so far (4,049 rows, forced by the options): presence bitmap: 4049 keys in 99955 values, one bit each (no hash table)
+join keys: one key (the column itself)
+join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+join path: fused: 8,000,000 probe rows look their partner up in blocks of 1,024 and 1 build-side column is gathered into per-worker scratch (no joined row is written)
+source: join (table), 8,000,000 rows
+group: hashed on 1 key word: the domain of 2,000,000 slots is sparse for 321,756 rows (the join's estimate, of 8,000,000 probe rows)
+columns read: ps_partkey, ps_availqty, ps_supplycost (3 of 5)
+kernel: 7 instructions a row (1 slot)
+ran: table join: 1 chunk of 0 rows
+having: 0 of 304,774 groups kept (decided on the groups' partial slots, only the survivors' columns built)
+order: sorted 0 groups by 1 key (stable radix passes)
+having: 0 of 0 groups kept
+finish: groups 0.54 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.02 ms
+time: kernel 11.33 ms, holistic states 0.0 ms, finish 0.57 ms
+device: GPU (AUTO, the attached DeviceTable); 1 earlier step ran on the GPU
+step: scalar subquery: 1 row, a constant, 2 ms
+    Steps (they ran first, to learn the columns the query reads)
+      scalar subquery: 1 row, a constant, 1 ms
+    Query
+      Logical plan
+        Sort value DESC
+          Project ps_partkey, sum(ps_supplycost * ps_availqty)
+            Filter (HAVING) sum(ps_supplycost * ps_availqty) > 81029137.652468000000
+              Aggregate keys=[ps_partkey] aggs=[sum(ps_supplycost * ps_availqty)]
+                Join (inner) on supplier.s_nationkey = nation.n_nationkey
+                  Join (inner) on partsupp.ps_suppkey = supplier.s_suppkey
+                    Scan partsupp
+                    Scan supplier
+                  Filter n_name = 'GERMANY'
+                    Scan nation
+      Physical plan
+        statistics: partsupp.ps_suppkey has 99,454 distinct values in 8,000,000 rows, supplier.s_suppkey 100,000 in 100,000
+        statistics: supplier.s_nationkey has 25 distinct values in 100,000 rows, nation.n_nationkey 1 in 1
+        join order: supplier > nation > partsupp (greedy from every start table, cost 8,433,758, the written order costs 24,520,002)
+        join start: supplier (100,000 of 100,000 rows after its filter)
+        join 1: supplier (100,000 rows) with nation (1 of 25 rows): hash table on nation, the smaller side; estimated 4,000 rows, cost 104,002
+        join 2: supplier + nation (4,000 rows) with partsupp (8,000,000 of 8,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 321,756 rows, cost 8,329,756
+        join step 1: 100,000 rows with 1 rows of nation on 1 key (one key (the column itself)), hash table on 1 rows: direct array, unique keys, 4,049 rows out (estimated 4,000), 0.14 ms
+        last join: the rows joined so far (4,049) with partsupp (8,000,000 rows), estimated 321,756 rows out
+        join: inner on s_suppkey = ps_suppkey: 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters (rows joined so far read in place) (last table read in place)
+        join build side: rows joined so far (4,049 rows, forced by the options): presence bitmap: 4049 keys in 99955 values, one bit each (no hash table)
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+        join path: fused: 8,000,000 probe rows look their partner up in blocks of 1,024 and 1 build-side column is gathered into per-worker scratch (no joined row is written)
+        source: join (table), 8,000,000 rows
+        group: hashed on 1 key word: the domain of 2,000,000 slots is sparse for 321,756 rows (the join's estimate, of 8,000,000 probe rows)
+        columns read: ps_partkey, ps_availqty, ps_supplycost (3 of 5)
+        kernel: 7 instructions a row (1 slot)
+        ran: table join: 1 chunk of 0 rows
+        having: 0 of 304,774 groups kept (decided on the groups' partial slots, only the survivors' columns built)
+        order: sorted 0 groups by 1 key (stable radix passes)
+        having: 0 of 0 groups kept
+        finish: groups 0.52 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.02 ms
+        time: kernel 10.8 ms, holistic states 0.0 ms, finish 0.55 ms
+        device: GPU (AUTO, the attached DeviceTable)
+      Actual
+        scan partsupp: 8,000,000 rows, 8,000,000 after no filter (4 columns kept), 0.0 ms
+        scan supplier: 100,000 rows, 100,000 after no filter (2 columns kept), 0.0 ms
+        scan nation: 25 rows, 1 after its filter (1 columns kept), 0.02 ms
+        distinct counts of the join columns: 0.0 ms
+        join step 1 (nation): 100,000 x 1 -> 4,049 rows (estimated 4,000), build 1 rows, 0.15 ms
+        join (inner): 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters: sides 0.0 ms, keys 0.0 ms, build on 4,049 rows 0.02 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel 10.8 ms, holistic states 0.0 ms, finish 0.55 ms
+        result: 0 rows in 13.07 ms
+=== Q21 asked=auto ran=cpu 155.9 ms
+join: left on l_orderkey = __k0: 707,593 rows of __t4 and 671,600 rows of __d2 after their filters (__t4 read in place) (__d2 read in place)
+join build side: __d2 (671,600 rows, the right side: a left join builds on it): hash table (128 partitions), unique keys
+join keys: one key (the column itself)
+join time: sides 0.0 ms, keys 0.0 ms, build 2.53 ms
+join path: fused: 707,593 probe rows look their partner up in blocks of 1,024 and 3 build-side columns are gathered into per-worker scratch (no joined row is written) (a row without a partner stays: its build-side columns are NULL)
+source: join (table), 707,593 rows
+group: dense, 1 key s_name 4010 = 4,010 slots: the domain of 4,010 slots is small
+columns read: s_name, l_suppkey, __lo, __hi (4 of 6)
+kernel: 25 instructions a row (1 slot)
+ran: table join: 1 chunk of 0 rows
+order: top 100 found on the groups' partial slots, 166 of 4,009 groups kept
+order: sorted 166 groups by 2 keys (stable radix passes)
+finish: groups 0.02 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.08 ms
+time: kernel 5.78 ms, holistic states 0.0 ms, finish 0.11 ms
+device: CPU (AUTO: Metal JIT join declined (code -2)); 2 earlier steps ran on the GPU
+step: outer tables read by a subquery: __t3 (734,523 rows, 3 columns, 59 ms)
+step: subquery EXISTS: __d1 (698,530 keys with their min and max), a join (cut to the keys of the 734,523 outer rows), 38 ms
+step: subquery step 1: __t4 (707,593 rows, 10 ms)
+step: subquery NOT EXISTS: __d2 (671,600 keys with their min and max), a left join (cut to the keys of the 707,593 outer rows), 37 ms
+    Steps (they ran first, to learn the columns the query reads)
+      outer tables read by a subquery: __t3 (734,523 rows, 3 columns, 58 ms)
+      subquery EXISTS: __d1 (698,530 keys with their min and max), a join (cut to the keys of the 734,523 outer rows), 37 ms
+      subquery step 1: __t4 (707,593 rows, 9 ms)
+      subquery NOT EXISTS: __d2 (671,600 keys with their min and max), a left join (cut to the keys of the 707,593 outer rows), 38 ms
+    Query
+      Logical plan
+        Limit 100
+          Sort numwait DESC, s_name
+            Project s_name, count(*)
+              Aggregate keys=[s_name] aggs=[count_star()]
+                Filter ((__d2.__lo <> l_suppkey) OR (__d2.__hi <> l_suppkey)) IS NOT TRUE
+                  Join (left) on __t4.l_orderkey = __d2.__k0
+                    Scan __t4
+                    Scan __d2
+      Physical plan
+        join: left on l_orderkey = __k0: 707,593 rows of __t4 and 671,600 rows of __d2 after their filters (__t4 read in place) (__d2 read in place)
+        join build side: __d2 (671,600 rows, the right side: a left join builds on it): hash table (128 partitions), unique keys
+        join keys: one key (the column itself)
+        join time: sides 0.01 ms, keys 0.0 ms, build 2.51 ms
+        join path: fused: 707,593 probe rows look their partner up in blocks of 1,024 and 3 build-side columns are gathered into per-worker scratch (no joined row is written) (a row without a partner stays: its build-side columns are NULL)
+        source: join (table), 707,593 rows
+        group: dense, 1 key s_name 4010 = 4,010 slots: the domain of 4,010 slots is small
+        columns read: s_name, l_suppkey, __lo, __hi (4 of 6)
+        kernel: 25 instructions a row (1 slot)
+        ran: table join: 1 chunk of 0 rows
+        order: top 100 found on the groups' partial slots, 166 of 4,009 groups kept
+        order: sorted 166 groups by 2 keys (stable radix passes)
+        finish: groups 0.02 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.08 ms
+        time: kernel 5.38 ms, holistic states 0.0 ms, finish 0.11 ms
+        device: CPU (AUTO: Metal JIT join declined (code -2))
+      Actual
+        join (left): 707,593 rows of __t4 and 671,600 rows of __d2 after their filters: sides 0.01 ms, keys 0.0 ms, build on 671,600 rows 2.51 ms
+        join time: sides 0.01 ms, keys 0.0 ms, build 2.51 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel 5.38 ms, holistic states 0.0 ms, finish 0.11 ms
+        result: 100 rows in 8.15 ms
+=== Q02 asked=gpu ran=cpu 13.4 ms
+join: inner on p_partkey = __k0: 6,351 rows of __t2 and 4,667 rows of __d1 after their filters (__t2 read in place) (__d1 read in place)
+join build side: __d1 (4,667 rows, the smaller side): hash table (1 partitions), unique keys
+join keys: one key (the column itself)
+join time: sides 0.0 ms, keys 0.0 ms, build 0.03 ms
+join path: fused: 6,351 probe rows look their partner up in blocks of 1,024 and 2 build-side columns are gathered into per-worker scratch (no joined row is written)
+source: join (table), 6,351 rows
+sink: rows (the kernel's block hook writes the selected rows; text keeps its words)
+order: top-100 by per-worker heaps in the hook (6,351 rows, 100 wanted)
+columns read: s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment, ps_supplycost, __v (10 of 11)
+kernel: 20 instructions a row, 4 computed values, 4 plain columns gathered
+ran: table join: 1 chunk of 0 rows
+rows: the best 100 of 6,351 rows kept in per-worker heaps, 4 keys
+time: kernel and merge 0.13 ms, output 0.04 ms
+device: CPU (GPU asked for; a query without aggregates runs on the CPU)
+step: outer tables read by a subquery: __t2 (6,351 rows, 9 columns, 5 ms)
+step: correlated scalar subquery: __d1 (4,667 keys), a join (cut to the keys of the 6,351 outer rows), 6 ms
+    Steps (they ran first, to learn the columns the query reads)
+      outer tables read by a subquery: __t2 (6,351 rows, 9 columns, 5 ms)
+      correlated scalar subquery: __d1 (4,667 keys), a join (cut to the keys of the 6,351 outer rows), 6 ms
+    Query
+      Logical plan
+        Limit 100
+          Sort s_acctbal DESC, n_name, s_name, p_partkey
+            Project s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment
+              Filter ps_supplycost = (__d1.__v + 0)
+                Join (inner) on __t2.p_partkey = __d1.__k0
+                  Scan __t2
+                  Scan __d1
+      Physical plan
+        join: inner on p_partkey = __k0: 6,351 rows of __t2 and 4,667 rows of __d1 after their filters (__t2 read in place) (__d1 read in place)
+        join build side: __d1 (4,667 rows, the smaller side): hash table (1 partitions), unique keys
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.03 ms
+        join path: fused: 6,351 probe rows look their partner up in blocks of 1,024 and 2 build-side columns are gathered into per-worker scratch (no joined row is written)
+        source: join (table), 6,351 rows
+        sink: rows (the kernel's block hook writes the selected rows; text keeps its words)
+        order: top-100 by per-worker heaps in the hook (6,351 rows, 100 wanted)
+        columns read: s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment, ps_supplycost, __v (10 of 11)
+        kernel: 20 instructions a row, 4 computed values, 4 plain columns gathered
+        ran: table join: 1 chunk of 0 rows
+        rows: the best 100 of 6,351 rows kept in per-worker heaps, 4 keys
+        time: kernel and merge 0.13 ms, output 0.04 ms
+        device: CPU (GPU asked for; a query without aggregates runs on the CPU)
+      Actual
+        join (inner): 6,351 rows of __t2 and 4,667 rows of __d1 after their filters: sides 0.0 ms, keys 0.0 ms, build on 4,667 rows 0.03 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.03 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel and merge 0.13 ms, output 0.04 ms
+        result: 100 rows in 0.78 ms
+=== Q11 asked=gpu ran=gpu 12.7 ms
+statistics: partsupp.ps_suppkey has 99,454 distinct values in 8,000,000 rows, supplier.s_suppkey 100,000 in 100,000
+statistics: supplier.s_nationkey has 25 distinct values in 100,000 rows, nation.n_nationkey 1 in 1
+join order: supplier > nation > partsupp (greedy from every start table, cost 8,433,758, the written order costs 24,520,002)
+join start: supplier (100,000 of 100,000 rows after its filter)
+join 1: supplier (100,000 rows) with nation (1 of 25 rows): hash table on nation, the smaller side; estimated 4,000 rows, cost 104,002
+join 2: supplier + nation (4,000 rows) with partsupp (8,000,000 of 8,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 321,756 rows, cost 8,329,756
+join step 1: 100,000 rows with 1 rows of nation on 1 key (one key (the column itself)), hash table on 1 rows: direct array, unique keys, 4,049 rows out (estimated 4,000), 0.14 ms
+last join: the rows joined so far (4,049) with partsupp (8,000,000 rows), estimated 321,756 rows out
+join: inner on s_suppkey = ps_suppkey: 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters (rows joined so far read in place) (last table read in place)
+join build side: rows joined so far (4,049 rows, forced by the options): presence bitmap: 4049 keys in 99955 values, one bit each (no hash table)
+join keys: one key (the column itself)
+join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+join path: fused: 8,000,000 probe rows look their partner up in blocks of 1,024 and 1 build-side column is gathered into per-worker scratch (no joined row is written)
+source: join (table), 8,000,000 rows
+group: hashed on 1 key word: the domain of 2,000,000 slots is sparse for 321,756 rows (the join's estimate, of 8,000,000 probe rows)
+columns read: ps_partkey, ps_availqty, ps_supplycost (3 of 5)
+kernel: 7 instructions a row (1 slot)
+ran: table join: 1 chunk of 0 rows
+having: 0 of 304,774 groups kept (decided on the groups' partial slots, only the survivors' columns built)
+order: sorted 0 groups by 1 key (stable radix passes)
+having: 0 of 0 groups kept
+finish: groups 0.48 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.02 ms
+time: kernel 8.75 ms, holistic states 0.0 ms, finish 0.5 ms
+device: GPU (GPU asked for, the attached DeviceTable); 1 earlier step ran on the GPU
+step: scalar subquery: 1 row, a constant, 1 ms
+    Steps (they ran first, to learn the columns the query reads)
+      scalar subquery: 1 row, a constant, 2 ms
+    Query
+      Logical plan
+        Sort value DESC
+          Project ps_partkey, sum(ps_supplycost * ps_availqty)
+            Filter (HAVING) sum(ps_supplycost * ps_availqty) > 81029137.652468000000
+              Aggregate keys=[ps_partkey] aggs=[sum(ps_supplycost * ps_availqty)]
+                Join (inner) on supplier.s_nationkey = nation.n_nationkey
+                  Join (inner) on partsupp.ps_suppkey = supplier.s_suppkey
+                    Scan partsupp
+                    Scan supplier
+                  Filter n_name = 'GERMANY'
+                    Scan nation
+      Physical plan
+        statistics: partsupp.ps_suppkey has 99,454 distinct values in 8,000,000 rows, supplier.s_suppkey 100,000 in 100,000
+        statistics: supplier.s_nationkey has 25 distinct values in 100,000 rows, nation.n_nationkey 1 in 1
+        join order: supplier > nation > partsupp (greedy from every start table, cost 8,433,758, the written order costs 24,520,002)
+        join start: supplier (100,000 of 100,000 rows after its filter)
+        join 1: supplier (100,000 rows) with nation (1 of 25 rows): hash table on nation, the smaller side; estimated 4,000 rows, cost 104,002
+        join 2: supplier + nation (4,000 rows) with partsupp (8,000,000 of 8,000,000 rows): hash table on the rows joined so far, the smaller side; estimated 321,756 rows, cost 8,329,756
+        join step 1: 100,000 rows with 1 rows of nation on 1 key (one key (the column itself)), hash table on 1 rows: direct array, unique keys, 4,049 rows out (estimated 4,000), 0.14 ms
+        last join: the rows joined so far (4,049) with partsupp (8,000,000 rows), estimated 321,756 rows out
+        join: inner on s_suppkey = ps_suppkey: 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters (rows joined so far read in place) (last table read in place)
+        join build side: rows joined so far (4,049 rows, forced by the options): presence bitmap: 4049 keys in 99955 values, one bit each (no hash table)
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+        join path: fused: 8,000,000 probe rows look their partner up in blocks of 1,024 and 1 build-side column is gathered into per-worker scratch (no joined row is written)
+        source: join (table), 8,000,000 rows
+        group: hashed on 1 key word: the domain of 2,000,000 slots is sparse for 321,756 rows (the join's estimate, of 8,000,000 probe rows)
+        columns read: ps_partkey, ps_availqty, ps_supplycost (3 of 5)
+        kernel: 7 instructions a row (1 slot)
+        ran: table join: 1 chunk of 0 rows
+        having: 0 of 304,774 groups kept (decided on the groups' partial slots, only the survivors' columns built)
+        order: sorted 0 groups by 1 key (stable radix passes)
+        having: 0 of 0 groups kept
+        finish: groups 0.47 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.02 ms
+        time: kernel 9.38 ms, holistic states 0.0 ms, finish 0.5 ms
+        device: GPU (GPU asked for, the attached DeviceTable)
+      Actual
+        scan partsupp: 8,000,000 rows, 8,000,000 after no filter (4 columns kept), 0.0 ms
+        scan supplier: 100,000 rows, 100,000 after no filter (2 columns kept), 0.0 ms
+        scan nation: 25 rows, 1 after its filter (1 columns kept), 0.02 ms
+        distinct counts of the join columns: 0.0 ms
+        join step 1 (nation): 100,000 x 1 -> 4,049 rows (estimated 4,000), build 1 rows, 0.15 ms
+        join (inner): 4,049 rows of rows joined so far and 8,000,000 rows of last table after their filters: sides 0.0 ms, keys 0.0 ms, build on 4,049 rows 0.02 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 0.02 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel 9.38 ms, holistic states 0.0 ms, finish 0.5 ms
+        result: 0 rows in 11.5 ms
+=== Q21 asked=gpu ran=cpu 153.1 ms
+join: left on l_orderkey = __k0: 707,593 rows of __t4 and 671,600 rows of __d2 after their filters (__t4 read in place) (__d2 read in place)
+join build side: __d2 (671,600 rows, the right side: a left join builds on it): hash table (128 partitions), unique keys
+join keys: one key (the column itself)
+join time: sides 0.0 ms, keys 0.0 ms, build 2.65 ms
+join path: fused: 707,593 probe rows look their partner up in blocks of 1,024 and 3 build-side columns are gathered into per-worker scratch (no joined row is written) (a row without a partner stays: its build-side columns are NULL)
+source: join (table), 707,593 rows
+group: dense, 1 key s_name 4010 = 4,010 slots: the domain of 4,010 slots is small
+columns read: s_name, l_suppkey, __lo, __hi (4 of 6)
+kernel: 25 instructions a row (1 slot)
+ran: table join: 1 chunk of 0 rows
+order: top 100 found on the groups' partial slots, 166 of 4,009 groups kept
+order: sorted 166 groups by 2 keys (stable radix passes)
+finish: groups 0.02 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.08 ms
+time: kernel 5.19 ms, holistic states 0.0 ms, finish 0.11 ms
+device: CPU (GPU asked for; Metal JIT join declined (code -2)); 2 earlier steps ran on the GPU
+step: outer tables read by a subquery: __t3 (734,523 rows, 3 columns, 59 ms)
+step: subquery EXISTS: __d1 (698,530 keys with their min and max), a join (cut to the keys of the 734,523 outer rows), 39 ms
+step: subquery step 1: __t4 (707,593 rows, 9 ms)
+step: subquery NOT EXISTS: __d2 (671,600 keys with their min and max), a left join (cut to the keys of the 707,593 outer rows), 39 ms
+    Steps (they ran first, to learn the columns the query reads)
+      outer tables read by a subquery: __t3 (734,523 rows, 3 columns, 60 ms)
+      subquery EXISTS: __d1 (698,530 keys with their min and max), a join (cut to the keys of the 734,523 outer rows), 38 ms
+      subquery step 1: __t4 (707,593 rows, 10 ms)
+      subquery NOT EXISTS: __d2 (671,600 keys with their min and max), a left join (cut to the keys of the 707,593 outer rows), 39 ms
+    Query
+      Logical plan
+        Limit 100
+          Sort numwait DESC, s_name
+            Project s_name, count(*)
+              Aggregate keys=[s_name] aggs=[count_star()]
+                Filter ((__d2.__lo <> l_suppkey) OR (__d2.__hi <> l_suppkey)) IS NOT TRUE
+                  Join (left) on __t4.l_orderkey = __d2.__k0
+                    Scan __t4
+                    Scan __d2
+      Physical plan
+        join: left on l_orderkey = __k0: 707,593 rows of __t4 and 671,600 rows of __d2 after their filters (__t4 read in place) (__d2 read in place)
+        join build side: __d2 (671,600 rows, the right side: a left join builds on it): hash table (128 partitions), unique keys
+        join keys: one key (the column itself)
+        join time: sides 0.0 ms, keys 0.0 ms, build 2.56 ms
+        join path: fused: 707,593 probe rows look their partner up in blocks of 1,024 and 3 build-side columns are gathered into per-worker scratch (no joined row is written) (a row without a partner stays: its build-side columns are NULL)
+        source: join (table), 707,593 rows
+        group: dense, 1 key s_name 4010 = 4,010 slots: the domain of 4,010 slots is small
+        columns read: s_name, l_suppkey, __lo, __hi (4 of 6)
+        kernel: 25 instructions a row (1 slot)
+        ran: table join: 1 chunk of 0 rows
+        order: top 100 found on the groups' partial slots, 166 of 4,009 groups kept
+        order: sorted 166 groups by 2 keys (stable radix passes)
+        finish: groups 0.02 ms, columns 0.0 ms, then HAVING, ORDER BY and the select list over the groups 0.09 ms
+        time: kernel 5.36 ms, holistic states 0.0 ms, finish 0.12 ms
+        device: CPU (GPU asked for; Metal JIT join declined (code -2))
+      Actual
+        join (left): 707,593 rows of __t4 and 671,600 rows of __d2 after their filters: sides 0.0 ms, keys 0.0 ms, build on 671,600 rows 2.56 ms
+        join time: sides 0.0 ms, keys 0.0 ms, build 2.56 ms
+        ran: table join: 1 chunk of 0 rows
+        time: kernel 5.36 ms, holistic states 0.0 ms, finish 0.12 ms
+        result: 100 rows in 8.18 ms

@@ -2955,3 +2955,15 @@ Needs: none · Touches: mojo/omxcore/parquet.mojo
 ## F-313 Om Explorer on the clean engine [done 2026-12-31, Neon PASS in round 2; app branch omx-clean-engine 7aa6e261, not merged]
 Needs: F-311, F-312 · In the app's repo: Mojo 1.2 to 1.3, the new engine (it runs 10bf4b8, 2026-12-18), public names only
 - [x] it builds, its robot, SQL and time tests pass on Linux, and it opens a robot dataset (not run: the Mac, the web host, the GPU half of its checks)
+
+## F-320 the M4 wins all 22 TPC-H queries: Q21, Q11, Q2 [doing] (owner, 2027-01-01: "I want all 22 even on mac to win!")
+Needs: F-315 · Size: L · Built by Neon, reviewed by Claude · SF10, tables pinned, from Python, `docs/bench/2026-12-31-reproduce/one_engine.py`, medians of 7 rounds in turn with DuckDB 2.0.1
+Today (1.0.4, ms, omxcore against DuckDB): Q21 145.4 / 123.6, Q11 12.5 / 10.1, Q2 13.3 / 12.7. Near ties that noise can turn: Q15 1.00x, Q16 1.06x, Q13 1.07x.
+Where it goes (`docs/bench/2027-01-01-f320/m4-explain-before.txt`, EXPLAIN ANALYZE on the M4):
+- **Q21:** lineitem is read three times. The outer join (734,523 rows) takes 59 ms and runs on the CPU, because a step that writes rows never goes to the GPU; then EXISTS and NOT EXISTS each group lineitem by order again, 38 ms each on the GPU, 57 and 62 on the CPU. They are the same pass with one more condition.
+- **Q11:** one hashed group-by of 8M probe rows into about 305,000 groups, 9 to 11 ms on the GPU and 7.4 on the CPU. The engine chose a hash table because the 2,000,000-slot domain "is sparse". On the L4 the whole query takes 10.6 ms against 30.8 on the CPU; on the M4 the GPU wins nothing.
+- **Q2:** two passes over partsupp (8M rows), 5 and 6 ms: one for the outer tables, one for the correlated MIN, which reads the same join with the same filters.
+- [ ] Q21, Q11 and Q2 at least 10% faster than DuckDB on the M4 in the medians of 7 rounds; Q13, Q15 and Q16 no slower than today, better if the same change helps them
+- [ ] every gain is a rule about the shape of a query, not about TPC-H: tested on other tables, with NULLs, duplicates, empty inputs, and shapes that look alike and must not take the new path
+- [ ] no other query of the 22 more than 3% slower on the M4, on the CPU or the GPU; the L4 and the RTX 3090 no slower
+- [ ] answers equal DuckDB's: the 22 at SF1 and SF10, the random suite, full suites green
