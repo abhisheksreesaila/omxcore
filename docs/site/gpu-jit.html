@@ -226,7 +226,7 @@
             <div class="sim-ptitle">BEFORE: AOT Bytecode Interpreter</div>
             <div class="sim-psub">One fixed GPU kernel loops over ops on every row</div>
           </div>
-          <span class="sim-pill bad">Q6: 13.86 ms on the RTX 3090 · 3,240 ms on the M4</span>
+          <span class="sim-pill bad">Q6: 3090 13.86 ms · M4 3,240 ms</span>
         </div>
 
         <div class="sim-code" id="codeBefore">
@@ -266,7 +266,7 @@
             <div class="sim-ptitle">NOW: Mojo JIT → PTX / Metal</div>
             <div class="sim-psub">Mojo emits straight-line GPU code ONCE per query</div>
           </div>
-          <span class="sim-pill good">Q6: 1.18 ms on the RTX 3090 · 6.92 ms on the M4</span>
+          <span class="sim-pill good">Q6: 3090 1.18 ms · M4 6.92 ms</span>
         </div>
 
         <div class="sim-code" id="codeNow">
