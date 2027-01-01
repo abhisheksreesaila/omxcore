@@ -2858,7 +2858,7 @@ Needs: F-299 · Touches: mojo/omxcore/bind.mojo, post.mojo, postwide.mojo, tests
 A free Colab machine is one core with two threads, and omxcore uses one of them. Using both was tried on one (6 rounds each, old and new in turn): 5M rows 6 to 26% quicker, 600,000 rows the same,
 100,000 rows up to 1.5 times slower (0.6 -> 1.0 ms: the hand-over between threads). Not worth it as it is. Worth another look only with a rule that keeps small inputs on one thread.
 
-## F-315 every query from Python ran up to 10 times slower than from Mojo [doing] (found 2026-12-31: the README's own check did not give the README's numbers)
+## F-315 every query from Python ran up to 10 times slower than from Mojo [done 2026-12-31, released in 1.0.4] (found 2026-12-31: the README's own check did not give the README's numbers)
 A connection's queries carry a job, so that `cancel()` and Ctrl+C reach them. With a job the aggregates ran in ranges of 2M rows whose groups were merged, and the ranges skipped the HAVING decided on a sorted key's runs (Q18) and the check that gives up two phases of COUNT(DISTINCT) (Q16). In 1.0.0 to 1.0.3; the published numbers came from a Mojo program with no job, so nobody saw it.
 Now the kernel runs once and its workers look at the job at each morsel: `Prog.job`, `hash_aggregate(job)`; the ranges are gone.
 - [x] SF10, 12 cores of a busy PC, all 22 on the CPU: 5,731 ms before, 2,722 after (2,756 with no job at all); Q18 1,180 to 108, Q16 282 to 133; the same answers
@@ -2868,7 +2868,7 @@ Now the kernel runs once and its workers look at the job at each morsel: `Prog.j
 - [ ] README, both sites and STATUS.md quote what it gives (branch `f-315-numbers`, goes out with 1.0.4)
 - [ ] the published check is run on the wheel before every release
 
-## F-318 a GROUP BY with millions of different keys held a Mac's GPU for minutes [done 2026-12-31, not released] (found 2026-12-31 by F-315's guard on the M4)
+## F-318 a GROUP BY with millions of different keys held a Mac's GPU for minutes [done 2026-12-31, released in 1.0.4] (found 2026-12-31 by F-315's guard on the M4)
 In 1.0.3 and probably every version with the Metal group-by. The GPU's table holds 4M slots; once full, every row left still walked 256 of them before the pass was thrown away. `GROUP BY v HAVING count(*) > 5` on whole numbers up to a billion, on the M4: 1M rows 3.7 s (CPU 0.02), 4M 8.9 s (0.05), 16M still going after 4 minutes. NVIDIA cards are not affected (16M rows: 1.4 s on a 3090).
 Now each block of rows looks at the "full" flag first and stops.
 - [x] M4: 1M 0.44 s, 4M 0.12 s, 16M 0.26 s; the same answers as the CPU (`tests/test_f318_gpu_table_full.py`)

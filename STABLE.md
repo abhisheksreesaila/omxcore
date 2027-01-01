@@ -8,19 +8,20 @@ green. Anything newer on `main` may still be in review: don't vendor it.
 
 ## Current stable
 
-**`d59d3d51`** (2026-12-31, **omxcore 1.0.3**, tag `v1.0.3`, on PyPI): **no wrong answers fixed since `548d1224` (1.0.2); faster top-N and time queries, and robotics is a package of its own.**
+**`fbf8a645`** (2026-12-31, **omxcore 1.0.4**, tag `v1.0.4`, on PyPI): **no wrong answers fixed since `d59d3d51` (1.0.3); queries that carry a job (every one from Python) up to 10 times faster on large tables (F-315), and a `GROUP BY` with millions of different keys no longer holds a Mac's GPU for minutes (F-318).**
+Nothing to change in an app coming from `d59d3d51`: same packages, same names, same Mojo.
 Includes everything in `548d1224` and earlier. Coming from `f3908df` (1.0.1) or before, read the tables below: a time in a CSV file was read as the date alone. Coming from `a1bf8b3` or before, read "In ad0a461" too.
 
 **It needs Mojo 1.3 / MAX 26.8**, as `548d1224` (`ad0a461` was Mojo 1.1): a `.mojoc` loads only in the Mojo version that built it, so move the app's Mojo first.
 
 ```sh
-git -C <omxcore> archive d59d3d51 | tar -x -C <empty scratch>
+git -C <omxcore> archive fbf8a645 | tar -x -C <empty scratch>
 cd <scratch> && pixi run bash scripts/build_mojo_pkg.sh      # -> build/packages/{omxcore,omxcore_robot}.mojoc, and the old bundle build/omxcore.mojoc
-cp build/packages/omxcore.mojoc build/packages/omxcore_robot.mojoc <app>/vendor/ && echo d59d3d51 > <app>/vendor/OMXCORE_COMMIT
+cp build/packages/omxcore.mojoc build/packages/omxcore_robot.mojoc <app>/vendor/ && echo fbf8a645 > <app>/vendor/OMXCORE_COMMIT
 pixi run bash scripts/build_mx.sh && pixi run bash scripts/build_robot_capi.sh   # build/mx, build/libomxcore.so (libomxcore_robot.so is a link to it)
 ```
 
-Python apps: `pip install omxcore==1.0.3`.
+Python apps: `pip install omxcore==1.0.4`.
 
 Mac: `scripts/check_mac_link.sh` OK with `-D MXFRAME_SERIAL`. **An app linked on Linux against its own `libSystem.tbd` must add `___udivti3` to it** (new since `548d1224`; macOS has it). A Mac build that uses the GPU must be given `--target-accelerator metal:1`; the scripts do it
 (`scripts/gpu_target.sh`), a bare `mojo build` does not and fails at its first kernel.

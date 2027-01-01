@@ -18,7 +18,7 @@ reviewer.
    gh workflow run publish.yml -f target=build-only
    ```
 4. Try the Linux wheel on a machine with a GPU, and with `CUDA_VISIBLE_DEVICES=` (no GPU).
-5. TestPyPI, then PyPI:
+5. TestPyPI, then PyPI: (TestPyPI has no publisher for this project yet, 2026-12-31: until the owner adds one, only PyPI)
    ```sh
    gh workflow run publish.yml -f target=testpypi -f confirm_modular_max_license=true
    gh workflow run publish.yml -f target=pypi -f confirm_modular_max_license=true
