@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.4] · 2026-12-31
+
+Queries from Python could be far slower than the engine is: upgrade from any 1.0 version.
+
+### Fixed
+- **Queries from Python run as fast as from Mojo (F-315).** Since 1.0.0 a Python query could be cancelled between ranges of 2 million rows, and grouping and joins redid
+  work for each range: some queries on large tables took up to 10 times longer than they should. The work now runs once, and a cancel is checked inside it.
+- **On a Mac, a `GROUP BY` with millions of different keys no longer holds the GPU for minutes (F-318).** When the GPU's table is full the query stops there
+  and runs on the CPU. On an M4, 16 million keys went from over 4 minutes to 0.26 s, with the same answers.
+
 ## [1.0.3] · 2026-12-31
 
 ### Added
