@@ -680,6 +680,7 @@ def test_cancel_latency() raises:
     cat.add_table("u", u^.share())
     var hashed = PlannerOptions()
     hashed.group = GROUP_HASHED
+    hashed.device = CPU                                       # (the kernel that stops between morsels: a pass on a Mac's GPU runs to its end)
     var texts: List[String] = ["SELECT k, name, count(*), sum(v), min(w) FROM t GROUP BY k, name ORDER BY k, name",
                                "SELECT b.grp, count(*), sum(a.w) FROM t a JOIN u b ON a.v = b.v GROUP BY b.grp ORDER BY b.grp"]
     for qi in range(len(texts)):
