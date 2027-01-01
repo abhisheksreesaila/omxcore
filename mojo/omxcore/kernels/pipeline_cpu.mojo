@@ -52,6 +52,7 @@ from std.memory import Pointer, unsafe_memset_zero
 from ._fpenv import par, par_n, start_pool
 from std.sys import simd_width_of, CompilationTarget, prefetch, PrefetchOptions
 from std.atomic import Atomic
+from ..job import JobCtl
 from std.math import floor, sqrt
 from std.ffi import external_call
 
@@ -136,6 +137,7 @@ comptime OP_AGG_IMAX = 55
 comptime OP_SQRT = 58        # F-299: dst = sqrt(a), IEEE (the CPU kernel only: the GPU's lists of instructions do not have it, so its query runs here)
 comptime OP_ICMPCOL = 56    # F-210: dst = 1.0 if column ins[2] <cmp in ins[4]> the int64 constant consts[ins[3]] else 0.0: OP_LOADI + OP_LOAD_CONST + OP_ICMP in one pass over the column (made by the host, query.cpu_code)
 comptime E_OVERFLOW = -21   # an int64 sum or result passed its range, or an int64 value past 2^53 met a float op (the caller's exact path answers)
+comptime E_CANCELLED = -9            # F-315: the job was cancelled while the kernel ran: no answer
 comptime LIM53 = Int64(1) << 53
 comptime B62 = 4611686018427387904.0     # 2^62 as a double: |a double product| below it proves an int64 product fits
 
@@ -1136,6 +1138,7 @@ struct Prog(Copyable, Movable):
     var pre_reg: Int       # the host made sure cannot fire there) after it, on the rows it kept
     var post_reg: Int
     var nl: Int      # partial lanes per (agg, group)
+    var job: JobCtl  # F-315: a cancel stops the workers at their next morsel (the caller then raises: the output is partial); each morsel counts its rows
     var ovf: LP      # set to 1 by any integer sum (OP_AGG_ISUM) that passes int64; the caller's flag cell
     var n_cuts: Int  # conjunctive AND short-circuit boundaries inside pred (0..8)
     var cut_idx: SIMD[DType.int32, 8]
@@ -1143,6 +1146,7 @@ struct Prog(Copyable, Movable):
 
     def __init__(out self, code: IP, consts: FP, set_bytes: BP, set_meta: LP,
                  tbl: LP, n_chunks: Int, dtypes: IP, gids: IP, n_groups: Int, has_gids: Bool, ovf: LP):
+        self.job = JobCtl()
         self.ovf = ovf
         self.code = code
         self.consts = consts
@@ -1971,16 +1975,18 @@ def _pipeline[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     tbl_a: Int, n_chunks: Int, dtypes_a: Int, gids_a: Int, n_groups: Int,
     start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, encode: E,
-    front: FR, ws_bytes: Int, repro: Bool,
+    front: FR, ws_bytes: Int, repro: Bool, job: JobCtl = JobCtl(),
 ) -> Int:
-    """`_pipeline_run`, then E_OVERFLOW when an integer sum (OP_AGG_ISUM) passed int64 anywhere on the way:
+    """`_pipeline_run`, then E_CANCELLED when the job was cancelled (the output may be partial), or E_OVERFLOW when an integer sum (OP_AGG_ISUM) passed int64 anywhere on the way:
     the totals are then wrong, and the caller's checked path (Arrow) answers or raises."""
     var ovf = unsafe_alloc[Int64](1)
     ovf[0] = 0
     var rc = _pipeline_run[keyed=keyed, fused=fused](
         code_a, consts_a, set_bytes_a, set_meta_a, tbl_a, n_chunks, dtypes_a, gids_a, n_groups, start, end,
-        out_vals_a, out_cnt_a, threads, encode, front, ws_bytes, repro, ovf)
-    if rc == 0 and ovf[0] != 0:
+        out_vals_a, out_cnt_a, threads, encode, front, ws_bytes, repro, ovf, job)
+    if job.cancelled():
+        rc = E_CANCELLED
+    elif rc == 0 and ovf[0] != 0:
         rc = E_OVERFLOW
     ovf.unsafe_free()
     return rc
@@ -1991,7 +1997,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     tbl_a: Int, n_chunks: Int, dtypes_a: Int, gids_a: Int, n_groups: Int,
     start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, encode: E,
-    front: FR, ws_arg: Int, repro: Bool, ovf: LP,
+    front: FR, ws_arg: Int, repro: Bool, ovf: LP, job: JobCtl,
 ) -> Int:
     """The interpreter over rows [start, end). `keyed`: no group-id array; the group ids of the rows
     that pass the predicate are made per VEC block by `encode` (see _process_range), so keys of
@@ -2006,6 +2012,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
         return -2
     var p = Prog(code, _fp(consts_a), _bp(set_bytes_a), _lp(set_meta_a), _lp(tbl_a),
                  n_chunks, _ip(dtypes_a), _ip(gids_a), n_groups, has_gids, ovf)
+    p.job = job
     if p.n_regs > MAX_REGS:
         return -3
     if n_chunks < 1 and end > start:
@@ -2096,7 +2103,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
             while True:
                 var m = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
                 var lo = start + m * MR
-                if lo >= end:
+                if lo >= end or p.job.cancelled():
                     break
                 var ok = True
                 if shared:
@@ -2108,6 +2115,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                 if not ok:
                     failed[0] = 1
                     break
+                p.job.advance(min(MR, end - lo))
             if shared:
                 _flush_all(p, pv, pc)
                 pv.unsafe_free()
@@ -2171,7 +2179,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                         c += q[l]
                 out_cnt[g] = c
 
-        var merge_chunks = 0 if shared else (G + LEGACY_MERGE_GROUPS - 1) // LEGACY_MERGE_GROUPS
+        var merge_chunks = 0 if shared or p.job.cancelled() else (G + LEGACY_MERGE_GROUPS - 1) // LEGACY_MERGE_GROUPS
         if nthreads > 1 and merge_chunks > 1:
             par_n(lmerge, merge_chunks, nthreads)
         else:
@@ -2258,7 +2266,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
             var cur = _lp(Int(st[7]))
             while True:
                 var i = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
-                if i >= Int(ctl[1]):
+                if i >= Int(ctl[1]) or p.job.cancelled():
                     break
                 var lo = start + (Int(ctl[0]) + i) * MR
                 sc[0] = 0
@@ -2286,6 +2294,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                     gids[pos] = Int32(g)
                     for a in range(A):
                         vals[a * MORSEL + pos] = sv[a * MORSEL + r]
+                p.job.advance(min(MR, end - lo))
 
         def apply_bins(wid: Int) {imm}:
             var width = 1 << shift
@@ -2368,12 +2377,12 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
 
         start_pool()
         var wave0 = 0
-        while wave0 < morsels and failed[0] == 0:
+        while wave0 < morsels and failed[0] == 0 and not p.job.cancelled():
             ctl[0] = Int64(wave0)
             ctl[1] = Int64(min(nslots, morsels - wave0))
             counter[0] = 0
             par(stage_morsels, nthreads)
-            if failed[0] != 0:
+            if failed[0] != 0 or p.job.cancelled():
                 break
             counter[0] = 0
             par(apply_bins, nthreads)
@@ -2412,7 +2421,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
         var ws = _bp(Int(st[3]))
         while True:
             var j = Int(Atomic[Scalar[DType.int64]].fetch_add(counter, 1))
-            if j >= Int(ctl[1]):
+            if j >= Int(ctl[1]) or p.job.cancelled():
                 break
             var lo = start + (Int(ctl[0]) + j) * MR
             var pv = pv_all + j * pv_stride
@@ -2421,6 +2430,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
                 p, regs, sel, gscratch, pv, pc, lo, min(lo + MR, end), encode, front, ws):
                 failed[0] = 1
                 break
+            p.job.advance(min(MR, end - lo))
 
     # fold the wave's tables into the output, in morsel order (parallel over group ranges)
     def merge(chunk: Int) {imm}:
@@ -2471,7 +2481,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
         # create the global CPU device (thread pool) once, then parallelize.
         start_pool()
     var wave0 = 0
-    while wave0 < morsels and failed[0] == 0:
+    while wave0 < morsels and failed[0] == 0 and not p.job.cancelled():
         ctl[0] = Int64(wave0)
         ctl[1] = Int64(min(nslots, morsels - wave0))
         counter[0] = 0
@@ -2479,7 +2489,7 @@ def _pipeline_run[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, keyed: Bool,
             worker(0)
         else:
             par(worker, nthreads)
-        if failed[0] != 0:
+        if failed[0] != 0 or p.job.cancelled():
             break
         if A > 0:
             if nthreads > 1 and merge_chunks > 1:
@@ -2535,23 +2545,23 @@ def mx_pipeline_cpu(
 def pipeline_plain(
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     tbl_a: Int, n_chunks: Int, dtypes_a: Int, gids_a: Int, n_groups: Int,
-    start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, repro: Bool,
+    start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, repro: Bool, job: JobCtl = JobCtl(),
 ) -> Int:
     """mx_pipeline_cpu with the reproducible-sums flag (the native executor's calls)."""
     return _pipeline[keyed=False, fused=False](code_a, consts_a, set_bytes_a, set_meta_a, tbl_a, n_chunks,
                                                dtypes_a, gids_a, n_groups, start, end, out_vals_a, out_cnt_a,
-                                               threads, _no_keys, _no_front, 0, repro)
+                                               threads, _no_keys, _no_front, 0, repro, job)
 
 
 def pipeline_keyed[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool](
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     tbl_a: Int, n_chunks: Int, dtypes_a: Int, n_groups: Int,
-    start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, encode: E, repro: Bool,
+    start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, encode: E, repro: Bool, job: JobCtl = JobCtl(),
 ) -> Int:
     """mx_pipeline_cpu with group ids made per morsel by `encode` (see _pipeline)."""
     return _pipeline[keyed=True, fused=False](code_a, consts_a, set_bytes_a, set_meta_a, tbl_a, n_chunks,
                                               dtypes_a, 0, n_groups, start, end, out_vals_a, out_cnt_a,
-                                              threads, encode, _no_front, 0, repro)
+                                              threads, encode, _no_front, 0, repro, job)
 
 
 def pipeline_fused[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, FR: def(Int, Int, Int, IP, BP) -> Int,
@@ -2559,9 +2569,9 @@ def pipeline_fused[E: def(Int, Int, IP, Int, Bool, IP, FP) -> Bool, FR: def(Int,
     code_a: Int, consts_a: Int, set_bytes_a: Int, set_meta_a: Int,
     tbl_a: Int, n_chunks: Int, dtypes_a: Int, n_groups: Int,
     start: Int, end: Int, out_vals_a: Int, out_cnt_a: Int, threads: Int, encode: E,
-    front: FR, ws_bytes: Int, repro: Bool,
+    front: FR, ws_bytes: Int, repro: Bool, job: JobCtl = JobCtl(),
 ) -> Int:
     """The pipeline over the rows `front` lets through (a fused join + aggregate, see _process_range)."""
     return _pipeline[keyed=keyed, fused=True](code_a, consts_a, set_bytes_a, set_meta_a, tbl_a, n_chunks,
                                               dtypes_a, 0, n_groups, start, end, out_vals_a, out_cnt_a,
-                                              threads, encode, front, ws_bytes, repro)
+                                              threads, encode, front, ws_bytes, repro, job)
