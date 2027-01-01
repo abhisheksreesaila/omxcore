@@ -142,17 +142,17 @@ def agg_query(t: SharedTable) raises -> Query:
 
 
 def test_compute_equals_plain() raises:
-    var t = big_table(6_000_000)                       # more than two job ranges: the query runs in several
+    var t = big_table(6_000_000)                       # (many morsels: progress moves with each)
     var plain = agg_query(t).compute(CPU)
     var job = compute_job(agg_query(t), CPU)
     var seen = watch(job, "compute")
     var r = job.result()
     var most = seen
-    for _ in range(9):                                  # (ranges of 2M rows: progress is seen part way when it runs by ranges)
+    for _ in range(9):                                  # (progress is seen part way when somebody looks in time)
         var again = compute_job(agg_query(t), CPU)
         most = max(most, watch(again, "compute again"))
     comptime if JOBS_ARE_THREADED:                      # (a job that runs inside its start call is done before anyone can look)
-        expect(most >= 1, "progress was seen part way through a 6M-row query: the ranges ran (" + String(most) + ")")
+        expect(most >= 1, "progress was seen part way through a 6M-row query (" + String(most) + ")")
     expect(same_result(r, plain), "integer aggregates over 6M rows: the job's result is the plain call's")
     expect(r.counts[0] > 0 and r.sums[0] == plain.sums[0], "a real answer (group 0 has rows)")
     var flo = Query(t).group_by(col("k"), groups=7).agg(sum(col("x")), min_of(col("x")), count()).compute(CPU)
@@ -667,7 +667,7 @@ def test_permutation_job() raises:
 
 
 def test_cancel_latency() raises:
-    """A hashed group-by over a big table, and a join's probe side, are cut into ranges: a cancel is noticed within about 100 ms."""
+    """A hashed group-by over a big table, and a join's probe side, stop at the next morsel (F-315): a cancel is noticed within about 100 ms."""
     var t = big_table(30_000_000)
     var u = Table.empty()
     var uv = u.add_column("v", INT)
@@ -680,13 +680,14 @@ def test_cancel_latency() raises:
     cat.add_table("u", u^.share())
     var hashed = PlannerOptions()
     hashed.group = GROUP_HASHED
+    hashed.device = CPU                                       # (the kernel that stops between morsels: a pass on a Mac's GPU runs to its end)
     var texts: List[String] = ["SELECT k, name, count(*), sum(v), min(w) FROM t GROUP BY k, name ORDER BY k, name",
                                "SELECT b.grp, count(*), sum(a.w) FROM t a JOIN u b ON a.v = b.v GROUP BY b.grp ORDER BY b.grp"]
     for qi in range(len(texts)):
         var want = sql(cat, texts[qi], hashed)
         var full = sql_job(cat, texts[qi], hashed)
         _ = watch(full, "latency " + String(qi))
-        expect(same_table(full.result().table, want.table), "ranged hashed / joined sql job == sql: " + texts[qi])
+        expect(same_table(full.result().table, want.table), "hashed / joined sql job == sql: " + texts[qi])
         var worst = 0.0
         var hit = 0
         var stopped_early = 0
@@ -698,7 +699,7 @@ def test_cancel_latency() raises:
             if job.wait() == JOB_CANCELLED:
                 hit += 1
                 var pr = job.progress()
-                if pr.done < pr.total:                       # the work stopped between ranges, not after its one call
+                if pr.done < pr.total:                       # the work stopped between morsels, not after its one call
                     stopped_early += 1
             worst = max(worst, Float64(perf_counter_ns() - t0) / 1e6)
         print("cancel latency, query", qi, ": worst", worst, "ms,", hit, "of 6 cancels reached a running job; a whole run takes", want.ms, "ms")
@@ -748,6 +749,63 @@ def test_cancel_multiway() raises:
     expect(worst < 400.0, "a cancel stops a multi-way join within a few hundred ms (worst " + String(worst) + " ms)")
 
 
+def test_job_is_as_fast_as_plain() raises:
+    """F-315: a job runs the kernel once, as `sql` does (every query from Python is a job). Cut into ranges it lost the HAVING decided on runs of a sorted key,
+    never gave up two phases of a COUNT(DISTINCT) that made too many groups, and merged each range's groups: up to 10 times slower (TPC-H Q18 at SF10)."""
+    var t = Table.empty()
+    var k = t.add_column("k", INT)
+    var d = t.add_column("d", INT)
+    var v = t.add_column("v", INT)
+    var rng = Rng(3)
+    for i in range(16_000_000):
+        t.append(k, Int64(i // 4) * 2)                   # (too sparse for a dense table: runs of equal keys)
+        t.append(d, Int64(i % 1000))
+        t.append(v, Int64(rng.int(0, 1_000_000_000)))
+    var cat = Catalog()
+    cat.add_table("t", t^.share())
+    var texts: List[String] = ["SELECT k, sum(d) FROM t GROUP BY k HAVING sum(d) >= 3990 ORDER BY k",
+                               "SELECT d, count(DISTINCT v) FROM t GROUP BY d ORDER BY d",
+                               "SELECT k, v + 1 FROM t WHERE d < 40"]
+    for text in texts:
+        var plain = 1.0e18
+        var asjob = 1.0e18
+        for _ in range(5):                               # (side by side, the best of five: a busy machine slows both)
+            var a = sql(cat, text)
+            plain = min(plain, a.ms)
+            var j = sql_job(cat, text)
+            var b = j.result()
+            asjob = min(asjob, b.ms)
+            expect(same_table(b.table, a.table), "job == sql: " + text)
+            var two = [0, 0]
+            for n in a.notes:
+                two[0] += 1 if n.startswith("count(DISTINCT): two phases") else 0
+            for n in b.notes:
+                two[1] += 1 if n.startswith("count(DISTINCT): two phases") else 0
+            expect(two[0] == two[1] and len(a.notes) == len(b.notes), "a job takes the steps of the plain call: " + text)
+            if text == texts[0]:
+                expect("runs of equal keys" in a.notes[1] and "runs of equal keys" in b.notes[1], "the first query reads runs of a sorted key: " + b.notes[1])
+        print("as a job", asjob, "ms, plain", plain, "ms:", text)
+        expect(asjob < 1.6 * plain + 5.0, "a job is as fast as the plain call: " + String(asjob) + " ms against " + String(plain) + " ms: " + text)
+    # a cancel at any moment, the merge and the copy of millions of groups too, gives back all the kernel's memory
+    var many: List[String] = [texts[0], "SELECT v, count(*) FROM t GROUP BY v HAVING count(*) > 5"]
+    for text in many:
+        var whole = sql(cat, text).ms
+        var base = 0
+        var hit = 0
+        for i in range(48):
+            if i == 16:
+                base = rss_kb()
+            var j = sql_job(cat, text)
+            pause(Int(whole * 1000.0) * (1 + i % 16) // 16)
+            j.cancel()
+            hit += 1 if j.wait() == JOB_CANCELLED else 0
+        var grown = rss_kb() - base
+        print("cancelled", hit, "of 48, memory grew", grown, "KB:", text)
+        comptime if JOBS_ARE_THREADED:
+            expect(hit > 10, "the cancels reached running jobs (" + String(hit) + ")")
+        expect(grown < 400_000, "a cancelled group-by gives its memory back: grew " + String(grown) + " KB")
+
+
 def main() raises:
     makedirs(DIR, exist_ok=True)
     test_compute_equals_plain()
@@ -757,6 +815,7 @@ def main() raises:
     test_cancel_under_load()
     test_gpu_job()
     test_sql_equals_plain()
+    test_job_is_as_fast_as_plain()
     test_csv_job()
     test_parquet_read_job()
     test_save_equals_plain()

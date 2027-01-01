@@ -1639,6 +1639,7 @@ def emit_msl_hashed(
     s += "    uint64_t base = (uint64_t)bid * tile + (uint64_t)tid;\n"
     s += "    uint64_t stride = (uint64_t)gdim * tile;\n"
     s += "    while (base < n_rows) {\n"
+    s += "        if (atomic_load_explicit(&ht_meta[0], memory_order_relaxed) != 0u) break;\n"   # F-318: the table is full, this pass is thrown away: without the stop every row left walks 256 slots (16M different keys held the GPU for minutes)
     s += "        for (uint _k = 0; _k < RPT; ++_k) {\n"
     s += "            uint64_t idx = base + (uint64_t)_k * (uint64_t)bdim;\n"
     s += "            if (idx >= n_rows) break;\n"

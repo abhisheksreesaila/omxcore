@@ -107,12 +107,32 @@ struct JobCtl(ImplicitlyCopyable):
     """What running work sees of its job. `JobCtl()` (no job) is never cancelled and counts nothing: every function that
     takes one runs unchanged as a plain call."""
     var words: Int
+    var counts: Bool                     # False: `advance` does nothing (`quiet`)
 
     def __init__(out self):
         self.words = 0
+        self.counts = True
 
     def __init__(out self, words: Int):
         self.words = words
+        self.counts = True
+
+    def quiet(self) -> Self:
+        """The same job, for work whose rows are counted elsewhere: it sees a cancel and moves no progress."""
+        var j = self
+        j.counts = False
+        return j
+
+    def done(self) -> Int:
+        return Int(_A.load(ptr_at[_P](self.words) + W_DONE)) if self.words != 0 else 0
+
+    def settle(self, before: Int, n: Int):
+        """The `n` rows begun when `done()` was `before` are done: counts those the kernel did not (it was not the one that ran them, or it stopped early and
+        another way answered)."""
+        if self.words != 0:
+            var left = n - (self.done() - before)
+            if left > 0:
+                self.advance(left)
 
     @always_inline
     def active(self) -> Bool:
@@ -149,7 +169,7 @@ struct JobCtl(ImplicitlyCopyable):
 
     def advance(self, n: Int):
         """`n` more rows (or bytes) are done: one atomic add, called at block boundaries."""
-        if self.words != 0:
+        if self.words != 0 and self.counts:
             _ = _A.fetch_add(ptr_at[_P](self.words) + W_DONE, Int64(n))
 
     def count_bytes(self):

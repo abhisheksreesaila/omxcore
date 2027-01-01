@@ -287,14 +287,14 @@ def compute_joined(q: Query, device: Int, job: JobCtl) raises -> QueryResult:
 
     var rc: Int
     if prog.keyed:
-        rc = run.fused(_key_from_reg0, front, fs.ws_bytes, True, prog.groups, 0, np, q._threads)
+        rc = run.fused(_key_from_reg0, front, fs.ws_bytes, True, prog.groups, 0, np, q._threads, job)
     else:
-        rc = run.fused(_no_keys, front, fs.ws_bytes, False, 1, 0, np, q._threads)
+        rc = run.fused(_no_keys, front, fs.ws_bytes, False, 1, 0, np, q._threads, job)
+    job.check()
     if rc == E_OVERFLOW:
         raise Error(overflow_message(prog.conv_text()))
     if rc != 0:
         raise Error("the CPU kernel failed with code " + String(rc))
-    job.advance(np)
     var r = _make_result(prog, run.out_vals, run.out_cnt)
     r.notes.append(side_note)
     r.notes.append("join build side: " + ("the left table" if left_builds else "the right table") + " (" + commas(jn.left.rows() if left_builds else jn.right.rows()) + " rows): " + fj[].map[].kind())

@@ -801,7 +801,7 @@ def _conn_sql_locked(c: Int, text: String, ps: List[List[Float32]], eng_dev: Int
     var base = ptr_at[_I64](cw)
     for i in range(_JOB_WORDS):
         Atomic[Scalar[DType.int64]].store(base + i, Int64(0))
-    var job = JobCtl(cw)
+    var job = JobCtl(cw).quiet()                                   # (nobody reads a connection's progress)
     var cat = conn[].cat.copy()
     var frc = _load_query_files(cat, text, what, job)
     if frc != OMX_OK:
