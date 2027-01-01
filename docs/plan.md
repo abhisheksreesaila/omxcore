@@ -2864,13 +2864,16 @@ Now the kernel runs once and its workers look at the job at each morsel: `Prog.j
 - [x] SF10, 12 cores of a busy PC, all 22 on the CPU: 5,731 ms before, 2,722 after (2,756 with no job at all); Q18 1,180 to 108, Q16 282 to 133; the same answers
 - [x] a cancel still stops a query within the limits of test_jobs; progress still ends at its total
 - [x] a guard: a job takes the plain call's steps and its time (`test_job_is_as_fast_as_plain`)
-- [ ] `reproduce.py` old against new on quiet Colab machines; README, site and STATUS.md quote what it gives
+- [x] `reproduce.py` old against new, SF10, DuckDB 2.0.1, every answer the same: Colab L4 (12 cores) CPU 5.5 to 3.7 s, GPU 3.5 to 2.0 s, DuckDB 4.4; M4 (one engine per process) CPU 2.44 to 1.78 s, GPU 1.82 to 1.31 s, DuckDB 3.2
+- [ ] README, both sites and STATUS.md quote what it gives (branch `f-315-numbers`, goes out with 1.0.4)
 - [ ] the published check is run on the wheel before every release
 
-## F-318 a GROUP BY with millions of different keys held a Mac's GPU for minutes [doing] (found 2026-12-31 by F-315's guard on the M4)
+## F-318 a GROUP BY with millions of different keys held a Mac's GPU for minutes [done 2026-12-31, not released] (found 2026-12-31 by F-315's guard on the M4)
 In 1.0.3 and probably every version with the Metal group-by. The GPU's table holds 4M slots; once full, every row left still walked 256 of them before the pass was thrown away. `GROUP BY v HAVING count(*) > 5` on whole numbers up to a billion, on the M4: 1M rows 3.7 s (CPU 0.02), 4M 8.9 s (0.05), 16M still going after 4 minutes. NVIDIA cards are not affected (16M rows: 1.4 s on a 3090).
 Now each block of rows looks at the "full" flag first and stops.
-- [ ] M4: the same three sizes finish within a second or two; the same answers as the CPU (`tests/test_f318_gpu_table_full.py`)
+- [x] M4: 1M 0.44 s, 4M 0.12 s, 16M 0.26 s; the same answers as the CPU (`tests/test_f318_gpu_table_full.py`)
+- [x] `test_jobs` passes on the M4 (its cancel latency test failed there on 1.0.3: auto took the GPU)
+- [x] reviewed by Gemini Neon: the engine code is clean; the guard's two weak spots fixed
 
 ## F-319 `reproduce.py` at SF10 does not fit a 16 GB laptop [todo] (found 2026-12-31)
 It keeps DuckDB's tables and ours in one process; the M4 (16 GB) killed it. With one engine per process and without the seven columns no TPC-H query reads, both fit.
