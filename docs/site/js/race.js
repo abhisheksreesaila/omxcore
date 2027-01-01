@@ -1,6 +1,6 @@
 // The front page's chart: the 22 TPC-H questions on the GPU, the CPU and DuckDB, read from the published benchmark files.
 (() => {
-  const FILES = { m4: "bench/2026-12-16-wave7c/m4-sf10-inmem.json", rtx: "bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json" };
+  const FILES = { m4: "bench/2026-12-31-reproduce/m4-sf10.json", l4: "bench/2026-12-31-reproduce/l4-sf10.json" };
   const NAMES = ["Pricing summary", "Cheapest supplier", "Shipping priority", "Order priority", "Local supplier volume", "Forecasting revenue change", "Volume shipping", "National market share", "Profit by product type", "Returned items", "Important stock", "Shipping modes", "Customer distribution", "Promotion effect", "Top supplier", "Parts and suppliers", "Small-quantity orders", "Large-volume customers", "Discounted revenue", "Potential promotions", "Suppliers who kept orders waiting", "Global sales opportunity"];
   const svg = document.querySelector(".plot"), box = document.querySelector(".scrub"), read = document.querySelector(".read");
   const title = read.querySelector("b"), detail = read.querySelector("span"), tabs = [...document.querySelectorAll("[data-m]")];

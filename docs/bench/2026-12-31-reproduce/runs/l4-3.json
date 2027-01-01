@@ -1,0 +1,201 @@
+{
+  "meta": {
+    "os": "Linux 6.6.159+",
+    "arch": "x86_64",
+    "cpu_count": 12,
+    "ram_gb": 53.0,
+    "python": "3.12.3",
+    "omxcore_version": "1.0.3",
+    "duckdb_version": "2.0.1",
+    "duckdb_threads": 12,
+    "gpu_available": true,
+    "device_info": "NVIDIA L4 \u00b7 cuda"
+  },
+  "scale": "sf10",
+  "warmup": 1,
+  "runs": 3,
+  "duckdb_load_ms": 5070.37,
+  "omx_register_ms": 75888.93,
+  "omx_gpu_pin_ms": 713.8,
+  "omx_overhead_ms": 0.1803,
+  "total_fails": 0,
+  "fails": [],
+  "queries": [
+    {
+      "query": "Q01",
+      "duckdb_ms": 465.319,
+      "omx_cpu_ms": 323.485,
+      "omx_unpinned_ms": 324.347,
+      "omx_pinned_ms": 6.987,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q02",
+      "duckdb_ms": 36.349,
+      "omx_cpu_ms": 36.765,
+      "omx_unpinned_ms": 35.063,
+      "omx_pinned_ms": 41.928,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q03",
+      "duckdb_ms": 150.848,
+      "omx_cpu_ms": 171.493,
+      "omx_unpinned_ms": 171.331,
+      "omx_pinned_ms": 94.6,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q04",
+      "duckdb_ms": 162.341,
+      "omx_cpu_ms": 130.976,
+      "omx_unpinned_ms": 129.643,
+      "omx_pinned_ms": 36.227,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q05",
+      "duckdb_ms": 151.982,
+      "omx_cpu_ms": 156.948,
+      "omx_unpinned_ms": 158.112,
+      "omx_pinned_ms": 58.269,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q06",
+      "duckdb_ms": 50.083,
+      "omx_cpu_ms": 42.361,
+      "omx_unpinned_ms": 42.263,
+      "omx_pinned_ms": 2.468,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q07",
+      "duckdb_ms": 145.736,
+      "omx_cpu_ms": 123.328,
+      "omx_unpinned_ms": 151.667,
+      "omx_pinned_ms": 73.348,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q08",
+      "duckdb_ms": 144.387,
+      "omx_cpu_ms": 112.947,
+      "omx_unpinned_ms": 103.634,
+      "omx_pinned_ms": 92.885,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q09",
+      "duckdb_ms": 521.755,
+      "omx_cpu_ms": 474.731,
+      "omx_unpinned_ms": 475.249,
+      "omx_pinned_ms": 381.633,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q10",
+      "duckdb_ms": 404.288,
+      "omx_cpu_ms": 134.99,
+      "omx_unpinned_ms": 136.488,
+      "omx_pinned_ms": 67.335,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q11",
+      "duckdb_ms": 29.383,
+      "omx_cpu_ms": 30.62,
+      "omx_unpinned_ms": 30.31,
+      "omx_pinned_ms": 9.959,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q12",
+      "duckdb_ms": 171.118,
+      "omx_cpu_ms": 250.609,
+      "omx_unpinned_ms": 222.262,
+      "omx_pinned_ms": 33.232,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q13",
+      "duckdb_ms": 370.121,
+      "omx_cpu_ms": 438.546,
+      "omx_unpinned_ms": 436.917,
+      "omx_pinned_ms": 298.668,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q14",
+      "duckdb_ms": 115.275,
+      "omx_cpu_ms": 83.882,
+      "omx_unpinned_ms": 85.161,
+      "omx_pinned_ms": 22.154,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q15",
+      "duckdb_ms": 86.828,
+      "omx_cpu_ms": 58.636,
+      "omx_unpinned_ms": 58.676,
+      "omx_pinned_ms": 24.092,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q16",
+      "duckdb_ms": 152.492,
+      "omx_cpu_ms": 124.897,
+      "omx_unpinned_ms": 124.575,
+      "omx_pinned_ms": 113.768,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q17",
+      "duckdb_ms": 128.138,
+      "omx_cpu_ms": 129.035,
+      "omx_unpinned_ms": 144.198,
+      "omx_pinned_ms": 61.067,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q18",
+      "duckdb_ms": 505.701,
+      "omx_cpu_ms": 207.256,
+      "omx_unpinned_ms": 207.581,
+      "omx_pinned_ms": 152.06,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q19",
+      "duckdb_ms": 201.749,
+      "omx_cpu_ms": 117.813,
+      "omx_unpinned_ms": 117.491,
+      "omx_pinned_ms": 12.546,
+      "omx_pinned_device": "gpu"
+    },
+    {
+      "query": "Q20",
+      "duckdb_ms": 121.836,
+      "omx_cpu_ms": 91.788,
+      "omx_unpinned_ms": 91.484,
+      "omx_pinned_ms": 53.471,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q21",
+      "duckdb_ms": 308.439,
+      "omx_cpu_ms": 410.239,
+      "omx_unpinned_ms": 407.722,
+      "omx_pinned_ms": 217.292,
+      "omx_pinned_device": "cpu"
+    },
+    {
+      "query": "Q22",
+      "duckdb_ms": 84.31,
+      "omx_cpu_ms": 78.599,
+      "omx_unpinned_ms": 78.062,
+      "omx_pinned_ms": 67.224,
+      "omx_pinned_device": "cpu"
+    }
+  ]
+}

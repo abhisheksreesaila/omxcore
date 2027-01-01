@@ -2,7 +2,9 @@
 
 **A small, fast SQL engine for your CPU and GPU.** Written in Mojo, about 13 MB, with no Python dependencies.
 
-With the data in memory, its GPU side answers most TPC-H queries faster than DuckDB. We're re-running the full benchmark on the current release; [see what we measured](#how-fast).
+<!-- speed:lede -->
+With the data in memory, it answers the 22 TPC-H queries on the GPU in less than half DuckDB's time: **2.4 times faster** on an Apple M4 laptop and **2.2 times** on an NVIDIA L4, in total, at 60 million rows. It doesn't win every query: [see all the numbers](#how-fast).
+<!-- /speed -->
 
 [![PyPI](https://img.shields.io/pypi/v/omxcore?color=0e7c86)](https://pypi.org/project/omxcore/) [![License](https://img.shields.io/badge/license-MIT-5d6571)](https://github.com/abhisheksreesaila/omxcore/blob/main/LICENSE)
 
@@ -30,22 +32,22 @@ print(r.notes)          # what ran, and why it chose the CPU or the GPU
 
 Total time for all 22 TPC-H queries at SF10 (60 million rows). Lower is better.
 
-> **These are December 2026 results from our own Mojo test program, not from the Python package.** Through Python, version 1.0.3 is slower on some queries and doesn't win all 22. We know why and are working on a fix. Then we'll run every machine again and update this table.
-
+<!-- speed:table -->
 | Machine | omxcore | DuckDB | Speedup | Queries won |
 |---|---:|---:|---:|---:|
-| Apple M4 laptop, GPU | **1.44 s** | 7.01 s | **4.9×** | 22 / 22 |
-| Apple M4 laptop, CPU | **2.01 s** | 7.01 s | **3.5×** | 22 / 22 |
-| RTX 3090 PC, GPU | **1.29 s** | 3.18 s | **2.5×** | 22 / 22 |
-| RTX 3090 PC, CPU | **1.96 s** | 3.18 s | **1.6×** | 22 / 22 |
-| A100 on Colab, auto | **2.22 s** | 5.77 s | **2.6×** | 22 / 22 |
-| RTX PRO 6000 on Colab, auto | **0.55 s** | 1.12 s | **2.0×** | 22 / 22 |
+| Apple M4 laptop, GPU | **1.31 s** | 3.21 s | 2.4× | 18 / 22 |
+| Apple M4 laptop, CPU | **1.78 s** | 3.21 s | 1.8× | 17 / 22 |
+| NVIDIA L4 on Colab, GPU | **1.96 s** | 4.41 s | 2.2× | 22 / 22 |
+| NVIDIA L4 on Colab, CPU | **3.72 s** | 4.41 s | 1.2× | 15 / 22 |
+<!-- /speed -->
 
-At SF100 (600 million rows), the RTX PRO 6000 takes **5.8 s against 53.9 s, 9.3× faster**.
+<!-- speed:versions -->
+omxcore 1.0.4 against DuckDB 2.0.1, measured on December 31, 2026.
+<!-- /speed -->
 
-Data is loaded before the clock starts, and every answer matches DuckDB's. On small data, or when each query starts by reading files, the lead shrinks and DuckDB can win. [All results, including an H100 that wins 21 of 22](https://github.com/abhisheksreesaila/omxcore/blob/main/docs/bench/STATUS.md). Queries are derived from TPC-H and are not official TPC results.
+Data is loaded before the clock starts, and every answer matches DuckDB's. Loading is where omxcore is slow: on the L4 machine these tables take it about 75 seconds, and DuckDB 5. On small data, or when each query starts by reading files, the lead shrinks and DuckDB can win: at SF1 the M4 is about level. The numbers are medians; in one of its four runs the L4 lost one query. The laptop ran one engine at a time, because 16 GB of memory doesn't hold both. [Every run, every query, and how to repeat it](https://github.com/abhisheksreesaila/omxcore/tree/main/docs/bench/2026-12-31-reproduce). Queries are derived from TPC-H and are not official TPC results.
 
-**Check it yourself** with the [public dataset](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) (3.3 GB; use `--scale sf1` for a quick check of the answers):
+**Check it yourself** with the [public dataset](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) (3.3 GB, and about 32 GB of memory; use `--scale sf1` on a smaller computer):
 
 ```sh
 curl -fsSLO https://huggingface.co/datasets/omxlabs/omxcore-benchmarks/resolve/main/reproduce.py

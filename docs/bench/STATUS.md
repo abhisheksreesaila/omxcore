@@ -1,5 +1,7 @@
 # omxcore vs DuckDB: current numbers
 
+> **Quote [2026-12-31-reproduce/](2026-12-31-reproduce/) for the in-memory TPC-H totals, not the tables below.** Those below were measured in December 2026 by a Mojo program of our own against DuckDB 1.5. From Python, versions 1.0.0 to 1.0.3 were slower than they say (F-315), and DuckDB 2.0.1 is about a quarter faster than 1.5.
+
 Only the latest verified measurements are listed here. Older reports are in [archive/](archive/) and the per-milestone files in this folder, and they're history: don't quote them.
 
 **Measured 2026-12-13–16 (Wave 7C `5800812` on Apple M4 10c + Metal 3.2 JIT and Home Linux 24c + RTX 3090 PTX 7.0 JIT; Wave 6.4 `2a13ce8` across Colab G4 SF10/SF100, Colab H100 SF10/SF100, and Colab A100 SF10 — Wave 7C queued in `colab-lab/queue/0000-w7c-sf100`; Wave 6.2 `c42cce2` 1-billion-row RTX 3090 Resident AUTO).** Earlier baseline (2026-11-12 at `2fadfb0`): [2026-11-12-night/summary.md](2026-11-12-night/summary.md).
