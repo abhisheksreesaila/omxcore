@@ -4,13 +4,14 @@ import statistics as st
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+WHEN = {"m4": "December 31, 2026 and January 1, 2027", "l4": "December 31, 2026"}
 HOW = {"m4": "one_engine.py: one engine per process (16 GB of memory), without the six columns no TPC-H query reads", "l4": "reproduce.py as published"}
 
 
 def summary(kind: str) -> dict:
     load = lambda pattern: [json.loads(f.read_text()) for f in sorted((HERE / "runs").glob(pattern))]
     if kind == "m4":
-        ducks, omx = load("m4-duckdb-?.json"), load("m4-omxcore-?.json")
+        ducks, omx = load("m4-duckdb-??.json"), load("m4-omxcore-??.json")
         runs, duck = ducks + omx, [d["duck"] for d in ducks]
         assert duck and omx and not any(o["fails"] for o in omx)
         rows = {q: {"duck": [d[q] for d in duck], "cpu": [o["cpu"][q] for o in omx], "gpu": [o["gpu"][q] for o in omx]} for q in duck[0]}
@@ -25,7 +26,7 @@ def summary(kind: str) -> dict:
     assert len(versions) == 1, f"{kind}: runs of different versions: {versions}"
     version, duckdb_version = versions.pop()
     q = {f"Q{k}": {m: round(st.median(v), 2) for m, v in r.items()} for k, r in rows.items()}
-    return {"sf": 10, **meta, "how": HOW[kind], "duckdb_version": duckdb_version, "omxcore_version": version, "measured": "December 31, 2026", "runs": len(rows["1"]["cpu"]),
+    return {"sf": 10, **meta, "how": HOW[kind], "duckdb_version": duckdb_version, "omxcore_version": version, "measured": WHEN[kind], "runs": len(rows["1"]["cpu"]),
             **{f"sum_{m}_ms": round(sum(r[m] for r in q.values()), 1) for m in ("duck", "cpu", "gpu")},
             **{f"{m}_wins": sum(r[m] < r["duck"] for r in q.values()) for m in ("cpu", "gpu")}, "queries": q}
 
