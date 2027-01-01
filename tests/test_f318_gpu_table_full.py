@@ -10,16 +10,20 @@ import omxcore
 
 
 @pytest.mark.skipif(not omxcore.gpu_available(), reason="needs a GPU")
-def test_more_keys_than_the_gpu_table_holds():
-    n = 8_000_000
+@pytest.mark.parametrize("n, kept", [(1_500_000, True), (8_000_000, False)])   # (a table that grows and is kept; past a Mac's largest table)
+def test_more_keys_than_the_gpu_table_holds(n, kept):
+    rng = np.random.default_rng(3)
+    q = "SELECT v, count(*) AS c FROM {} GROUP BY v HAVING count(*) > 1 ORDER BY v"
     with omxcore.connect() as c:
-        c.register("t", pa.table({"v": np.random.default_rng(3).integers(0, 10**9, n)}), pin=True)
-        q = "SELECT v, count(*) AS c FROM t GROUP BY v HAVING count(*) > 2 ORDER BY v"
-        want = c.sql(q, device="cpu").fetchall()
+        c.register("t", pa.table({"v": rng.integers(0, 10**9, n)}), pin=True)
+        c.register("small", pa.table({"v": rng.integers(0, 10**9, 300_000)}), pin=True)
+        want = c.sql(q.format("t"), device="cpu").fetchall()
         assert len(want) > 10
-        c.sql("SELECT v, count(*) FROM t WHERE v < 1000 GROUP BY v", device="auto").fetchall()   # (the GPU's code is built)
+        c.sql(q.format("small"), device="gpu").fetchall()   # (the same GPU code, built outside the clock)
         t = time.perf_counter()
-        got = c.sql(q, device="auto").fetchall()
+        r = c.sql(q.format("t"), device="gpu")
+        got = r.fetchall()
         took = time.perf_counter() - t
+    assert r.device == "gpu" or (not kept and "hash table filled past" in str(r.notes)), f"the GPU's table was not tried: {r.notes}"
     assert got == want
-    assert took < 5, f"took {took:.1f} s"
+    assert took < 3, f"took {took:.1f} s"
