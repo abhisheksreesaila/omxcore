@@ -6,7 +6,7 @@
 <link rel="canonical" href="https://omxlabs.tech/omxcore/gpu-jit.html">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>omxcore · Why SQL Needs a Runtime GPU Compiler</title>
-<meta name="description" content="How omxcore compiles one portable Mojo query program into straight-line PTX and Metal at runtime for 11x-468x GPU speedups, and why vectorized engines have to retrofit GPUs.">
+<meta name="description" content="How omxcore compiles one portable Mojo query program into straight-line PTX and Metal at runtime, how much faster that made its own GPU path, and why vectorized engines have to retrofit GPUs.">
 <link rel="stylesheet" href="omxqua/src/fonts.css">
 <link rel="stylesheet" href="omxqua/src/tokens.css">
 <link rel="stylesheet" href="omxqua/src/components.css">
@@ -164,11 +164,11 @@
 
   <span class="kick">Wave 7 · Architecture · GPU JIT</span>
   <h1>Why SQL needs a <span class="tone2">runtime GPU compiler</span></h1>
-  <p class="lede">AI models run one fixed computation graph (matrix multiply, attention) a billion times, so static ahead-of-time kernels win. SQL changes its computation graph on every query. Compiling one Mojo query program directly into straight-line PTX and Metal at runtime made omxcore 11×–16× faster on NVIDIA and 298×–468× faster on Apple Silicon.</p>
+  <p class="lede">AI models run one fixed computation graph (matrix multiply, attention) a billion times, so static ahead-of-time kernels win. SQL changes its computation graph on every query. Compiling one Mojo query program directly into straight-line PTX and Metal at runtime made two scans (TPC-H Q6 and Q1) 11×–16× faster than omxcore’s own earlier GPU interpreter on an RTX 3090, and 298×–468× on an Apple M4, where the interpreter was very slow. Against DuckDB the gains are smaller, and they are below.</p>
 
   <div class="read">
     <b>The short version</b>
-    Mojo still parses SQL, checks types, optimizes plans, and produces one portable bytecode <code>Program</code>. Instead of handing that bytecode to a single generic GPU interpreter loop 60 million times, Mojo compiles it <em>once</em> per query (~2 ms, cached) into native GPU instructions that live in hardware registers, short-circuit filtered rows, and touch zero-copy unified memory on Apple Silicon. Every answer is verified bit-exact against DuckDB 1.5.1.
+    Mojo still parses SQL, checks types, optimizes plans, and produces one portable bytecode <code>Program</code>. Instead of handing that bytecode to a single generic GPU interpreter loop 60 million times, Mojo compiles it <em>once</em> per query (~2 ms, cached) into native GPU instructions that live in hardware registers, short-circuit filtered rows, and touch zero-copy unified memory on Apple Silicon. In these December runs every answer was the same as DuckDB’s.
   </div>
 
   <div class="hero-stats">
@@ -185,12 +185,12 @@
     <div class="hero-stat">
       <div class="k-lbl">Apple M4 · Q19 / Q14 Joins</div>
       <div class="k-num acc">12.6 / 8.8 ms</div>
-      <div class="k-sub">44.7× &amp; 27.7× faster than DuckDB</div>
+      <div class="k-sub">44.7× &amp; 27.7× faster than DuckDB 1.5.6 · our Mojo test program, Dec 2026</div>
     </div>
     <div class="hero-stat">
       <div class="k-lbl">RTX 3090 · Q6 / Q1 (60M rows)</div>
       <div class="k-num ok">1.2 / 3.0 ms</div>
-      <div class="k-sub">38.9× &amp; 51.2× faster than DuckDB</div>
+      <div class="k-sub">38.9× &amp; 51.2× faster than DuckDB 1.5.1 · our Mojo test program, Dec 2026</div>
     </div>
   </div>
 
@@ -226,7 +226,7 @@
             <div class="sim-ptitle">BEFORE: AOT Bytecode Interpreter</div>
             <div class="sim-psub">One fixed GPU kernel loops over ops on every row</div>
           </div>
-          <span class="sim-pill bad">13.86 ms · 3,240 ms M4</span>
+          <span class="sim-pill bad">Q6: 13.86 ms on the RTX 3090 · 3,240 ms on the M4</span>
         </div>
 
         <div class="sim-code" id="codeBefore">
@@ -266,7 +266,7 @@
             <div class="sim-ptitle">NOW: Mojo JIT → PTX / Metal</div>
             <div class="sim-psub">Mojo emits straight-line GPU code ONCE per query</div>
           </div>
-          <span class="sim-pill good">1.18 ms · 6.92 ms M4</span>
+          <span class="sim-pill good">Q6: 1.18 ms on the RTX 3090 · 6.92 ms on the M4</span>
         </div>
 
         <div class="sim-code" id="codeNow">
@@ -318,8 +318,8 @@
     </div>
   </div>
 
-  <h2>2. Live 60M-row numbers (TPC-H SF10)</h2>
-  <p>Measured live on an <strong>Apple M4 MacBook Pro</strong> (zero-copy unified memory) and a <strong>Linux RTX 3090</strong> (24-core CPU + 24 GB VRAM), exact numeric parity with DuckDB 1.5.1 (0 mismatches, log-scaled bars below so both 1 ms and 3,240 ms stay visible).</p>
+  <h2>2. 60M-row numbers (TPC-H SF10)</h2>
+  <p>Measured in December 2026 with our own Mojo test program, on an <strong>Apple M4 MacBook Pro</strong> (zero-copy unified memory) and a <strong>Linux RTX 3090</strong> (24-core CPU + 24 GB VRAM), the same answers as DuckDB (1.5.1 or 1.5.6, named at each bar; log-scaled bars below so both 1 ms and 3,240 ms stay visible).</p>
 
   <div class="bench-grid">
     <div class="card">
@@ -352,7 +352,7 @@
           <div class="b-row"><span class="b-lbl hi">omxcore Metal JIT</span><div class="b-track"><div class="b-fill jit" style="width:65%"></div></div><span class="b-val hi">1,438 ms</span></div>
         </div>
       </div>
-      <div class="src note">Zero-copy pin of all 8 SF10 tables: 45.8 ms, 0 bytes copied · 22/22 bit-exact · Wave 7C (2026-12-16), own Mojo test program. The Python package’s own numbers are on <a href="index.html#result">the front page</a></div>
+      <div class="src note">Zero-copy pin of all 8 SF10 tables: 45.8 ms, 0 bytes copied · 22/22 same answers · Q6 and Q1 from 2026-12-15 (DuckDB 1.5.1), Q19 and the total from 2026-12-16 (DuckDB 1.5.6), own Mojo test program. The Python package’s own numbers are on <a href="index.html#result">the front page</a></div>
     </div>
 
     <div class="card">
@@ -514,7 +514,7 @@
   <h2>5. Honest scope &amp; what comes next</h2>
   <ul>
     <li><strong>What uses the JIT today (Wave 7A + 7B + 7C):</strong> Single-table scans, complex <code>WHERE</code> filters (including dictionary <code>LIKE</code> / <code>IN</code>), 1..4-stage fused joins (<code>INNER</code>, <code>LEFT</code>, <code>SEMI</code>, <code>ANTI</code>, <code>ANTI_NA</code>, 2-key packing, CSR multi-match expansion), dense grouped aggregations (up to 2,048–4,096 groups), and lock-free coherent hashed group-by on both Apple Silicon (Metal 3.2 unified memory) and NVIDIA GPUs (PTX 7.0 <code>sm_75</code>).</li>
-    <li><strong>What's next:</strong> Datacenter Wave 7C sweeps (Colab A100, H100, Blackwell G4) are queued, followed by shipping <strong><code>omxcore 1.0</code></strong> directly behind a zero-copy Python Arrow wheel (retiring the legacy <code>mxframe</code> wrapper).</li>
+    <li><strong>In the Python package:</strong> this compiler ships in <code>omxcore</code> on PyPI. Its numbers from Python are on <a href="index.html#result">the front page</a>.</li>
     <li><strong>Upstream Modular watch list:</strong> We track three Mojo/MAX gaps in <code>docs/lessons.md</code> — native Apple unified-memory zero-copy in <code>DeviceContext</code>, macOS 26 <code>MTLCompilerService</code> stability on large AOT Metal shaders, and a native runtime GPU JIT API — so we can retire <code>c/omx_metal_jit.m</code> as soon as Modular ships them.</li>
   </ul>
 

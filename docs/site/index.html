@@ -23,7 +23,7 @@
 <p class="by">Designed and built by <a href="https://profile.omxlabs.tech/">Abhishek Sreesaila</a> in San Francisco.</p>
 </div>
 <figure class="race"><div class="top"><div class="seg" role="group" aria-label="Computer"><button data-m="m4" aria-pressed="true">M4 laptop</button><button data-m="l4" aria-pressed="false">L4 on Colab</button></div>
-<div class="key"><span><i class="kg"></i>GPU</span><span><i class="kc"></i>CPU</span><span><i class="kd"></i>DuckDB</span></div></div>
+<div class="key"><span><i class="kg"></i>With the GPU</span><span><i class="kc"></i>CPU only</span><span><i class="kd"></i>DuckDB</span></div></div>
 <div class="scrub" tabindex="0" role="slider" aria-label="Question" aria-valuemin="1" aria-valuemax="22" aria-valuenow="1"><svg class="plot" aria-hidden="true"></svg></div>
 <p class="sr" id="race-live" aria-live="polite"></p>
 <div class="read"><b>Loading the timings…</b><span></span></div>
@@ -38,7 +38,7 @@
 <tr><td>NVIDIA L4 on Colab<small>tables on the GPU, 22 of 22 won</small></td><td>4.41 s</td><td>1.96 s</td><td>2.2×</td></tr>
 <tr><td>NVIDIA L4 on Colab<small>CPU only, 15 of 22 won</small></td><td>4.41 s</td><td>3.72 s</td><td>1.2×</td></tr>
 <!-- /speed --></tbody></table>
-<p class="note">Data already loaded into memory, or onto the GPU; 60 million rows. Loading them takes omxcore about 75 seconds on the L4 machine, and DuckDB 5. <!-- speed:site-versions -->omxcore 1.0.4 and DuckDB 2.0.1, both with their default number of threads.<!-- /speed --> The laptop ran one engine at a time, on files without six columns that no question reads, because 16 GB of memory doesn’t hold both. Each time is the median of three or four runs; in one of its four, the L4 lost one question. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
+<p class="note">Data already loaded into memory, or put on the GPU with <code>conn.pin</code>; 60 million rows. With the tables on the GPU omxcore still chooses the chip, and about ten of the 22 questions run partly on the CPU. Loading them takes omxcore about 75 seconds on the L4 machine, and DuckDB 5. <!-- speed:site-versions -->omxcore 1.0.4 and DuckDB 2.0.1, both with their default number of threads.<!-- /speed --> The laptop ran one engine at a time, on files without six columns that no question reads, because 16 GB of memory doesn’t hold both. Each time is the median of three or four runs; in one of its four, the L4 lost one question. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
 
 <section><div class="wrap essay"><div><p class="label">The catch</p><h2>When does <em>the GPU lose?</em></h2></div>
 <div class="prose"><p>When it’s cold. In November I timed the same work with nothing loaded on the graphics card. Moving a table there often took longer than letting the CPU answer the question.</p>

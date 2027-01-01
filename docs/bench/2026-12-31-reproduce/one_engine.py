@@ -43,4 +43,6 @@ else:
                 r=c.sql(qs[q],device="cpu" if mode=="cpu" else "auto"); a=r.fetchall(); r.close(); return a
             a,m[q]=best(f); ok,msg=R["rows_equal"](a,want[q])
             if not ok: res["fails"].append(f"{mode} Q{q}: {msg}")
-json.dump(res,open(out,"w")); print({k:(round(sum(v.values())) if isinstance(v,dict) else v) for k,v in res.items()})
+import platform, omxcore as o
+res["meta"]={"omxcore_version":o.__version__,"duckdb_version":duckdb.__version__,"machine":platform.machine(),"os":platform.platform(),"warmups":W,"runs":N}
+json.dump(res,open(out,"w")); print({k:(round(sum(v.values())) if k in ("duck","cpu","gpu") else v) for k,v in res.items()})

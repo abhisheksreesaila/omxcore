@@ -228,7 +228,7 @@ def test_speed_numbers_come_from_the_measured_files():
         path = f"bench/2026-12-31-reproduce/{name}-sf10.json"
         assert path in chart and path in (SITE / "index.html").read_text()
         d = json.loads((SITE / path).read_text())
-        assert len(d["queries"]) == 22 and d == collect.summary(name, d["omxcore_version"]), "run collect.py"
+        assert len(d["queries"]) == 22 and d == collect.summary(name), "run collect.py"
 
 
 def test_paper_skin_ships_its_fonts_and_reads_well_in_both_themes():

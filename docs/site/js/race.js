@@ -32,13 +32,14 @@
     data[machine].forEach(({ duck, cpu, gpu }, i) => {
       const r = rows[i];
       r.d.setAttribute("cx", x(duck)); r.c.setAttribute("cx", x(cpu)); r.g.setAttribute("cx", x(gpu));
-      r.c.setAttribute("r", cpu <= gpu ? 6.5 : 4); r.g.setAttribute("r", gpu < cpu ? 6.5 : 4);
+      const best = Math.min(duck, cpu, gpu);
+      r.d.setAttribute("r", duck === best ? 6.5 : 4.5); r.c.setAttribute("r", cpu === best && duck > best ? 6.5 : 4); r.g.setAttribute("r", gpu === best && Math.min(duck, cpu) > best ? 6.5 : 4);
       r.line.setAttribute("x1", x(Math.min(cpu, gpu))); r.line.setAttribute("x2", x(duck));
       r.hit.setAttribute("class", i === picked ? "hot" : "hit");
     });
     const { duck, cpu, gpu } = data[machine][picked];
-    title.textContent = `${picked + 1}. ${NAMES[picked]}: ${duck <= Math.min(cpu, gpu) ? "DuckDB" : gpu < cpu ? "the GPU" : "the CPU"} is fastest`;
-    detail.textContent = `GPU ${ms(gpu)} ms, CPU ${ms(cpu)} ms, DuckDB ${ms(duck)} ms`;
+    title.textContent = `${picked + 1}. ${NAMES[picked]}: ${duck <= Math.min(cpu, gpu) ? "DuckDB" : gpu < cpu ? "omxcore with the GPU" : "omxcore on the CPU"} is fastest`;
+    detail.textContent = `With the GPU ${ms(gpu)} ms, CPU ${ms(cpu)} ms, DuckDB ${ms(duck)} ms`;
     box.setAttribute("aria-valuenow", picked + 1);
     box.setAttribute("aria-valuetext", title.textContent + ". " + detail.textContent);
   }
