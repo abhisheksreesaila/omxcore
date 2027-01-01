@@ -30,20 +30,20 @@
 <figcaption class="cap how-to-read">The 22 questions of TPC-H, a standard database test, over 60 million rows. Further left is faster. Each step on the scale is ten times longer. Tap a row to read it. <a href="bench/2026-12-31-reproduce/m4-sf10.json">Laptop timings</a>, <a href="bench/2026-12-31-reproduce/l4-sf10.json">L4 timings</a>.</figcaption></figure></div>
 
 <section class="tint" id="result"><div class="wrap essay"><div><p class="label">The result</p><h2>Twenty-two questions, <em>most of them won.</em></h2></div>
-<div class="prose"><!-- speed:site-result --><p>On a laptop, DuckDB answers all 22 questions in 3.21 seconds. omxcore, with the tables on the GPU, takes <strong>1.31 seconds</strong>. Every answer was checked against DuckDB’s.</p><p>It doesn’t win them all. On the laptop it won eighteen and lost four: questions 2, 11, 12 and 21.</p><!-- /speed -->
+<div class="prose"><!-- speed:site-result --><p>On a laptop, DuckDB answers all 22 questions in 3.11 seconds. omxcore, with the tables on the GPU, takes <strong>1.33 seconds</strong>. Every answer was checked against DuckDB’s.</p><p>It doesn’t win them all. On the laptop it won nineteen and lost three: questions 2, 11 and 21.</p><!-- /speed -->
 <table><thead><tr><th>Computer</th><th>DuckDB</th><th>omxcore</th><th>Faster by</th></tr></thead><tbody>
 <!-- speed:site-table -->
-<tr><td>Apple M4 laptop<small>tables on the GPU, 18 of 22 won</small></td><td>3.21 s</td><td>1.31 s</td><td>2.4×</td></tr>
-<tr><td>Apple M4 laptop<small>CPU only, 17 of 22 won</small></td><td>3.21 s</td><td>1.78 s</td><td>1.8×</td></tr>
-<tr><td>NVIDIA L4 on Colab<small>tables on the GPU, 22 of 22 won</small></td><td>4.41 s</td><td>1.96 s</td><td>2.2×</td></tr>
-<tr><td>NVIDIA L4 on Colab<small>CPU only, 15 of 22 won</small></td><td>4.41 s</td><td>3.72 s</td><td>1.2×</td></tr>
+<tr><td>Apple M4 laptop<small>tables on the GPU, 19 of 22 won</small></td><td>3.11 s</td><td>1.33 s</td><td>2.3×</td></tr>
+<tr><td>Apple M4 laptop<small>CPU only, 17 of 22 won</small></td><td>3.11 s</td><td>1.77 s</td><td>1.8×</td></tr>
+<tr><td>NVIDIA L4 on Colab<small>tables on the GPU, 22 of 22 won</small></td><td>4.46 s</td><td>1.96 s</td><td>2.3×</td></tr>
+<tr><td>NVIDIA L4 on Colab<small>CPU only, 15 of 22 won</small></td><td>4.46 s</td><td>3.70 s</td><td>1.2×</td></tr>
 <!-- /speed --></tbody></table>
-<p class="note">Data already loaded into memory, or put on the GPU with <code>conn.pin</code>; 60 million rows. With the tables on the GPU omxcore still chooses the chip, and about ten of the 22 questions run partly on the CPU. Loading them takes omxcore about 75 seconds on the L4 machine, and DuckDB 5. <!-- speed:site-versions -->omxcore 1.0.4 and DuckDB 2.0.1, both with their default number of threads.<!-- /speed --> The laptop ran one engine at a time, on files without six columns that no question reads, because 16 GB of memory doesn’t hold both. Each time is the median of three or four runs; in one of its four, the L4 lost one question. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
+<p class="note">Data already loaded into memory, or put on the GPU with <code>conn.pin</code>; 60 million rows. With the tables on the GPU omxcore still chooses the chip, and about ten of the 22 questions run partly on the CPU. Loading them takes omxcore about 77 seconds on the L4 machine, and DuckDB 5. <!-- speed:site-versions -->omxcore 1.0.4 and DuckDB 2.0.1, both with their default number of threads.<!-- /speed --> The laptop ran one engine at a time, on files without six columns that no question reads, because 16 GB of memory doesn’t hold both. Each time is the median of four runs or more. On the laptop DuckDB’s runs varied a lot, from 2.5 to 4.5 seconds in all; omxcore’s hardly did. The queries are derived from TPC-H and aren’t official TPC results.</p></div></div></section>
 
 <section><div class="wrap essay"><div><p class="label">The catch</p><h2>When does <em>the GPU lose?</em></h2></div>
 <div class="prose"><p>When it’s cold. In November I timed the same work with nothing loaded on the graphics card. Moving a table there often took longer than letting the CPU answer the question.</p>
 <p>So omxcore uses the GPU only when three things are true: the table is big, the GPU can already reach it, and the GPU knows how to run that question. Otherwise the CPU answers.</p>
-<p>And DuckDB is simply quicker at some questions. On the laptop it clearly wins 2 and 11, both over in about ten milliseconds, and it’s just ahead on 12 and 21. The chart shows them.</p>
+<p>And DuckDB is simply quicker at some questions. On the laptop it wins 2 and 11, both over in about ten milliseconds, and 21. The chart shows them.</p>
 <p><a href="benchmarks.html">See the November measurements</a></p></div></div></section>
 
 <section class="tint" id="how"><div class="wrap"><p class="label">How it works</p><h2 style="margin-top:14px">One language, <em>two kinds of chip.</em></h2>
