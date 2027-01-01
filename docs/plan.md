@@ -2876,7 +2876,7 @@ Now each block of rows looks at the "full" flag first and stops.
 - [x] reviewed by Gemini Neon: the engine code is clean; the guard's two weak spots fixed
 
 ## F-319 `reproduce.py` at SF10 does not fit a 16 GB laptop [todo] (found 2026-12-31)
-It keeps DuckDB's tables and ours in one process; the M4 (16 GB) killed it. With one engine per process and without the seven columns no TPC-H query reads, both fit.
+It keeps DuckDB's tables and ours in one process; the M4 (16 GB) killed it. With one engine per process and without the six columns no TPC-H query reads, both fit.
 
 ## F-316 loading a Parquet file into memory is 10 times slower than DuckDB [todo] (found 2026-12-31, not new)
 SF10's eight tables: 44 to 74 s against 5 (the text columns' dictionaries). The README says loading is outside the clock; anyone who runs the check waits for it.
