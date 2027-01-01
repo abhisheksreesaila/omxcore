@@ -5,6 +5,7 @@
  "how": "reproduce.py as published",
  "duckdb_version": "2.0.1",
  "omxcore_version": "1.0.4",
+ "measured": "December 31, 2026",
  "runs": 4,
  "sum_duck_ms": 4406.2,
  "sum_cpu_ms": 3724.9,

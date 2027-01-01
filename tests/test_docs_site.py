@@ -2,6 +2,7 @@
 "how to read this" box, and every local link, script, image and data file it names exists."""
 from html.parser import HTMLParser
 from pathlib import Path
+import importlib.util
 import json
 import re
 import subprocess
@@ -220,11 +221,14 @@ def test_speed_numbers_come_from_the_measured_files():
     r = subprocess.run([sys.executable, str(root / "scripts/speed_numbers.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     chart = (SITE / "js/race.js").read_text()
+    spec = importlib.util.spec_from_file_location("collect", root / "docs/bench/2026-12-31-reproduce/collect.py")
+    collect = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(collect)
     for name in ("m4", "l4"):
         path = f"bench/2026-12-31-reproduce/{name}-sf10.json"
         assert path in chart and path in (SITE / "index.html").read_text()
         d = json.loads((SITE / path).read_text())
-        assert len(d["queries"]) == 22 and d["gpu_wins"] == sum(q["gpu"] < q["duck"] for q in d["queries"].values())
+        assert len(d["queries"]) == 22 and d == collect.summary(name, d["omxcore_version"]), "run collect.py"
 
 
 def test_paper_skin_ships_its_fonts_and_reads_well_in_both_themes():

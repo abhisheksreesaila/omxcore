@@ -1,7 +1,18 @@
 # One engine per process, for a computer whose memory does not hold both (F-319). Timed as reproduce.py does: one warm-up, best of three, answers checked.
-# Put reproduce.py beside it, then: one_engine.py duck DATA duck.js 1 3   and   one_engine.py omx DATA omx.js 1 3 duck.js.ans
+# Put reproduce.py beside it. SF10 is the folder with the eight Parquet files; CUT gets them without the six columns no TPC-H query reads.
+#   python one_engine.py cut SF10 CUT
+#   python one_engine.py duck CUT duck.json 1 3
+#   python one_engine.py omx CUT omx.json 1 3 duck.json.ans
 import sys,time,json,pickle,runpy
 from pathlib import Path
+if sys.argv[1]=="cut":
+    import duckdb
+    src,dst=map(Path,sys.argv[2:4]); dst.mkdir(parents=True,exist_ok=True); c=duckdb.connect(); c.execute("SET memory_limit='3GB'; SET threads=4")
+    drop={"lineitem":"l_linenumber, l_comment","orders":"o_clerk","partsupp":"ps_comment","part":"p_retailprice, p_comment"}
+    for t in "lineitem orders partsupp part customer supplier nation region".split():
+        x=f" EXCLUDE ({drop[t]})" if t in drop else ""
+        c.execute(f"COPY (SELECT *{x} FROM read_parquet('{src/(t+'.parquet')}')) TO '{dst/(t+'.parquet')}' (FORMAT parquet, COMPRESSION zstd)")
+    sys.exit()
 eng,d,out,W,N=sys.argv[1],Path(sys.argv[2]),sys.argv[3],int(sys.argv[4]),int(sys.argv[5])
 R=runpy.run_path(str(Path(__file__).parent/"reproduce.py")); T=R["TABLES"]
 import duckdb

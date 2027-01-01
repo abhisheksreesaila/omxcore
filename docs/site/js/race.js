@@ -37,7 +37,7 @@
       r.hit.setAttribute("class", i === picked ? "hot" : "hit");
     });
     const { duck, cpu, gpu } = data[machine][picked];
-    title.textContent = `${picked + 1}. ${NAMES[picked]}: the ${gpu < cpu ? "GPU" : "CPU"} is faster`;
+    title.textContent = `${picked + 1}. ${NAMES[picked]}: ${duck <= Math.min(cpu, gpu) ? "DuckDB" : gpu < cpu ? "the GPU" : "the CPU"} is fastest`;
     detail.textContent = `GPU ${ms(gpu)} ms, CPU ${ms(cpu)} ms, DuckDB ${ms(duck)} ms`;
     box.setAttribute("aria-valuenow", picked + 1);
     box.setAttribute("aria-valuetext", title.textContent + ". " + detail.textContent);

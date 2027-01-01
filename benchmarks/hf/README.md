@@ -58,15 +58,9 @@ Every run of `reproduce.py`:
 3. **Separates unpinned vs. GPU-pinned timings** and reports the one-time table load / GPU pin time explicitly alongside per-query latencies and Python+C-ABI round-trip overhead (`SELECT COUNT(*) FROM nation`).
 4. **Records full hardware & version metadata** (`OS`, `CPU`, `GPU`, `RAM`, `Python`, `omxcore`, `duckdb`, thread count) in `results.json`.
 
-## Reference run (SF10, Linux x86_64 + RTX 3090, `omxcore 1.0.0`)
+## Reference runs (SF10, `omxcore 1.0.4`, DuckDB 2.0.1)
 
-- **Parity:** `22/22` queries match DuckDB (`TOTAL FAILS: 0`) across CPU, Unpinned AUTO, and Pinned AUTO
-- **Python + C-ABI + `fetchall()` overhead (`SELECT COUNT(*) FROM nation`):** `0.077 ms/call`
-- **Pin all 8 SF10 tables to VRAM:** `353.2 ms`
-- **22-query sum (`min` of timed runs):**
-  - `omxcore` CPU: `4,711.6 ms`
-  - `omxcore` Unpinned AUTO: `4,314.1 ms`
-  - `omxcore` Pinned AUTO (RTX 3090): `2,166.8 ms` (e.g., Q01 `3.20 ms`, Q06 `1.09 ms`, Q11 `4.68 ms`, Q19 `8.43 ms`)
+Raw runs and the method: <https://github.com/abhisheksreesaila/omxcore/tree/main/docs/bench/2026-12-31-reproduce>. SF10 needs about 32 GB of memory, because both engines hold the tables at once; on a smaller computer use `--scale sf1`, or `one_engine.py` from that folder.
 
 ## Found a disagreement?
 

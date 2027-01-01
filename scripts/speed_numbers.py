@@ -17,29 +17,31 @@ def blocks() -> dict[str, str]:
     version, duck = m4["omxcore_version"], m4["duckdb_version"]
     assert min(ratio(m4, "gpu"), ratio(l4, "gpu")) > 2, "the lede says less than half"
     assert (version, duck) == (l4["omxcore_version"], l4["duckdb_version"])
+    assert 2 <= len([q for q in m4["queries"].values() if q["gpu"] >= q["duck"]]) <= 20, "the front page's sentence about the losses needs rewriting"
     names = {"m4": "Apple M4 laptop", "l4": "NVIDIA L4 on Colab"}
-    rows = [(names[k], chip, d, m) for k, d in (("m4", m4), ("l4", l4)) for chip, m in (("GPU", "gpu"), ("CPU", "cpu"))]
+    rows = [(names[k], chip, d, m) for k, d in (("m4", m4), ("l4", l4)) for chip, m in (("tables on the GPU", "gpu"), ("CPU only", "cpu"))]
     table = "\n".join(f"| {n}, {c} | {'**' + sec(d, m) + '**' if ratio(d, m) > 1 else sec(d, m)} | {sec(d, 'duck')} | {ratio(d, m):.1f}× | {d[m + '_wins']} / 22 |" for n, c, d, m in rows)
     lost = [q for q in m4["queries"] if m4["queries"][q]["gpu"] >= m4["queries"][q]["duck"]]
     html_rows = "\n".join(f"<tr><td>{n}<small>{c}, {m_wins} of 22 won</small></td><td>{sec(d, 'duck')}</td><td>{sec(d, m)}</td><td>{ratio(d, m):.1f}×</td></tr>"
                           for n, c, d, m in rows for m_wins in [d[m + "_wins"]])
     return {
-        "lede": f"With the data in memory, it answers the 22 TPC-H queries on the GPU in less than half DuckDB's time: **{ratio(m4, 'gpu'):.1f} times faster** on an Apple M4 laptop "
+        "lede": f"With the tables already on the GPU, it answers the 22 TPC-H queries in less than half DuckDB's time: **{ratio(m4, 'gpu'):.1f} times faster** on an Apple M4 laptop "
                 f"and **{ratio(l4, 'gpu'):.1f} times** on an NVIDIA L4, in total, at 60 million rows. It doesn't win every query: [see all the numbers](#how-fast).",
         "table": "| Machine | omxcore | DuckDB | Speedup | Queries won |\n|---|---:|---:|---:|---:|\n" + table,
-        "versions": f"omxcore {version} against DuckDB {duck}, measured on December 31, 2026.",
-        "site-result": f"<p>On a laptop, DuckDB answers all 22 questions in {sec(m4, 'duck')[:-2]} seconds. omxcore, with the tables in reach of the GPU, takes <strong>{sec(m4, 'gpu')[:-2]} seconds</strong>. "
+        "versions": f"omxcore {version} against DuckDB {duck}, measured on {m4['measured']}.",
+        "site-result": f"<p>On a laptop, DuckDB answers all 22 questions in {sec(m4, 'duck')[:-2]} seconds. omxcore, with the tables on the GPU, takes <strong>{sec(m4, 'gpu')[:-2]} seconds</strong>. "
                        f"Every answer was checked against DuckDB’s.</p><p>It doesn’t win them all. On the laptop it won {WORDS[m4['gpu_wins']] if m4['gpu_wins'] <= 20 else m4['gpu_wins']} and lost {WORDS[len(lost)]}: "
-                       f"{'questions ' + ', '.join(q[1:] for q in lost[:-1]) + ' and ' + lost[-1][1:] if len(lost) > 1 else 'question ' + lost[0][1:]}.</p>",
+                       f"questions {', '.join(q[1:] for q in lost[:-1])} and {lost[-1][1:]}.</p>",
         "site-table": html_rows,
-        "site-versions": f"omxcore {version} and DuckDB {duck}, both with their default settings.",
+        "site-versions": f"omxcore {version} and DuckDB {duck}, both with their default number of threads.",
     }
 
 
 def main() -> int:
     made, check, stale = blocks(), "--check" in sys.argv, []
-    for page in (ROOT / "README.md", ROOT / "docs/site/index.html"):
+    for page, names in ((ROOT / "README.md", ["lede", "table", "versions"]), (ROOT / "docs/site/index.html", ["site-result", "site-table", "site-versions"])):
         old = page.read_text()
+        assert re.findall(r"<!-- speed:([\w-]+) -->.*?<!-- /speed -->", old, flags=re.S) == names, f"{page.name}: a speed block is missing"
         new = re.sub(r"(<!-- speed:([\w-]+) -->)(\n?).*?(\n?)(<!-- /speed -->)", lambda m: m[1] + m[3] + made[m[2]] + m[4] + m[5], old, flags=re.S)
         if new != old:
             stale.append(page.name)

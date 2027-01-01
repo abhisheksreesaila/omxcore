@@ -3,7 +3,7 @@
 **A small, fast SQL engine for your CPU and GPU.** Written in Mojo, about 13 MB, with no Python dependencies.
 
 <!-- speed:lede -->
-With the data in memory, it answers the 22 TPC-H queries on the GPU in less than half DuckDB's time: **2.4 times faster** on an Apple M4 laptop and **2.2 times** on an NVIDIA L4, in total, at 60 million rows. It doesn't win every query: [see all the numbers](#how-fast).
+With the tables already on the GPU, it answers the 22 TPC-H queries in less than half DuckDB's time: **2.4 times faster** on an Apple M4 laptop and **2.2 times** on an NVIDIA L4, in total, at 60 million rows. It doesn't win every query: [see all the numbers](#how-fast).
 <!-- /speed -->
 
 [![PyPI](https://img.shields.io/pypi/v/omxcore?color=0e7c86)](https://pypi.org/project/omxcore/) [![License](https://img.shields.io/badge/license-MIT-5d6571)](https://github.com/abhisheksreesaila/omxcore/blob/main/LICENSE)
@@ -35,17 +35,17 @@ Total time for all 22 TPC-H queries at SF10 (60 million rows). Lower is better.
 <!-- speed:table -->
 | Machine | omxcore | DuckDB | Speedup | Queries won |
 |---|---:|---:|---:|---:|
-| Apple M4 laptop, GPU | **1.31 s** | 3.21 s | 2.4× | 18 / 22 |
-| Apple M4 laptop, CPU | **1.78 s** | 3.21 s | 1.8× | 17 / 22 |
-| NVIDIA L4 on Colab, GPU | **1.96 s** | 4.41 s | 2.2× | 22 / 22 |
-| NVIDIA L4 on Colab, CPU | **3.72 s** | 4.41 s | 1.2× | 15 / 22 |
+| Apple M4 laptop, tables on the GPU | **1.31 s** | 3.21 s | 2.4× | 18 / 22 |
+| Apple M4 laptop, CPU only | **1.78 s** | 3.21 s | 1.8× | 17 / 22 |
+| NVIDIA L4 on Colab, tables on the GPU | **1.96 s** | 4.41 s | 2.2× | 22 / 22 |
+| NVIDIA L4 on Colab, CPU only | **3.72 s** | 4.41 s | 1.2× | 15 / 22 |
 <!-- /speed -->
 
 <!-- speed:versions -->
 omxcore 1.0.4 against DuckDB 2.0.1, measured on December 31, 2026.
 <!-- /speed -->
 
-Data is loaded before the clock starts, and every answer matches DuckDB's. Loading is where omxcore is slow: on the L4 machine these tables take it about 75 seconds, and DuckDB 5. On small data, or when each query starts by reading files, the lead shrinks and DuckDB can win: at SF1 the M4 is about level. The numbers are medians; in one of its four runs the L4 lost one query. The laptop ran one engine at a time, because 16 GB of memory doesn't hold both. [Every run, every query, and how to repeat it](https://github.com/abhisheksreesaila/omxcore/tree/main/docs/bench/2026-12-31-reproduce). Queries are derived from TPC-H and are not official TPC results.
+Data is loaded, and for the first row of each machine put on the GPU with `conn.pin`, before the clock starts; omxcore then picks the chip for each query. Every answer matches DuckDB's. Loading is where omxcore is slow: on the L4 machine these tables take it about 75 seconds, and DuckDB 5. On small data, or when each query starts by reading files, the lead shrinks and DuckDB can win: at SF1 the M4 is about level. The numbers are medians; in one of its four runs the L4 lost one query. The laptop ran one engine at a time, because 16 GB of memory doesn't hold both, on files without six columns that no query reads. [Every run, every query, and how to repeat it](https://github.com/abhisheksreesaila/omxcore/tree/main/docs/bench/2026-12-31-reproduce). Queries are derived from TPC-H and are not official TPC results.
 
 **Check it yourself** with the [public dataset](https://huggingface.co/datasets/omxlabs/omxcore-benchmarks) (3.3 GB, and about 32 GB of memory; use `--scale sf1` on a smaller computer):
 
