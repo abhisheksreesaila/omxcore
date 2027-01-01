@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>omxcore · What if the database chose the right chip?</title>
-<meta name="description" content="omxcore is a SQL engine written in Mojo that chooses between the CPU and the GPU for every query. On an M4 laptop and an RTX 3090 it beat DuckDB on all 22 TPC-H queries at SF10, with the data already loaded.">
+<meta name="description" content="omxcore is a SQL engine written in Mojo that chooses between the CPU and the GPU for every query. Timed against DuckDB on the 22 TPC-H queries, with a script to check it yourself.">
 <meta property="og:title" content="What if the database chose the right chip for every question?">
 <meta property="og:description" content="omxcore, a SQL engine that chooses between the CPU and the GPU. 22 questions, timed on both and on DuckDB.">
 <meta property="og:url" content="https://omxlabs.tech/omxcore/"><meta name="author" content="Abhishek Sreesaila">
@@ -29,8 +29,8 @@
 <div class="read"><b>Loading the timings…</b><span></span></div>
 <figcaption class="cap how-to-read">The 22 questions of TPC-H, a standard database test, over 60 million rows. Further left is faster. Each step on the scale is ten times longer. Tap a row to read it. <a href="bench/2026-12-16-wave7c/m4-sf10-inmem.json">Laptop timings</a>, <a href="bench/2026-12-16-wave7c/rtx3090-sf10-inmem.json">RTX 3090 timings</a>.</figcaption></figure></div>
 
-<section class="tint" id="result"><div class="wrap essay"><div><p class="label">The result</p><h2>Twenty-two questions, <em>twenty-two wins.</em></h2></div>
-<div class="prose"><p>On a laptop, DuckDB answers all 22 questions in 7.01 seconds. omxcore, left to choose its own chip, takes <strong>1.57 seconds</strong>. Every answer was checked against DuckDB’s.</p><p>The GPU was the faster chip on 17 of them. The CPU was faster on the other five. On the desktop, with a much bigger graphics card, the GPU was faster on all 22.</p>
+<section class="tint" id="result"><div class="wrap essay"><div><p class="label">The result</p><h2>Twenty-two questions, <em>timed three ways.</em></h2></div>
+<div class="prose"><p><strong>These are December results from our own Mojo test program, not from the Python package.</strong> Through Python, version 1.0.3 is slower on some questions and doesn’t win all 22. We know why and are working on a fix. Then we’ll run every computer again and update this page.</p><p>On a laptop, DuckDB answers all 22 questions in 7.01 seconds. omxcore, left to choose its own chip, takes <strong>1.57 seconds</strong>. Every answer was checked against DuckDB’s.</p><p>The GPU was the faster chip on 17 of them. The CPU was faster on the other five. On the desktop, with a much bigger graphics card, the GPU was faster on all 22.</p>
 <table><thead><tr><th>Computer</th><th>DuckDB</th><th>omxcore</th><th>Faster by</th></tr></thead><tbody>
 <tr><td>Apple M4 laptop<small>60 million rows</small></td><td>7.01 s</td><td>1.57 s</td><td>4.5×</td></tr>
 <tr><td>Desktop, RTX 3090<small>60 million rows</small></td><td>3.18 s</td><td>1.31 s</td><td>2.4×</td></tr>
