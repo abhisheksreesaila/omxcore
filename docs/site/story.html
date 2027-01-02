@@ -142,7 +142,7 @@
       <div class="step"><div class="when">April 2026</div><h3>A GPU-first dataframe in Mojo</h3><p>The first commit: Mojo kernels for filters and group-bys, driven from Python. The question was simple: could a new compiled language make the GPU an everyday tool for data?</p></div>
       <div class="step"><div class="when">July 2026 · 0.5.0</div><h3>All 22 TPC-H queries, on CPU and GPU</h3><p>Fused GPU kernels for the hard queries, text predicates on the GPU, and a benchmark that runs every query in its own process. The CPU path beat Polars on 22 of 22 queries at a million rows. We wrote down every query where it didn't win.</p></div>
       <div class="step"><div class="when">October 13 · 0.6.0</div><h3>A native Mojo CPU executor</h3><p>All 22 TPC-H queries ran natively in Mojo, with every answer equal to DuckDB's, and well ahead of Polars. That release's benchmark harness was later replaced by a stricter one (standard SQL text, typed data), where DuckDB is still ahead on the TPC-H total. We publish where it loses, too.</p></div>
-      <div class="step"><div class="when">October 14–17</div><h3>The engine leaves Python behind</h3><p>A Mojo API with no Python at all: parallel CSV, Parquet decoded at memory speed, a 1.6 GB file streamed through 72 MB, edits with undo, formulas, and the GPU when it pays. The first app, omxplorer, links it directly.</p></div>
+      <div class="step"><div class="when">October 14–17</div><h3>The engine leaves Python behind</h3><p>A Mojo API with no Python at all: parallel CSV, Parquet decoded at memory speed, a 1.6 GB file streamed through 72 MB, edits with undo, formulas, and the GPU when it pays. The first app, omxplore, links it directly.</p></div>
       <div class="step"><div class="when">October 18–19</div><h3>SQL and joins, with no Python</h3><p>A parser, binder and cost-based planner in Mojo: GROUP BY, HAVING, CASE, dates, text functions, and inner, left, semi and anti joins across up to nine tables. And <code>mx</code>, a command line that answers in JSON.</p></div>
       <div class="step now"><div class="when">October 20 · today</div><h3>omxcore</h3><p>Background queries with cancel and progress, range totals in 2 ms, grid blocks in a hundredth of a millisecond. And a new name for what it has become: not a dataframe library, but the core that apps and agents build on.</p></div>
     </div>
@@ -214,11 +214,11 @@
 <section class="band">
   <div class="wrap">
     <div class="kick">Built on omxcore</div>
-    <h2>omxplorer: <span class="tone2">a million rows, in a native app</span></h2>
+    <h2>omxplore: <span class="tone2">a million rows, in a native app</span></h2>
     <p class="lede" style="margin:16px 0 0">The first app on omxcore is a Numbers-style data explorer. It links the engine directly, with no Python and no server: open a file, format, sort, add formulas, pivot and chart, with every total computed by omxcore on the GPU.</p>
     <figure class="card shot" style="margin-top:40px">
-      <img src="img/story/omxplorer-sheet.jpg" loading="lazy" width="1400" height="870" alt="omxplorer, an app built on omxcore: a million orders in a Numbers-style sheet, revenue formatted as currency in the inspector, and the sum of a million rows in the status bar, computed in 0.4 ms on the GPU">
-      <figcaption class="src note">omxplorer · 1,000,000 rows · sum $114,007,922 · 0.4 ms on an NVIDIA RTX 3090 · <a href="https://github.com/abhisheksreesaila/mxapp">built with omxapp</a></figcaption>
+      <img src="img/story/omxplorer-sheet.jpg" loading="lazy" width="1400" height="870" alt="omxplore, an app built on omxcore: a million orders in a Numbers-style sheet, revenue formatted as currency in the inspector, and the sum of a million rows in the status bar, computed in 0.4 ms on the GPU">
+      <figcaption class="src note">omxplore · 1,000,000 rows · sum $114,007,922 · 0.4 ms on an NVIDIA RTX 3090 · <a href="https://github.com/abhisheksreesaila/mxapp">built with omxapp</a></figcaption>
     </figure>
   </div>
 </section>

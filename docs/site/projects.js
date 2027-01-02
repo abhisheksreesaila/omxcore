@@ -1,7 +1,7 @@
 // Shared by the project covers. Keep the project navigation on one line.
 document.addEventListener('DOMContentLoaded', () => {
   const projects = [
-    ['omxplorer', 'Robot recordings', '/', '#56d47b'],
+    ['omxplore', 'Robot recordings', '/', '#56d47b'],
     ['omxconsole', 'Local AI studio', '/omxcode/omxconsole.html', '#ffb269'],
     ['omxome', 'Personal assistant', '/omxcode/omxome.html', '#e7ac84'],
     ['omxcore', 'Data engine', '/omxcore/', '#67bcff'],
