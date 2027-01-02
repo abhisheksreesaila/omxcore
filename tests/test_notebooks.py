@@ -100,6 +100,11 @@ def test_lesson_3(tmp_path):
     assert n < 20 and charts == 1
     four = re.findall(r"CPU +([\d.]+) ms   GPU +([\d.]+) ms   the GPU is ([\d.]+) times as fast", _output(said, "times as fast"))
     assert len(four) == 4 and all(float(cpu) > float(gpu) for cpu, gpu, _ in four), four
+    paid = _output(said, "worked out on the")      # the question of the first video, by DuckDB too
+    import duckdb
+    want = duckdb.sql(f"""SELECT CASE payment_type WHEN 1 THEN 'card' WHEN 2 THEN 'cash' ELSE 'other' END AS paid_by, SUM(CAST(total_amount AS DECIMAL(10, 2))) AS money
+        FROM '{tmp_path / "taxi_01.parquet"}' WHERE CAST(trip_distance AS DECIMAL(10, 2)) >= 1 GROUP BY 1 ORDER BY 2 DESC""").fetchall()
+    assert "worked out on the gpu" in paid and re.findall(r"(card|cash|other) +([\d.]+)", paid) == [(k, str(v)) for k, v in want]
     small_cpu, small_gpu, where = _output(said, "SMALL").split()[1:]
     assert float(small_cpu) < float(small_gpu) and where == "gpu"
     chosen = _output(said, "Left to choose")

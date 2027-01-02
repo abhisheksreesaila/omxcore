@@ -82,6 +82,34 @@ for name, sql in questions.items():
 # %% [markdown]
 # Every answer is checked: both chips agree to the cent.
 #
+# ## One question, up close
+#
+# How much money came in by card, and how much in cash, counting only rides of a mile or more? We first make a small table with just what the question needs: a word for how each ride was paid, and exact miles and money.
+#
+# omxcore writes a small GPU program for this one question, while it runs. Thousands of workers follow it, each on its own rides: read the miles, skip the ride if it's under one, and otherwise add its money.
+
+# %%
+# Money by payment type, for rides of a mile or more
+rides = omxcore.sql("""
+    SELECT CASE WHEN payment_type = 1 THEN 'card'
+                WHEN payment_type = 2 THEN 'cash' ELSE 'other' END AS paid_by,
+           CAST(trip_distance AS DECIMAL(10, 2)) AS miles,
+           CAST(total_amount AS DECIMAL(10, 2)) AS total
+    FROM 'taxi_01.parquet'
+""").to_arrow()
+db.register("rides", rides, pin=True)
+
+answer = db.sql("""
+    SELECT paid_by, SUM(total) AS money
+    FROM rides
+    WHERE miles >= 1
+    GROUP BY paid_by
+    ORDER BY money DESC
+""")
+print("worked out on the", answer.device)
+print(answer.to_pandas())
+
+# %% [markdown]
 # ## When the GPU doesn't help
 #
 # It isn't magic, and it's worth knowing when to leave it alone.
