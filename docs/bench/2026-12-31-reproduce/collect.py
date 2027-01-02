@@ -4,16 +4,16 @@ import statistics as st
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-WHEN = {"m4": "December 31, 2026 and January 1, 2027", "l4": "December 31, 2026"}
-HOW = {"m4": "one_engine.py: one engine per process (16 GB of memory), without the six columns no TPC-H query reads", "l4": "reproduce.py as published"}
+WHEN = {"m4": "January 1, 2027", "l4": "December 31, 2026"}
+HOW = {"m4": "fair.py: one engine per process, DuckDB on its own compressed database file, without the six columns no TPC-H query reads", "l4": "reproduce.py as published"}
 
 
 def summary(kind: str) -> dict:
     load = lambda pattern: [json.loads(f.read_text()) for f in sorted((HERE / "runs").glob(pattern))]
     if kind == "m4":
-        ducks, omx = load("m4-duckdb-??.json"), load("m4-omxcore-??.json")
-        runs, duck = ducks + omx, [d["duck"] for d in ducks]
-        assert duck and omx and not any(o["fails"] for o in omx)
+        ducks, omx = load("m4-file-duckdb-?.json"), load("m4-file-omxcore-?.json")
+        runs, duck = omx, [d["duck-file"] for d in ducks]
+        assert duck and omx and {d["meta"]["duckdb_version"] for d in ducks} == {o["meta"]["duckdb_version"] for o in omx}
         rows = {q: {"duck": [d[q] for d in duck], "cpu": [o["cpu"][q] for o in omx], "gpu": [o["gpu"][q] for o in omx]} for q in duck[0]}
         meta = {"gpu": "Apple M4", "cpus": 10}
     else:

@@ -2,126 +2,126 @@
  "sf": 10,
  "gpu": "Apple M4",
  "cpus": 10,
- "how": "one_engine.py: one engine per process (16 GB of memory), without the six columns no TPC-H query reads",
+ "how": "fair.py: one engine per process, DuckDB on its own compressed database file, without the six columns no TPC-H query reads",
  "duckdb_version": "2.0.1",
  "omxcore_version": "1.0.4",
- "measured": "December 31, 2026 and January 1, 2027",
- "runs": 21,
- "sum_duck_ms": 2710.8,
- "sum_cpu_ms": 1797.6,
- "sum_gpu_ms": 1348.0,
- "cpu_wins": 16,
- "gpu_wins": 19,
+ "measured": "January 1, 2027",
+ "runs": 7,
+ "sum_duck_ms": 1622.5,
+ "sum_cpu_ms": 1760.2,
+ "sum_gpu_ms": 1317.8,
+ "cpu_wins": 7,
+ "gpu_wins": 12,
  "queries": {
   "Q1": {
-   "duck": 354.99,
-   "cpu": 154.4,
-   "gpu": 18.85
+   "duck": 90.49,
+   "cpu": 154.21,
+   "gpu": 17.8
   },
   "Q2": {
-   "duck": 11.47,
-   "cpu": 13.38,
-   "gpu": 13.42
+   "duck": 12.38,
+   "cpu": 13.12,
+   "gpu": 13.45
   },
   "Q3": {
-   "duck": 245.67,
-   "cpu": 94.92,
-   "gpu": 82.62
+   "duck": 50.47,
+   "cpu": 91.74,
+   "gpu": 83.22
   },
   "Q4": {
-   "duck": 56.91,
-   "cpu": 64.51,
-   "gpu": 33.85
+   "duck": 43.88,
+   "cpu": 63.7,
+   "gpu": 32.11
   },
   "Q5": {
-   "duck": 184.44,
-   "cpu": 91.26,
-   "gpu": 53.53
+   "duck": 51.25,
+   "cpu": 89.84,
+   "gpu": 51.59
   },
   "Q6": {
-   "duck": 40.36,
-   "cpu": 26.63,
-   "gpu": 7.43
+   "duck": 20.44,
+   "cpu": 26.33,
+   "gpu": 6.96
   },
   "Q7": {
-   "duck": 88.68,
-   "cpu": 63.09,
-   "gpu": 46.21
+   "duck": 53.11,
+   "cpu": 61.64,
+   "gpu": 45.17
   },
   "Q8": {
-   "duck": 155.69,
-   "cpu": 51.07,
-   "gpu": 51.28
+   "duck": 50.26,
+   "cpu": 50.86,
+   "gpu": 51.65
   },
   "Q9": {
-   "duck": 385.12,
-   "cpu": 275.43,
-   "gpu": 233.0
+   "duck": 203.8,
+   "cpu": 262.42,
+   "gpu": 223.62
   },
   "Q10": {
-   "duck": 160.13,
-   "cpu": 70.52,
-   "gpu": 61.99
+   "duck": 112.59,
+   "cpu": 68.13,
+   "gpu": 59.02
   },
   "Q11": {
-   "duck": 10.44,
-   "cpu": 13.68,
-   "gpu": 12.9
+   "duck": 9.49,
+   "cpu": 13.24,
+   "gpu": 12.67
   },
   "Q12": {
-   "duck": 79.78,
-   "cpu": 82.12,
-   "gpu": 64.99
+   "duck": 51.3,
+   "cpu": 81.42,
+   "gpu": 65.46
   },
   "Q13": {
-   "duck": 213.28,
-   "cpu": 180.78,
-   "gpu": 193.53
+   "duck": 250.51,
+   "cpu": 178.5,
+   "gpu": 188.38
   },
   "Q14": {
-   "duck": 48.96,
-   "cpu": 44.69,
-   "gpu": 25.03
+   "duck": 47.15,
+   "cpu": 44.16,
+   "gpu": 24.31
   },
   "Q15": {
-   "duck": 38.21,
-   "cpu": 34.0,
-   "gpu": 33.98
+   "duck": 33.19,
+   "cpu": 33.08,
+   "gpu": 33.19
   },
   "Q16": {
-   "duck": 58.57,
-   "cpu": 53.6,
-   "gpu": 53.22
+   "duck": 51.48,
+   "cpu": 52.59,
+   "gpu": 51.72
   },
   "Q17": {
-   "duck": 48.36,
-   "cpu": 60.51,
-   "gpu": 36.87
+   "duck": 48.38,
+   "cpu": 59.81,
+   "gpu": 36.98
   },
   "Q18": {
-   "duck": 227.22,
-   "cpu": 121.02,
-   "gpu": 110.59
+   "duck": 203.68,
+   "cpu": 121.27,
+   "gpu": 109.13
   },
   "Q19": {
-   "duck": 90.59,
-   "cpu": 40.53,
-   "gpu": 13.14
+   "duck": 34.16,
+   "cpu": 39.29,
+   "gpu": 12.19
   },
   "Q20": {
-   "duck": 49.44,
-   "cpu": 45.48,
-   "gpu": 36.88
+   "duck": 52.26,
+   "cpu": 44.71,
+   "gpu": 35.81
   },
   "Q21": {
-   "duck": 133.69,
-   "cpu": 197.81,
-   "gpu": 146.69
+   "duck": 120.61,
+   "cpu": 192.78,
+   "gpu": 146.01
   },
   "Q22": {
-   "duck": 28.82,
-   "cpu": 18.19,
-   "gpu": 18.02
+   "duck": 31.67,
+   "cpu": 17.37,
+   "gpu": 17.31
   }
  }
 }
